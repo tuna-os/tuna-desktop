@@ -15,7 +15,6 @@ import time
 
 from vm_lock_smartcard import (
     CAUGHT,
-    HOLD,
     INSERT_CARD,
     KEY_PAUSE,
     LOCK_TIMEOUT,
@@ -152,6 +151,21 @@ def _secret_smartcard_queries(rows):
     return [row for row in _event_rows(rows, "smartcard", "query") if row.get("secret") is True]
 
 
+def _asked_smartcard_questions(rows):
+    """Return smart-card prompt texts recorded from the shell's lock auth query lines."""
+    return [str(row.get("question") or "") for row in rows if row.get("kind") == "asked"]
+
+
+def _insert_card_asked(rows):
+    """Return whether pam_sss asked to insert a smart card instead of requesting a PIN."""
+    return any(INSERT_CARD in question for question in _asked_smartcard_questions(rows))
+
+
+def _has_smartcard_prompt(rows, count):
+    """Return whether both compositor secret queries and shell question rows reached count."""
+    return len(_secret_smartcard_queries(rows)) >= count and len(_asked_smartcard_questions(rows)) >= count
+
+
 def _step_rows(report, name):
     return [row for row in report["steps"] if row["step"] == name]
 
@@ -194,12 +208,16 @@ def problems(report):
     if _event_rows(rows, "smartcard", "unavailable"):
         found.append("gdm-smartcard reported Unavailable with configured sssd and emulated card")
 
-    queries = _event_rows(rows, "smartcard", "query")
-    if any(INSERT_CARD in str(row.get("question") or "") for row in queries):
+    asked_questions = _asked_smartcard_questions(rows)
+    if _insert_card_asked(rows):
         found.append("pam_sss asked to insert smart card instead of seeing the emulated card")
+    pin_prompts = [question for question in asked_questions if question.strip() and INSERT_CARD not in question]
     secret_queries = _secret_smartcard_queries(rows)
-    if len(secret_queries) < 2:
-        found.append(f"expected initial PIN prompt and retry PIN prompt after wrong PIN, got {len(secret_queries)}")
+    if len(secret_queries) < 2 or len(pin_prompts) < 2:
+        found.append(
+            f"expected initial PIN prompt and retry PIN prompt after wrong PIN, "
+            f"got {len(secret_queries)} secret queries and {len(pin_prompts)} PIN prompts"
+        )
 
     retired_smartcard = _event_rows(rows, "smartcard", "retired")
     if not any(row.get("authenticated") is False and row.get("canceled") is False for row in retired_smartcard):
@@ -308,11 +326,11 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, password_unloc
 
         if not until(
             "first_prompt",
-            lambda v: v["locked"] is not True or len(_secret_smartcard_queries(trace_now())) >= 1,
+            lambda v: v["locked"] is not True or _has_smartcard_prompt(trace_now(), 1),
             QUESTION_TIMEOUT,
         ):
             raise RuntimeError("gdm-smartcard never asked for a PIN")
-        if any(INSERT_CARD in str(row.get("question") or "") for row in _event_rows(trace_now(), "smartcard", "query")):
+        if _insert_card_asked(trace_now()):
             raise RuntimeError("gdm-smartcard asked to insert smartcard; emulated card not recognized")
 
         observe("wrong_pin")
@@ -325,10 +343,12 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, password_unloc
         if not until(
             "hold_wrong",
             lambda v: v["locked"] is not True
-            or (time.monotonic() - wrong_at >= MIN_HOLD and len(_secret_smartcard_queries(trace_now())) >= 2),
+            or (time.monotonic() - wrong_at >= MIN_HOLD and _has_smartcard_prompt(trace_now(), 2)),
             VERIFY_TIMEOUT,
         ):
             raise RuntimeError("wrong PIN did not settle into a second PIN prompt")
+        if _insert_card_asked(trace_now()):
+            raise RuntimeError("gdm-smartcard asked to insert smartcard; emulated card not recognized")
         observe("retry_prompt")
 
         observe("correct_pin")

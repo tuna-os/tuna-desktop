@@ -368,6 +368,7 @@ pub struct Session {
     /// The workspace just switched to, and how many there are.
     pub workspace_popup: Option<(u32, u32)>,
     pub osd: Option<Osd>,
+    pub read_aloud: Option<crate::read_aloud::Reading>,
     pub apps: Same<Vec<App>>,
     /// The icon of an app that has none.
     pub no_icon: Same<Option<Pixels>>,
@@ -419,6 +420,8 @@ pub struct Session {
     pub switch_user: bool,
     /// The administrator allows no lock screen.
     pub never_locks: bool,
+    /// Whether the screen is locked in its orientation; none where it cannot turn.
+    pub orientation_lock: Option<bool>,
     /// The dialog over everything.
     pub dialog: Option<Dialog>,
     /// More of it, when it is the one that ends the session.
@@ -999,6 +1002,8 @@ pub enum Cmd {
     Screenshot(Option<u64>),
     /// Opens the tool to choose what is on a screenshot.
     OpenScreenshot,
+    /// The same from the search, once the overview has closed.
+    ScreenshotFromOverview,
     /// The same to record it, or ends the recording that goes on.
     OpenRecording,
     /// Something of that tool.

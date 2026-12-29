@@ -86,12 +86,15 @@ hides 'Connect Your Accounts' || fail "online accounts are offered"
 hides 'Set Up an AI Agent' || fail "an AI agent is offered"
 agent click "button:Take Tour" >/dev/null
 check "the tour begins" shows 'Part 1 of 3: Desktop, step 1 of 4'
-check "without the window" has "len(s['windows']) == 1"
+# No window is open in this session: the dialog is destroyed when the tour starts, and the Desktop
+# part opens no practice windows (runa/tours opens its own window first, which is why it counts one).
+check "without the window" has "len(s['windows']) == 0"
 agent click "button:End Tour" >/dev/null
 check "after it the window is back" shows 'button "Take Tour"'
 check "the window can be closed" shows 'button "Close"'
 agent click "button:Skip" >/dev/null
-check "Skip closes it" has "len(s['windows']) == 1"
+# Skip closes the dialog's window, and nothing else is open.
+check "Skip closes it" has "len(s['windows']) == 0"
 again
 hides 'Take Tour' || fail "nobody is welcomed twice"
 echo "ok: nobody is welcomed twice"

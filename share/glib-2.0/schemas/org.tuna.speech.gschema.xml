@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist gettext-domain="tuna-desktop">
+  <schema id="org.tuna.speech" path="/org/tuna/speech/">
+    <key name="provider" type="s">
+      <default>''</default>
+      <summary>Speech provider</summary>
+      <description>The Spiel speech provider to prefer, matched against its bus name (for example 'piper' or 'espeak'). Empty picks Piper's high quality voice when it is installed, else eSpeak NG.</description>
+    </key>
+    <key name="voice" type="s">
+      <default>''</default>
+      <summary>Voice</summary>
+      <description>The Spiel voice identifier to read with, for example 'en_US-ljspeech-high'. Empty (or a voice that is no longer installed) uses the default of 'provider'.</description>
+    </key>
+    <key name="rate" type="d">
+      <range min="0.1" max="10.0"/>
+      <default>1.0</default>
+      <summary>Speed</summary>
+      <description>How fast Read Aloud speaks, 1.0 being the voice's normal speed. The range is Spiel's (spiel --rate), so Settings' speed slider maps onto it as Orca's does: the middle is 1.0, the right end 10.0.</description>
+    </key>
+    <key name="pitch" type="d">
+      <range min="0.5" max="2.0"/>
+      <default>1.0</default>
+      <summary>Pitch</summary>
+      <description>The pitch of the voice, 1.0 being its normal pitch.</description>
+    </key>
+    <key name="highlight-words" type="b">
+      <default>true</default>
+      <summary>Show what is being read</summary>
+      <description>Show the sentence being read in the Read Aloud controller. Off keeps the controller to its buttons.</description>
+    </key>
+    <key name="shortcuts-enabled" type="b">
+      <default>true</default>
+      <summary>Read Aloud shortcuts</summary>
+      <description>Whether the Speak Selection and Read Window shortcuts (org.tuna.shell.keybindings speak-selection and read-window) speak. They do nothing while Orca is running, which speaks for itself.</description>
+    </key>
+    <key name="read-notifications" type="b">
+      <default>false</default>
+      <summary>Read notifications aloud</summary>
+      <description>Speak the title and text of each notification as it arrives. Off by default.</description>
+    </key>
+    <key name="read-clipboard" type="b">
+      <default>false</default>
+      <summary>Read copied text aloud</summary>
+      <description>Speak the entry chosen in the clipboard history. Off by default.</description>
+    </key>
+    <key name="quick-settings-toggle" type="b">
+      <default>false</default>
+      <summary>Read Aloud in Quick Settings</summary>
+      <description>Add the Read Aloud toggle to Quick Settings. Off by default; it can also be added in the Quick Settings editor.</description>
+    </key>
+  </schema>
+</schemalist>

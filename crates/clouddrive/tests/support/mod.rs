@@ -73,6 +73,10 @@ struct Remote {
     listings: usize,
     /// Fetches that returned content.
     fetches: usize,
+    /// Revision queries, one per file asked about.
+    revisions: usize,
+    /// How long each listing takes.
+    list_delay: Duration,
     offline: bool,
     failure: Option<String>,
     during_fetch: Option<Hook>,
@@ -143,6 +147,16 @@ impl MockRemote {
     /// How often a sync or refresh began so far, also one that then failed.
     pub fn listings(&self) -> usize {
         self.lock().listings
+    }
+
+    /// How many revision queries were made so far: one request per file.
+    pub fn revisions(&self) -> usize {
+        self.lock().revisions
+    }
+
+    /// Makes every listing take this long, as a slow server does.
+    pub fn set_list_delay(&self, delay: Duration) {
+        self.lock().list_delay = delay;
     }
 
     /// How many files were downloaded so far.
@@ -262,7 +276,12 @@ fn revision(number: u64) -> Revision {
 
 impl Engine for MockRemote {
     fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError> {
-        self.lock().listings += usize::from(folder.is_empty());
+        let delay = {
+            let mut remote = self.lock();
+            remote.listings += usize::from(folder.is_empty());
+            remote.list_delay
+        };
+        std::thread::sleep(delay);
         let remote = self.up()?;
         let prefix = match folder {
             "" => String::new(),
@@ -297,6 +316,7 @@ impl Engine for MockRemote {
     }
 
     fn revision(&self, path: &str) -> Result<Revision, EngineError> {
+        self.lock().revisions += 1;
         let hook = self.up()?.during_revision.take();
         if let Some(hook) = hook {
             hook();

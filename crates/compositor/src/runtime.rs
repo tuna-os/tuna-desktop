@@ -1288,6 +1288,13 @@ pub struct Runtime {
     /// Consecutive idle ticks: ticks after a wait that nothing ended
     /// (see [`idle_fallback`]).
     idle_streak: u32,
+    hold_report: crate::hold_report::HoldReport,
+    input_since_tick: bool,
+    host_event_since_tick: bool,
+    input_sources: Vec<calloop::RegistrationToken>,
+    input_alone: bool,
+    full_tick_at: Option<Instant>,
+    full_tick_owed: bool,
     /// The DRM device's page-flip events, on a loop of their own so that a
     /// wake that brought nothing else is served without a full tick
     /// ([`FlipLoop`]).
@@ -1521,6 +1528,7 @@ pub struct Runtime {
     /// means unknown: the next frame paints complete (first frame,
     /// resize, or any global drawing change), like the native path.
     winit_tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
+    winit_beneath: crate::blur_beneath::BeneathDamage,
     /// Signature of the last presented nested frame; unchanged means
     /// no client, cursor, or effect moved, so the tick submits nothing.
     winit_signature: Option<crate::native_repaint::FrameSignature>,
@@ -1755,6 +1763,7 @@ impl Runtime {
         let choice = session.backend.resolve(has_host_display());
         #[cfg(feature = "drm")]
         let mut flips = None;
+        let mut input_sources = Vec::new();
         let backend = match choice {
             #[cfg(feature = "drm")]
             BackendChoice::Drm => {
@@ -1809,7 +1818,7 @@ impl Runtime {
                         })
                         .map_err(|e| RuntimeError::Loop(e.to_string()))?;
                 }
-                handle
+                let input_source = handle
                     .insert_source(sources.input, |event, _, rt: &mut Runtime| {
                         // A VT switch revokes the evdev fds before libseat's
                         // PauseSession reaches us; libinput answers by
@@ -1909,6 +1918,7 @@ impl Runtime {
                         rt.sync_drm_pointer();
                     })
                     .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+                input_sources.push(input_source);
                 Some(Backend::Drm(Box::new(drm)))
             }
             _ => None,
@@ -1967,12 +1977,13 @@ impl Runtime {
                     // Retain it so missing runtime libraries/display errors
                     // can be distinguished from candidate render failures.
                     .map_err(|e| RuntimeError::Backend(format!("{e:?}")))?;
-                event_loop
+                let winit_source = event_loop
                     .handle()
                     .insert_source(winit_loop, |event, _, runtime: &mut Runtime| {
                         runtime.on_winit_event(event);
                     })
                     .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+                input_sources.push(winit_source);
                 Backend::Winit(Box::new(backend))
             }
         };
@@ -2488,6 +2499,13 @@ impl Runtime {
             loop_handle,
             loop_timers: 0,
             idle_streak: 0,
+            hold_report: Default::default(),
+            input_since_tick: false,
+            host_event_since_tick: false,
+            input_sources,
+            input_alone: false,
+            full_tick_at: None,
+            full_tick_owed: false,
             #[cfg(feature = "drm")]
             flips,
             flip_changed: false,
@@ -2526,6 +2544,7 @@ impl Runtime {
             switcher_thumbnails: Vec::new(),
             frame_costs: std::collections::BTreeMap::new(),
             winit_tracker: None,
+            winit_beneath: Default::default(),
             winit_signature: None,
             winit_age: 0,
             hidden_beat: None,
@@ -2772,6 +2791,7 @@ impl Runtime {
                 // frame paints complete.
                 self.winit_tracker = None;
                 self.winit_signature = None;
+                self.host_event_since_tick = true;
             }
             WinitEvent::CloseRequested => self.exit = true,
             WinitEvent::Input(event) => {
@@ -2793,7 +2813,7 @@ impl Runtime {
                     self.on_backend_input(input);
                 }
             }
-            WinitEvent::Redraw | WinitEvent::Focus(_) => {}
+            WinitEvent::Redraw | WinitEvent::Focus(_) => self.host_event_since_tick = true,
         }
     }
 
@@ -8359,7 +8379,12 @@ impl Runtime {
     /// coalesced motion falling due.
     fn next_wake(&self) -> NextWake {
         let wake = self.producer_wake().no_later_than(self.commit_timer_wake());
-        match self.motion_wake() {
+        match self
+            .motion_wake()
+            .into_iter()
+            .chain(self.owed_full_tick_wake())
+            .min()
+        {
             Some(due) => NextWake {
                 after: wake.after.min(due),
                 idle: false,
@@ -8381,6 +8406,13 @@ impl Runtime {
     }
 
     fn first_motion_term(&self, now: Instant, clock: Duration) -> Option<&'static str> {
+        if now.saturating_duration_since(self.active_at) < ACTIVITY_LINGER {
+            return Some("active_linger");
+        }
+        self.first_animation_term(clock)
+    }
+
+    fn first_animation_term(&self, clock: Duration) -> Option<&'static str> {
         macro_rules! first_true {
             ($($name:literal => $cond:expr),+ $(,)?) => {
                 $(if $cond {
@@ -8389,7 +8421,6 @@ impl Runtime {
             };
         }
         first_true! {
-            "active_linger" => now.saturating_duration_since(self.active_at) < ACTIVITY_LINGER,
             "overview_motion" => self.overview_motion.animating(),
             "workspace_slide" => self.manager.workspace_slide().running(),
             "strip" => self.manager.strip_animating(),
@@ -8423,18 +8454,27 @@ impl Runtime {
         None
     }
 
-    fn trace_tick_holds(&self, idle: bool, arrived: bool) {
-        if !crate::grid_trace::enabled() {
+    fn report_tick_holds(&mut self, idle: bool, arrived: bool) {
+        let held = !idle && !arrived;
+        let hold_due = self
+            .hold_report
+            .due(Instant::now(), held, self.stats.frames);
+        if !hold_due && !crate::grid_trace::enabled() {
             return;
         }
         let motion = self.first_motion_term(Instant::now(), self.animation_clock.now());
         let owed = self.control.first_owed(self.manager.model());
+        let wake = self.producer_wake();
+        if hold_due {
+            eprintln!(
+                "tuna-compositor: tick held at the frame budget with no frame presented: motion={motion:?} owed={owed:?} wake={wake:?}"
+            );
+        }
         crate::grid_trace::event(
             &self.state,
             "tick_holds",
             format_args!(
-                "idle={idle} arrived={arrived} motion={motion:?} owed={owed:?} wake={:?}",
-                self.producer_wake()
+                "idle={idle} arrived={arrived} motion={motion:?} owed={owed:?} wake={wake:?}"
             ),
         );
     }
@@ -8560,6 +8600,8 @@ impl Runtime {
             self.manager.background_menu_deadline(),
             // Window sessions are written 3 s after a change (Mutter).
             self.state.window_sessions().save_deadline(),
+            // The list of windows kept across logins.
+            self.manager.window_memory_deadline(),
             // The lock conversation's shared idle/total deadline.
             self.auth.next_deadline(),
             // A pending launch's startup sequence timing out (#1193).
@@ -8696,7 +8738,54 @@ impl Runtime {
 
     /// The tick after a dispatch: everything, the frame included.
     fn tick(&mut self) -> Result<bool, RuntimeError> {
+        if self.input_only_since_recent_full_tick() {
+            return self.input_tick();
+        }
         self.run_tick(false)
+    }
+
+    fn input_only_since_recent_full_tick(&mut self) -> bool {
+        let dispatch = DispatchKind {
+            input: std::mem::take(&mut self.input_since_tick),
+            input_alone: std::mem::take(&mut self.input_alone)
+                && !std::mem::take(&mut self.host_event_since_tick)
+                && self.loop_timers == 0,
+        };
+        let held = FullTickHolds {
+            manual_clock: self.animation_clock.is_manual(),
+            motion_due: self.motion_wake() == Some(Duration::ZERO),
+            animating: self
+                .first_animation_term(self.animation_clock.now())
+                .is_some(),
+            control_pending: self.control.first_owed(self.manager.model()).is_some(),
+        };
+        input_tick_suffices(dispatch, held, self.full_tick_at.map(|at| at.elapsed()))
+    }
+
+    /// Input faster than the frame rate: what it sent to clients goes out
+    /// now, and the full tick it may have made due runs within a frame.
+    fn input_tick(&mut self) -> Result<bool, RuntimeError> {
+        if let Some(keyboard) = self.state.seat.get_keyboard() {
+            keyboard.repeat_key_if_due(Instant::now());
+        }
+        let commits = self.state.commit_count;
+        let requests = self
+            .display
+            .dispatch_clients(&mut self.state)
+            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+        if requests > 0 || self.state.commit_count != commits {
+            return self.run_tick(false);
+        }
+        self.full_tick_owed = true;
+        self.display
+            .flush_clients()
+            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+        Ok(!self.exit)
+    }
+
+    fn owed_full_tick_wake(&self) -> Option<Duration> {
+        let at = self.full_tick_at.filter(|_| self.full_tick_owed)?;
+        Some(FRAME_BUDGET.saturating_sub(at.elapsed()))
     }
 
     /// The tick after a wait that no event source and no deadline ended
@@ -8716,7 +8805,7 @@ impl Runtime {
     /// next wait, which ends at once.
     fn flip_tick(&mut self) -> Result<bool, RuntimeError> {
         if std::mem::take(&mut self.flip_changed) {
-            return self.tick();
+            return self.run_tick(false);
         }
         self.display
             .flush_clients()
@@ -8760,6 +8849,9 @@ impl Runtime {
     }
 
     fn run_tick(&mut self, idle: bool) -> Result<bool, RuntimeError> {
+        self.full_tick_at = Some(Instant::now());
+        self.full_tick_owed = false;
+        self.input_since_tick = false;
         // A full tick draws what the page flips it follows changed.
         self.flip_changed = false;
         // The recovery overlay is no motion: the tick that shows or hides
@@ -8850,6 +8942,7 @@ impl Runtime {
             self.active_at = Instant::now();
         }
         self.state.window_sessions_mut().save_if_due(Instant::now());
+        self.manager.keep_windows(&self.state.outputs);
         self.focus_policy_tick();
         self.client_dnd_tick();
         self.alive_checks_tick();
@@ -9662,7 +9755,7 @@ impl Runtime {
             .background_effects
             .set_shell_surfaces(shell);
         self.publish_window_attention();
-        self.trace_tick_holds(idle, arrived);
+        self.report_tick_holds(idle, arrived);
         if !idle
             || arrived
             || self.overlay.visible != overlay_shown
@@ -9754,6 +9847,29 @@ impl Runtime {
 
     #[cfg(not(feature = "drm"))]
     fn dispatch_flips(&mut self) {}
+
+    /// Whether, of everything the main loop watches, only input sources
+    /// have events ready: the tick after them may then defer to the frame.
+    fn input_alone(&self, events: &EventLoop<'static, Runtime>) -> bool {
+        if self.input_sources.is_empty() {
+            return false;
+        }
+        let handle = events.handle();
+        let disabled = self
+            .input_sources
+            .iter()
+            .take_while(|token| handle.disable(token).is_ok())
+            .count();
+        let others = (disabled == self.input_sources.len())
+            .then(|| crate::wake::ready_within(events, Some(Duration::ZERO)));
+        for token in &self.input_sources[..disabled] {
+            if let Err(error) = handle.enable(token) {
+                eprintln!("tuna-compositor: input source unwatched: {error}");
+                return false;
+            }
+        }
+        matches!(others, Some(Ok(false)))
+    }
 
     #[cfg(not(feature = "drm"))]
     fn flips_alone(&self, _events: &EventLoop<'static, Runtime>) -> bool {
@@ -11063,18 +11179,29 @@ impl Runtime {
                                 Transform::Normal,
                             )
                         });
-                        let damage = crate::native_repaint::damage_region(
-                            tracker,
-                            if reset { 0 } else { age },
+                        let frame_age = if reset { 0 } else { age };
+                        let damage =
+                            crate::native_repaint::damage_region(tracker, frame_age, &passes)
+                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        let beneath = elements.beneath_blurs(
+                            &mut self.winit_beneath,
                             &passes,
-                        )
-                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            frame_age,
+                            crate::blur_beneath::Output {
+                                size,
+                                transform: Transform::Normal,
+                                scale: view.scale,
+                            },
+                            renderer,
+                        );
                         // A magnified frame repaints whole: any change
                         // moves under the zoom.
                         let damage = if zoom_plan.is_some() {
+                            elements.retain_blurs(&[]);
                             vec![Rectangle::from_size(size)]
                         } else {
-                            elements.blur_damage(damage, Rectangle::from_size(size))
+                            elements.retain_blurs(&beneath);
+                            elements.blur_damage(damage, Rectangle::from_size(size), &beneath)
                         };
                         self.winit_signature = Some(signature);
                         let zoom_program = zoom_plan
@@ -11792,17 +11919,27 @@ impl Runtime {
                             output_transform,
                         )
                     });
-                    let damage = crate::native_repaint::damage_region(
-                        tracker,
-                        if reset { 0 } else { usize::from(age) },
+                    let frame_age = if reset { 0 } else { usize::from(age) };
+                    let damage = crate::native_repaint::damage_region(tracker, frame_age, &passes)
+                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                    let beneath = elements.beneath_blurs(
+                        &mut out.beneath,
                         &passes,
-                    )
-                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        frame_age,
+                        crate::blur_beneath::Output {
+                            size,
+                            transform: output_transform,
+                            scale: view.scale,
+                        },
+                        renderer,
+                    );
                     // A magnified frame repaints whole.
                     let damage = if zoom_plan.is_some() || hdr {
+                        elements.retain_blurs(&[]);
                         vec![Rectangle::from_size(logical)]
                     } else {
-                        elements.blur_damage(damage, Rectangle::from_size(logical))
+                        elements.retain_blurs(&beneath);
+                        elements.blur_damage(damage, Rectangle::from_size(logical), &beneath)
                     };
                     let zoom_program = zoom_plan
                         .as_ref()
@@ -12768,6 +12905,8 @@ struct Scene {
     owners: Vec<Option<u64>>,
     /// Surfaces with an ext-background-effect blur region, by element.
     blur: Vec<crate::background_blur::Behind>,
+    /// The elements of each blurred window, parallel to `blur`.
+    blur_own: Vec<Vec<smithay::backend::renderer::element::Id>>,
     /// The same for the window clones drawn with this scene, by element:
     /// the overview's previews and `top` (the switcher's thumbnails).
     preview_blur: Vec<crate::background_blur::Behind>,
@@ -12851,6 +12990,7 @@ fn blur_behind(
         still: None,
         marker: surface.marker.clone(),
         commit: surface.commit,
+        retain: None,
     }
 }
 
@@ -12901,6 +13041,7 @@ impl Scene {
             dim_program: None,
             owners: vec![None; above],
             blur: Vec::new(),
+            blur_own: Vec::new(),
             preview_blur: Vec::new(),
             top_blur: Vec::new(),
             blur_markers: Vec::new(),
@@ -12941,6 +13082,8 @@ impl Scene {
             };
             self.blur_markers.push(mark);
             self.blur.push(behind);
+            self.blur_own
+                .push(surface.tree.iter().chain([element.id()]).cloned().collect());
         }
         self
     }
@@ -12970,6 +13113,7 @@ impl Scene {
     /// Draw no blur: the renderer cannot.
     fn clear_blur(&mut self) {
         self.blur.clear();
+        self.blur_own.clear();
         self.preview_blur.clear();
         self.top_blur.clear();
     }
@@ -13046,18 +13190,64 @@ impl Scene {
             .collect()
     }
 
-    /// The frame's damage with every blur sample area it touches.
+    /// What lies beneath each live window blur, from the frame's `passes`.
+    fn beneath_blurs(
+        &self,
+        beneath: &mut crate::blur_beneath::BeneathDamage,
+        passes: &[Vec<crate::native_repaint::Tracked<'_>>],
+        age: usize,
+        output: crate::blur_beneath::Output,
+        renderer: &GlesRenderer,
+    ) -> Vec<crate::blur_beneath::Beneath> {
+        let watched: Vec<_> = self
+            .blur
+            .iter()
+            .zip(&self.blur_own)
+            .filter(|(blur, _)| blur.still.is_none())
+            .filter(|_| crate::blur_beneath::windows_only(passes))
+            .map(|(blur, own)| crate::blur_beneath::Watched { blur, own })
+            .collect();
+        let without_cursor = &passes[..passes.len() - 2];
+        let now = std::time::Instant::now();
+        beneath.settle(
+            &watched,
+            without_cursor,
+            age,
+            output,
+            now,
+            |marker, epoch| crate::background_blur::holds(renderer.egl_context(), marker, epoch),
+        )
+    }
+
+    /// Keep the blurred results of the windows whose beneath is `beneath`.
+    fn retain_blurs(&mut self, beneath: &[crate::blur_beneath::Beneath]) {
+        for blur in &mut self.blur {
+            blur.retain = beneath
+                .iter()
+                .find(|known| known.marker == blur.marker)
+                .map(|known| known.epoch);
+        }
+    }
+
+    /// The frame's damage with every blur sample area it touches, except
+    /// where only the blurred window itself changed.
     fn blur_damage(
         &self,
         damage: Vec<Rectangle<i32, smithay::utils::Physical>>,
         output: Rectangle<i32, smithay::utils::Physical>,
+        beneath: &[crate::blur_beneath::Beneath],
     ) -> Vec<Rectangle<i32, smithay::utils::Physical>> {
         if !self.blurs_live() {
             return damage;
         }
+        let unchanged = |blur: &&crate::background_blur::Behind| {
+            !beneath
+                .iter()
+                .any(|known| known.unchanged && known.marker == blur.marker)
+        };
         crate::native_repaint::coalesce(crate::background_blur::expand_damage(
             damage,
-            self.all_blurs(),
+            self.all_blurs().filter(unchanged),
             output,
         ))
     }
@@ -14931,6 +15121,7 @@ fn scene_elements(
         snapshot_corners,
         owners: crate::layer::front_to_back(owners),
         blur: Vec::new(),
+        blur_own: Vec::new(),
         preview_blur: Vec::new(),
         top_blur: Vec::new(),
         blur_markers: Vec::new(),
@@ -16157,6 +16348,18 @@ fn run_loop(
     } else {
         None
     };
+    // Windows are kept and brought back in the session on the hardware alone:
+    // a nested run would overwrite its list.
+    #[cfg(feature = "drm")]
+    let hardware = matches!(runtime.backend, Backend::Drm(_));
+    #[cfg(not(feature = "drm"))]
+    let hardware = false;
+    if (hardware && !session.greeter) || crate::window_memory::forced() {
+        runtime.manager.start_window_memory();
+        if runtime.manager.window_memory_deadline().is_some() {
+            crate::session_manager::reopen_windows(&runtime.socket_name);
+        }
+    }
     #[cfg(feature = "drm")]
     let sleep_monitor = if matches!(runtime.backend, Backend::Drm(_)) {
         // The logind thread wakes the loop so lock-on-suspend and resume
@@ -16248,9 +16451,17 @@ fn run_loop(
                 // Interrupted: wait in the dispatch itself, as ever.
                 Err(_) => (false, false, next.after),
             }
+        } else if runtime.loop_timers == 0 {
+            let timeout = (next.after != FOREVER).then_some(next.after);
+            match crate::wake::ready_within(&event_loop, timeout) {
+                Ok(_) => (false, false, Duration::ZERO),
+                Err(_) => (false, false, next.after),
+            }
         } else {
             (false, false, next.after)
         };
+        runtime.input_alone =
+            !quiet && !flips && wait == Duration::ZERO && runtime.input_alone(&event_loop);
         let dispatched = if quiet {
             Ok(())
         } else if flips {
@@ -16315,6 +16526,40 @@ fn run_loop(
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct DispatchKind {
+    input: bool,
+    input_alone: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FullTickHolds {
+    manual_clock: bool,
+    motion_due: bool,
+    animating: bool,
+    control_pending: bool,
+}
+
+/// Whether a tick after input may only flush it to the clients: only
+/// input sources fired, a full tick ran less than a frame ago, and nothing
+/// the full tick serves is waiting.
+fn input_tick_suffices(
+    dispatch: DispatchKind,
+    held: FullTickHolds,
+    since_full_tick: Option<Duration>,
+) -> bool {
+    let FullTickHolds {
+        manual_clock,
+        motion_due,
+        animating,
+        control_pending,
+    } = held;
+    dispatch.input
+        && dispatch.input_alone
+        && !(manual_clock || motion_due || animating || control_pending)
+        && since_full_tick.is_some_and(|since| since < FRAME_BUDGET)
 }
 
 /// Input-event timestamp in the backend event base, for the session-lock
@@ -17396,5 +17641,76 @@ mod cursor_constraint_sync_tests {
         sync_shared(&shared, false, &manager, &comp.state, false);
         assert!(!shared.is_constrained());
         assert!(shared.apply_motion((5.0, 5.0).into()).is_some());
+    }
+}
+
+#[cfg(test)]
+mod input_tick_tests {
+    use super::{input_tick_suffices, DispatchKind, FullTickHolds, FRAME_BUDGET};
+    use std::time::Duration;
+
+    const PURE_INPUT: DispatchKind = DispatchKind {
+        input: true,
+        input_alone: true,
+    };
+    const RECENT: Option<Duration> = Some(Duration::from_millis(1));
+
+    #[test]
+    fn pure_input_within_a_frame_of_a_full_tick_only_flushes() {
+        assert!(input_tick_suffices(
+            PURE_INPUT,
+            FullTickHolds::default(),
+            RECENT
+        ));
+    }
+
+    #[test]
+    fn a_commit_or_control_request_beside_fast_input_is_never_deferred() {
+        let other_source = DispatchKind {
+            input: true,
+            input_alone: false,
+        };
+        assert!(!input_tick_suffices(
+            other_source,
+            FullTickHolds::default(),
+            RECENT
+        ));
+        let control = FullTickHolds {
+            control_pending: true,
+            ..Default::default()
+        };
+        assert!(!input_tick_suffices(PURE_INPUT, control, RECENT));
+    }
+
+    #[test]
+    fn animation_due_motion_or_a_manual_clock_runs_the_full_tick() {
+        for held in [
+            FullTickHolds {
+                animating: true,
+                ..Default::default()
+            },
+            FullTickHolds {
+                motion_due: true,
+                ..Default::default()
+            },
+            FullTickHolds {
+                manual_clock: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(!input_tick_suffices(PURE_INPUT, held, RECENT));
+        }
+    }
+
+    #[test]
+    fn deferral_never_exceeds_one_frame() {
+        let held = FullTickHolds::default();
+        assert!(!input_tick_suffices(PURE_INPUT, held, Some(FRAME_BUDGET)));
+        assert!(!input_tick_suffices(PURE_INPUT, held, None));
+        let no_input = DispatchKind {
+            input: false,
+            input_alone: true,
+        };
+        assert!(!input_tick_suffices(no_input, held, RECENT));
     }
 }

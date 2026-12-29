@@ -280,7 +280,7 @@ impl FrameSignature {
 pub(crate) const MAX_DAMAGE_RECTS: usize = 16;
 
 /// The one pixel a frame without visible damage repaints (#503).
-fn timing_rect() -> Rectangle<i32, Physical> {
+pub(crate) fn timing_rect() -> Rectangle<i32, Physical> {
     Rectangle::new((0, 0).into(), (1, 1).into())
 }
 
