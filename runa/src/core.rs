@@ -74,7 +74,7 @@ use crate::screensaver;
 use crate::sensors::Sensors;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
-    Answer, App, Battery, Cmd, Dialog, Ending, Level, LockView, Osd, PowerAction, Redraw,
+    Answer, App, Asker, Battery, Cmd, Dialog, Ending, Level, LockView, Osd, PowerAction, Redraw,
     RunCommand, Same, Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
 };
 use crate::share_prompt;
@@ -3147,6 +3147,30 @@ fn show_dialogs(c: &mut Core) {
         c.session.dialog = prompts.and_then(|p| p.permission());
         c.session.dialog = c.session.dialog.take().or_else(|| c.permits.dialog());
     }
+    c.session.asker = None;
+    if let Some(dialog) = &mut c.session.dialog
+        && free
+        && c.session.prompt.is_none()
+        && let Some(id) = prompts.and_then(|p| p.asker())
+    {
+        let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();
+        let app = c.launcher.app_of(&id, &ids).map(str::to_owned);
+        if let Some(app) = app
+            .as_deref()
+            .and_then(|a| c.session.apps.iter().find(|x| x.id == a))
+        {
+            // The title has the id, as the GTK dialog needs; here the name and the id are
+            // under it.
+            dialog.title = dialog.title.replace(&id, &app.name);
+        } else if let Some((start, _)) = id.char_indices().nth(64) {
+            // All of it is under the title.
+            dialog.title = dialog.title.replace(&id, &format!("{}…", &id[..start]));
+        }
+        c.session.asker = Some(Asker { app, id });
+    }
+    if let Some(prompts) = prompts {
+        prompts.access_on_screen(c.session.asker.is_some());
+    }
     c.session.delete_data = None;
     if free
         && c.session.prompt.is_none()
@@ -3727,6 +3751,10 @@ fn join_session_bus(core: &Shared) {
             && let Some(control) = core.borrow_mut().control.as_mut()
         {
             let _ = control.declare_bus_name(name.to_string());
+        }
+        let prompts = core.borrow().prompts.clone();
+        if let Some(prompts) = prompts {
+            prompts.serve_access(&bus);
         }
         let served = {
             let core = core.clone();

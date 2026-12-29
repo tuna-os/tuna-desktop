@@ -18,6 +18,7 @@ assertions.txt ("<ID> pass|fail <description>"), calls.json and logs:
   G-ACCOUNTS-APP-KEY   AddAppKey needs its own consent; a refused app adds none
   G-ACCOUNTS-REVOKE    a revoked app gets nothing from any method
   G-ACCOUNTS-NO-TOKEN  no reply, error or opened URL holds a token or key
+  G-ACCOUNTS-SHELL-SPOOF  a program that poses as the shell is never asked
 
 Exits 1 when any of them fails, a missing sandbox included.
 """
@@ -47,6 +48,7 @@ REFUSED_APP = "org.tuna.AccountsRefused"
 KEY_REFUSED_APP = "org.tuna.AccountsNoKey"
 # The portal checks only the form; identityd, a stand-in here, verifies.
 APP_KEY, APP_SIGNATURE = "1a" * 32, "2b" * 64
+SPOOFED_APP = "org.tuna.AccountsSpoofed"
 
 ACCESS_TOKEN = "syt_SENTINEL_ACCESS_TOKEN"
 PRIVATE_KEY = "SENTINEL_PRIVATE_KEY"
@@ -97,6 +99,15 @@ FAKES = (
         <method name="OpenURI"><arg type="s" direction="in"/>
           <arg type="s" direction="in"/><arg type="a{sv}" direction="in"/>
           <arg type="o" direction="out"/></method>
+      </interface></node>"""),
+)
+
+# What a program that poses as the shell serves.
+IMPOSTOR = (
+    ("org.tuna.Shell.Access", "/org/freedesktop/portal/desktop", FAKES[1][2]),
+    ("org.tuna.Shell.Identity", "/org/tuna/Shell/Identity", """
+      <node><interface name="org.tuna.Shell.Identity1">
+        <method name="ListShellNames"><arg type="as" direction="out"/></method>
       </interface></node>"""),
 )
 
@@ -179,6 +190,7 @@ class Proof:
         self.store_binary = args.permission_store
         self.children, self.logs = [], []
         self.dialogs, self.opened, self.identity_calls = [], [], []
+        self.askers = []  # per dialog, whether the portal's name asked
         self.answer = 1  # AccessDialog's response: 0 allows, 1 refuses
         self.calls = []
         self.added, self.removed = [], []
@@ -244,10 +256,11 @@ class Proof:
     def owned(self, name):
         return self.daemon("NameHasOwner", "(s)", name)
 
-    def serve(self, _bus, _sender, _path, _interface, method, parameters, invocation):
+    def serve(self, _bus, sender, _path, _interface, method, parameters, invocation):
         """Every stand-in's methods."""
         arguments = parameters.unpack()
         if method == "AccessDialog":
+            self.askers.append(sender == self.daemon("GetNameOwner", "(s)", PORTAL))
             self.dialogs.append(arguments)
             reply = GLib.Variant("(ua{sv})", (self.answer, {}))
         elif method == "OpenURI":
@@ -311,6 +324,7 @@ class Proof:
         require(first.get("reply") == [IDENTITY], f"GetIdentity answered {first}")
         require(len(self.dialogs) == 1, f"{len(self.dialogs)} dialogs, not one")
         require(self.dialogs[0][1] == APP, f"the dialog names {self.dialogs[0][1]!r}")
+        require(self.askers == [True], "the dialog was not asked by the portal's own connection")
         second = self.call(APP, "GetIdentity")
         require(second.get("reply") == [IDENTITY], f"the second GetIdentity answered {second}")
         require(len(self.dialogs) == 1, "the app was asked again")
@@ -384,6 +398,36 @@ class Proof:
         require(after == before, "after revocation (dialogs, opened URLs, identity reads) went "
                 f"from {before} to {after}")
 
+    def shell_spoof(self):
+        """Another client takes the shell dialog's name, and the compositor's too,
+        and would allow everything."""
+        impostor = connect(self.env["DBUS_SESSION_BUS_ADDRESS"])
+        asked = []
+
+        def serve(_bus, _sender, _path, _interface, method, _parameters, invocation):
+            asked.append(method)
+            if method == "ListShellNames":
+                reply = GLib.Variant("(as)", ([impostor.get_unique_name()],))
+            else:
+                reply = GLib.Variant("(ua{sv})", (0, {}))
+            invocation.return_value(reply)
+
+        for name, path, xml in IMPOSTOR:
+            interface = Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0]
+            impostor.register_object(path, interface, serve, None, None)
+            impostor.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                               "org.freedesktop.DBus", "RequestName",
+                               GLib.Variant("(su)", (name, 4)), None,
+                               Gio.DBusCallFlags.NONE, 5000, None)
+            require(self.owned(name), f"cannot own {name}")
+        self.answer = 1
+        before = len(self.dialogs)
+        self.refused(SPOOFED_APP, "GetIdentity")
+        require(not asked, f"the impostor was called: {asked}")
+        require([d[1] for d in self.dialogs[before:]] == [SPOOFED_APP],
+                "the GTK dialog was not asked instead")
+        impostor.close_sync(None)
+
     def no_token(self):
         replies = [c for c in self.calls if "raw" in c]
         identities = [c["reply"][0] for c in replies if c["method"] == "GetIdentity"]
@@ -417,6 +461,8 @@ STEPS = (
      "ResolveCollaborators, SignIn and AddAppKey are refused without data and no URL opens"),
     ("G-ACCOUNTS-NO-TOKEN", Proof.no_token, "No reply, error or opened URL holds the access token "
      "or private key, and GetIdentity has only its five fields"),
+    ("G-ACCOUNTS-SHELL-SPOOF", Proof.shell_spoof, "A program that owns the shell's dialog and "
+     "compositor names and would allow is never asked; the GTK dialog is, and its refusal stands"),
 )
 
 

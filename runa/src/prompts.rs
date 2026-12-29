@@ -19,6 +19,7 @@ use tuna_shell_agents::network_agent::{self as network, NetworkAgent};
 use tuna_shell_agents::polkit::{self, Place};
 use tuna_shell_control::gsettings;
 
+use crate::access::{self, Access};
 use crate::bus_names::private_session_bus;
 use crate::consent::{self, Choice};
 use crate::location::{self, LocationPrompt};
@@ -54,12 +55,16 @@ type OnMount = Rc<dyn Fn(MountAnswer)>;
 enum Topic {
     Shortcuts,
     Location,
+    /// A portal of Tuna's, about an app.
+    Access,
 }
 
 struct Permission {
     id: u64,
     title: String,
     detail: String,
+    /// The app it is about, when the dialog says who that is.
+    asker: Option<String>,
     chosen: consent::OnChoice,
 }
 
@@ -437,6 +442,7 @@ impl consent::View for PermissionView {
             id: self.board.next(),
             title: title.into(),
             detail: detail.into(),
+            asker: None,
             chosen: self.chosen.clone(),
         };
         let mut permissions = self.board.permissions.borrow_mut();
@@ -449,6 +455,30 @@ impl consent::View for PermissionView {
         self.board.permissions.borrow_mut().remove(&self.topic);
         (self.board.changed)();
     }
+}
+
+/// Where the portals' questions are shown.
+fn access_dialog(board: &Rc<Board>) -> Rc<Access> {
+    let board = board.clone();
+    Access::new(move |question, chosen| {
+        match question {
+            Some(question) => {
+                let permission = Permission {
+                    id: board.next(),
+                    title: question.title.clone(),
+                    detail: question.body.clone(),
+                    asker: Some(question.app_id.clone()),
+                    chosen,
+                };
+                let mut permissions = board.permissions.borrow_mut();
+                permissions.insert(Topic::Access, permission);
+            }
+            None => {
+                board.permissions.borrow_mut().remove(&Topic::Access);
+            }
+        }
+        (board.changed)();
+    })
 }
 
 pub const MISMATCH: &str = later("Passwords do not match");
@@ -497,6 +527,7 @@ pub struct Prompts {
     on_keyring: Rc<OnceCell<OnEvent>>,
     shortcuts: Rc<shortcut_consent::Consent>,
     location: Rc<LocationAgent>,
+    access: Rc<Access>,
     lockdown: Option<gio::Settings>,
 }
 
@@ -551,6 +582,7 @@ impl Prompts {
         location.set_indicator(located);
         let ask = LocationPrompt::new(permission(Topic::Location));
         location::ask_with(&location, ask);
+        let access = access_dialog(&board);
         let lockdown = gsettings::settings("org.gnome.desktop.lockdown");
         if let Some(s) = &lockdown {
             let changed = changed.clone();
@@ -568,6 +600,7 @@ impl Prompts {
             on_keyring,
             shortcuts,
             location,
+            access,
             lockdown,
         })
     }
@@ -601,6 +634,7 @@ impl Prompts {
         self.polkit.set_limited(limited);
         self.polkit.set_locked(locked);
         self.keyring.sync_lock(Some(locked));
+        self.access.lock(locked);
         if locked && self.asks_for(Topic::Shortcuts) {
             self.shortcuts.dismiss();
         }
@@ -608,6 +642,24 @@ impl Prompts {
 
     fn asks_for(&self, topic: Topic) -> bool {
         self.board.permissions.borrow().contains_key(&topic)
+    }
+
+    /// Offers the portals' dialog on the shell's own bus connection, the one the compositor
+    /// names as the shell's.
+    pub fn serve_access(&self, bus: &gio::DBusConnection) {
+        access::serve(&self.access, bus);
+    }
+
+    /// The app the [`permission`](Self::permission) is about.
+    pub fn asker(&self) -> Option<String> {
+        let permissions = self.board.permissions.borrow();
+        let p = permissions.values().min_by_key(|p| p.id)?;
+        p.asker.clone()
+    }
+
+    /// Whether a portal's question is what the person sees.
+    pub fn access_on_screen(&self, there: bool) {
+        self.access.on_screen(there);
     }
 
     /// The compositor asks whether a program may have the shell's shortcuts, or no longer does.
