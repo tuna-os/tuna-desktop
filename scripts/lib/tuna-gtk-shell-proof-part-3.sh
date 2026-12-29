@@ -2932,12 +2932,25 @@ pass G-SCROLL-MINIMAP "while Super is held after a step along the strip, a minim
 # Workspaces are stacked vertically, niri's 300 units apart: 150 units hold
 # the slide half way. The rest of the travel then carries it over.
 swipe_half_way='((.position - .from_slot - 0.5) | . < 0.001 and . > -0.001)'
+# A column on the workspace below too, so that both have a focus mark.
+marks_order="$(column_order)"
+xdotool key super+ctrl+Page_Down
+cstate ".focused == $full_column and .active_workspace != $swipe_ws" "a column moved below" ||
+    fail G-SCROLL-SWIPE "Super+Ctrl+Page_Down did not move the focused column to the next workspace"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $swipe_ws and .focused != null and .workspace_slide.in_flight == null" "back above the moved column" ||
+    fail G-SCROLL-SWIPE "the workspace above the moved column was not restored"
+marks_upper="$(jq .focused "$CSTATE")"
+cstate '(.focus_marks | length) == 1 and .focus_marks[0].window == .focused' "one focus mark at rest" ||
+    fail G-SCROLL-SWIPE "at rest there is not one focus mark: $(jq -c .focus_marks "$CSTATE")"
 strip_swipe begin 0 0 41000
 strip_swipe update 0 -150 41010
 cstate ".workspace_slide.in_flight | .following and .axis == \"vertical\" and .target_dx == 0 and .target_dy != 0 and $swipe_half_way" "three fingers half way up" ||
     fail G-SCROLL-SWIPE "150 units up did not hold the vertical slide half way: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
 cstate '.focus_indicator == "paperwm" and .selection_rect[1] < .focused_rect[1] - 100 and .selection_rect[0] == .focused_rect[0]' "selection slides with its workspace" ||
     fail G-SCROLL-SWIPE "the PaperWM selection stayed behind the sliding workspace: $(jq -c '{selection_rect, focused_rect}' "$CSTATE")"
+cstate "(.focus_marks | map(.window) | sort) == ([$marks_upper, $full_column] | sort) and (.focus_marks | map(.rect[1]) | max - min) > 100" "both workspaces marked half way" ||
+    fail G-SCROLL-SWIPE "half way, the two workspaces' focus marks are not both drawn: $(jq -c .focus_marks "$CSTATE")"
 strip_swipe update 0 -90 41020
 strip_swipe end 0 0 41600
 cstate ".active_workspace != $swipe_ws and .session_mode == \"scroll\" and (.overview_open | not)" "three fingers up" ||
@@ -2947,6 +2960,21 @@ strip_swipe update 0 240 42010
 strip_swipe end 0 0 42600
 cstate ".active_workspace == $swipe_ws and (.overview_open | not)" "three fingers down" ||
     fail G-SCROLL-SWIPE "a three-finger down swipe did not return to the workspace"
+# Bring the column below back to its place.
+xdotool key ctrl+alt+Right
+cstate ".focused == $full_column and .active_workspace != $swipe_ws and .workspace_slide.in_flight == null" "on the moved column" ||
+    fail G-SCROLL-SWIPE "the moved column's workspace was not reached"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $full_column and .active_workspace == $swipe_ws" "moved column back" ||
+    fail G-SCROLL-SWIPE "Super+Ctrl+Page_Up did not bring the column back"
+xdotool key super+ctrl+Home
+cstate ".focused == $full_column and ${COLUMN_ORDER}[0] == $full_column" "returned column first" ||
+    fail G-SCROLL-SWIPE "the returned column did not move to the first place"
+restore_columns "$marks_order" ||
+    fail G-SCROLL-SWIPE "the columns did not return to $marks_order (now $(column_order))"
+for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
+full_column_from_end ||
+    fail G-SCROLL-SWIPE "focus did not return to column $full_column"
 # Four fingers keep GNOME's overview gesture.
 printf '{"phase":"begin","fingers":4,"time":43000,"sequence":%s}\n' "$((strip_swipe_sequence + 1))" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
 strip_swipe_sequence=$((strip_swipe_sequence + 1))
@@ -2958,7 +2986,7 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
     fail G-SCROLL-SWIPE "a four-finger up swipe did not open the overview in scroll mode"
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
-pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically, 300 units each, the selection sliding with its workspace; four fingers open the overview"
+pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically, 300 units each, the selection sliding with its workspace and the other workspace's focus mark sliding in beside it; four fingers open the overview"
 # Vertical workspace swipe release on workspace-switch-animation (#3540):
 # with 'spring', the release runs on the spring at the finger velocity
 # rather than GNOME's 100-400 ms ease; 'easing' keeps GNOME's release.
