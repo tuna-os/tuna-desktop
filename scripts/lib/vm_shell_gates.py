@@ -2323,6 +2323,16 @@ class ShellGates(Gates):
                 raise GateError(message)
             time.sleep(0.5)
 
+    def settled_or_current_settings_tree(self, predicate, message, timeout=20):
+        """Return settled Settings nodes, or `(current_nodes, message)` if the
+        predicate never settled before `timeout` so callers can diagnose."""
+        try:
+            return self.settled_settings_tree(predicate, message, timeout=timeout), None
+        except GateError as error:
+            if str(error) != message:
+                raise
+            return self.settings_tree(), str(error)
+
     def settings_updates(self):
         def release(evidence):
             evidence["released"] = self.updates("release")
@@ -2448,9 +2458,8 @@ class ShellGates(Gates):
         self.idle_desktop()
         self.online_accounts("settings")
         self.settings_focused()
-        nodes = self.settled_settings_tree(
-            lambda n: any(node.get("toplevel") == "Online Accounts" for node in n)
-            or len({node["name"] for node in n if node.get("name")} & SETTINGS_SIDEBAR) >= 6,
+        nodes, settle_problem = self.settled_or_current_settings_tree(
+            lambda n: has(n, "Connect an Account", toplevel="Online Accounts"),
             "Settings never showed a settled Online Accounts panel",
         )
         toplevels = list(dict.fromkeys(n["toplevel"] for n in nodes if n.get("toplevel")))
@@ -2474,6 +2483,8 @@ class ShellGates(Gates):
         problems.extend(self.managed_objects_problems(
             bus, "session", GOA_SERVICE, GOA_ACCOUNT_IFACE, "configured account object"
         ))
+        if not problems and settle_problem:
+            problems.append(settle_problem)
         if problems:
             raise GateError("; ".join(problems))
         self.frame("settings-online-accounts")
@@ -2493,9 +2504,8 @@ class ShellGates(Gates):
         self.idle_desktop()
         self.bluetooth("settings")
         self.settings_focused()
-        nodes = self.settled_settings_tree(
-            lambda n: any(node.get("toplevel") == "Bluetooth" for node in n)
-            or len({node["name"] for node in n if node.get("name")} & SETTINGS_SIDEBAR) >= 6,
+        nodes, settle_problem = self.settled_or_current_settings_tree(
+            lambda n: has(n, "No Bluetooth Found", toplevel="Bluetooth"),
             "Settings never showed a settled Bluetooth panel",
         )
         toplevels = list(dict.fromkeys(n["toplevel"] for n in nodes if n.get("toplevel")))
@@ -2522,6 +2532,8 @@ class ShellGates(Gates):
         problems.extend(self.managed_objects_problems(
             bus, "system", BLUEZ_SERVICE, BLUEZ_ADAPTER_IFACE, "Bluetooth adapter object"
         ))
+        if not problems and settle_problem:
+            problems.append(settle_problem)
         if problems:
             raise GateError("; ".join(problems))
         self.frame("settings-bluetooth")

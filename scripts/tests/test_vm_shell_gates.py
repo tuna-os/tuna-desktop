@@ -767,6 +767,7 @@ class World:
         self.osd_until = 0.0
         self.panel, self.wired, self.wired_saved = None, WIRED, None
         self.a11y_late_served = set()
+        self.goa_reads, self.bt_reads = 0, 0
         # The clicks on the Network panel's switch, a layout still to settle, and
         # the switch's own state when it is not the device's.
         self.clicks, self.late_layout, self.switch_shows = [], "network-late-layout" in self.quirks, None
@@ -1134,33 +1135,47 @@ class World:
         return [{**n, "toplevel": shown} for n in rows]
 
     def online_accounts_nodes(self):
+        self.goa_reads += 1
         sidebar = ["Network", "Bluetooth", "Displays", "Sound", "Power", "Online Accounts", "Keyboard",
                    "Printers", "Accessibility", "System"]
+        if "goa-late-sidebar-first" in self.quirks and self.goa_reads <= 2:
+            shown = "Network"
+            rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
+            return [{**n, "toplevel": shown} for n in rows]
         shown = "Network" if "goa-wrong-panel" in self.quirks else "Online Accounts"
         rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
-        if shown == "Online Accounts":
+        if shown == "Online Accounts" and not ("goa-late-content" in self.quirks and self.goa_reads <= 2):
             if "goa-online" not in self.quirks:
                 rows.append(node("label", "Offline \u2014 unable to connect accounts", 20))
             if "goa-your-accounts" in self.quirks:
                 rows.append(node("label", "Your Accounts", 20))
             if "goa-no-connect" not in self.quirks:
                 rows.append(node("label", "Connect an Account", 20))
+            if "goa-never-settles" in self.quirks:
+                rows.append(node("label", f"Loading {self.goa_reads % 2}", 20))
         if "goa-no-toplevel" in self.quirks:
             return rows
         return [{**n, "toplevel": shown} for n in rows]
 
     def bluetooth_nodes(self):
+        self.bt_reads += 1
         sidebar = ["Network", "Bluetooth", "Displays", "Sound", "Power", "Online Accounts", "Keyboard",
                    "Printers", "Accessibility", "System"]
+        if "bt-late-sidebar-first" in self.quirks and self.bt_reads <= 2:
+            shown = "Network"
+            rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
+            return [{**n, "toplevel": shown} for n in rows]
         shown = "Network" if "bt-wrong-panel" in self.quirks else "Bluetooth"
         rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
         if shown == "Bluetooth":
             rows.append({**node("switch", "Enable", 15), "checked": False})
-            if "bt-no-banner" in self.quirks:
+            if "bt-no-banner" in self.quirks or ("bt-late-banner" in self.quirks and self.bt_reads <= 2):
                 rows.append(node("label", "Bluetooth Turned Off", 20))
             else:
                 rows.append(node("label", "No Bluetooth Found", 20))
                 rows.append(node("label", "Plug in a dongle to use Bluetooth", 20))
+            if "bt-never-settles" in self.quirks:
+                rows.append(node("label", f"Scanning {self.bt_reads % 2}", 20))
         if "bt-no-toplevel" in self.quirks:
             return rows
         return [{**n, "toplevel": shown} for n in rows]
@@ -3061,6 +3076,8 @@ class EndToEnd(unittest.TestCase):
         for quirks, offline, owned in (
                 ((), True, False),
                 (("settings-a11y-late",), True, False),
+                (("goa-late-content",), True, False),
+                (("goa-late-sidebar-first",), True, False),
                 (("goa-owned-empty",), True, True),
                 (("goa-online",), False, False)):
             with self.subTest(quirks):
@@ -3075,19 +3092,23 @@ class EndToEnd(unittest.TestCase):
                 self.assertIs(evidence["goa_bus"]["owned"], owned)
                 if "settings-a11y-late" in quirks:
                     self.assertIn("online-accounts", world.a11y_late_served)
+                if "goa-late-content" in quirks or "goa-late-sidebar-first" in quirks:
+                    self.assertGreaterEqual(world.goa_reads, 4)
 
     def test_settings_online_accounts_names_each_breakage(self):
         for quirk, message in (
-                ("goa-wrong-panel", "Settings showed 'Network', not 'Online Accounts'"),
-                ("goa-no-toplevel", "Settings showed no panel frame"),
-                ("goa-no-connect", "lacked 'Connect an Account'"),
-                ("goa-your-accounts", "showed 'Your Accounts'"),
-                ("goa-account-present", "org.gnome.OnlineAccounts has configured account object(s)"),
-                ("goa-bus-error", "org.gnome.OnlineAccounts GetManagedObjects failed"),
-                ("goa-truncated", "exceeded the 64-object bound"),
-                ("goa-missing-bus", "the session bus reading for org.gnome.OnlineAccounts is missing or malformed")):
+                (("goa-wrong-panel",), "Settings showed 'Network', not 'Online Accounts'"),
+                (("goa-no-toplevel",), "Settings showed no panel frame"),
+                (("goa-no-connect",), "lacked 'Connect an Account'"),
+                (("goa-your-accounts",), "showed 'Your Accounts'"),
+                (("goa-late-content", "goa-your-accounts"), "showed 'Your Accounts'"),
+                (("goa-never-settles",), "Settings never showed a settled Online Accounts panel"),
+                (("goa-account-present",), "org.gnome.OnlineAccounts has configured account object(s)"),
+                (("goa-bus-error",), "org.gnome.OnlineAccounts GetManagedObjects failed"),
+                (("goa-truncated",), "exceeded the 64-object bound"),
+                (("goa-missing-bus",), "the session bus reading for org.gnome.OnlineAccounts is missing or malformed")):
             with self.subTest(quirk):
-                _, result, evidence, dumps = self.settings_outcome("settings-online-accounts", quirk)
+                _, result, evidence, dumps = self.settings_outcome("settings-online-accounts", *quirk)
                 self.assertIs(result["passed"], False)
                 self.assertIn(message, result["detail"])
                 self.assertIn(message, evidence["failure"])
@@ -3099,6 +3120,8 @@ class EndToEnd(unittest.TestCase):
         for quirks, owned in (
                 ((), False),
                 (("settings-a11y-late",), False),
+                (("bt-late-banner",), False),
+                (("bt-late-sidebar-first",), False),
                 (("bt-owned-no-adapter",), True)):
             with self.subTest(quirks):
                 world, result, evidence, _ = self.settings_outcome("settings-bluetooth", *quirks)
@@ -3107,22 +3130,25 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn("no-adapter", result["detail"])
                 self.assertIn("no-adapter", evidence["disposition"])
                 self.assertEqual(evidence["shown_panel"], "Bluetooth")
-                self.assertIn("Plug in a dongle to use Bluetooth", evidence["subtitles"])
+                self.assertEqual(evidence["subtitles"], ["Plug in a dongle to use Bluetooth"])
                 self.assertEqual(evidence["switches"], [{"name": "Enable", "checked": False}])
                 self.assertIs(evidence["bluez_bus"]["owned"], owned)
                 if "settings-a11y-late" in quirks:
                     self.assertIn("bluetooth", world.a11y_late_served)
+                if "bt-late-banner" in quirks or "bt-late-sidebar-first" in quirks:
+                    self.assertGreaterEqual(world.bt_reads, 4)
 
     def test_settings_bluetooth_names_each_breakage(self):
         for quirk, message in (
-                ("bt-wrong-panel", "Settings showed 'Network', not 'Bluetooth'"),
-                ("bt-no-toplevel", "Settings showed no panel frame"),
-                ("bt-no-banner", "did not show 'No Bluetooth Found'"),
-                ("bt-adapter-present", "org.bluez has Bluetooth adapter object(s)"),
-                ("bt-bus-error", "org.bluez GetManagedObjects failed"),
-                ("bt-missing-bus", "the system bus reading for org.bluez is missing or malformed")):
+                (("bt-wrong-panel",), "Settings showed 'Network', not 'Bluetooth'"),
+                (("bt-no-toplevel",), "Settings showed no panel frame"),
+                (("bt-no-banner",), "did not show 'No Bluetooth Found'"),
+                (("bt-never-settles",), "Settings never showed a settled Bluetooth panel"),
+                (("bt-adapter-present",), "org.bluez has Bluetooth adapter object(s)"),
+                (("bt-bus-error",), "org.bluez GetManagedObjects failed"),
+                (("bt-missing-bus",), "the system bus reading for org.bluez is missing or malformed")):
             with self.subTest(quirk):
-                _, result, evidence, dumps = self.settings_outcome("settings-bluetooth", quirk)
+                _, result, evidence, dumps = self.settings_outcome("settings-bluetooth", *quirk)
                 self.assertIs(result["passed"], False)
                 self.assertIn(message, result["detail"])
                 self.assertIn(message, evidence["failure"])
