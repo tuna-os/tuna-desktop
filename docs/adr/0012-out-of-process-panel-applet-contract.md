@@ -143,7 +143,7 @@ the same bounded data and a real process boundary.
   the IME restart policy (`crates/compositor/src/ime.rs`). Tuning
   belongs to implementation and is recorded in this ADR.
 - A crash, protocol violation, oversized frame, missed heartbeat
-  (5 seconds), or a surface outside its rectangle counts as one failure.
+  (30 seconds), or a surface outside its rectangle counts as one failure.
 - A crash removes only that applet's slot; bar layout closes the gap.
   When the budget is spent the applet is disabled for the session with a
   user-visible diagnostic and a manual Restart action. The shell and the
@@ -225,7 +225,8 @@ in these ways:
   authenticate.
 - Frames carry JSON rather than postcard, limited to 64 KiB.
 - The restart budget is 3 restarts in 60 s, with backoff of 1, 2 and
-  4 s. The heartbeat is a ping every 5 s.
+  4 s. The heartbeat is a ping every 30 s (5 s until #1542: it woke the
+  shell and every extension).
 - v1 adds Quick Settings toggles, notifications and tray-item
   superseding as capabilities.
 
