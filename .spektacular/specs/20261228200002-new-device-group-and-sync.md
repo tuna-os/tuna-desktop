@@ -7,9 +7,9 @@ document_status: draft
 
 ## Overview
 
-Part of epic [#3569](https://github.com/tuna-os/tuna-desktop/issues/3569). This spec covers the **device identity and sync layer**: what happens after a new device has been paired. iroh and the QR code make the first connection. From then on the person's devices form a **device group** on p2panda. The group records which devices are the person's, removes lost ones, keeps the setup list (accounts, apps, settings, Wi-Fi) in step, and lets an old device hand its configuration and logins to a new one.
+Part of epic [#3569](https://github.com/tuna-os/tuna-desktop/issues/3569). This spec covers the **device identity and sync layer**: what happens after a new device has been paired. iroh and the QR code make the first connection. From then on the person's devices form a **device group** on p2panda. The group records which devices are the person's, removes lost ones, and keeps the setup list (accounts, apps, settings, Wi-Fi) in step.
 
-The owner's requirement (2026-12-28) is that **the old device, a phone or a laptop, transfers all configuration and logins to the new one**. This spec meets it: every login the old device can legitimately provide ends up working on the new device without retyping, and every item that cannot is named. "Transfer" does not always mean "copy the same token" (see [Logins](#logins-how-each-kind-reaches-the-new-device)).
+The owner decided on 2026-12-28 on two modes. **Replace this machine** moves login sessions to the new computer and wipes them from the old one. **Add a device** copies no sessions: each device gets its own logins. Both are defined in the [sign-ins spec](20261228200003-new-device-sign-ins.md). **The group never carries or syncs a login**: Replace moves them once, over the pairing's direct channel, without depending on p2panda.
 
 Pairing, network bring-up, tailnet enrolment and the per-service sign-in screens are other parts of the epic. This spec defines only what they can rely on from the group.
 
@@ -18,7 +18,7 @@ Pairing, network bring-up, tailnet enrolment and the per-service sign-in screens
 1. **Give every device its own key.** Do not use one shared identity key as the device identity.
 2. **Keep the existing person identity** (`tuna-identityd`'s p2panda key, bound to the Matrix ID) for "who is this person" towards other people. It does not decide which devices are in the group.
 3. **Use p2panda for membership and for the shared, non-secret records**, over iroh.
-4. **Never put secrets in the replicated log.** The log holds a reference. The secret moves directly between two current members, sealed to the receiver.
+4. **Never put secrets in the replicated log.** The log holds a reference. The only secret a member requests from another is a Wi-Fi password, sent directly and sealed to the receiver.
 5. **Matrix secret storage is a recovery aid**, not the sync layer.
 6. **Gate the choice of `p2panda-spaces` on a measurement** (slice 1). The fallback is `p2panda-auth` plus `p2panda-encryption` directly.
 
@@ -29,7 +29,7 @@ Pairing, network bring-up, tailnet enrolment and the per-service sign-in screens
 | Removing a lost device | Impossible without replacing the person's identity everywhere | Remove one member; the others carry on |
 | Telling devices apart | Cannot: they are the same author, the same network node | Each change is signed by the device that made it |
 | Transport and logs | One key is at once the iroh node ID, the log author and the group actor in p2panda ([`credentials.rs`](https://github.com/p2panda/p2panda/blob/main/p2panda/src/credentials.rs)), so two devices sharing it would collide on both (inference, not tested) | Matches p2panda's model; nested groups are its documented multi-device pattern ([spaces README](https://github.com/p2panda/p2panda/blob/main/p2panda-spaces/README.md)) |
-| Private keys moving | The seed is copied to every new machine | Never moves. Matches the epic principle |
+| Private keys moving | The seed is copied to every new machine | A device key never moves, not even in Replace |
 | Work needed | None: it is today's behaviour | A new group, enrolment, removal and recovery |
 
 The gtk-office-suite spike reached the same point: with p2panda, "a key is a device" ([RFC-0007](https://github.com/tuna-os/gtk-office-suite/blob/main/docs/rfc/0007-p2panda-messaging.md)).
@@ -75,7 +75,7 @@ The gtk-office-suite spike reached the same point: with p2panda, "a key is a dev
 | Item | In the replicated records | Secret part |
 |---|---|---|
 | Devices | Name, type, added when and by which device, last seen | none |
-| Online accounts | Provider, address, server, enabled features | tokens and passwords |
+| Online accounts | Provider, address, server, enabled features | none synced |
 | Apps | Flatpak app ID, remote, branch, installed or removed | app data: not synced |
 | Settings | An explicit allowlist of GSettings keys. Machine-specific keys (displays, input hardware, power) are excluded | none allowed |
 | Wi-Fi | SSID, security type, autoconnect | PSK or enterprise password |
@@ -89,27 +89,20 @@ Records are last-writer-wins per item, with deletions kept as markers. The perso
 - A member that needs it asks another member over a direct, authenticated iroh stream. The sender checks that the requester is a **current** member in its own state, seals the secret to that device (HPKE, as tuna-remote does), and sends it once. The relay sees only encrypted traffic.
 - The receiver stores it in its own keyring or in NetworkManager, never in the p2panda store.
 - A secret that is deleted or changed is not left behind in an append-only history.
-- A device can be marked "keep a copy of passwords", so that a phone can act as the old device when the laptop is gone. It is off until the person turns it on.
+- This channel carries Wi-Fi passwords only. A phone member keeps those it was sent, so it can set up a computer when the laptop is gone.
 - The p2panda store holds key material without at-rest encryption, so it lives in a directory readable only by its service, and the private device key is kept in the keyring rather than the database. **Not verified:** that the `Node` API allows this without persisting the key in the store.
 
-### Logins: how each kind reaches the new device
+### Logins
 
-| Kind | Examples | How | Revocable alone |
-|---|---|---|---|
-| Fresh session approved from the old device | Matrix (QR sign-in, [MSC4108](https://github.com/matrix-org/matrix-spec-proposals/pull/4108), in proposed final comment period), Nextcloud Login Flow v2, Tailscale, a new SSH key | New session or key on the new device; approved on the old one; nothing typed | Yes |
-| Reusable secret | Wi-Fi password, app passwords, IMAP password, keyring items | Copied as above | Only by changing the password |
-| Copy-only session | OAuth refresh tokens where no second sign-in can be approved, browser cookies, app session files | Copied only when the person ticks it, labelled "shared with your old device" | No, and a provider that rotates tokens may sign one device out |
-| Must not be copied | Device keys, Matrix crypto store, Tailscale node key, `machine-id`, passkeys or keys held in a TPM or security key | Never. Listed as "set up again", with the step to take | n/a |
+The group does not transfer them. In **Add**, the new device signs in itself, approved from an existing one; the account record only tells it what to offer. In **Replace**, the sessions move directly between the two computers, the person identity key with them.
 
-This departs from the epic principle "tokens are not copied" only in the third row. It is how "all logins" is met where no fresh sign-in exists, and needs the owner's confirmation (open question 1).
-
-**Limits of a phone as the old device.** An Android app cannot read other apps' logins, and we assume it cannot read saved Wi-Fi passwords (not verified). A phone can transfer what it holds as a group member and can approve fresh sign-ins. It cannot collect logins it never had.
+**Replace and membership.** The new computer joins with its own new key. After the release, the old computer is removed and the group key rotated; it deletes its device key in the wipe, and the new computer records the removal if the old one did not. No lost-device checklist is shown and **nothing is revoked at any service**: those sessions now live on the new computer.
 
 ### Adding, removing, losing, recovering
 
 - **Add.** Pairing over iroh exchanges the new device's member bundle; the old device adds it with Manage access; the new device reports each item as done, needs you, or cannot.
-- **Remove.** Any current device can remove another. Removal stops sync and secret requests from that key and rotates the group key. It does not erase what the device already has. The screen says so and lists what to change: Wi-Fi passwords, copied sessions, app passwords.
-- **Lost or stolen.** Removal, plus a checklist built from the records: revoke the Matrix device, remove the Tailscale node, delete its SSH key from servers, change the listed passwords. Offer to replace the person identity key and recovery key, because the lost device held the identity seed.
+- **Remove.** Any current device can remove another. Removal stops sync and secret requests from that key and rotates the group key. It does not erase what the device already has. The screen says so and lists what to change: Wi-Fi passwords.
+- **Lost or stolen.** Removal, plus a checklist built from the records: sign out its sessions (Matrix device, app passwords, browser sessions), remove the Tailscale node, delete its SSH key from servers, change the listed passwords. Offer to replace the person identity key and recovery key, because the lost device held the identity seed.
 - **A thief with an unlocked device** has Manage access and can try to remove the others. Under strong removal, two devices removing each other are both removed. The answer is **start a new group** from a trusted device and re-enrol the rest. Nothing in a serverless design lets one manager always win.
 - **All devices lost.** Restore the person identity from 4S, start a new group, sign in again. Optionally (open question 3) restore the non-secret setup list from an encrypted snapshot in Matrix account data.
 - **Long offline.** A device back after its pre-keys expired publishes new ones before it can be re-keyed (behaviour not verified).
@@ -136,12 +129,14 @@ A security review of this design and of the code that moves secrets is required 
   Each device makes its own key, which never leaves it.
 - [ ] **Person approval to join**
   A device joins only after a code is confirmed on both devices and the old device is unlocked, and never in the background.
-- [ ] **All configuration and logins offered**
-  A transfer offers every account, app, allowed setting, Wi-Fi network and login the old device holds, all selected by default except copy-only sessions, and lists exactly what will be sent.
+- [ ] **All configuration offered**
+  A new device is offered every account entry, app, allowed setting and Wi-Fi network in the group, all selected by default, with a list of what will be sent.
 - [ ] **A result for every item**
   The new device reports each item as done, needs an action, or cannot be transferred, with the reason. Nothing is silently skipped.
-- [ ] **Fresh sign-in where possible**
-  A new session or key is made wherever the service allows approval from the old device.
+- [ ] **No login in the group**
+  No token, cookie, app password, login keyring item or private key is ever sent or synced through the group.
+- [ ] **Replace retires the old member**
+  After a move, the old computer is out of the group and no service session has been revoked.
 - [ ] **Secrets outside the log**
   No password, token or private key is ever written to the replicated log, a profile field or any log file.
 - [ ] **Secrets only between current members**
@@ -171,7 +166,8 @@ Tests run on two or three disposable VMs, plus an Android emulator or device for
 
 - [ ] **Join** Device B joins A's group after code confirmation; with a wrong code or no approval it receives no record.
 - [ ] **Distinct keys** A and B have different keys, and B's private key appears nowhere on A or in traffic captured in the clear inside the test.
-- [ ] **Transfer report** With a seeded account list, three apps, ten settings, two Wi-Fi networks, one app password, one Matrix account and one copy-only session, B ends with each item present and working or listed as needing an action.
+- [ ] **Transfer report** With a seeded account list, three apps, ten settings and two Wi-Fi networks, B ends with each item present or listed as needing an action.
+- [ ] **Replace membership** After a move from A to B, A receives no later record and test servers show no revocation.
 - [ ] **No secrets at rest in the log** After the transfer, a search of every group database and service log for the seeded secret values finds nothing.
 - [ ] **Sync after offline** A setting and an app changed on A while B is off appear on B within 30 s of B coming back on the same network.
 - [ ] **Removal** After A removes B, later records and secrets do not reach B, including after B restarts and reconnects.
@@ -197,11 +193,11 @@ Non-binding direction.
 
 1. **Spike and ADR.** Three nodes with the 0.8.3 `Node` API: add, remove, concurrent removal, catch-up time and bytes at 100, 500 and 2,000 changes, key storage, and an `aarch64-linux-android` build. Go or no-go on spaces.
 2. **Laptop-to-laptop group.** Device key, join over the iroh pairing, account and app lists, device list.
-3. **Secret channel.** Direct sealed transfer; Wi-Fi and keyring items; security review.
+3. **Secret channel.** Direct sealed transfer of Wi-Fi passwords; security review.
 4. **Settings and ongoing sync.** Allowlist, per-category switches, offline merge.
 5. **Removal and recovery.** Remove, lost-device checklist, new group, identity key replacement.
-6. **All logins.** Per-service fresh sign-in (with the epic's Matrix, Nextcloud, Tailscale slices), then copy-only sessions if confirmed.
-7. **Phone as a member.** Android binding, approve, keep a copy of passwords.
+6. **Replace membership.** Retire the old member after a move (sign-ins spec).
+7. **Phone as a member.** Android binding, approve, keep Wi-Fi passwords.
 8. **App keys across devices** (with ADR 0033), and the optional 4S snapshot.
 
 ## Success Metrics
@@ -214,7 +210,7 @@ Non-binding direction.
 ## Non-Goals
 
 - Pairing UI, network bring-up, tailnet enrolment and the Android app's design.
-- Copying home directory files, documents or app data. It may be a separate spec (open question 4).
+- Moving or syncing logins, files or app data. Replace is in the sign-ins spec.
 - Sharing a group with other people; document collaboration; chat.
 - A hosted relay or store-and-forward node.
 - Remote wipe of a removed device.
@@ -222,11 +218,10 @@ Non-binding direction.
 
 ## Open Questions
 
-1. **Owner:** may copy-only sessions (browser cookies, OAuth refresh tokens) be copied, ticked by hand? "All logins" needs it; the epic principle forbids it. This spec assumes yes, off by default.
+1. Should app passwords and IMAP passwords sync between devices that both stay in use? They are not sessions, but Add copies none; this spec does not sync them.
 2. Should the person identity key stop being present on every device once the group exists, so that losing a device does not expose it? It would change how `tuna-identityd` and pairing sign.
 3. Should a non-secret setup snapshot go into Matrix account data under 4S for total loss? Size limits are not verified.
-4. Does "all config" include app data (`~/.config`, `~/.var/app`)? Flatpak apps using the Secret portal encrypt with a per-app secret, which would have to move with them (not verified).
+4. After Add, should app config (`~/.config`, not sign-ins) stay in step beyond the settings allowlist?
 5. Is a phone that cannot run p2panda acceptable in the first release as a broker only?
 6. Should an always-on home machine be a member, to cover devices that are never online together?
-7. Which browsers and apps count for "logins"? Each needs its own exporter; none has been surveyed.
-8. Ask p2panda upstream about orderer pruning for spaces, and an audit date. An audit by Radically Open Security was described as pending in [February 2025](https://p2panda.org/2025/02/24/group-encryption.html); we found no report.
+7. Ask p2panda upstream about orderer pruning for spaces, and an audit date. An audit by Radically Open Security was described as pending in [February 2025](https://p2panda.org/2025/02/24/group-encryption.html); we found no report.

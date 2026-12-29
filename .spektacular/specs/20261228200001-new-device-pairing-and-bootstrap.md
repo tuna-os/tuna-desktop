@@ -16,8 +16,17 @@ A person scans a QR code and their new computer is paired with their old device 
 Android phone or an existing laptop), gets a network, joins their tailnet and is ready
 to receive their configuration and sign-ins. It replaces retyping Wi-Fi passwords,
 pairing codes and long URLs on a fresh machine. The old device is the source and the
-approver; "logins" arrive as new sign-ins that the person approves, not as copied
-tokens (an epic principle).
+approver.
+
+The owner decided on 2026-12-28 on two modes, chosen on the new device:
+
+- **Replace this machine** (computer to computer): login sessions move to the new
+  computer and are then wiped from the old one. The phone only introduces and notifies.
+- **Add a device** (both stay in use): no sessions are copied; each sign-in is new and
+  approved on the old device.
+
+The [sign-ins spec](20261228200003-new-device-sign-ins.md) defines both, including the
+Replace handover. This spec gives them the same pairing and channel.
 
 ## Roles and who scans what
 
@@ -51,7 +60,10 @@ phone alone it is one scan.
 ## Threat model
 
 Assets: the setup list (accounts, servers, apps), Wi-Fi passwords, the owner's ability
-to approve sign-ins and tailnet devices, and the integrity of the new device.
+to approve sign-ins and tailnet devices, the integrity of the new device and, in
+Replace, **every session and key on the old computer**. Tricking the owner into moving
+those to an attacker's machine is covered in the
+[sign-ins spec](20261228200003-new-device-sign-ins.md#tricking-someone-into-moving-everything).
 
 | Attacker | Must be guaranteed | Not covered |
 |---|---|---|
@@ -197,9 +209,12 @@ Platform facts the app must meet:
 - [ ] **Local only**
   Pairing uses the local link or the setup AP, and no relay, lookup or cloud service.
 - [ ] **Nothing sent without a list and an unlock**
-  The source shows every item, lets the person untick it, and requires a fresh unlock.
+  The source shows what will be sent, lets the person leave items out, and requires a
+  fresh unlock.
 - [ ] **Nothing applied silently**
-  The new device shows what it was offered and applies it only after confirmation there.
+  In Add, the new device shows what it was offered and applies it only after confirmation
+  there. In Replace there is one confirmation, on the old computer; the new one has
+  already chosen Replace, takes the check code and names the computer it receives from.
 - [ ] **Get online**
   A person can get the new device online by each recommended way above, and can always
   type the password instead.
@@ -215,8 +230,11 @@ Platform facts the app must meet:
 ## Constraints
 
 - No code that moves a secret merges before an ADR and its security review.
-- Epic principles: fresh sign-ins, new keys rather than moved keys, biometric unlock,
-  an explicit list, no background operation.
+- Epic principles: biometric or password unlock, an explicit list, no background
+  operation. In Add, fresh sign-ins and new keys; Replace moves them, per the owner's
+  decision.
+- Replace accepts peers only on a directly connected link, never a tunnel or routed
+  address.
 - The app stores no tailnet, Matrix, Nextcloud or Google credential.
 - No new cryptographic primitive. CPace crates stay pinned as ADR 0023 has them.
 - The QR is read only by the app's or desktop's own scanner; no deep link or intent
@@ -242,8 +260,8 @@ Platform facts the app must meet:
   A capture shows no relay, lookup or gateway-mapping traffic, and no identifying
   material in mDNS.
 - [ ] **Consent**
-  Cancelling the unlock sends nothing; unticked items never leave the source; declining
-  on the new device changes nothing.
+  Cancelling the unlock sends nothing; items left out never leave the source; in Add,
+  declining on the new device changes nothing.
 - [ ] **Network bootstrap**
   An offline VM or laptop gets online by typing, by Wi-Fi QR and (slice 4) by setup AP,
   which is gone afterwards in success and failure cases.
@@ -298,16 +316,14 @@ Platform facts the app must meet:
 
 ## Non-Goals
 
-- Matrix, Nextcloud, Google and SSH sign-ins (other parts of #3569).
+- Matrix, Nextcloud, Google and SSH sign-ins, and the Replace handover (sign-ins spec).
 - Device keys, device groups and removal on p2panda.
-- Setup across the internet, iPhone, or app and data backup.
-- Copying tokens, cookies, keyrings or private keys.
+- Setup across the internet, iPhone, or backup.
 
 ## Open questions
 
-1. **"Transfers all my config and logins."** This spec reads it as: configuration is
-   copied, logins are re-made and approved. Is that enough for the owner, given that
-   some services will still ask for a sign-in?
+1. Replace moves far more data than a setup list. Is Wi-Fi fast enough, or should the
+   screen suggest a cable? *(not measured)*
 2. Is a 4-to-6 digit typed check code acceptable friction, or is "these match" enough?
 3. Should a BLE proximity check be added, against a phisher on the same network?
 4. Does AP mode, and switching back, work on the laptops Tuna targets?
