@@ -133,7 +133,7 @@ and plans under `.spektacular/` are historical records, not current state
   (#3289). Not filed yet.
 - [upstream-reports/taildrive-lists-peers-that-cannot-share.md](upstream-reports/taildrive-lists-peers-that-cannot-share.md)
   — why Tailnet files lists a phone that fails with "Not Found" (#3599).
-  Not filed yet.
+  Filed as [tailscale/tailscale#23481](https://github.com/tailscale/tailscale/issues/23481).
 - [visual-capture-refresh.md](visual-capture-refresh.md) — how README and
   walkthrough media are produced and refreshed.
 - [visual-capture-matrix.md](visual-capture-matrix.md) — which frame
