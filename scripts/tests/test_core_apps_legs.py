@@ -1154,6 +1154,16 @@ class Workflow(unittest.TestCase):
         self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
         self.assertNotIn('${{', step['run'])
 
+    def test_ci_lanes_guide_names_the_sound_gates_dispatch_reports(self):
+        guide = (ROOT / 'docs/testing/ci-lanes.md').read_text()
+        section = guide[guide.index('To measure only the installed-VM sound gates'):
+                        guide.index('`check` is three jobs side by side')]
+        rows = self.jobs['sound-feedback-report']['strategy']['matrix']['include']
+        self.assertEqual(re.findall(r'`([a-z-]+)-report`', section), [row['report'] for row in rows])
+        for gate in vm_shell_gates.GATES:
+            if gate.startswith('V-SETTINGS-'):
+                self.assertIn(gate, section)
+
     def test_sound_feedback_report_names_its_artifact_after_the_verdict(self):
         job = self.jobs['sound-feedback-report']
         report = self.step(job, 'Report gate result')

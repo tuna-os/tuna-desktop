@@ -38,13 +38,12 @@ To measure only the installed-VM sound gates (V-SOUND-FEEDBACK,
 V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
 `gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
 `marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
-(`scripts/ci-select-lanes --sound-gates-only`), and the report jobs of the
-report-only gates (`settings-printer-add-report`, `settings-updates-report`,
-`settings-sharing-report`, `settings-online-accounts-report` and
-`settings-bluetooth-report`). V-SETTINGS-USERS, which changes
-the user's Full Name in GNOME Settings, and V-SETTINGS-NETWORK, which switches
-the wired connection there, are blocking gates with no report job: they run in
-the `marlin-vm` leg, and a failure there fails the leg.
+(`scripts/ci-select-lanes --sound-gates-only`), and the report job of the one
+report-only gate (`settings-bluetooth-report`). V-SETTINGS-USERS,
+V-SETTINGS-REGION, V-SETTINGS-PRINTER-ADD, V-SETTINGS-UPDATES,
+V-SETTINGS-SHARING, V-SETTINGS-ONLINE-ACCOUNTS and V-SETTINGS-NETWORK are
+blocking gates with no report job: they run in the `marlin-vm` leg, and a
+failure there fails the leg.
 The four sound gates are blocking: their results show in the `marlin-vm` job
 itself. In this dispatch only, a report whose gate did not
 pass fails, and its log ends with the evidence and the verdict line. It is a
