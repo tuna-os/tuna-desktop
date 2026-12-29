@@ -1136,12 +1136,6 @@ mod remote_touch_slot_tests {
     }
 }
 
-struct PendingScreenshotReply {
-    deadline: Duration,
-    reply: std::sync::mpsc::Sender<Option<std::path::PathBuf>>,
-    saved: Option<std::path::PathBuf>,
-}
-
 enum UnlockEvent {
     Pending,
     Finished(bool),
@@ -1261,7 +1255,7 @@ pub struct Runtime {
     /// keyboard's popups, the login screen's), drawn over the layer they
     /// hang off.
     menu_close: crate::menu_close::MenuClose,
-    screenshot_replies: Vec<PendingScreenshotReply>,
+    screenshot_replies: Vec<crate::screenshot::PendingReply>,
     /// Worker threads (idle watches, Orca, wallpaper, Night Light, IME,
     /// X11 icons, PAM, logind) ping the loop through this (#503).
     wake: crate::wake::Wake,
@@ -1731,6 +1725,167 @@ impl Drop for Runtime {
 /// for the trace but never lets it unlock.
 fn unlock_outcome(authenticated: bool, denied: bool) -> (bool, bool) {
     (authenticated, authenticated && !denied)
+}
+
+/// Resting overview layout on the primary output for `state`/`manager`
+/// without borrowing all of `Runtime` (#499).
+fn overview_base_for(
+    state: &State,
+    manager: &WindowManager,
+    input_settings: &tuna_shell_control::InputSettings,
+    overview_motion: &crate::overview::OverviewMotion,
+    overview_app_grid: bool,
+) -> crate::overview::OverviewLayout {
+    let size = state.primary_size();
+    let output = Rectangle::new((0, 0).into(), size);
+    let model = manager.model();
+    let windows = manager.overview_windows();
+    let dynamic = model.fixed_workspace_count().is_none();
+    let rtl = input_settings.right_to_left;
+    let arrangement = crate::overview::Arrangement::of(manager.session_mode(), rtl);
+    let top = crate::windows::WORK_AREA_TOP;
+    let shown = model.workspaces();
+    overview_motion.resting(
+        model.active_workspace(),
+        overview_app_grid,
+        |workspace, app_grid| {
+            if app_grid {
+                // The app grid leaves room for one row of cards, so
+                // scroll mode keeps GNOME's there.
+                crate::overview::app_grid_layout_directed(
+                    output, top, shown, workspace, &windows, dynamic, rtl,
+                )
+            } else {
+                crate::overview::layout_directed(
+                    output,
+                    top,
+                    shown,
+                    workspace,
+                    &windows,
+                    dynamic,
+                    arrangement,
+                )
+            }
+        },
+    )
+}
+
+/// Whether the overview is open, settled, and showing the window picker so
+/// preview chrome can be published to the shell (#499).
+fn overview_preview_base_ready(
+    control: &ControlHub,
+    overview_motion: &crate::overview::OverviewMotion,
+    overview_search: bool,
+    overview_app_grid: bool,
+) -> bool {
+    control.overview_open()
+        && overview_motion.progress() >= 1.0
+        && !overview_search
+        && !overview_app_grid
+}
+
+/// Publish overview preview geometry, hovered window, and window-drag
+/// state into `control` (#499).
+fn publish_overview_previews_into(
+    control: &mut ControlHub,
+    overview_motion: &crate::overview::OverviewMotion,
+    base: Option<crate::overview::OverviewLayout>,
+    dragged: Option<(u64, Point<f64, Logical>)>,
+    pointer: Point<f64, Logical>,
+) {
+    let (previews, hovered) = if let Some(mut scene) = base {
+        match dragged {
+            Some((id, _)) => scene.previews.retain(|p| p.id != id),
+            // The preview the drawn scene hovers keeps its hover
+            // while the pointer is on its close button, and while
+            // its leave delay runs.
+            None => overview_motion.grow_published(&mut scene, pointer),
+        }
+        let list: Vec<tuna_shell_control::PreviewInfo> = scene
+            .previews
+            .iter()
+            .filter(|p| p.active)
+            .map(|p| tuna_shell_control::PreviewInfo {
+                window: p.id,
+                x: p.rect.loc.x,
+                y: p.rect.loc.y,
+                width: p.rect.size.w,
+                height: p.rect.size.h,
+            })
+            .collect();
+        (list, scene.hovered)
+    } else {
+        (Vec::new(), None)
+    };
+    control.set_overview_previews(previews, hovered);
+    // The dash fades while a preview is dragged (GNOME's window-drag),
+    // and, for a drop that changes nothing, until its 750 ms revert
+    // ends: `_onWindowDragEnd` runs when that transition completes.
+    control.set_overview_window_drag(
+        control.overview_open() && overview_motion.window_drag(dragged.is_some()),
+    );
+}
+
+/// Publish overview preview geometry, hovered window, and window-drag
+/// state into `control` when the overview picker is settled and visible
+/// (#499).
+fn publish_overview_previews_when_ready(
+    control: &mut ControlHub,
+    overview_motion: &crate::overview::OverviewMotion,
+    overview_search: bool,
+    overview_app_grid: bool,
+    build_base: impl FnOnce() -> crate::overview::OverviewLayout,
+    dragged: Option<(u64, Point<f64, Logical>)>,
+    pointer: Point<f64, Logical>,
+) {
+    let base =
+        overview_preview_base_ready(control, overview_motion, overview_search, overview_app_grid)
+            .then(build_base);
+    publish_overview_previews_into(control, overview_motion, base, dragged, pointer);
+}
+
+/// Whether a 750 ms drag revert finished during the just-completed render
+/// step so `Runtime::tick` must republish previews and state before flushing
+/// (#499).
+fn revert_just_ended(
+    was_reverting: bool,
+    overview_motion: &crate::overview::OverviewMotion,
+) -> bool {
+    was_reverting && !overview_motion.reverting()
+}
+
+/// Which overview surfaces are showing: the search field and the app grid.
+struct OverviewShown {
+    search: bool,
+    app_grid: bool,
+}
+
+/// Post-render revert-completion republish shared between [`Runtime::tick`]
+/// and unit tests: when a 750 ms drag revert ends during the render step,
+/// recompute readiness, republish overview previews and window-drag state into
+/// `control`, and return `true` so the caller publishes compositor state (#499).
+fn republish_after_overview_revert_into(
+    was_reverting: bool,
+    control: &mut ControlHub,
+    overview_motion: &crate::overview::OverviewMotion,
+    shown: OverviewShown,
+    build_base: impl FnOnce() -> crate::overview::OverviewLayout,
+    dragged: Option<(u64, Point<f64, Logical>)>,
+    pointer: Point<f64, Logical>,
+) -> bool {
+    if !revert_just_ended(was_reverting, overview_motion) {
+        return false;
+    }
+    publish_overview_previews_when_ready(
+        control,
+        overview_motion,
+        shown.search,
+        shown.app_grid,
+        build_base,
+        dragged,
+        pointer,
+    );
+    true
 }
 
 /// A presented nested frame: its repaint region, cost, and cursor surface.
@@ -2293,29 +2448,83 @@ impl Runtime {
                                 let _ = reply.send(None);
                                 return;
                             }
-                            let saved = if window {
-                                rt.capture_window(&filename)
+                            let job = if window {
+                                rt.render_window_shot(&filename)
                             } else {
-                                rt.capture(&filename)
+                                rt.render_shot(&filename)
                             };
-                            let deadline = (flash && saved.is_some())
+                            let deadline = (flash && job.is_some())
                                 .then(|| rt.start_screenshot_flash(window))
                                 .flatten();
-                            if let Some(deadline) = deadline {
-                                rt.screenshot_replies.push(PendingScreenshotReply {
+                            let Some(job) = job else {
+                                let _ = reply.send(None);
+                                return;
+                            };
+                            let (saved_sender, saved) = std::sync::mpsc::channel();
+                            let (reply_now, reply_at_deadline) = match deadline {
+                                Some(_) => (None, Some(reply)),
+                                None => (Some(reply), None),
+                            };
+                            let path = job.path.clone();
+                            crate::screenshot::save_in_background(
+                                vec![(path, vec![job])],
+                                move |saved| {
+                                    let path = saved
+                                        .into_iter()
+                                        .find_map(|(path, flags)| flags[0].then_some(path));
+                                    if let Some(path) = &path {
+                                        eprintln!(
+                                            "tuna-compositor: screenshot saved to {}",
+                                            path.display()
+                                        );
+                                    }
+                                    match reply_now {
+                                        Some(reply) => {
+                                            let _ = reply.send(path);
+                                        }
+                                        None => {
+                                            let _ = saved_sender.send(path);
+                                        }
+                                    }
+                                },
+                            );
+                            if let (Some(deadline), Some(reply)) = (deadline, reply_at_deadline) {
+                                rt.screenshot_replies.push(crate::screenshot::PendingReply {
                                     deadline,
                                     reply,
                                     saved,
                                 });
-                            } else {
-                                let _ = reply.send(saved);
                             }
                         }
                         calloop::channel::Event::Msg(Request::Windows { directory, reply }) => {
-                            let _ = reply.send(rt.capture_selector_windows(&directory));
+                            let (shots, jobs): (Vec<_>, Vec<_>) =
+                                rt.render_selector_windows(&directory).into_iter().unzip();
+                            let items = shots
+                                .into_iter()
+                                .zip(jobs.into_iter().map(|job| vec![job]))
+                                .collect();
+                            crate::screenshot::save_in_background(items, move |saved| {
+                                let shots = saved
+                                    .into_iter()
+                                    .filter_map(|(shot, flags)| flags[0].then_some(shot))
+                                    .collect();
+                                let _ = reply.send(shots);
+                            });
                         }
                         calloop::channel::Event::Msg(Request::Outputs { directory, reply }) => {
-                            let _ = reply.send(rt.capture_outputs(&directory));
+                            let items = rt.render_outputs(&directory);
+                            crate::screenshot::save_in_background(items, move |saved| {
+                                let shots = saved
+                                    .into_iter()
+                                    .filter_map(|(mut shot, flags)| {
+                                        if shot.pointer_path.is_some() && !flags[1] {
+                                            shot.pointer_path = None;
+                                        }
+                                        flags[0].then_some(shot)
+                                    })
+                                    .collect();
+                                let _ = reply.send(shots);
+                            });
                         }
                         calloop::channel::Event::Msg(Request::Flash { area, reply }) => {
                             let valid = !rt.is_locked()
@@ -4849,37 +5058,12 @@ impl Runtime {
     /// picker or the app grid, before any animation, or between them and
     /// between workspaces where a swipe draws it.
     fn overview_base(&self) -> crate::overview::OverviewLayout {
-        let size = self.state.primary_size();
-        let output = Rectangle::new((0, 0).into(), size);
-        let model = self.manager.model();
-        let windows = self.manager.overview_windows();
-        let dynamic = model.fixed_workspace_count().is_none();
-        let rtl = self.input_settings.right_to_left;
-        let arrangement = crate::overview::Arrangement::of(self.manager.session_mode(), rtl);
-        let top = crate::windows::WORK_AREA_TOP;
-        let shown = model.workspaces();
-        self.overview_motion.resting(
-            model.active_workspace(),
+        overview_base_for(
+            &self.state,
+            &self.manager,
+            &self.input_settings,
+            &self.overview_motion,
             self.overview_app_grid,
-            |workspace, app_grid| {
-                if app_grid {
-                    // The app grid leaves room for one row of cards, so
-                    // scroll mode keeps GNOME's there.
-                    crate::overview::app_grid_layout_directed(
-                        output, top, shown, workspace, &windows, dynamic, rtl,
-                    )
-                } else {
-                    crate::overview::layout_directed(
-                        output,
-                        top,
-                        shown,
-                        workspace,
-                        &windows,
-                        dynamic,
-                        arrangement,
-                    )
-                }
-            },
         )
     }
 
@@ -5742,10 +5926,12 @@ impl Runtime {
             output: (size.w, size.h),
             axis,
         };
+        let settings = self.manager.mode_animation_settings();
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
+        slide.set_switch_animation(settings.workspace_switch, settings.time);
         slide.begin_swipe(active, &workspaces, path, policy, time, now);
     }
 
@@ -5759,10 +5945,10 @@ impl Runtime {
     /// switches now so focus and input never wait for it.
     fn workspace_swipe_end(&mut self, time: u32, cancelled: bool) {
         let now = self.animation_clock.now();
-        let target = self
-            .manager
-            .workspace_slide_mut()
-            .end_swipe(cancelled, time, now);
+        let settings = self.manager.mode_animation_settings();
+        let slide = self.manager.workspace_slide_mut();
+        slide.set_switch_animation(settings.workspace_switch, settings.time);
+        let target = slide.end_swipe(cancelled, time, now);
         if let Some(target) = target {
             // The strip's snap points include GNOME's trailing empty
             // workspace, so the target always exists (#596).
@@ -5810,7 +5996,10 @@ impl Runtime {
     /// Render the primary output's current scene offscreen and save it
     /// as a PNG (`requested` when absolute, else GNOME's default path).
     /// Never while locked: nothing behind the lock may leave the session.
-    pub fn capture(&mut self, requested: &std::path::Path) -> Option<std::path::PathBuf> {
+    pub fn render_shot(
+        &mut self,
+        requested: &std::path::Path,
+    ) -> Option<crate::screenshot::PngJob> {
         if self.is_locked() {
             return None;
         }
@@ -5824,15 +6013,21 @@ impl Runtime {
             Ghosts::Omitted,
             &excluded,
         )?;
-        crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).ok()?;
-        eprintln!("tuna-compositor: screenshot saved to {}", path.display());
-        Some(path)
+        Some(crate::screenshot::PngJob {
+            path,
+            width: w as u32,
+            height: h as u32,
+            rgba,
+        })
     }
 
     /// Save the focused window alone as a PNG (GNOME's
     /// `ScreenshotWindow`): its visible geometry, popups included,
     /// client shadows left out. Never while locked.
-    pub fn capture_window(&mut self, requested: &std::path::Path) -> Option<std::path::PathBuf> {
+    pub fn render_window_shot(
+        &mut self,
+        requested: &std::path::Path,
+    ) -> Option<crate::screenshot::PngJob> {
         if self.is_locked() {
             return None;
         }
@@ -5848,12 +6043,12 @@ impl Runtime {
             smithay::backend::allocator::Fourcc::Abgr8888,
             None,
         )?;
-        crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).ok()?;
-        eprintln!(
-            "tuna-compositor: window screenshot saved to {}",
-            path.display()
-        );
-        Some(path)
+        Some(crate::screenshot::PngJob {
+            path,
+            width: w as u32,
+            height: h as u32,
+            rgba,
+        })
     }
 
     /// GNOME's screenshot window selector (screenshot.js
@@ -5862,10 +6057,10 @@ impl Runtime {
     /// at full size into `directory` and given its slot in its monitor's
     /// selector ([`crate::screenshot::selector_slots`]).
     /// Never while locked.
-    pub fn capture_selector_windows(
+    pub fn render_selector_windows(
         &mut self,
         directory: &std::path::Path,
-    ) -> Vec<crate::screenshot::WindowShot> {
+    ) -> Vec<(crate::screenshot::WindowShot, crate::screenshot::PngJob)> {
         if self.is_locked() || crate::screenshot::private_directory(directory).is_err() {
             return Vec::new();
         }
@@ -5916,10 +6111,13 @@ impl Runtime {
                 continue;
             };
             let path = directory.join(format!("window-{id}.png"));
-            if crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).is_err() {
-                continue;
-            }
-            shots.push(crate::screenshot::WindowShot {
+            let job = crate::screenshot::PngJob {
+                path: path.clone(),
+                width: w as u32,
+                height: h as u32,
+                rgba,
+            };
+            let shot = crate::screenshot::WindowShot {
                 id,
                 title,
                 focused: focused == Some(id),
@@ -5929,7 +6127,8 @@ impl Runtime {
                 height: rect.size.h,
                 output: names[output].clone(),
                 path,
-            });
+            };
+            shots.push((shot, job));
         }
         shots
     }
@@ -5942,10 +6141,13 @@ impl Runtime {
     /// rectangle and whether it is the primary. The output the pointer is
     /// on is also saved with the pointer drawn, for the UI's Show Pointer:
     /// the pointer as it was when the screen froze. Never while locked.
-    pub fn capture_outputs(
+    pub fn render_outputs(
         &mut self,
         directory: &std::path::Path,
-    ) -> Vec<crate::screenshot::OutputShot> {
+    ) -> Vec<(
+        crate::screenshot::OutputShot,
+        Vec<crate::screenshot::PngJob>,
+    )> {
         if self.is_locked() || crate::screenshot::private_directory(directory).is_err() {
             return Vec::new();
         }
@@ -5990,23 +6192,24 @@ impl Runtime {
                     Ghosts::Omitted,
                     &excluded,
                 )?;
-                let path = directory.join(file);
-                if crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).is_err() {
-                    // Nobody is told of a half-written picture.
-                    let _ = std::fs::remove_file(&path);
-                    return None;
-                }
-                Some(path)
+                Some(crate::screenshot::PngJob {
+                    path: directory.join(file),
+                    width: w as u32,
+                    height: h as u32,
+                    rgba,
+                })
             };
             // The pointer apart, as GNOME's stage screenshot keeps it: the
             // UI's Show Pointer picks between the two.
-            let Some(path) = picture(false, format!("output-{index}.png")) else {
+            let Some(job) = picture(false, format!("output-{index}.png")) else {
                 continue;
             };
-            let pointer_path = (pointer_on == Some(index))
+            let pointer_job = (pointer_on == Some(index))
                 .then(|| picture(true, format!("output-{index}-pointer.png")))
                 .flatten();
-            shots.push(crate::screenshot::OutputShot {
+            let path = job.path.clone();
+            let pointer_path = pointer_job.as_ref().map(|job| job.path.clone());
+            let shot = crate::screenshot::OutputShot {
                 primary: primary.as_deref() == Some(name.as_str()),
                 name,
                 x: loc.0,
@@ -6016,7 +6219,8 @@ impl Runtime {
                 scale,
                 path,
                 pointer_path,
-            });
+            };
+            shots.push((shot, std::iter::once(job).chain(pointer_job).collect()));
         }
         shots
     }
@@ -6889,6 +7093,38 @@ impl Runtime {
         }
     }
 
+    fn outputs_can_present(&self) -> bool {
+        let scanout = match &self.backend {
+            Backend::Winit(_) => true,
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => drm.scanout_ready(),
+        };
+        scanout && self.power_save.is_on()
+    }
+
+    fn scene_marks(
+        &mut self,
+        excluded: &std::collections::HashSet<u64>,
+    ) -> crate::cast_gate::SceneMarks {
+        let pointer = self.manager.pointer_pos();
+        let mut excluded: Vec<u64> = excluded.iter().copied().collect();
+        excluded.sort_unstable();
+        let (theme, size) = self.cursor.style();
+        let style = (theme.to_owned(), size);
+        crate::cast_gate::SceneMarks {
+            unpresentable: !self.outputs_can_present(),
+            presented: self.stats.frames,
+            commits: self.state.commit_count,
+            excluded,
+            pointer: Some(crate::cast_gate::PointerMark {
+                at: (pointer.x.to_bits(), pointer.y.to_bits()),
+                shown: self.session_pointer(),
+                style,
+            }),
+            cursor_animating: self.cursor.animating(self.animation_clock.now()),
+        }
+    }
+
     /// Screen-cast work for this tick (#61): start and stop casts the
     /// D-Bus side asked for, and feed every streaming cast a frame.
     fn screencast_tick(&mut self) {
@@ -6918,6 +7154,12 @@ impl Runtime {
                 }
             }
         }
+        let excluded = self.manager.capture_excluded();
+        let marks = if self.casts.is_empty() {
+            Default::default()
+        } else {
+            self.scene_marks(&excluded)
+        };
         let guard = self.cast_outputs.lock().ok();
         let outputs = guard.as_deref().map_or(&[][..], Vec::as_slice);
         // A cast window that closed or a recorded monitor that left the
@@ -6947,18 +7189,19 @@ impl Runtime {
             CastTarget,
             crate::screencast::CaptureFrame,
             CursorMode,
+            crate::cast_gate::SceneMarks,
         )> = self
             .casts
-            .iter()
+            .iter_mut()
             .enumerate()
             .filter_map(|(i, cast)| {
-                cast.wants_frame()
-                    .map(|size| (i, cast.target.clone(), size, cast.cursor_mode))
+                let marks = marks.for_cast(cast.cursor_mode != CursorMode::Hidden);
+                cast.wants_frame(&marks)
+                    .map(|size| (i, cast.target.clone(), size, cast.cursor_mode, marks))
             })
             .collect();
         drop(guard);
-        let excluded = self.manager.capture_excluded();
-        for (index, target, negotiated, cursor_mode) in wanted {
+        for (index, target, negotiated, cursor_mode, marks) in wanted {
             let embed = cursor_mode == CursorMode::Embedded;
             // The pointer for a metadata stream, taken with its frame.
             let metadata = cursor_mode == CursorMode::Metadata;
@@ -7054,7 +7297,7 @@ impl Runtime {
                 continue;
             };
             cast.frameless = false;
-            cast.send_frame(w, h, &bgrx, cursor.as_ref());
+            cast.send_frame(w, h, &bgrx, cursor.as_ref(), &marks);
         }
         #[cfg(feature = "drm")]
         if self.casts.is_empty() {
@@ -7983,48 +8226,26 @@ impl Runtime {
     /// icon, caption and close button (window picker only, not while
     /// search or the app grid covers it).
     fn publish_overview_previews(&mut self) {
-        let (previews, hovered) = if self.control.overview_open()
-            && self.overview_motion.progress() >= 1.0
-            && !self.overview_search
-            && !self.overview_app_grid
-        {
-            // The resting geometry, so the chrome moves once per change
-            // rather than every frame of a hover or layout tween.
-            let mut scene = self.overview_base();
-            match self.overview_dragged() {
-                Some((id, _)) => scene.previews.retain(|p| p.id != id),
-                // The preview the drawn scene hovers keeps its hover
-                // while the pointer is on its close button, and while
-                // its leave delay runs.
-                None => self
-                    .overview_motion
-                    .grow_published(&mut scene, self.manager.pointer_pos()),
-            }
-            let list: Vec<tuna_shell_control::PreviewInfo> = scene
-                .previews
-                .iter()
-                .filter(|p| p.active)
-                .map(|p| tuna_shell_control::PreviewInfo {
-                    window: p.id,
-                    x: p.rect.loc.x,
-                    y: p.rect.loc.y,
-                    width: p.rect.size.w,
-                    height: p.rect.size.h,
-                })
-                .collect();
-            (list, scene.hovered)
-        } else {
-            (Vec::new(), None)
-        };
-        self.control.set_overview_previews(previews, hovered);
-        // The dash fades while a preview is dragged (GNOME's window-drag),
-        // and, for a drop that changes nothing, until its 750 ms revert
-        // ends: `_onWindowDragEnd` runs when that transition completes.
-        self.control.set_overview_window_drag(
-            self.control.overview_open()
-                && self
-                    .overview_motion
-                    .window_drag(self.overview_dragged().is_some()),
+        // The resting geometry, so the chrome moves once per change
+        // rather than every frame of a hover or layout tween.
+        let dragged = self.overview_dragged();
+        let pointer = self.manager.pointer_pos();
+        publish_overview_previews_when_ready(
+            &mut self.control,
+            &self.overview_motion,
+            self.overview_search,
+            self.overview_app_grid,
+            || {
+                overview_base_for(
+                    &self.state,
+                    &self.manager,
+                    &self.input_settings,
+                    &self.overview_motion,
+                    self.overview_app_grid,
+                )
+            },
+            dragged,
+            pointer,
         );
     }
 
@@ -8443,7 +8664,7 @@ impl Runtime {
             }),
             "bell" => self.state.protocols.bell.visual_active(),
             "shell_swipe" => self.shell_swipe.active(),
-            "casts" => !self.casts.is_empty(),
+            "casts" => self.casts.iter().any(crate::screencast::Cast::overdue),
             // A running PAM worker publishes its terminal phase before
             // its wake; anything else is collected on the frame pace.
             "unlock_worker" => self
@@ -8621,6 +8842,10 @@ impl Runtime {
                 .and_then(ExtensionBroker::restart_at),
             // An owed frame held to the display rate (#1542).
             paced,
+            self.casts
+                .iter()
+                .filter_map(crate::screencast::Cast::next_keepalive)
+                .min(),
         ]
         .into_iter()
         .flatten()
@@ -9704,15 +9929,8 @@ impl Runtime {
         // Locking or disabling animations also ends pending feedback promptly.
         let now = self.animation_clock.now();
         let ended = self.is_locked() || !self.input_settings.motion.allows_fades();
-        let mut index = 0;
-        while index < self.screenshot_replies.len() {
-            if ended || now >= self.screenshot_replies[index].deadline {
-                let pending = self.screenshot_replies.swap_remove(index);
-                let _ = pending.reply.send(pending.saved);
-            } else {
-                index += 1;
-            }
-        }
+        self.screenshot_replies
+            .retain_mut(|pending| !pending.settle(now, ended));
         let primary = self.state.primary_size();
         self.manager.reconcile_dynamic_workspaces(
             self.overview_drag.is_some(),
@@ -9763,10 +9981,38 @@ impl Runtime {
         {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
+            let overview_was_reverting = self.overview_motion.reverting();
             self.render()?;
             // The state file says how this frame drew each blur, and the
             // loop may idle now.
             if std::mem::take(&mut self.blur_sources.changed) {
+                self.publish_state();
+            }
+            // Rendering steps `overview_motion`: once a 750 ms drag revert
+            // lands, publish the restored window-drag state and re-enabled
+            // hover to the shell before flushing this tick (#499).
+            let dragged = self.overview_dragged();
+            let pointer = self.manager.pointer_pos();
+            if republish_after_overview_revert_into(
+                overview_was_reverting,
+                &mut self.control,
+                &self.overview_motion,
+                OverviewShown {
+                    search: self.overview_search,
+                    app_grid: self.overview_app_grid,
+                },
+                || {
+                    overview_base_for(
+                        &self.state,
+                        &self.manager,
+                        &self.input_settings,
+                        &self.overview_motion,
+                        self.overview_app_grid,
+                    )
+                },
+                dragged,
+                pointer,
+            ) {
                 self.publish_state();
             }
             // Rendering stepped Mosaic's springs: the state file says where
@@ -10364,7 +10610,12 @@ impl Runtime {
                         );
                     }
                     self.manager.set_animation_settings(settings);
+                    let mode_settings = self.manager.mode_animation_settings();
+                    self.manager
+                        .workspace_slide_mut()
+                        .set_switch_animation(mode_settings.workspace_switch, mode_settings.time);
                     self.animation_keys = Some(keys);
+                    self.publish_state();
                 }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 let fingers = strip
@@ -10503,6 +10754,10 @@ impl Runtime {
                 self.manager.set_mosaic(raw.previous == LayoutMode::Mosaic);
             }
             self.manager.set_layout_mode(&mut self.state, raw.mode);
+            let mode_settings = self.manager.mode_animation_settings();
+            self.manager
+                .workspace_slide_mut()
+                .set_switch_animation(mode_settings.workspace_switch, mode_settings.time);
             self.active_at = now;
             self.publish_state();
         }
@@ -17649,6 +17904,277 @@ mod cursor_constraint_sync_tests {
         sync_shared(&shared, false, &manager, &comp.state, false);
         assert!(!shared.is_constrained());
         assert!(shared.apply_motion((5.0, 5.0).into()).is_some());
+    }
+}
+
+#[cfg(test)]
+mod overview_revert_publish_tests {
+    use super::{
+        overview_preview_base_ready, publish_overview_previews_when_ready,
+        republish_after_overview_revert_into, OverviewShown,
+    };
+    use crate::control::ControlHub;
+    use crate::overview::{
+        layout, OverviewCues, OverviewMotion, OverviewWindow, DRAG_SCALE_MS, REVERT_MS,
+    };
+    use crate::state::{StateModel, TokenStore};
+    use smithay::utils::{Point, Rectangle};
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use std::rc::Rc;
+    use std::time::Duration;
+    use tuna_shell_control::motion::MotionLevel;
+    use tuna_shell_control::{decode_frame, encode_frame, Message, MotionPolicy, CURRENT_VERSION};
+
+    fn write_msg(stream: &mut UnixStream, msg: &Message) {
+        stream.write_all(&encode_frame(msg)).unwrap();
+        stream.flush().unwrap();
+    }
+
+    fn read_msg(stream: &mut UnixStream) -> Message {
+        let mut prefix = [0u8; 4];
+        stream.read_exact(&mut prefix).unwrap();
+        let len = u32::from_le_bytes(prefix) as usize;
+        let mut body = vec![0u8; len];
+        stream.read_exact(&mut body).unwrap();
+        let mut frame = prefix.to_vec();
+        frame.extend_from_slice(&body);
+        match decode_frame(&frame).unwrap() {
+            Message::Features { .. } => read_msg(stream),
+            message => message,
+        }
+    }
+
+    fn drain_msgs(stream: &mut UnixStream) -> Vec<Message> {
+        stream.set_nonblocking(true).unwrap();
+        let mut out = Vec::new();
+        loop {
+            let mut prefix = [0u8; 4];
+            match stream.read_exact(&mut prefix) {
+                Ok(()) => {
+                    stream.set_nonblocking(false).unwrap();
+                    let len = u32::from_le_bytes(prefix) as usize;
+                    let mut body = vec![0u8; len];
+                    stream.read_exact(&mut body).unwrap();
+                    let mut frame = prefix.to_vec();
+                    frame.extend_from_slice(&body);
+                    out.push(decode_frame(&frame).unwrap());
+                    stream.set_nonblocking(true).unwrap();
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => panic!("unexpected read error: {e}"),
+            }
+        }
+        stream.set_nonblocking(false).unwrap();
+        out
+    }
+
+    #[test]
+    fn republish_after_overview_revert_into_updates_control_hub_and_requests_state_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket_path = dir.path().join("control.sock");
+        let mut model = StateModel::new();
+        let mut hub = ControlHub::bind(
+            socket_path.clone(),
+            Rc::new(TokenStore::new()),
+            crate::SEAT_NAME,
+        )
+        .unwrap();
+
+        let mut client = UnixStream::connect(&socket_path).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write_msg(
+            &mut client,
+            &Message::Hello {
+                version: CURRENT_VERSION,
+            },
+        );
+        for _ in 0..50 {
+            hub.poll(&mut model);
+            if hub.session_count() == 1 {
+                break;
+            }
+        }
+        assert_eq!(hub.session_count(), 1);
+        assert!(matches!(read_msg(&mut client), Message::Hello { .. }));
+        assert!(matches!(read_msg(&mut client), Message::Snapshot { .. }));
+        let _ = drain_msgs(&mut client);
+
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let win = |id, x| {
+            let geometry = Rectangle::new((x, 100).into(), (560, 420).into());
+            OverviewWindow {
+                id,
+                workspace: 0,
+                geometry,
+                origin: (0, 0).into(),
+                drawn: geometry,
+                shown: true,
+                depth: 0,
+            }
+        };
+        let windows = [win(1, 40), win(2, 660)];
+        let base = layout(output, 32, &[0], 0, &windows);
+        let p1 = base.previews[0].rect;
+        let p2 = base.previews[1].rect;
+        let start = Point::from((
+            f64::from(p1.loc.x) + f64::from(p1.size.w) / 2.0,
+            f64::from(p1.loc.y) + f64::from(p1.size.h) / 2.0,
+        ));
+        let over_two = Point::from((
+            f64::from(p2.loc.x) + f64::from(p2.size.w) / 2.0,
+            f64::from(p2.loc.y) + f64::from(p2.size.h) / 2.0,
+        ));
+
+        for policy in [
+            MotionPolicy::new(MotionLevel::Full, 1.0),
+            MotionPolicy::new(MotionLevel::FadeOnly, 1.0),
+        ] {
+            hub.set_overview(true);
+            let cues = OverviewCues {
+                open: true,
+                app_grid: false,
+                search: false,
+                motion: policy,
+            };
+            let mut motion = OverviewMotion::default();
+            motion.step_progress(0.0, true, policy);
+            motion.step_progress(250.0, true, policy);
+            motion.step_scene(0.0, &base, cues, None, start);
+            motion.drag_begin(policy);
+            motion.step_scene(DRAG_SCALE_MS, &base, cues, Some((1, start)), over_two);
+            motion.drag_revert(1, policy);
+            motion.step_scene(0.0, &base, cues, None, over_two);
+
+            // 749 ms: pre-render publish sees reverting(), render step leaves it
+            // reverting, and the post-render helper neither republishes nor
+            // requests publish_state.
+            assert!(overview_preview_base_ready(&hub, &motion, false, false));
+            assert!(!overview_preview_base_ready(&hub, &motion, true, false));
+            assert!(!overview_preview_base_ready(&hub, &motion, false, true));
+            publish_overview_previews_when_ready(
+                &mut hub,
+                &motion,
+                false,
+                false,
+                || base.clone(),
+                None,
+                over_two,
+            );
+            let was_reverting = motion.reverting();
+            assert!(was_reverting);
+            motion.step_scene(REVERT_MS - 1.0, &base, cues, None, over_two);
+            assert!(motion.reverting());
+            assert!(!republish_after_overview_revert_into(
+                was_reverting,
+                &mut hub,
+                &motion,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
+                || unreachable!("749 ms step must not rebuild overview base"),
+                None,
+                over_two,
+            ));
+            hub.flush(&model);
+            let at_749 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_previews().1, None);
+            assert!(at_749
+                .iter()
+                .any(|m| matches!(m, Message::OverviewPreviews { hovered: None, .. })));
+            assert!(at_749
+                .iter()
+                .any(|m| matches!(m, Message::OverviewWindowDrag { dragging: true })));
+
+            // 750 ms: pre-render still sees `reverting() == true`, then
+            // `step_scene` ends the revert and `republish_after_overview_revert_into`
+            // updates `ControlHub` with `hovered: Some(2)` and
+            // `OverviewWindowDrag(false)` and requests `publish_state`.
+            publish_overview_previews_when_ready(
+                &mut hub,
+                &motion,
+                false,
+                false,
+                || base.clone(),
+                None,
+                over_two,
+            );
+            assert_eq!(hub.overview_previews().1, None);
+            let was_reverting = motion.reverting();
+            assert!(was_reverting);
+            motion.step_scene(1.0, &base, cues, None, over_two);
+            assert!(!motion.reverting());
+            assert!(republish_after_overview_revert_into(
+                was_reverting,
+                &mut hub,
+                &motion,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
+                || base.clone(),
+                None,
+                over_two,
+            ));
+            hub.flush(&model);
+            let at_750 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_previews().1, Some(2));
+            assert!(
+                at_750.iter().any(|m| matches!(
+                    m,
+                    Message::OverviewPreviews {
+                        hovered: Some(2),
+                        ..
+                    }
+                )),
+                "750 ms revert-end republish must flush hovered: Some(2), got {at_750:?}"
+            );
+            assert!(
+                at_750
+                    .iter()
+                    .any(|m| matches!(m, Message::OverviewWindowDrag { dragging: false })),
+                "750 ms revert-end republish must flush OverviewWindowDrag(false), got {at_750:?}"
+            );
+
+            // Subsequent settled step does not republish or request publish_state.
+            let was_reverting = motion.reverting();
+            assert!(!was_reverting);
+            assert!(!republish_after_overview_revert_into(
+                was_reverting,
+                &mut hub,
+                &motion,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
+                || unreachable!("settled step must not rebuild overview base"),
+                None,
+                over_two,
+            ));
+            hub.flush(&model);
+            assert!(drain_msgs(&mut client).is_empty());
+
+            hub.set_overview(false);
+            publish_overview_previews_when_ready(
+                &mut hub,
+                &motion,
+                false,
+                false,
+                || unreachable!("closed overview must not rebuild overview base"),
+                None,
+                over_two,
+            );
+            hub.flush(&model);
+            let _ = drain_msgs(&mut client);
+        }
     }
 }
 

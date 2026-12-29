@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn dictation_takes_f9_and_the_dictate_key_only_while_on() {
         let keys_for = |on| {
-            let own = crate::shortcuts_overlay::own_bindings_with(None, on);
+            let own = crate::shortcuts_overlay::dictation_bindings(None, on);
             let (keys, does) = keys(true, &own, false);
             keys.into_iter()
                 .zip(does)

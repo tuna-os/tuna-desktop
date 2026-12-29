@@ -148,7 +148,6 @@ pub fn view(p: &Panel, at: f32, motion: Curve) -> El {
         .dir(Direction::Ltr)
         .size(width, panel_height() - BAR_PADDING)
         .shrink_by(0.0)
-        .mx(6.0)
         .on_drag(|p: &mut Panel, d: &mut rune::Drag, tx: &mut Tx| p.rows_dragged(d, tx))
         .on_key(|p: &mut Panel, key: &KeyEvent, _: &mut Tx| p.rows_key(key))
         .children(children)
@@ -209,12 +208,22 @@ mod tests {
         let ui = bar(VIEW);
         assert!(ui.read().contains("Workspace 1 of 3, column 2 of 4"));
         let (activities, rows) = (at(&ui, "activities"), at(&ui, KEY));
-        assert!(activities[0] + activities[2] <= rows[0]);
+        assert_eq!(rows[0], 25.0, "inside Activities, as in the GTK shell");
+        assert!(rows[0] + rows[2] < activities[0] + activities[2]);
         assert_eq!(rows[2], ws_grid::WIDTH as f32);
         assert!(
             ui.runtime.find("strip").is_none(),
             "the separate bar is gone"
         );
+    }
+
+    #[test]
+    fn a_press_on_the_rows_is_theirs_and_not_the_overviews() {
+        let mut ui = bar(VIEW);
+        let told = ui.all_commands();
+        assert!(told.contains(&Cmd::ActivitiesAt(0, 28)), "{told:?}");
+        let sent = ui.click(KEY);
+        assert!(!sent.contains(&Cmd::ToggleOverview), "{sent:?}");
     }
 
     #[test]

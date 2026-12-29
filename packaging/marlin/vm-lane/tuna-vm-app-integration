@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -96,6 +96,8 @@ CONSENT_APPS = {"allow": ("org.tuna.VmConsentAllow", "Tuna VM consent allow"),
 HELD_TIMEOUT = 240
 # V-CAPTURE-LOCK: what the consuming ScreenCast caller builds its pipeline from.
 CAPTURE_ELEMENTS = ("pipewiresrc", "videoconvert", "capsfilter", "fakesink")
+# V-CAPTURE-SCREENCAST: what the saved WebM decoder builds its pipeline from.
+SCREENCAST_FILE_ELEMENTS = ("filesrc", "matroskademux", "vp8dec", "videoconvert", "capsfilter", "appsink")
 # V-REMOTE-LOCK: the RemoteDesktop caller's libei sender
 # (tuna-vm-remote-eis-client.c), and what each route's identity is read from.
 REMOTE_CLIENT = "/usr/libexec/tuna-vm-remote-eis-client"
@@ -582,6 +584,7 @@ def scale_client(action, role, key):
 # ---- V-X11-RESIZE / DIALOG / CLIPBOARD / CAPTURE ---------------------------
 
 SCREENSHOT = re.compile(r"Screenshot From [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9-]{8}(-[0-9]+)?\.png")
+SCREENCAST = re.compile(r"Screencast From [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9-]{8}(-[0-9]+)?\.webm")
 
 
 def x11_app_path(role, key):
@@ -848,6 +851,85 @@ def screenshots(action, name=None):
     return result
 
 
+def screencasts_dir():
+    out = as_user("xdg-user-dir", "VIDEOS", check=False).stdout.strip()
+    videos = pathlib.Path(out) if pathlib.Path(out).is_absolute() else pathlib.Path(OWNER.pw_dir, "Videos")
+    return videos / "Screencasts"
+
+
+def webm_picture(path):
+    """Decode a saved WebM: its size, frame count, and one compressed RGB
+    frame, or None when that frame is too large to carry."""
+    import gi
+    try:
+        gi.require_version("GstApp", "1.0")
+        from gi.repository import GstApp  # noqa: F401  (registers appsink)
+    except (ImportError, ValueError) as error:
+        raise RuntimeError(f"missing GStreamer typelib GstApp-1.0: {error}") from error
+    Gst = load_gstreamer(SCREENCAST_FILE_ELEMENTS)
+    pipeline = Gst.parse_launch(
+        "filesrc name=source ! matroskademux ! vp8dec ! videoconvert "
+        "! video/x-raw,format=RGB ! appsink name=sink sync=false")
+    pipeline.get_by_name("source").set_property("location", str(path))
+    sink = pipeline.get_by_name("sink")
+    messages = pipeline.get_bus()
+    frames, newest, done = 0, None, False
+    deadline = time.monotonic() + 30
+    try:
+        pipeline.set_state(Gst.State.PLAYING)
+        while not done:
+            while True:
+                sample = sink.emit("pull-sample")
+                if sample is None:
+                    break
+                caps = sample.get_caps().get_structure(0)
+                buffer = sample.get_buffer()
+                newest = (caps.get_value("width"), caps.get_value("height"),
+                          buffer.extract_dup(0, buffer.get_size()))
+                frames += 1
+            message = messages.timed_pop_filtered(50 * Gst.MSECOND, Gst.MessageType.ERROR | Gst.MessageType.EOS)
+            if message is not None:
+                if message.type == Gst.MessageType.ERROR:
+                    error, _debug = message.parse_error()
+                    raise RuntimeError(f"WebM decode failed: {error.message}")
+                done = True
+            if time.monotonic() >= deadline:
+                raise RuntimeError("WebM decode did not finish")
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+    if newest is None:
+        return {"size": [0, 0], "frames": 0, "rgb": None}
+    width, height, data = newest
+    if width * height > 640 * 480:
+        return {"size": [width, height], "frames": frames, "rgb": None}
+    row, stride = width * 3, (width * 3 + 3) // 4 * 4
+    if len(data) == row * height:
+        rgb = data
+    elif len(data) == stride * height:
+        rgb = b"".join(data[y * stride:y * stride + row] for y in range(height))
+    else:
+        raise RuntimeError(f"a {width}x{height} RGB frame of {len(data)} bytes")
+    return {"size": [width, height], "frames": frames,
+            "rgb": base64.b64encode(zlib.compress(rgb)).decode()}
+
+
+def screencasts(action, name=None):
+    """The session user's saved screencasts: their names, or one WebM's size,
+    frame count and pixels, which is then removed."""
+    directory = screencasts_dir()
+    if action == "list":
+        return {"names": sorted(p.name for p in directory.glob("Screencast From *.webm"))}
+    if action != "take" or not SCREENCAST.fullmatch(name or ""):
+        raise ValueError("unknown screencast request")
+    path = directory / name
+    info = path.lstat()
+    if info.st_uid != OWNER.pw_uid or path.is_symlink():
+        raise RuntimeError("the screencast is not the session user's own file")
+    result = json.loads(as_user(sys.executable, __file__, "--screencast-file", str(path)).stdout)
+    path.unlink()
+    return {"name": name, **result}
+
+
 def picture(path):
     """Size and sample pixels of a PNG, read by GTK's own loader."""
     import gi
@@ -1077,7 +1159,7 @@ def node_serials(text, node):
             if item.get("id") == node and item.get("type") == "PipeWire:Interface:Node"}
 
 
-def load_gstreamer():
+def load_gstreamer(extra=()):
     """GStreamer with every element the capture needs, else an error naming
     what the image lacks."""
     import gi
@@ -1087,7 +1169,7 @@ def load_gstreamer():
     except (ImportError, ValueError) as error:
         raise RuntimeError(f"missing GStreamer typelib Gst-1.0: {error}") from error
     Gst.init(None)
-    missing = [name for name in CAPTURE_ELEMENTS if Gst.ElementFactory.find(name) is None]
+    missing = [name for name in (*CAPTURE_ELEMENTS, *extra) if Gst.ElementFactory.find(name) is None]
     if missing:
         raise RuntimeError(f"missing GStreamer elements: {', '.join(missing)}")
     return Gst
@@ -3547,6 +3629,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--picture":
         print(json.dumps(picture(sys.argv[2])))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--screencast-file":
+        print(json.dumps(webm_picture(sys.argv[2])))
+        return
     if len(sys.argv) >= 2 and sys.argv[1] == "user-rotate":
         print(json.dumps(user_rotate(sys.argv[2], int(sys.argv[3]))))
         return
@@ -3577,6 +3662,8 @@ def main():
         result = scale_client(action.removeprefix("app-scale-"), sys.argv[2], sys.argv[3])
     elif action.startswith("app-x11-app-"):
         result = x11_app(action.removeprefix("app-x11-app-"), sys.argv[2], sys.argv[3])
+    elif action.startswith("app-screencasts-"):
+        result = screencasts(action.removeprefix("app-screencasts-"), *sys.argv[2:3])
     elif action.startswith("app-screencast-"):
         result = screencast(action.removeprefix("app-screencast-"), *sys.argv[2:3])
     elif action.startswith("app-shot-window-"):

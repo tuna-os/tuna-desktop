@@ -984,17 +984,26 @@ impl Followed {
         call::<_, ()>(&self.client, "SetPaused", &(true,)).unwrap();
     }
 
-    /// The account is switched off: the folder is closed and moved back.
-    /// The wait is for the folder being back as a real folder, not merely
-    /// no longer a mount: between the unmount and the move back the folder
-    /// is gone, and a wait that only asks "not a mount" returns in that
-    /// gap, before its files are readable again.
+    /// The account is switched off: the folder is closed, moved back, and
+    /// offered for removal.
+    /// The wait is for the folder being back as a real folder and offered for
+    /// removal, not merely no longer a mount: between the unmount and the move
+    /// back the folder is gone, and a wait that only asks "not a mount" returns
+    /// in that gap, before its files are readable again; after the move back,
+    /// `Follower::advance_slot` still has to call `offer_removal`, before which
+    /// `ListUnsynced` fails with `InvalidPath`.
     fn switch_off(&self) {
         self.goa.switch_files("a", false);
         wait_until("moved back", || {
             self.folders() == 0
                 && !is_mount(&self.root)
                 && fs::read_to_string(self.root.join("a.txt")).ok().as_deref() == Some("one")
+        });
+        wait_until("removal offered", || {
+            !matches!(
+                self.unsynced(),
+                Err(ref error) if error.starts_with("org.tuna.CloudDrive.Error.InvalidPath:")
+            )
         });
     }
 

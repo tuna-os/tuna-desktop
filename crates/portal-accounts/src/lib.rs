@@ -1,6 +1,8 @@
 //! `org.tunaos.portal.Accounts` (phase 3 of docs/design/accounts-collab-
 //! office.md, #1548): a session-bus portal that gives a Flatpak app the
 //! person's identity, after consent, and never a token or a private key.
+//! With a second consent an app adds its own public key to that identity
+//! (`AddAppKey`, ADR 0033).
 //!
 //! The caller is identified from `/proc/<pid>/root/.flatpak-info` ([`caller`]);
 //! the decisions live in [`core`]; [`service`] is the bus interface.

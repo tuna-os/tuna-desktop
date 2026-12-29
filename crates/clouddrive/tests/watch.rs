@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures_lite::{future, StreamExt};
 use support::bus::{call, connect, Bus};
 use support::{wait_until, MockRemote, ONCE};
 use tuna_clouddrive::drive::Drive;
@@ -99,12 +100,32 @@ impl Session {
         call::<_, ()>(&self.client, "SetPaused", &(paused,)).unwrap();
     }
 
+    fn status(&self) -> (String, u32) {
+        call(&self.client, "GetStatus", &()).unwrap()
+    }
+
+    fn state(&self, name: &str) -> String {
+        let path = self.root().join(name);
+        call(&self.client, "GetState", &(path.to_str().unwrap(),)).unwrap()
+    }
+
     /// The listings, of one per sync of a flat drive, after a time in which
     /// the watch would have started more.
     fn settled_listings(&self) -> usize {
         std::thread::sleep(Duration::from_secs(1));
         self.remote.listings()
     }
+}
+
+/// The StatusChanged signals not read yet. The service sends them before it
+/// answers the call that caused them, so none is still to come.
+fn status_signals(stream: &mut zbus::MessageStream) -> Vec<(String, u32)> {
+    let mut seen = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        seen.push(message.body().deserialize().unwrap());
+    }
+    seen
 }
 
 #[test]
@@ -128,14 +149,42 @@ fn a_saved_file_is_uploaded_long_before_the_timer() {
 fn a_save_after_a_long_sync_is_uploaded_within_seconds() {
     let session = Session::start(&[]);
     session.remote.set_list_delay(Duration::from_millis(400));
-    let _syncing = session.start_syncing(WATCHED);
+    let schedule = Schedule {
+        quiet: Duration::from_millis(200),
+        ..WATCHED
+    };
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.tuna.CloudDrive1")
+        .member("StatusChanged")
+        .build()
+        .unwrap();
+    let stream = zbus::MessageStream::for_match_rule(rule, &session.client, None);
+    let mut stream = zbus::block_on(stream).unwrap();
+    let _syncing = session.start_syncing(schedule);
+    wait_until("the first status", || {
+        status_signals(&mut stream)
+            .iter()
+            .any(|status| status.0 == "up-to-date")
+    });
     let started = Instant::now();
     session.write("a.txt", "one");
+    wait_until("the save in the status", || {
+        session.status() == ("syncing".to_owned(), 1)
+    });
+    assert_eq!(session.state("a.txt"), "syncing");
     session.wait_for_upload("a.txt", "one");
     assert!(
         started.elapsed() < Duration::from_secs(4),
         "{:?}",
         started.elapsed()
+    );
+    wait_until("the status after the save", || {
+        session.status() == ("up-to-date".to_owned(), 0)
+    });
+    assert_eq!(
+        status_signals(&mut stream),
+        [("syncing".to_owned(), 1), ("up-to-date".to_owned(), 0)]
     );
 }
 
@@ -182,6 +231,9 @@ fn a_change_does_not_end_a_pause() {
     session.set_paused(true);
     let before = session.settled_listings();
     session.write("a.txt", "one");
+    wait_until("the paused status with a save", || {
+        session.status() == ("paused".to_owned(), 1)
+    });
     assert_eq!(session.settled_listings(), before);
     session.set_paused(false);
     session.wait_for_upload("a.txt", "one");

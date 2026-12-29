@@ -6,7 +6,7 @@
 //!     Accounts Matrix account and its identity device;
 //!   - `p2panda-key` (s): the person's p2panda Ed25519 public key, hex;
 //!   - `binding` (s): the signed binding, canonical JSON (see
-//!     [`crate::binding`]);
+//!     [`crate::binding`]), with this machine's app keys;
 //!   - `device-signed` (b): whether the binding carries the identity
 //!     device's signature, made with the device key the homeserver
 //!     publishes for it ([`crate::device`]);
@@ -42,13 +42,35 @@
 //!   the account's `org.tunaos.p2panda.keys` MSC4133 profile field. Fails
 //!   with `…Error.NoAccount`, `…Error.RestoreNeeded` or `…Error.Failed`
 //!   (refuses to publish an unsigned binding).
+//! - `AddAppKey(s app_id, s p2panda_key, s signature) -> b published`: adds
+//!   an app's own public key to the binding (ADR 0033), replacing the key
+//!   that app had. `signature` is the app key's signature over
+//!   [`crate::binding::app_key_message`] for the bound user ID and `app_id`.
+//!   When the profile field already names the p2panda key it is rewritten at
+//!   once (`published` true); publishing is never turned on by this. Only
+//!   the installed Accounts portal may call it, after the person's consent:
+//!   the sender must own `org.tunaos.portal.Accounts` and run that
+//!   root-owned executable. Fails with `…Error.AccessDenied`,
+//!   `…Error.NoAccount`, `…Error.RestoreNeeded` or `…Error.Failed`; after an
+//!   error nothing was added.
+//! - `RemoveAppKey(s app_id) -> b removed`: takes the app's key out of this
+//!   machine's binding and out of a published field, and withdraws the
+//!   app's stored consent to add one. Any host process may call it. After
+//!   `…Error.Failed` the key is still there.
+//! - `ListAppKeys() -> a(sst)`: the bound account's app keys on this
+//!   machine as (app ID, key, creation time).
 //! - `ResolveKey(s p2panda_key) -> (s user_id, b verified)`: resolves a
-//!   p2panda Ed25519 key (hex) to a Matrix user ID, checking the user's
+//!   p2panda Ed25519 key (hex), the identity key or an app's, to a Matrix
+//!   user ID, checking the user's
 //!   `org.tunaos.p2panda.keys` profile field and the cross-signing chain
 //!   from our own verified identity. Returns `("", false)` when unknown.
+//! - `ResolveIdentityKey(s p2panda_key) -> (s user_id, b verified)`: the
+//!   same, for the person's identity key only; an app's key is unknown.
+//!   Use it where a key must speak for the person, not for one of their apps.
 //! - `ResolveUser(s user_id) -> (as p2panda_keys, b verified)`: resolves a
 //!   Matrix user ID's `org.tunaos.p2panda.keys` profile field and checks
-//!   its device signature and cross-signing chain.
+//!   its device signature and cross-signing chain. The identity key is
+//!   first, then the apps' keys.
 //! - `ListAccounts() -> as user_ids`: the Matrix IDs signed in to Online
 //!   Accounts, in object-path order, without duplicates; empty when there
 //!   are none.
@@ -97,9 +119,10 @@ use zbus::object_server::SignalEmitter;
 use zbus::Variant as Value;
 use zeroize::Zeroizing;
 
-use crate::assist::{CallerPolicy, Pairing};
+use crate::app_keys;
+use crate::assist::{Callers, Pairing, ASSIST_BUS_NAME, PORTAL_BUS_NAME};
 use crate::backup::{self, BackupError, Outcome};
-use crate::binding::{self, Binding};
+use crate::binding::{self, AppKey, Binding};
 use crate::choice;
 use crate::cross_signing;
 use crate::device::{self, Device, DeviceState};
@@ -114,6 +137,13 @@ pub const INTERFACE: &str = "org.tunaos.Identity1";
 /// How long to wait before asking the homeserver again after it could not
 /// be reached.
 const RETRY: Duration = Duration::from_secs(60);
+
+const PERMISSION_STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
+const PERMISSION_STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
+/// Where the portal keeps consent to add an app key
+/// (`crates/portal-accounts/src/host.rs`).
+const GRANT_TABLE: &str = "accounts";
+const APP_KEY_GRANT: &str = "app-key";
 
 /// What `WhoAmI` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +263,9 @@ impl From<BackupError> for Error {
     }
 }
 
+/// `ListAppKeys`'s entries: app ID, key, creation time.
+type AppKeyList = Vec<(String, String, u64)>;
+
 /// A D-Bus request handed to the task that owns the state.
 enum Request {
     SignAssistPairing {
@@ -254,8 +287,22 @@ enum Request {
         user_id: String,
         reply: async_channel::Sender<Result<(), Error>>,
     },
+    AddAppKey {
+        app_id: String,
+        p2panda_key: String,
+        signature: String,
+        reply: async_channel::Sender<Result<bool, Error>>,
+    },
+    RemoveAppKey {
+        app_id: String,
+        reply: async_channel::Sender<Result<bool, Error>>,
+    },
+    ListAppKeys {
+        reply: async_channel::Sender<Result<AppKeyList, Error>>,
+    },
     ResolveKey {
         p2panda_key: String,
+        identity_only: bool,
         reply: async_channel::Sender<Result<(String, bool), Error>>,
     },
     ResolveUser {
@@ -267,7 +314,7 @@ enum Request {
 struct Identity1 {
     shared: Arc<Shared>,
     requests: async_channel::Sender<Request>,
-    callers: CallerPolicy,
+    callers: Callers,
 }
 
 impl Identity1 {
@@ -333,7 +380,57 @@ impl Identity1 {
     }
 
     async fn resolve_key(&self, p2panda_key: String) -> Result<(String, bool), Error> {
-        self.call_service(|reply| Request::ResolveKey { p2panda_key, reply })
+        self.call_service(|reply| Request::ResolveKey {
+            p2panda_key,
+            identity_only: false,
+            reply,
+        })
+        .await
+    }
+
+    async fn resolve_identity_key(&self, p2panda_key: String) -> Result<(String, bool), Error> {
+        self.call_service(|reply| Request::ResolveKey {
+            p2panda_key,
+            identity_only: true,
+            reply,
+        })
+        .await
+    }
+
+    async fn add_app_key(
+        &self,
+        app_id: String,
+        p2panda_key: String,
+        signature: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> Result<bool, Error> {
+        if !self
+            .callers
+            .portal
+            .admits(connection, &header, PORTAL_BUS_NAME)
+            .await
+        {
+            return Err(Error::AccessDenied(
+                "only the installed Accounts portal may add an app's key".into(),
+            ));
+        }
+        self.call_service(|reply| Request::AddAppKey {
+            app_id,
+            p2panda_key,
+            signature,
+            reply,
+        })
+        .await
+    }
+
+    async fn remove_app_key(&self, app_id: String) -> Result<bool, Error> {
+        self.call_service(|reply| Request::RemoveAppKey { app_id, reply })
+            .await
+    }
+
+    async fn list_app_keys(&self) -> Result<AppKeyList, Error> {
+        self.call_service(|reply| Request::ListAppKeys { reply })
             .await
     }
 
@@ -355,7 +452,12 @@ impl Identity1 {
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> Result<Vec<u8>, Error> {
         // First, so that a refused caller learns nothing else.
-        if !self.callers.admits(connection, &header).await {
+        if !self
+            .callers
+            .assist
+            .admits(connection, &header, ASSIST_BUS_NAME)
+            .await
+        {
             return Err(Error::AccessDenied(
                 "only the installed tuna-assisted may ask for a pairing signature".into(),
             ));
@@ -422,7 +524,7 @@ pub(crate) async fn serve(
     connection: zbus::Connection,
     store: impl SecretStore,
     api: impl MatrixApi,
-    callers: CallerPolicy,
+    callers: Callers,
 ) -> Result<(), ServeError> {
     let shared = Arc::new(Shared {
         snapshot: Mutex::new(Snapshot::Starting),
@@ -516,8 +618,30 @@ pub(crate) async fn serve(
                 }
                 let _ = reply.send(result).await;
             }
-            Wake::Request(Request::ResolveKey { p2panda_key, reply }) => {
-                let result = service.resolve_key(&p2panda_key).await;
+            Wake::Request(Request::AddAppKey {
+                app_id,
+                p2panda_key,
+                signature,
+                reply,
+            }) => {
+                let result = service.add_app_key(&app_id, &p2panda_key, &signature).await;
+                retry = service.refresh().await;
+                let _ = reply.send(result).await;
+            }
+            Wake::Request(Request::RemoveAppKey { app_id, reply }) => {
+                let result = service.remove_app_key(&app_id).await;
+                retry = service.refresh().await;
+                let _ = reply.send(result).await;
+            }
+            Wake::Request(Request::ListAppKeys { reply }) => {
+                let _ = reply.send(service.list_app_keys().await).await;
+            }
+            Wake::Request(Request::ResolveKey {
+                p2panda_key,
+                identity_only,
+                reply,
+            }) => {
+                let result = service.resolve_key(&p2panda_key, identity_only).await;
                 let _ = reply.send(result).await;
             }
             Wake::Request(Request::ResolveUser { user_id, reply }) => {
@@ -684,6 +808,19 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
             Ok(binding) => binding,
             Err(error) => return failed(format!("binding: {error}"), false),
         };
+        // A broken list of app keys does not take the identity down: they
+        // are left out, and adding, removing and publishing report it.
+        let app_keys = match app_keys::load(self.store).await {
+            Ok(entries) => app_keys::for_user(&entries, &account.user_id),
+            Err(error) => {
+                eprintln!("tuna-identityd: {error}");
+                Vec::new()
+            }
+        };
+        binding = match binding.with_app_keys(&app_keys) {
+            Ok(binding) => binding,
+            Err(error) => return failed(format!("binding: {error}"), false),
+        };
         let mut device_key = String::new();
         let mut ready_device = None;
         match device::establish(
@@ -738,9 +875,13 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
                 .profile_field(session, &account.user_id, binding::PROFILE_FIELD)
                 .await
             {
-                Ok(Some(value)) => {
-                    is_current_binding_published(value, &account, &identity, ready_device.as_ref())
-                }
+                Ok(Some(value)) => is_current_binding_published(
+                    value,
+                    &account,
+                    &identity,
+                    &app_keys,
+                    ready_device.as_ref(),
+                ),
                 Ok(None) => false,
                 Err(error) => {
                     eprintln!("tuna-identityd: profile field: {error}");
@@ -864,13 +1005,25 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
                 .map_err(|error| Error::Failed(error.to_string()))?;
             return Ok(());
         }
-        let identity = match keystore::load(self.store)
+        let identity = self.stored_identity(&account, &session).await?;
+        let entries = app_keys::load(self.store).await.map_err(Error::Failed)?;
+        let app_keys = app_keys::for_user(&entries, &account.user_id);
+        self.publish(&account, &session, &identity, &app_keys).await
+    }
+
+    /// The stored p2panda identity, or why there is none to publish.
+    async fn stored_identity(
+        &self,
+        account: &MatrixAccount,
+        session: &Session,
+    ) -> Result<keystore::Identity, Error> {
+        match keystore::load(self.store)
             .await
             .map_err(|error| Error::Failed(format!("p2panda identity: {error}")))?
         {
-            Some(identity) => identity,
+            Some(identity) => Ok(identity),
             None => {
-                let exists = backup::status(self.api, &session)
+                let exists = backup::status(self.api, session)
                     .await
                     .map_err(|error| Error::Failed(error.to_string()))?
                     .exists();
@@ -881,15 +1034,25 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
                         account.user_id
                     )));
                 }
-                return Err(Error::Failed("no p2panda identity yet".into()));
+                Err(Error::Failed("no p2panda identity yet".into()))
             }
-        };
+        }
+    }
+
+    /// Writes the device-signed binding to the account's profile.
+    async fn publish(
+        &self,
+        account: &MatrixAccount,
+        session: &Session,
+        identity: &keystore::Identity,
+        app_keys: &[AppKey],
+    ) -> Result<(), Error> {
         let device = match device::establish(
             self.store,
             self.api,
             &account.user_id,
             &account.device_id,
-            Some(&session),
+            Some(session),
         )
         .await
         {
@@ -912,15 +1075,163 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
             &account.user_id,
             &account.device_id,
         )
+        .and_then(|binding| binding.with_app_keys(app_keys))
         .map_err(|error| Error::Failed(error.to_string()))?;
         binding.sign_as_device(&device);
         binding
             .verify_device_signature(&device.verifying_key())
             .map_err(|error| Error::Failed(error.to_string()))?;
         self.api
-            .set_profile_field(&session, binding::PROFILE_FIELD, binding.to_value())
+            .set_profile_field(session, binding::PROFILE_FIELD, binding.to_value())
             .await
             .map_err(|error| Error::Failed(error.to_string()))
+    }
+
+    /// The profile field, when it names our p2panda key: the person has
+    /// published, from this machine or another.
+    async fn published_field(
+        &self,
+        session: &Session,
+        identity: &keystore::Identity,
+    ) -> Result<Option<serde_json::Value>, Error> {
+        let field = self
+            .api
+            .profile_field(session, &session.user_id, binding::PROFILE_FIELD)
+            .await
+            .map_err(|error| Error::Failed(error.to_string()))?;
+        Ok(field.filter(|field| names_key(field, &identity.public().to_hex())))
+    }
+
+    async fn add_app_key(
+        &self,
+        app_id: &str,
+        p2panda_key: &str,
+        signature: &str,
+    ) -> Result<bool, Error> {
+        let (account, session) = self.active_session().await?;
+        let identity = self.stored_identity(&account, &session).await?;
+        let user_id = &account.user_id;
+        let mut key = AppKey::verified(user_id, app_id, p2panda_key, now(), signature)
+            .map_err(|error| Error::Failed(error.to_string()))?;
+        if *key.key() == identity.public() {
+            return Err(Error::Failed("an app's key is its own".into()));
+        }
+        let mut entries = app_keys::load(self.store).await.map_err(Error::Failed)?;
+        let same = |entry: &app_keys::Entry| entry.user_id == *user_id && entry.app_id == app_id;
+        // Adding the same key again keeps its creation time.
+        if let Some(old) = entries
+            .iter()
+            .find(|entry| same(entry) && entry.p2panda == key.key().to_hex())
+        {
+            key = AppKey::verified(user_id, app_id, p2panda_key, old.created, signature)
+                .map_err(|error| Error::Failed(error.to_string()))?;
+        }
+        entries.retain(|entry| !same(entry));
+        entries.push(app_keys::Entry::new(user_id, &key));
+        let keys = app_keys::for_user(&entries, user_id);
+        if keys.len() > app_keys::MAX_APPS {
+            return Err(Error::Failed("too many apps have keys".into()));
+        }
+        // Also refuses a key another app already has.
+        Binding::issue(
+            &identity.signing,
+            identity.created,
+            user_id,
+            &account.device_id,
+        )
+        .and_then(|binding| binding.with_app_keys(&keys))
+        .map_err(|error| Error::Failed(error.to_string()))?;
+        let published = self.published_field(&session, &identity).await?.is_some();
+        // The homeserver first: a failure there leaves nothing added.
+        if published {
+            self.publish(&account, &session, &identity, &keys).await?;
+        }
+        app_keys::save(self.store, &entries)
+            .await
+            .map_err(Error::Failed)?;
+        Ok(published)
+    }
+
+    async fn remove_app_key(&self, app_id: &str) -> Result<bool, Error> {
+        binding::check_app_id(app_id).map_err(|error| Error::Failed(error.to_string()))?;
+        let (account, session) = self.active_session().await?;
+        // First, so that the app cannot put the key back without asking.
+        self.forget_app_key_grant(app_id).await?;
+        let mut entries = app_keys::load(self.store).await.map_err(Error::Failed)?;
+        let before = entries.len();
+        entries.retain(|entry| entry.app_id != app_id);
+        let mut removed = entries.len() != before;
+        let identity = self.stored_identity(&account, &session).await?;
+        if let Some(field) = self.published_field(&session, &identity).await? {
+            // Another machine may have published this app's key.
+            let listed = field["app_keys"]
+                .as_array()
+                .is_some_and(|keys| keys.iter().any(|key| key["app_id"] == app_id));
+            if removed || listed {
+                let keys = app_keys::for_user(&entries, &account.user_id);
+                self.publish(&account, &session, &identity, &keys).await?;
+                removed = true;
+            }
+        }
+        app_keys::save(self.store, &entries)
+            .await
+            .map_err(Error::Failed)?;
+        Ok(removed)
+    }
+
+    /// Deletes the app's stored "yes" to adding a key. A "no" stays.
+    async fn forget_app_key_grant(&self, app_id: &str) -> Result<(), Error> {
+        let failed = |error: zbus::Error| {
+            Error::Failed(format!("cannot withdraw the app's consent: {error}"))
+        };
+        // No store, or no row, means there is no consent to withdraw.
+        // zbus reports the bus's own errors as `FDO`, others as `MethodError`.
+        let absent = |error: &zbus::Error| match error {
+            zbus::Error::MethodError(name, _, _) => {
+                name.as_str() == "org.freedesktop.portal.Error.NotFound"
+                    || name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+            }
+            zbus::Error::FDO(error) => {
+                matches!(**error, zbus::fdo::Error::ServiceUnknown(_))
+            }
+            _ => false,
+        };
+        let store = zbus::Proxy::new(
+            self.connection,
+            PERMISSION_STORE,
+            PERMISSION_STORE_PATH,
+            PERMISSION_STORE,
+        )
+        .await
+        .map_err(failed)?;
+        type Row = (HashMap<String, Vec<String>>, zbus::OwnedVariant);
+        let grants = match store
+            .call::<_, _, Row>("Lookup", &(GRANT_TABLE, APP_KEY_GRANT))
+            .await
+        {
+            Ok((grants, _)) => grants,
+            Err(error) if absent(&error) => return Ok(()),
+            Err(error) => return Err(failed(error)),
+        };
+        if !grants
+            .get(app_id)
+            .is_some_and(|grant| grant.first().is_some_and(|verdict| verdict == "yes"))
+        {
+            return Ok(());
+        }
+        store
+            .call::<_, _, ()>("DeletePermission", &(GRANT_TABLE, APP_KEY_GRANT, app_id))
+            .await
+            .map_err(failed)
+    }
+
+    async fn list_app_keys(&self) -> Result<AppKeyList, Error> {
+        let bound = self.shared.current().bound()?;
+        let entries = app_keys::load(self.store).await.map_err(Error::Failed)?;
+        Ok(app_keys::for_user(&entries, &bound.account.user_id)
+            .iter()
+            .map(|key| (key.app_id().to_owned(), key.key().to_hex(), key.created()))
+            .collect())
     }
 
     async fn list_accounts(&self) -> Result<Vec<String>, Error> {
@@ -1023,14 +1334,35 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
             .await
     }
 
-    async fn resolve_key(&self, p2panda_key: &str) -> Result<(String, bool), Error> {
+    async fn resolve_key(
+        &self,
+        p2panda_key: &str,
+        identity_only: bool,
+    ) -> Result<(String, bool), Error> {
         let target: p2panda_core::VerifyingKey = p2panda_key
             .parse()
             .map_err(|_| Error::Failed(format!("bad p2panda key: {p2panda_key:?}")))?;
         let target_hex = target.to_hex();
+        // A user's identity key comes first in their keys.
+        let names = |keys: &[String]| {
+            if identity_only {
+                keys.first() == Some(&target_hex)
+            } else {
+                keys.contains(&target_hex)
+            }
+        };
         if let Snapshot::Bound(bound) = self.shared.current() {
             if bound.key_hex == target_hex {
                 return Ok((bound.account.user_id, true));
+            }
+            if !identity_only {
+                let entries = app_keys::load(self.store).await.map_err(Error::Failed)?;
+                if app_keys::for_user(&entries, &bound.account.user_id)
+                    .iter()
+                    .any(|key| *key.key() == target)
+                {
+                    return Ok((bound.account.user_id, true));
+                }
             }
         }
         let (_, session) = self.active_session().await?;
@@ -1047,13 +1379,22 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
             let (keys, verified) = self
                 .resolve_user_with(&session, own_device.as_ref(), &user_id)
                 .await?;
-            if keys.contains(&target_hex) {
+            if names(&keys) {
                 return Ok((user_id, verified));
             }
             self.known_keys
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .remove(&target_hex);
+        }
+        // Another machine of ours may have published an app key.
+        if !identity_only && checked.insert(session.user_id.clone()) {
+            let (keys, verified) = self
+                .resolve_user_with(&session, own_device.as_ref(), &session.user_id)
+                .await?;
+            if names(&keys) {
+                return Ok((session.user_id.clone(), verified));
+            }
         }
         for room_id in self
             .api
@@ -1073,7 +1414,7 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
                 let (keys, verified) = self
                     .resolve_user_with(&session, own_device.as_ref(), &member)
                     .await?;
-                if keys.contains(&target_hex) {
+                if names(&keys) {
                     return Ok((member, verified));
                 }
             }
@@ -1099,6 +1440,7 @@ fn is_current_binding_published(
     value: serde_json::Value,
     account: &MatrixAccount,
     identity: &keystore::Identity,
+    app_keys: &[AppKey],
     device: Option<&Device>,
 ) -> bool {
     let Some(device) = device else {
@@ -1111,6 +1453,7 @@ fn is_current_binding_published(
         && parsed.device_id() == account.device_id
         && *parsed.key() == identity.public()
         && parsed.created() == identity.created
+        && parsed.app_keys() == app_keys
         && parsed
             .verify_device_signature(&device.verifying_key())
             .is_ok()
@@ -1291,7 +1634,7 @@ pub(crate) mod tests {
     ) -> std::thread::JoinHandle<()> {
         let connection = bus.connect();
         std::thread::spawn(move || {
-            let callers = CallerPolicy::installed();
+            let callers = Callers::installed();
             let _ = zbus::block_on(serve(connection, store, api, callers));
         })
     }
@@ -1555,7 +1898,7 @@ pub(crate) mod tests {
                 second,
                 store.clone(),
                 server.clone(),
-                CallerPolicy::installed()
+                Callers::installed()
             )),
             Err(ServeError::AlreadyRunning)
         ));
@@ -2095,6 +2438,96 @@ pub(crate) mod tests {
             error_name(set_account(&client, ALICE)),
             "org.tunaos.Identity1.Error.NoAccount"
         );
+    }
+
+    /// A permission store holding the `app-key` grants.
+    #[derive(Clone, Default)]
+    struct Grants(Arc<Mutex<HashMap<String, Vec<String>>>>);
+
+    #[zbus::interface(name = "org.freedesktop.impl.portal.PermissionStore")]
+    impl Grants {
+        fn lookup(&self, table: String, id: String) -> (HashMap<String, Vec<String>>, OwnedValue) {
+            assert_eq!((table.as_str(), id.as_str()), ("accounts", "app-key"));
+            let data = OwnedValue::try_from(zbus::Variant::from(0u8)).unwrap();
+            (self.0.lock().unwrap().clone(), data)
+        }
+
+        fn delete_permission(&self, _table: String, _id: String, app: String) {
+            self.0.lock().unwrap().remove(&app);
+        }
+    }
+
+    #[test]
+    fn removing_an_app_key_withdraws_a_yes_and_keeps_a_no() {
+        let server = MemoryHomeserver::default();
+        let m = machine(&server, DEVICE);
+        who_am_i(&m.client).unwrap();
+        let grants = Grants::default();
+        for (app, verdict) in [("a.Yes", "yes"), ("a.No", "no")] {
+            grants
+                .0
+                .lock()
+                .unwrap()
+                .insert(app.into(), vec![verdict.into()]);
+        }
+        let _store = zbus::block_on(
+            zbus::connection::Builder::address(m._bus.address.as_str())
+                .name(PERMISSION_STORE)
+                .serve_at(PERMISSION_STORE_PATH, grants.clone())
+                .build(),
+        )
+        .unwrap();
+        for app in ["a.Yes", "a.No"] {
+            let removed: bool = zbus::block_on(m.client.call_method(
+                Some(BUS_NAME),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                "RemoveAppKey",
+                &(app,),
+            ))
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap();
+            assert!(!removed, "there was no key");
+        }
+        let left: Vec<String> = grants.0.lock().unwrap().keys().cloned().collect();
+        assert_eq!(left, ["a.No"]);
+    }
+
+    /// With the homeserver gone, a published binding cannot change, so
+    /// neither does what is stored.
+    #[test]
+    fn a_published_app_key_changes_only_when_the_profile_does() {
+        let server = MemoryHomeserver::default();
+        let m = machine(&server, DEVICE);
+        who_am_i(&m.client).unwrap();
+        set_published(&m.client, true).unwrap();
+        let signing = p2panda_core::SigningKey::generate();
+        let signature = signing
+            .sign(&binding::app_key_message(ALICE, "a.App"))
+            .to_hex();
+        let entry = app_keys::Entry {
+            user_id: ALICE.into(),
+            app_id: "a.App".into(),
+            p2panda: signing.verifying_key().to_hex(),
+            created: 1,
+            signature,
+        };
+        zbus::block_on(app_keys::save(&m.store, std::slice::from_ref(&entry))).unwrap();
+        server.state.lock().unwrap().down = true;
+        let refused = zbus::block_on(m.client.call_method(
+            Some(BUS_NAME),
+            OBJECT_PATH,
+            Some(INTERFACE),
+            "RemoveAppKey",
+            &("a.App",),
+        ));
+        assert_eq!(
+            error_name(refused.map(drop)),
+            "org.tunaos.Identity1.Error.Failed"
+        );
+        assert_eq!(zbus::block_on(app_keys::load(&m.store)).unwrap(), [entry]);
     }
 
     pub(crate) fn identities(store: &MemoryStore) -> usize {

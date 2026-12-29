@@ -280,6 +280,12 @@
 #                  128/255 over 125 ms ease-out-quad and restores it
 #                  ease-in-quad (frozen proof clock; Reduced Motion
 #                  keeps fade, off is instant)
+#   G-OV-DRAG-REVERT-HOVER hovering another preview during a 750 ms drag
+#                  revert suppresses hover through 749 ms and restores
+#                  the hovered preview after the 750 ms revert completes
+#                  with its 200 ms overlay fade and chrome travel
+#                  (cstate-polled on the frozen proof clock; Full and
+#                  Reduced Motion)
 #   G-PANEL-TRANSITION the top panel fades between #000000 and
 #                  transparent over 250 ms ease-out-quad on overview
 #                  open/close (frozen proof clock, pixel-checked; Reduced
@@ -1168,6 +1174,10 @@
 #                    vertical switches workspaces, sliding vertically
 #                    300 units each (#1669); four fingers still open the
 #                    overview (#1648)
+#   G-SCROLL-SWIPE-SPRING vertical workspace swipe releases on the
+#                    workspace-switch-animation spring from finger
+#                    velocity and keeps GNOME's release under easing
+#                    (#3540)
 #   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
 #                    sideways swipes, or none, live (#2028); the other
 #                    sideways swipes, the default's four-finger one among

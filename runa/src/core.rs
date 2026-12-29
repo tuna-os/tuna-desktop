@@ -176,7 +176,7 @@ struct Core {
     control: Option<ControlClient>,
     session: Session,
     /// What the surfaces have.
-    drawn: Option<Session>,
+    drawn: Option<Arc<Session>>,
     sink: Sink,
     entries: Vec<AppEntry>,
     center: Arc<Mutex<NotificationCenter>>,
@@ -464,7 +464,7 @@ fn run(
         stuck: Vec::new(),
         programs: None,
         daemon: None,
-        listed: Rc::new(shortcuts_overlay::Watched::new()),
+        listed: Rc::new(watched_with_dictation()),
         auth: Auth::default(),
         portrait: None,
         account: None,
@@ -1121,13 +1121,14 @@ fn refresh(core: &Shared) {
     tell_icons(c);
     tell_activities(c);
     show_dialogs(c);
-    let redraw = match &mut c.drawn {
+    let redraw = match &c.drawn {
         Some(drawn) => c.session.redraw(drawn),
         None => Redraw::All,
     };
-    c.drawn = Some(c.session.clone());
     if redraw != Redraw::Nothing {
-        (c.sink)(Arc::new(c.session.clone()), redraw);
+        let shown = Arc::new(c.session.clone());
+        c.drawn = Some(shown.clone());
+        (c.sink)(shown, redraw);
     }
 }
 
@@ -3640,6 +3641,12 @@ fn answer(core: &Shared, asked: Asked) {
     }
 }
 
+fn watched_with_dictation() -> shortcuts_overlay::Watched {
+    let mut watched = shortcuts_overlay::Watched::new();
+    watched.dictation = tuna_ibus::dictation::settings();
+    watched
+}
+
 /// Asks the compositor for the shell's keys.
 fn set_keys(core: &Shared) {
     let (programs, own, daemon, opens) = {
@@ -3652,7 +3659,7 @@ fn set_keys(core: &Shared) {
         if c.session.shortcuts.is_some() {
             c.session.shortcuts = Some(all_shortcuts(&c.listed));
         }
-        let own = shortcuts_overlay::own_bindings(c.listed.own.as_ref());
+        let own = c.listed.own_bindings();
         (c.programs.clone(), own, c.daemon, c.window_key)
     };
     // Nothing is taken from the daemon before it is known not to run.
@@ -3888,9 +3895,9 @@ fn screenshot(core: &Shared, shot: Shot) {
         && !locked
         && !matches!(shot, Shot::Close | Shot::Copied)
     {
-        if let Shot::Record(area, pointer) = shot {
+        if let Shot::Record(area, pointer, microphone) = shot {
             refresh(core);
-            return record(core, area, pointer);
+            return record(core, area, pointer, microphone);
         }
         hold(core);
         let core = core.clone();
@@ -3902,12 +3909,24 @@ fn screenshot(core: &Shared, shot: Shot) {
 }
 
 /// Records a part of the desktop, unless the session is locked first.
-fn record(core: &Shared, area: Area, pointer: bool) {
+fn record(core: &Shared, area: Area, pointer: bool, microphone: bool) {
     let recording = core.borrow().recording.clone();
     if let Some(recording) = recording {
+        recording.set_microphone(microphone.then(chosen_microphone));
         let core = core.clone();
         recording.begin(area, pointer, move || locked(&core.borrow()) == Some(false));
     }
+}
+
+/// The source GNOME Settings' Screenshot page or the GTK shell's tool chose, empty for the default.
+fn chosen_microphone() -> String {
+    settings("org.tuna.shell.screenshot")
+        .filter(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key("microphone-device"))
+        })
+        .map(|s| s.string("microphone-device").into())
+        .unwrap_or_default()
 }
 
 /// Keeps the keyboard for the clipboard, but not for long.

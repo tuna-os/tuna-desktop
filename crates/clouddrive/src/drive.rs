@@ -760,13 +760,39 @@ impl Drive {
     /// running operation. So a local change or new file counts only once an
     /// operation has noticed it, and nothing counts before the first one.
     pub fn status(&self) -> Status {
+        self.status_with_pending(std::iter::empty(), false)
+    }
+
+    /// [`status`](Self::status), also counting watched changes that no
+    /// operation has noticed yet. A pending file already reported as syncing
+    /// counts once. `unknown` is an overflow, whose number of files is not
+    /// known.
+    pub(crate) fn status_with_pending<'a>(
+        &self,
+        pending: impl IntoIterator<Item = &'a RelPath>,
+        unknown: bool,
+    ) -> Status {
+        let mut reported_syncing = BTreeSet::new();
         let (mut files, mut failed) = (0, self.untold_failure.load(Ordering::Relaxed));
-        for record in lock(&self.records).values() {
-            match record.reported {
-                Some(ItemState::Syncing) => files += 1,
-                Some(ItemState::Error) => failed = true,
-                _ => {}
+        {
+            let records = lock(&self.records);
+            for (path, record) in records.iter() {
+                match record.reported {
+                    Some(ItemState::Syncing) => {
+                        files += 1;
+                        reported_syncing.insert(path.clone());
+                    }
+                    Some(ItemState::Error) => failed = true,
+                    _ => {}
+                }
             }
+        }
+        files += pending
+            .into_iter()
+            .filter(|path| !reported_syncing.contains(*path) && self.would_upload(path))
+            .count();
+        if unknown {
+            files += 1;
         }
         let state = if self.paused() {
             Overall::Paused

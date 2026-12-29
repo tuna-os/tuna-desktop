@@ -33,10 +33,12 @@ field. The other route, below, needs no switch.
 
 ## Using it
 
-With `enabled` on, the shells take the **dictate** key
+With `enabled` on, Runa takes the **dictate** key
 (`org.tuna.shell.keybindings dictate`, F9 and XF86Dictate by default, row
 "Dictation" in Settings > Keyboard > Shortcuts) in any text field. It does
-nothing without a focused text field. The same keys work while Dictation
+nothing without a focused text field. The GTK shell gets no new features
+(ADR 0027), so there only the input source route below works. The same
+keys work while Dictation
 (Tuna) is the current input source, with or without `enabled`:
 
 | Key or menu item | What it does |
@@ -59,7 +61,7 @@ wrong (no server, endpoint refused, recorder failed), the reason appears in
 the input method's auxiliary text and in the journal.
 
 **How the dictate key reaches the field.** An IBus engine sees keys only
-while it is the current input source, so the shell grabs the key and runs
+while it is the current input source, so Runa grabs the key and runs
 `tuna-dictation-engine --toggle`. If a field has focus, it makes
 `tuna-dictation` IBus's global engine, calls `org.tuna.Dictation.Toggle` on
 the engine (session bus) with the engine to give back, and the engine does

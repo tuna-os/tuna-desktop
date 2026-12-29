@@ -1,8 +1,9 @@
 # ADR 0030: Control for remote assistance
 
-- Status: Accepted (delivery step 1 built once this PR merges), for LAN-only, attended use. The
+- Status: Accepted (delivery steps 1 and 2a built), for LAN-only, attended use. The
   acceptance is an agent's ruling on the maintainer's behalf on #1825, not an independent audit by a
-  person. So is the [security review of step 1](#security-review-of-step-1). Steps 2a to 4 are not
+  person. So are the [security review of step 1](#security-review-of-step-1) and the
+  [security review of step 2a](#security-review-of-step-2a). Steps 2b to 4 are not
   built, and each step that handles input needs a security review of its code before it merges
 - Date: 2026-12-26
 - Owner: project
@@ -341,3 +342,60 @@ own code after an overrun, and a host's `control-request` being refused. A check
 One change still passes and is equivalent: the helper's `control_input` taking `input::host`, because its
 frame reader takes the one stream its limit allows first. The test binary's handshake and every wait are bounded
 (`WAIT`, 10 s), and the 21 gate tests run in under 5 s.
+
+## As built: step 2a
+
+`org.tunaos.Assist1` in [`service.rs`](../../crates/assisted/src/service.rs) and
+[`portal.rs`](../../crates/assisted/src/portal.rs) implements the service-side control state and
+the separate, unlinked `RemoteDesktop` portal session (gate `G-ASSIST-CONTROL-SERVICE`), without
+`ConnectToEIS`, `InputSink`, `reis`, or app UI (steps 2b to 4):
+
+- **Methods and signal.** `RequestControl()`, `AnswerControl(allow: bool)`, and `StopControl()`
+  enforce caller ownership (`AccessDenied` for non-owners or wrong side, `Failed` with no live
+  session or invalid state). `ControlChanged(side, state)` is emitted only to the owning caller via
+  `to(connection, owner)`.
+- **Helper side.** `RequestControl()` sends `Notice::ControlRequest` when control is off (failing if
+  a request is already pending or control is on); `StopControl()` sends `Notice::ControlStop` when
+  control is on. `ControlChanged("helper", ...)` is emitted for `ControlGranted` (`granted`),
+  `ControlRefused` (`refused`), and `ControlEnded` (`ended`).
+- **Host side.** `ControlRequested` is refused immediately with `Notice::ControlRefused` (no
+  `ControlChanged`, no portal call) before `Notice::Viewing` is sent or within the 10-second
+  post-answer cooldown (`control_cooldown`, parameterized on `Lan`). Otherwise `ControlChanged("host",
+  "requested")` is emitted with a 60-second answer timeout (`control_answer`, parameterized on `Lan`).
+  `AnswerControl(false)` or timeout sends `Notice::ControlRefused`, notifies the host caller, and
+  keeps ScreenCast running. `AnswerControl(true)` starts `portal::remote_desktop` and sends
+  `Notice::ControlGranted` and `ControlChanged("host", "granted")` only after `Start` succeeds;
+  refusal, failure, or cancellation sends `Notice::ControlRefused` and keeps ScreenCast running.
+- **Separate RemoteDesktop portal session.** `portal::remote_desktop` runs on its own bus
+  connection (`CreateSession`, `SelectDevices` with `types: 3u32`, `persist_mode: 0u32`, no
+  `restore_token`, and `Start` with empty parent window). It never calls `ScreenCast.SelectSources`,
+  `SelectionRead`/`SetSelection`, `Notify*`, or `ConnectToEIS`. It watches `Session.Closed` and
+  `org.freedesktop.portal.Desktop` name-owner changes on that connection, and calls `Close` on any
+  pending `Request` and `Session` before closing the connection.
+- **Control-only vs. full session end.** `StopControl()`, `ControlStopped`, `ControlOverrun`, and
+  `RemoteDesktop` `Session.Closed` / portal owner loss close only the `RemoteDesktop` session
+  (sending `Notice::ControlEnded` when ending from the host/portal side, emitting `ControlChanged`,
+  and leaving ScreenCast intact so re-request is allowed after cooldown). Any full session end
+  (`End`, lock, ScreenCast `Closed`, caller disconnect, silence, lifetime, off-subnet, or service
+  shutdown) closes both the `RemoteDesktop` and `ScreenCast` portal sessions.
+
+## Security review of step 2a
+
+As for step 1, this review is an agent's check of the step 2a implementation, not an independent
+audit by a person:
+
+- **No input delivery path yet.** `portal::remote_desktop` never calls `ConnectToEIS`, `Notify*`,
+  `SelectionRead`/`SetSelection`, or `ScreenCast.SelectSources`, and `service.rs` does not call
+  `Session::set_input_sink` or `Session::open_input`.
+- **Two-consent enforcement and caller isolation.** `RemoteDesktop` is never called before
+  `AnswerControl(true)` from the owning host caller (verified on a private bus; non-owners and the
+  helper get `AccessDenied`). Requests before `Notice::Viewing` or within the 10-second post-answer
+  cooldown are refused immediately without prompting or calling the portal.
+- **Separate connection and withdrawal.** `portal::remote_desktop` opens its own `zbus::Connection`
+  and never shares the `ScreenCast` session's connection; both `Close` on any pending `Request` and
+  `Session` and dropping the connection complete before `StopControl` or `End` returns and on every
+  full session ending (including caller disconnect and `Authorizing` cancellation).
+- **Remaining limits.** Private-bus tests use a stand-in portal and require `dbus-daemon` (run in
+  CI's `desktop-proofs` job as `G-ASSIST-CONTROL-SERVICE`); real GNOME portal and compositor
+  behaviour (including non-linked `RemoteDesktop` grant teardown and lock revocation) remains to be
+  verified in step 2b (`G-ASSIST-CONTROL-CONSENT`).
