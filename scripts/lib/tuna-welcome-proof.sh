@@ -31,6 +31,10 @@
 #   G-WELCOME-NO-TOUR  without gnome-tour the dialog still opens, records
 #                      the version, and Take Tour starts the Tuna Tour; the
 #                      dialog is back after it
+#   G-WELCOME-LARGE-TEXT
+#                      a shell started with Large Text on (text scaling 1.25)
+#                      draws the title, the description and both buttons
+#                      taller than one started at 1.0 (#3590)
 #   G-SHELL-RESTART-IN-PLACE  Alt+F2 `r` (GNOME's internal restart, which
 #                      GNOME on Wayland refuses) restarts the shell under the
 #                      same compositor at once, without spending the crash
@@ -91,6 +95,49 @@ welcome_ran() {
         [ "$(date +%s)" -le "$end" ] || return 1
         sleep 0.2
     done
+}
+
+# The dialog of the shell just started at text scale $1: its tree and
+# screenshot.
+welcome_at_scale() {
+    [ "$(gsettings get org.gnome.desktop.interface text-scaling-factor)" = "$1" ] ||
+        fail G-WELCOME-LARGE-TEXT "the text scale is not $1"
+    welcome_dump "scale-$1" || fail G-WELCOME-LARGE-TEXT "accessibility dump failed at text scale $1"
+    scrot -o "$ARTIFACTS/welcome-scale-$1.png" >/dev/null
+}
+
+# TITLE, the description and the buttons as [{name, normal, large}] heights.
+# A button and its label share a name: the taller of the two counts.
+welcome_heights() {
+    jq -cn --arg title "$1" --slurpfile normal "$2" --slurpfile large "$3" \
+        'def height($n): [.[] | select(.showing and .name == $n and .bounds != null) | .bounds[3]] | max;
+         [$title, "Start with the tour, or skip it", "Take Tour", "Skip"] |
+         map(. as $n | {name: $n, normal: ($normal[0] | height($n)), large: ($large[0] | height($n))})'
+}
+
+welcome_all_taller() {
+    printf '%s\n' "$1" |
+        jq -e 'length == 4 and all(.[]; .normal != null and .normal > 0 and .large != null and .large > .normal)' >/dev/null
+}
+
+# G-WELCOME-NO-TOUR's restart gave the dialog at 1.0: this one is the
+# fifth and last the supervisor's crash budget allows (RestartPolicy).
+welcome_large_text_gate() {
+    welcome_shown="$(welcome_key)"
+    tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor 1.25
+    tuna_gsettings_reset org.gnome.shell "$WELCOME_KEY"
+    welcome_restart G-WELCOME-LARGE-TEXT
+    welcome_layer_is true 10 || fail G-WELCOME-LARGE-TEXT "no dialog at text scale 1.25"
+    welcome_at_scale 1.25
+    heights="$(welcome_heights "$1" "$ARTIFACTS/a11y-welcome-scale-1.0.json" "$ARTIFACTS/a11y-welcome-scale-1.25.json")" ||
+        fail G-WELCOME-LARGE-TEXT "could not read the heights"
+    welcome_all_taller "$heights" ||
+        fail G-WELCOME-LARGE-TEXT "not all taller at text scale 1.25: $heights"
+    welcome_dump scale-skip "Skip" || fail G-WELCOME-LARGE-TEXT "could not press Skip"
+    welcome_offered false || fail G-WELCOME-LARGE-TEXT "Skip did not close the dialog"
+    tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor 1.0
+    tuna_gsettings_set org.gnome.shell "$WELCOME_KEY" "$welcome_shown"
+    pass G-WELCOME-LARGE-TEXT "a shell started at text scale 1.25 draws the welcome's title, description and buttons taller than at 1.0: $heights"
 }
 
 # The tour's card, on GATE's behalf, says PROGRESS and asks for ASK.
@@ -236,14 +283,10 @@ welcome_proof() {
     welcome_layer_is false 5 || fail G-WELCOME-ONCE "40.0 showed the dialog"
     [ "$(welcome_key)" = "'40.0'" ] || fail G-WELCOME-ONCE "a not-due session rewrote the key to $(welcome_key)"
     tuna_gsettings_set org.gnome.shell "$WELCOME_KEY" "'3.38'"
-    welcome_restart G-WELCOME-ONCE
-    welcome_layer_is true 10 || fail G-WELCOME-ONCE "3.38 predates 40.beta but did not show the dialog"
-    [ "$(welcome_key)" = "'51.0'" ] || fail G-WELCOME-ONCE "the key is $(welcome_key) after showing"
-    pass G-WELCOME-ONCE "a recorded version stays quiet across restarts; 40.0 is not due and is left alone; 3.38 predates 40.beta, shows it and records 51.0"
 
     # GNOME Initial Setup goes first (#3585). A stand-in owns its bus name
-    # over a restart with the overview open, as at a first login.
-    tuna_gsettings_set org.gnome.shell "$WELCOME_KEY" "'3.38'"
+    # over the 3.38 restart with the overview open, as at a first login. One
+    # restart for both gates: the crash budget has none to spare.
     "$PY" -c 'from gi.repository import Gio, GLib
 Gio.bus_own_name(Gio.BusType.SESSION, "org.gnome.InitialSetup", 0, None,
                  lambda *_: print("owned", flush=True), None)
@@ -254,8 +297,6 @@ GLib.MainLoop().run()' >"$ARTIFACTS/initial-setup-stub" &
         [ "$(date +%s)" -le "$end" ] || fail G-WELCOME-SETUP "the stand-in never owned the name"
         sleep 0.2
     done
-    xdotool key Escape
-    welcome_layer_is false || fail G-WELCOME-SETUP "Escape did not close the dialog"
     xdotool key Super_L
     cstate '.overview_open' "overview before the restart" 10 ||
         fail G-WELCOME-SETUP "Super did not open the overview"
@@ -266,8 +307,9 @@ GLib.MainLoop().run()' >"$ARTIFACTS/initial-setup-stub" &
     [ "$(welcome_key)" = "'3.38'" ] || fail G-WELCOME-SETUP "a waiting welcome recorded $(welcome_key)"
     kill "$setup_stub"
     wait "$setup_stub" 2>/dev/null || true
-    welcome_layer_is true 10 || fail G-WELCOME-SETUP "no welcome once Initial Setup exited"
-    [ "$(welcome_key)" = "'51.0'" ] || fail G-WELCOME-SETUP "the key is $(welcome_key) after showing"
+    welcome_layer_is true 10 || fail G-WELCOME-ONCE "3.38 predates 40.beta but did not show the dialog"
+    [ "$(welcome_key)" = "'51.0'" ] || fail G-WELCOME-ONCE "the key is $(welcome_key) after showing"
+    pass G-WELCOME-ONCE "a recorded version stays quiet across restarts; 40.0 is not due and is left alone; 3.38 predates 40.beta, shows it and records 51.0"
     pass G-WELCOME-SETUP "the welcome waits for GNOME Initial Setup to release its name, unrecorded and with the overview closed, then opens"
 
     # Take Tour (this dialog is still up from the 3.38 session).
@@ -304,6 +346,7 @@ GLib.MainLoop().run()' >"$ARTIFACTS/initial-setup-stub" &
     welcome_layer_is true 10 || fail G-WELCOME-NO-TOUR "no dialog without gnome-tour"
     [ "$(welcome_key)" = "'51.0'" ] ||
         fail G-WELCOME-NO-TOUR "the version was not recorded without gnome-tour: $(welcome_key)"
+    welcome_at_scale 1.0
     welcome_dump no-tour "Take Tour" || fail G-WELCOME-NO-TOUR "could not press Take Tour"
     tuna_tour_at G-WELCOME-NO-TOUR "Part 1 of 3: Desktop, step 1 of 4" "Open the overview"
     welcome_dump no-tour-end "End Tour" || fail G-WELCOME-NO-TOUR "could not end the tour"
@@ -311,6 +354,8 @@ GLib.MainLoop().run()' >"$ARTIFACTS/initial-setup-stub" &
     welcome_dump no-tour-skip "Skip" || fail G-WELCOME-NO-TOUR "could not press Skip"
     welcome_offered false || fail G-WELCOME-NO-TOUR "Skip did not close the dialog"
     pass G-WELCOME-NO-TOUR "without gnome-tour the dialog still opens and records the version, Take Tour starts the Tuna Tour, and the dialog comes back after it"
+
+    welcome_large_text_gate "$os_title"
 
     # Restart in place: past the supervisor's 10 s uptime guard, Alt+F2 r.
     sleep 11

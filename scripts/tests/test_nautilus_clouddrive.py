@@ -18,6 +18,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import types
@@ -64,11 +65,26 @@ class Connection:
 
     def __init__(self):
         self.calls = []
+        self.subscriptions = {}
 
-    def call(self, name, path, interface, method, params, reply, flags, timeout, _cancel, done):
+    def call(self, name, path, interface, method, params, reply, flags, timeout, cancel, done):
         self.calls.append(types.SimpleNamespace(
             name=name, path=path, interface=interface, method=method, params=params,
-            flags=flags, timeout=timeout, done=done))
+            flags=flags, timeout=timeout, cancel=cancel, done=done))
+
+    def signal_subscribe(self, sender, interface, member, path, _arg0, _flags, callback):
+        number = len(self.subscriptions) + 1
+        self.subscriptions[number] = (sender, interface, member, path, callback)
+        return number
+
+    def signal_unsubscribe(self, number):
+        del self.subscriptions[number]
+
+    def emit(self, member, *values):
+        for sender, interface, name, path, callback in list(self.subscriptions.values()):
+            if name == member:
+                callback(self, sender, path, interface, name,
+                         types.SimpleNamespace(unpack=lambda: values))
 
     def call_finish(self, result):
         if isinstance(result, Exception):
@@ -988,6 +1004,307 @@ class SharingWindowTest(unittest.TestCase):
         window.window.close.assert_called_once_with()
         self.gtk.ShortcutTrigger.parse_string.assert_called_once_with("Escape")
         self.gtk.NamedAction.new.assert_called_once_with("window.close")
+
+
+class CloudInfo(Info):
+    """A Nautilus.FileInfo that takes emblems."""
+
+    def __init__(self, path, **kwargs):
+        super().__init__(path, **kwargs)
+        self.emblems, self.invalidated = [], 0
+
+    def add_emblem(self, name):
+        self.emblems.append(name)
+
+    def invalidate_extension_info(self):
+        self.invalidated += 1
+
+
+class EmblemTest(PluginTest):
+    EMBLEMS = {"synced": "object-select-symbolic", "syncing": "view-refresh-symbolic",
+               "online-only": "weather-overcast-symbolic", "web-only": "web-browser-symbolic",
+               "error": "dialog-warning-symbolic"}
+
+    def setUp(self):
+        super().setUp()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = os.path.join(os.path.realpath(directory.name), "Drive")
+        os.mkdir(self.root)
+        self.file = self.write("a.txt")
+        self.emblems = P.Emblems(self.cloud)
+
+    def write(self, name):
+        path = os.path.join(self.root, name)
+        Path(path).write_text("x")
+        return path
+
+    def files(self, count):
+        return [CloudInfo(self.write(f"{index}.txt")) for index in range(count)]
+
+    def states(self):
+        return self.bus.named("GetState")
+
+    def answer(self, call, state):
+        call.done(self.bus, state if isinstance(state, Exception) else (state,))
+
+    def test_what_is_not_a_cloud_file_has_no_call(self):
+        self.start(self.root)
+        os.symlink(self.file, os.path.join(self.root, "link"))
+        os.mkfifo(os.path.join(self.root, "pipe"))
+        self.bus.calls.clear()
+        for info in (CloudInfo(self.root + "2/a.txt"), CloudInfo(self.root),
+                     CloudInfo(self.root, directory=True),
+                     CloudInfo(self.file, scheme="davs"), CloudInfo(None),
+                     CloudInfo(os.path.join(self.root, "link")),
+                     CloudInfo(os.path.join(self.root, "pipe")),
+                     CloudInfo(os.path.join(self.root, "missing"))):
+            with self.subTest(path=info.path, scheme=info.scheme):
+                self.emblems.update(info)
+        self.assertEqual(self.bus.calls, [])
+
+    def test_each_state_has_its_emblem_when_the_answer_arrives(self):
+        self.start(self.root)
+        for state, emblem in [*self.EMBLEMS.items(), ("folder", None), ("new", None)]:
+            with self.subTest(state):
+                self.bus.calls.clear()
+                info = CloudInfo(self.file)
+                self.emblems.update(info)
+                [call] = self.bus.calls
+                self.assertEqual((call.method, call.params), ("GetState", (self.file,)))
+                self.assertEqual(call.flags, self.gio.DBusCallFlags.NO_AUTO_START)
+                self.assertGreater(call.timeout, 0)
+                self.assertEqual(info.emblems, [])
+                self.answer(call, state)
+                self.assertEqual(info.emblems, [emblem] if emblem else [])
+
+    def test_files_that_wait_together_each_get_their_emblem(self):
+        self.start(self.root)
+        first, second = self.files(2)
+        self.emblems.update(first)
+        self.emblems.update(second)
+        one, two = self.states()
+        self.answer(two, "error")
+        self.answer(one, "synced")
+        self.assertEqual((first.emblems, second.emblems),
+                         ([self.EMBLEMS["synced"]], [self.EMBLEMS["error"]]))
+
+    def test_the_calls_are_limited_and_the_waiting_files_are_answered(self):
+        self.start(self.root)
+        infos = self.files(P.MAX_QUERIES * 3)
+        for info in infos:
+            self.emblems.update(info)
+        done = 0
+        while done < len(self.states()):
+            self.assertLessEqual(len(self.states()) - done, P.MAX_QUERIES)
+            # An error frees its place too.
+            self.answer(self.states()[done],
+                        RemoteError(ERROR + "NotFound") if done == 0 else "synced")
+            done += 1
+        self.assertEqual(done, len(infos))
+        self.assertEqual(sorted(len(info.emblems) for info in infos),
+                         [0, *[1] * (len(infos) - 1)])
+
+    def test_the_newest_waiting_file_is_asked_first(self):
+        self.start(self.root)
+        infos = self.files(3)
+        with mock.patch.object(P, "MAX_QUERIES", 1):
+            for info in infos:
+                self.emblems.update(info)
+            self.answer(self.states()[0], "synced")
+        self.assertEqual(self.states()[1].params, (infos[2].path,))
+
+    def test_a_file_asked_again_gets_only_the_newest_answer(self):
+        self.start(self.root)
+        for order in ((0, 1), (1, 0)):
+            with self.subTest(order=order):
+                self.bus.calls.clear()
+                info = CloudInfo(self.file)
+                self.emblems.update(info)
+                self.emblems.update(info)
+                for index in order:
+                    self.answer(self.states()[index], ("syncing", "synced")[index])
+                self.assertEqual(info.emblems, [self.EMBLEMS["synced"]])
+
+    def test_a_change_or_a_folder_change_outdates_the_pending_query(self):
+        for name, change in (
+                ("state", lambda: self.bus.emit("ItemStateChanged", self.file, "synced")),
+                ("folders", lambda: self.emblems.refresh({self.root}))):
+            with self.subTest(name):
+                self.start(self.root)
+                self.bus.calls.clear()
+                info = CloudInfo(self.file)
+                self.emblems.update(info)
+                change()
+                self.assertEqual(info.invalidated, 1)
+                self.emblems.update(info)  # as Files does then
+                old, new = self.states()
+                self.answer(new, "synced")
+                self.answer(old, "syncing")
+                self.assertEqual(info.emblems, [self.EMBLEMS["synced"]])
+
+    def test_a_change_drops_a_file_that_still_waits(self):
+        self.start(self.root)
+        first, second = self.files(2)
+        with mock.patch.object(P, "MAX_QUERIES", 1):
+            self.emblems.update(first)
+            self.emblems.update(second)
+            self.bus.emit("ItemStateChanged", second.path, "synced")
+            self.answer(self.states()[0], "synced")
+        self.assertEqual((len(self.states()), second.invalidated), (1, 1))
+
+    def test_a_file_renamed_while_it_waits_gets_no_emblem(self):
+        self.start(self.root)
+        info = CloudInfo(self.file)
+        self.emblems.update(info)
+        info.path = self.write("renamed.txt")
+        self.answer(self.states()[0], "synced")
+        self.assertEqual(info.emblems, [])
+
+    def test_an_error_gives_no_emblem_or_log_line(self):
+        self.start(self.root)
+        info, log = CloudInfo(self.file), io.StringIO()
+        with contextlib.redirect_stderr(log), contextlib.redirect_stdout(log):
+            self.emblems.update(info)
+            self.answer(self.states()[0], RemoteError(ERROR + "NotFound"))
+        self.assertEqual((info.emblems, log.getvalue()), ([], ""))
+
+    def test_a_call_that_cannot_be_made_takes_no_place(self):
+        self.start(self.root)
+        with mock.patch.object(self.bus, "call", side_effect=RuntimeError("closed")):
+            for info in self.files(P.MAX_QUERIES + 1):
+                self.emblems.update(info)
+        self.emblems.update(CloudInfo(self.file))
+        self.assertEqual(len(self.states()), 1)
+
+    def test_an_answer_of_a_service_that_vanished_gives_no_emblem(self):
+        self.start(self.root)
+        infos = self.files(P.MAX_QUERIES + 1)
+        for info in infos:
+            self.emblems.update(info)
+        self.cloud.vanished(self.bus, P.NAME)
+        self.assertEqual([info.invalidated for info in infos], [1] * len(infos))
+        self.assertEqual(self.bus.subscriptions, {})
+        for call in self.states():
+            self.answer(call, "synced")
+        self.assertEqual([info.emblems for info in infos], [[]] * len(infos))
+        self.assertEqual(len(self.states()), P.MAX_QUERIES)
+
+    def test_a_state_change_invalidates_only_that_file(self):
+        self.start(self.root)
+        info, other = self.files(2)
+        self.emblems.update(info)
+        self.emblems.update(other)
+        self.assertEqual({(s[0], s[1], s[3]) for s in self.bus.subscriptions.values()},
+                         {(":1.7", P.INTERFACE, P.PATH)})
+        self.bus.emit("ItemStateChanged", info.path, "syncing")
+        self.bus.emit("ItemStateChanged", self.root + "/unseen", "synced")
+        self.assertEqual((info.invalidated, other.invalidated), (1, 0))
+
+    def test_files_seen_before_the_folders_are_listed_are_invalidated(self):
+        self.cloud.appeared(self.bus, P.NAME, ":1.7")
+        inside, outside = CloudInfo(self.file), CloudInfo("/home/ada/a.txt")
+        self.emblems.update(inside)
+        self.emblems.update(outside)
+        self.bus.answer("ListFolders", ([("Mock Drive", self.root)],))
+        self.assertEqual((inside.invalidated, outside.invalidated), (1, 0))
+
+    def test_files_outside_the_listed_folders_are_not_kept(self):
+        self.cloud.appeared(self.bus, P.NAME, ":1.7")
+        self.emblems.update(CloudInfo("/home/ada/early.txt"))
+        self.bus.answer("ListFolders", ([("Mock Drive", self.root)],))
+        self.emblems.update(CloudInfo("/home/ada/late.txt"))
+        self.emblems.update(CloudInfo(self.file))
+        self.assertEqual(list(self.emblems.tracked), [self.file])
+
+    def test_a_status_change_reads_the_folders_again(self):
+        self.start(self.root)
+        info = CloudInfo(self.file)
+        self.emblems.update(info)
+        self.bus.emit("StatusChanged", "syncing", 1)
+        self.bus.answer("ListFolders", ([("Mock Drive", self.root)],))
+        self.assertEqual(info.invalidated, 0)
+        self.bus.emit("StatusChanged", "up-to-date", 0)
+        self.bus.answer("ListFolders", ([],))
+        self.assertEqual((info.invalidated, self.cloud.roots), (1, ()))
+
+    def test_the_files_are_pruned_only_when_the_folders_are_new(self):
+        # The status changes all through a sync; a scan of the files each time
+        # would stall Files.
+        other = self.root + "2"
+        with mock.patch.object(self.emblems, "prune", wraps=self.emblems.prune) as prune:
+            self.start(self.root)  # the first listing
+            self.assertEqual(prune.call_count, 1)
+            self.emblems.update(CloudInfo(self.file))
+            with mock.patch.object(P, "is_below", wraps=P.is_below) as below:
+                self.bus.emit("StatusChanged", "syncing", 1)
+                self.bus.answer("ListFolders", ([("Mock Drive", self.root)],))
+            self.assertEqual((prune.call_count, below.call_count), (1, 0))
+            self.bus.emit("StatusChanged", "up-to-date", 0)
+            self.bus.answer("ListFolders", ([("Mock Drive", other)],))
+            self.assertEqual((prune.call_count, list(self.emblems.tracked)), (2, []))
+            # A new service is listed for the first time, also with no folders.
+            self.cloud.vanished(self.bus, P.NAME)
+            self.start()
+            self.assertEqual(prune.call_count, 3)
+
+    def test_only_the_latest_files_are_tracked(self):
+        self.start(self.root)
+        first, second = self.files(2)
+        with mock.patch.object(P, "MAX_TRACKED", 1):
+            self.emblems.update(first)
+            self.emblems.update(second)
+        for call in self.states():
+            self.answer(call, "synced")
+        self.bus.emit("ItemStateChanged", first.path, "synced")
+        self.bus.emit("ItemStateChanged", second.path, "synced")
+        self.assertEqual((first.invalidated, second.invalidated), (0, 1))
+
+
+def load_with_stub_nautilus():
+    """The plugin as inside Nautilus, with stand-ins for gi."""
+    gi, repository = types.ModuleType("gi"), types.ModuleType("gi.repository")
+    gi.require_version, gi.repository = lambda _name, _version: None, repository
+    repository.Gio, repository.GLib = mock.Mock(), mock.Mock()
+    repository.GObject = types.SimpleNamespace(GObject=type("GObject", (), {}))
+    repository.Nautilus = types.SimpleNamespace(
+        MenuProvider=type("MenuProvider", (), {}),
+        InfoProvider=type("InfoProvider", (), {}),
+        OperationResult=types.SimpleNamespace(COMPLETE="complete"))
+    with mock.patch.dict(sys.modules, {"gi": gi, "gi.repository": repository}):
+        return load_plugin()
+
+
+class InfoProviderTest(unittest.TestCase):
+    def setUp(self):
+        self.plugin = load_with_stub_nautilus()
+        with mock.patch.object(self.plugin.CLOUD, "watch") as watch:
+            self.provider = self.plugin.TunaCloudDriveInfoProvider()
+        watch.assert_called_once_with()
+
+    def test_it_completes_at_once_and_adds_the_emblem_later(self):
+        # Nautilus cannot be given a handle from Python.
+        for name in ("update_file_info_full", "cancel_update"):
+            self.assertFalse(hasattr(self.provider, name), name)
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "a.txt")
+            Path(path).write_text("x")
+            bus = Connection()
+            self.plugin.CLOUD.appeared(bus, self.plugin.NAME, ":1.7")
+            bus.answer("ListFolders", ([("Mock Drive", root)],))
+            info = CloudInfo(path)
+            self.assertEqual(self.provider.update_file_info(info), "complete")
+            self.assertEqual(info.emblems, [])
+            bus.answer("GetState", ("synced",))
+            self.assertEqual(info.emblems, ["object-select-symbolic"])
+
+    def test_it_never_raises(self):
+        log = io.StringIO()
+        with mock.patch.object(self.plugin.EMBLEMS, "update",
+                               side_effect=RuntimeError("s3cret")), \
+                contextlib.redirect_stderr(log):
+            self.assertEqual(self.provider.update_file_info(None), "complete")
+        self.assertNotIn("s3cret", log.getvalue())
 
 
 class ProviderTest(unittest.TestCase):

@@ -15,7 +15,12 @@
 // login keyring's password (scripts/lib/tuna-keyring-prompt-client.sh), so
 // GNOME raises its own prompt: the script moves the focus with Tab and leaves
 // it with Escape (keyring-dialog, keyring-tab, keyring-tab-2, keyring-close),
-// typing nothing and never unlocking. Finally it walks the lock screen: lock,
+// typing nothing and never unlocking. Then, with a third probe window (Gamma),
+// a virtual pointer moves onto the top bar's Activities button and onto the
+// window's button, first with Orca mouse review off (mouse-off-activities,
+// mouse-off-window), then on (mouse-activities, mouse-window); mouse-review-on
+// stores the setting and sends Orca one SIGHUP to load it. Silence is a valid
+// recording. Finally it walks the lock screen: lock,
 // raise the unlock prompt (lock-prompt), type a throwaway string that is never
 // submitted (lock-type) and go back to the curtain (lock-leave). GDM here is
 // a stub, so the password question is set by this script. Each part starts
@@ -228,6 +233,39 @@ function keyringEntries() {
     return entries;
 }
 
+// Orca mouse review, stored where Orca 51 reads it.
+const MOUSE_SCHEMA = 'org.gnome.Orca.MouseReview';
+const MOUSE_PATH = '/org/gnome/orca/default/mouse-review/';
+
+function setMouseReview(enabled) {
+    new Gio.Settings({schema_id: MOUSE_SCHEMA, path: MOUSE_PATH}).set_boolean('enabled', enabled);
+    Gio.Settings.sync();
+    // Read back by another process, as Orca reads it.
+    const reader = Gio.Subprocess.new(
+        ['gsettings', 'get', `${MOUSE_SCHEMA}:${MOUSE_PATH}`, 'enabled'],
+        Gio.SubprocessFlags.STDOUT_PIPE);
+    const [, stdout] = reader.communicate_utf8(null, null);
+    if (stdout.trim() !== `${enabled}`)
+        throw new Error(`mouse review reads '${stdout.trim()}' after setting it to ${enabled}`);
+}
+
+async function orcaPid() {
+    const name = await orcaOwner();
+    if (!name)
+        throw new Error('Orca is gone from the session bus');
+    const reply = await Gio.DBus.session.call('org.freedesktop.DBus', '/org/freedesktop/DBus',
+        'org.freedesktop.DBus', 'GetConnectionUnixProcessID', new GLib.Variant('(s)', [name]),
+        null, Gio.DBusCallFlags.NONE, -1, null);
+    return reply.deepUnpack()[0];
+}
+
+let pointer = null;
+function movePointer([x, y]) {
+    pointer ??= global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+}
+
 export async function run() {
     try {
         await runSession();
@@ -401,6 +439,78 @@ async function runSession() {
         keyringError = e;
         print(`GREF orca keyring error: ${e.message}`);
     }
+    // Mouse review. As with the keyring, a failure is rethrown only after the
+    // lock screen is recorded.
+    await showDesktop();
+    let mouseError = null;
+    try {
+        const opened = probes.length;
+        try {
+            await openProbe('Gamma');
+            const rect = global.get_window_actors()
+                .find(actor => actor.meta_window.get_title() === 'Gamma').meta_window.get_frame_rect();
+            const activities = Main.panel.statusArea.activities;
+            const [left, top] = activities.get_transformed_position();
+            const [width, height] = activities.get_size();
+            const targets = {
+                activities: [Math.round(left + width / 2), Math.round(top + height / 2)],
+                // The window's only child is its button.
+                window: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)],
+            };
+            // Empty desktop: the left edge, half way down, below the top bar.
+            const park = [10, Math.round(global.stage.height / 2)];
+            if (park[0] >= rect.x && park[0] < rect.x + rect.width &&
+                park[1] >= rect.y && park[1] < rect.y + rect.height)
+                throw new Error('the Gamma window covers the place the pointer parks');
+            for (const [name, at] of Object.entries({...targets, park}))
+                print(`GREF orca mouse target ${name} ${at.join(',')}`);
+            const onto = at => async () => {
+                movePointer(at);
+                await Scripting.sleep(3000);
+            };
+            // Each step starts with the pointer parked on empty desktop.
+            const parkPointer = async () => {
+                movePointer(park);
+                await Scripting.sleep(1500);
+            };
+            try {
+                setMouseReview(false);
+                await parkPointer();
+                await step('mouse-off-activities', onto(targets.activities));
+                await parkPointer();
+                await step('mouse-off-window', onto(targets.window));
+                await parkPointer();
+                await step('mouse-review-on', async () => {
+                    const pid = await orcaPid();
+                    setMouseReview(true);
+                    // Orca applies the setting when it loads its settings: at
+                    // startup or on SIGHUP (51.2, orca.py load_user_settings).
+                    // Once only: Orca 50.3 does not survive a second one.
+                    Gio.Subprocess.new(['/bin/sh', '-c', 'kill -HUP "$1"', 'sh', `${pid}`],
+                        Gio.SubprocessFlags.NONE).wait_check(null);
+                    await Scripting.sleep(5000);
+                    if (await orcaPid() !== pid)
+                        throw new Error('Orca was replaced while reloading its settings');
+                });
+                await parkPointer();
+                await step('mouse-activities', onto(targets.activities));
+                await parkPointer();
+                await step('mouse-window', onto(targets.window));
+                await parkPointer();
+                // A reader that died would be silent too.
+                await orcaPid();
+            } finally {
+                movePointer(park);
+                setMouseReview(false);
+            }
+        } finally {
+            for (const probe of probes.slice(opened))
+                probe.send_signal(SIGTERM);
+        }
+    } catch (e) {
+        mouseError = e;
+        print(`GREF orca mouse review error: ${e.message}`);
+    }
     await showDesktop();
     // The lock screen, as scripts/tuna-orca-speech-proof's G-ORCA-SPEECH-LOCK
     // walks it, up to the unlock: there is no PAM conversation to submit to.
@@ -460,5 +570,7 @@ async function runSession() {
 
     if (keyringError)
         throw keyringError;
+    if (mouseError)
+        throw mouseError;
     print('GREF orca done');
 }

@@ -125,6 +125,100 @@ class PictureReport(unittest.TestCase):
         self.assertTrue(driver.process.stdin.closed)
 
 
+def response(*entries):
+    """A Request.Response signal with one stream, as dbus-monitor prints it."""
+    return ("signal time=1.0 sender=:1.5 -> destination=:1.9 serial=7 "
+            "path=/org/freedesktop/portal/desktop/request/1_9/tuna_start; "
+            "interface=org.freedesktop.portal.Request; member=Response\n"
+            "   uint32 0\n   array [\n      dict entry(\n         string \"streams\"\n"
+            "         variant             array [\n               struct {\n"
+            "                  uint32 43\n                  array [\n"
+            + "".join(f"""                     dict entry(
+                        string "{key}"
+                        variant                            struct {{
+                              int32 {x}
+                              int32 {y}
+                           }}
+                     )
+""" for key, x, y in entries)
+            + "                  ]\n               }\n            ]\n      )\n   ]\n")
+
+
+class Control(unittest.TestCase):
+    """G-ASSIST-CONTROL-CONSENT's own judgements (ADR 0030, step 2b)."""
+
+    def test_the_stream_position_and_size_are_read_from_the_response(self):
+        log = response(("position", 0, 0), ("size", 1280, 800))
+        self.assertEqual(consent.stream_geometry(log), [((0, 0), (1280, 800))])
+
+    def test_a_stream_without_them_is_reported_as_without(self):
+        log = response(("size", 1280, 800))
+        self.assertEqual(consent.stream_geometry(log), [(None, (1280, 800))])
+
+    def test_another_signal_does_not_lend_a_stream_its_position(self):
+        log = response() + response(("position", 5, -6)).replace("member=Response", "member=Other")
+        self.assertEqual(consent.stream_geometry(log), [(None, None)])
+
+    def proof(self, *results):
+        proof = consent.Proof.__new__(consent.Proof)
+        proof.host_env = {}
+        answers = iter(results)
+        patch = mock.patch.object(consent.subprocess, "run", lambda *_, **__: next(answers))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return proof
+
+    @staticmethod
+    def ran(code, out="", err=""):
+        return consent.subprocess.CompletedProcess([], code, out, err)
+
+    def test_the_compositors_sessions_are_its_grants(self):
+        xml = '<node><interface name="a"/><node name="u2"/><node name="u7"/></node>'
+        self.assertEqual(self.proof(self.ran(0, xml)).grants("RemoteDesktop"), {"u2", "u7"})
+
+    def test_no_session_object_is_no_grant(self):
+        gone = self.ran(1, err="GDBus.Error:org.freedesktop.DBus.Error.UnknownObject: no")
+        self.assertEqual(self.proof(gone).grants("RemoteDesktop"), set())
+
+    def test_a_query_that_fails_is_not_no_grant(self):
+        failed = self.ran(1, err="GDBus.Error:org.freedesktop.DBus.Error.NoReply: late")
+        with self.assertRaisesRegex(RuntimeError, "NoReply"):
+            self.proof(failed).grants("RemoteDesktop")
+
+    def asked(self, calls, grants):
+        """ask_control of a proof whose portal log and compositor give these."""
+        proof = consent.Proof.__new__(consent.Proof)
+        calls, grants = iter(calls), iter(grants)
+        proof.remote_calls = lambda: next(calls)
+        proof.grants = lambda kind: next(grants)
+        pair = mock.Mock(answered=0.0)
+        pair.host.call.return_value = ["host", "requested"]
+        with mock.patch.object(consent.time, "sleep", lambda _: None):
+            proof.ask_control(pair, "control")
+
+    def test_a_request_alone_asks_the_portal_for_nothing(self):
+        self.asked([[], []], [set()])
+
+    def test_a_portal_call_before_the_answer_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "before AnswerControl"):
+            self.asked([[], ["CreateSession"]], [set()])
+
+    def test_a_grant_before_the_answer_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "before AnswerControl"):
+            self.asked([[], []], [{"u1"}])
+
+    def test_an_ending_with_control_must_remove_the_control_grant_too(self):
+        proof = consent.Proof.__new__(consent.Proof)
+        proof.nodes = lambda: []
+        proof.grants = lambda kind: {"u1"} if kind == "RemoteDesktop" else set()
+        pair = mock.Mock()
+        until = consent.until
+        with mock.patch.object(consent, "until",
+                               lambda done, what, seconds=30.0: until(done, what, 0.1)), \
+                self.assertRaisesRegex(RuntimeError, "End: the node and both grants"):
+            proof.withdraws("End", lambda: None, pair, control=True)
+
+
 class StageScript(unittest.TestCase):
     def test_the_picture_window_is_the_only_one_so_that_nothing_covers_it(self):
         """A second window would cascade over it and leave 18/1000 magenta (#3394)."""

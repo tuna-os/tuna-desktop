@@ -1,10 +1,12 @@
 # ADR 0030: Control for remote assistance
 
-- Status: Accepted (delivery steps 1 and 2a built), for LAN-only, attended use. The
+- Status: Accepted (delivery steps 1 and 2a built, step 2b's gate written), for LAN-only, attended use. The
   acceptance is an agent's ruling on the maintainer's behalf on #1825, not an independent audit by a
   person. So are the [security review of step 1](#security-review-of-step-1) and the
-  [security review of step 2a](#security-review-of-step-2a). Steps 2b to 4 are not
-  built, and each step that handles input needs a security review of its code before it merges
+  [security review of step 2a](#security-review-of-step-2a) and the
+  [security review of step 2b](#security-review-of-step-2b). Step 2b's gate has not yet passed in CI,
+  steps 3 and 4 are not built, and each step that handles input needs a security review of its code
+  before it merges
 - Date: 2026-12-26
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -80,21 +82,22 @@ is not part of this. Clipboard, file transfer and unattended access are not part
   has no `mapping-id` on its stream: the compositor sets it only for a linked one
   (`mapping_id` in [`mutter.rs`](../../crates/compositor/src/mutter.rs)), so the service cannot match
   the monitor by it. It reads the stream's `position` and `size` from the ScreenCast `Start` reply
-  *(to verify that the GNOME backend sends them for this compositor)*, and sends an absolute
+  *(to verify that the GNOME backend sends them for this compositor;
+  [step 2b](#as-built-step-2b)'s gate measures it)*, and sends an absolute
   position only inside the EIS pointer region with that position and size. The compositor creates
   each region with a `mapping-id` of `tuna-monitor-<connector>` for every output, linked or not
   (`replace_device` in [`remote_eis.rs`](../../crates/compositor/src/mutter/remote_eis.rs), see
   [remote desktop](../remote-desktop.md)), but it places the regions relative to the layout's
   origin, so the service converts the stream's layout position to that origin before it compares
-  *(to verify)*. A session without a linked stream does not give the compositor a stream to map
+  *(to verify, step 3)*. A session without a linked stream does not give the compositor a stream to map
   to, so the compositor does not enforce the confinement. Whether the absolute pointer device
-  of such a session carries these regions is *(to verify)*; if it does not, step 2 stops and this
-  decision needs another look.
+  of such a session carries these regions is *(to verify, step 3, which needs `ConnectToEIS`)*; if
+  it does not, step 3 stops and this decision needs another look.
 - **Grants and revocation.** The compositor then publishes two started grants, and the shell's Stop
   Screen Sharing button revokes both. A lock ends both. Each is bounded as
   [capture security](../capture-security.md) already proves for a linked session. That the same
-  holds for a RemoteDesktop session without a stream is *(to verify)* and is what step 2's real
-  gate measures.
+  holds for a RemoteDesktop session without a stream is *(to verify)* and is what
+  [step 2b](#as-built-step-2b)'s real gate measures.
 
 ### 2. A second consent, for control, on the host
 
@@ -399,3 +402,47 @@ audit by a person:
   CI's `desktop-proofs` job as `G-ASSIST-CONTROL-SERVICE`); real GNOME portal and compositor
   behaviour (including non-linked `RemoteDesktop` grant teardown and lock revocation) remains to be
   verified in step 2b (`G-ASSIST-CONTROL-CONSENT`).
+
+## As built: step 2b
+
+`G-ASSIST-CONTROL-CONSENT` ([proof](../../scripts/lib/tuna-assist-consent-proof.py), lane
+`portal-security`) extends `G-ASSIST-CONSENT` with control. It runs the packaged `tuna-assisted`, the
+installed GNOME 51 portal and the compositor, and answers the portal's RemoteDesktop dialog. The
+helper is the proof's driver on the library, which asks for and stops control and sends no input. The
+service is unchanged. **It has not run in CI yet**, so nothing here is verified.
+
+A grant is read as a session object of the compositor's `org.gnome.Mutter.ScreenCast` and
+`org.gnome.Mutter.RemoteDesktop`. The gate asserts:
+
+- No RemoteDesktop portal call and no compositor RemoteDesktop session before `AnswerControl(true)`.
+- After the dialog is accepted, one RemoteDesktop session beside the ScreenCast one, and the helper
+  is told control is granted. A cancelled dialog refuses control and keeps the view.
+- `StopControl` from the host, and from the helper, removes only the RemoteDesktop session, and
+  frames keep arriving.
+- Stop Screen Sharing, `End`, caller loss, a killed service and a lock each remove both sessions and
+  the PipeWire node within two seconds.
+
+For decision 1's *(to verify)* items that need no `ConnectToEIS`:
+
+- **Position and size.** The gate requires every ScreenCast `Start` reply to carry the stream's
+  `position` (0, 0) and `size` (1280x800), and keeps them in `stream-geometry.json`. From the
+  source of `xdg-desktop-portal-gnome` 51, the backend adds both when the compositor's stream has
+  them.
+- **Revocation bounds.** The endings above are timed with a RemoteDesktop session that has no stream.
+
+The EIS pointer region's origin and whether the absolute pointer of a session without a stream has
+the regions stay *(to verify)* and belong to step 3.
+
+## Security review of step 2b
+
+An agent's review, not an independent audit by a person:
+
+- **No new authority.** The change is to the proof, its test driver, lane routing and documents. No
+  installed code changes, and nothing calls `ConnectToEIS`, `Notify*` or the clipboard, or opens an
+  input stream.
+- **The driver is a test fixture.** `assist-net-proof-side` is not installed or shipped. Its new
+  commands call methods that the service already restricts to the session's caller.
+- **What the gate does not cover.** Input delivery, the pointer region, the answer timeout, the
+  cooldown, portal restart and non-owner callers (the last four have `G-ASSIST-CONTROL-SERVICE`
+  tests with stand-ins). The gate reads grants from the compositor, not from the shell's indicator
+  except for the Stop Screen Sharing case.

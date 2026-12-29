@@ -10,7 +10,8 @@
 //!
 //! With `TUNA_GREETER_MODE=initial-setup` (`tuna-compositor
 //! --initial-setup`) it draws only GNOME Initial Setup's panel instead
-//! (`initial_setup.rs`, #1442) and never talks to GDM.
+//! (`initial_setup.rs`, #1442); all it asks of GDM is to register the
+//! session and display, and gnome-initial-setup logs the new user in.
 //!
 //! `TUNA_GREETER_TRACE=1` prints the flow's markers to stderr (never an
 //! answer).

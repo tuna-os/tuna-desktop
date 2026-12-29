@@ -120,6 +120,7 @@ impl WelcomeDialog {
             window.set_widget_name(WINDOW_NAME);
         }
         window.add_css_class("tuna-end-session");
+        window.add_css_class("tuna-welcome");
         if let Some((layer, keyboard)) = placement(modal) {
             window.init_layer_shell();
             window.set_layer(layer);

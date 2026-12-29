@@ -22,6 +22,9 @@
 - proof:G-NM-VPN
 - proof:G-NM-WIRED
 - proof:G-QS-WIFI
+- proof:G-NET-OFFLINE
+- cargo:the_panel_shows_offline_without_a_primary_connection
+- cargo:a_disconnected_network_manager_shows_offline
 - proof:G-QS-BT-MENU
 - proof:G-QS-BLUETOOTH
 - proof:G-QS-POWER

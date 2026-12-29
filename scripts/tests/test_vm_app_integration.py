@@ -6425,6 +6425,7 @@ class SettingsAppsGuest:
                       else {'background': None, 'notifications': None})
         self.ui_override = {}
         self.restores = []
+        self.portal_asked = []
 
     def scene(self):
         windows = ([{'id': self.SETTINGS_ID, 'app_id': 'org.gnome.Settings', 'rect': list(self.WINDOW)}]
@@ -6538,6 +6539,17 @@ class SettingsAppsGuest:
                 self.store['background'] = bg
                 self.store['notifications'] = notif
                 return {'app': app.SETTINGS_APPS_ID, **self.store}
+        if action == 'app-settings-apps-background':
+            self.portal_asked.append(self.store['background'])
+            if self.broken == 'portal unanswered':
+                return {'event': 'refused', 'stage': 'Response', 'error': 'no Response from the portal'}
+            granted = self.store['background'] != ['no']
+            if self.broken == 'portal grants despite no':
+                granted = True
+            if self.broken == 'portal denies despite yes':
+                granted = False
+            return {'event': 'background', 'sandboxed': self.broken != 'host caller',
+                    'response': 0 if granted else 1, 'background': granted}
         if action == 'wm-settings':
             if args[0] == 'open':
                 assert args[2:] == ('applications',), args
@@ -6640,6 +6652,56 @@ class SettingsApps(unittest.TestCase):
             with self.subTest(bad_store=bad_store):
                 failures, _, _ = self.drive(broken='page never opens', scrolled=False, initial_store=bad_store)
                 self.assertIn('cleanup:', '; '.join(failures))
+
+    def test_settings_apps_background_portal_refuses_no_and_grants_yes(self):
+        initial = {'background': ['custom'], 'notifications': ['ask']}
+        failures, evidence, guest = self.drive(scrolled=False, initial_store=initial)
+        self.assertEqual(failures, [])
+        self.assertEqual(guest.portal_asked, [['no'], ['yes']])
+        control = evidence['background_control']
+        self.assertEqual(control['no']['store']['background'], ['no'])
+        self.assertEqual((control['no']['reply']['response'], control['no']['reply']['background']), (1, False))
+        self.assertEqual(control['yes']['store']['background'], ['yes'])
+        self.assertEqual((control['yes']['reply']['response'], control['yes']['reply']['background']), (0, True))
+        self.assertEqual(guest.store, initial)
+
+    def test_settings_apps_background_control_fails_and_restores(self):
+        for broken, snippet in (
+                ('portal grants despite no', "store at 'no'"),
+                ('portal denies despite yes', "store at 'yes'"),
+                ('portal unanswered', 'no Response from the portal'),
+                ('host caller', 'Flatpak sandbox'),
+        ):
+            for initial in ({'background': None, 'notifications': None},
+                            {'background': ['custom'], 'notifications': ['ask']}):
+                with self.subTest(broken=broken, initial=initial):
+                    failures, _, guest = self.drive(broken=broken, scrolled=False, initial_store=initial)
+                    self.assertIn(snippet, '; '.join(failures))
+                    self.assertEqual(guest.store, initial)
+
+    def test_guest_background_request_runs_inside_the_apps_sandbox(self):
+        probe = CaptureLock.probe(self)
+        calls = []
+
+        def as_user(*command, **options):
+            calls.append(command)
+            return mock.Mock(stdout='{"event": "background", "sandboxed": true, "response": 1, '
+                                    '"background": false}\n', stderr='', returncode=0)
+
+        with mock.patch.dict(probe, {'as_user': as_user}):
+            reply = probe['settings_apps_background']()
+        self.assertEqual(calls, [('flatpak', 'run', '--command=tuna-vm-shortcuts-client',
+                                  app.SETTINGS_APPS_ID, '--background')])
+        self.assertEqual((reply['response'], reply['background']), (1, False))
+
+        silent = mock.Mock(stdout='', stderr='error: app not installed', returncode=1)
+        with mock.patch.dict(probe, {'as_user': lambda *a, **k: silent}), \
+                self.assertRaisesRegex(RuntimeError, 'app not installed'):
+            probe['settings_apps_background']()
+
+    def test_the_apps_flatpak_holds_the_background_caller(self):
+        build = (Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane/tuna-vm-flatpak-build').read_text()
+        self.assertIn('"$apps/files/bin/tuna-vm-shortcuts-client"', build)
 
     def test_the_visible_flatpak_app_is_built_without_nodisplay(self):
         lane = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane'

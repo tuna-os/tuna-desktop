@@ -173,6 +173,9 @@ struct ManagedWindow {
     /// geometry, else its buffer): a change to a size the compositor did
     /// not configure is the client resizing itself.
     client_size: Option<Size<i32, Logical>>,
+    /// The strip size this client was already told a second time, after
+    /// drawing another one.
+    strip_reasserted: Option<Size<i32, Logical>>,
     /// The floating rectangle stashed in `restore` was never placed at a
     /// size of the client's own: the window became a scroll-mode column, or
     /// maximized or fullscreen in the floating layer above the strip,
@@ -4453,6 +4456,7 @@ impl WindowManager {
         self.place_committed(state);
         self.adopt_client_sizes();
         self.adopt_strip_widths(state);
+        self.reassert_strip_sizes();
         self.refresh_mosaic(state);
         self.sync_scroll_dialogs(state);
         self.refresh_strip_hints(state);
@@ -4741,6 +4745,7 @@ impl WindowManager {
                 resize_click: None,
                 unplaced,
                 client_size: None,
+                strip_reasserted: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
                 float_drop: None,
@@ -5333,6 +5338,39 @@ impl WindowManager {
         }
     }
 
+    /// Tell a strip client its size once more when it has acknowledged
+    /// it and drawn another. Ghostty applies its `window-width` and
+    /// `window-height` after the first configure; configured only on
+    /// change (#1494), the column kept that size, stretched to the
+    /// column's width. Once per size, so a client that cannot draw the
+    /// size (a minimum, a cell grid) is not told it forever.
+    fn reassert_strip_sizes(&mut self) {
+        // A resize drag configures on its own, ahead of the client.
+        if matches!(self.grab, Some(PointerGrab::StripResize { .. })) {
+            return;
+        }
+        for window in self.windows.values_mut() {
+            let WindowSurface::Wayland(toplevel) = window.surface.underlying_surface() else {
+                continue;
+            };
+            if window.layout != WindowLayout::Strip
+                || toplevel.current_state().size
+                    != toplevel.with_pending_state(|pending| pending.size)
+            {
+                continue;
+            }
+            let Some(committed) = committed_size(toplevel.wl_surface()) else {
+                continue;
+            };
+            let size = window.geometry.size;
+            if committed == size || window.strip_reasserted == Some(size) {
+                continue;
+            }
+            window.strip_reasserted = Some(size);
+            toplevel.send_configure();
+        }
+    }
+
     /// Place windows whose first commit has arrived at the size the
     /// client chose: GNOME's automatic placement (centred, or cascaded
     /// from the last window), dialogs centred over their parent. A
@@ -5827,6 +5865,7 @@ impl WindowManager {
                 resize_click: None,
                 unplaced: false,
                 client_size: None,
+                strip_reasserted: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
                 float_drop: None,

@@ -204,6 +204,7 @@ gtk-shell	assertions.txt	G-MOSAIC-TOUR-END
 gtk-shell	assertions.txt	G-MOSAIC-TOUR-OFFER
 gtk-shell	assertions.txt	G-MOSAIC-TOUR-POINTER
 gtk-shell	assertions.txt	G-MOUNT-HANDLER
+gtk-shell	assertions.txt	G-NET-OFFLINE
 gtk-shell	assertions.txt	G-NIGHT-LIGHT-PIXELS
 gtk-shell	assertions.txt	G-NM-AGENT
 gtk-shell	assertions.txt	G-NM-ENTERPRISE
@@ -675,6 +676,7 @@ gtk-shell	inhibit-portal/assertions.txt	G-INHIBIT-PORTAL-HOLD
 gtk-shell	inhibit-portal/assertions.txt	G-SHELL-CAIRO
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-A11Y
+gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-LOGIN
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
@@ -950,6 +952,7 @@ gtk-shell	welcome/assertions.txt	G-SHELL-RESTART-IN-PLACE
 gtk-shell	welcome/assertions.txt	G-SHELL-STABLE
 gtk-shell	welcome/assertions.txt	G-TUNA-TOUR
 gtk-shell	welcome/assertions.txt	G-WELCOME-DIALOG
+gtk-shell	welcome/assertions.txt	G-WELCOME-LARGE-TEXT
 gtk-shell	welcome/assertions.txt	G-WELCOME-NO-TOUR
 gtk-shell	welcome/assertions.txt	G-WELCOME-OFFERS
 gtk-shell	welcome/assertions.txt	G-WELCOME-ONCE
@@ -1226,6 +1229,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR-END
 tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR-OFFER
 tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-MOUNT-HANDLER
+tuna-deb-installed-proof	controls/assertions.txt	G-NET-OFFLINE
 tuna-deb-installed-proof	controls/assertions.txt	G-NIGHT-LIGHT-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-AGENT
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-ENTERPRISE

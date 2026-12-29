@@ -14,6 +14,7 @@
 - proof:G-WELCOME-OFFERS
 - proof:G-WELCOME-NO-TOUR
 - proof:G-WELCOME-SETUP
+- proof:G-WELCOME-LARGE-TEXT
 - proof:V-WELCOME-DIALOG
 - cargo:the_welcome_dialog_holds_the_keyboard_over_the_startup_overview
 - cargo:a_window_mapping_over_the_welcome_dialog_leaves_it_the_keyboard
@@ -33,5 +34,6 @@
 Implemented in #1196 (`crates/shell-gtk/src/welcome.rs`, `scripts/lib/tuna-welcome-proof.sh`, `--welcome-only`) following gnome-shell 51 `js/ui/welcomeDialog.js:18-69` and `main.js:362,379-385`.
 The nested proof restarts the shell under the supervisor for each case against stubs of gnome-tour, Settings, Agents, omp and flatpak, which must stay unrun.
 The fresh session starts in the overview, as a login does: the dialog holds the keyboard over it and Escape is its Skip (#2530).
+G-WELCOME-LARGE-TEXT starts the shell at text scale 1.0 and again at 1.25 (Large Text) and compares the accessible heights of the title, description and buttons (#3590).
 V-WELCOME-DIALOG repeats the keyboard on the installed image's first login (#3584): Tab, Up and Down, then Return, or Escape on the app-integration boot.
 Runa Tuna offers the same from the same rules (`crates/shell-gtk/src/welcome_offers.rs`), checked in a session by `runa/welcome`, which also holds it back while a stand-in owns GNOME Initial Setup's bus name, with the overview closed (#3585).
