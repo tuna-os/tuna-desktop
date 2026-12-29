@@ -15,9 +15,9 @@
 #   G-WELCOME-TOUR     Take Tour starts the Tuna Tour, not an installed
 #                      gnome-tour, and the dialog leaves the screen for it
 #   G-TUNA-TOUR        the Tuna Tour goes on by keyboard through the desktop
-#                      part to Scrolling's and Mosaic's on one card; Skip This
-#                      Part goes to the next, and End Tour goes back to the
-#                      layout, closes the practice windows and brings the
+#                      part, then offers Scrolling and Mosaic one at a time;
+#                      each starts only when taken, and End Tour goes back to
+#                      the layout, closes the practice windows and brings the
 #                      dialog back as an ordinary window
 #   G-WELCOME-OFFERS   the welcome offers only the tour, even with Settings,
 #                      Agents, omp and flatpak installed and no agent chosen:
@@ -91,8 +91,15 @@ tuna_tour_at() {
         fail "$1" "there is not one tour card at '$2'"
 }
 
-# Scrolling is on with its practice windows. A failure says which of the two
-# is missing, and whether the card meant to open any (#3214).
+# The whole tour's next layout, offered after the part before it. NAME is
+# the layout's tour title, BUTTON the accessible name that takes it.
+tuna_tour_offer() {
+    a11y_until "$ARTIFACTS/a11y-tuna-tour-offer.json" \
+        "any(.[]; .showing and .name == \"$2\") and any(.[]; .showing and .name == \"$3\")" 15 ||
+        fail "$1" "the card does not offer '$2' with '$3'"
+    cstate '([.layers[] | select(.namespace == "tuna-layout-tour")] | length) == 1' "one tour card" ||
+        fail "$1" "there is not one tour card offering '$2'"
+}
 tuna_tour_scrolling() {
     cstate '.session_mode == "scroll" and (.windows | length) >= 2' "Scrolling part" && return 0
     tour_saw="layout-mode $(gsettings get org.tuna.shell.wm layout-mode)"
@@ -126,6 +133,10 @@ tuna_tour_proof() {
     a11y_until "$ARTIFACTS/a11y-tuna-tour-qs.json" 'any(.[]; .showing and .name == "Window Layout")' ||
         fail G-TUNA-TOUR "Super+S did not open Quick Settings"
     xdotool key super+s
+    tuna_tour_offer G-TUNA-TOUR "Scrolling Tour" "Start the Scrolling Tour"
+    scrot -o "$ARTIFACTS/tuna-tour-scrolling-offer.png" >/dev/null
+    welcome_dump tour-scrolling-offer "Start the Scrolling Tour" ||
+        fail G-TUNA-TOUR "could not take the Scrolling part"
     tuna_tour_at G-TUNA-TOUR "Part 2 of 3: Scrolling, step 1 of 12" "Open a window: Super+Enter"
     tuna_tour_scrolling
     tuna_tour_windows="$(jq '.windows | length' "$CSTATE")"
@@ -135,6 +146,10 @@ tuna_tour_proof() {
         fail G-TUNA-TOUR "Super+Return did not open a practice window"
     scrot -o "$ARTIFACTS/tuna-tour-scrolling.png" >/dev/null
     welcome_dump tour-part "Skip This Part" || fail G-TUNA-TOUR "could not press Skip This Part"
+    tuna_tour_offer G-TUNA-TOUR "Mosaic Tour" "Start the Mosaic Tour"
+    scrot -o "$ARTIFACTS/tuna-tour-mosaic-offer.png" >/dev/null
+    welcome_dump tour-mosaic-offer "Start the Mosaic Tour" ||
+        fail G-TUNA-TOUR "could not take the Mosaic part"
     tuna_tour_at G-TUNA-TOUR "Part 3 of 3: Mosaic, step 1 of 5" "Open a window and watch the windows arrange"
     cstate '.mosaic.active' "Mosaic part" || fail G-TUNA-TOUR "the Mosaic part did not turn Mosaic on"
     a11y_until "$ARTIFACTS/a11y-tuna-tour-last.json" 'all(.[]; .showing and .name == "Skip This Part" | not)' ||
@@ -148,7 +163,7 @@ tuna_tour_proof() {
     welcome_offered true || fail G-TUNA-TOUR "the welcome did not come back after the tour"
     [ "$(gsettings get org.tuna.shell.wm layout-mode)" = "$tour_layout" ] ||
         fail G-TUNA-TOUR "the layout is not back at $tour_layout"
-    pass G-TUNA-TOUR "one card goes on by keyboard from the desktop part to Scrolling's; Skip This Part goes to Mosaic's, and End Tour closes the practice windows, goes back to $tour_layout and brings the welcome dialog back"
+    pass G-TUNA-TOUR "one card goes on by keyboard through the desktop part; Scrolling and Mosaic start only when their offers are taken, and End Tour closes the practice windows, goes back to $tour_layout and brings the welcome dialog back"
 }
 
 welcome_proof() {
