@@ -132,9 +132,6 @@ install -Dpm0644 share/systemd/user/tuna-read-aloud.service %{buildroot}%{_useru
 install -Dpm0644 share/dbus-1/services/org.tuna.ReadAloud.service %{buildroot}%{_datadir}/dbus-1/services/org.tuna.ReadAloud.service
 install -Dpm0644 share/glib-2.0/schemas/org.tuna.speech.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml
 install -Dpm0644 share/systemd/user/tuna-crash-agent.service %{buildroot}%{_userunitdir}/tuna-crash-agent.service
-%{_userunitdir}/tuna-read-aloud.service
-%{_datadir}/dbus-1/services/org.tuna.ReadAloud.service
-%{_datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml
 install -Dpm0644 share/systemd/user/tuna-portal-accounts.service %{buildroot}%{_userunitdir}/tuna-portal-accounts.service
 install -Dpm0644 share/systemd/user/tuna-initial-setup.service %{buildroot}%{_userunitdir}/tuna-initial-setup.service
 install -Dpm0644 share/initial-setup/gnome-initial-setup.conf %{buildroot}%{_datadir}/tuna-desktop/initial-setup/gnome-initial-setup.conf
@@ -227,14 +224,17 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_datadir}/applications/org.tunaos.AssistApp.desktop
 %{_userunitdir}/tuna-clouddrive.service
 %{_userunitdir}/tuna-crash-agent.service
+%{_userunitdir}/tuna-read-aloud.service
 %{_userunitdir}/tuna-portal-accounts.service
 %{_datadir}/dbus-1/services/org.tunaos.Identity1.service
+%{_datadir}/dbus-1/services/org.tuna.ReadAloud.service
 %{_datadir}/dbus-1/services/org.tunaos.portal.Accounts.service
 %{_datadir}/tuna-desktop/
 %{_datadir}/xdg-desktop-portal/portals/tuna.portal
 %{_datadir}/xdg-desktop-portal/tuna-portals.conf
 %{_datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml
 %{_datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml
+%{_datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml
 %{_datadir}/ibus/component/tuna-dictation.xml
 %{_libexecdir}/tuna-dictation-engine
 %{_libexecdir}/tuna-geoclue-agent-policy
