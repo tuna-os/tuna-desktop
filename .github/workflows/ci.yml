@@ -2700,7 +2700,36 @@ jobs:
             cat "$RUNNER_TEMP/assist/control-wire.log"
             printf '%s\n' 'G-ASSIST-CONTROL-WIRE pass Over loopback, control-request and control-stop are accepted in their places and a duplicate, a wrong-direction or an unanswered message ends the session; the host takes no input stream before a grant, raises the limit by one at each, accepts one stream for each grant and ends the session for a second one, also beside the first after a grant, an end and a grant, and resets it at control-ended; an input stream opened while control is off ends the session; key, button, motion and scroll are at most 16 bytes, a code outside the tables (no power or media keys) is dropped and counted and a malformed message ends the session; 200 messages in a one-second sliding window are delivered and the excess dropped (with window pruning and the one-second overrun reset verified on Limiter::admit), a 2 second overrun ends control and not the view, and at most 64 keys are held; every ending of control or of the session releases what is held, to a sink, and so does replacing the sink; a refusal and a wait leave the view; the 20 a second cap on the control stream still ends the session. Nothing reaches a portal, libei or a compositor' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
-            cat "$RUNNER_TEMP/assist/control-wire.log"
+            cat "$RUNNER_TEMP"/assist/control-wire.log
+            exit 1
+          fi
+      # org.tunaos.Assist1 control consent and separate RemoteDesktop portal
+      # session (#1825, ADR 0030 step 2a), on a private bus with a stand-in
+      # portal: no libei/reis input or app UI yet.
+      - name: Verify the attended-help control service
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            portal::tests::remote_desktop_requires_keyboard_and_pointer_when_devices_reported \
+            service::tests::control_state_machines_enforce_valid_transitions \
+            service::tests::control::only_the_session_owners_may_request_answer_and_stop_control \
+            service::tests::control::no_remote_desktop_portal_call_before_allow_and_only_devices_asked \
+            service::tests::control::control_request_before_viewing_is_refused_without_prompt_and_keeps_view \
+            service::tests::control::answer_control_false_refuses_and_keeps_view \
+            service::tests::control::control_answer_timeout_refuses_and_keeps_view \
+            service::tests::control::control_cooldown_refuses_without_prompt_until_it_passes \
+            service::tests::control::portal_refusal_on_control_sends_refused_and_keeps_view \
+            service::tests::control::stop_control_and_portal_close_end_only_remote_desktop_and_keep_view \
+            service::tests::control::control_overrun_ends_only_remote_desktop_and_keeps_view \
+            service::tests::control::every_full_session_ending_closes_both_portal_sessions > "$RUNNER_TEMP/assist/control-service.log" 2>&1 \
+            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/assist/control-service.log"; then
+            cat "$RUNNER_TEMP/assist/control-service.log"
+            printf '%s\n' 'G-ASSIST-CONTROL-SERVICE pass On a private bus with a stand-in portal and loopback, only the session owners may call RequestControl, AnswerControl and StopControl; no RemoteDesktop portal call is made before AnswerControl(true) and only CreateSession, SelectDevices(types=3, persist_mode=0) and Start are called on a separate bus connection (no SelectSources, clipboard, Notify* or ConnectToEIS); control requests before viewing, AnswerControl(false), the 60 s answer timeout, the 10 s post-answer cooldown and portal refusals all send control-refused while keeping the ScreenCast view; StopControl, helper control-stop, ControlOverrun and RemoteDesktop Session.Closed close only the RemoteDesktop session and send control-ended while keeping ScreenCast intact and allowing re-request after cooldown; full session endings close both portal sessions. No libei/reis input or app UI is wired' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/control-service.log"
             exit 1
           fi
       # The encoder of those frames (#1825, ADR 0028 step 4b-i), on test
