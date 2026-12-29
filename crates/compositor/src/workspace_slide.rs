@@ -22,9 +22,9 @@
 //! workspace order and only the drawn offsets mirror. Swipe phases also publish the
 //! strip position for the shell's Activities dots
 //! ([`WorkspaceSlide::take_progress`]).
-//! Scroll mode can time the key switch differently
-//! ([`WorkspaceSlide::set_switch_animation`], #2025): another easing,
-//! niri's spring or none. On the vertical axis (scroll mode) a spring or
+//! Scroll mode times the key switch from its own settings
+//! ([`WorkspaceSlide::set_switch_animation`], #2025): niri's spring by
+//! default (#3540), an easing or none. On the vertical axis (scroll mode) a spring or
 //! `off` switch animation also drives a swipe's release from the
 //! fingers' velocity; GNOME's horizontal swipe and `easing` keep GNOME's
 //! timing.
