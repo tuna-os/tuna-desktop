@@ -292,6 +292,14 @@ impl Record {
     }
 }
 
+/// What a listing told of a remote file.
+enum Known {
+    /// A file with bytes, at this revision.
+    Revision(Revision),
+    /// A file without bytes.
+    WebOnly,
+}
+
 /// What the remote has now.
 #[derive(Default)]
 struct Listing {
@@ -303,24 +311,26 @@ struct Listing {
     partial: bool,
     /// The folders, and the files with bytes, with what is known of them.
     catalogued: BTreeMap<RelPath, Listed>,
-    /// The revision of each file with bytes, as the listing gave it, so that a
-    /// sync need not ask for each one again.
-    revisions: BTreeMap<RelPath, Revision>,
+    /// What the listing gave of each file, so that a sync need not ask for
+    /// each one again.
+    known: BTreeMap<RelPath, Known>,
     /// Names that are not safe to use as local ones.
     rejected: Vec<String>,
 }
 
-impl Listing {
-    /// Why no file can be uploaded to `path`: the remote has a folder there,
-    /// or a file where the path needs a folder.
-    fn clash(&self, path: &RelPath) -> Option<&'static str> {
-        if self.folders.contains(path) {
-            Some("the storage service has a folder of this name")
-        } else if path.parents().any(|parent| self.files.contains(&parent)) {
-            Some("the storage service has a file in place of its folder")
-        } else {
-            None
-        }
+/// Why no file can be uploaded to `path`: the remote has a folder there, or a
+/// file where the path needs a folder.
+fn clash(
+    folders: &BTreeSet<RelPath>,
+    files: &BTreeSet<RelPath>,
+    path: &RelPath,
+) -> Option<&'static str> {
+    if folders.contains(path) {
+        Some("the storage service has a folder of this name")
+    } else if path.parents().any(|parent| files.contains(&parent)) {
+        Some("the storage service has a file in place of its folder")
+    } else {
+        None
     }
 }
 
@@ -341,6 +351,8 @@ pub struct Drive {
     records: Mutex<Records>,
     /// The folders of the last listing, none before the first.
     remote_folders: Mutex<BTreeSet<RelPath>>,
+    /// The files of the last listing, none before the first.
+    remote_files: Mutex<BTreeSet<RelPath>>,
     /// That of the last listing, empty before the first.
     catalogue: Mutex<Catalogue>,
     rejected_store: Option<PathBuf>,
@@ -429,6 +441,7 @@ impl Drive {
             operation: Mutex::default(),
             records: Mutex::default(),
             remote_folders: Mutex::default(),
+            remote_files: Mutex::default(),
             catalogue: Mutex::default(),
             found_held: Mutex::default(),
             rejected_store: None,
@@ -1004,12 +1017,12 @@ impl Drive {
                     report.paused = true;
                     break;
                 }
-                let clash = listing.clash(&path).filter(|_| self.would_upload(&path));
-                let result = match clash {
+                let clash = clash(&listing.folders, &listing.files, &path);
+                let result = match clash.filter(|_| self.would_upload(&path)) {
                     Some(text) => Err(io::Error::other(text).into()),
                     None => {
-                        let listed = listing.revisions.get(&path);
-                        self.sync_item_within(&path, false, sink, &|| true, listed)
+                        let known = listing.known.get(&path);
+                        self.sync_item_within(&path, false, sink, &|| true, known)
                     }
                 };
                 match result {
@@ -1061,11 +1074,15 @@ impl Drive {
                 if !self.would_upload(&path) || self.holds(&path) {
                     continue;
                 }
-                let result = if lock(&self.remote_folders).contains(&path) {
-                    let text = "the storage service has a folder of this name";
-                    Err(io::Error::other(text).into())
-                } else {
-                    self.sync_item(&path, false, sink)
+                // As of the last listing, as the remote may have changed since.
+                let clash = clash(
+                    &lock(&self.remote_folders),
+                    &lock(&self.remote_files),
+                    &path,
+                );
+                let result = match clash {
+                    Some(text) => Err(io::Error::other(text).into()),
+                    None => self.sync_item(&path, false, sink),
                 };
                 match result {
                     Ok(()) | Err(DriveError::NotFound | DriveError::Held) => {}
@@ -1162,6 +1179,15 @@ impl Drive {
     pub(crate) fn has_changes<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> bool {
         let mut paths = paths.into_iter().filter_map(RelPath::new);
         paths.any(|path| self.would_upload(&path))
+    }
+
+    /// Whether one of the files at `paths` has changes that
+    /// [`sync_changed`](Self::sync_changed) leaves out because
+    /// [local files are held](Self::local_files_held): only a
+    /// [`sync`](Self::sync) of the drive finds what it holds.
+    pub fn holds_changed<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> bool {
+        let mut paths = paths.into_iter().filter_map(RelPath::new);
+        paths.any(|path| self.would_upload(&path) && self.holds(&path))
     }
 
     /// Whether a file that is not on the remote has content to upload. One
@@ -1466,6 +1492,7 @@ impl Drive {
             catalogue.save();
         }
         lock(&self.remote_folders).clone_from(&listing.folders);
+        lock(&self.remote_files).clone_from(&listing.files);
         self.place_stand_ins(&listing, sink);
         Ok(listing)
     }
@@ -1515,6 +1542,7 @@ impl Drive {
                         self.mark_web_only(&path);
                         self.report(&path, sink);
                         listing.web_only.insert(path.clone());
+                        listing.known.insert(path.clone(), Known::WebOnly);
                         listing.files.insert(path);
                     }
                     ItemKind::File(revision) => {
@@ -1533,7 +1561,9 @@ impl Drive {
                             record.web_only = false;
                         }
                         self.report(&path, sink);
-                        listing.revisions.insert(path.clone(), revision);
+                        listing
+                            .known
+                            .insert(path.clone(), Known::Revision(revision));
                         listing.files.insert(path);
                     }
                 }
@@ -1578,21 +1608,21 @@ impl Drive {
     }
 
     /// `admit` is asked before the download of a file that is not there.
-    /// `listed` is the revision that the last listing gave, if there is one:
-    /// the first attempt does not ask for it again when nothing changed.
+    /// `known` is what the last listing gave of the file, if there is one: the
+    /// first attempt does not ask for its revision again when nothing changed.
     fn sync_item_within(
         &self,
         path: &RelPath,
         fetch: bool,
         sink: Sink,
         admit: &dyn Fn() -> bool,
-        listed: Option<&Revision>,
+        known: Option<&Known>,
     ) -> Result<(), DriveError> {
         let mut result = Err(EngineError::RevisionMismatch.into());
         for attempt in 0..ATTEMPTS {
             // Later attempts follow a change, so they ask.
-            let listed = listed.filter(|_| attempt == 0);
-            result = self.sync_once(path, fetch, sink, admit, listed);
+            let known = known.filter(|_| attempt == 0);
+            result = self.sync_once(path, fetch, sink, admit, known);
             // The remote changed since it was asked: look again.
             if !matches!(
                 result,
@@ -1638,13 +1668,24 @@ impl Drive {
         fetch: bool,
         sink: Sink,
         admit: &dyn Fn() -> bool,
-        listed: Option<&Revision>,
+        known: Option<&Known>,
     ) -> Result<(), DriveError> {
         let mut local = self.tree.digest(path)?;
-        if let Some(listed) = listed.filter(|listed| self.is_unchanged(path, local, listed)) {
-            // Both sides are as at the last sync, which is all the request
-            // would have found out.
-            self.agree(path, None, Some(listed.clone()));
+        if let Some(known) = known.filter(|known| self.is_settled(path, local, fetch, known)) {
+            // Nothing is to be done but to note what the listing found, which
+            // is all that the request would have found out.
+            match (known, local) {
+                (Known::Revision(revision), Some(_)) => {
+                    self.agree(path, None, Some(revision.clone()));
+                }
+                (Known::Revision(revision), None) => self.leave_online_only(path, revision),
+                (Known::WebOnly, _) => {
+                    self.mark_web_only(path);
+                    if let Some(record) = lock(&self.records).get_mut(path) {
+                        record.copy = false;
+                    }
+                }
+            }
             return Ok(());
         }
         let remote = self.remote_revision(path)?;
@@ -1681,11 +1722,7 @@ impl Drive {
                     }
                     return self.download(path, None, sink);
                 }
-                let mut records = lock(&self.records);
-                let record = records.entry(path.clone()).or_default();
-                record.remote = Some(revision);
-                record.base = None;
-                record.copy = false;
+                self.leave_online_only(path, &revision);
                 Ok(())
             }
             (Some(local), remote) if self.holds(path) => self.match_held(path, local, remote),
@@ -1720,12 +1757,37 @@ impl Drive {
         }
     }
 
-    /// Whether the local content at `path` and the remote revision `listed` are
-    /// both those of the last sync.
-    fn is_unchanged(&self, path: &RelPath, local: Option<Digest>, listed: &Revision) -> bool {
+    /// Whether a sync of the file at `path`, with the `local` content, has
+    /// nothing to do but note what the listing gave: the content and revision
+    /// are those of the last sync, or there is no content and none is to be
+    /// downloaded.
+    fn is_settled(
+        &self,
+        path: &RelPath,
+        local: Option<Digest>,
+        fetch: bool,
+        known: &Known,
+    ) -> bool {
         let records = lock(&self.records);
-        let base = records.get(path).and_then(|record| record.base.as_ref());
-        base.is_some_and(|base| base.revision == *listed && local == Some(base.digest))
+        let record = records.get(path);
+        match (known, local) {
+            (Known::Revision(listed), Some(local)) => record
+                .and_then(|record| record.base.as_ref())
+                .is_some_and(|base| base.revision == *listed && base.digest == local),
+            (Known::Revision(_), None) => !fetch && !record.is_some_and(|record| record.pinned),
+            // Only a file that is not there: a local one gets the error.
+            (Known::WebOnly, None) => !fetch,
+            (Known::WebOnly, Some(_)) => false,
+        }
+    }
+
+    /// Records the file at `path` as a placeholder of the remote `revision`.
+    fn leave_online_only(&self, path: &RelPath, revision: &Revision) {
+        let mut records = lock(&self.records);
+        let record = records.entry(path.clone()).or_default();
+        record.remote = Some(revision.clone());
+        record.base = None;
+        record.copy = false;
     }
 
     /// Records a held file as synced if the remote has the same content.

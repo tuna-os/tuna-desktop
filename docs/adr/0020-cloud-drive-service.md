@@ -1396,8 +1396,10 @@ The file watch only brings the next sync forward.
 - The delay is 20 times what the last sync took, at least 5 minutes and at most
   1 hour, because each sync reads and hashes every file in the folder.
   A sync lists each folder of the remote once and takes the revision of each file
-  from that, and asks for one only of a file that differs from what was last
-  synced.
+  from that. It asks for the revision of a file only if the file has local
+  content that differs from what was last synced, is pinned, or is no longer in
+  the listing. Online-only and web-only files, and files unchanged since the
+  last sync, cost no request, so a sync of an unchanged tree makes none per file.
 - After a sync that failed, or in which a file failed, the delay is twice the one
   before, or twice the normal one if that is longer, up to 1 hour. A wrong password
   must not hammer the server, and a large upload that was refused must not be sent
@@ -1415,7 +1417,9 @@ The file watch only brings the next sync forward.
   a failed one, or a pause. It does not wait for 20 times what the last sync
   took: it uploads only the files that it reported, with no listing, so the
   cost is that of those files. A sync of the whole drive that the watch asks
-  for, after lost events, still waits for it.
+  for, after lost events, still waits for it. So does a save of a file
+  that is held: it is not uploaded, and only a sync of the drive lists it as
+  held.
 - A folder that cannot be watched, for example at the person's limit of
   watches, is left to the timer. If the kernel drops events, the drive counts as
   changed. The watches end with the drive's worker.

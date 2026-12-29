@@ -37,12 +37,21 @@ impl Session {
     /// A drive whose files are in the folder `content`, apart from its public
     /// root unless that is its name too.
     fn start_in(files: &[(&str, &str)], content: &str) -> Self {
+        Self::start_over(files, content, &[])
+    }
+
+    /// As `start_in`, with `local` files in the folder before the drive opens
+    /// it for the first time, so that it holds them.
+    fn start_over(files: &[(&str, &str)], content: &str, local: &[(&str, &str)]) -> Self {
         let bus = Bus::start();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         std::fs::create_dir(&root).unwrap();
         let content = dir.path().join(content);
         std::fs::create_dir_all(&content).unwrap();
+        for (name, text) in local {
+            std::fs::write(content.join(name), text).unwrap();
+        }
         let remote = MockRemote::with(files);
         let store = dir.path().join("store.json");
         let drive =
@@ -78,6 +87,12 @@ impl Session {
 
     fn wait_for_upload(&self, name: &str, content: &str) {
         wait_until(name, || self.remote.read(name).as_deref() == Some(content));
+    }
+
+    /// The held files that the service lists, as paths.
+    fn held(&self) -> Vec<String> {
+        let root = self.root();
+        call(&self.client, "ListHeld", &(root.to_str().unwrap(),)).unwrap()
     }
 
     fn set_paused(&self, paused: bool) {
@@ -122,6 +137,24 @@ fn a_save_after_a_long_sync_is_uploaded_within_seconds() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// A save of a file that is held uploads nothing, so only a sync of the drive
+/// can list it.
+#[test]
+fn a_file_saved_while_local_files_are_held_is_listed_as_held_at_once() {
+    let session = Session::start_over(&[], "root", &[("old.txt", "another account's")]);
+    let _syncing = zbus::block_on(service::start_syncing(&session.server, WATCHED)).unwrap();
+    let root = session.root();
+    let path = |name: &str| format!("{}/{name}", root.display());
+    wait_until("the first sync", || session.held() == [path("old.txt")]);
+    let started = Instant::now();
+    session.write("new.txt", "new");
+    wait_until("the new held file", || {
+        session.held() == [path("new.txt"), path("old.txt")]
+    });
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(session.remote.paths().is_empty());
 }
 
 #[test]

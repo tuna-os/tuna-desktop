@@ -1334,8 +1334,10 @@ fn keep_syncing(
         // What changed until now, this sync sees.
         let changes = alarm.take_changes();
         let timed = due.is_some_and(|due| due <= Instant::now());
-        if !timed && !changes.unknown {
-            let files = || changes.files.iter().map(|path| path.as_str());
+        let files = || changes.files.iter().map(|path| path.as_str());
+        // A file that is held is not uploaded, but a sync of the drive tells
+        // that it is: the list of held files and its signal are that sync's.
+        if !timed && !changes.unknown && !drive.holds_changed(files()) {
             if !drive.has_changes(files()) {
                 continue;
             }
