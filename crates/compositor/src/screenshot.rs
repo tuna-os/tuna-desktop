@@ -1411,7 +1411,7 @@ mod tests {
             png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()))
                 .read_info()
                 .unwrap();
-        let mut decoded = vec![0; reader.output_buffer_size()];
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut decoded).unwrap();
         assert_eq!(decoded, rgba);
     }
