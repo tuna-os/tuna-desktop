@@ -17,7 +17,7 @@ input aids and keep a11y-prefs/member.json with its PNG frames:
 
 `compare` (ci.yml's native-reference-context) then says whether the two are
 equal, apart from three explained deviations (docs/accessibility-shell.md):
-Tuna Desktop's Color Filter row, GNOME's St panel ignoring the focus timeout
+Tuna Desktop's Read Aloud and Color Filter rows, GNOME's St panel ignoring the focus timeout
 that Tuna's GTK panel applies, and GNOME's overview ignoring the reduced-motion
 that Tuna's applies. Motion is INCONCLUSIVE, never a match, when a capture was
 too slow to show the default animation or to rule one out, or when GNOME
@@ -51,7 +51,7 @@ BASELINE = {
     "high-contrast": "false", "screen-magnifier-enabled": "false", "text-scaling-factor": "1.0",
     "screen-reader-enabled": "false", "screen-keyboard-enabled": "false", "visual-bell": "false",
     "stickykeys-enable": "false", "slowkeys-enable": "false", "bouncekeys-enable": "false",
-    "mousekeys-enable": "false", "color-filter": "false",
+    "mousekeys-enable": "false", "color-filter": "false", "read-aloud": "false",
     "enable-animations": "true", "reduced-motion": "no-preference", "keyboard-focus-visible-timeout": "-1",
 }
 TIMEOUTS = ("2", "0")
@@ -80,8 +80,9 @@ NOISE, MOVED = 0.002, 0.05  # share of the sampled bytes: a blinking caret; the 
 # remains to settle against `end`.
 SURFACE_SYNC_MAX, SURFACE_SYNC_SHARE = 0.06, 0.15
 FEATURE_ROWS = 10
-EXTENSION = ["Color Filter", False]
-MENU_EXPLAINED = "Tuna Desktop's menu has an eleventh feature row, Color Filter, a documented extension"
+# Tuna Desktop's own rows, and the index of GNOME's row each comes before.
+EXTENSIONS = ((4, ["Read Aloud", False]), (FEATURE_ROWS, ["Color Filter", False]))
+MENU_EXPLAINED = "Tuna Desktop's menu has two more feature rows, Read Aloud and Color Filter, documented extensions"
 FOCUS_EXPLAINED = ("GNOME's St panel ignores keyboard-focus-visible-timeout and keeps the focused control lit; "
                    "Tuna Desktop's GTK panel clears it")
 MOTION_EXPLAINED = "GNOME's overview ignores reduced-motion and still animates; Tuna Desktop's snaps"
@@ -642,7 +643,10 @@ def explanations(gnome, tuna):
     """The accepted differences: {(part, step): note}, only as documented."""
     found = {}
     rows = gnome["menu", "rows"]
-    if len(rows) >= FEATURE_ROWS and tuna["menu", "rows"] == [*rows[:FEATURE_ROWS], EXTENSION, *rows[FEATURE_ROWS:]]:
+    expected = list(rows)
+    for index, row in reversed(EXTENSIONS):
+        expected.insert(index, row)
+    if len(rows) >= FEATURE_ROWS and tuna["menu", "rows"] == expected:
         found["menu", "rows"] = MENU_EXPLAINED
 
     def later(seen, timeout, lit):

@@ -25,6 +25,7 @@
 - cargo:two_accounts_publish_and_verify_peer_bindings_across_sas
 - cargo:live_two_accounts_verify_across_a_real_homeserver
 - cargo:unsigned_binding_is_never_published
+- cargo:publishing_for_an_account_is_refused_once_another_is_bound
 - cargo:an_apps_key_is_published_resolved_and_removed
 - cargo:an_app_key_signed_for_another_person_or_app_is_refused
 - cargo:what_a_v1_reader_checks_is_unchanged_by_app_keys

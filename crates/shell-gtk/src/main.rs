@@ -254,6 +254,7 @@ mod screenshot_selection;
 mod screenshot_ui;
 mod search_fade;
 mod search_nav;
+mod search_status;
 mod services;
 mod settings_probe;
 mod share_prompter;

@@ -3187,6 +3187,9 @@ fn show_dialogs(c: &mut Core) {
     {
         (c.session.dialog, c.session.files) = (Some(dialog), Some(files));
     }
+    if free && c.session.prompt.is_none() && c.session.dialog.is_none() {
+        c.session.prompt = prompts.and_then(|p| p.setup());
+    }
     c.session.share = c.share.card().filter(|_| locked(c) == Some(false));
     c.session.copied = c.share.copied();
     // On the lock screen it is only saved.
@@ -3755,6 +3758,7 @@ fn join_session_bus(core: &Shared) {
         let prompts = core.borrow().prompts.clone();
         if let Some(prompts) = prompts {
             prompts.serve_access(&bus);
+            prompts.serve_matrix_setup(&bus);
         }
         let served = {
             let core = core.clone();
