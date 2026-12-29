@@ -2169,6 +2169,22 @@ fn relaunch(instances: Vec<(String, String)>, wayland_display: String) {
         });
 }
 
+/// Start the apps whose windows the last session remembered
+/// ([`crate::window_memory`]), but those the relaunch store starts itself.
+pub(crate) fn reopen_windows(wayland_display: &str) {
+    let store = crate::app_restore::default_store_path()
+        .map(|path| crate::app_restore::AppStore::load(&path))
+        .unwrap_or_default();
+    let apps: Vec<_> = crate::window_memory::saved_apps()
+        .into_iter()
+        .filter(|app| !store.relaunches(app))
+        .map(|app| (app, "windows".to_owned()))
+        .collect();
+    if !apps.is_empty() {
+        relaunch(apps, wayland_display.to_owned());
+    }
+}
+
 /// Serve `org.gnome.SessionManager` from a thread. When a real session
 /// manager already owns the name (a nested run inside GNOME) the service
 /// stays off and nothing is ever inhibited here. Apps the last session
@@ -2215,21 +2231,12 @@ pub fn start(wayland_display: &str) -> Share {
                     // The store is this session manager's only once it
                     // owns the name.
                     if let Some(path) = crate::app_restore::default_store_path() {
-                        let mut instances = restore.attach(path);
+                        let instances = restore.attach(path);
                         if enabled {
                             eprintln!(
                                 "tuna-compositor: session manager: app restore on; {} saved instance(s) to relaunch",
                                 instances.len()
                             );
-                        }
-                        // Apps whose windows are remembered, unless they are
-                        // relaunched above.
-                        if crate::window_memory::enabled() {
-                            for app in crate::window_memory::saved_apps() {
-                                if !instances.iter().any(|(id, _)| *id == app) {
-                                    instances.push((app, "windows".into()));
-                                }
-                            }
                         }
                         if !instances.is_empty() {
                             relaunch(instances, wayland_display);

@@ -109,19 +109,20 @@ fn read(key_schema: &str, key: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// Whether this compositor keeps and restores windows: the hardware session
-/// with both switches on. A nested run would overwrite the real list.
-/// `TUNA_RESTORE_WINDOWS=1` forces it for tests, with `XDG_STATE_HOME`.
-pub(crate) fn enabled() -> bool {
-    if std::env::var_os("TUNA_RESTORE_WINDOWS").is_some_and(|v| v == "1") {
-        return true;
-    }
-    crate::session_manager::logind_session_is_ours()
-        && read(crate::app_restore::SCHEMA, KEY)
-        && read(
-            crate::app_restore::DESKTOP_SESSION_SCHEMA,
-            crate::app_restore::KEY_SAVE_RESTORE,
-        )
+/// `TUNA_RESTORE_WINDOWS=1` turns it on for tests, nested too, with
+/// `XDG_STATE_HOME` to spare the real list.
+pub(crate) fn forced() -> bool {
+    std::env::var_os("TUNA_RESTORE_WINDOWS").is_some_and(|v| v == "1")
+}
+
+/// Whether both switches are on.
+fn enabled() -> bool {
+    forced()
+        || (read(crate::app_restore::SCHEMA, KEY)
+            && read(
+                crate::app_restore::DESKTOP_SESSION_SCHEMA,
+                crate::app_restore::KEY_SAVE_RESTORE,
+            ))
 }
 
 /// The apps to start at login.

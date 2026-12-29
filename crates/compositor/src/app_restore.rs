@@ -324,6 +324,18 @@ impl AppStore {
     /// they are handled as a clean quit or a crash. Instances a previous
     /// login relaunched but never saw register again are dropped. Returns
     /// the instances to relaunch, app by app.
+    /// Whether a login relaunches `app_id` from this store.
+    pub(crate) fn relaunches(&self, app_id: &str) -> bool {
+        self.apps.get(app_id).is_some_and(|record| {
+            record.instances.iter().any(|instance| {
+                matches!(
+                    instance.state,
+                    InstanceState::Running | InstanceState::Relaunching
+                )
+            })
+        })
+    }
+
     pub fn login(&mut self, relaunch: bool) -> Vec<(String, String)> {
         let clean = self.sealed;
         self.sealed = false;
