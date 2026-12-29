@@ -338,9 +338,6 @@ mod tests {
         /// The pause's timer belongs to this thread; no other test may come to run it.
         fn drop(&mut self) {
             self.access.end();
-            if let Some(pause) = self.access.pause.take() {
-                pause.remove();
-            }
         }
     }
 
