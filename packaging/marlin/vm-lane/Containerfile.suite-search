@@ -1,0 +1,12 @@
+# Flag layer of the report-only suite-search leg, built on the ordinary fixture
+# image (Containerfile) only when ci.yml's MATRIX_PROFILE is suite-search.
+ARG BASE_IMAGE=localhost/marlin-tuna-vm:ci
+FROM ${BASE_IMAGE}
+LABEL org.opencontainers.image.title="marlin-tuna-suite-search-hw-cursor-fixture" \
+      org.opencontainers.image.description="The suite-search fixture with the off-main-loop hardware cursor flag; no physical-GPU or signed-release claim"
+# The Tuna session of this leg runs with the off-main-loop hardware cursor
+# (#1931, ADR 0015): scripts/tuna-vm-lane requires a tuna-input thread in the
+# compositor and no refused plane call, read by tuna-vm-lifecycle's
+# `hw-cursor`.
+# Revert by deleting this.
+RUN printf 'TUNA_HW_CURSOR=1\n' >> /usr/share/tuna-vm/environment.conf
