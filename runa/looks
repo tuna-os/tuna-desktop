@@ -28,13 +28,13 @@ check() {
     for i in $(seq 40); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
 interface() { agent run gsettings set org.gnome.desktop.interface "$@" >/dev/null; }
 background() { agent run gsettings set org.gnome.desktop.background "$@" >/dev/null; }
 # sees EXPRESSION: of the picture of the screen: `count(R, G, B)` pixels are about of this colour, and
 # the name of the proof's app has this much `ink` and has this many `upright` columns without any.
 sees() {
-    agent screenshot "$bins/shot.png" >/dev/null
+    agent screenshot "$bins/shot.png" >/dev/null || return
     "$python" - "$bins/shot.png" "$label" "$1" <<'EOF'
 import sys
 from PIL import Image
@@ -154,13 +154,13 @@ check "the background is the new one" sees 'count(0, 255, 0) > 500000'
 
 # right_end FILE: a picture of the end of the top bar, where the button of Quick Settings is.
 right_end() {
-    agent screenshot "$bins/shot.png" >/dev/null
+    agent screenshot "$bins/shot.png" >/dev/null || return
     "$python" -c 'import sys; from PIL import Image
 Image.open(sys.argv[1]).convert("RGB").crop((1080, 0, 1280, 32)).save(sys.argv[2])' "$bins/shot.png" "$1"
 }
 # differs EXPRESSION: of `changed`, how many pixels of it are not as they were in usual.png.
 differs() {
-    right_end "$bins/now.png"
+    right_end "$bins/now.png" || return
     "$python" - "$bins/usual.png" "$bins/now.png" "$1" <<'EOF2'
 import sys
 from PIL import Image, ImageChops
@@ -221,9 +221,9 @@ sys.exit(not eval(sys.argv[2]))' "$state" "$1"
 # row_text: how wide the words "Screen Reader" are drawn in the open accessibility menu.
 row_text() {
     local at x y
-    agent run "$python" "$root/scripts/lib/tuna-a11y-dump.py" runa-tuna "$bins/tree.json" 5 >/dev/null 2>&1
+    agent run "$python" "$root/scripts/lib/tuna-a11y-dump.py" runa-tuna "$bins/tree.json" 5 >/dev/null 2>&1 || return 1
     at=$("$python" "$root/runa/data/where.py" "$bins/tree.json" "$state" "Screen Reader") || return 1
-    agent screenshot "$bins/shot.png" >/dev/null
+    agent screenshot "$bins/shot.png" >/dev/null || return
     read -r x y <<<"$at"
     "$python" - "$bins/shot.png" "$x" "$y" <<'EOF2'
 import sys
@@ -271,7 +271,7 @@ agent key Escape >/dev/null
 # as far down as the menu goes with any font: `top` and `high` are where the bar begins and how high
 # it is, or 0, and `light` its brightness.
 bar() {
-    agent screenshot "$bins/shot.png" >/dev/null
+    agent screenshot "$bins/shot.png" >/dev/null || return
     "$python" - "$bins/shot.png" "$1" <<'EOF2'
 import sys
 from PIL import Image

@@ -37,8 +37,8 @@ check() {
     for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { ! shows "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 set_key() { agent run gsettings set "$@" >/dev/null; }
 is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
 # has EXPRESSION: of `s`, what the compositor says of itself.
@@ -51,7 +51,7 @@ sys.exit(not eval(sys.argv[2]))' "$state" "$1"
 }
 # pixels COLOUR LEFT WIDTH: how many of the bar's pixels there are green, yellow or red.
 pixels() {
-    agent screenshot "$bins/shot.png" >/dev/null
+    agent screenshot "$bins/shot.png" >/dev/null || return
     "$python" - "$bins/shot.png" "$@" <<'END'
 import sys
 from PIL import Image
@@ -92,7 +92,7 @@ power=org.gnome.settings-daemon.plugins.power
 # What this computer's GNOME may be without, as GNOME 51 has it.
 schemas=$bins/share/glib-2.0/schemas
 mkdir -p "$schemas"
-missing() { ! gsettings list-keys "$1" 2>/dev/null | grep -qx "$2"; }
+missing() { ! grep -qx "$2" <<<"$(gsettings list-keys "$1" 2>/dev/null)"; }
 if missing $power ambient-enabled; then
     cat >"$schemas/$power.gschema.xml" <<END
 <schemalist><schema id="$power" path="/org/gnome/settings-daemon/plugins/power/">
@@ -172,7 +172,7 @@ set_key $keys enable false
 
 # The bar's focused button is lighter than the bar.
 light() {
-    agent screenshot "$bins/shot.png" >/dev/null
+    agent screenshot "$bins/shot.png" >/dev/null || return
     "$python" -c 'import sys
 from PIL import Image
 bar = Image.open(sys.argv[1]).convert("L").crop((0, 0, 120, 32))
@@ -189,7 +189,7 @@ sleep 4
 focused || fail "it can be seen for as long as it is there"
 echo "ok: for as long as it is there"
 agent key Escape >/dev/null
-unfocused() { ! focused; }
+unfocused() { local now; now=$(light) && [ "$now" -le $((plain + 20000)) ]; }
 check "and no longer" unfocused
 agent run gsettings reset org.gnome.desktop.a11y.interface keyboard-focus-visible-timeout >/dev/null
 
@@ -238,7 +238,7 @@ ibus() { "$python" -c 'import gi; gi.require_version("IBus", "1.0"); from gi.rep
 if command -v ibus-daemon >/dev/null && ibus; then
     agent run ibus-daemon --panel disable --config disable --emoji-extension disable >/dev/null 2>&1 &
     children+=($!)
-    named() { agent logs | grep -q "owns org.freedesktop.IBus.Panel"; }
+    named() { local all; all=$(agent logs) && grep -q "owns org.freedesktop.IBus.Panel" <<<"$all"; }
     check "the shell is the panel of IBus" named
     agent run "$python" -u "$lib/tuna-ibus-test-engine.py" >"$bins/engine" 2>&1 &
     children+=($!)
@@ -275,5 +275,5 @@ else
     echo "skipped: IBus isn't here"
 fi
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"
