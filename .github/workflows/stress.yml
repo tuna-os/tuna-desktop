@@ -107,6 +107,10 @@ jobs:
       - run: python3 scripts/tests/test_tablet_cycle.py
       - run: scripts/ci-install-vkms
       - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-x11-frames
+      # H-SCROLL-TOPLEVEL-DRAG's client: tuna-hotplug-stress launches
+      # target/debug/examples/protocol-probe; without this build the storm
+      # dies with FileNotFoundError (ci.yml's hotplug job builds it).
+      - run: cargo build -p tuna-compositor --example protocol-probe
       - name: Plug and unplug outputs under a hardware session; gate outputs, windows, clients, input and growth
         env:
           ROUNDS: ${{ inputs.hotplug_rounds || (github.event_name == 'schedule' && '30' || '4') }}
