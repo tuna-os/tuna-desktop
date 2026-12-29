@@ -10,6 +10,28 @@
 //!  "user_id": "@alice:example.org"}
 //! ```
 //!
+//! **Version 2** (ADR 0033) adds apps' own public keys in one more field,
+//! `app_keys`. Everything above is unchanged, and a binding without app
+//! keys is byte for byte a version 1 binding:
+//!
+//! ```json
+//! {"app_keys": [{"app_id": "org.example.Letters", "created": 1733390001,
+//!                "p2panda": "<app's ed25519 public key, hex>",
+//!                "signature": "<hex>"}],
+//!  "device_id": "TUNAxxxx", "keys": [...], "p2panda_signature": "<hex>",
+//!  "signatures": {...}, "user_id": "@alice:example.org"}
+//! ```
+//!
+//! `keys` still holds exactly the person's identity key. A version 1 reader
+//! ignores `app_keys` and goes on verifying and resolving the identity key;
+//! it never sees an app's key, so it fails closed for those.
+//!
+//! Each app key proves possession with `signature`: the app signs
+//! [`app_key_message`] (the context [`APP_KEY_CONTEXT`], the `user_id`, a
+//! newline and the `app_id`) with its private key, which it never hands
+//! over. The signature names the person and the app, so neither another
+//! person's binding nor another app's entry can carry it.
+//!
 //! Two signatures make the binding:
 //!
 //! - **The back-signature** (`p2panda_signature`): the p2panda key signs
@@ -40,6 +62,12 @@ pub const PROFILE_FIELD: &str = "org.tunaos.p2panda.keys";
 /// Prefix of the message the p2panda key signs (see the module docs).
 pub const BACK_SIGNATURE_CONTEXT: &[u8] = b"org.tunaos.p2panda.keys.v1\n";
 
+/// Prefix of the message an app's p2panda key signs (see the module docs).
+pub const APP_KEY_CONTEXT: &[u8] = b"org.tunaos.p2panda.keys.v2.app-key\n";
+
+/// The most app keys a binding is read with.
+pub const MAX_APP_KEYS: usize = 64;
+
 /// Matrix's canonical JSON allows integers in this range only.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
@@ -54,6 +82,10 @@ pub enum BindingError {
     BadId(String),
     /// The p2panda key does not sign the user ID.
     BadBackSignature,
+    /// An app's key does not sign the user ID and its app ID.
+    BadAppKeySignature,
+    /// An app key repeats another key of the binding, or there are too many.
+    BadAppKeys(&'static str),
     /// The binding has no signature by the named device.
     NotDeviceSigned,
     /// The device signature does not verify.
@@ -68,6 +100,10 @@ impl fmt::Display for BindingError {
             Self::Malformed(what) => write!(f, "malformed binding: {what}"),
             Self::BadId(what) => write!(f, "bad Matrix ID: {what}"),
             Self::BadBackSignature => f.write_str("the p2panda key does not sign the user ID"),
+            Self::BadAppKeySignature => {
+                f.write_str("an app's key does not sign the user ID and app ID")
+            }
+            Self::BadAppKeys(what) => write!(f, "bad app keys: {what}"),
             Self::NotDeviceSigned => f.write_str("the binding has no device signature"),
             Self::BadDeviceSignature => f.write_str("the device signature does not verify"),
             Self::NotCanonical(what) => write!(f, "not canonical JSON: {what}"),
@@ -82,7 +118,136 @@ pub trait DeviceSigner {
     fn sign(&self, message: &[u8]) -> Signature;
 }
 
-/// A binding whose back-signature verifies. The device signature is
+/// An app's public key, with the app's proof that it holds the private key
+/// and means it for one person. Only a verified one can be made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppKey {
+    app_id: String,
+    key: VerifyingKey,
+    created: u64,
+    signature: Signature,
+}
+
+impl AppKey {
+    /// Checks `signature` (hex) by `key` (hex) over
+    /// [`app_key_message`] for `user_id` and `app_id`.
+    pub fn verified(
+        user_id: &str,
+        app_id: &str,
+        key: &str,
+        created: u64,
+        signature: &str,
+    ) -> Result<Self, BindingError> {
+        check_user_id(user_id)?;
+        check_app_id(app_id)?;
+        if created > MAX_SAFE_INTEGER {
+            return Err(BindingError::NotCanonical("creation time out of range"));
+        }
+        let key: VerifyingKey = key
+            .parse()
+            .map_err(|_| BindingError::Malformed("an app key is not a key".into()))?;
+        let signature: Signature = signature
+            .parse()
+            .map_err(|_| BindingError::Malformed("an app key's signature is not hex".into()))?;
+        if !key.verify(&app_key_message(user_id, app_id), &signature) {
+            return Err(BindingError::BadAppKeySignature);
+        }
+        Ok(Self {
+            app_id: app_id.into(),
+            key,
+            created,
+            signature,
+        })
+    }
+
+    pub fn app_id(&self) -> &str {
+        &self.app_id
+    }
+
+    pub fn key(&self) -> &VerifyingKey {
+        &self.key
+    }
+
+    pub fn created(&self) -> u64 {
+        self.created
+    }
+
+    pub fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn to_value(&self) -> Value {
+        serde_json::json!({
+            "app_id": self.app_id,
+            "p2panda": self.key.to_hex(),
+            "created": self.created,
+            "signature": self.signature.to_hex(),
+        })
+    }
+
+    fn from_value(user_id: &str, value: &Value) -> Result<Self, BindingError> {
+        let text = |name: &str| {
+            value.get(name).and_then(Value::as_str).ok_or_else(|| {
+                BindingError::Malformed(format!("an app key's `{name}` is not a string"))
+            })
+        };
+        let created = value
+            .get("created")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                BindingError::Malformed("an app key's `created` is not a time".into())
+            })?;
+        Self::verified(
+            user_id,
+            text("app_id")?,
+            text("p2panda")?,
+            created,
+            text("signature")?,
+        )
+    }
+}
+
+/// The bytes an app signs to add its key to `user_id`'s binding.
+pub fn app_key_message(user_id: &str, app_id: &str) -> Vec<u8> {
+    // Neither ID can hold a newline, so the fields cannot run together.
+    [
+        APP_KEY_CONTEXT,
+        user_id.as_bytes(),
+        b"\n",
+        app_id.as_bytes(),
+    ]
+    .concat()
+}
+
+/// A Flatpak application ID.
+pub(crate) fn check_app_id(app_id: &str) -> Result<(), BindingError> {
+    let well_formed = app_id.len() <= MAX_USER_ID_LEN
+        && app_id.contains('.')
+        && app_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-');
+    if well_formed {
+        Ok(())
+    } else {
+        Err(BindingError::BadId(format!("app ID {app_id:?}")))
+    }
+}
+
+/// No app key may repeat the identity key or another app key.
+fn check_app_keys(identity: &VerifyingKey, app_keys: &[AppKey]) -> Result<(), BindingError> {
+    if app_keys.len() > MAX_APP_KEYS {
+        return Err(BindingError::BadAppKeys("too many"));
+    }
+    let repeated = app_keys.iter().enumerate().any(|(index, entry)| {
+        entry.key == *identity || app_keys[..index].iter().any(|other| other.key == entry.key)
+    });
+    if repeated {
+        return Err(BindingError::BadAppKeys("a key is named twice"));
+    }
+    Ok(())
+}
+
+/// A binding whose back-signatures verify. The device signature is
 /// checked separately with [`Binding::verify_device_signature`], because
 /// only the caller knows which device key it trusts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +256,7 @@ pub struct Binding {
     device_id: String,
     key: VerifyingKey,
     created: u64,
+    app_keys: Vec<AppKey>,
     /// The whole object as issued or received, unknown fields included, so
     /// the device signature is checked over exactly what was signed.
     object: Map<String, Value>,
@@ -126,11 +292,35 @@ impl Binding {
             device_id: device_id.into(),
             key,
             created,
+            app_keys: Vec::new(),
             object,
         })
     }
 
-    /// Reads a binding and checks its back-signature. Version 1 carries
+    /// Replaces the app keys, checking that each app signed this binding's
+    /// user ID. Any device signature is dropped: it no longer covers the
+    /// object.
+    pub fn with_app_keys(mut self, app_keys: &[AppKey]) -> Result<Self, BindingError> {
+        for entry in app_keys {
+            let message = app_key_message(&self.user_id, &entry.app_id);
+            if !entry.key.verify(&message, &entry.signature) {
+                return Err(BindingError::BadAppKeySignature);
+            }
+        }
+        check_app_keys(&self.key, app_keys)?;
+        if app_keys.is_empty() {
+            self.object.remove("app_keys");
+        } else {
+            let values = app_keys.iter().map(AppKey::to_value).collect();
+            self.object.insert("app_keys".into(), Value::Array(values));
+        }
+        self.object
+            .insert("signatures".into(), Value::Object(Map::new()));
+        self.app_keys = app_keys.to_vec();
+        Ok(self)
+    }
+
+    /// Reads a binding and checks its back-signatures. `keys` carries
     /// exactly one key, because `p2panda_signature` is one signature.
     pub fn from_json(json: &str) -> Result<Self, BindingError> {
         let value: Value = serde_json::from_str(json)
@@ -160,7 +350,7 @@ impl Binding {
             .ok_or_else(|| BindingError::Malformed("`keys` is not a list".into()))?;
         let [entry] = keys.as_slice() else {
             return Err(BindingError::Malformed(format!(
-                "`keys` has {} entries; version 1 binds exactly one",
+                "`keys` has {} entries; it binds exactly one identity key",
                 keys.len()
             )));
         };
@@ -180,6 +370,16 @@ impl Binding {
         if !key.verify(&back_signature_message(&user_id), &back) {
             return Err(BindingError::BadBackSignature);
         }
+        let app_keys = match object.get("app_keys") {
+            None => Vec::new(),
+            Some(Value::Array(entries)) if entries.len() <= MAX_APP_KEYS => entries
+                .iter()
+                .map(|entry| AppKey::from_value(&user_id, entry))
+                .collect::<Result<_, _>>()?,
+            Some(Value::Array(_)) => return Err(BindingError::BadAppKeys("too many")),
+            Some(_) => return Err(BindingError::Malformed("`app_keys` is not a list".into())),
+        };
+        check_app_keys(&key, &app_keys)?;
         if !matches!(object.get("signatures"), None | Some(Value::Object(_))) {
             return Err(BindingError::Malformed(
                 "`signatures` is not an object".into(),
@@ -193,6 +393,7 @@ impl Binding {
             device_id,
             key,
             created,
+            app_keys,
             object,
         })
     }
@@ -211,6 +412,16 @@ impl Binding {
 
     pub fn created(&self) -> u64 {
         self.created
+    }
+
+    /// The apps' keys (version 2); empty for a version 1 binding.
+    pub fn app_keys(&self) -> &[AppKey] {
+        &self.app_keys
+    }
+
+    /// Every key the binding names, the identity key first.
+    pub fn all_keys(&self) -> impl Iterator<Item = &VerifyingKey> {
+        std::iter::once(&self.key).chain(self.app_keys.iter().map(|entry| &entry.key))
     }
 
     /// The binding as the profile field's value: canonical JSON.
@@ -638,5 +849,238 @@ mod tests {
                 .verify_device_signature(&device.0.verifying_key()),
             Err(BindingError::NotDeviceSigned)
         );
+    }
+
+    const BOB: &str = "@bob:example.org";
+    const APP: &str = "org.example.Letters";
+
+    fn app_signature(signing: &SigningKey, user_id: &str, app_id: &str) -> String {
+        signing.sign(&app_key_message(user_id, app_id)).to_hex()
+    }
+
+    fn app_key(seed: u8, user_id: &str, app_id: &str) -> AppKey {
+        let signing = key(seed);
+        AppKey::verified(
+            user_id,
+            app_id,
+            &signing.verifying_key().to_hex(),
+            2,
+            &app_signature(&signing, user_id, app_id),
+        )
+        .unwrap()
+    }
+
+    fn two_apps() -> Binding {
+        Binding::issue(&key(7), 1, ALICE, DEVICE)
+            .unwrap()
+            .with_app_keys(&[
+                app_key(8, ALICE, APP),
+                app_key(9, ALICE, "org.example.Notes"),
+            ])
+            .unwrap()
+    }
+
+    #[test]
+    fn a_v2_binding_has_the_documented_shape_and_round_trips() {
+        let binding = two_apps();
+        let value = binding.to_value();
+        assert_eq!(value["app_keys"][0]["app_id"], APP);
+        assert_eq!(
+            value["app_keys"][0]["p2panda"],
+            key(8).verifying_key().to_hex()
+        );
+        assert_eq!(value["app_keys"][0]["created"], 2);
+        let mut message = b"org.tunaos.p2panda.keys.v2.app-key\n".to_vec();
+        message.extend_from_slice(b"@alice:example.org\norg.example.Letters");
+        let signature: Signature = value["app_keys"][0]["signature"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(key(8).verifying_key().verify(&message, &signature));
+
+        let read = Binding::from_json(&binding.to_json()).unwrap();
+        assert_eq!(read, binding);
+        assert_eq!(read.app_keys().len(), 2);
+        assert_eq!(
+            read.all_keys()
+                .map(VerifyingKey::to_hex)
+                .collect::<Vec<_>>(),
+            [7, 8, 9].map(|seed| key(seed).verifying_key().to_hex())
+        );
+    }
+
+    #[test]
+    fn without_app_keys_a_binding_is_a_v1_binding() {
+        let plain = Binding::issue(&key(7), 1, ALICE, DEVICE).unwrap();
+        let emptied = two_apps().with_app_keys(&[]).unwrap();
+        assert_eq!(emptied.to_json(), plain.to_json());
+        assert!(!plain.to_json().contains("app_keys"));
+        assert!(Binding::from_json(&plain.to_json())
+            .unwrap()
+            .app_keys()
+            .is_empty());
+    }
+
+    /// A v1 reader looks only at these: one entry in `keys`, the v1
+    /// back-signature, and a device signature over the whole object.
+    #[test]
+    fn what_a_v1_reader_checks_is_unchanged_by_app_keys() {
+        let device = Device(key(42));
+        let mut binding = two_apps();
+        binding.sign_as_device(&device);
+        let value = binding.to_value();
+        assert_eq!(value["keys"].as_array().unwrap().len(), 1);
+        assert_eq!(value["keys"][0]["p2panda"], key(7).verifying_key().to_hex());
+        let back: Signature = value["p2panda_signature"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let message = [BACK_SIGNATURE_CONTEXT, ALICE.as_bytes()].concat();
+        assert!(key(7).verifying_key().verify(&message, &back));
+        binding
+            .verify_device_signature(&device.0.verifying_key())
+            .unwrap();
+    }
+
+    #[test]
+    fn an_app_key_signed_for_another_person_or_app_is_refused() {
+        let signing = key(8);
+        let public = signing.verifying_key().to_hex();
+        let good = app_signature(&signing, ALICE, APP);
+        for (user, app, signature, what) in [
+            (BOB, APP, good.clone(), "replayed to another user"),
+            (ALICE, "org.example.Evil", good.clone(), "another app"),
+            (
+                ALICE,
+                APP,
+                app_signature(&signing, BOB, APP),
+                "signed for Bob",
+            ),
+            (
+                ALICE,
+                APP,
+                signing.sign(&back_signature_message(ALICE)).to_hex(),
+                "a v1 back-signature",
+            ),
+            (
+                ALICE,
+                APP,
+                app_signature(&key(9), ALICE, APP),
+                "another key's signature",
+            ),
+        ] {
+            assert_eq!(
+                AppKey::verified(user, app, &public, 2, &signature),
+                Err(BindingError::BadAppKeySignature),
+                "{what}"
+            );
+        }
+        // Alice's entry cannot be moved into Bob's binding, built or read.
+        let bob = Binding::issue(&key(7), 1, BOB, DEVICE).unwrap();
+        assert_eq!(
+            bob.clone().with_app_keys(&[app_key(8, ALICE, APP)]),
+            Err(BindingError::BadAppKeySignature)
+        );
+        let mut moved = bob.to_value();
+        moved["app_keys"] = two_apps().to_value()["app_keys"].clone();
+        assert_eq!(
+            Binding::from_value(moved),
+            Err(BindingError::BadAppKeySignature)
+        );
+    }
+
+    #[test]
+    fn an_app_key_is_no_identity_back_signature() {
+        let signing = key(8);
+        let mut value = Binding::issue(&signing, 1, ALICE, DEVICE)
+            .unwrap()
+            .to_value();
+        value["p2panda_signature"] = app_signature(&signing, ALICE, APP).into();
+        assert_eq!(
+            Binding::from_value(value),
+            Err(BindingError::BadBackSignature)
+        );
+    }
+
+    #[test]
+    fn malformed_or_repeated_app_keys_refuse_the_whole_binding() {
+        let good = two_apps().to_value();
+        let mutate = |f: &dyn Fn(&mut Value)| {
+            let mut value = good.clone();
+            f(&mut value);
+            Binding::from_value(value)
+        };
+        assert!(matches!(
+            mutate(&|v| v["app_keys"] = "x".into()),
+            Err(BindingError::Malformed(_))
+        ));
+        for field in ["app_id", "p2panda", "created", "signature"] {
+            assert!(
+                mutate(&|v| {
+                    v["app_keys"][1].as_object_mut().unwrap().remove(field);
+                })
+                .is_err(),
+                "{field}"
+            );
+        }
+        assert!(matches!(
+            mutate(&|v| v["app_keys"][0]["app_id"] = "a/b.c".into()),
+            Err(BindingError::BadId(_))
+        ));
+        assert!(matches!(
+            mutate(&|v| {
+                let first = v["app_keys"][0].clone();
+                v["app_keys"][1] = first;
+            }),
+            Err(BindingError::BadAppKeys(_))
+        ));
+        assert!(matches!(
+            mutate(&|v| {
+                let first = v["app_keys"][0].clone();
+                v["app_keys"] = Value::Array(vec![first; MAX_APP_KEYS + 1]);
+            }),
+            Err(BindingError::BadAppKeys(_))
+        ));
+        // The identity key, even signing as an app.
+        assert_eq!(
+            Binding::issue(&key(7), 1, ALICE, DEVICE)
+                .unwrap()
+                .with_app_keys(&[app_key(7, ALICE, APP)]),
+            Err(BindingError::BadAppKeys("a key is named twice"))
+        );
+    }
+
+    #[test]
+    fn the_device_signature_covers_the_app_keys() {
+        let device = Device(key(42));
+        let device_key = device.0.verifying_key();
+        let mut binding = two_apps();
+        binding.sign_as_device(&device);
+        binding.verify_device_signature(&device_key).unwrap();
+        // Dropping an entry, all of them, or adding a validly self-signed
+        // one needs the device again.
+        for change in [0, 1, 2] {
+            let mut value = binding.to_value();
+            let entries = value["app_keys"].as_array_mut().unwrap();
+            match change {
+                0 => {
+                    entries.pop();
+                }
+                1 => {
+                    value.as_object_mut().unwrap().remove("app_keys");
+                }
+                _ => entries.push(app_key(10, ALICE, "org.example.More").to_value()),
+            }
+            assert_eq!(
+                Binding::from_value(value)
+                    .unwrap()
+                    .verify_device_signature(&device_key),
+                Err(BindingError::BadDeviceSignature),
+                "change {change}"
+            );
+        }
+        assert!(!binding.with_app_keys(&[]).unwrap().is_device_signed());
     }
 }

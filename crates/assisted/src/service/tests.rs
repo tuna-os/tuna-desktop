@@ -80,7 +80,7 @@ impl Fake {
         Ok(HashMap::from([("p2panda-key".to_owned(), key)]))
     }
 
-    async fn resolve_key(&self, _key: String) -> (String, bool) {
+    async fn resolve_identity_key(&self, _key: String) -> (String, bool) {
         self.resolving.fetch_add(1, Ordering::SeqCst);
         drop(self.hold_resolve.lock().await);
         (HELPER_ID.to_owned(), self.verified.load(Ordering::SeqCst))

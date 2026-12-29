@@ -1,24 +1,34 @@
 //! The backend the binary runs today.
 //!
-//! Grants live in the `xdg-permission-store` (table `accounts`, id
-//! `identity`, one entry per app with `yes` or `no`), so they survive
-//! restarts and can be revoked from outside. Identity and collaborator
+//! Grants live in the `xdg-permission-store` (table `accounts`, ids
+//! `identity` and `app-key`, one entry per app with `yes` or `no`), so they
+//! survive restarts and can be revoked from outside. Identity and collaborator
 //! lookups query `org.tunaos.Identity1` (`WhoAmI`, `ResolveUser`,
 //! `ResolveKey`) and copy only public fields, never a token or private
-//! key. Consent is asked through the desktop Access dialog; if it is
+//! key. App keys go to `Identity1`, which admits only the
+//! connection that owns the portal's bus name, so the binary hands this
+//! backend that connection. Consent is asked through the desktop Access dialog; if it is
 //! unavailable, the request fails closed. `SignIn` opens the app's own
 //! authorization request through the desktop portal's `OpenURI`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::core::{Backend, Collaborator, Fut, Identity, PortalError, SignInHint};
+use crate::core::{Backend, Collaborator, Fut, Grant, Identity, PortalError, SignInHint};
 
 const STORE_NAME: &str = "org.freedesktop.impl.portal.PermissionStore";
 const STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 const STORE_IFACE: &str = "org.freedesktop.impl.portal.PermissionStore";
 pub const TABLE: &str = "accounts";
 pub const RESOURCE: &str = "identity";
+pub const APP_KEY_RESOURCE: &str = "app-key";
+
+fn resource(grant: Grant) -> &'static str {
+    match grant {
+        Grant::Identity => RESOURCE,
+        Grant::AppKey => APP_KEY_RESOURCE,
+    }
+}
 
 const ID_NAME: &str = "org.tunaos.Identity1";
 const ID_PATH: &str = "/org/tunaos/Identity1";
@@ -35,10 +45,15 @@ const ACCESS_IFACE: &str = "org.freedesktop.impl.portal.Access";
 const ACCESS_REQUEST_PATH: &str = "/org/freedesktop/portal/desktop/request";
 const ACCESS_BODY: &str = "This app wants your account name, picture and public key. It will never get your password or sign-in tokens.";
 
+const APP_KEY_BODY: &str = "This app wants to add its own public key to your Matrix identity. If your identity is published, anyone can see the key and that you use this app, and what the app signs with it counts as yours. The private key stays in the app. You can remove the key at any time.";
+
 /// The dialog's title. The backend shows only the texts it is given, never
 /// the app id argument, so this is where the person reads who is asking.
-fn access_title(app: &str) -> String {
-    format!("Allow {app} to access your account?")
+fn access_title(app: &str, grant: Grant) -> String {
+    match grant {
+        Grant::Identity => format!("Allow {app} to access your account?"),
+        Grant::AppKey => format!("Allow {app} to publish a key in your identity?"),
+    }
 }
 static NEXT_ACCESS_REQUEST: AtomicU64 = AtomicU64::new(1);
 
@@ -115,8 +130,7 @@ pub struct HostBackend {
 }
 
 impl HostBackend {
-    /// A backend on a given (test) connection.
-    #[cfg(test)]
+    /// A backend that calls from `conn`.
     pub fn on(conn: zbus::Connection) -> Self {
         Self { conn: Some(conn) }
     }
@@ -179,12 +193,12 @@ impl Backend for HostBackend {
             }
         })
     }
-    fn grant(&self, app: &str) -> Fut<'_, Option<bool>> {
+    fn grant(&self, app: &str, grant: Grant) -> Fut<'_, Option<bool>> {
         let app = app.to_owned();
         Box::pin(async move {
             let store = self.store().await?;
             let reply: Result<(HashMap<String, Vec<String>>, zbus::OwnedVariant), _> =
-                store.call("Lookup", &(TABLE, RESOURCE)).await;
+                store.call("Lookup", &(TABLE, resource(grant))).await;
             match reply {
                 Ok((perms, _)) => Ok(verdict(&perms, &app)),
                 // No table or no row yet: nobody has been asked.
@@ -195,20 +209,41 @@ impl Backend for HostBackend {
             }
         })
     }
-    fn set_grant(&self, app: &str, allow: bool) -> Fut<'_, ()> {
+    fn set_grant(&self, app: &str, grant: Grant, allow: bool) -> Fut<'_, ()> {
         let app = app.to_owned();
         Box::pin(async move {
             let store = self.store().await?;
             store
                 .call::<_, _, ()>(
                     "SetPermission",
-                    &(TABLE, true, RESOURCE, app, encode_grant(allow)),
+                    &(TABLE, true, resource(grant), app, encode_grant(allow)),
                 )
                 .await
                 .map_err(failed)
         })
     }
-    fn consent(&self, app: &str) -> Fut<'_, Option<bool>> {
+    fn add_app_key(&self, app: &str, key: &str, signature: &str) -> Fut<'_, bool> {
+        let (app, key, signature) = (app.to_owned(), key.to_owned(), signature.to_owned());
+        Box::pin(async move {
+            let proxy = self.identity_proxy().await?;
+            proxy
+                .call("AddAppKey", &(app, key, signature))
+                .await
+                .map_err(id_error)
+        })
+    }
+    fn remove_app_key(&self, app: &str) -> Fut<'_, ()> {
+        let app = app.to_owned();
+        Box::pin(async move {
+            let proxy = self.identity_proxy().await?;
+            proxy
+                .call::<_, _, bool>("RemoveAppKey", &(app,))
+                .await
+                .map(drop)
+                .map_err(id_error)
+        })
+    }
+    fn consent(&self, app: &str, grant: Grant) -> Fut<'_, Option<bool>> {
         let app = app.to_owned();
         Box::pin(async move {
             let Ok(conn) = self.connection().await else {
@@ -232,16 +267,17 @@ impl Backend for HostBackend {
             let Ok(deny_label) = zbus::OwnedVariant::try_from(zbus::Variant::from("Deny")) else {
                 return Ok(None);
             };
-            let title = access_title(&app);
+            let title = access_title(&app, grant);
+            let body = match grant {
+                Grant::Identity => ACCESS_BODY,
+                Grant::AppKey => APP_KEY_BODY,
+            };
             let options = HashMap::from([
                 ("grant_label".to_owned(), grant_label),
                 ("deny_label".to_owned(), deny_label),
             ]);
             let reply: Result<(u32, HashMap<String, zbus::OwnedVariant>), _> = proxy
-                .call(
-                    "AccessDialog",
-                    &(handle, app, "", title, "", ACCESS_BODY, options),
-                )
+                .call("AccessDialog", &(handle, app, "", title, "", body, options))
                 .await;
             match reply {
                 Ok((0, _)) => Ok(Some(true)),
@@ -392,6 +428,25 @@ mod tests {
                 "@err:example.org" => Err(IdErr::NoAccount("none".into())),
                 _ => Ok((vec![], false)),
             }
+        }
+
+        #[zbus(name = "AddAppKey")]
+        async fn add_app_key(
+            &self,
+            app_id: String,
+            key: String,
+            signature: String,
+        ) -> Result<bool, IdErr> {
+            if (app_id.as_str(), key.as_str(), signature.as_str()) == ("a.App", "aa", "bb") {
+                Ok(true)
+            } else {
+                Err(IdErr::Failed("refused".into()))
+            }
+        }
+
+        #[zbus(name = "RemoveAppKey")]
+        async fn remove_app_key(&self, app_id: String) -> Result<bool, IdErr> {
+            Ok(app_id == "a.App")
         }
 
         #[zbus(name = "ResolveKey")]
@@ -569,12 +624,12 @@ mod tests {
     #[test]
     fn grants_round_trip_over_the_bus() {
         let (b, _s) = backend("bound", FakeStore::default());
-        assert_eq!(run(b.grant("a.App")), Ok(None));
-        run(b.set_grant("a.App", true)).unwrap();
-        run(b.set_grant("b.App", false)).unwrap();
-        assert_eq!(run(b.grant("a.App")), Ok(Some(true)));
-        assert_eq!(run(b.grant("b.App")), Ok(Some(false)));
-        assert_eq!(run(b.grant("c.App")), Ok(None));
+        assert_eq!(run(b.grant("a.App", Grant::Identity)), Ok(None));
+        run(b.set_grant("a.App", Grant::Identity, true)).unwrap();
+        run(b.set_grant("b.App", Grant::Identity, false)).unwrap();
+        assert_eq!(run(b.grant("a.App", Grant::Identity)), Ok(Some(true)));
+        assert_eq!(run(b.grant("b.App", Grant::Identity)), Ok(Some(false)));
+        assert_eq!(run(b.grant("c.App", Grant::Identity)), Ok(None));
     }
 
     #[test]
@@ -603,8 +658,14 @@ mod tests {
         let access = fake_access(0, false);
         let calls = access.calls.clone();
         let (b, _s) = backend_with_access("bound", FakeStore::default(), access);
-        assert_eq!(run(b.consent("org.example.App")), Ok(Some(true)));
-        assert_eq!(run(b.consent("org.example.App")), Ok(Some(true)));
+        assert_eq!(
+            run(b.consent("org.example.App", Grant::Identity)),
+            Ok(Some(true))
+        );
+        assert_eq!(
+            run(b.consent("org.example.App", Grant::Identity)),
+            Ok(Some(true))
+        );
 
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
@@ -640,14 +701,17 @@ mod tests {
         for (response, expected) in [(1, Some(false)), (2, None)] {
             let (b, _s) =
                 backend_with_access("bound", FakeStore::default(), fake_access(response, false));
-            assert_eq!(run(b.consent("org.example.App")), Ok(expected));
+            assert_eq!(
+                run(b.consent("org.example.App", Grant::Identity)),
+                Ok(expected)
+            );
         }
 
         let (b, _s) = backend_with_access("bound", FakeStore::default(), fake_access(0, true));
-        assert_eq!(run(b.consent("org.example.App")), Ok(None));
+        assert_eq!(run(b.consent("org.example.App", Grant::Identity)), Ok(None));
 
         let (b, _s) = backend("bound", FakeStore::default());
-        assert_eq!(run(b.consent("org.example.App")), Ok(None));
+        assert_eq!(run(b.consent("org.example.App", Grant::Identity)), Ok(None));
     }
 
     #[test]
@@ -767,5 +831,45 @@ mod tests {
                 Err(PortalError::Failed(_))
             ));
         }
+    }
+
+    #[test]
+    fn publishing_a_key_has_its_own_dialog_and_grant() {
+        let access = fake_access(0, false);
+        let calls = access.calls.clone();
+        let store = FakeStore::default();
+        let (b, _s) = backend_with_access("bound", store, access);
+        assert_eq!(
+            run(b.consent("org.example.App", Grant::AppKey)),
+            Ok(Some(true))
+        );
+        let calls = calls.lock().unwrap();
+        assert!(calls[0].title.contains("org.example.App"));
+        assert!(
+            calls[0].title.contains("publish a key"),
+            "{}",
+            calls[0].title
+        );
+        for said in [
+            "public key",
+            "anyone can see",
+            "private key stays",
+            "remove",
+        ] {
+            assert!(calls[0].body.contains(said), "{}", calls[0].body);
+        }
+        assert_eq!(resource(Grant::Identity), "identity");
+        assert_eq!(resource(Grant::AppKey), "app-key");
+    }
+
+    #[test]
+    fn app_keys_go_to_identityd_under_the_callers_app_id() {
+        let (b, _s) = backend("bound", FakeStore::default());
+        assert_eq!(run(b.add_app_key("a.App", "aa", "bb")), Ok(true));
+        assert_eq!(run(b.remove_app_key("a.App")), Ok(()));
+        assert!(matches!(
+            run(b.add_app_key("refused.App", "aa", "bb")),
+            Err(PortalError::Failed(_))
+        ));
     }
 }

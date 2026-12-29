@@ -1436,8 +1436,11 @@ async fn use_output(output: Output) {
 /// Follows PipeWire for as long as the shell runs, through restarts of it.
 async fn listen_to_audio(s: Rc<Services>) {
     let mut heard = false;
+    let mut delay = PIPEWIRE_RESTART_FIRST / 2;
     loop {
+        let started = Instant::now();
         follow_pipewire(&s, &mut heard).await;
+        delay = next_pipewire_restart(delay, started.elapsed());
         let had = {
             let state = &mut *s.state.borrow_mut();
             state.audio = AudioState::default();
@@ -1446,8 +1449,19 @@ async fn listen_to_audio(s: Rc<Services>) {
         if had {
             (s.changed)();
         }
-        glib::timeout_future_seconds(2).await;
+        glib::timeout_future(delay).await;
     }
+}
+
+const PIPEWIRE_RESTART_FIRST: Duration = Duration::from_secs(2);
+const PIPEWIRE_RESTART_LAST: Duration = Duration::from_secs(60);
+
+/// A monitor that ran for a while was working: start over. One that fails at once backs off.
+fn next_pipewire_restart(delay: Duration, ran_for: Duration) -> Duration {
+    if ran_for >= PIPEWIRE_RESTART_LAST {
+        return PIPEWIRE_RESTART_FIRST;
+    }
+    (delay * 2).min(PIPEWIRE_RESTART_LAST)
 }
 
 async fn follow_pipewire(s: &Rc<Services>, heard: &mut bool) -> Option<()> {
@@ -1576,6 +1590,21 @@ mod tests {
         assert!(!replace_if_different(&mut state, vec![1, 2]));
         assert!(replace_if_different(&mut state, vec![1, 3]));
         assert_eq!(state, [1, 3]);
+    }
+
+    #[test]
+    fn a_failing_pipewire_monitor_backs_off_to_a_minute() {
+        let mut delay = PIPEWIRE_RESTART_FIRST / 2;
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            delay = next_pipewire_restart(delay, Duration::ZERO);
+            seen.push(delay.as_secs());
+        }
+        assert_eq!(seen, [2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(
+            next_pipewire_restart(delay, Duration::from_secs(300)),
+            PIPEWIRE_RESTART_FIRST
+        );
     }
 
     #[test]

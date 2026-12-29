@@ -1168,6 +1168,10 @@
 #                    vertical switches workspaces, sliding vertically
 #                    300 units each (#1669); four fingers still open the
 #                    overview (#1648)
+#   G-SCROLL-SWIPE-SPRING vertical workspace swipe releases on the
+#                    workspace-switch-animation spring from finger
+#                    velocity and keeps GNOME's release under easing
+#                    (#3540)
 #   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
 #                    sideways swipes, or none, live (#2028); the other
 #                    sideways swipes, the default's four-finger one among

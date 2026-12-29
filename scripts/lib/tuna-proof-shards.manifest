@@ -350,6 +350,7 @@ gtk-shell	assertions.txt	G-SCROLL-SIZES
 gtk-shell	assertions.txt	G-SCROLL-STRIP-SCROLLBAR
 gtk-shell	assertions.txt	G-SCROLL-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-SWIPE-FINGERS
+gtk-shell	assertions.txt	G-SCROLL-SWIPE-SPRING
 gtk-shell	assertions.txt	G-SCROLL-SWIPE-TUNING
 gtk-shell	assertions.txt	G-SCROLL-SWITCHER
 gtk-shell	assertions.txt	G-SCROLL-TABS
@@ -1366,6 +1367,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SETTING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SIZES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-FINGERS
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-SPRING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-TUNING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWITCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS

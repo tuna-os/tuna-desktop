@@ -464,7 +464,7 @@ fn run(
         stuck: Vec::new(),
         programs: None,
         daemon: None,
-        listed: Rc::new(shortcuts_overlay::Watched::new()),
+        listed: Rc::new(watched_with_dictation()),
         auth: Auth::default(),
         portrait: None,
         account: None,
@@ -3640,6 +3640,12 @@ fn answer(core: &Shared, asked: Asked) {
     }
 }
 
+fn watched_with_dictation() -> shortcuts_overlay::Watched {
+    let mut watched = shortcuts_overlay::Watched::new();
+    watched.dictation = tuna_ibus::dictation::settings();
+    watched
+}
+
 /// Asks the compositor for the shell's keys.
 fn set_keys(core: &Shared) {
     let (programs, own, daemon, opens) = {
@@ -3652,7 +3658,7 @@ fn set_keys(core: &Shared) {
         if c.session.shortcuts.is_some() {
             c.session.shortcuts = Some(all_shortcuts(&c.listed));
         }
-        let own = shortcuts_overlay::own_bindings(c.listed.own.as_ref());
+        let own = c.listed.own_bindings();
         (c.programs.clone(), own, c.daemon, c.window_key)
     };
     // Nothing is taken from the daemon before it is known not to run.

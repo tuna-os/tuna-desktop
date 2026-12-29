@@ -5608,7 +5608,6 @@ fn build(app: &adw::Application) {
                     Action::SpeakSelection => tuna_read_aloud::client::send(
                         tuna_read_aloud::command::Command::SpeakSelection,
                     ),
-                    Action::Dictate => tuna_ibus::dictation::toggle(),
                     Action::ReadWindow => {
                         tuna_read_aloud::client::send(tuna_read_aloud::command::Command::ReadWindow)
                     }
@@ -5694,8 +5693,9 @@ fn build(app: &adw::Application) {
                             }
                         }
                     }
-                    // `resolve_layout_actions` leaves no InColumn action.
+                    // `resolve_layout_actions` leaves no InColumn action; dictation is Runa's.
                     Action::Swallow
+                    | Action::Dictate
                     | Action::WorkspaceInColumn(_)
                     | Action::MoveToWorkspaceInColumn(_) => {}
                     Action::Window(what) => {
@@ -6021,7 +6021,6 @@ fn build(app: &adw::Application) {
             // the history is on (#1556).
             clipboard::settings(),
             shortcuts_settings,
-            tuna_ibus::dictation::settings(),
         ]
         .into_iter()
         .flatten()
