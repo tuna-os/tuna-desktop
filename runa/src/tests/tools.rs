@@ -325,6 +325,49 @@ fn the_sources_card_picks_camera_and_microphone() {
 }
 
 #[test]
+fn more_sources_than_fit_are_reached_by_scrolling() {
+    let many: Vec<(String, String)> = (1..=10)
+        .map(|i| (format!("source-{i}"), format!("Source {i}")))
+        .collect();
+    let mut s = session();
+    s.shot.open = Some(Same::new(frozen()));
+    s.shot.records = true;
+    s.shot.record = true;
+    s.shot.sources = Sources {
+        cameras: many.clone(),
+        microphones: many,
+        ..Default::default()
+    };
+    let mut tool = closed();
+    open(&mut tool, s);
+    tool.click("show-webcam");
+    tool.click("record-microphone");
+    for source in ["camera", "microphone"] {
+        tool.click(&format!("choose-{source}"));
+        let menu = tool.drawn("sources-menu").unwrap();
+        let last = format!("{source}-choice-10");
+        let inside = |r: [f32; 4]| r[1] >= menu[1] && r[1] + r[3] <= menu[1] + menu[3];
+        assert!(menu[3] <= 240.0, "{menu:?}");
+        let before = tool.drawn(&last).unwrap();
+        assert!(!inside(before), "{before:?} {menu:?}");
+        let mut wheel = rune::WheelEvent::default();
+        (wheel.x, wheel.y) = (menu[0] + menu[2] / 2.0, menu[1] + menu[3] / 2.0);
+        (wheel.dy, wheel.precise) = (-1000.0, true);
+        wheel.phase = rune::GesturePhase::Moved;
+        tool.runtime.wheel_event(wheel);
+        tool.settle();
+        let after = tool.drawn(&last).unwrap();
+        assert!(inside(after), "{after:?} {menu:?}");
+        let value = "source-10".to_owned();
+        let saved = match source {
+            "camera" => Shot::Camera(value),
+            _ => Shot::Microphone(value),
+        };
+        assert_eq!(tool.click(&last), [Cmd::Shot(saved)]);
+    }
+}
+
+#[test]
 fn the_tool_opens_for_what_was_asked() {
     assert!(recorder(true).runtime.state.records());
     let mut tool = recorder(true);
@@ -758,8 +801,10 @@ fn a_finished_recording_is_copied_to_the_clipboard() {
     let board = rune::clipboard::memory();
     let mut tool = closed();
     tool.runtime.use_clipboard(&board);
-    let file = tempfile::NamedTempFile::new().unwrap();
-    let path = file.path().to_path_buf();
+    let dir = tempfile::tempdir().unwrap();
+    // As TEMPLATE names them.
+    let path = dir.path().join("Screencast From 2026-12-29 10-00-00.webm");
+    std::fs::write(&path, b"webm").unwrap();
     let mut s = session();
     s.shot.busy = true;
     s.shot.copy = (1, Some(CopyShot::File(path.clone())));
@@ -773,7 +818,7 @@ fn a_finished_recording_is_copied_to_the_clipboard() {
         board.available_formats(),
         ["text/uri-list", "x-special/gnome-copied-files"]
     );
-    let uri = format!("file://{}", path.display());
+    let uri = format!("file://{}", path.display()).replace(' ', "%20");
     assert_eq!(
         board.read_format("text/uri-list").as_deref(),
         Some(format!("{uri}\r\n").as_bytes())

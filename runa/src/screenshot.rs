@@ -33,6 +33,9 @@ const SOURCES_ROW: f32 = 48.0;
 const SOURCES_PAD_Y: f32 = 6.0;
 const SOURCES_GAP: f32 = 26.0;
 const SOURCE_CHOICE_H: f32 = 36.0;
+const SOURCES_MENU_PAD: f32 = 6.0;
+/// The most a source menu takes before it scrolls.
+const SOURCES_MENU_H: f32 = 240.0;
 /// How many monitors can show the tool.
 pub const MONITORS: usize = 8;
 /// What the big button is filled with when it records.
@@ -955,7 +958,12 @@ fn source_row(key: &str, label: &str, icon: &str, chosen: &str, open: bool, sour
         .items_center()
         .hover_fill(shell::tint(0.08))
         .child(symbolic(icon, 16.0, Color::WHITE))
-        .child(shell::line(chosen, shell::body()).grow(1.0).a11y_hidden())
+        .child(
+            shell::line(chosen, shell::body())
+                .grow(1.0)
+                .min_w(0.0)
+                .a11y_hidden(),
+        )
         .child(symbolic("pan-down-symbolic", 16.0, Color::WHITE))
         .on_press(move |t: &mut Tool| t.toggle_picker(source));
     shell::outlined_if(open, e)
@@ -998,11 +1006,18 @@ fn sources_menu(
                 .items_center()
                 .hover_fill(shell::tint(0.1))
                 .child(check)
-                .child(shell::line(label, shell::body()).grow(1.0))
+                .child(shell::line(label, shell::body()).grow(1.0).min_w(0.0))
                 .on_press(move |t: &mut Tool| t.pick_source(source, value.clone()))
         })
         .collect();
-    let menu_h = (choices.len() as f32 * SOURCE_CHOICE_H + 12.0).min(240.0);
+    let pad = 2.0 * SOURCES_MENU_PAD;
+    let menu_h = (choices.len() as f32 * SOURCE_CHOICE_H + pad).min(SOURCES_MENU_H);
+    // Each menu keeps its own place in its list.
+    let list_key = match source {
+        Source::Camera => "camera-choices",
+        Source::Microphone => "microphone-choices",
+    };
+    let list = col().w_full().max_h(SOURCES_MENU_H - pad).children(items);
     let menu_y = (card_at.1 - menu_h - 6.0).max(12.0);
     let menu_w = panel_w - 24.0;
     let menu = col()
@@ -1010,8 +1025,7 @@ fn sources_menu(
         .role("menu")
         .hit()
         .w(menu_w)
-        .max_h(240.0)
-        .padding(6.0)
+        .padding(SOURCES_MENU_PAD)
         .radius(16.0)
         .fill(dark)
         .border(shell::pick(1.0, 2.0), shell::tint(shell::pick(0.08, 0.4)))
@@ -1021,7 +1035,7 @@ fn sources_menu(
             color: black(0.3),
             ..Shadow::default()
         })
-        .children(items)
+        .child(shell::scrolling(list, list_key, 0.0))
         .absolute(card_at.0 + 12.0, menu_y);
     match shell::glass().screenshot {
         Some((color, radius)) => menu

@@ -35,6 +35,8 @@ struct Waiting {
 pub struct Recording {
     recorder: Rc<Recorder>,
     waiting: Rc<RefCell<Option<Waiting>>>,
+    /// The timer of what was asked for while the tool is still on the screen.
+    asking: Rc<RefCell<Option<glib::SourceId>>>,
     asked: Rc<Cell<u32>>,
     notify: Notify,
     changed: Rc<dyn Fn()>,
@@ -80,6 +82,7 @@ impl Recording {
         Self {
             recorder,
             waiting: Rc::default(),
+            asking: Rc::default(),
             asked: Rc::default(),
             notify,
             changed: told,
@@ -105,20 +108,33 @@ impl Recording {
         on.then(|| self.since.get().map_or(0, |at| at.elapsed().as_secs()))
     }
 
+    /// From [`Self::begin`] until it is over, so also before [`Self::seconds`] says anything.
+    pub fn live(&self) -> bool {
+        self.asking.borrow().is_some() || self.seconds().is_some()
+    }
+
+    /// A file is being written, so another recording can't begin.
+    pub fn in_progress(&self) -> bool {
+        self.recorder.in_progress()
+    }
+
     /// Asks for the button once the tool is off the screen, unless `allowed` says no by then. The
     /// recording starts with [`Self::shown`].
     pub fn begin(&self, area: Area, pointer: bool, allowed: impl FnOnce() -> bool + 'static) {
         let number = self.asked.get().wrapping_add(1);
         self.asked.set(number);
-        let (waiting, asked) = (self.waiting.clone(), self.asked.clone());
+        self.not_asking();
+        let (waiting, asking) = (self.waiting.clone(), self.asking.clone());
         let (recorder, notify, changed, last_path) = (
             self.recorder.clone(),
             self.notify.clone(),
             self.changed.clone(),
             self.last_path.clone(),
         );
-        glib::timeout_add_local_once(TOOL_GONE, move || {
-            if asked.get() != number || recorder.in_progress() {
+        let timer = glib::timeout_add_local_once(TOOL_GONE, move || {
+            // It has run, so there is nothing to remove any more.
+            asking.borrow_mut().take();
+            if recorder.in_progress() {
                 return;
             }
             // The recorder refuses these itself, and says so.
@@ -143,6 +159,13 @@ impl Recording {
                 }
             });
         });
+        *self.asking.borrow_mut() = Some(timer);
+    }
+
+    fn not_asking(&self) {
+        if let Some(timer) = self.asking.borrow_mut().take() {
+            timer.remove();
+        }
     }
 
     /// The button is on the screen: what waits for it starts, if it is still allowed.
@@ -166,6 +189,7 @@ impl Recording {
     /// Ends it. The file is finished first.
     pub fn stop(&self) {
         self.asked.set(self.asked.get().wrapping_add(1));
+        self.not_asking();
         let waiting = self.waiting.borrow_mut().take();
         if waiting.is_some() {
             (self.changed)();

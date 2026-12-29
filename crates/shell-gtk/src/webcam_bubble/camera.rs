@@ -1,7 +1,8 @@
 //! Camera discovery, GStreamer pipeline and bubble placement/drag math for
 //! the recording webcam bubble, shared with Runa without GTK.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 /// The bubble's side on screen, in logical pixels.
 pub const SIZE: i32 = 240;
@@ -45,9 +46,17 @@ pub fn cameras_in(sysfs: &Path) -> Vec<(String, String)> {
     )
 }
 
+/// Where cameras are looked for: `TUNA_VIDEO4LINUX` stands in for sysfs in
+/// test sessions, which have no camera.
+fn sysfs(instead: Option<OsString>) -> PathBuf {
+    instead
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| "/sys/class/video4linux".into(), PathBuf::from)
+}
+
 /// The cameras plugged in, as `(device, name)`.
 pub fn cameras() -> Vec<(String, String)> {
-    cameras_in(Path::new("/sys/class/video4linux"))
+    cameras_in(&sysfs(std::env::var_os("TUNA_VIDEO4LINUX")))
 }
 
 /// The device of the camera called `wanted`, else of the first.
@@ -149,6 +158,14 @@ mod tests {
         assert_eq!(corner((0, 0, 1920, 1200), (0, 0)), (1656, 936));
         assert_eq!(corner((1920, 0, 800, 600), (1920, 0)), (536, 336));
         assert_eq!(corner((0, 0, 100, 100), (0, 0)), (0, 0));
+    }
+
+    #[test]
+    fn a_test_session_can_name_another_camera_directory() {
+        let real = PathBuf::from("/sys/class/video4linux");
+        assert_eq!(sysfs(None), real);
+        assert_eq!(sysfs(Some(OsString::new())), real);
+        assert_eq!(sysfs(Some("/tmp/fake".into())), PathBuf::from("/tmp/fake"));
     }
 
     #[test]

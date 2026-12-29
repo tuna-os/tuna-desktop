@@ -4,10 +4,11 @@
 # Usage: runa/recording GTK_BIN_DIR RUNA_BINARY
 #
 # That nothing is recorded without the red button in the top bar, that Show Webcam, Record
-# Microphone and the sources card open and pick defaults, that the button, the shortcut and
-# the lock each end a recording with a whole file, that the finished file goes on the clipboard,
-# and that lockdown and other programs get none. Needs gst-launch-1.0 with pipewiresrc, wireplumber
-# and ffmpeg. Takes a minute. With KEEP=PREFIX the recordings and pictures stay.
+# Microphone and the sources card open and save the choice, that the webcam bubble is there while a
+# recording goes on and gone after, that the button, the shortcut and the lock each end a recording
+# with a whole file, that the finished file goes on the clipboard, and that lockdown and other
+# programs get none. Needs gst-launch-1.0 with pipewiresrc, wireplumber and ffmpeg. Takes a minute.
+# With KEEP=PREFIX the recordings, pictures and screenshots of the tool and the bubble stay.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 for tool in gst-launch-1.0 pipewire wireplumber ffmpeg ffprobe; do
@@ -18,6 +19,11 @@ bins=$(mktemp -d)
 ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
 ln -s "$(realpath "$2")" "$bins/tuna-shell-gtk"
 name=runa-recording-$$
+# A camera that sysfs would list. It has no device, so its bubble stays black.
+mkdir -p "$bins/video4linux/video99"
+echo 0 >"$bins/video4linux/video99/index"
+echo "Fake Camera" >"$bins/video4linux/video99/name"
+export TUNA_VIDEO4LINUX=$bins/video4linux
 for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
     "$python" -c 'import gi' 2>/dev/null && break
 done
@@ -27,6 +33,9 @@ stop() {
     agent stop >/dev/null 2>&1 || true
     rm -r "$bins"
 }
+bubble() { agent state | grep -q '^layer tuna-webcam '; }
+no_bubble() { ! bubble; }
+picture() { [ -z "${KEEP:-}" ] || agent screenshot "$KEEP-$1.png" >/dev/null; }
 trap stop EXIT
 
 fail() { echo "FAIL: $1" >&2; agent snapshot >&2; agent logs 2>&1 | tail -30 >&2; exit 1; }
@@ -78,24 +87,26 @@ whole() {
 # Confirms the finished recording is on the Wayland clipboard as both text/uri-list and
 # x-special/gnome-copied-files.
 copied() {
-    local expected
-    expected="file://$(realpath "$1")"
-    agent run "$python" - "$expected" <<'PY' || fail "the finished recording was not copied to the clipboard"
-import sys, gi
+    agent run "$python" - "$(realpath "$1")" <<'PY' || fail "the finished recording was not copied to the clipboard"
+import os, sys, gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk
 
-expected_uri = sys.argv[1]
+expected = sys.argv[1]
 loop = GLib.MainLoop()
 win = Gtk.Window(title="Clipboard Check")
 win.set_default_size(64, 64)
 done = [False]
 reading = [False]
+wrong = []
 
-def fail(msg):
-    sys.stderr.write(msg + "\n")
-    sys.exit(1)
+def names(uri):
+    # The two formats may escape differently, so compare what they name.
+    try:
+        return os.path.realpath(GLib.filename_from_uri(uri)[0]) == expected
+    except GLib.Error:
+        return False
 
 def check_clipboard():
     if reading[0]:
@@ -108,9 +119,9 @@ def check_clipboard():
     def read_next(remaining, results):
         if not remaining:
             uri_list = results["text/uri-list"].decode().strip()
-            gnome = results["x-special/gnome-copied-files"].decode().strip()
-            if uri_list != expected_uri or gnome != f"copy\n{expected_uri}":
-                fail(f"clipboard mismatch: {uri_list!r} / {gnome!r} vs {expected_uri!r}")
+            verb, _, uri = results["x-special/gnome-copied-files"].decode().partition("\n")
+            if not names(uri_list) or verb != "copy" or not names(uri.strip()):
+                wrong.append(f"clipboard mismatch: {uri_list!r} / {verb!r} {uri!r} vs {expected!r}")
             done[0] = True
             loop.quit()
             return
@@ -136,8 +147,9 @@ win.connect("notify::is-active", lambda *_: win.is_active() and GLib.timeout_add
 GLib.timeout_add(5000, lambda: (loop.quit(), False)[1])
 win.present()
 loop.run()
-if not done[0]:
-    fail("clipboard missing text/uri-list or x-special/gnome-copied-files")
+# Said here: an exit from a callback of GLib doesn't end the program.
+if wrong or not done[0]:
+    sys.exit(wrong[0] if wrong else "clipboard missing text/uri-list or x-special/gnome-copied-files")
 PY
     echo "ok: the finished recording is on the clipboard"
 }
@@ -149,24 +161,39 @@ hides "$BUTTON" || fail "a red button with nothing recorded"
 
 agent key ctrl+shift+alt+r >/dev/null
 check "the shortcut opens the tool" shows 'button "Capture"'
+agent key v >/dev/null
+picture picture-mode
+agent key v >/dev/null
 agent key b >/dev/null
 check "Show Webcam opens the sources card" shows 'button "Camera: Automatic"'
 agent click "button:Camera: Automatic" >/dev/null
 agent key Escape >/dev/null
 shows 'button "Capture"' || fail "Escape from the source menu closed the tool"
+agent click "button:Camera: Automatic" >/dev/null
+picture camera-menu
+agent click "menuitem:Fake Camera" >/dev/null
+saved() { agent run gsettings get org.tuna.shell.screenshot webcam-device | grep -qF "'Fake Camera'"; }
+check "the chosen camera is saved" saved
 agent key m >/dev/null
 check "Record Microphone adds its chooser" shows 'button "Microphone: Default Microphone"'
 agent key b >/dev/null
-hides 'button "Camera: Automatic"' || fail "turning Show Webcam off kept the camera row"
+hides 'button "Camera: Fake Camera"' || fail "turning Show Webcam off kept the camera row"
 agent key m >/dev/null
 hides 'button "Microphone: Default Microphone"' || fail "turning Record Microphone off kept the microphone row"
+# Show Webcam stays on for the recordings below.
+agent key b >/dev/null
+check "Show Webcam is on again" shows 'button "Camera: Fake Camera"'
 agent key Escape >/dev/null
 check "Escape closes the tool" hides 'button "Capture"'
+no_bubble || fail "a webcam bubble with nothing recorded"
 
 begin
+check "the webcam bubble is there" bubble
+picture bubble
 sleep 2.5
 agent click "button:Stop Screencast" >/dev/null
 check "the button ends it" hides "$BUTTON"
+check "and takes the webcam bubble away" no_bubble
 check "with a file" count 1
 idle || fail "it still records"
 whole
@@ -185,6 +212,7 @@ agent key ctrl+shift+alt+r >/dev/null
 check "the tool opens" shows 'button "Capture"'
 agent key Return >/dev/null
 check "where saving is forbidden a notification says so" shows "Screencast Failed to Start"
+no_bubble || fail "a webcam bubble where saving is forbidden"
 idle || fail "it records"
 count 2 || fail "a file where saving is forbidden"
 agent run gsettings reset org.gnome.desktop.lockdown disable-save-to-disk
@@ -199,6 +227,7 @@ shows "$BUTTON" || fail "the red button of a recording that goes on"
 sleep 1.5
 agent key super+l >/dev/null
 check "the lock ends it" idle
+check "and takes the webcam bubble away" no_bubble
 check "with a file" count 3
 whole
 

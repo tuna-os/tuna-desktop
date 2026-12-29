@@ -988,12 +988,8 @@ fn refresh(core: &Shared) {
         }
         c.session.recording = recording.seconds();
     }
-    if c.session.locked || c.session.recording.is_none() {
-        c.pending_webcam = None;
-        c.session.webcam = None;
-    } else if c.session.webcam.is_none() {
-        c.session.webcam = c.pending_webcam.clone();
-    }
+    let live = c.recording.as_ref().is_some_and(|r| r.live());
+    follow_webcam(&mut c.session, &mut c.pending_webcam, live);
     if let (Some(screensaver), Some(control)) = (&c.screensaver, &c.control) {
         let locked = (!control.needs_snapshot()).then(|| control.locked());
         screensaver.sync(locked, control.lock_screen_shown());
@@ -4036,12 +4032,21 @@ fn record(
         } else {
             None
         };
-    core.borrow_mut().pending_webcam = webcam_session;
-    if let Some(recording) = recording {
+    if let Some(recording) = recording.filter(|r| !r.in_progress()) {
+        core.borrow_mut().pending_webcam = webcam_session;
         recording.set_microphone(mic);
         let core = core.clone();
         recording.begin(area, pointer, move || locked(&core.borrow()) == Some(false));
     }
+}
+
+/// Shows the pending webcam bubble once its recording has its button, and drops it when the
+/// recording is over or the session locks.
+fn follow_webcam(session: &mut Session, pending: &mut Option<SessionWebcam>, live: bool) {
+    if session.locked || !live {
+        *pending = None;
+    }
+    session.webcam = pending.clone().filter(|_| session.recording.is_some());
 }
 
 /// Puts `path` onto `session.shot.copy` when the file is non-empty and the session is unlocked.
@@ -4519,6 +4524,45 @@ mod tests {
                 unlock
             ]
         );
+    }
+
+    #[test]
+    fn a_refresh_before_the_recording_starts_keeps_the_webcam_bubble() {
+        let context = glib::MainContext::default();
+        // `begin` sets a timer there; other tests may hold it for a moment.
+        let _held = loop {
+            match context.acquire() {
+                Ok(held) => break held,
+                Err(_) => std::thread::yield_now(),
+            }
+        };
+        let recording = Recording::new(Rc::new(|_, _| {}), || {}, |_| {});
+        let mut session = Session::default();
+        let asked = SessionWebcam {
+            id: 1,
+            device: "/dev/video0".into(),
+            area: (0, 0, 1280, 800),
+            monitor_name: None,
+            monitor_origin: (0, 0),
+            monitor_size: (1280, 800),
+        };
+        let mut pending = Some(asked.clone());
+        recording.begin((0, 0, 1280, 800), false, || true);
+
+        // Anything may refresh while the tool is still going away.
+        session.recording = recording.seconds();
+        follow_webcam(&mut session, &mut pending, recording.live());
+        assert_eq!(pending.as_ref(), Some(&asked));
+        assert_eq!(session.webcam, None, "no bubble before the button");
+
+        session.recording = Some(0);
+        follow_webcam(&mut session, &mut pending, recording.live());
+        assert_eq!(session.webcam, Some(asked));
+
+        recording.stop();
+        session.recording = recording.seconds();
+        follow_webcam(&mut session, &mut pending, recording.live());
+        assert_eq!((session.webcam, pending), (None, None));
     }
 
     #[test]

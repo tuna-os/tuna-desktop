@@ -123,7 +123,8 @@ The GTK shell's recorder (`crates/shell-gtk/src/screencast_recorder.rs`), so the
   read and write `org.tuna.shell.screenshot` keys `webcam-device` and `microphone-device`.
 - While Show Webcam is on, a camera is attached and `org.gnome.desktop.privacy disable-camera` is
   off, the round `tuna-webcam` bubble sits on the recorded area's monitor (draggable within it) and
-  disappears as soon as the recording ends or locks.
+  disappears as soon as the recording ends or locks. `runa/recording` checks that with a fake camera named by
+  `TUNA_VIDEO4LINUX`; a real camera's picture is not checked.
 - A finished, non-empty recording is put on the clipboard as `text/uri-list` and
   `x-special/gnome-copied-files`.
 - `org.gnome.Shell.Screencast` refuses everybody, as in the GTK shell. Programs record through the
