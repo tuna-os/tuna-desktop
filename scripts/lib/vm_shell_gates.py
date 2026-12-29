@@ -91,8 +91,8 @@ checking the same user-visible claim on the real Marlin session:
                                  sharing shows no Sharing panel or sidebar row
                                  (app-owned)
   V-SETTINGS-ONLINE-ACCOUNTS P-ST-10 (report-only) stock Settings opened on
-                                 online-accounts settles on "Online Accounts"
-                                 with "Connect an Account" and no "Your
+                                 online-accounts settles showing
+                                 "Connect an Account" and no "Your
                                  Accounts", and org.gnome.OnlineAccounts (if
                                  owned on the session bus) exposes zero
                                  account objects (app-owned)
@@ -219,6 +219,9 @@ FORMAT_LABEL, FORMAT_REGION, FORMAT_CLICKS = "Germany (German)", "de_DE.UTF-8", 
 UNLOCK_BUTTON, ADD_PRINTER_BUTTON, ADMIN_PASSWORD = "Unlock\u2026", "Add Printer\u2026", "tuna"
 # The dialog's frame and empty page as ci run 51782434998 dumped them. The
 # searching page's title is pp-new-printer-dialog.ui's: it was not recorded.
+# Settings' window is called this on every panel (ci run 52530605926), so a
+# panel is told by its content.
+SETTINGS_FRAME = "Settings"
 ADD_DIALOG, NO_PRINTERS, SEARCHING = "Add Printer", "No Printers Found", "Searching for Printers"
 # The dialog's Wayland app_id in the compositor's scene, ci run 51920681093.
 ADD_DIALOG_APP_ID = "gnome-control-center"
@@ -2459,25 +2462,23 @@ class ShellGates(Gates):
         self.online_accounts("settings")
         self.settings_focused()
         nodes, settle_problem = self.settled_or_current_settings_tree(
-            lambda n: has(n, "Connect an Account", toplevel="Online Accounts"),
+            lambda n: has(n, "Connect an Account", toplevel=SETTINGS_FRAME),
             "Settings never showed a settled Online Accounts panel",
         )
         toplevels = list(dict.fromkeys(n["toplevel"] for n in nodes if n.get("toplevel")))
-        shown_panel = toplevels[0] if toplevels else None
-        evidence["shown_panel"] = shown_panel
         evidence["toplevels"] = toplevels
-        evidence["offline_banner"] = has(nodes, "Offline \u2014 unable to connect accounts", toplevel="Online Accounts")
+        evidence["offline_banner"] = has(nodes, "Offline \u2014 unable to connect accounts", toplevel=SETTINGS_FRAME)
         evidence["controls"] = [
-            n["name"] for n in nodes if n.get("toplevel") == "Online Accounts" and n.get("name")
+            n["name"] for n in nodes if n.get("toplevel") == SETTINGS_FRAME and n.get("name")
         ][:40]
         problems = []
         if not toplevels:
             problems.append("Settings showed no panel frame")
-        elif "Online Accounts" not in toplevels:
-            problems.append(f"Settings showed {shown_panel!r}, not 'Online Accounts'")
-        if not has(nodes, "Connect an Account", toplevel="Online Accounts"):
+        elif SETTINGS_FRAME not in toplevels:
+            problems.append(f"Settings showed no {SETTINGS_FRAME!r} frame, only {toplevels}")
+        if not has(nodes, "Connect an Account", toplevel=SETTINGS_FRAME):
             problems.append("Settings' Online Accounts panel lacked 'Connect an Account'")
-        if has(nodes, "Your Accounts", toplevel="Online Accounts"):
+        if has(nodes, "Your Accounts", toplevel=SETTINGS_FRAME):
             problems.append("Settings' Online Accounts panel showed 'Your Accounts'")
         bus = evidence["goa_bus"] = self.online_accounts("read")
         problems.extend(self.managed_objects_problems(
@@ -2490,7 +2491,7 @@ class ShellGates(Gates):
         self.frame("settings-online-accounts")
         offline = "with" if evidence["offline_banner"] else "without"
         owned = "owned (0 account objects)" if bus.get("owned") else "unowned"
-        return (f"stock Settings opened on online-accounts settled on 'Online Accounts' with 'Connect an Account' and "
+        return (f"stock Settings opened on online-accounts settled showing 'Connect an Account' and "
                 f"no 'Your Accounts' ({offline} 'Offline \u2014 unable to connect accounts'), and {GOA_SERVICE} on the "
                 f"session bus is {owned}; app-owned disposition (shell-gates/settings-online-accounts.json)")
 
@@ -2505,17 +2506,16 @@ class ShellGates(Gates):
         self.bluetooth("settings")
         self.settings_focused()
         nodes, settle_problem = self.settled_or_current_settings_tree(
-            lambda n: has(n, "No Bluetooth Found", toplevel="Bluetooth"),
+            lambda n: has(n, "No Bluetooth Found", toplevel=SETTINGS_FRAME),
             "Settings never showed a settled Bluetooth panel",
         )
         toplevels = list(dict.fromkeys(n["toplevel"] for n in nodes if n.get("toplevel")))
-        shown_panel = toplevels[0] if toplevels else None
-        evidence["shown_panel"] = shown_panel
         evidence["toplevels"] = toplevels
-        bt_nodes = [n for n in nodes if n.get("toplevel") == "Bluetooth"]
+        bt_nodes = [n for n in nodes if n.get("toplevel") == SETTINGS_FRAME]
         evidence["subtitles"] = [
             n["name"] for n in bt_nodes
             if n.get("name") and canonical_role(n.get("role")) == "label" and n["name"] != "No Bluetooth Found"
+            and n["name"] not in SETTINGS_SIDEBAR
         ]
         evidence["switches"] = [
             {"name": n["name"], "checked": bool(n.get("checked"))}
@@ -2524,9 +2524,9 @@ class ShellGates(Gates):
         problems = []
         if not toplevels:
             problems.append("Settings showed no panel frame")
-        elif "Bluetooth" not in toplevels:
-            problems.append(f"Settings showed {shown_panel!r}, not 'Bluetooth'")
-        if not has(nodes, "No Bluetooth Found", toplevel="Bluetooth"):
+        elif SETTINGS_FRAME not in toplevels:
+            problems.append(f"Settings showed no {SETTINGS_FRAME!r} frame, only {toplevels}")
+        if not has(nodes, "No Bluetooth Found", toplevel=SETTINGS_FRAME):
             problems.append("Settings' Bluetooth panel did not show 'No Bluetooth Found'")
         bus = evidence["bluez_bus"] = self.bluetooth("read")
         problems.extend(self.managed_objects_problems(
