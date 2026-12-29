@@ -106,7 +106,7 @@
 //! two instances never make two identities, and one task does all the
 //! reading and writing, so requests never race a refresh.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -128,7 +128,7 @@ use crate::cross_signing;
 use crate::device::{self, Device, DeviceState};
 use crate::goa::{self, MatrixAccount};
 use crate::keystore::{self, KeyError, SecretStore};
-use crate::matrix::{MatrixApi, Session};
+use crate::matrix::{KeyQueryResponse, MatrixApi, Session};
 
 pub const BUS_NAME: &str = "org.tunaos.Identity1";
 pub const OBJECT_PATH: &str = "/org/tunaos/Identity1";
@@ -143,6 +143,7 @@ const PERMISSION_STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStor
 /// Where the portal keeps consent to add an app key
 /// (`crates/portal-accounts/src/host.rs`).
 const GRANT_TABLE: &str = "accounts";
+const IDENTITY_GRANT: &str = "identity";
 const APP_KEY_GRANT: &str = "app-key";
 
 /// What `WhoAmI` answers.
@@ -552,7 +553,35 @@ pub(crate) async fn serve(
         .receive_name_owner_changed_with_args(&[(0, goa::BUS_NAME)])
         .await?
         .map(|_| ());
-    let mut events = added.or(removed).or(owner);
+    let perm_owner = bus
+        .receive_name_owner_changed_with_args(&[(0, PERMISSION_STORE)])
+        .await?
+        .filter_map(|signal| {
+            let args = signal.args().ok()?;
+            args.new_owner().is_some().then_some(())
+        });
+    let perm_rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(PERMISSION_STORE)
+        .interface(PERMISSION_STORE)
+        .path(PERMISSION_STORE_PATH)
+        .member("Changed")
+        .add_arg(GRANT_TABLE)
+        .build()?;
+    let perm_changed = zbus::MessageStream::for_match_rule(perm_rule, &connection, None)
+        .await?
+        .filter_map(|msg| {
+            let msg = msg.ok()?;
+            let (table, id, _deleted, _data, _perms): (
+                String,
+                String,
+                bool,
+                zbus::OwnedVariant,
+                HashMap<String, Vec<String>>,
+            ) = msg.body().deserialize().ok()?;
+            (table == GRANT_TABLE && (id == APP_KEY_GRANT || id == IDENTITY_GRANT)).then_some(())
+        });
+    let mut events = added.or(removed).or(owner).or(perm_owner).or(perm_changed);
 
     match connection
         .request_name_with_flags(BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
@@ -679,7 +708,9 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
     /// Reads the account and the keys again, and says `Changed` if the
     /// answer differs. Returns whether to try again later.
     async fn refresh(&self) -> bool {
+        let reconcile_retry = self.reconcile_permissions().await;
         let Read { snapshot, retry } = self.read().await;
+        let retry = retry || reconcile_retry;
         if let Snapshot::Failed(reason) = &snapshot {
             eprintln!("tuna-identityd: {reason}");
         }
@@ -855,18 +886,26 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
             }
         }
 
-        let cross_signed = match (&session, &ready_device) {
+        let (keys, cross_signed) = match (&session, &ready_device) {
             (Some(session), Some(device)) => {
-                match cross_signing::own_device_cross_signed(self.api, session, device).await {
-                    Ok(verified) => verified,
+                match self.api.query_keys(session, &[&session.user_id]).await {
+                    Ok(keys) => {
+                        let verified = cross_signing::is_own_device_cross_signed(
+                            &keys,
+                            &session.user_id,
+                            device,
+                            device.device_id(),
+                        );
+                        (Some(keys), verified)
+                    }
                     Err(error) => {
                         eprintln!("tuna-identityd: cross-signing check: {error}");
                         retry = true;
-                        false
+                        (None, false)
                     }
                 }
             }
-            _ => false,
+            _ => (None, false),
         };
 
         let published = match &session {
@@ -881,6 +920,7 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
                     &identity,
                     &app_keys,
                     ready_device.as_ref(),
+                    keys.as_ref(),
                 ),
                 Ok(None) => false,
                 Err(error) => {
@@ -1008,7 +1048,8 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         let identity = self.stored_identity(&account, &session).await?;
         let entries = app_keys::load(self.store).await.map_err(Error::Failed)?;
         let app_keys = app_keys::for_user(&entries, &account.user_id);
-        self.publish(&account, &session, &identity, &app_keys).await
+        self.publish(&account, &session, &identity, &app_keys, &HashSet::new())
+            .await
     }
 
     /// The stored p2panda identity, or why there is none to publish.
@@ -1039,13 +1080,16 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         }
     }
 
-    /// Writes the device-signed binding to the account's profile.
+    /// Writes the device-signed binding to the account's profile, merging
+    /// any app keys from a valid binding already published by this device or
+    /// a cross-signed own device, except any in `excluded_apps`.
     async fn publish(
         &self,
         account: &MatrixAccount,
         session: &Session,
         identity: &keystore::Identity,
         app_keys: &[AppKey],
+        excluded_apps: &HashSet<&str>,
     ) -> Result<(), Error> {
         let device = match device::establish(
             self.store,
@@ -1069,13 +1113,47 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
                 )))
             }
         };
+        let existing_value = self
+            .api
+            .profile_field(session, &account.user_id, binding::PROFILE_FIELD)
+            .await
+            .map_err(|error| Error::Failed(error.to_string()))?;
+        let existing = existing_value
+            .and_then(|value| Binding::from_value(value).ok())
+            .filter(|binding| {
+                binding.user_id() == account.user_id
+                    && *binding.key() == identity.public()
+                    && binding.created() == identity.created
+            });
+        let keys = if existing
+            .as_ref()
+            .is_some_and(|binding| binding.device_id() != device.device_id())
+        {
+            Some(
+                self.api
+                    .query_keys(session, &[&account.user_id])
+                    .await
+                    .map_err(|error| Error::Failed(error.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let merged = merge_app_keys(
+            existing.as_ref(),
+            account,
+            identity,
+            app_keys,
+            &device,
+            keys.as_ref(),
+            excluded_apps,
+        );
         let mut binding = Binding::issue(
             &identity.signing,
             identity.created,
             &account.user_id,
             &account.device_id,
         )
-        .and_then(|binding| binding.with_app_keys(app_keys))
+        .and_then(|binding| binding.with_app_keys(&merged))
         .map_err(|error| Error::Failed(error.to_string()))?;
         binding.sign_as_device(&device);
         binding
@@ -1144,7 +1222,8 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         let published = self.published_field(&session, &identity).await?.is_some();
         // The homeserver first: a failure there leaves nothing added.
         if published {
-            self.publish(&account, &session, &identity, &keys).await?;
+            self.publish(&account, &session, &identity, &keys, &HashSet::new())
+                .await?;
         }
         app_keys::save(self.store, &entries)
             .await
@@ -1159,7 +1238,7 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         self.forget_app_key_grant(app_id).await?;
         let mut entries = app_keys::load(self.store).await.map_err(Error::Failed)?;
         let before = entries.len();
-        entries.retain(|entry| entry.app_id != app_id);
+        entries.retain(|entry| entry.user_id != account.user_id || entry.app_id != app_id);
         let mut removed = entries.len() != before;
         let identity = self.stored_identity(&account, &session).await?;
         if let Some(field) = self.published_field(&session, &identity).await? {
@@ -1169,7 +1248,9 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
                 .is_some_and(|keys| keys.iter().any(|key| key["app_id"] == app_id));
             if removed || listed {
                 let keys = app_keys::for_user(&entries, &account.user_id);
-                self.publish(&account, &session, &identity, &keys).await?;
+                let excluded = HashSet::from([app_id]);
+                self.publish(&account, &session, &identity, &keys, &excluded)
+                    .await?;
                 removed = true;
             }
         }
@@ -1179,23 +1260,112 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         Ok(removed)
     }
 
+    async fn lookup_grants(&self, id: &str) -> Result<GrantLookup, zbus::Error> {
+        let store = zbus::Proxy::new(
+            self.connection,
+            PERMISSION_STORE,
+            PERMISSION_STORE_PATH,
+            PERMISSION_STORE,
+        )
+        .await?;
+        type Row = (HashMap<String, Vec<String>>, zbus::OwnedVariant);
+        match store.call::<_, _, Row>("Lookup", &(GRANT_TABLE, id)).await {
+            Ok((grants, _)) => Ok(GrantLookup::Present(grants)),
+            Err(error) if is_not_found(&error) => Ok(GrantLookup::Present(HashMap::new())),
+            Err(error) if is_service_unknown(&error) => Ok(GrantLookup::NoStore),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Removes stored app keys for the active account whose `app-key` or
+    /// `identity` grant was revoked or deleted in `PermissionStore`, and
+    /// republishes if published. No-op when `PermissionStore` is absent.
+    async fn reconcile_permissions(&self) -> bool {
+        let Ok(entries) = app_keys::load(self.store).await else {
+            return false;
+        };
+        let Ok(Some((account, session))) = self.account().await else {
+            return false;
+        };
+        if !entries.iter().any(|entry| entry.user_id == account.user_id) {
+            return false;
+        }
+        let app_key_grants = match self.lookup_grants(APP_KEY_GRANT).await {
+            Ok(GrantLookup::Present(grants)) => grants,
+            Ok(GrantLookup::NoStore) => return false,
+            Err(error) => {
+                eprintln!("tuna-identityd: permission store ({APP_KEY_GRANT}): {error}");
+                return false;
+            }
+        };
+        let identity_grants = match self.lookup_grants(IDENTITY_GRANT).await {
+            Ok(GrantLookup::Present(grants)) => grants,
+            Ok(GrantLookup::NoStore) => return false,
+            Err(error) => {
+                eprintln!("tuna-identityd: permission store ({IDENTITY_GRANT}): {error}");
+                return false;
+            }
+        };
+        let revoked = revoked_apps_for_user(
+            &entries,
+            &account.user_id,
+            &app_key_grants,
+            &identity_grants,
+        );
+        if revoked.is_empty() {
+            return false;
+        }
+        let Some(session) = session else {
+            return true;
+        };
+        let identity = match keystore::load(self.store).await {
+            Ok(Some(identity)) => identity,
+            Ok(None) => return false,
+            Err(error) => {
+                eprintln!("tuna-identityd: p2panda identity: {error}");
+                return false;
+            }
+        };
+        let published = match self.published_field(&session, &identity).await {
+            Ok(field) => field.is_some(),
+            Err(error) => {
+                eprintln!("tuna-identityd: permission revocation check: {error}");
+                return true;
+            }
+        };
+        let mut updated = entries;
+        updated
+            .retain(|entry| entry.user_id != account.user_id || !revoked.contains(&entry.app_id));
+        if published {
+            let remaining = app_keys::for_user(&updated, &account.user_id);
+            let excluded: HashSet<&str> = revoked.iter().map(String::as_str).collect();
+            if let Err(error) = self
+                .publish(&account, &session, &identity, &remaining, &excluded)
+                .await
+            {
+                eprintln!("tuna-identityd: permission revocation republish: {error}");
+                return true;
+            }
+        }
+        if let Err(error) = app_keys::save(self.store, &updated).await {
+            eprintln!("tuna-identityd: permission revocation save: {error}");
+        }
+        false
+    }
+
     /// Deletes the app's stored "yes" to adding a key. A "no" stays.
     async fn forget_app_key_grant(&self, app_id: &str) -> Result<(), Error> {
         let failed = |error: zbus::Error| {
             Error::Failed(format!("cannot withdraw the app's consent: {error}"))
         };
-        // No store, or no row, means there is no consent to withdraw.
-        // zbus reports the bus's own errors as `FDO`, others as `MethodError`.
-        let absent = |error: &zbus::Error| match error {
-            zbus::Error::MethodError(name, _, _) => {
-                name.as_str() == "org.freedesktop.portal.Error.NotFound"
-                    || name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
-            }
-            zbus::Error::FDO(error) => {
-                matches!(**error, zbus::fdo::Error::ServiceUnknown(_))
-            }
-            _ => false,
+        let grants = match self.lookup_grants(APP_KEY_GRANT).await {
+            Ok(GrantLookup::Present(grants)) => grants,
+            Ok(GrantLookup::NoStore) => return Ok(()),
+            Err(error) => return Err(failed(error)),
         };
+        if !has_grant(&grants, app_id) {
+            return Ok(());
+        }
         let store = zbus::Proxy::new(
             self.connection,
             PERMISSION_STORE,
@@ -1204,21 +1374,6 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         )
         .await
         .map_err(failed)?;
-        type Row = (HashMap<String, Vec<String>>, zbus::OwnedVariant);
-        let grants = match store
-            .call::<_, _, Row>("Lookup", &(GRANT_TABLE, APP_KEY_GRANT))
-            .await
-        {
-            Ok((grants, _)) => grants,
-            Err(error) if absent(&error) => return Ok(()),
-            Err(error) => return Err(failed(error)),
-        };
-        if !grants
-            .get(app_id)
-            .is_some_and(|grant| grant.first().is_some_and(|verdict| verdict == "yes"))
-        {
-            return Ok(());
-        }
         store
             .call::<_, _, ()>("DeletePermission", &(GRANT_TABLE, APP_KEY_GRANT, app_id))
             .await
@@ -1436,12 +1591,92 @@ fn names_key(field: &serde_json::Value, key_hex: &str) -> bool {
     })
 }
 
+enum GrantLookup {
+    Present(HashMap<String, Vec<String>>),
+    NoStore,
+}
+
+fn is_not_found(error: &zbus::Error) -> bool {
+    matches!(
+        error,
+        zbus::Error::MethodError(name, _, _) if name.as_str() == "org.freedesktop.portal.Error.NotFound"
+    )
+}
+
+fn is_service_unknown(error: &zbus::Error) -> bool {
+    match error {
+        zbus::Error::MethodError(name, _, _) => {
+            name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+                || name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner"
+        }
+        zbus::Error::FDO(error) => matches!(
+            **error,
+            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
+        ),
+        _ => false,
+    }
+}
+
+fn has_grant(grants: &HashMap<String, Vec<String>>, app_id: &str) -> bool {
+    grants
+        .get(app_id)
+        .is_some_and(|grant| grant.first().is_some_and(|verdict| verdict == "yes"))
+}
+
+fn revoked_apps_for_user(
+    entries: &[app_keys::Entry],
+    user_id: &str,
+    app_key_grants: &HashMap<String, Vec<String>>,
+    identity_grants: &HashMap<String, Vec<String>>,
+) -> HashSet<String> {
+    entries
+        .iter()
+        .filter(|entry| entry.user_id == user_id)
+        .filter(|entry| {
+            !has_grant(app_key_grants, &entry.app_id) || !has_grant(identity_grants, &entry.app_id)
+        })
+        .map(|entry| entry.app_id.clone())
+        .collect()
+}
+
+fn merge_app_keys(
+    existing: Option<&Binding>,
+    account: &MatrixAccount,
+    identity: &keystore::Identity,
+    local_app_keys: &[AppKey],
+    device: &Device,
+    keys: Option<&KeyQueryResponse>,
+    excluded_apps: &HashSet<&str>,
+) -> Vec<AppKey> {
+    let mut by_app: BTreeMap<String, AppKey> = BTreeMap::new();
+    if let Some(existing) = existing {
+        if existing.user_id() == account.user_id
+            && *existing.key() == identity.public()
+            && existing.created() == identity.created
+            && cross_signing::verify_own_binding(keys, &account.user_id, device, existing)
+        {
+            for remote in existing.app_keys() {
+                if !excluded_apps.contains(remote.app_id()) {
+                    by_app.insert(remote.app_id().to_owned(), remote.clone());
+                }
+            }
+        }
+    }
+    for local in local_app_keys {
+        if !excluded_apps.contains(local.app_id()) {
+            by_app.insert(local.app_id().to_owned(), local.clone());
+        }
+    }
+    by_app.into_values().collect()
+}
+
 fn is_current_binding_published(
     value: serde_json::Value,
     account: &MatrixAccount,
     identity: &keystore::Identity,
     app_keys: &[AppKey],
     device: Option<&Device>,
+    keys: Option<&KeyQueryResponse>,
 ) -> bool {
     let Some(device) = device else {
         return false;
@@ -1450,13 +1685,12 @@ fn is_current_binding_published(
         return false;
     };
     parsed.user_id() == account.user_id
-        && parsed.device_id() == account.device_id
         && *parsed.key() == identity.public()
         && parsed.created() == identity.created
-        && parsed.app_keys() == app_keys
-        && parsed
-            .verify_device_signature(&device.verifying_key())
-            .is_ok()
+        && app_keys
+            .iter()
+            .all(|local| parsed.app_keys().contains(local))
+        && cross_signing::verify_own_binding(keys, &account.user_id, device, &parsed)
 }
 
 fn now() -> u64 {
@@ -2528,6 +2762,783 @@ pub(crate) mod tests {
             "org.tunaos.Identity1.Error.Failed"
         );
         assert_eq!(zbus::block_on(app_keys::load(&m.store)).unwrap(), [entry]);
+    }
+
+    #[test]
+    fn is_current_binding_published_accepts_extra_remote_app_keys() {
+        zbus::block_on(async {
+            let server = MemoryHomeserver::default();
+            let store = MemoryStore::default();
+            let session = Session {
+                homeserver_url: String::new(),
+                user_id: ALICE.into(),
+                device_id: DEVICE.into(),
+                token: Zeroizing::new(TOKEN.into()),
+            };
+            let DeviceState::Ready(device) =
+                device::establish(&store, &server, ALICE, DEVICE, Some(&session))
+                    .await
+                    .unwrap()
+            else {
+                panic!("device not ready");
+            };
+            let identity = keystore::load_or_create(&store, 1_733_390_000)
+                .await
+                .unwrap();
+            let app_a_key = p2panda_core::SigningKey::generate();
+            let app_b_key = p2panda_core::SigningKey::generate();
+            let app_a = AppKey::verified(
+                ALICE,
+                "org.example.A",
+                &app_a_key.verifying_key().to_hex(),
+                10,
+                &app_a_key
+                    .sign(&binding::app_key_message(ALICE, "org.example.A"))
+                    .to_hex(),
+            )
+            .unwrap();
+            let app_b = AppKey::verified(
+                ALICE,
+                "org.example.B",
+                &app_b_key.verifying_key().to_hex(),
+                11,
+                &app_b_key
+                    .sign(&binding::app_key_message(ALICE, "org.example.B"))
+                    .to_hex(),
+            )
+            .unwrap();
+            let mut binding = Binding::issue(&identity.signing, identity.created, ALICE, DEVICE)
+                .unwrap()
+                .with_app_keys(&[app_a, app_b.clone()])
+                .unwrap();
+            binding.sign_as_device(&device);
+            let account = MatrixAccount {
+                user_id: ALICE.into(),
+                path: zbus::OwnedObjectPath::try_from(ACCOUNT).unwrap(),
+                homeserver_url: String::new(),
+                device_id: DEVICE.into(),
+                account_management_url: String::new(),
+            };
+            assert!(is_current_binding_published(
+                binding.to_value(),
+                &account,
+                &identity,
+                &[app_b],
+                Some(&device),
+                None,
+            ));
+        });
+    }
+
+    fn make_app_key(user_id: &str, app_id: &str, created: u64) -> AppKey {
+        let signing = p2panda_core::SigningKey::generate();
+        let signature = signing
+            .sign(&binding::app_key_message(user_id, app_id))
+            .to_hex();
+        AppKey::verified(
+            user_id,
+            app_id,
+            &signing.verifying_key().to_hex(),
+            created,
+            &signature,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn merge_app_keys_and_published_status_handle_cross_signed_and_untrusted_machines() {
+        zbus::block_on(async {
+            let server = MemoryHomeserver::default();
+            let setup = Session {
+                homeserver_url: String::new(),
+                user_id: ALICE.into(),
+                device_id: "ELEMENT".into(),
+                token: Zeroizing::new(String::new()),
+            };
+            let recovery = backup::set_up_secret_storage(&server, &setup)
+                .await
+                .unwrap();
+            let _cs =
+                crate::cross_signing::tests::set_up_cross_signing(&server, &setup, &recovery).await;
+
+            let store_a = MemoryStore::default();
+            let store_b = MemoryStore::default();
+            let store_c = MemoryStore::default();
+            let session_a = Session {
+                homeserver_url: String::new(),
+                user_id: ALICE.into(),
+                device_id: "TUNAA".into(),
+                token: Zeroizing::new(TOKEN.into()),
+            };
+            let session_b = Session {
+                homeserver_url: String::new(),
+                user_id: ALICE.into(),
+                device_id: "TUNAB".into(),
+                token: Zeroizing::new(TOKEN.into()),
+            };
+            let session_c = Session {
+                homeserver_url: String::new(),
+                user_id: ALICE.into(),
+                device_id: "TUNAC".into(),
+                token: Zeroizing::new(TOKEN.into()),
+            };
+            let DeviceState::Ready(dev_a) =
+                device::establish(&store_a, &server, ALICE, "TUNAA", Some(&session_a))
+                    .await
+                    .unwrap()
+            else {
+                panic!("dev_a not ready");
+            };
+            let DeviceState::Ready(dev_b) =
+                device::establish(&store_b, &server, ALICE, "TUNAB", Some(&session_b))
+                    .await
+                    .unwrap()
+            else {
+                panic!("dev_b not ready");
+            };
+            let DeviceState::Ready(dev_c) =
+                device::establish(&store_c, &server, ALICE, "TUNAC", Some(&session_c))
+                    .await
+                    .unwrap()
+            else {
+                panic!("dev_c not ready");
+            };
+
+            let s4_key = backup::unlock(&server, &setup, &recovery).await.unwrap();
+            cross_signing::sign_own_identity_from_4s(&server, &session_a, &s4_key, &dev_a)
+                .await
+                .unwrap();
+            cross_signing::sign_own_identity_from_4s(&server, &session_b, &s4_key, &dev_b)
+                .await
+                .unwrap();
+
+            let identity = keystore::load_or_create(&store_a, 1_733_390_000)
+                .await
+                .unwrap();
+            let app_a = make_app_key(ALICE, "org.example.A", 10);
+            let app_shared_remote = make_app_key(ALICE, "org.example.Shared", 11);
+            let app_shared_local = make_app_key(ALICE, "org.example.Shared", 12);
+            let app_b = make_app_key(ALICE, "org.example.B", 13);
+
+            let mut remote_binding =
+                Binding::issue(&identity.signing, identity.created, ALICE, "TUNAA")
+                    .unwrap()
+                    .with_app_keys(&[app_a.clone(), app_shared_remote.clone()])
+                    .unwrap();
+            remote_binding.sign_as_device(&dev_a);
+
+            let account_b = MatrixAccount {
+                user_id: ALICE.into(),
+                path: zbus::OwnedObjectPath::try_from(ACCOUNT).unwrap(),
+                homeserver_url: String::new(),
+                device_id: "TUNAB".into(),
+                account_management_url: String::new(),
+            };
+            let keys = server.query_keys(&session_b, &[ALICE]).await.unwrap();
+
+            // Machine B with no local keys still sees A's cross-signed binding as published.
+            assert!(is_current_binding_published(
+                remote_binding.to_value(),
+                &account_b,
+                &identity,
+                &[],
+                Some(&dev_b),
+                Some(&keys),
+            ));
+            // Machine B with an unpublished local key sees published = false.
+            assert!(!is_current_binding_published(
+                remote_binding.to_value(),
+                &account_b,
+                &identity,
+                std::slice::from_ref(&app_b),
+                Some(&dev_b),
+                Some(&keys),
+            ));
+            // Untrusted device C does not see A's binding as published.
+            let account_c = MatrixAccount {
+                device_id: "TUNAC".into(),
+                ..account_b.clone()
+            };
+            assert!(!is_current_binding_published(
+                remote_binding.to_value(),
+                &account_c,
+                &identity,
+                &[],
+                Some(&dev_c),
+                Some(&keys),
+            ));
+
+            // Merging on cross-signed B keeps A's keys, overrides Shared with local, and drops excluded.
+            let merged = merge_app_keys(
+                Some(&remote_binding),
+                &account_b,
+                &identity,
+                &[app_b.clone(), app_shared_local.clone()],
+                &dev_b,
+                Some(&keys),
+                &HashSet::new(),
+            );
+            assert_eq!(merged, vec![app_a.clone(), app_b.clone(), app_shared_local]);
+
+            let after_remove = merge_app_keys(
+                Some(&remote_binding),
+                &account_b,
+                &identity,
+                std::slice::from_ref(&app_b),
+                &dev_b,
+                Some(&keys),
+                &HashSet::from(["org.example.A"]),
+            );
+            assert_eq!(after_remove, vec![app_b.clone(), app_shared_remote]);
+
+            // Un-cross-signed device C ignores remote_binding during merge.
+            let ignored = merge_app_keys(
+                Some(&remote_binding),
+                &account_c,
+                &identity,
+                std::slice::from_ref(&app_b),
+                &dev_c,
+                Some(&keys),
+                &HashSet::new(),
+            );
+            assert_eq!(ignored, vec![app_b]);
+
+            // Merging past MAX_APP_KEYS (64) is refused by Binding::with_app_keys.
+            let remote_many: Vec<AppKey> = (0..binding::MAX_APP_KEYS)
+                .map(|i| make_app_key(ALICE, &format!("org.example.R{i}"), 100 + i as u64))
+                .collect();
+            let mut full_remote =
+                Binding::issue(&identity.signing, identity.created, ALICE, "TUNAA")
+                    .unwrap()
+                    .with_app_keys(&remote_many)
+                    .unwrap();
+            full_remote.sign_as_device(&dev_a);
+            let merged_too_many = merge_app_keys(
+                Some(&full_remote),
+                &account_b,
+                &identity,
+                &[make_app_key(ALICE, "org.example.Extra", 200)],
+                &dev_b,
+                Some(&keys),
+                &HashSet::new(),
+            );
+            assert_eq!(merged_too_many.len(), binding::MAX_APP_KEYS + 1);
+            assert!(
+                Binding::issue(&identity.signing, identity.created, ALICE, "TUNAB")
+                    .unwrap()
+                    .with_app_keys(&merged_too_many)
+                    .is_err()
+            );
+        });
+    }
+
+    #[test]
+    fn revoked_apps_for_user_checks_both_grants_and_scopes_to_user() {
+        let app1 = make_app_key(ALICE, "org.example.One", 1);
+        let app2 = make_app_key(ALICE, "org.example.Two", 2);
+        let app3 = make_app_key(ALICE, "org.example.Three", 3);
+        let bob_app1 = make_app_key(BOB, "org.example.One", 4);
+        let entries = vec![
+            app_keys::Entry::new(ALICE, &app1),
+            app_keys::Entry::new(ALICE, &app2),
+            app_keys::Entry::new(ALICE, &app3),
+            app_keys::Entry::new(BOB, &bob_app1),
+        ];
+        let app_key_grants = HashMap::from([
+            ("org.example.One".into(), vec!["yes".into()]),
+            ("org.example.Two".into(), vec!["no".into()]),
+            // org.example.Three deleted from app-key
+        ]);
+        let identity_grants = HashMap::from([
+            // org.example.One deleted from identity
+            ("org.example.Two".into(), vec!["yes".into()]),
+            ("org.example.Three".into(), vec!["yes".into()]),
+        ]);
+        let revoked = revoked_apps_for_user(&entries, ALICE, &app_key_grants, &identity_grants);
+        assert_eq!(
+            revoked,
+            HashSet::from([
+                "org.example.One".into(),
+                "org.example.Two".into(),
+                "org.example.Three".into(),
+            ])
+        );
+        // Active user with both grants kept is untouched.
+        let both_yes = HashMap::from([("org.example.One".into(), vec!["yes".into()])]);
+        assert!(revoked_apps_for_user(&entries, BOB, &both_yes, &both_yes).is_empty());
+    }
+
+    fn admits_this_process() -> Callers {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let executable = std::env::current_exe().unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let owner = std::fs::metadata(&executable).unwrap().uid();
+        let policy = crate::assist::CallerPolicy::new(vec![executable], owner);
+        Callers {
+            assist: policy.clone(),
+            portal: policy,
+        }
+    }
+
+    fn machine_with_callers(
+        server: &MemoryHomeserver,
+        user_id: &str,
+        device_id: &str,
+        callers: Callers,
+    ) -> Machine {
+        let bus = TestBus::spawn();
+        let matrix = StubMatrix {
+            user_id: user_id.into(),
+            device_id: device_id.into(),
+            ..StubMatrix::default()
+        };
+        let goa = stub_goa_with(&bus, Some((matrix, oauth2(Arc::default()))));
+        let client = bus.connect();
+        let store = MemoryStore::default();
+        let daemon_conn = bus.connect();
+        let api = server.clone();
+        let daemon_store = store.clone();
+        std::thread::spawn(move || {
+            let _ = zbus::block_on(serve(daemon_conn, daemon_store, api, callers));
+        });
+        wait_for_name(&client);
+        Machine {
+            _bus: bus,
+            _goa: goa,
+            client,
+            store,
+        }
+    }
+
+    fn add_app_key_call(
+        client: &zbus::Connection,
+        user_id: &str,
+        app_id: &str,
+        signing: &p2panda_core::SigningKey,
+    ) -> zbus::Result<bool> {
+        let key = signing.verifying_key().to_hex();
+        let signature = signing
+            .sign(&binding::app_key_message(user_id, app_id))
+            .to_hex();
+        zbus::block_on(async {
+            let reply = client
+                .call_method(
+                    Some(BUS_NAME),
+                    OBJECT_PATH,
+                    Some(INTERFACE),
+                    "AddAppKey",
+                    &(app_id, key, signature),
+                )
+                .await?;
+            reply.body().deserialize::<bool>()
+        })
+    }
+
+    fn remove_app_key_call(client: &zbus::Connection, app_id: &str) -> zbus::Result<bool> {
+        zbus::block_on(async {
+            let reply = client
+                .call_method(
+                    Some(BUS_NAME),
+                    OBJECT_PATH,
+                    Some(INTERFACE),
+                    "RemoveAppKey",
+                    &(app_id,),
+                )
+                .await?;
+            reply.body().deserialize::<bool>()
+        })
+    }
+
+    fn list_app_keys_call(client: &zbus::Connection) -> zbus::Result<AppKeyList> {
+        zbus::block_on(async {
+            let reply = client
+                .call_method(
+                    Some(BUS_NAME),
+                    OBJECT_PATH,
+                    Some(INTERFACE),
+                    "ListAppKeys",
+                    &(),
+                )
+                .await?;
+            reply.body().deserialize::<AppKeyList>()
+        })
+    }
+
+    #[test]
+    fn two_machines_merge_app_keys_and_both_report_published() {
+        let server = MemoryHomeserver::default();
+        let setup = Session {
+            homeserver_url: String::new(),
+            user_id: ALICE.into(),
+            device_id: "ELEMENT".into(),
+            token: Zeroizing::new(String::new()),
+        };
+        let recovery = zbus::block_on(backup::set_up_secret_storage(&server, &setup)).unwrap();
+        let _cs = zbus::block_on(crate::cross_signing::tests::set_up_cross_signing(
+            &server, &setup, &recovery,
+        ));
+
+        let a = machine_with_callers(&server, ALICE, "TUNAA", admits_this_process());
+        let b = machine_with_callers(&server, ALICE, "TUNAB", admits_this_process());
+        zbus::block_on(a.client.request_name(PORTAL_BUS_NAME)).unwrap();
+        zbus::block_on(b.client.request_name(PORTAL_BUS_NAME)).unwrap();
+
+        assert_eq!(use_recovery_key(&a.client, &recovery).unwrap(), "backed-up");
+        assert_eq!(use_recovery_key(&b.client, &recovery).unwrap(), "restored");
+
+        // Machine A adds appA + shared(k1) and publishes.
+        let app_a = p2panda_core::SigningKey::generate();
+        let shared_a = p2panda_core::SigningKey::generate();
+        assert!(!add_app_key_call(&a.client, ALICE, "org.example.A", &app_a).unwrap());
+        assert!(!add_app_key_call(&a.client, ALICE, "org.example.Shared", &shared_a).unwrap());
+        set_published(&a.client, true).unwrap();
+        assert!(flag(&who_am_i(&a.client).unwrap(), "published"));
+
+        // Machine B refreshes (via UseRecoveryKey "up-to-date"): with no local keys,
+        // published is true because A's cross-signed binding is on the server.
+        assert_eq!(
+            use_recovery_key(&b.client, &recovery).unwrap(),
+            "up-to-date"
+        );
+        assert!(flag(&who_am_i(&b.client).unwrap(), "published"));
+
+        // Machine B adds appB and overrides Shared with k2 while already published.
+        let app_b = p2panda_core::SigningKey::generate();
+        let shared_b = p2panda_core::SigningKey::generate();
+        assert!(add_app_key_call(&b.client, ALICE, "org.example.B", &app_b).unwrap());
+        assert!(add_app_key_call(&b.client, ALICE, "org.example.Shared", &shared_b).unwrap());
+        assert!(flag(&who_am_i(&b.client).unwrap(), "published"));
+
+        let field = server
+            .state
+            .lock()
+            .unwrap()
+            .profile_fields
+            .get(&(ALICE.into(), binding::PROFILE_FIELD.into()))
+            .unwrap()
+            .clone();
+        let published = Binding::from_value(field).unwrap();
+        let published_apps: Vec<(&str, String)> = published
+            .app_keys()
+            .iter()
+            .map(|k| (k.app_id(), k.key().to_hex()))
+            .collect();
+        assert_eq!(
+            published_apps,
+            [
+                ("org.example.A", app_a.verifying_key().to_hex()),
+                ("org.example.B", app_b.verifying_key().to_hex()),
+                ("org.example.Shared", shared_b.verifying_key().to_hex()),
+            ]
+        );
+
+        // Machine A still has Shared=k1 locally while the server has Shared=k2,
+        // so A removes Shared, dropping it from the server while preserving A and B.
+        assert!(remove_app_key_call(&a.client, "org.example.Shared").unwrap());
+        let field = server
+            .state
+            .lock()
+            .unwrap()
+            .profile_fields
+            .get(&(ALICE.into(), binding::PROFILE_FIELD.into()))
+            .unwrap()
+            .clone();
+        let after_remove = Binding::from_value(field).unwrap();
+        let remaining_apps: Vec<&str> =
+            after_remove.app_keys().iter().map(AppKey::app_id).collect();
+        assert_eq!(remaining_apps, ["org.example.A", "org.example.B"]);
+        assert!(flag(&who_am_i(&a.client).unwrap(), "published"));
+        assert_eq!(
+            use_recovery_key(&b.client, &recovery).unwrap(),
+            "up-to-date"
+        );
+        assert!(flag(&who_am_i(&b.client).unwrap(), "published"));
+    }
+
+    #[derive(Debug, zbus::DBusError)]
+    #[zbus(prefix = "org.freedesktop.portal.Error")]
+    enum TestStoreError {
+        #[zbus(error)]
+        ZBus(zbus::Error),
+        NotFound(String),
+    }
+
+    type PermissionTables = HashMap<(String, String), HashMap<String, Vec<String>>>;
+
+    #[derive(Clone, Default)]
+    struct TestPermissionStore {
+        tables: Arc<Mutex<PermissionTables>>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.impl.portal.PermissionStore")]
+    impl TestPermissionStore {
+        fn lookup(
+            &self,
+            table: String,
+            id: String,
+        ) -> Result<(HashMap<String, Vec<String>>, OwnedValue), TestStoreError> {
+            let tables = self.tables.lock().unwrap();
+            let Some(rows) = tables.get(&(table.clone(), id.clone())) else {
+                return Err(TestStoreError::NotFound(format!("no {table}/{id}")));
+            };
+            let data = OwnedValue::try_from(zbus::Variant::from(0u8)).unwrap();
+            Ok((rows.clone(), data))
+        }
+
+        async fn set_permission(
+            &self,
+            table: String,
+            create: bool,
+            id: String,
+            app: String,
+            permissions: Vec<String>,
+            #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        ) {
+            let snapshot = {
+                let mut tables = self.tables.lock().unwrap();
+                if create {
+                    tables.entry((table.clone(), id.clone())).or_default();
+                }
+                let entry = tables.entry((table.clone(), id.clone())).or_default();
+                entry.insert(app, permissions);
+                entry.clone()
+            };
+            let data = Value::from(0u8);
+            let _ = Self::changed(&emitter, &table, &id, false, data, snapshot).await;
+        }
+
+        async fn delete_permission(
+            &self,
+            table: String,
+            id: String,
+            app: String,
+            #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        ) {
+            let snapshot = {
+                let mut tables = self.tables.lock().unwrap();
+                let Some(rows) = tables.get_mut(&(table.clone(), id.clone())) else {
+                    return;
+                };
+                rows.remove(&app);
+                rows.clone()
+            };
+            let data = Value::from(0u8);
+            let _ = Self::changed(&emitter, &table, &id, false, data, snapshot).await;
+        }
+
+        async fn delete(
+            &self,
+            table: String,
+            id: String,
+            #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        ) {
+            let previous = self
+                .tables
+                .lock()
+                .unwrap()
+                .remove(&(table.clone(), id.clone()))
+                .unwrap_or_default();
+            let data = Value::from(0u8);
+            let _ = Self::changed(&emitter, &table, &id, true, data, previous).await;
+        }
+
+        #[zbus(signal)]
+        async fn changed(
+            emitter: &SignalEmitter<'_>,
+            table: &str,
+            id: &str,
+            deleted: bool,
+            data: Value<'_>,
+            permissions: HashMap<String, Vec<String>>,
+        ) -> zbus::Result<()>;
+    }
+
+    #[test]
+    fn permission_store_revocation_removes_app_key_and_republishes() {
+        let server = MemoryHomeserver::default();
+        let m = machine_with_callers(&server, ALICE, DEVICE, admits_this_process());
+        zbus::block_on(m.client.request_name(PORTAL_BUS_NAME)).unwrap();
+        who_am_i(&m.client).unwrap();
+
+        let store = TestPermissionStore::default();
+        for id in [IDENTITY_GRANT, APP_KEY_GRANT] {
+            store.tables.lock().unwrap().insert(
+                (GRANT_TABLE.into(), id.into()),
+                HashMap::from([
+                    ("org.example.One".into(), vec!["yes".into()]),
+                    ("org.example.Two".into(), vec!["yes".into()]),
+                    ("org.example.Three".into(), vec!["yes".into()]),
+                ]),
+            );
+        }
+        let store_conn = zbus::block_on(
+            zbus::connection::Builder::address(m._bus.address.as_str())
+                .name(PERMISSION_STORE)
+                .serve_at(PERMISSION_STORE_PATH, store.clone())
+                .build(),
+        )
+        .unwrap();
+
+        let k1 = p2panda_core::SigningKey::generate();
+        let k2 = p2panda_core::SigningKey::generate();
+        let k3 = p2panda_core::SigningKey::generate();
+        add_app_key_call(&m.client, ALICE, "org.example.One", &k1).unwrap();
+        add_app_key_call(&m.client, ALICE, "org.example.Two", &k2).unwrap();
+        add_app_key_call(&m.client, ALICE, "org.example.Three", &k3).unwrap();
+        set_published(&m.client, true).unwrap();
+
+        let changed = collect_changed(&m.client);
+        let perm_proxy = zbus::block_on(zbus::Proxy::new(
+            &store_conn,
+            PERMISSION_STORE,
+            PERMISSION_STORE_PATH,
+            PERMISSION_STORE,
+        ))
+        .unwrap();
+
+        // 1. Revoke org.example.One's `app-key` grant via SetPermission -> ["no"].
+        let before = changed.lock().unwrap().len();
+        zbus::block_on(perm_proxy.call::<_, _, ()>(
+            "SetPermission",
+            &(
+                GRANT_TABLE,
+                true,
+                APP_KEY_GRANT,
+                "org.example.One",
+                vec!["no"],
+            ),
+        ))
+        .unwrap();
+        wait_until("Changed after app-key SetPermission", || {
+            changed.lock().unwrap().len() > before
+                && list_app_keys_call(&m.client)
+                    .unwrap()
+                    .iter()
+                    .all(|(app, _, _)| app != "org.example.One")
+        });
+        let field = server
+            .state
+            .lock()
+            .unwrap()
+            .profile_fields
+            .get(&(ALICE.into(), binding::PROFILE_FIELD.into()))
+            .unwrap()
+            .clone();
+        let binding = Binding::from_value(field).unwrap();
+        let apps: Vec<&str> = binding.app_keys().iter().map(AppKey::app_id).collect();
+        assert_eq!(apps, ["org.example.Three", "org.example.Two"]);
+
+        // 2. Delete org.example.Two's `identity` grant via DeletePermission.
+        let before = changed.lock().unwrap().len();
+        zbus::block_on(perm_proxy.call::<_, _, ()>(
+            "DeletePermission",
+            &(GRANT_TABLE, IDENTITY_GRANT, "org.example.Two"),
+        ))
+        .unwrap();
+        wait_until("Changed after identity DeletePermission", || {
+            changed.lock().unwrap().len() > before
+                && list_app_keys_call(&m.client)
+                    .unwrap()
+                    .iter()
+                    .all(|(app, _, _)| app != "org.example.Two")
+        });
+        let field = server
+            .state
+            .lock()
+            .unwrap()
+            .profile_fields
+            .get(&(ALICE.into(), binding::PROFILE_FIELD.into()))
+            .unwrap()
+            .clone();
+        let binding = Binding::from_value(field).unwrap();
+        let apps: Vec<&str> = binding.app_keys().iter().map(AppKey::app_id).collect();
+        assert_eq!(apps, ["org.example.Three"]);
+
+        // 3. Delete the entire `app-key` row; org.example.Three is removed too.
+        let before = changed.lock().unwrap().len();
+        zbus::block_on(perm_proxy.call::<_, _, ()>("Delete", &(GRANT_TABLE, APP_KEY_GRANT)))
+            .unwrap();
+        wait_until("Changed after app-key Delete", || {
+            changed.lock().unwrap().len() > before
+                && list_app_keys_call(&m.client).unwrap().is_empty()
+        });
+        let field = server
+            .state
+            .lock()
+            .unwrap()
+            .profile_fields
+            .get(&(ALICE.into(), binding::PROFILE_FIELD.into()))
+            .unwrap()
+            .clone();
+        assert!(Binding::from_value(field).unwrap().app_keys().is_empty());
+    }
+
+    #[test]
+    fn remove_app_key_preserves_other_accounts_stored_keys() {
+        let server = MemoryHomeserver::default();
+        let bus = TestBus::spawn();
+        let matrix_a = StubMatrix {
+            user_id: ALICE.into(),
+            device_id: DEVICE.into(),
+            ..StubMatrix::default()
+        };
+        let goa = stub_goa_with(&bus, Some((matrix_a, oauth2(Arc::default()))));
+        zbus::block_on(async {
+            let objects = goa.object_server();
+            let path = format!("{ACCOUNT}1");
+            let matrix_b = StubMatrix {
+                user_id: BOB.into(),
+                device_id: "TUNAB".into(),
+                ..StubMatrix::default()
+            };
+            objects.at(&*path, oauth2(Arc::default())).await.unwrap();
+            objects.at(&*path, matrix_b).await.unwrap();
+        });
+        let client = bus.connect();
+        let store = MemoryStore::default();
+        let daemon_conn = bus.connect();
+        let api = server.clone();
+        let daemon_store = store.clone();
+        std::thread::spawn(move || {
+            let _ = zbus::block_on(serve(daemon_conn, daemon_store, api, admits_this_process()));
+        });
+        wait_for_name(&client);
+        zbus::block_on(client.request_name(PORTAL_BUS_NAME)).unwrap();
+
+        let alice_app = p2panda_core::SigningKey::generate();
+        let bob_app = p2panda_core::SigningKey::generate();
+        add_app_key_call(&client, ALICE, "org.example.App", &alice_app).unwrap();
+
+        set_account(&client, BOB).unwrap();
+        add_app_key_call(&client, BOB, "org.example.App", &bob_app).unwrap();
+        set_published(&client, true).unwrap();
+
+        assert!(remove_app_key_call(&client, "org.example.App").unwrap());
+        assert!(list_app_keys_call(&client).unwrap().is_empty());
+        let bob_profile = server
+            .state
+            .lock()
+            .unwrap()
+            .profile_fields
+            .get(&(BOB.into(), binding::PROFILE_FIELD.into()))
+            .unwrap()
+            .clone();
+        assert!(Binding::from_value(bob_profile)
+            .unwrap()
+            .app_keys()
+            .is_empty());
+
+        set_published(&client, false).unwrap();
+        set_account(&client, ALICE).unwrap();
+        let alice_listed = list_app_keys_call(&client).unwrap();
+        assert_eq!(alice_listed.len(), 1);
+        assert_eq!(
+            (alice_listed[0].0.as_str(), alice_listed[0].1.as_str()),
+            (
+                "org.example.App",
+                alice_app.verifying_key().to_hex().as_str()
+            )
+        );
     }
 
     pub(crate) fn identities(store: &MemoryStore) -> usize {
