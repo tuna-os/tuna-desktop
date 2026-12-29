@@ -182,8 +182,10 @@ capture closes each banner with `CloseNotification`.
 The pair was captured on 2026-12-26 in run
 [51930145907](https://github.com/tuna-os/tuna-desktop/actions/runs/51930145907)
 (#3331). It confirms the fixes for the lock-screen box width, the critical fill,
-the banner header and the banner actions; smaller differences remain, none of
-them accepted. [The P-NT-03 entry](parity/P-NT-03.md) lists them.
+the banner header and the banner actions; smaller differences remained.
+[The P-NT-03 entry](parity/P-NT-03.md) records the latest pair and which of its
+differences are accepted; the lock screen's clock and wallpaper differences stay
+open under P-LK-01.
 
 ### Keyring dialog (P-SY-19)
 

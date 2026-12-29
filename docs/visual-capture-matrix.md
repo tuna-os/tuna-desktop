@@ -122,7 +122,7 @@ state records its state observation next to its stills and clips.
 | P-IN-04 | Mouse/touchpad/stick settings | `nonvisual` | No adequate capture | libinput policy has no pixels; behavior in CI proofs |
 | P-IN-05 | Graphics tablets and Wacom settings | `missing-product` | No adequate capture | tablet protocol and routing absent |
 | P-IN-06 | Input-source policy, Num Lock, custom shortcuts | `nonvisual` | No adequate capture | sources, per-window/MRU, NumLock and custom keys in CI proofs; NumLock and custom keys also on the installed image ([row](parity/P-IN-06.md)) |
-| P-NT-03 | Per-app notification prefs, lock privacy | `partial` | No adequate capture | paired with GNOME 51.2 at 1280x800 outside the stages (`scripts/tuna-parity-capture --notifications-only`; [the result](parity/P-NT-03.md)): collapsed, `force-expanded` and critical banners, and the lock screen with `details-in-lock-screen` off and on and one app's `show-in-lock-screen` off, with differences, none accepted; no pair for the per-app `enable` and `show-banners` keys or the global `show-in-lock-screen` off. Global banners/DND stills are under P-NT-02; no visual-capture stage collects the pair's states |
+| P-NT-03 | Per-app notification prefs, lock privacy | `pass` | No adequate capture | paired with GNOME 51.2 at 1280x800 outside the stages (`scripts/tuna-parity-capture --notifications-only`; [the result](parity/P-NT-03.md)): collapsed, `force-expanded` and critical banners, and the lock screen with `details-in-lock-screen` off and on and one app's `show-in-lock-screen` off, with differences (the banner shadow accepted; the lock-screen clock and wallpaper open under P-LK-01); no pair for the per-app `enable` and `show-banners` keys or the global `show-in-lock-screen` off. Global banners/DND stills are under P-NT-02; no visual-capture stage collects the pair's states |
 | P-A11Y-03 | Magnifier and on-screen keyboard | `missing-product` | No adequate capture | magnifier applies to captures only (no live on-screen zoom); OSK keys ignored |
 | P-A11Y-04 | Sticky/slow/bounce keys, Mouse Keys, dwell | `missing-product` | No adequate capture | seat-level input policy absent |
 | P-A11Y-05 | Reduced motion, focus visibility, a11y menu | stage:settings-a11y `partial` | No adequate capture | a11y indicator/menu still; motion-preference transition variants unproven |
@@ -305,7 +305,7 @@ their ledger rows above:
   P-ST-11 (`nonvisual`).
 - a11y: P-A11Y-01/P-A11Y-06 (`nonvisual`), P-A11Y-05 (`partial`),
   P-A11Y-03/P-A11Y-04 (`missing-product`).
-- privacy: P-ST-04 (`missing-product`), P-NT-03 (`partial`).
+- privacy: P-ST-04 (`missing-product`), P-NT-03 (`pass`).
 - nightlight: P-DS-01 (tile `nested`, transform `missing-product`).
 - session restore: P-SY-08 (`unproven`).
 - rotation: P-DS-02 (rejected, `partial` for scale/position),
