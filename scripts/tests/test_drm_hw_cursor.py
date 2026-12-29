@@ -344,7 +344,8 @@ class InstalledVmTest(unittest.TestCase):
         self.assertIn("`TUNA_HW_CURSOR=1`", lifecycle)
         self.assertRegex(
             reference,
-            r'echo TUNA_FORCE_ANIMATIONS=1 \\\n\s+> /usr/lib/environment\.d/90-tuna-vm-reference\.conf \\\n'
+            r"printf '%s\\n' TUNA_FORCE_ANIMATIONS=1 TUNA_SHELL_BIN=/usr/bin/tuna-shell-gtk \\\n\s+"
+            r'> /usr/lib/environment\.d/90-tuna-vm-reference\.conf \\\n'
             r'\s+&& if \[ "\$REFERENCE_SESSION" = tuna \]; then \\\n'
             r'\s+echo TUNA_HW_CURSOR=1 > /usr/lib/environment\.d/91-tuna-vm-hw-cursor\.conf; \\\n'
             r'\s+fi \\\n',
