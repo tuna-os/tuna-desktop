@@ -41,6 +41,7 @@
 - cargo:x11_client_pin_refuses_a_changed_second_answer
 - cargo:x11_sandbox_identity_is_published_apart_from_a_forged_wm_class
 - proof:V-GLOBAL-SHORTCUTS
+- proof:V-SETTINGS-APPS
 - proof:V-REMOVABLE-MEDIA
 - proof:V-MOUNT-HANDLER
 - proof:V-ENCRYPTED-MEDIA
@@ -61,7 +62,7 @@ the shipped (2026-10-15) build missed the chord's Activated, while this candidat
 The candidate sideloaded on the published image (`bootc usroverlay`) mounts a hotplugged removable volume and posts the "connected" notification whose Open with Files action opens it, mounts silently under `autorun-never`, leaves the volume unmounted while an automount inhibitor is held, defers a lock-time plug to unlock without autorun, and re-asks a wrong LUKS2 passphrase in the same dialog;
 Settings > Default Apps switching changes `xdg-mime` and the shell's open path follows it.
 On the source-built Marlin image, hotplugged FAT-formatted emulated USB sticks mount and offer Open with Files, mount silently under `autorun-never`, stay unmounted with `automount` off, and wait for the unlock when plugged in while locked (V-REMOVABLE-MEDIA, emulated USB only).
-GNOME Settings' per-app list was empty on the published image (libmalcontent without the malcontent package). The packaging change merged in tuna-os/tunaOS#6144 (first Marlin tags `tuna-20261101` and `gnome-20261106`), and `packaging/marlin/Containerfile` installs `malcontent` in both branches for the source-built preview image. No VM run has yet shown Settings > Apps listing apps, so per-app permission toggles are unqualified.
+GNOME Settings' per-app list was empty on the published image (libmalcontent without the malcontent package). The packaging change merged in tuna-os/tunaOS#6144 (first Marlin tags `tuna-20261101` and `gnome-20261106`), and `packaging/marlin/Containerfile` installs `malcontent` in both branches for the source-built preview image; V-SETTINGS-APPS installs the visible `org.tuna.VmApps` Flatpak app on the source-built Marlin image, opens `gnome-control-center applications`, verifies native and Flatpak apps are listed without empty/error placeholders, opens its Permissions page without `App is not sandboxed`, and toggles, verifies against `org.freedesktop.impl.portal.PermissionStore`, and restores both `Run in Background` and `Notifications` ([vm-proofs.md](../testing/vm-proofs.md); not yet run in CI; no runtime app enforcement, restart persistence, negative controls, or sound/camera/microphone/location).
 The shell also owns `org.gtk.MountOperationHandler` (`mount_handler.rs`: AskPassword, AskQuestion, ShowProcesses, Close, re-ask and update in the same dialog, a replaced or closed call answered unhandled as GNOME does).
 ShowProcesses names the apps holding the volume, found from GLib's launch record or the process's systemd app unit; GNOME matches the pid of an app's windows instead, so a helper process is listed here under its app and not there.
 In the nested session a D-Bus client drives all four methods through the real dialogs (G-MOUNT-HANDLER, MOUNT-PROCESSES);
@@ -74,4 +75,4 @@ V-MOUNT-HANDLER failed twice over: the image had no `lsof`, so the dialog named 
 V-ENCRYPTED-MEDIA opened the passphrase dialog with the stick locked, but the clicks on Unlock and on Cancel landed above the buttons: the dialog did not ask again and was still open after Cancel.
 The clicks missed because GTK's AT-SPI extents leave out every ancestor's CSS padding. The mount dialogs now space their card with margins, and MOUNT-BUTTON-EXTENTS checks on real GTK that each button's accessible extents lie on the drawn button. Both gates passed in the `marlin-vm-integration` job of main run 51697866030 (commit caea43ee).
 Runa Tuna runs the same files under dialogs of its own; `runa/prompts` drives the handler in a session.
-Remaining: VM qualification that Settings > Apps lists native and Flatpak apps and that a permission page opens (the `malcontent` packaging merged in tuna-os/tunaOS#6144), a sandboxed caller of the mount handler, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))
+Remaining: passing `V-SETTINGS-APPS` in CI plus runtime app enforcement, restart persistence, negative controls, native-app controls and the other Apps controls (sound/camera/microphone/location), a sandboxed caller of the mount handler, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))

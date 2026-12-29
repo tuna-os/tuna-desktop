@@ -62,9 +62,7 @@ pub fn rows(workspaces: usize, active: usize, room: f64) -> Rows {
     let fit = (((room + GAP) / (MIN_ROW + GAP)).floor() as usize).max(1);
     let count = workspaces.min(fit);
     let gaps = count.saturating_sub(1) as f64 * GAP;
-    let height = ((room - gaps) / count.max(1) as f64)
-        .floor()
-        .clamp(MIN_ROW, MAX_ROW);
+    let height = ((room - gaps) / count.max(1) as f64).floor().clamp(MIN_ROW, MAX_ROW);
     let first = active
         .saturating_sub(count / 2)
         .min(workspaces.saturating_sub(count));

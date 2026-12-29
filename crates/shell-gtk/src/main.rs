@@ -4386,9 +4386,9 @@ fn build(app: &adw::Application) {
         let follow = {
             let pills = pills.clone();
             move || {
-                let scrolling = layout.as_ref().is_some_and(layout_mode::scrolling);
-                pills.set_scrolling(scrolling);
-                strip_view_bar.fold(scrolling);
+            let scrolling = layout.as_ref().is_some_and(layout_mode::scrolling);
+            pills.set_scrolling(scrolling);
+            strip_view_bar.fold(scrolling);
             }
         };
         follow();
@@ -6516,7 +6516,9 @@ fn build(app: &adw::Application) {
                 workspace_names.set_active(active_workspace_position(&shell));
                 if let Some(view) = strip_view {
                     strip_view_bar.set(view);
-                    shell.pills.set_view(strip_view::shown(view));
+                    shell
+                        .pills
+                        .set_view(strip_view::shown(view));
                 }
                 strip_minimap_ui.sync(
                     strip_minimap,

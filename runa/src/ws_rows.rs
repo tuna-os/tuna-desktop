@@ -102,14 +102,7 @@ fn track(index: usize, width: f32, height: f32, y: f32) -> El {
         .opacity(TRACK)
 }
 
-fn thumb(
-    index: usize,
-    (x, width): (f32, f32),
-    height: f32,
-    y: f32,
-    open: f32,
-    motion: Curve,
-) -> El {
+fn thumb(index: usize, (x, width): (f32, f32), height: f32, y: f32, open: f32, motion: Curve) -> El {
     el().key(format!("thumb-{index}"))
         .absolute(x, y)
         .size(width, height)
@@ -153,6 +146,7 @@ pub fn view(p: &Panel, at: f32, motion: Curve) -> El {
         .on_key(|p: &mut Panel, key: &KeyEvent, _: &mut Tx| p.rows_key(key))
         .children(children)
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -211,10 +205,7 @@ mod tests {
         let (activities, rows) = (at(&ui, "activities"), at(&ui, KEY));
         assert!(activities[0] + activities[2] <= rows[0]);
         assert_eq!(rows[2], ws_grid::WIDTH as f32);
-        assert!(
-            ui.runtime.find("strip").is_none(),
-            "the separate bar is gone"
-        );
+        assert!(ui.runtime.find("strip").is_none(), "the separate bar is gone");
     }
 
     #[test]

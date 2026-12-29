@@ -652,12 +652,7 @@ fn draw_rows(cr: &gtk::cairo::Context, color: gtk::gdk::RGBA, w: f64, h: f64, ro
     let layout = ws_grid::rows(rows.expansions.len(), rows.active, h);
     let top = (h - layout.total_height()) / 2.0;
     let left = (w - ws_grid::WIDTH) / 2.0;
-    for (i, open) in rows
-        .expansions
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| layout.shown(*i))
-    {
+    for (i, open) in rows.expansions.iter().enumerate().filter(|(i, _)| layout.shown(*i)) {
         let y = top + layout.top(i);
         fill(left, y, ws_grid::WIDTH, layout.height, ws_grid::TRACK_ALPHA);
         let (x, width) = rows

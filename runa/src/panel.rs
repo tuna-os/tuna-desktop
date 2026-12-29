@@ -826,11 +826,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             "activities",
             [activities]
                 .into_iter()
-                .chain(
-                    s.strip
-                        .stacked
-                        .then(|| crate::ws_rows::view(p, p.dots.at(), p.dots.motion())),
-                )
+                .chain(s.strip.stacked.then(|| crate::ws_rows::view(p, p.dots.at(), p.dots.motion())))
                 .chain(strip::in_bar(s))
                 .collect(),
         ),

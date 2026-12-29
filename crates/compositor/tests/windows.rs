@@ -6148,9 +6148,7 @@ fn the_position_indicator_scrolls_the_strip_like_a_scrollbar() {
     assert_eq!(f.manager.strip_offset(), 0.0);
 
     assert!(f.manager.strip_scroll(&mut f.comp.state, S::Grab));
-    assert!(f
-        .manager
-        .strip_scroll(&mut f.comp.state, S::Drag { start: 250 }));
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Drag { start: 250 }));
     let halfway = f.manager.strip_offset();
     assert!(halfway > 0.0 && halfway < 632.0, "{halfway}");
     assert_eq!(f.manager.strip_view(), halfway, "the view follows at once");
@@ -6171,9 +6169,7 @@ fn the_position_indicator_scrolls_the_strip_like_a_scrollbar() {
     assert_eq!(f.manager.model().focused(), Some(c));
     assert_eq!(f.manager.strip_offset(), 632.0);
 
-    assert!(f
-        .manager
-        .strip_scroll(&mut f.comp.state, S::Jump { start: 0 }));
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Jump { start: 0 }));
     assert_eq!(f.manager.model().focused(), Some(a));
     assert_eq!(f.manager.strip_offset(), 0.0);
     assert!(f.manager.strip_scroll(
@@ -6183,9 +6179,7 @@ fn the_position_indicator_scrolls_the_strip_like_a_scrollbar() {
         }
     ));
     assert_eq!(f.manager.model().focused(), Some(c));
-    assert!(f
-        .manager
-        .strip_scroll(&mut f.comp.state, S::Jump { start: 0 }));
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Jump { start: 0 }));
     assert_eq!(f.manager.model().focused(), Some(a));
 
     f.manager.set_overview_open(true);

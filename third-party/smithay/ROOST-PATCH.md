@@ -1084,18 +1084,33 @@ feature, for which Cargo.lock moved drm-sys to 0.8.1, the version of the
 workspace (drm-ffi 0.9.1 does not build with 0.8.0). The public API is
 unchanged. The isolated diff is retained in VRR-TEST-STATE-PATCH.diff.
 
+Issue #3503 additionally changes src/backend/drm/surface/gbm.rs and
+re-exports OverlayPlane from src/backend/drm/mod.rs. The additive
+GbmBufferedSurface::test_planes and queue_buffer_with_overlays carry placed
+overlay PlaneState entries alongside the primary plane, clear previously active
+or retired overlay planes when unplaced (retiring both current and pending
+handles on discard/reset), and retain each placed Arc<GbmFramebuffer>
+and keep-alive value in OverlayState until the next flip replaces it or
+frames are discarded/reset. queue_buffer and queue_framebuffer delegate through
+the same path with no overlays (clearing any active overlays), and
+flip_framebuffer_async declines while overlays are active or retired so the
+fallback queue_framebuffer clears them. The isolated diff applies on top of
+DIRECT-SCANOUT-API-PATCH.diff and ASYNC-FLIP-API-PATCH.diff and is retained in
+OVERLAY-PLANES-API-PATCH.diff.
+
 ## Patch count
 
-There are 55 `*-PATCH.diff` files in this directory: the 47 re-applied at the
+There are 56 `*-PATCH.diff` files in this directory: the 47 re-applied at the
 0.7.1 re-vendor (none was merged into another or dropped; the "48" in notes
-from before it does not match the files then on disk), plus eight made
+from before it does not match the files then on disk), plus nine made
 against 0.7.1: X11-SELECTION-API-PATCH.diff (#587),
 X11-MODAL-STATE-PATCH.diff (#498), WL-SEAT-10-PATCH.diff (#364),
 EGL-ROBUSTNESS-API-PATCH.diff, for GPU reset recovery (#1639),
 DIRECT-SCANOUT-API-PATCH.diff (#1045), ASYNC-FLIP-API-PATCH.diff (#2660),
-VIEWPORT-EXISTS-ERROR-PATCH.diff and VRR-TEST-STATE-PATCH.diff (#2659).
+VIEWPORT-EXISTS-ERROR-PATCH.diff, VRR-TEST-STATE-PATCH.diff (#2659) and
+OVERLAY-PLANES-API-PATCH.diff (#3503).
 
-In addition to those 55 diffs, several in-tree changes in
+In addition to those 56 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
 re-vendor must re-apply the 55 diffs **and** preserve or re-apply every
@@ -1178,6 +1193,7 @@ Roost's shell; "tuna-specific" means keep it local.
 | LOCK-SURFACE-UNMAP-PATCH | upstream candidate | Session-lock surface unmap handling fix. |
 | MIPMAP-MINIFY-PATCH | tuna-specific | Rendering-quality choice tuned for Roost's scene (diff holds only the `6a70ab144` LOD-bias delta over `47dce90bf`). |
 | NATIVE-HDR-API-PATCH | upstream candidate | Connector HDR transactions; large, would need discussion first. |
+| OVERLAY-PLANES-API-PATCH | upstream candidate | Overlay planes on `GbmBufferedSurface` (`test_planes`, `queue_buffer_with_overlays`); additive. |
 | PER-FRAME-READ-FENCE-PATCH | upstream candidate | Renderer synchronisation fix. |
 | RAW-YUV-PLANES-API-PATCH | tuna-specific | Plane access shaped for Roost's colour pipeline. |
 | REGION-RECT-PATCH | upstream candidate | `wl_region` add/subtract correctness fix. |

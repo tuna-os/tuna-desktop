@@ -65,7 +65,8 @@ impl Bar {
     /// Whether the workspace indicator shows the view in its own rows, so the bar hides.
     pub fn fold(&self, folded: bool) {
         self.folded.set(folded);
-        self.area.set_visible(self.view.get().is_some() && !folded);
+        self.area
+            .set_visible(self.view.get().is_some() && !folded);
     }
 
     /// Show `view`, or hide the bar.
