@@ -43,9 +43,9 @@ check() {
     for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-locked() { agent status | grep -qF '"locked": true'; }
-unlocked() { agent status | grep -qF '"locked": false'; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+locked() { local all; all=$(agent status) && grep -qF '"locked": true' <<<"$all"; }
+unlocked() { local all; all=$(agent status) && grep -qF '"locked": false' <<<"$all"; }
 # still_locked WHAT: for two seconds.
 still_locked() {
     local i
@@ -54,7 +54,7 @@ still_locked() {
 }
 # The compositor's child that is the shell.
 shell() { pgrep -f "^$work/bin/tuna-shell-gtk" | head -1; }
-hides() { ! shows "$1"; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 set_key() { agent run gsettings set "$@"; }
 call() { agent run gdbus call --session --dest "$1" --object-path "$2" --method "${@:3}" 2>&1; }
 saver() { call org.gnome.ScreenSaver /org/gnome/ScreenSaver "org.gnome.ScreenSaver.$1" "${@:2}"; }
@@ -94,7 +94,7 @@ unlock
 # Other programs, and the settings daemon with the key.
 marked() { grep -qx -- "$1" "$work/marker"; }
 times() { grep -cx -- "$1" "$work/marker" || true; }
-active() { saver GetActive | grep -qF "($1,)"; }
+active() { local all; all=$(saver GetActive) && grep -qF "($1,)" <<<"$all"; }
 touch "$work/marker"
 agent run "$python" "$root/scripts/lib/tuna-lock-keys-probe.py" "$work/marker" >/dev/null 2>&1 &
 daemon=$!
@@ -169,6 +169,6 @@ check "the question to log out opens" shows 'You will be logged out'
 set_key $lockdown disable-log-out true
 check "and goes when it isn't allowed any more" hides 'You will be logged out'
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 grep -qaF "$right" "$TUNA_AGENT_HOME/$name/session.log" && fail "no password in the log"
 echo "ok: nothing crashed, and no password in the log"

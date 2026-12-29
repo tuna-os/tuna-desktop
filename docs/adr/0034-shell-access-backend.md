@@ -1,7 +1,16 @@
 # ADR 0034: The shell as the Access backend for all permissions
 
-- Status: Proposed (security-sensitive; needs the owner's decision). Nothing here is implemented,
-  and portal routing is unchanged
+- Status: Accepted. Ruled on 2026-12-29 by hive-lite, the delegated decision agent, on the
+  maintainer's behalf; not an independent security audit. Nothing here is implemented yet, portal
+  routing is unchanged, and [#3589](https://github.com/tuna-os/tuna-desktop/issues/3589) tracks
+  the implementation. The ruling:
+  1. Option 1: Runa, and only Runa, serves `impl.portal.Access` for all permissions, in the order
+     and under the contract below. The GTK shell gets no dialog and there is no exception to
+     ADR 0027's amendment; its pass-through to the GTK backend (step 2) is accepted as a fallback
+     fix.
+  2. Every permission question may end after 20 s, with a D-Bus error, so that nothing is saved.
+  3. A background question that ends without Allow (Escape, lock, full queue, deadline) may turn
+     off an app's existing autostart.
 - Date: 2026-12-29
 - Owner: project
 - Related: [#3589](https://github.com/tuna-os/tuna-desktop/issues/3589),
@@ -64,7 +73,7 @@ already there.
    would be dark in light style too. Neither makes the dialog look like the shell.
 4. **Keep it as it is.** No work and no risk; the issue stays.
 
-## Decision (proposed)
+## Decision
 
 Option 1. One `impl.portal.Access` serves every permission, under the Tuna backend's name rather
 than a second private one, because the frontend only calls the backend that the routing names.
@@ -124,9 +133,10 @@ location, screenshot and wallpaper refusals are saved. No routed session may kee
 - A person has 20 s to answer. After that the app is not allowed, nothing is saved, and it may ask
   again.
 - A background question that ends without Allow (Escape, lock, full queue, deadline) turns off an
-  autostart the app already had. This is proposed as **accepted**: the frontend does it for every
+  autostart the app already had. This is **accepted**: the frontend does it for every
   answer but 0, so the backend cannot avoid it without granting, and Escape on the GTK dialog does
-  the same today. The deadline and the lock make it happen where today's dialog would wait.
+  the same today. The deadline and the lock make it happen where today's dialog would wait. The
+  implementation must say so in the user-facing or security docs it updates.
 - A shell that is not running means the call fails and nothing is granted. The routing picks a
   backend by what is installed, so GTK does not step in while the shell restarts.
 - To move with step 1, as Escape and the other endings become errors: `runa/src/access.rs` and its

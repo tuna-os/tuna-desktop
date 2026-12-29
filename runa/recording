@@ -33,8 +33,10 @@ stop() {
     agent stop >/dev/null 2>&1 || true
     rm -r "$bins"
 }
-bubble() { agent state | grep -q '^layer tuna-webcam '; }
-no_bubble() { ! bubble; }
+# What is read is kept whole before it is searched: `grep -q` leaves at the first match, and under
+# pipefail the writer's broken pipe would say that nothing was found. No answer is not "gone".
+bubble() { local all; all=$(agent state) && [[ $'\n'$all == *$'\nlayer tuna-webcam '* ]]; }
+no_bubble() { local all; all=$(agent state) && [[ $'\n'$all != *$'\nlayer tuna-webcam '* ]]; }
 picture() { [ -z "${KEEP:-}" ] || agent screenshot "$KEEP-$1.png" >/dev/null; }
 trap stop EXIT
 
@@ -44,13 +46,13 @@ check() {
     for i in $(seq 40); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.25; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { ! shows "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 BUTTON='button "Stop Screencast"'
 files() { find "$videos" \( -name '*.webm' -o -name '*.mp4' \) 2>/dev/null | wc -l; }
 count() { [ "$(files)" = "$1" ]; }
 encoding() { pgrep -f "gst-launch-1.0.*$videos" >/dev/null; }
-idle() { ! encoding; }
+idle() { local said=0; encoding || said=$?; [ "$said" = 1 ]; }
 newest() { find "$videos" \( -name '*.webm' -o -name '*.mp4' \) -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-; }
 
 # Opens the tool for a recording and starts one of the whole screen.
@@ -172,14 +174,14 @@ shows 'button "Capture"' || fail "Escape from the source menu closed the tool"
 agent click "button:Camera: Automatic" >/dev/null
 picture camera-menu
 agent click "menuitem:Fake Camera" >/dev/null
-saved() { agent run gsettings get org.tuna.shell.screenshot webcam-device | grep -qF "'Fake Camera'"; }
+saved() { local all; all=$(agent run gsettings get org.tuna.shell.screenshot webcam-device) && grep -qF "'Fake Camera'" <<<"$all"; }
 check "the chosen camera is saved" saved
 agent key m >/dev/null
 check "Record Microphone adds its chooser" shows 'button "Microphone: Default Microphone"'
 agent key b >/dev/null
-hides 'button "Camera: Fake Camera"' || fail "turning Show Webcam off kept the camera row"
+check "turning Show Webcam off takes the camera row away" hides 'button "Camera: Fake Camera"'
 agent key m >/dev/null
-hides 'button "Microphone: Default Microphone"' || fail "turning Record Microphone off kept the microphone row"
+check "turning Record Microphone off takes its row away" hides 'button "Microphone: Default Microphone"'
 # Show Webcam stays on for the recordings below.
 agent key b >/dev/null
 check "Show Webcam is on again" shows 'button "Camera: Fake Camera"'
@@ -195,7 +197,7 @@ agent click "button:Stop Screencast" >/dev/null
 check "the button ends it" hides "$BUTTON"
 check "and takes the webcam bubble away" no_bubble
 check "with a file" count 1
-idle || fail "it still records"
+check "and no encoder" idle
 whole
 check "which a notification says" shows "Screencast Recorded"
 copied "$(newest)"
@@ -205,6 +207,7 @@ sleep 1.5
 agent key ctrl+shift+alt+r >/dev/null
 check "the shortcut ends it" hides "$BUTTON"
 check "with a file" count 2
+check "and no encoder" idle
 whole
 
 agent run gsettings set org.gnome.desktop.lockdown disable-save-to-disk true
@@ -218,8 +221,8 @@ count 2 || fail "a file where saving is forbidden"
 agent run gsettings reset org.gnome.desktop.lockdown disable-save-to-disk
 
 refused() {
-    { agent run gdbus call --session --dest org.gnome.Shell.Screencast \
-        --object-path /org/gnome/Shell/Screencast --method "$@" 2>&1 || true; } | grep -q AccessDenied
+    grep -q AccessDenied <<<"$(agent run gdbus call --session --dest org.gnome.Shell.Screencast \
+        --object-path /org/gnome/Shell/Screencast --method "$@" 2>&1)"
 }
 begin
 check "a stranger can't stop it" refused org.gnome.Shell.Screencast.StopScreencast
@@ -232,5 +235,6 @@ check "with a file" count 3
 whole
 
 # GStreamer says that the lock took its picture away.
-problems=$(agent logs --problems | grep -v "GstPipeWireSrc:pipewiresrc0: stream error" || true)
+problems=$(agent logs --problems) || fail "the log can be read"
+problems=$(grep -v "GstPipeWireSrc:pipewiresrc0: stream error" <<<"$problems" || true)
 case $problems in '' | *"no crashes"*) echo "ok: nothing crashed" ;; *) echo "$problems" >&2; fail "a clean log" ;; esac

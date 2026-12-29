@@ -37,8 +37,8 @@ check() {
     for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { local all; all=$(agent snapshot); [[ $all == *"$1"* ]]; }
-hides() { ! shows "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 set_key() { agent run gsettings set "$@" >/dev/null; }
 is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
 press() { agent run xdotool "$@" >/dev/null; }
@@ -58,7 +58,7 @@ sys.exit(not eval(sys.argv[2]))' "$state" "$1"
 }
 # red LEFT WIDTH: whether there is a red spot in that part of the bar.
 red() {
-    agent screenshot "$dir/shot.png" >/dev/null
+    agent screenshot "$dir/shot.png" >/dev/null || return
     "$python" - "$dir/shot.png" "$@" <<'END'
 import sys
 from PIL import Image
