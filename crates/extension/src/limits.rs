@@ -36,8 +36,8 @@ pub const RATE_BURST: f64 = 100.0;
 pub const NOTIFY_BURST: f64 = 5.0;
 pub const NOTIFY_EVERY_SECONDS: f64 = 2.0;
 /// The shell pings this often; a missing pong by the next ping counts
-/// as a hang (ADR 0012: 5 s heartbeat).
-pub const HEARTBEAT_SECONDS: u64 = 5;
+/// as a hang (ADR 0012: 30 s heartbeat).
+pub const HEARTBEAT_SECONDS: u64 = 30;
 /// From launch to a valid hello.
 pub const HELLO_TIMEOUT_SECONDS: u64 = 10;
 /// Outgoing events queued for a slow extension before it is
@@ -97,6 +97,35 @@ pub fn valid_text(text: &str, max: usize, multiline: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each ping wakes the shell and every extension twice (#1542).
+    #[test]
+    fn the_heartbeat_is_rare() {
+        assert_eq!(HEARTBEAT_SECONDS, 30);
+    }
+
+    /// A hang shows at the second ping, so the heartbeat decides how far
+    /// apart the failures of an extension that always hangs are. They must
+    /// still all fall inside the restart budget's window.
+    #[test]
+    fn repeated_hangs_spend_the_restart_budget() {
+        use crate::supervisor::{Decision, RestartBudget};
+        use std::time::{Duration, Instant};
+
+        // The slowest cycle: a hello at the last moment, then two pings.
+        let hang = Duration::from_secs(HELLO_TIMEOUT_SECONDS + 2 * HEARTBEAT_SECONDS);
+        let mut budget = RestartBudget::new();
+        let mut now = Instant::now() + hang;
+        let mut restarts = 0;
+        while let Decision::RestartAfter(delay) = budget.failed(now) {
+            restarts += 1;
+            assert!(
+                restarts <= crate::supervisor::MAX_RESTARTS,
+                "a hung extension is restarted for ever"
+            );
+            now += delay + hang;
+        }
+    }
 
     #[test]
     fn icon_names_are_theme_names_only() {

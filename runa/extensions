@@ -6,7 +6,7 @@
 # The four extensions Ohio ships switched on (Valent, Custom Command Menu, BudsLink, Tailscale),
 # searching, the tray, a crash of the shell, and extensions that hang, flood, crash or send what
 # they may not. EXTENSION_BIN_DIR has tuna-extension-hello and the tuna-ext-* programs. Takes
-# three minutes.
+# four minutes.
 set -euo pipefail
 [ $# = 3 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -295,12 +295,13 @@ bad Garbage garbage "malformed message"
 bad Huge huge "exceeds the limit"
 bad Flood flood "too many messages"
 bad Crash crash "stopped"
-# These are noticed by the time they take: once is enough.
+# These are noticed by the time they take: once is enough. A hang shows at the shell's second
+# ping, so after up to two heartbeats (60 s): wait longer than that.
 slow() {
-    local label=$1 mode=$2 why=$3 i
+    local label=$1 mode=$2 why=$3
     peer "$label" "$mode" '"add-indicator"'
     enable "['org.tuna.extensions.Good', 'org.tuna.extensions.$label']"
-    for i in $(seq 30); do
+    for _ in $(seq 90); do
         field "org.tuna.extensions.$label" error "$why" >/dev/null 2>&1 && break
         sleep 1
     done

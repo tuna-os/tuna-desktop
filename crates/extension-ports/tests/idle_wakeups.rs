@@ -76,6 +76,18 @@ fn tailscale_sleeps_between_polls() {
     assert!(woke <= 8, "woke {woke} times in 4 s idle");
 }
 
+/// Command Menu republishes on a settings change, with no poll.
+#[test]
+fn command_menu_sleeps_until_a_setting_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tuna-ext-command-menu"));
+    command
+        .env("HOME", home.path())
+        .env("GSETTINGS_BACKEND", "memory");
+    let woke = idle_wakeups(command);
+    assert!(woke <= 1, "woke {woke} times in 4 s idle");
+}
+
 /// Valent's tile changes by D-Bus signal, re-checked every 10 s.
 #[test]
 fn valent_sleeps_until_a_signal() {

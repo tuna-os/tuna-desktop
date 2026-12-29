@@ -176,7 +176,7 @@ fn main() -> io::Result<()> {
 
 Event-loop rules:
 
-- **Keep reading events.** The shell pings every 5 s, and an unanswered
+- **Keep reading events.** The shell pings every 30 s, and an unanswered
   ping by the next one is a hang that gets the extension restarted. The SDK
   answers pings inside `next_event`/`next_event_timeout`, so never block the
   loop: give every D-Bus call, HTTP request or command a timeout. Port
@@ -275,7 +275,7 @@ gdbus call --session --dest org.tuna.Shell.Extensions \
 - After a rebuild, run `…Extensions.Restart 'org.tuna.extensions.Example'`,
   or use Restart in the Extensions window.
 
-**Turned off?** Three failures within 60 s, as listed in
+**Turned off?** A fourth failure within 4 minutes, as listed in
 `docs/extensions.md` "Limits and crash containment", disable it for the
 session, and the shell posts a notification saying why. Read the reason
 from `List` or the Extensions window, then check:

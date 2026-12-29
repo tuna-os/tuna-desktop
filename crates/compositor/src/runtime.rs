@@ -1810,8 +1810,8 @@ fn overview_preview_base_ready(
         && !overview_app_grid
 }
 
-/// Publish overview preview geometry, hovered window, and window-drag
-/// state into `control` (#499).
+/// Publish overview preview geometry, hovered window, reverting preview's
+/// opacity and window-drag state into `control` (#499).
 fn publish_overview_previews_into(
     control: &mut ControlHub,
     overview_motion: &crate::overview::OverviewMotion,
@@ -1844,6 +1844,7 @@ fn publish_overview_previews_into(
         (Vec::new(), None)
     };
     control.set_overview_previews(previews, hovered);
+    control.set_overview_preview_opacity(overview_motion.revert_opacity());
     // The dash fades while a preview is dragged (GNOME's window-drag),
     // and, for a drop that changes nothing, until its 750 ms revert
     // ends: `_onWindowDragEnd` runs when that transition completes.
@@ -1871,8 +1872,7 @@ fn publish_overview_previews_when_ready(
 }
 
 /// Whether a 750 ms drag revert finished during the just-completed render
-/// step so `Runtime::tick` must republish previews and state before flushing
-/// (#499).
+/// step, so `Runtime::tick` must publish compositor state (#499).
 fn revert_just_ended(
     was_reverting: bool,
     overview_motion: &crate::overview::OverviewMotion,
@@ -1886,10 +1886,11 @@ struct OverviewShown {
     app_grid: bool,
 }
 
-/// Post-render revert-completion republish shared between [`Runtime::tick`]
-/// and unit tests: when a 750 ms drag revert ends during the render step,
-/// recompute readiness, republish overview previews and window-drag state into
-/// `control`, and return `true` so the caller publishes compositor state (#499).
+/// Post-render revert republish shared between [`Runtime::tick`] and unit
+/// tests: after a render step of a 750 ms drag revert, recompute readiness and
+/// republish overview previews, the fading preview's opacity and window-drag
+/// state into `control`. Returns `true` when the revert ended, so the caller
+/// publishes compositor state (#499).
 fn republish_after_overview_revert_into(
     was_reverting: bool,
     control: &mut ControlHub,
@@ -1899,7 +1900,7 @@ fn republish_after_overview_revert_into(
     dragged: Option<(u64, Point<f64, Logical>)>,
     pointer: Point<f64, Logical>,
 ) -> bool {
-    if !revert_just_ended(was_reverting, overview_motion) {
+    if !was_reverting && !overview_motion.reverting() {
         return false;
     }
     publish_overview_previews_when_ready(
@@ -1911,7 +1912,7 @@ fn republish_after_overview_revert_into(
         dragged,
         pointer,
     );
-    true
+    revert_just_ended(was_reverting, overview_motion)
 }
 
 /// A presented nested frame: its repaint region, cost, and cursor surface.
@@ -10015,9 +10016,9 @@ impl Runtime {
             if std::mem::take(&mut self.blur_sources.changed) {
                 self.publish_state();
             }
-            // Rendering steps `overview_motion`: once a 750 ms drag revert
-            // lands, publish the restored window-drag state and re-enabled
-            // hover to the shell before flushing this tick (#499).
+            // Rendering steps `overview_motion`: publish a running drag
+            // revert's opacity, and once it lands the restored window-drag
+            // state and re-enabled hover, before flushing this tick (#499).
             let dragged = self.overview_dragged();
             let pointer = self.manager.pointer_pos();
             if republish_after_overview_revert_into(
@@ -18773,6 +18774,80 @@ mod overview_revert_publish_tests {
     }
 
     #[test]
+    fn a_drag_revert_publishes_the_preview_opacity_gnome_51_drew() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut hub = ControlHub::bind(
+            dir.path().join("control.sock"),
+            Rc::new(TokenStore::new()),
+            crate::SEAT_NAME,
+        )
+        .unwrap();
+        hub.set_overview(true);
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let geometry = Rectangle::new((0, 100).into(), (560, 420).into());
+        let windows = [OverviewWindow {
+            id: 1,
+            workspace: 0,
+            geometry,
+            origin: (0, 0).into(),
+            drawn: geometry,
+            shown: true,
+            depth: 0,
+        }];
+        let base = layout(output, 32, &[0], 0, &windows);
+        let cues = OverviewCues {
+            open: true,
+            search: false,
+            app_grid: false,
+            motion: MotionPolicy::default(),
+        };
+        let away = Point::from((0.0, 0.0));
+        let mut motion = OverviewMotion::default();
+        motion.snap(true);
+        motion.step_scene(0.0, &base, cues, None, away);
+        motion.drag_revert(1, MotionPolicy::default());
+
+        // GNOME 51.2's `drag-revert` capture (run 52192615687), then settled.
+        let mut at = 0.0;
+        for (ms, gnome) in [
+            (0.0, Some(0)),
+            (125.0, Some(77)),
+            (250.0, Some(141)),
+            (375.0, Some(191)),
+            (500.0, Some(226)),
+            (625.0, Some(247)),
+            (749.0, Some(254)),
+            (750.0, None),
+            (950.0, None),
+        ] {
+            let was_reverting = motion.reverting();
+            motion.step_scene(ms - at, &base, cues, None, away);
+            at = ms;
+            // The post-render republish `Runtime::tick` makes.
+            let ended = republish_after_overview_revert_into(
+                was_reverting,
+                &mut hub,
+                &motion,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
+                || base.clone(),
+                None,
+                away,
+            );
+            assert_eq!(ended, ms == 750.0, "{ms} ms");
+            let expected: Vec<(u64, u8)> = gnome.map(|a| (1, a)).into_iter().collect();
+            assert_eq!(
+                hub.overview_preview_opacities().previews,
+                expected,
+                "{ms} ms"
+            );
+        }
+    }
+
+    #[test]
     fn republish_after_overview_revert_into_updates_control_hub_and_requests_state_publish() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -18856,8 +18931,8 @@ mod overview_revert_publish_tests {
             motion.step_scene(0.0, &base, cues, None, over_two);
 
             // 749 ms: pre-render publish sees reverting(), render step leaves it
-            // reverting, and the post-render helper neither republishes nor
-            // requests publish_state.
+            // reverting, and the post-render helper republishes the previews
+            // and opacity but does not request publish_state.
             assert!(overview_preview_base_ready(&hub, &motion, false, false));
             assert!(!overview_preview_base_ready(&hub, &motion, true, false));
             assert!(!overview_preview_base_ready(&hub, &motion, false, true));
@@ -18882,12 +18957,13 @@ mod overview_revert_publish_tests {
                     search: false,
                     app_grid: false,
                 },
-                || unreachable!("749 ms step must not rebuild overview base"),
+                || base.clone(),
                 None,
                 over_two,
             ));
             hub.flush(&model);
             let at_749 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_preview_opacities().previews, [(1, 254)]);
             assert_eq!(hub.overview_previews().1, None);
             assert!(at_749
                 .iter()
@@ -18928,6 +19004,7 @@ mod overview_revert_publish_tests {
             ));
             hub.flush(&model);
             let at_750 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_preview_opacities().previews, []);
             assert_eq!(hub.overview_previews().1, Some(2));
             assert!(
                 at_750.iter().any(|m| matches!(
