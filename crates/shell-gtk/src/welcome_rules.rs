@@ -8,7 +8,8 @@
 //! the shell's version and the dialog opens, if it has something to offer:
 //! the key is written either way, so installing an offer later does not
 //! bring the dialog back. A live medium is left alone: the installer is
-//! what belongs on screen there.
+//! what belongs on screen there. So is a session that is not a person's
+//! own, and the dialog waits for GNOME Initial Setup to exit (#3585).
 
 use std::cmp::Ordering;
 
@@ -134,10 +135,125 @@ pub fn logo(os_release: &str) -> Option<String> {
     os_release_value(os_release, "LOGO").filter(|logo| !logo.is_empty())
 }
 
+/// Whether the environment is a person's own session: not the display
+/// manager's account-creating one (`USER`), its `initial-setup` mode, or a
+/// session class other than a user's (`XDG_SESSION_CLASS`, unset means one).
+fn user_session(user: Option<&str>, class: Option<&str>, mode: Option<&str>) -> bool {
+    user != Some("gnome-initial-setup")
+        && mode != Some("initial-setup")
+        && class.is_none_or(|class| class.starts_with("user"))
+}
+
+/// GNOME Initial Setup's application id: its bus name while its window is up.
+const SETUP_NAME: &str = "org.gnome.InitialSetup";
+/// The unit a first login runs it from, before the name has an owner.
+const SETUP_UNIT: &str = "gnome-initial-setup-first-login.service";
+
+/// Whether systemd still has Initial Setup to run or is running it: a job is
+/// queued for the unit, or it is up.
+fn setup_unit_pending(active_state: &str, job: u32) -> bool {
+    job != 0 || matches!(active_state, "activating" | "active" | "deactivating")
+}
+
+async fn call(
+    bus: &gio::DBusConnection,
+    name: &str,
+    path: &str,
+    interface: &str,
+    method: &str,
+    args: glib::Variant,
+) -> Option<glib::Variant> {
+    bus.call_future(
+        Some(name),
+        path,
+        interface,
+        method,
+        Some(&args),
+        None,
+        gio::DBusCallFlags::NO_AUTO_START,
+        5000,
+    )
+    .await
+    .ok()
+}
+
+/// Whether Initial Setup is on screen or about to be. No answer means no.
+async fn initial_setup_busy(bus: &gio::DBusConnection) -> bool {
+    let owned = call(
+        bus,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        (SETUP_NAME,).to_variant(),
+    )
+    .await;
+    if owned.and_then(|reply| reply.child_value(0).get::<bool>()) == Some(true) {
+        return true;
+    }
+    let systemd = "org.freedesktop.systemd1";
+    let Some(unit) = call(
+        bus,
+        systemd,
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "LoadUnit",
+        (SETUP_UNIT,).to_variant(),
+    )
+    .await
+    .and_then(|reply| reply.child_value(0).str().map(str::to_owned)) else {
+        return false;
+    };
+    let Some(properties) = call(
+        bus,
+        systemd,
+        &unit,
+        "org.freedesktop.DBus.Properties",
+        "GetAll",
+        ("org.freedesktop.systemd1.Unit",).to_variant(),
+    )
+    .await
+    else {
+        return false;
+    };
+    setup_reply_pending(&properties)
+}
+
+/// [`setup_unit_pending`] of the unit's `GetAll` reply, `(a{sv})`.
+fn setup_reply_pending(reply: &glib::Variant) -> bool {
+    let properties = glib::VariantDict::new(Some(&reply.child_value(0)));
+    let state = properties.lookup::<String>("ActiveState").ok().flatten();
+    // `Job` is `(uo)`: id 0 when none is queued.
+    let job = properties
+        .lookup_value("Job", None)
+        .and_then(|job| job.child_value(0).get::<u32>());
+    setup_unit_pending(state.as_deref().unwrap_or(""), job.unwrap_or(0))
+}
+
+/// Returns once GNOME Initial Setup has nothing left to show, so the welcome
+/// never covers it. While it does, `close_overview` is called until it says
+/// it could act, so that setup is not a thumbnail in the startup overview.
+pub async fn after_initial_setup(mut close_overview: impl FnMut() -> bool) {
+    let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
+        return;
+    };
+    let mut closed = false;
+    while initial_setup_busy(&bus).await {
+        closed = closed || close_overview();
+        glib::timeout_future(std::time::Duration::from_millis(500)).await;
+    }
+}
+
 /// Whether this session may show the dialog at all.
 pub fn allowed(settings: &gio::Settings) -> bool {
+    let var = |name| std::env::var(name).ok();
     // GNOME shows a privileged-user warning instead of the welcome.
     rustix::process::geteuid().as_raw() != 0
+        && user_session(
+            var("USER").as_deref(),
+            var("XDG_SESSION_CLASS").as_deref(),
+            var("GNOME_SHELL_SESSION_MODE").as_deref(),
+        )
         // Nothing over the installer, and nothing recorded for the medium's user.
         && !std::fs::read_to_string("/proc/cmdline").is_ok_and(|cmdline| live_medium(&cmdline))
         && settings
@@ -200,6 +316,52 @@ mod tests {
         assert!(live_medium("root=live:CDLABEL=Tuna"));
         assert!(!live_medium("root=UUID=abc ro quiet tunaos.liveness"));
         assert!(!live_medium(""));
+    }
+
+    #[test]
+    fn only_a_users_own_session_is_welcomed() {
+        assert!(user_session(Some("james"), Some("user"), None));
+        assert!(user_session(Some("james"), None, None));
+        assert!(user_session(None, Some("user-early"), Some("user")));
+        // GDM's account-creating session, however it classes it.
+        assert!(!user_session(
+            Some("gnome-initial-setup"),
+            Some("user"),
+            None
+        ));
+        assert!(!user_session(Some("gdm"), Some("greeter"), None));
+        assert!(!user_session(
+            Some("james"),
+            Some("user"),
+            Some("initial-setup")
+        ));
+    }
+
+    #[test]
+    fn a_queued_or_running_first_login_setup_is_pending() {
+        // Queued behind gnome-session.target: the job exists, nothing runs.
+        assert!(setup_unit_pending("inactive", 42));
+        // Type=oneshot: activating for as long as its window is up.
+        assert!(setup_unit_pending("activating", 42));
+        assert!(setup_unit_pending("active", 0));
+        assert!(setup_unit_pending("deactivating", 0));
+        // Done, skipped by its conditions, failed or not installed.
+        assert!(!setup_unit_pending("inactive", 0));
+        assert!(!setup_unit_pending("failed", 0));
+    }
+
+    #[test]
+    fn systemds_reply_says_whether_setup_is_pending() {
+        let reply = |state: &str, job: u32| {
+            let unit = glib::variant::ObjectPath::try_from("/").unwrap();
+            let properties = glib::VariantDict::new(None);
+            properties.insert_value("ActiveState", &state.to_variant());
+            properties.insert_value("Job", &(job, unit).to_variant());
+            glib::Variant::tuple_from_iter([properties.end()])
+        };
+        assert!(setup_reply_pending(&reply("inactive", 7)));
+        assert!(setup_reply_pending(&reply("activating", 0)));
+        assert!(!setup_reply_pending(&reply("inactive", 0)));
     }
 
     #[test]

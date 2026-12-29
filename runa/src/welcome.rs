@@ -71,15 +71,23 @@ pub struct Greeter {
 
 impl Greeter {
     /// Calls `ready` later if there is, or may still be, something to show.
-    pub fn start(settings: &gio::Settings, tour: bool, ready: impl FnOnce(Rc<Self>) + 'static) {
+    /// GNOME Initial Setup goes first, with `close_overview` to show it.
+    pub fn start(
+        settings: &gio::Settings,
+        tour: bool,
+        close_overview: impl FnMut() -> bool + 'static,
+        ready: impl FnOnce(Rc<Self>) + 'static,
+    ) {
         if !rules::allowed(settings) {
             return;
         }
         if !rules::wanted(settings) {
             return;
         }
-        rules::shown(settings, SHELL_VERSION);
+        let settings = settings.clone();
         glib::spawn_future_local(async move {
+            rules::after_initial_setup(close_overview).await;
+            rules::shown(&settings, SHELL_VERSION);
             let release = rules::os_release();
             let picture = |name: String| async move {
                 let load =

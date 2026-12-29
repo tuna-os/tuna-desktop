@@ -7256,6 +7256,17 @@ fn build(app: &adw::Application) {
         let app = app.clone();
         let shell = shell.clone();
         glib::idle_add_local_once(move || {
+            let setup_shell = shell.clone();
+            let close_for_setup = move || {
+                let mut shell = setup_shell.borrow_mut();
+                let Some(control) = shell.control.as_mut() else {
+                    return true;
+                };
+                if control.needs_snapshot() {
+                    return false;
+                }
+                !control.model().is_overview_open() || control.toggle_overview().is_ok()
+            };
             let hide_overview: Rc<dyn Fn()> = Rc::new(move || {
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
                     if control.model().is_overview_open() {
@@ -7268,6 +7279,7 @@ fn build(app: &adw::Application) {
                 settings(SHELL_SCHEMA).as_ref(),
                 shell_dbus::SHELL_VERSION,
                 hide_overview,
+                close_for_setup,
                 whole_tour,
             );
         });

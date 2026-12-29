@@ -13,6 +13,9 @@
 #                      overview stays open (#2530)
 #   G-WELCOME-ONCE     a recorded version is never shown again; a version
 #                      before 40.beta is, and 40.0 is not
+#   G-WELCOME-SETUP    while GNOME Initial Setup owns its bus name the welcome
+#                      waits, unrecorded, with the startup overview closed; it
+#                      opens once the name is released (#3585)
 #   G-WELCOME-TOUR     Return on Take Tour starts the Tuna Tour, not an installed
 #                      gnome-tour, and the dialog leaves the screen for it
 #   G-TUNA-TOUR        the Tuna Tour goes on by keyboard through the desktop
@@ -237,6 +240,35 @@ welcome_proof() {
     welcome_layer_is true 10 || fail G-WELCOME-ONCE "3.38 predates 40.beta but did not show the dialog"
     [ "$(welcome_key)" = "'51.0'" ] || fail G-WELCOME-ONCE "the key is $(welcome_key) after showing"
     pass G-WELCOME-ONCE "a recorded version stays quiet across restarts; 40.0 is not due and is left alone; 3.38 predates 40.beta, shows it and records 51.0"
+
+    # GNOME Initial Setup goes first (#3585). A stand-in owns its bus name
+    # over a restart with the overview open, as at a first login.
+    tuna_gsettings_set org.gnome.shell "$WELCOME_KEY" "'3.38'"
+    "$PY" -c 'from gi.repository import Gio, GLib
+Gio.bus_own_name(Gio.BusType.SESSION, "org.gnome.InitialSetup", 0, None,
+                 lambda *_: print("owned", flush=True), None)
+GLib.MainLoop().run()' >"$ARTIFACTS/initial-setup-stub" &
+    setup_stub=$!
+    end=$(($(date +%s) + 10))
+    until grep -q owned "$ARTIFACTS/initial-setup-stub"; do
+        [ "$(date +%s)" -le "$end" ] || fail G-WELCOME-SETUP "the stand-in never owned the name"
+        sleep 0.2
+    done
+    xdotool key Escape
+    welcome_layer_is false || fail G-WELCOME-SETUP "Escape did not close the dialog"
+    xdotool key Super_L
+    cstate '.overview_open' "overview before the restart" 10 ||
+        fail G-WELCOME-SETUP "Super did not open the overview"
+    welcome_restart G-WELCOME-SETUP
+    welcome_layer_is false 5 || fail G-WELCOME-SETUP "the welcome opened over Initial Setup"
+    cstate '.overview_open | not' "overview closed for Initial Setup" 10 ||
+        fail G-WELCOME-SETUP "Initial Setup was left behind the overview"
+    [ "$(welcome_key)" = "'3.38'" ] || fail G-WELCOME-SETUP "a waiting welcome recorded $(welcome_key)"
+    kill "$setup_stub"
+    wait "$setup_stub" 2>/dev/null || true
+    welcome_layer_is true 10 || fail G-WELCOME-SETUP "no welcome once Initial Setup exited"
+    [ "$(welcome_key)" = "'51.0'" ] || fail G-WELCOME-SETUP "the key is $(welcome_key) after showing"
+    pass G-WELCOME-SETUP "the welcome waits for GNOME Initial Setup to release its name, unrecorded and with the overview closed, then opens"
 
     # Take Tour (this dialog is still up from the 3.38 session).
     # By Return on the focused button, as a keyboard user does (#3584).

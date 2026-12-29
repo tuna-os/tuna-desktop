@@ -25,7 +25,9 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::i18n::tr;
 use crate::welcome_offers::{session_offers, Offer, DESCRIPTION};
-use crate::welcome_rules::{allowed, logo, os_name, os_release, shown, title, wanted, IMAGE_SIZE};
+use crate::welcome_rules::{
+    after_initial_setup, allowed, logo, os_name, os_release, shown, title, wanted, IMAGE_SIZE,
+};
 
 /// The layer surface the dialog is, or `None` for an ordinary window.
 fn placement(modal: bool) -> Option<(Layer, KeyboardMode)> {
@@ -46,11 +48,13 @@ struct Actions {
 /// `main.js` `_handleShowWelcomeScreen`: on a due session, record the
 /// shell's version and open the dialog with what there is to offer.
 /// `hide_overview` is an offer button's `Main.overview.hide()`.
+/// `close_for_setup` is [`after_initial_setup`]'s.
 pub fn handle_startup(
     app: &gtk::Application,
     settings: Option<&gio::Settings>,
     shell_version: &str,
     hide_overview: Rc<dyn Fn()>,
+    close_for_setup: impl FnMut() -> bool + 'static,
     tour: Option<Tour>,
 ) {
     let Some(settings) = settings else { return };
@@ -66,12 +70,16 @@ pub fn handle_startup(
         },
     });
     if wanted(settings) {
-        // Open first, as GNOME does: the key is written whether or not the
-        // dialog could open.
-        if !session_offers(dialog.actions.tour.is_some()).is_empty() {
-            dialog.clone().present(true);
-        }
-        shown(settings, shell_version);
+        let (settings, version) = (settings.clone(), shell_version.to_owned());
+        glib::spawn_future_local(async move {
+            after_initial_setup(close_for_setup).await;
+            // Open first, as GNOME does: the key is written whether or not
+            // the dialog could open.
+            if !session_offers(dialog.actions.tour.is_some()).is_empty() {
+                dialog.present(true);
+            }
+            shown(&settings, &version);
+        });
     }
 }
 

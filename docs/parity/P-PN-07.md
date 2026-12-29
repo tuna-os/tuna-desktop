@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Deliberate (#3057): the dialog opens without gnome-tour, and its Take Tour starts Tuna's own hands-on tour (P-WM-27) and never gnome-tour, returns as an ordinary window after the tour, and stays off a live medium. It offers only the tour: online accounts and AI agent setup are GNOME Initial Setup's pages, and the welcome chooses no agent. The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented).
+**Owner:** Deliberate (#3057): the dialog opens without gnome-tour, and its Take Tour starts Tuna's own hands-on tour (P-WM-27) and never gnome-tour, returns as an ordinary window after the tour, and stays off a live medium. It offers only the tour: online accounts and AI agent setup are GNOME Initial Setup's pages, and the welcome chooses no agent. The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented). Not shown in a session that is not a person's own (GNOME Initial Setup's), and held back, unrecorded and with the startup overview closed, until a first login's Initial Setup has exited (#3585).
 
 **Tests:**
 
@@ -13,6 +13,7 @@
 - proof:G-WELCOME-TOUR
 - proof:G-WELCOME-OFFERS
 - proof:G-WELCOME-NO-TOUR
+- proof:G-WELCOME-SETUP
 - proof:V-WELCOME-DIALOG
 - cargo:the_welcome_dialog_holds_the_keyboard_over_the_startup_overview
 - cargo:a_window_mapping_over_the_welcome_dialog_leaves_it_the_keyboard
@@ -22,6 +23,9 @@
 - cargo:welcome_stays_off_a_live_medium
 - cargo:a_welcome_dialog_set_aside_is_an_ordinary_window
 - cargo:os_name_follows_os_info
+- cargo:only_a_users_own_session_is_welcomed
+- cargo:a_queued_or_running_first_login_setup_is_pending
+- cargo:systemds_reply_says_whether_setup_is_pending
 
 **Evidence:**
 
