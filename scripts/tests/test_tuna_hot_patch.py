@@ -31,17 +31,40 @@ if name == "findmnt":
     ro = os.environ.get("STUB_USR_RO", "0") == "1"
     print("ro,relatime" if ro else "rw,relatime")
     sys.exit(0)
+if name == "cargo" and args[:1] == ["metadata"]:
+    manifest = args[args.index("--manifest-path") + 1]
+    key = "STUB_RUNA_METADATA" if manifest.endswith("/runa/Cargo.toml") else "STUB_METADATA"
+    print(os.environ.get(key, ""))
+    sys.exit(int(os.environ.get("STUB_METADATA_RC", "0")))
 if name == "pkill":
     sys.exit(int(os.environ.get("PKILL_RC", "0")))
 sys.exit(0)
 '''
 
 
+def mutating_calls(calls):
+    """Drop the read-only probes, which run even in --dry-run mode."""
+    return [[name, args] for name, args in calls if name != "findmnt" and args[:1] != ["metadata"]]
+
+
+def build_target_dirs(calls):
+    return [args[args.index("--target-dir") + 1] for name, args in calls if name == "cargo" and args[0] == "build"]
+
+
+def install_sources(calls):
+    return [args[1] for name, args in calls if name == "install"]
+
+
+def expected_sources(root_dir, runa_dir):
+    names = ("tuna-compositor", "tuna-session", "tuna-shell-gtk", "tuna-extensions")
+    return [f"{root_dir}/debug/{name}" for name in names] + [f"{runa_dir}/debug/runa-tuna"]
+
+
 class TunaHotPatchTests(unittest.TestCase):
     def current_user(self):
         return pwd.getpwuid(os.getuid()).pw_name
 
-    def run_hot_patch(self, *args, usr_ro=False, pkill_rc=0, include_sudo=True):
+    def run_hot_patch(self, *args, usr_ro=False, pkill_rc=0, include_sudo=True, extra_env=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             bin_dir = tmp_path / "bin"
@@ -58,7 +81,7 @@ class TunaHotPatchTests(unittest.TestCase):
             env = {
                 k: v
                 for k, v in os.environ.items()
-                if k not in ("SUDO_USER", "SUDO_UID", "SUDO_GID")
+                if k not in ("SUDO_USER", "SUDO_UID", "SUDO_GID", "TUNA_TARGET_DIR", "CARGO_TARGET_DIR")
             }
             env.update(
                 PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
@@ -66,6 +89,7 @@ class TunaHotPatchTests(unittest.TestCase):
                 STUB_USR_RO="1" if usr_ro else "0",
                 PKILL_RC=str(pkill_rc),
             )
+            env.update(extra_env or {})
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), *args],
                 env=env,
@@ -90,7 +114,7 @@ class TunaHotPatchTests(unittest.TestCase):
         bootc_calls = [args for name, args in calls if name == "bootc"]
         self.assertEqual(bootc_calls, [["usr-overlay"]])
 
-        cargo_calls = [args for name, args in calls if name == "cargo"]
+        cargo_calls = [args for name, args in calls if name == "cargo" and args[0] == "build"]
         self.assertEqual(len(cargo_calls), 1)
         self.assertEqual(cargo_calls[0][:2], ["build", "--manifest-path"])
         self.assertIn("-p", cargo_calls[0])
@@ -132,7 +156,7 @@ class TunaHotPatchTests(unittest.TestCase):
     def test_shell_gtk_only_skips_compositor_and_schemas(self):
         result, calls = self.run_hot_patch("shell-gtk", usr_ro=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        cargo_calls = [args for name, args in calls if name == "cargo"]
+        cargo_calls = [args for name, args in calls if name == "cargo" and args[0] == "build"]
         self.assertEqual(len(cargo_calls), 1)
         self.assertIn("tuna-shell-gtk", cargo_calls[0])
         self.assertNotIn("tuna-compositor", cargo_calls[0])
@@ -167,7 +191,7 @@ class TunaHotPatchTests(unittest.TestCase):
     def test_runa_tuna_component(self):
         result, calls = self.run_hot_patch("runa-tuna", usr_ro=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        cargo_calls = [args for name, args in calls if name == "cargo"]
+        cargo_calls = [args for name, args in calls if name == "cargo" and args[0] == "build"]
         self.assertEqual(len(cargo_calls), 1)
         self.assertIn(str(ROOT / "runa" / "Cargo.toml"), cargo_calls[0])
         install_calls = [args for name, args in calls if name == "install"]
@@ -183,9 +207,59 @@ class TunaHotPatchTests(unittest.TestCase):
 
         dry_result, dry_calls = self.run_hot_patch("--dry-run", "runa-tuna", usr_ro=False)
         self.assertEqual(dry_result.returncode, 0, dry_result.stderr)
-        self.assertEqual([name for name, _ in dry_calls if name != "findmnt"], [])
+        self.assertEqual(mutating_calls(dry_calls), [])
         self.assertNotIn("[dry-run] pkill", dry_result.stdout)
         self.assertIn("not supervised by default", dry_result.stdout)
+
+    BINARY_COMPONENTS = ("compositor", "shell-gtk", "runa-tuna")
+
+    def assert_target_dirs(self, root_dir, runa_dir, extra_env):
+        result, calls = self.run_hot_patch(*self.BINARY_COMPONENTS, extra_env=extra_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(build_target_dirs(calls), [root_dir, runa_dir])
+        self.assertEqual(install_sources(calls), expected_sources(root_dir, runa_dir))
+
+    def test_cargo_target_dir_is_used_for_build_and_install(self):
+        env = {"CARGO_TARGET_DIR": "/tmp/cargo-out"}
+        self.assert_target_dirs("/tmp/cargo-out", "/tmp/cargo-out/runa", env)
+
+        result, calls = self.run_hot_patch("--dry-run", *self.BINARY_COMPONENTS, extra_env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(mutating_calls(calls), [])
+        self.assertIn("--target-dir /tmp/cargo-out ", result.stdout)
+        self.assertIn("--target-dir /tmp/cargo-out/runa", result.stdout)
+        for source in expected_sources("/tmp/cargo-out", "/tmp/cargo-out/runa"):
+            self.assertIn(f"{source} /usr/bin/", result.stdout)
+
+    def test_tuna_target_dir_takes_precedence(self):
+        self.assert_target_dirs(
+            "/tmp/tuna-out",
+            "/tmp/tuna-out/runa",
+            {"TUNA_TARGET_DIR": "/tmp/tuna-out", "CARGO_TARGET_DIR": "/tmp/cargo-out"},
+        )
+
+    def test_cargo_metadata_target_directory_is_used(self):
+        self.assert_target_dirs(
+            "/tmp/meta-root",
+            "/tmp/meta-runa",
+            {
+                "STUB_METADATA": json.dumps({"target_directory": "/tmp/meta-root"}),
+                "STUB_RUNA_METADATA": json.dumps({"target_directory": "/tmp/meta-runa"}),
+            },
+        )
+        shared = json.dumps({"target_directory": "/tmp/shared"})
+        self.assert_target_dirs(
+            "/tmp/shared", "/tmp/shared/runa", {"STUB_METADATA": shared, "STUB_RUNA_METADATA": shared}
+        )
+
+    def test_unusable_cargo_metadata_falls_back_to_repo_targets(self):
+        valid = json.dumps({"target_directory": "/tmp/ignored"})
+        for env in (
+            {"STUB_METADATA": "not json", "STUB_RUNA_METADATA": "[]"},
+            {"STUB_METADATA": valid, "STUB_RUNA_METADATA": valid, "STUB_METADATA_RC": "101"},
+        ):
+            with self.subTest(env=env):
+                self.assert_target_dirs(str(ROOT / "target"), str(ROOT / "runa" / "target"), env)
 
     def test_component_flag_comma_separated_and_unknown_rejected(self):
         result, calls = self.run_hot_patch("--component", "shell-gtk,schemas", usr_ro=False)
@@ -205,8 +279,7 @@ class TunaHotPatchTests(unittest.TestCase):
             with self.subTest(usr_ro=usr_ro):
                 result, calls = self.run_hot_patch("--dry-run", usr_ro=usr_ro)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                mutating = [name for name, _ in calls if name != "findmnt"]
-                self.assertEqual(mutating, [])
+                self.assertEqual(mutating_calls(calls), [])
                 self.assertIn("cargo build", result.stdout)
                 if usr_ro:
                     self.assertIn("bootc usr-overlay", result.stdout)
@@ -230,7 +303,7 @@ class TunaHotPatchTests(unittest.TestCase):
         names = [name for name, _ in calls]
         self.assertIn("bootc", names)
         self.assertNotIn("pkill", names)
-        cargo_calls = [args for name, args in calls if name == "cargo"]
+        cargo_calls = [args for name, args in calls if name == "cargo" and args[0] == "build"]
         self.assertIn("--release", cargo_calls[0])
         install_calls = [args for name, args in calls if name == "install"]
         self.assertTrue(all("/target/release/" in args[1] for args in install_calls))
