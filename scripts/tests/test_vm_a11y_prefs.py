@@ -64,6 +64,8 @@ class Session:
         self.settings = {name: "false" for name in prefs.BASELINE}
         self.settings.update({"text-scaling-factor": "1.25", "keyboard-focus-visible-timeout": "7",
                               "reduced-motion": "reduce", "enable-animations": "false"})
+        if "read-aloud" in self.settings:
+            self.settings["read-aloud"] = "true"  # the schema's default
         self.original = dict(self.settings)
         self.menu, self.focus, self.lit_at = False, None, 0.0
         self.overview, self.moved_at = False, -10.0
@@ -181,6 +183,7 @@ class Session:
     def rows(self):
         found = [[name, False] for name in FEATURES]
         if self.tuna:
+            found.insert(4, ["Read Aloud", self.settings.get("read-aloud", "true") == "true"])
             found.append(["Color Filter", False])
         found.append(["Accessibility Settings", False])
         if self.broken == "row missing":
