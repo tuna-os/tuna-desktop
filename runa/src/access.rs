@@ -334,6 +334,16 @@ mod tests {
         _one: Box<dyn std::any::Any>,
     }
 
+    impl Drop for Fixture {
+        /// The pause's timer belongs to this thread; no other test may come to run it.
+        fn drop(&mut self) {
+            self.access.end();
+            if let Some(pause) = self.access.pause.take() {
+                pause.remove();
+            }
+        }
+    }
+
     impl Fixture {
         fn new() -> Self {
             // The pause after an answer is a timer of the main context.
