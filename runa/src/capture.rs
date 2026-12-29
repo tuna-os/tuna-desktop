@@ -84,6 +84,48 @@ impl Frozen {
     }
 }
 
+/// What the clipboard receives once the surface has keyboard focus.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CopyShot {
+    Image(Same<ClipboardImage>),
+    File(PathBuf),
+}
+
+/// Which camera and microphone a recording takes, from `org.tuna.shell.screenshot`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sources {
+    /// Plugged-in cameras as `(name, name)`. `"Automatic"` is prepended when shown.
+    pub cameras: Vec<(String, String)>,
+    /// Plugged-in microphones as `(source_name, description)`. `"Default Microphone"` is prepended.
+    pub microphones: Vec<(String, String)>,
+    /// Saved `webcam-device`, empty for `"Automatic"`.
+    pub camera: String,
+    /// Saved `microphone-device`, empty for `"Default Microphone"`.
+    pub microphone: String,
+}
+
+impl Sources {
+    pub fn camera_choices(&self) -> Vec<(String, String)> {
+        let mut all = vec![(String::new(), "Automatic".to_owned())];
+        all.extend(self.cameras.iter().cloned());
+        all
+    }
+
+    pub fn microphone_choices(&self) -> Vec<(String, String)> {
+        let mut all = vec![(String::new(), "Default Microphone".to_owned())];
+        all.extend(self.microphones.iter().cloned());
+        all
+    }
+
+    pub fn chosen<'a>(choices: &'a [(String, String)], saved: &str) -> (&'a str, &'a str) {
+        let found = choices
+            .iter()
+            .find(|(key, _)| key == saved)
+            .or_else(|| choices.first());
+        found.map_or(("", ""), |(k, v)| (k.as_str(), v.as_str()))
+    }
+}
+
 /// What the tool was opened with, until it is closed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tool {
@@ -93,18 +135,24 @@ pub struct Tool {
     pub record: bool,
     /// The surface keeps the keyboard, which the clipboard needs, but shows nothing.
     pub busy: bool,
-    /// A picture for the clipboard, and a number that is another one for each.
-    pub copy: (u32, Option<Same<ClipboardImage>>),
+    /// What goes on the clipboard, and a number that is another one for each.
+    pub copy: (u32, Option<CopyShot>),
+    /// Cameras and microphones plugged in, and which are chosen.
+    pub sources: Sources,
 }
 
 /// What the tool says.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shot {
     Close,
-    /// The picture is on the clipboard, or never will be.
+    /// The picture or recording is on the clipboard, or never will be.
     Copied,
     /// Puts the pointer there on the primary monitor, after a key moved the area.
     Pointer(f64, f64),
+    /// Saves the chosen camera device name (`""` for Automatic).
+    Camera(String),
+    /// Saves the chosen microphone source name (`""` for Default Microphone).
+    Microphone(String),
     /// This part, in points, of a picture that is so big on the screen, with the pointer or
     /// without.
     Area(usize, Rect, (f64, f64), bool),
@@ -216,7 +264,12 @@ pub async fn take(frozen: Same<Frozen>, shot: Shot) -> Option<Taken> {
                 let screen = &frozen.screens.get(i)?.1;
                 cut(&screen.picture(pointer).pixels, area, size)?
             }
-            Shot::Close | Shot::Copied | Shot::Pointer(..) | Shot::Record(..) => return None,
+            Shot::Close
+            | Shot::Copied
+            | Shot::Pointer(..)
+            | Shot::Camera(..)
+            | Shot::Microphone(..)
+            | Shot::Record(..) => return None,
         };
         let file = to_disk.then(|| save(&image)).flatten();
         Some(Taken {

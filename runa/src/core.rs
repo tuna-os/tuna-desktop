@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,7 +30,7 @@ use crate::auth::{Auth, Timers};
 use crate::battery;
 use crate::battery_gauge_rules::Look;
 use crate::blur::Blur;
-use crate::capture::{self, Shot, Taken};
+use crate::capture::{self, CopyShot, Shot, Sources as ShotSources, Taken};
 use crate::clipboard::{self, Clipboard};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
@@ -89,13 +90,15 @@ use crate::switcher::{Follow, Switcher};
 use crate::thunderbolt::{self, Notice, Show, Thunderbolt};
 use crate::tiles::{self, Tiles};
 use crate::tray::{Tray, TrayItem};
+use crate::webcam_bubble::{self, SessionWebcam};
 use crate::welcome::Greeter;
 use crate::welcome_offers::Offer;
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{
     attention, bus_names, captive_portal, default_agent, dialogs, end_session, gradia, keybindings,
-    launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder, strip, tray_switch,
+    launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder, screencast_sources, strip,
+    tray_switch, webcam_camera,
 };
 use tuna_read_aloud::reading::State;
 
@@ -228,6 +231,8 @@ struct Core {
     devices: Option<Rc<Devices>>,
     sharing: Sharing,
     recording: Option<Rc<Recording>>,
+    pending_webcam: Option<SessionWebcam>,
+    webcam_id: u32,
     thunderbolt: Option<Rc<Thunderbolt>>,
     pads: Pads,
     pad_calls: Option<Rc<pad_osd_dbus::Service>>,
@@ -440,6 +445,8 @@ fn run(
         devices: None,
         sharing: Sharing::default(),
         recording: None,
+        pending_webcam: None,
+        webcam_id: 0,
         thunderbolt: None,
         pads: Pads::default(),
         pad_calls: None,
@@ -980,6 +987,12 @@ fn refresh(core: &Shared) {
             recording.stop();
         }
         c.session.recording = recording.seconds();
+    }
+    if c.session.locked || c.session.recording.is_none() {
+        c.pending_webcam = None;
+        c.session.webcam = None;
+    } else if c.session.webcam.is_none() {
+        c.session.webcam = c.pending_webcam.clone();
     }
     if let (Some(screensaver), Some(control)) = (&c.screensaver, &c.control) {
         let locked = (!control.needs_snapshot()).then(|| control.locked());
@@ -1818,7 +1831,11 @@ fn start_recording(core: &Shared) {
             glib::idle_add_local_once(move || refresh(&core));
         }
     };
-    let recording = Recording::new(Rc::new(notify), changed);
+    let finished = {
+        let core = core.clone();
+        move |path: PathBuf| copy_recording(&core, path)
+    };
+    let recording = Recording::new(Rc::new(notify), changed, finished);
     recording.serve();
     core.borrow_mut().recording = Some(Rc::new(recording));
 }
@@ -3866,13 +3883,18 @@ fn open_screenshot(core: &Shared, record: bool) {
     };
     let core = core.clone();
     glib::spawn_future_local(async move {
+        let sources_task = gio::spawn_blocking(discover_sources);
         let frozen = capture::freeze(bus).await;
+        let mut sources = sources_task.await.unwrap_or_default();
+        sources.camera = shot_setting(screencast_sources::CAMERA_KEY);
+        sources.microphone = shot_setting(screencast_sources::MICROPHONE_KEY);
         {
             let c = &mut *core.borrow_mut();
             c.freezing = false;
             let shot = &mut c.session.shot;
             shot.records = screencast_recorder::supported();
             shot.record = record && shot.records;
+            shot.sources = sources;
             c.session.shot.open = frozen.filter(|_| !c.session.locked).map(Same::new);
         }
         refresh(&core);
@@ -3880,14 +3902,27 @@ fn open_screenshot(core: &Shared, record: bool) {
 }
 
 fn screenshot(core: &Shared, shot: Shot) {
-    let (open, locked) = {
-        let c = &mut *core.borrow_mut();
-        if let Shot::Pointer(x, y) = shot {
-            if let Some(control) = &mut c.control {
-                let _ = control.move_screenshot_pointer(x, y);
+    match &shot {
+        Shot::Pointer(x, y) => {
+            if let Some(control) = &mut core.borrow_mut().control {
+                let _ = control.move_screenshot_pointer(*x, *y);
             }
             return;
         }
+        Shot::Camera(device) => {
+            save_shot_setting(screencast_sources::CAMERA_KEY, device);
+            core.borrow_mut().session.shot.sources.camera = device.clone();
+            return refresh(core);
+        }
+        Shot::Microphone(device) => {
+            save_shot_setting(screencast_sources::MICROPHONE_KEY, device);
+            core.borrow_mut().session.shot.sources.microphone = device.clone();
+            return refresh(core);
+        }
+        _ => {}
+    }
+    let (open, locked) = {
+        let c = &mut *core.borrow_mut();
         c.session.shot.busy = false;
         (c.session.shot.open.take(), c.session.locked)
     };
@@ -3896,8 +3931,9 @@ fn screenshot(core: &Shared, shot: Shot) {
         && !matches!(shot, Shot::Close | Shot::Copied)
     {
         if let Shot::Record(area, pointer, microphone, webcam) = shot {
+            let monitor = monitor_of(&frozen, area);
             refresh(core);
-            return record(core, area, pointer, microphone, webcam);
+            return record(core, area, pointer, microphone, webcam, monitor);
         }
         hold(core);
         let core = core.clone();
@@ -3908,25 +3944,124 @@ fn screenshot(core: &Shared, shot: Shot) {
     refresh(core);
 }
 
+fn discover_sources() -> ShotSources {
+    let cameras = webcam_camera::cameras()
+        .into_iter()
+        .map(|(_, name)| (name.clone(), name))
+        .collect();
+    ShotSources {
+        cameras,
+        microphones: screencast_sources::list_microphones(),
+        ..Default::default()
+    }
+}
+
+fn monitor_of(frozen: &capture::Frozen, area: Area) -> (Option<String>, (i32, i32), (i32, i32)) {
+    let found = frozen.screens.iter().find(|(o, _)| {
+        let r = o.rect;
+        let (x, y) = (r.x as i32, r.y as i32);
+        (x..x + r.w as i32).contains(&area.0) && (y..y + r.h as i32).contains(&area.1)
+    });
+    found.map_or((None, (0, 0), (area.2, area.3)), |(o, _)| {
+        (
+            Some(o.name.clone()),
+            (o.rect.x as i32, o.rect.y as i32),
+            (o.rect.w as i32, o.rect.h as i32),
+        )
+    })
+}
+
 /// Records a part of the desktop, unless the session is locked first.
-fn record(core: &Shared, area: Area, pointer: bool, microphone: bool, _webcam: bool) {
-    let recording = core.borrow().recording.clone();
+fn record(
+    core: &Shared,
+    area: Area,
+    pointer: bool,
+    microphone: bool,
+    webcam: bool,
+    monitor: (Option<String>, (i32, i32), (i32, i32)),
+) {
+    let (recording, mic) = {
+        let c = core.borrow();
+        (
+            c.recording.clone(),
+            microphone.then(|| chosen_microphone(&c.session.shot.sources)),
+        )
+    };
+    let saves = crate::lockdown::read().entry_visibility().save_to_disk;
+    let webcam_session =
+        if webcam && saves && screencast_recorder::supported() && !webcam_bubble::camera_disabled()
+        {
+            let wanted = shot_setting(screencast_sources::CAMERA_KEY);
+            let cameras = webcam_camera::cameras();
+            webcam_camera::device(&cameras, &wanted).map(|device| {
+                let mut c = core.borrow_mut();
+                c.webcam_id = c.webcam_id.wrapping_add(1).max(1);
+                SessionWebcam {
+                    id: c.webcam_id,
+                    device,
+                    area,
+                    monitor_name: monitor.0,
+                    monitor_origin: monitor.1,
+                    monitor_size: monitor.2,
+                }
+            })
+        } else {
+            None
+        };
+    core.borrow_mut().pending_webcam = webcam_session;
     if let Some(recording) = recording {
-        recording.set_microphone(microphone.then(chosen_microphone));
+        recording.set_microphone(mic);
         let core = core.clone();
         recording.begin(area, pointer, move || locked(&core.borrow()) == Some(false));
     }
 }
 
-/// The source GNOME Settings' Screenshot page or the GTK shell's tool chose, empty for the default.
-fn chosen_microphone() -> String {
-    settings("org.tuna.shell.screenshot")
-        .filter(|s| {
-            s.settings_schema()
-                .is_some_and(|schema| schema.has_key("microphone-device"))
+/// Puts `path` onto `session.shot.copy` when the file is non-empty and the session is unlocked.
+fn prepare_recording_copy(session: &mut Session, path: PathBuf) -> bool {
+    if session.locked || !std::fs::metadata(&path).is_ok_and(|file| file.len() > 0) {
+        return false;
+    }
+    let copy = &mut session.shot.copy;
+    *copy = (copy.0.wrapping_add(1), Some(CopyShot::File(path)));
+    true
+}
+
+/// Put a finished recording on the clipboard as a file, if it wrote anything and we are unlocked.
+fn copy_recording(core: &Shared, path: PathBuf) {
+    if !prepare_recording_copy(&mut core.borrow_mut().session, path) {
+        return;
+    }
+    hold(core);
+    refresh(core);
+}
+
+fn shot_settings() -> Option<gio::Settings> {
+    settings(screencast_sources::SCHEMA).filter(|s| {
+        s.settings_schema().is_some_and(|schema| {
+            schema.has_key(screencast_sources::CAMERA_KEY)
+                && schema.has_key(screencast_sources::MICROPHONE_KEY)
         })
-        .map(|s| s.string("microphone-device").into())
+    })
+}
+
+fn shot_setting(key: &str) -> String {
+    shot_settings()
+        .map(|s| s.string(key).into())
         .unwrap_or_default()
+}
+
+fn save_shot_setting(key: &str, value: &str) {
+    if let Some(s) = shot_settings() {
+        report(s.set_string(key, value));
+    }
+}
+
+/// The source GNOME Settings' Screenshot page or the tool chose, empty when the default applies.
+fn chosen_microphone(sources: &ShotSources) -> String {
+    let saved = shot_setting(screencast_sources::MICROPHONE_KEY);
+    ShotSources::chosen(&sources.microphone_choices(), &saved)
+        .0
+        .to_owned()
 }
 
 /// Keeps the keyboard for the clipboard, but not for long.
@@ -3964,7 +4099,10 @@ fn taken(core: &Shared, taken: Option<Taken>) {
         if let Some(image) = image {
             c.session.shot.busy = true;
             let copy = &mut c.session.shot.copy;
-            *copy = (copy.0.wrapping_add(1), Some(Same::new(image)));
+            *copy = (
+                copy.0.wrapping_add(1),
+                Some(CopyShot::Image(Same::new(image))),
+            );
         }
         gradia::post_saved(
             &c.own,
@@ -4353,5 +4491,29 @@ mod tests {
                 unlock
             ]
         );
+    }
+
+    #[test]
+    fn recording_copy_requires_non_empty_file_and_unlocked_session() {
+        let mut session = Session::default();
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.webm");
+        assert!(!prepare_recording_copy(&mut session, missing));
+        assert!(session.shot.copy.1.is_none());
+
+        let empty = dir.path().join("empty.webm");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!prepare_recording_copy(&mut session, empty));
+        assert!(session.shot.copy.1.is_none());
+
+        let video = dir.path().join("recording.webm");
+        std::fs::write(&video, b"webm-data").unwrap();
+        session.locked = true;
+        assert!(!prepare_recording_copy(&mut session, video.clone()));
+        assert!(session.shot.copy.1.is_none());
+
+        session.locked = false;
+        assert!(prepare_recording_copy(&mut session, video.clone()));
+        assert_eq!(session.shot.copy.1, Some(CopyShot::File(video)));
     }
 }

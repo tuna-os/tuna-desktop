@@ -3,10 +3,11 @@
 #
 # Usage: runa/recording GTK_BIN_DIR RUNA_BINARY
 #
-# That nothing is recorded without the red button in the top bar, that the button, the shortcut and
-# the lock each end it with a whole file, and that lockdown and other programs get none. Needs
-# gst-launch-1.0 with pipewiresrc, wireplumber and ffmpeg. Takes a minute. With KEEP=PREFIX the
-# recordings and pictures stay.
+# That nothing is recorded without the red button in the top bar, that Show Webcam, Record
+# Microphone and the sources card open and pick defaults, that the button, the shortcut and
+# the lock each end a recording with a whole file, that the finished file goes on the clipboard,
+# and that lockdown and other programs get none. Needs gst-launch-1.0 with pipewiresrc, wireplumber
+# and ffmpeg. Takes a minute. With KEEP=PREFIX the recordings and pictures stay.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 for tool in gst-launch-1.0 pipewire wireplumber ffmpeg ffprobe; do
@@ -74,10 +75,93 @@ whole() {
     echo "ok: the red button is in its first and last picture"
 }
 
+# Confirms the finished recording is on the Wayland clipboard as both text/uri-list and
+# x-special/gnome-copied-files.
+copied() {
+    local expected
+    expected="file://$(realpath "$1")"
+    agent run "$python" - "$expected" <<'PY' || fail "the finished recording was not copied to the clipboard"
+import sys, gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GLib, Gtk
+
+expected_uri = sys.argv[1]
+loop = GLib.MainLoop()
+win = Gtk.Window(title="Clipboard Check")
+win.set_default_size(64, 64)
+done = [False]
+reading = [False]
+
+def fail(msg):
+    sys.stderr.write(msg + "\n")
+    sys.exit(1)
+
+def check_clipboard():
+    if reading[0]:
+        return False
+    cb = win.get_display().get_clipboard()
+    fmts = set(cb.get_formats().get_mime_types())
+    if not {"text/uri-list", "x-special/gnome-copied-files"}.issubset(fmts):
+        return True
+    reading[0] = True
+    def read_next(remaining, results):
+        if not remaining:
+            uri_list = results["text/uri-list"].decode().strip()
+            gnome = results["x-special/gnome-copied-files"].decode().strip()
+            if uri_list != expected_uri or gnome != f"copy\n{expected_uri}":
+                fail(f"clipboard mismatch: {uri_list!r} / {gnome!r} vs {expected_uri!r}")
+            done[0] = True
+            loop.quit()
+            return
+        mime = remaining[0]
+        def on_read(_cb, res):
+            try:
+                stream, _ = cb.read_finish(res)
+            except Exception:
+                stream = None
+            if not stream:
+                reading[0] = False
+                GLib.timeout_add(100, check_clipboard)
+                return
+            def on_bytes(s, bres):
+                results[mime] = s.read_bytes_finish(bres).get_data()
+                read_next(remaining[1:], results)
+            stream.read_bytes_async(4096, GLib.PRIORITY_DEFAULT, None, on_bytes)
+        cb.read_async([mime], GLib.PRIORITY_DEFAULT, None, on_read)
+    read_next(["text/uri-list", "x-special/gnome-copied-files"], {})
+    return False
+
+win.connect("notify::is-active", lambda *_: win.is_active() and GLib.timeout_add(50, check_clipboard))
+GLib.timeout_add(5000, lambda: (loop.quit(), False)[1])
+win.present()
+loop.run()
+if not done[0]:
+    fail("clipboard missing text/uri-list or x-special/gnome-copied-files")
+PY
+    echo "ok: the finished recording is on the clipboard"
+}
+
 agent start --bin-dir "$bins" >/dev/null
 videos=$(agent run printenv HOME)/Videos
 check "the bar has its buttons" shows 'button "Activities"'
 hides "$BUTTON" || fail "a red button with nothing recorded"
+
+agent key ctrl+shift+alt+r >/dev/null
+check "the shortcut opens the tool" shows 'button "Capture"'
+agent key b >/dev/null
+check "Show Webcam opens the sources card" shows 'button "Camera: Automatic"'
+agent click "button:Camera: Automatic" >/dev/null
+agent key Escape >/dev/null
+shows 'button "Capture"' || fail "Escape from the source menu closed the tool"
+agent key m >/dev/null
+check "Record Microphone adds its chooser" shows 'button "Microphone: Default Microphone"'
+agent key b >/dev/null
+hides 'button "Camera: Automatic"' || fail "turning Show Webcam off kept the camera row"
+agent key m >/dev/null
+hides 'button "Microphone: Default Microphone"' || fail "turning Record Microphone off kept the microphone row"
+agent key Escape >/dev/null
+check "Escape closes the tool" hides 'button "Capture"'
 
 begin
 sleep 2.5
@@ -87,6 +171,7 @@ check "with a file" count 1
 idle || fail "it still records"
 whole
 check "which a notification says" shows "Screencast Recorded"
+copied "$(newest)"
 
 begin
 sleep 1.5

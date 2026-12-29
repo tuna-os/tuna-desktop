@@ -82,6 +82,8 @@ mod shared {
     pub mod rfkill;
     pub mod run_completion;
     pub mod screencast_recorder;
+    #[path = "screencast_sources/devices.rs"]
+    pub mod screencast_sources;
     pub mod screensaver;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
@@ -109,6 +111,8 @@ mod shared {
     pub mod updates;
     pub mod user_switch;
     pub mod weather;
+    #[path = "webcam_bubble/camera.rs"]
+    pub mod webcam_camera;
     pub mod welcome_offers;
     pub mod welcome_rules;
     pub mod wellbeing;
@@ -132,12 +136,13 @@ use shared::{
     location, lock_curtain_rules, logic, magnifier_sync, malcontent, malcontent_usage,
     monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram, pad_osd_dbus, printers,
     privacy, privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
-    screenshot_screens, screenshot_selection, share_service, shell_callers, shell_dbus,
-    shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_choices, strip_focus_mode,
-    strip_minimap_layout, strip_position, strip_view, switcheroo, system_actions, thunderbolt,
-    tray_identity, tray_switch, uninstall, updates, user_switch, weather, welcome_offers,
-    welcome_rules, wellbeing, window_attention, workspace_names, ws_grid, wwan,
+    removable_media, rfkill, run_completion, screencast_recorder, screencast_sources, screensaver,
+    screenshot_rules, screenshot_screens, screenshot_selection, share_service, shell_callers,
+    shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_choices,
+    strip_focus_mode, strip_minimap_layout, strip_position, strip_view, switcheroo, system_actions,
+    thunderbolt, tray_identity, tray_switch, uninstall, updates, user_switch, weather,
+    webcam_camera, welcome_offers, welcome_rules, wellbeing, window_attention, workspace_names,
+    ws_grid, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -344,6 +349,7 @@ mod tokens;
 mod tray;
 mod tray_view;
 mod turning;
+mod webcam_bubble;
 mod welcome;
 /// The one function `screencast_recorder` needs from the GTK shell's `wall_clock.rs`.
 mod wall_clock {

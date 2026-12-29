@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use adw::icon::symbolic;
 use adw::shell;
+use gio::prelude::*;
 use rune::edit::{Key, KeyEvent};
 use rune::*;
 
-use crate::capture::{Frozen, Shot};
+use crate::capture::{CopyShot, Frozen, Shot, Sources};
 use crate::recording;
 use crate::screenshot_rules::{Grab, HANDLE, drag, hit, initially_selected};
 use crate::screenshot_screens::{layout, neighbour, selected_on_open, window_neighbour};
@@ -27,6 +28,11 @@ const PANEL_BOTTOM: f32 = 59.0;
 /// The big buttons for what to take.
 const TYPE: (f32, f32) = (89.0, 76.0);
 const CLOSE: f32 = 48.0;
+/// Each row of the recording sources card, and its top/bottom padding and gap above the panel.
+const SOURCES_ROW: f32 = 48.0;
+const SOURCES_PAD_Y: f32 = 6.0;
+const SOURCES_GAP: f32 = 26.0;
+const SOURCE_CHOICE_H: f32 = 36.0;
 /// How many monitors can show the tool.
 pub const MONITORS: usize = 8;
 /// What the big button is filled with when it records.
@@ -137,6 +143,13 @@ struct Look {
     webcam: bool,
 }
 
+/// Which source picker dropdown is open in recording mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Source {
+    Camera,
+    Microphone,
+}
+
 /// The tool on the primary monitor, which has the keyboard.
 pub struct Tool {
     session: Arc<Session>,
@@ -150,10 +163,11 @@ pub struct Tool {
     name: Option<String>,
     grab: Option<(Grab, Rect)>,
     others: Vec<OverlayHandle<Other>>,
-    /// The number of the picture that was copied last, and one that waits for the keyboard.
+    /// The number of the picture or recording copied last, and one waiting for the keyboard.
     copied: u32,
-    waiting: Option<Same<ClipboardImage>>,
+    waiting: Option<CopyShot>,
     focused: bool,
+    picker: Option<Source>,
 }
 
 impl Tool {
@@ -171,6 +185,7 @@ impl Tool {
             copied: 0,
             waiting: None,
             focused: false,
+            picker: None,
         }
     }
 
@@ -213,14 +228,29 @@ impl Tool {
         if !self.focused {
             return;
         }
-        if let Some(image) = self.waiting.take() {
-            let content = ClipboardContent::default().with_image((*image).clone());
-            tx.copy_rich_then(content, |t: &mut Self, done, _| {
-                if let Err(e) = done {
-                    eprintln!("runa-tuna: the screenshot was not copied: {e}");
-                }
-                t.ask(Shot::Copied);
-            });
+        match self.waiting.take() {
+            Some(CopyShot::Image(image)) => {
+                let content = ClipboardContent::default().with_image((*image).clone());
+                tx.copy_rich_then(content, |t: &mut Self, done, _| {
+                    if let Err(e) = done {
+                        eprintln!("runa-tuna: the screenshot was not copied: {e}");
+                    }
+                    t.ask(Shot::Copied);
+                });
+            }
+            Some(CopyShot::File(path)) => {
+                let gnome = format!("copy\n{}", gio::File::for_path(&path).uri()).into_bytes();
+                let offer = ClipboardOffer::new()
+                    .files([path])
+                    .mime("x-special/gnome-copied-files", gnome);
+                tx.copy_formats_then(offer, |t: &mut Self, done, _| {
+                    if let Err(e) = done {
+                        eprintln!("runa-tuna: the recording was not copied: {e}");
+                    }
+                    t.ask(Shot::Copied);
+                });
+            }
+            None => {}
         }
     }
 
@@ -239,6 +269,7 @@ impl Tool {
         self.area = self.area.filter(fits).or(Some(initial_selection(w, h)));
         self.keys = None;
         self.grab = None;
+        self.picker = None;
     }
 
     /// Lets the other monitors follow.
@@ -264,6 +295,9 @@ impl Tool {
     /// Switches between pictures and recordings. A window alone can't be recorded.
     fn record(&mut self, on: bool) {
         self.look.record = on && self.session.shot.records;
+        if !self.look.record {
+            self.picker = None;
+        }
         if self.look.record && self.look.mode == Mode::Window {
             self.look.mode = Mode::Area;
         }
@@ -278,6 +312,9 @@ impl Tool {
     fn microphone(&mut self) {
         if self.look.record {
             self.look.microphone = !self.look.microphone;
+            if !self.look.microphone && self.picker == Some(Source::Microphone) {
+                self.picker = None;
+            }
             self.tell();
         }
     }
@@ -285,7 +322,29 @@ impl Tool {
     fn webcam(&mut self) {
         if self.look.record {
             self.look.webcam = !self.look.webcam;
+            if !self.look.webcam && self.picker == Some(Source::Camera) {
+                self.picker = None;
+            }
             self.tell();
+        }
+    }
+
+    fn toggle_picker(&mut self, source: Source) {
+        self.picker = (self.picker != Some(source)).then_some(source);
+    }
+
+    fn pick_source(&mut self, source: Source, value: String) {
+        self.picker = None;
+        let sources = &mut Arc::make_mut(&mut self.session).shot.sources;
+        match source {
+            Source::Camera => {
+                sources.camera = value.clone();
+                self.ask(Shot::Camera(value));
+            }
+            Source::Microphone => {
+                sources.microphone = value.clone();
+                self.ask(Shot::Microphone(value));
+            }
         }
     }
 
@@ -360,10 +419,12 @@ impl Tool {
         let press = (f64::from(d.start_x), f64::from(d.start_y));
         match (self.look.mode, d.phase) {
             (Mode::Screen, Phase::Down) => {
+                self.picker = None;
                 let primary = self.look.open.as_ref().map(|f| f.primary());
                 return self.choose(primary.unwrap_or(0));
             }
             (Mode::Area, Phase::Down) => {
+                self.picker = None;
                 let (x, y) = press;
                 let new = Rect {
                     x,
@@ -431,7 +492,11 @@ impl Tool {
             return false;
         };
         match binding {
-            Binding::Close => self.ask(Shot::Close),
+            Binding::Close => {
+                if self.picker.take().is_none() {
+                    self.ask(Shot::Close);
+                }
+            }
             Binding::Capture => self.capture(),
             Binding::Mode(mode) => self.mode(mode),
             Binding::Record => self.record(!self.look.record),
@@ -721,6 +786,12 @@ fn panel(t: &Tool) -> El {
         .child(side(kinds))
         .child(capture)
         .child(end);
+    let types_row = row().gap(12.0).children(types);
+    let types_row = if recording {
+        types_row.w_full().justify_center()
+    } else {
+        types_row
+    };
     let panel = col()
         .key("screenshot-panel")
         .role("toolbar")
@@ -734,7 +805,7 @@ fn panel(t: &Tool) -> El {
         .radius(32.0)
         .fill(dark)
         .border(shell::pick(1.0, 2.0), shell::tint(shell::pick(0.02, 0.4)))
-        .child(row().w_full().justify_center().gap(12.0).children(types))
+        .child(types_row)
         .child(bottom);
     // Over the picture of the screen, which this window draws itself.
     match shell::glass().screenshot {
@@ -852,16 +923,188 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
         true => close.border(2.0, shell::tint(0.4)),
         false => close,
     };
-    el().key("screenshot")
+    let mut root = el()
+        .key("screenshot")
         .role("dialog")
         .label(tr_or("Screen Capture", "Screenshot"))
         .size(size.0, size.1)
         .focusable(true)
         .on_key_preview(|t: &mut Tool, key, _| t.key(key))
         .child(canvas)
-        .children(windows)
-        .child(panel(t).absolute(at.0, at.1))
-        .child(close)
+        .children(windows);
+    if let Some((card, menu)) = sources_card(t, at, panel_w) {
+        root = root.child(card);
+        if let Some(menu) = menu {
+            root = root.child(menu);
+        }
+    }
+    root.child(panel(t).absolute(at.0, at.1)).child(close)
+}
+
+fn source_row(key: &str, label: &str, icon: &str, chosen: &str, open: bool, source: Source) -> El {
+    let e = row()
+        .key(key.to_owned())
+        .role("button")
+        .label(format!("{label}: {chosen}"))
+        .focusable(true)
+        .w_full()
+        .h(SOURCES_ROW)
+        .px(8.0)
+        .gap(8.0)
+        .radius(12.0)
+        .items_center()
+        .hover_fill(shell::tint(0.08))
+        .child(symbolic(icon, 16.0, Color::WHITE))
+        .child(shell::line(chosen, shell::body()).grow(1.0).a11y_hidden())
+        .child(symbolic("pan-down-symbolic", 16.0, Color::WHITE))
+        .on_press(move |t: &mut Tool| t.toggle_picker(source));
+    shell::outlined_if(open, e)
+}
+
+fn sources_menu(
+    source: Source,
+    choices: &[(String, String)],
+    saved: &str,
+    card_at: (f32, f32),
+    panel_w: f32,
+) -> El {
+    let (selected_key, _) = Sources::chosen(choices, saved);
+    let prefix = match source {
+        Source::Camera => "camera",
+        Source::Microphone => "microphone",
+    };
+    let dark = Color::srgb(shell::pick(0x2e2e33, 0x000000));
+    let items: Vec<El> = choices
+        .iter()
+        .enumerate()
+        .map(|(i, (value, label))| {
+            let active = value == selected_key;
+            let value = value.clone();
+            let check = if active {
+                symbolic("object-select-symbolic", 16.0, Color::WHITE)
+            } else {
+                el().size(16.0, 16.0)
+            };
+            row()
+                .key(format!("{prefix}-choice-{i}"))
+                .role("menuitem")
+                .label(label.clone())
+                .focusable(true)
+                .w_full()
+                .h(SOURCE_CHOICE_H)
+                .px(8.0)
+                .gap(8.0)
+                .radius(10.0)
+                .items_center()
+                .hover_fill(shell::tint(0.1))
+                .child(check)
+                .child(shell::line(label, shell::body()).grow(1.0))
+                .on_press(move |t: &mut Tool| t.pick_source(source, value.clone()))
+        })
+        .collect();
+    let menu_h = (choices.len() as f32 * SOURCE_CHOICE_H + 12.0).min(240.0);
+    let menu_y = (card_at.1 - menu_h - 6.0).max(12.0);
+    let menu_w = panel_w - 24.0;
+    let menu = col()
+        .key("sources-menu")
+        .role("menu")
+        .hit()
+        .w(menu_w)
+        .max_h(240.0)
+        .padding(6.0)
+        .radius(16.0)
+        .fill(dark)
+        .border(shell::pick(1.0, 2.0), shell::tint(shell::pick(0.08, 0.4)))
+        .box_shadow(Shadow {
+            y: 4.0,
+            blur: 16.0,
+            color: black(0.3),
+            ..Shadow::default()
+        })
+        .children(items)
+        .absolute(card_at.0 + 12.0, menu_y);
+    match shell::glass().screenshot {
+        Some((color, radius)) => menu
+            .radius(radius.min(16.0))
+            .fill(color)
+            .backdrop_blur(24.0),
+        None => menu,
+    }
+}
+
+fn sources_card(t: &Tool, panel_at: (f32, f32), panel_w: f32) -> Option<(El, Option<El>)> {
+    if !t.look.record {
+        return None;
+    }
+    let sources = &t.session.shot.sources;
+    let mut rows = Vec::new();
+    if t.look.webcam {
+        let choices = sources.camera_choices();
+        let (_, shown) = Sources::chosen(&choices, &sources.camera);
+        rows.push(source_row(
+            "choose-camera",
+            "Camera",
+            "camera-web-symbolic",
+            shown,
+            t.picker == Some(Source::Camera),
+            Source::Camera,
+        ));
+    }
+    if t.look.microphone {
+        let choices = sources.microphone_choices();
+        let (_, shown) = Sources::chosen(&choices, &sources.microphone);
+        rows.push(source_row(
+            "choose-microphone",
+            &tr("Microphone"),
+            "audio-input-microphone-symbolic",
+            shown,
+            t.picker == Some(Source::Microphone),
+            Source::Microphone,
+        ));
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let height = rows.len() as f32 * SOURCES_ROW + 2.0 * SOURCES_PAD_Y;
+    let card_at = (panel_at.0, panel_at.1 - height - SOURCES_GAP);
+    let dark = Color::srgb(shell::pick(0x2e2e33, 0x000000));
+    let card = col()
+        .key("sources-card")
+        .role("group")
+        .label("Recording Sources")
+        .hit()
+        .size(panel_w, height)
+        .px(12.0)
+        .py(SOURCES_PAD_Y)
+        .radius(24.0)
+        .fill(dark)
+        .border(shell::pick(1.0, 2.0), shell::tint(shell::pick(0.02, 0.4)))
+        .children(rows)
+        .absolute(card_at.0, card_at.1);
+    let card = match shell::glass().screenshot {
+        Some((color, radius)) => card
+            .radius(radius.min(24.0))
+            .fill(color)
+            .backdrop_blur(24.0),
+        None => card,
+    };
+    let menu = t.picker.map(|source| match source {
+        Source::Camera => sources_menu(
+            source,
+            &sources.camera_choices(),
+            &sources.camera,
+            card_at,
+            panel_w,
+        ),
+        Source::Microphone => sources_menu(
+            source,
+            &sources.microphone_choices(),
+            &sources.microphone,
+            card_at,
+            panel_w,
+        ),
+    });
+    Some((card, menu))
 }
 
 pub fn other(o: &Other, _: &mut Cx<Other>) -> El {
