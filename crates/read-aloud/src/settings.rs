@@ -11,8 +11,8 @@ pub const READ_NOTIFICATIONS: &str = "read-notifications";
 pub const READ_CLIPBOARD: &str = "read-clipboard";
 pub const QUICK_SETTINGS_TOGGLE: &str = "quick-settings-toggle";
 
-pub const MIN_RATE: f64 = 0.5;
-pub const MAX_RATE: f64 = 3.0;
+pub const MIN_RATE: f64 = 0.1;
+pub const MAX_RATE: f64 = 10.0;
 pub const RATE_STEP: f64 = 0.25;
 
 pub fn open() -> Option<gio::Settings> {
@@ -106,6 +106,14 @@ mod tests {
             ..Preferences::default()
         };
         assert_eq!(own.or_spiel_default(spiel).voice, "en-us");
+    }
+
+    #[test]
+    fn the_rate_range_is_spiels_and_the_schemas() {
+        let schema = include_str!("../../../share/glib-2.0/schemas/org.tuna.speech.gschema.xml");
+        let rate = schema.split(r#"<key name="rate""#).nth(1).unwrap();
+        assert!(rate.contains(&format!(r#"<range min="{MIN_RATE}" max="{MAX_RATE:.1}"/>"#)));
+        assert_eq!((MIN_RATE, MAX_RATE), (0.1, 10.0));
     }
 
     #[test]
