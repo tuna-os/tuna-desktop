@@ -71,3 +71,5 @@ glib-build-tools = "0.22"
 
 [dev-dependencies]
 tempfile = "3"
+# Real pointer input for the GTK gesture tests, under a private X server.
+x11rb = { version = "=0.14.0", features = ["xtest"] }

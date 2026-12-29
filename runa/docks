@@ -68,8 +68,8 @@ both() { says outputs HEADLESS-1:1280:800 HEADLESS-2:1600:900; }
 # has NUMBER [EDGE]: monitor NUMBER has a dock at the bottom or the left. There the desktop has the
 # background's one colour otherwise.
 has() {
-    timeout 4 grim -o "HEADLESS-$1" "$dir/$1.png" 2>/dev/null &&
-        python3 - "$dir/$1.png" "${2:-bottom}" <<'EOF'
+    timeout 4 grim -o "HEADLESS-$1" "$dir/$1.png" 2>/dev/null || return 2
+    python3 - "$dir/$1.png" "${2:-bottom}" <<'EOF'
 import sys
 from PIL import Image
 image = Image.open(sys.argv[1]).convert("RGB")
@@ -81,7 +81,7 @@ part = image.crop(middle)
 sys.exit(part.width * part.height - part.tobytes().count(bytes((0, 0x3A, 0x87))) < 1000)
 EOF
 }
-hasnt() { ! has "$@"; }
+hasnt() { local said=0; has "$@" || said=$?; [ "$said" = 1 ]; }
 # room NUMBER Y: windows on monitor NUMBER have room down to Y. Sway keeps the bar where it was once
 # its monitor is back, so what is above isn't asked.
 room() {
@@ -113,7 +113,8 @@ click() {
 # differs NUMBER X Y: monitor NUMBER isn't as `plain` left it around this point.
 plain() { grim -o "HEADLESS-$1" "$dir/plain.png"; }
 differs() {
-    timeout 4 grim -o "HEADLESS-$1" "$dir/$1.png" && python3 - "$dir" "$@" <<'EOF'
+    timeout 4 grim -o "HEADLESS-$1" "$dir/$1.png" || return 2
+    python3 - "$dir" "$@" <<'EOF'
 import sys
 from PIL import Image, ImageChops
 folder, number, x, y = sys.argv[1], *sys.argv[2:]
@@ -123,6 +124,7 @@ parts = [Image.open(f"{folder}/{name}.png").convert("RGB").crop((x - 40, y - 20,
 sys.exit(ImageChops.difference(*parts).getbbox() is None)
 EOF
 }
+same() { local said=0; differs "$@" || said=$?; [ "$said" = 1 ]; }
 
 says mouse
 both
@@ -165,7 +167,7 @@ plain 2
 click 2012 850 button3
 check "an app's menu opens at the dock of the second monitor" differs 2 732 770
 click 1500 300
-check "a click elsewhere closes it" eval '! differs 2 732 770'
+check "a click elsewhere closes it" same 2 732 770
 click 2012 850
 check "a click there starts the app" test -e "$dir/started"
 
