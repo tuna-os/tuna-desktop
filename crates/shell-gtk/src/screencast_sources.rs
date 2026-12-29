@@ -3,36 +3,18 @@
 //! kept in `org.tuna.shell.screenshot`.
 
 use std::cell::{Cell, RefCell};
-use std::process::Command;
 use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk4::gio;
 use gtk4::prelude::*;
 
-const SCHEMA: &str = "org.tuna.shell.screenshot";
-const CAMERA_KEY: &str = "webcam-device";
-const MICROPHONE_KEY: &str = "microphone-device";
+mod devices;
+
+use devices::{list_microphones, Choice, CAMERA_KEY, MICROPHONE_KEY, SCHEMA};
+
 /// The height of one row of the card.
 const ROW: i32 = 48;
-
-/// A choice: what is saved and passed on, and what is shown. The first of
-/// each list is saved as nothing: leave it to the system.
-type Choice = (String, String);
-
-/// The microphones of `pactl -f json list sources`: every source that is not
-/// the monitor of an output.
-fn microphones(listing: &[u8]) -> Vec<Choice> {
-    let sources: Vec<serde_json::Value> = serde_json::from_slice(listing).unwrap_or_default();
-    sources
-        .iter()
-        .filter_map(|source| {
-            let name = source["name"].as_str()?;
-            let shown = source["description"].as_str().unwrap_or(name);
-            (!name.ends_with(".monitor")).then(|| (name.to_owned(), shown.to_owned()))
-        })
-        .collect()
-}
 
 fn settings() -> Option<gio::Settings> {
     gio::SettingsSchemaSource::default()
@@ -141,14 +123,8 @@ impl Sources {
             .map(|(_, name)| (name.clone(), name))
             .collect();
         self.camera.fill("Automatic", cameras);
-        let listing = Command::new("pactl")
-            .args(["-f", "json", "list", "sources"])
-            .output()
-            .map(|out| out.stdout)
-            .map_err(|e| eprintln!("tuna-shell-gtk: microphones were not listed: {e}"))
-            .unwrap_or_default();
         self.microphone
-            .fill("Default Microphone", microphones(&listing));
+            .fill("Default Microphone", list_microphones());
     }
 
     /// Show a row for each source that is turned on. Returns the card's
@@ -173,23 +149,5 @@ impl Sources {
     /// The microphone's source name, empty for the default one.
     pub fn microphone(&self) -> String {
         self.microphone.chosen()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn output_monitors_are_not_microphones() {
-        let listing = br#"[
-            {"name": "alsa_output.pci.monitor", "description": "Monitor of Speakers"},
-            {"name": "alsa_input.usb", "description": "Insta360 Link 2C"}
-        ]"#;
-        assert_eq!(
-            microphones(listing),
-            [("alsa_input.usb".to_owned(), "Insta360 Link 2C".to_owned())]
-        );
-        assert!(microphones(b"not json").is_empty());
     }
 }

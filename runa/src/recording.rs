@@ -6,6 +6,7 @@
 //! when the bar says that the button is on the screen ([`Recording::shown`]).
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -34,21 +35,31 @@ struct Waiting {
 pub struct Recording {
     recorder: Rc<Recorder>,
     waiting: Rc<RefCell<Option<Waiting>>>,
+    /// The timer of what was asked for while the tool is still on the screen.
+    asking: Rc<RefCell<Option<glib::SourceId>>>,
     asked: Rc<Cell<u32>>,
     notify: Notify,
     changed: Rc<dyn Fn()>,
     since: Rc<Cell<Option<Instant>>>,
+    last_path: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl Recording {
-    /// `changed` is called when a recording begins, on every second of it, and when it is over.
-    pub fn new(notify: Notify, changed: impl Fn() + Clone + 'static) -> Self {
+    /// `changed` is called when a recording begins, on every second of it, and when it is over;
+    /// `finished` receives the recorded file's path once the file has been written.
+    pub fn new(
+        notify: Notify,
+        changed: impl Fn() + Clone + 'static,
+        finished: impl Fn(PathBuf) + 'static,
+    ) -> Self {
         let recorder = Recorder::new(notify.clone());
         // Counts up with each recording, so that the clock of an earlier one stops.
         let (since, count) = (Rc::<Cell<_>>::default(), Rc::new(Cell::new(0u32)));
+        let last_path: Rc<RefCell<Option<PathBuf>>> = Rc::default();
         let told: Rc<dyn Fn()> = Rc::new(changed.clone());
         recorder.watch({
             let since = since.clone();
+            let last_path = last_path.clone();
             Rc::new(move |on| {
                 let now = count.get().wrapping_add(1);
                 count.set(now);
@@ -62,6 +73,8 @@ impl Recording {
                         changed();
                         glib::ControlFlow::Continue
                     });
+                } else if let Some(path) = last_path.borrow_mut().take() {
+                    finished(path);
                 }
                 changed();
             })
@@ -69,10 +82,12 @@ impl Recording {
         Self {
             recorder,
             waiting: Rc::default(),
+            asking: Rc::default(),
             asked: Rc::default(),
             notify,
             changed: told,
             since,
+            last_path,
         }
     }
 
@@ -93,25 +108,39 @@ impl Recording {
         on.then(|| self.since.get().map_or(0, |at| at.elapsed().as_secs()))
     }
 
+    /// From [`Self::begin`] until it is over, so also before [`Self::seconds`] says anything.
+    pub fn live(&self) -> bool {
+        self.asking.borrow().is_some() || self.seconds().is_some()
+    }
+
+    /// A file is being written, so another recording can't begin.
+    pub fn in_progress(&self) -> bool {
+        self.recorder.in_progress()
+    }
+
     /// Asks for the button once the tool is off the screen, unless `allowed` says no by then. The
     /// recording starts with [`Self::shown`].
     pub fn begin(&self, area: Area, pointer: bool, allowed: impl FnOnce() -> bool + 'static) {
         let number = self.asked.get().wrapping_add(1);
         self.asked.set(number);
-        let (waiting, asked) = (self.waiting.clone(), self.asked.clone());
-        let (recorder, notify, changed) = (
+        self.not_asking();
+        let (waiting, asking) = (self.waiting.clone(), self.asking.clone());
+        let (recorder, notify, changed, last_path) = (
             self.recorder.clone(),
             self.notify.clone(),
             self.changed.clone(),
+            self.last_path.clone(),
         );
-        glib::timeout_add_local_once(TOOL_GONE, move || {
-            if asked.get() != number || recorder.in_progress() {
+        let timer = glib::timeout_add_local_once(TOOL_GONE, move || {
+            // It has run, so there is nothing to remove any more.
+            asking.borrow_mut().take();
+            if recorder.in_progress() {
                 return;
             }
             // The recorder refuses these itself, and says so.
             let saves = crate::lockdown::read().entry_visibility().save_to_disk;
             if !saves || !screencast_recorder::supported() {
-                return start(&recorder, area, pointer);
+                return start(&recorder, area, pointer, &last_path);
             }
             let allowed = Box::new(allowed);
             *waiting.borrow_mut() = Some(Waiting {
@@ -130,6 +159,13 @@ impl Recording {
                 }
             });
         });
+        *self.asking.borrow_mut() = Some(timer);
+    }
+
+    fn not_asking(&self) {
+        if let Some(timer) = self.asking.borrow_mut().take() {
+            timer.remove();
+        }
     }
 
     /// The button is on the screen: what waits for it starts, if it is still allowed.
@@ -143,7 +179,7 @@ impl Recording {
         }) = waiting
         {
             if allowed() {
-                start(&self.recorder, area, pointer);
+                start(&self.recorder, area, pointer, &self.last_path);
             } else {
                 (self.changed)();
             }
@@ -153,6 +189,7 @@ impl Recording {
     /// Ends it. The file is finished first.
     pub fn stop(&self) {
         self.asked.set(self.asked.get().wrapping_add(1));
+        self.not_asking();
         let waiting = self.waiting.borrow_mut().take();
         if waiting.is_some() {
             (self.changed)();
@@ -161,11 +198,16 @@ impl Recording {
     }
 }
 
-fn start(recorder: &Rc<Recorder>, area: Area, pointer: bool) {
-    recorder.start(area, pointer, TEMPLATE, None, |done| {
-        if let Err(e) = done {
-            eprintln!("runa-tuna: nothing is recorded: {e}");
-        }
+fn start(
+    recorder: &Rc<Recorder>,
+    area: Area,
+    pointer: bool,
+    last_path: &Rc<RefCell<Option<PathBuf>>>,
+) {
+    let last_path = last_path.clone();
+    recorder.start(area, pointer, TEMPLATE, None, move |done| match done {
+        Ok(path) => *last_path.borrow_mut() = Some(path),
+        Err(e) => eprintln!("runa-tuna: nothing is recorded: {e}"),
     });
 }
 
@@ -196,7 +238,7 @@ mod tests {
 
     #[test]
     fn nothing_is_said_to_be_recorded_before_it_is() {
-        let recording = Recording::new(Rc::new(|_, _| {}), || {});
+        let recording = Recording::new(Rc::new(|_, _| {}), || {}, |_| {});
         assert_eq!(recording.seconds(), None);
         recording.stop();
         assert_eq!(recording.seconds(), None);
@@ -212,7 +254,7 @@ mod tests {
 
     #[test]
     fn the_button_comes_first() {
-        let recording = Recording::new(Rc::new(|_, _| {}), || {});
+        let recording = Recording::new(Rc::new(|_, _| {}), || {}, |_| {});
         waits(&recording, true);
         assert_eq!(recording.seconds(), Some(0), "the button shows");
         assert!(!recording.recorder.in_progress(), "but nothing is recorded");
