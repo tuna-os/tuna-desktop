@@ -58,7 +58,7 @@ sys.exit(not eval(sys.argv[2]))' "$state" "$1"
 }
 # red LEFT WIDTH: whether there is a red spot in that part of the bar.
 red() {
-    agent screenshot "$dir/shot.png" >/dev/null
+    agent screenshot "$dir/shot.png" >/dev/null || return
     "$python" - "$dir/shot.png" "$@" <<'END'
 import sys
 from PIL import Image

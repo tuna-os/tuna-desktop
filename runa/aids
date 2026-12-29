@@ -51,7 +51,7 @@ sys.exit(not eval(sys.argv[2]))' "$state" "$1"
 }
 # pixels COLOUR LEFT WIDTH: how many of the bar's pixels there are green, yellow or red.
 pixels() {
-    agent screenshot "$bins/shot.png" >/dev/null
+    agent screenshot "$bins/shot.png" >/dev/null || return
     "$python" - "$bins/shot.png" "$@" <<'END'
 import sys
 from PIL import Image

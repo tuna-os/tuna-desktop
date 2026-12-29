@@ -124,7 +124,7 @@ enable "[]"
 
 # Marks. colours NAME: how many pixels of the first row of quick settings are in its colour.
 colours() {
-    agent screenshot "$dir/shot.png" >/dev/null
+    agent screenshot "$dir/shot.png" >/dev/null || return
     "$python" - "$dir/shot.png" "$1" <<'END'
 import sys
 from PIL import Image
@@ -142,7 +142,11 @@ toned() {
         [ "$other" = "$1" ] || [ "$(colours $other)" -lt 40 ] || return 1
     done
 }
-plain() { [ $(($(colours accent) + $(colours warning) + $(colours error))) -lt 40 ]; }
+plain() {
+    local accent warning error
+    accent=$(colours accent) && warning=$(colours warning) && error=$(colours error) &&
+        [ $((accent + warning + error)) -lt 40 ]
+}
 # mark TONE BADGE
 mark() {
     printf '#!/bin/sh\nexec "%s" "%s" "mark-%s" Peer /dev/null\n' \
@@ -172,7 +176,8 @@ enable "['org.tuna.extensions.Markaccent', 'org.tuna.extensions.Markwarning', 'o
 marked error '"Power Off Menu"' "" 600 button
 battery true
 marked error '"Battery 60%"' "" 1200 battery
-describes '"Power Off Menu"' "marked by" && fail "the power button has none beside a battery"
+unmarked() { local all; all=$(agent snapshot) && all=$(grep -F '"Power Off Menu"' <<<"$all") && [[ $all != *"marked by"* ]]; }
+unmarked || fail "the power button has none beside a battery"
 enable "['org.tuna.extensions.Markaccent', 'org.tuna.extensions.Markwarning']"
 marked warning '"Battery 60%"' ", count 42" 1200 battery
 enable "['org.tuna.extensions.Markaccent']"

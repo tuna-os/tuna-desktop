@@ -52,7 +52,7 @@ BUTTON='button "Stop Screencast"'
 files() { find "$videos" \( -name '*.webm' -o -name '*.mp4' \) 2>/dev/null | wc -l; }
 count() { [ "$(files)" = "$1" ]; }
 encoding() { pgrep -f "gst-launch-1.0.*$videos" >/dev/null; }
-idle() { ! encoding; }
+idle() { local said=0; encoding || said=$?; [ "$said" = 1 ]; }
 newest() { find "$videos" \( -name '*.webm' -o -name '*.mp4' \) -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-; }
 
 # Opens the tool for a recording and starts one of the whole screen.

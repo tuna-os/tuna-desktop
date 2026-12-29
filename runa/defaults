@@ -104,7 +104,7 @@ focused() { agent status | "$python" -c 'import json, sys; print(*(w["id"] for w
 sleep 1
 first=$(focused)
 agent click button:Calculator >/dev/null
-other() { [ "$(focused)" != "$first" ]; }
+other() { local now; now=$(focused) && [ -n "$now" ] && [ "$now" != "$first" ]; }
 check "a click in the dock goes to the other one" other
 # The window used last goes to the next workspace, and the other one stays here.
 gone=$(focused)
@@ -122,7 +122,10 @@ check "and then the window over there" there
 agent key super+Prior >/dev/null
 check "the first workspace is back" on 0
 agent click button:Calculator >/dev/null
-here() { is 's["focused_app_id"] == "org.gnome.Calculator"' && [ "$(focused)" != "$gone" ]; }
+here() {
+    local now
+    is 's["focused_app_id"] == "org.gnome.Calculator"' && now=$(focused) && [ -n "$now" ] && [ "$now" != "$gone" ]
+}
 check "a click in the dock shows the window that is here" here
 on 0 || fail "that leaves the workspace"
 kill $between

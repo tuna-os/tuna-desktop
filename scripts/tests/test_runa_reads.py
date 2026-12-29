@@ -7,6 +7,7 @@ what is there reads as absent. And a read that failed is empty, so it passes for
 import pathlib
 import re
 import subprocess
+import tempfile
 import unittest
 
 RUNA = pathlib.Path(__file__).resolve().parents[2] / "runa"
@@ -81,6 +82,54 @@ class Others(unittest.TestCase):
             with self.subTest(script=script, expression=expression):
                 self.assertIsNotNone(function(script, names[-1]))
                 self.assertNotEqual(run(script, names, expression, FAILED), 0)
+
+    def test_an_old_read_does_not_pass_for_a_new_one(self):
+        # The "python" that reads a picture or a tree is content with whatever it is given, as with
+        # one left from before. So only the failed `agent` call can make these fail.
+        shot, run_ = '[ "$1" != screenshot ]', '[ "$1" != run ]'
+        for script, names, expression, says, broken in (
+                ("aids", ("pixels", "dark"), "dark green", "0", shot),
+                ("aids", ("pixels", "lit"), "lit green 5", "9", shot),
+                ("looks", ("sees",), "label=1,1; sees True", "", shot),
+                ("looks", ("right_end",), 'right_end "$bins/usual.png"', "", shot),
+                ("looks", ("right_end", "differs"), "differs True", "", shot),
+                ("looks", ("row_text", "wider"), "wider 1", "1 1", shot),
+                ("looks", ("row_text", "wider"), "wider 1", "1 1", run_),
+                ("looks", ("bar",), "bar True", "", shot),
+                ("marks", ("colours", "toned"), "toned accent -1", "0", shot),
+                ("marks", ("colours", "plain"), "plain", "0", shot),
+                ("scrolling", ("red",), "red 0 1", "", shot),
+                ("mirrored", ("at", "x", "left_of"), "left_of System 9", "1 1", run_)):
+            with self.subTest(script=script, expression=expression, broken=broken), \
+                    tempfile.TemporaryDirectory() as old:
+                for picture in ("shot.png", "tree.json", "now.png"):
+                    pathlib.Path(old, picture).write_text("old")
+                setup = (f"bins={old} dir={old} root={old} state={old}/state.json python=reader\n"
+                         f"reader() {{ echo '{says}'; }}")
+                if expression.startswith("toned"):  # one colour there, none of the others
+                    setup += "\nreader() { echo 0; }"
+                self.assertIsNotNone(function(script, names[-1]))
+                # As `check` calls them: in a condition, where set -e doesn't stop at the failed call.
+                asked = f"{expression} || exit 1"
+                self.assertEqual(run(script, names, asked, "true", setup), 0)
+                self.assertNotEqual(run(script, names, asked, broken, setup), 0)
+
+    def test_an_unanswered_question_is_not_an_answer(self):
+        # What the helper says of a good answer, of a bad one, and of none.
+        status = "reader() { cat >/dev/null; echo 2; }\npython=reader first=1 gone=1; is() { true; }"
+        menu = """echo 'button "Power Off Menu"'"""
+        for script, names, expression, good, bad, setup in (
+                ("defaults", ("focused", "other"), "other", "true", FAILED, status),
+                ("defaults", ("focused", "here"), "here", "true", FAILED, status),
+                ("marks", ("unmarked",), "unmarked", menu, FAILED, ""),
+                ("marks", ("unmarked",), "unmarked", menu, menu[:-1] + ", marked by X'", ""),
+                ("marks", ("unmarked",), "unmarked", menu, "echo frame", ""),
+                ("recording", ("idle",), "idle", "true", "true", "")):
+            with self.subTest(script=script, expression=expression, bad=bad):
+                self.assertIsNotNone(function(script, names[-1]))
+                encoder = ("encoding() { return 1; }", "encoding() { return 2; }") if names == ("idle",) else ("", "")
+                self.assertEqual(run(script, names, expression, good, f"{setup}\n{encoder[0]}"), 0)
+                self.assertNotEqual(run(script, names, expression, bad, f"{setup}\n{encoder[1]}"), 0)
 
     def test_nothing_is_piped_into_a_grep_that_leaves_early(self):
         early = re.compile(r"\|\s*grep\b[^|;&]*?(\s-[a-zA-Z]*q|>\s*/dev/null)")

@@ -32,7 +32,7 @@ hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 focused() { local all; all=$(agent snapshot) && all=$(grep -F -- "$1" <<<"$all") && grep -qF '[focused]' <<<"$all"; }
 # at NAME: the middle of what is called that, as "X Y".
 at() {
-    agent run "$python" "$root/scripts/lib/tuna-a11y-dump.py" runa-tuna "$bins/tree.json" 5 >/dev/null 2>&1
+    agent run "$python" "$root/scripts/lib/tuna-a11y-dump.py" runa-tuna "$bins/tree.json" 5 >/dev/null 2>&1 || return
     "$python" "$root/runa/data/where.py" "$bins/tree.json" "$state" "$1"
 }
 x() { local place; place=$(at "$1") && echo "${place% *}"; }
