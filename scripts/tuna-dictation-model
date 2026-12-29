@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# tuna-dictation-model: put dictation's built-in speech model in a directory
+# (docs/dictation.md), checking each file against its SHA-256.
+#
+# Usage: scripts/tuna-dictation-model DEST_DIR
+#        scripts/tuna-dictation-model --download DIR
+#
+# DEST_DIR is usually .../share/tuna-dictation/models. It gets the tinyasr
+# English/Spanish/Italian/Portuguese model, Silero VAD and their notices.
+# TUNA_DICTATION_MODEL_SRC names a directory that already holds the two .gz
+# files (a package build with no network); otherwise they are downloaded.
+# --download only fetches and checks the .gz files into DIR, to be that
+# directory later.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+# One tinyasr commit, so a build always gets the same model. The package
+# recipes (packaging/) name the same commit and hashes.
+commit=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+url=https://raw.githubusercontent.com/dkaraush/tinyasr/$commit/models
+models=(
+    "en-es-it-pt.tzf 7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20"
+    "silero_vad.onnx 4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
+)
+
+download_only=false
+if [[ ${1:-} == --download ]]; then
+    download_only=true
+    shift
+fi
+[[ $# -eq 1 && -n $1 ]] || { echo "usage: $0 [--download] DIR" >&2; exit 2; }
+dest=$1
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+install -d -m0755 "$dest"
+for model in "${models[@]}"; do
+    read -r name sum <<<"$model"
+    if [[ -n ${TUNA_DICTATION_MODEL_SRC:-} ]]; then
+        cp "$TUNA_DICTATION_MODEL_SRC/$name.gz" "$work/$name.gz"
+    else
+        curl --fail --silent --show-error --location --proto '=https' \
+            --retry 3 --output "$work/$name.gz" "$url/$name.gz"
+    fi
+    echo "$sum  $work/$name.gz" | sha256sum --check --quiet
+    if $download_only; then
+        install -m0644 "$work/$name.gz" "$dest/$name.gz"
+        continue
+    fi
+    gunzip "$work/$name.gz"
+    install -m0644 "$work/$name" "$dest/$name"
+done
+$download_only && exit 0
+for notice in NOTICE LICENSE.Apache-2.0 LICENSE.silero-vad; do
+    install -m0644 "$root/share/tuna-dictation/$notice" "$dest/$notice"
+done

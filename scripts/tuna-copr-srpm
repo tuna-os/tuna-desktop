@@ -62,6 +62,9 @@ def build(root, outdir, semver):
         name = f"tuna-desktop-{semver}"
         subprocess.run(git(root, "archive", f"--prefix={name}/", "-o", topdir / f"SOURCES/{name}.tar.gz", "HEAD"),
                        cwd=root, check=True)
+        # The spec's other sources, checked against their hashes.
+        subprocess.run([root / "scripts/tuna-dictation-model", "--download", topdir / "SOURCES"],
+                       cwd=root, check=True)
         # Packing needs no BuildRequires; the rebuild installs and checks them.
         subprocess.run(["rpmbuild", "-bs", "--nodeps", "--define", f"_topdir {topdir}", stamped], check=True)
         srpm, = (topdir / "SRPMS").glob("*.src.rpm")
