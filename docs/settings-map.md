@@ -187,6 +187,11 @@ directory metadata alone does not prove membership is unchanged.
 
 ## GNOME Settings Daemon plugins
 
+`org.tuna.desktop.session restore-windows` (off by default, read at login)
+also brings back the windows of apps with no session support: the compositor
+remembers what is open, starts those apps again and places their windows
+(`window_memory.rs`). Tuna's own; GNOME has no counterpart.
+
 GNOME 51 starts gnome-settings-daemon's plugins from gnome-session's
 `gnome-session-basic-services.target` and `gnome-session-services.target`
 (gnome-session 51 `data/`), each through the plugin's own

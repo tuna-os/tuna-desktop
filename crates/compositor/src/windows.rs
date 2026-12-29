@@ -1418,6 +1418,11 @@ pub struct WindowManager {
     x11_grab_lock: Option<WlSurface>,
     /// Model ids bottom-to-top; focus raises to the top.
     stacking: Vec<u64>,
+    /// Windows kept across logins ([`crate::window_memory`]); none unless
+    /// switched on.
+    memory: Option<crate::window_memory::Memory>,
+    /// The saved place in the order of each window put back at login.
+    remembered: HashMap<u64, usize>,
     // Explicit activation history is independent of raising transient families.
     // GNOME workspace.c focus_ancestor_or_mru_window uses MRU after detach.
     focus_history: Vec<u64>,
@@ -2396,6 +2401,8 @@ impl WindowManager {
             suspension: Default::default(),
             attention: Default::default(),
             mosaic: Default::default(),
+            memory: None,
+            remembered: HashMap::new(),
             capture_marks: HashSet::new(),
             launcher_app_ids: HashSet::new(),
             round_corner_app_ids: DEFAULT_ROUND_CORNER_APP_IDS
@@ -4754,6 +4761,9 @@ impl WindowManager {
         // client hears `restored` before the configure carrying it. It
         // stays where the session had it, not where a rule would open it.
         let restore = state.window_sessions.take_restore(surface.wl_surface());
+        if restore.is_some() {
+            self.leave_to_its_app(id);
+        }
         self.open_on_rule_output(state, id, restore.is_none());
         if let Some(restore) = restore {
             restore.announce();
@@ -4806,6 +4816,7 @@ impl WindowManager {
     }
 
     fn finish_map(&mut self, state: &mut State, id: u64) {
+        let order = self.place_remembered(state, id);
         let launcher = self.is_launcher(id);
         // A window sent to its named workspace is a new column at the end
         // there, whatever has focus here.
@@ -4831,6 +4842,9 @@ impl WindowManager {
             self.note_preferred_output(state, id);
         }
         self.focus_opened(state, id);
+        if let Some(order) = order {
+            self.order_remembered(state, id, order);
+        }
     }
 
     /// Give a window that opens its place in the stacking order, and so in
@@ -5489,6 +5503,90 @@ impl WindowManager {
                 rect(work),
                 rect(area)
             );
+        }
+    }
+
+    /// Start keeping windows across logins, if switched on.
+    pub fn start_window_memory(&mut self) {
+        self.memory = crate::window_memory::Memory::start(std::time::Instant::now());
+    }
+
+    /// When [`Self::keep_windows`] next has something to do.
+    pub fn window_memory_deadline(&self) -> Option<std::time::Instant> {
+        self.memory.as_ref().map(|memory| memory.deadline())
+    }
+
+    /// Bring the saved list of windows up to date, when it is time to.
+    pub(crate) fn keep_windows(&mut self, outputs: &[crate::OutputEntry]) {
+        let now = std::time::Instant::now();
+        if !self.memory.as_mut().is_some_and(|memory| memory.due(now)) {
+            return;
+        }
+        let windows: Vec<_> = self
+            .stacking
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| !self.is_launcher(**id) && self.transient_parent(**id).is_none())
+            .filter_map(|(order, id)| {
+                let entry = self.model.window(*id)?;
+                let state = self.session_snapshot(outputs, *id)?;
+                Some(crate::window_memory::Remembered {
+                    app_id: entry.app_id.clone().filter(|app| !app.is_empty())?,
+                    title: entry.title.clone(),
+                    state: state.restorable().then_some(state)?,
+                    order,
+                })
+            })
+            .collect();
+        if let Some(memory) = self.memory.as_mut() {
+            memory.write(&windows);
+        }
+    }
+
+    /// An app that restores its own windows is left to do it.
+    fn leave_to_its_app(&mut self, id: u64) {
+        let app = self.model.window(id).and_then(|entry| entry.app_id.clone());
+        if let (Some(memory), Some(app)) = (self.memory.as_mut(), app) {
+            memory.forget(&app);
+        }
+    }
+
+    /// Put a window of the last session back where it was. Returns its
+    /// place in that session's order.
+    fn place_remembered(&mut self, state: &mut State, id: u64) -> Option<usize> {
+        if self.transient_parent(id).is_some() {
+            return None;
+        }
+        let entry = self.model.window(id)?;
+        let app = entry.app_id.clone()?;
+        let title = entry.title.clone();
+        let saved = self
+            .memory
+            .as_mut()?
+            .take(&app, &title, std::time::Instant::now())?;
+        self.apply_session_restore(state, id, &saved.state);
+        Some(saved.order)
+    }
+
+    /// Apps start in any order: stack the restored windows as they were,
+    /// which in the scrolling layout is the order of the columns.
+    fn order_remembered(&mut self, state: &mut State, id: u64, order: usize) {
+        self.remembered.insert(id, order);
+        let slots: Vec<usize> = self
+            .stacking
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| self.remembered.contains_key(id))
+            .map(|(slot, _)| slot)
+            .collect();
+        let mut ids: Vec<u64> = slots.iter().map(|&slot| self.stacking[slot]).collect();
+        ids.sort_by_key(|id| self.remembered[id]);
+        for (slot, id) in slots.into_iter().zip(ids) {
+            self.stacking[slot] = id;
+        }
+        self.keep_above_on_top();
+        if self.mode == SessionMode::Scroll {
+            self.relayout_strip(state);
         }
     }
 

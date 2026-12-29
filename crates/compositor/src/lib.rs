@@ -245,6 +245,7 @@ pub mod wallpaper;
 pub mod wellbeing_effects;
 pub mod window_icons;
 pub mod window_lifecycle;
+mod window_memory;
 pub mod window_rules;
 pub mod windows;
 pub(crate) mod wm_preferences;

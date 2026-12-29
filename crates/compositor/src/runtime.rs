@@ -1946,6 +1946,7 @@ impl Runtime {
             state.note_output_global("tuna-0", global);
         }
         let mut manager = WindowManager::new(&mut state);
+        manager.start_window_memory();
         if let Some(path) = crate::windows::mosaic_order::default_store_path() {
             manager.set_mosaic_order_store(path);
         }
@@ -8518,6 +8519,8 @@ impl Runtime {
             self.manager.background_menu_deadline(),
             // Window sessions are written 3 s after a change (Mutter).
             self.state.window_sessions().save_deadline(),
+            // The list of windows kept across logins.
+            self.manager.window_memory_deadline(),
             // The lock conversation's shared idle/total deadline.
             self.auth.next_deadline(),
             // A pending launch's startup sequence timing out (#1193).
@@ -8808,6 +8811,7 @@ impl Runtime {
             self.active_at = Instant::now();
         }
         self.state.window_sessions_mut().save_if_due(Instant::now());
+        self.manager.keep_windows(&self.state.outputs);
         self.focus_policy_tick();
         self.client_dnd_tick();
         self.alive_checks_tick();

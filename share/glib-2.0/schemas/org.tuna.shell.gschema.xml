@@ -1922,6 +1922,16 @@
         off, so GNOME 51 reopens no apps.
       </description>
     </key>
+    <key name="restore-windows" type="b">
+      <default>false</default>
+      <summary>Bring windows back after logout and reboot</summary>
+      <description>
+        Reopen the apps that were open and put their windows where they
+        were, also for apps with no session support of their own. Needs
+        org.gnome.desktop.session save-restore. What a window showed is
+        for its app to restore.
+      </description>
+    </key>
   </schema>
   <!-- Colour-vision filters (#1643): a Tuna extension beyond GNOME 51,
        which has none (gnome-shell#6569, gnome-control-center#2416 are

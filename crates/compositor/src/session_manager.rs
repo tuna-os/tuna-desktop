@@ -513,6 +513,7 @@ impl Restore {
 
     /// The end of the session was asked for.
     fn seal(&self) {
+        crate::window_memory::set_ending(true);
         self.change(|store| {
             store.seal();
             ((), true)
@@ -521,6 +522,7 @@ impl Restore {
 
     /// It was cancelled.
     fn unseal(&self) {
+        crate::window_memory::set_ending(false);
         self.change(|store| {
             store.unseal();
             ((), true)
@@ -2213,15 +2215,24 @@ pub fn start(wayland_display: &str) -> Share {
                     // The store is this session manager's only once it
                     // owns the name.
                     if let Some(path) = crate::app_restore::default_store_path() {
-                        let instances = restore.attach(path);
+                        let mut instances = restore.attach(path);
                         if enabled {
                             eprintln!(
                                 "tuna-compositor: session manager: app restore on; {} saved instance(s) to relaunch",
                                 instances.len()
                             );
-                            if !instances.is_empty() {
-                                relaunch(instances, wayland_display);
+                        }
+                        // Apps whose windows are remembered, unless they are
+                        // relaunched above.
+                        if crate::window_memory::enabled() {
+                            for app in crate::window_memory::saved_apps() {
+                                if !instances.iter().any(|(id, _)| *id == app) {
+                                    instances.push((app, "windows".into()));
+                                }
                             }
+                        }
+                        if !instances.is_empty() {
+                            relaunch(instances, wayland_display);
                         }
                     }
                     let _ = watcher.join();
