@@ -239,7 +239,7 @@ For deeper understanding of Tuna Desktop's design:
 ### Adding a new protocol feature
 1. Add a named feature in `crates/shell-control-schema/src/features/`, by the steps in [API stability](api-stability.md#shell-control-protocol-tuna-shell-control)
 2. Implement compositor side in `crates/compositor/`
-3. Implement shell side in `crates/shell-gtk/` (and shared client/model in `crates/shell-host/` if needed)
+3. Implement shell side in `runa/`; `crates/shell-gtk/` is deprecated and takes fixes only ([ADR 0027](adr/0027-rune-shell.md)) (and shared client/model in `crates/shell-host/` if needed)
 4. Add a protocol probe in `.spektacular/work/` if appropriate
 5. Document the change in `docs/adr/` if it's a significant choice
 
