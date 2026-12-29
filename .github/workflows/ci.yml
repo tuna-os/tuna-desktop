@@ -155,6 +155,9 @@ jobs:
           # `merge_group` runs them once per queued pull request instead;
           # `main` leaves them to the push battery on main and the nightly.
           PROOF_LANES_AT: ${{ vars.CI_PROOF_LANES_AT }}
+          # Hours a full push battery covers later pushes (repository
+          # variable, docs/ci-runners.md); unset means 3.
+          PUSH_WINDOW_HOURS: ${{ vars.CI_PUSH_BATTERY_WINDOW_HOURS }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
@@ -227,7 +230,8 @@ jobs:
           # or image transport.
           # Batched push battery (#2062): a push to main runs every lane,
           # but merges land minutes apart (~12/day, ~352 job-min each).
-          # If a full push battery already ran in the last 3 hours, this
+          # If a full push battery already ran in the last 3 hours
+          # (CI_PUSH_BATTERY_WINDOW_HOURS; 0 makes every push full), this
           # push runs the fast battery (check + gtk-shell-smoke) and the
           # next full battery covers the batch; the nightly still runs if none passed.
           # A full run is recognised by how many of its jobs were not skipped
@@ -235,14 +239,16 @@ jobs:
           # skipped). Any API failure fails open to full.
           PUSH_BATTERY=full
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            SINCE=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+            HOURS=${PUSH_WINDOW_HOURS:-}
+            [[ "$HOURS" =~ ^[0-9]{1,3}$ ]] || HOURS=3
+            SINCE=$(date -u -d "$HOURS hours ago" +%Y-%m-%dT%H:%M:%SZ)
             RECENT=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=100&created=>=$SINCE" \
               --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id] | .[]" 2>/dev/null) || RECENT=""
             for run_id in $RECENT; do
               JOBS=$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.conclusion != "skipped")] | length' 2>/dev/null) || JOBS=0
               if [ "${JOBS:-0}" -gt 20 ]; then PUSH_BATTERY=light; break; fi
             done
-            echo "push battery: $PUSH_BATTERY (full battery in last 3h: $([ "$PUSH_BATTERY" = light ] && echo yes || echo no))" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            echo "push battery: $PUSH_BATTERY (full battery in last ${HOURS}h: $([ "$PUSH_BATTERY" = light ] && echo yes || echo no))" | tee -a "$GITHUB_STEP_SUMMARY" >&2
           fi
           if [ "$DRAFT" = true ] || [ "$NIGHTLY_SKIP" = true ]; then
             scripts/ci-select-lanes --draft >> "$GITHUB_OUTPUT"
