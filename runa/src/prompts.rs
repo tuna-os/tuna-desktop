@@ -657,6 +657,11 @@ impl Prompts {
         p.asker.clone()
     }
 
+    /// Whether a portal's question is what the person sees.
+    pub fn access_on_screen(&self, there: bool) {
+        self.access.on_screen(there);
+    }
+
     /// The compositor asks whether a program may have the shell's shortcuts, or no longer does.
     pub fn shortcuts(&self, request: Option<(u64, String)>) {
         self.shortcuts.sync(request);
