@@ -34,7 +34,7 @@ member is the `marlin-vm` artifact.
 On the lifecycle leg the fixture image gets one more layer,
 `packaging/marlin/vm-lane/Containerfile.lifecycle`, which appends
 `TUNA_HW_CURSOR=1` (#1931, ADR 0015) to `/usr/share/tuna-vm/environment.conf`
-(the integration, autotz, core-apps, colour, explicit-sync, and
+(the integration, autotz, suite-search, core-apps, colour, explicit-sync, and
 `tuna-reference` legs add the same flag in their own layers), so the
 compositor moves the hardware cursor on its `tuna-input` thread. Each of the lifecycle leg's own boots (not the
 integration leg's `--app-integration` boot, which gates its flag through
@@ -403,7 +403,13 @@ dispatch only, never on a pull request, merge group or push, and not on a
 dispatch with `core_apps_only`. Its job sets `continue-on-error`, and the
 parity ledger does not read its artifact: an outage at FlatPark or Flathub, or
 an app's own bug, fails the leg alone. It boots the ordinary fixture image,
-built fresh as the integration leg's is.
+built fresh as the integration leg's is, plus one layer,
+`packaging/marlin/vm-lane/Containerfile.suite-search`, which appends
+`TUNA_HW_CURSOR=1` (#1931, ADR 0015) to `/usr/share/tuna-vm/environment.conf`.
+After the session ownership probe on a current-build boot,
+`scripts/tuna-vm-lane` requires the flag, the compositor's `tuna-input` thread
+and no refused cursor-plane call (`hw-cursor.json`), failing
+`V-DISPLAY-MANAGER` otherwise. No cursor plane has to be in use.
 
 In the booted guest, `packaging/marlin/vm-lane/tuna-vm-suite-search` adds
 FlatPark's signed remote and Flathub (for the GNOME runtime) from their own
