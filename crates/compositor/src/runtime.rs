@@ -6891,6 +6891,38 @@ impl Runtime {
         }
     }
 
+    fn outputs_can_present(&self) -> bool {
+        let scanout = match &self.backend {
+            Backend::Winit(_) => true,
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => drm.scanout_ready(),
+        };
+        scanout && self.power_save.is_on()
+    }
+
+    fn scene_marks(
+        &mut self,
+        excluded: &std::collections::HashSet<u64>,
+    ) -> crate::cast_gate::SceneMarks {
+        let pointer = self.manager.pointer_pos();
+        let mut excluded: Vec<u64> = excluded.iter().copied().collect();
+        excluded.sort_unstable();
+        let (theme, size) = self.cursor.style();
+        let style = (theme.to_owned(), size);
+        crate::cast_gate::SceneMarks {
+            unpresentable: !self.outputs_can_present(),
+            presented: self.stats.frames,
+            commits: self.state.commit_count,
+            excluded,
+            pointer: Some(crate::cast_gate::PointerMark {
+                at: (pointer.x.to_bits(), pointer.y.to_bits()),
+                shown: self.session_pointer(),
+                style,
+            }),
+            cursor_animating: self.cursor.animating(self.animation_clock.now()),
+        }
+    }
+
     /// Screen-cast work for this tick (#61): start and stop casts the
     /// D-Bus side asked for, and feed every streaming cast a frame.
     fn screencast_tick(&mut self) {
@@ -6920,6 +6952,12 @@ impl Runtime {
                 }
             }
         }
+        let excluded = self.manager.capture_excluded();
+        let marks = if self.casts.is_empty() {
+            Default::default()
+        } else {
+            self.scene_marks(&excluded)
+        };
         let guard = self.cast_outputs.lock().ok();
         let outputs = guard.as_deref().map_or(&[][..], Vec::as_slice);
         // A cast window that closed or a recorded monitor that left the
@@ -6949,18 +6987,19 @@ impl Runtime {
             CastTarget,
             crate::screencast::CaptureFrame,
             CursorMode,
+            crate::cast_gate::SceneMarks,
         )> = self
             .casts
-            .iter()
+            .iter_mut()
             .enumerate()
             .filter_map(|(i, cast)| {
-                cast.wants_frame()
-                    .map(|size| (i, cast.target.clone(), size, cast.cursor_mode))
+                let marks = marks.for_cast(cast.cursor_mode != CursorMode::Hidden);
+                cast.wants_frame(&marks)
+                    .map(|size| (i, cast.target.clone(), size, cast.cursor_mode, marks))
             })
             .collect();
         drop(guard);
-        let excluded = self.manager.capture_excluded();
-        for (index, target, negotiated, cursor_mode) in wanted {
+        for (index, target, negotiated, cursor_mode, marks) in wanted {
             let embed = cursor_mode == CursorMode::Embedded;
             // The pointer for a metadata stream, taken with its frame.
             let metadata = cursor_mode == CursorMode::Metadata;
@@ -7056,7 +7095,7 @@ impl Runtime {
                 continue;
             };
             cast.frameless = false;
-            cast.send_frame(w, h, &bgrx, cursor.as_ref());
+            cast.send_frame(w, h, &bgrx, cursor.as_ref(), &marks);
         }
         #[cfg(feature = "drm")]
         if self.casts.is_empty() {
@@ -8445,7 +8484,7 @@ impl Runtime {
             }),
             "bell" => self.state.protocols.bell.visual_active(),
             "shell_swipe" => self.shell_swipe.active(),
-            "casts" => !self.casts.is_empty(),
+            "casts" => self.casts.iter().any(crate::screencast::Cast::overdue),
             // A running PAM worker publishes its terminal phase before
             // its wake; anything else is collected on the frame pace.
             "unlock_worker" => self
@@ -8623,6 +8662,10 @@ impl Runtime {
                 .and_then(ExtensionBroker::restart_at),
             // An owed frame held to the display rate (#1542).
             paced,
+            self.casts
+                .iter()
+                .filter_map(crate::screencast::Cast::next_keepalive)
+                .min(),
         ]
         .into_iter()
         .flatten()

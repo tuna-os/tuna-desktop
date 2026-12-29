@@ -95,6 +95,7 @@ mod bell;
 mod blur_beneath;
 pub mod buffer_upload;
 pub mod capture_security;
+mod cast_gate;
 mod client_listener;
 pub mod clipboard_dbus;
 pub mod clipboard_history;
