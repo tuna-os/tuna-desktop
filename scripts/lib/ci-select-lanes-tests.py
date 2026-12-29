@@ -638,6 +638,8 @@ class Selection(unittest.TestCase):
         self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.autotz", size=0))
         # ... and in its suite-search leg.
         self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.suite-search", size=0))
+        # ... and in its smartcard-unlock leg.
+        self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor", size=0))
         self.assertEqual(pr("scripts/lib/vm_desktop_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_wm_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),
