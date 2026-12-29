@@ -85,7 +85,7 @@ fn menus_have_lasting_bars_without_overlay_scrolling() {
     only_without(489.0, &["clipboard-history"], copies);
 
     let access = || {
-        let access = vec![crate::session::Access::Switch(false); 11];
+        let access = vec![crate::session::Access::Switch(false); 12];
         menu(
             a11y::menu,
             Session {

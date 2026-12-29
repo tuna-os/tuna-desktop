@@ -162,6 +162,8 @@ through its settings key (`org.gnome.shell.keybindings`,
 | (unbound) | Take the focused window out of the Mosaic layout, to float above it, or put it back (`org.tuna.shell.keybindings toggle-mosaic-float`, empty by default as GNOME 51 has no such key). Also in the window menu as Float Above Mosaic. Does nothing unless Mosaic is arranging windows ([experimental-modes.md](experimental-modes.md#floating-a-window)) |
 | Super+N | Focus the notification banner itself (Enter activates it, Tab reaches its buttons); Escape releases the keyboard and expires the banner (messageTray.js) |
 | Super+Alt+S | Screen reader on/off (gsd's `screenreader` key) |
+| Super+Alt+V / Super+Alt+W | Read Aloud: speak the selection (else the focused text) / read the active window; again stops (`org.tuna.shell.keybindings speak-selection`, `read-window`; [read-aloud.md](read-aloud.md)). Nothing is spoken while Orca runs |
+| F9 / XF86Dictate | Dictation: listen in the focused text field, again to type it; Escape cancels. Runa only; taken from applications only while `org.tuna.dictation enabled` is on (`org.tuna.shell.keybindings dictate`; [dictation.md](dictation.md)) |
 | Print / Shift+Print / Alt+Print | Screenshot UI / fullscreen shot / window shot (S/C/W pick, Enter, Space or Ctrl+C captures, Escape closes) |
 
 While the bar holds keyboard focus, NORMAL/OVERVIEW chords pause

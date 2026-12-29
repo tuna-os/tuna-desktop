@@ -1,6 +1,6 @@
 # P-EX-IDENTITY
 
-**Behavior:** Identity service (Tuna addition beyond GNOME 51): `org.tunaos.Identity1` binds one p2panda key to the person's Online Accounts Matrix ID, signed by that key and by the Matrix device, and resolves other people's bindings
+**Behavior:** Identity service (Tuna addition beyond GNOME 51): `org.tunaos.Identity1` binds one p2panda key to the person's Online Accounts Matrix ID, signed by that key and by the Matrix device, carries apps' own public keys added with consent (ADR 0033), and resolves other people's bindings
 
 **Status:** partial
 
@@ -11,6 +11,7 @@
 - proof:G-IDENTITY-DEVICE-SIGNED
 - proof:G-IDENTITY-TAMPER
 - proof:G-IDENTITY-ACCOUNT
+- proof:G-IDENTITY-APP-KEY
 - proof:G-IDENTITY-DEB
 - proof:G-IDENTITY-LIVE-VERIFY
 - proof:G-IDENTITY-LIVE-RESTORE
@@ -22,10 +23,14 @@
 - cargo:two_accounts_publish_and_verify_peer_bindings_across_sas
 - cargo:live_two_accounts_verify_across_a_real_homeserver
 - cargo:unsigned_binding_is_never_published
+- cargo:an_apps_key_is_published_resolved_and_removed
+- cargo:an_app_key_signed_for_another_person_or_app_is_refused
+- cargo:what_a_v1_reader_checks_is_unchanged_by_app_keys
 
 **Evidence:**
 
 `crates/identityd/tests/contract.rs` runs the built `tuna-identityd` on a private bus and calls it over D-Bus.
+The app-key test runs the service library in the test process with a policy that admits it as the portal; no run has the installed portal add a key to the installed daemon.
 Stand-ins replace Online Accounts, the Secret Service and the homeserver there.
 `scripts/tuna-identity-live-proof` runs `crates/identityd/src/live_tests.rs` against a real Synapse on loopback, with two accounts and three machines: a peer's key is unverified, then verified, then gone once the profile field is tampered with, and a second machine restores the key from 4S.
 Online Accounts and the Secret Service are still stand-ins in that run, and the user-signing signature a Matrix client makes after SAS is uploaded directly.

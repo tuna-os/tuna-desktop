@@ -832,8 +832,8 @@ class Selection(unittest.TestCase):
     def test_vm_legs_follow_the_event(self):
         def legs(event):
             return [leg["artifact"] for leg in m.vm_matrix(event)["include"]]
-        primary = ["marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "native-colour",
-                   "native-explicit-sync"]
+        primary = ["marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "marlin-vm-smartcard",
+                   "native-colour", "native-explicit-sync"]
         # The primary lifecycle leg carries the V-ORCA-* gates the ledger
         # cites, so a pull request running parity-ledger adds no leg; the
         # references stay off pull requests.
@@ -2257,8 +2257,8 @@ class WorkflowSync(unittest.TestCase):
         inputs = re.findall(r"--assertions (\S+)", command)
         legs = {leg["artifact"] for leg in [*m.VM_PRIMARY, *m.VM_REFERENCES]}
         read = {name for name in downloads if name in legs}
-        self.assertEqual(read, {"marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "native-colour",
-                                "native-explicit-sync"})
+        self.assertEqual(read, {"marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "marlin-vm-smartcard",
+                                "native-colour", "native-explicit-sync"})
         # The colour leg's proof writes its assertions under its own profile;
         # the integration leg's boots each have their own directory.
         nested = {"native-colour": "colour/native-colour-capture/",
@@ -2634,7 +2634,7 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         job = self.jobs["desktop-proofs"]
         step = next(s for s in job["steps"] if "-p tuna-identityd" in str(s.get("run", "")))
         for gate in ("G-IDENTITY-DEVICE-SIGNED pass", "G-IDENTITY-TAMPER pass",
-                     "G-IDENTITY-ACCOUNT pass"):
+                     "G-IDENTITY-ACCOUNT pass", "G-IDENTITY-APP-KEY pass"):
             self.assertIn(gate, step["run"])
         # The live proof appends to the same file before it is uploaded.
         live = next(i for i, s in enumerate(job["steps"])

@@ -486,7 +486,10 @@ fn what_programs_find_comes_after_the_apps() {
     let mut search = Surface::new(make, overview::search, size, found());
     search.runtime.update(Search::focus);
     search.settle();
-    search.press(Key::Text("c".into()));
+    // "c" would also find Take a Screenshot by its keyword "capture", after the app.
+    for key in ["c", "a", "l"] {
+        search.press(Key::Text(key.into()));
+    }
     search.commands();
     // Past the one app and then the first of them.
     search.press(Key::Down);

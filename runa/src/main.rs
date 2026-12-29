@@ -101,6 +101,7 @@ mod shared {
     pub mod strip_position;
     pub mod strip_view;
     pub mod switcheroo;
+    pub mod system_actions;
     pub mod thunderbolt;
     pub mod tray_identity;
     pub mod tray_switch;
@@ -113,6 +114,7 @@ mod shared {
     pub mod wellbeing;
     pub mod window_attention;
     pub mod workspace_names;
+    pub mod ws_grid;
     pub mod wwan;
     /// For the shared files' own tests.
     #[cfg(test)]
@@ -133,9 +135,9 @@ use shared::{
     removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
     screenshot_screens, screenshot_selection, share_service, shell_callers, shell_dbus,
     shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_choices, strip_focus_mode,
-    strip_minimap_layout, strip_position, strip_view, switcheroo, thunderbolt, tray_identity,
-    tray_switch, uninstall, updates, user_switch, weather, welcome_offers, welcome_rules,
-    wellbeing, window_attention, workspace_names, wwan,
+    strip_minimap_layout, strip_position, strip_view, switcheroo, system_actions, thunderbolt,
+    tray_identity, tray_switch, uninstall, updates, user_switch, weather, welcome_offers,
+    welcome_rules, wellbeing, window_attention, workspace_names, ws_grid, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -174,6 +176,7 @@ mod extras;
 mod font;
 mod gauge;
 mod grid;
+mod ws_rows;
 /// The one function `brightness_service` needs from the GTK shell's `fd_watch.rs`.
 mod fd_watch {
     pub use glib_unix::unix_fd_add_local as add_local;
@@ -308,12 +311,14 @@ mod practice;
 mod programs;
 mod prompt;
 mod prompts;
+mod read_aloud;
 mod recording;
 mod removal;
 mod restart;
 mod results;
 mod screen_time;
 mod screenshot;
+mod search_extras;
 mod secret;
 mod sensors;
 mod services;
@@ -323,6 +328,7 @@ mod sharing;
 mod sheet;
 mod shield;
 mod shortcuts;
+mod speech_search;
 mod spot;
 mod strip;
 mod strip_menu;
@@ -332,6 +338,7 @@ mod switch_user;
 mod switcher;
 #[cfg(test)]
 mod tests;
+mod tile_drag;
 mod tiles;
 mod tokens;
 mod tray;

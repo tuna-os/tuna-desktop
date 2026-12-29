@@ -15,6 +15,7 @@ assertions.txt ("<ID> pass|fail <description>"), calls.json and logs:
   G-ACCOUNTS-CONSENT   GetIdentity asks once, naming the app, then answers
   G-ACCOUNTS-DENY      a refused app gets AccessDenied and is not asked again
   G-ACCOUNTS-SIGNIN    SignIn opens the app's own request with a login_hint
+  G-ACCOUNTS-APP-KEY   AddAppKey needs its own consent; a refused app adds none
   G-ACCOUNTS-REVOKE    a revoked app gets nothing from any method
   G-ACCOUNTS-NO-TOKEN  no reply, error or opened URL holds a token or key
 
@@ -42,6 +43,10 @@ DENIED = "org.freedesktop.DBus.Error.AccessDenied"
 
 APP = "org.tuna.AccountsProof"
 REFUSED_APP = "org.tuna.AccountsRefused"
+# Allowed the identity, refused publishing a key.
+KEY_REFUSED_APP = "org.tuna.AccountsNoKey"
+# The portal checks only the form; identityd, a stand-in here, verifies.
+APP_KEY, APP_SIGNATURE = "1a" * 32, "2b" * 64
 
 ACCESS_TOKEN = "syt_SENTINEL_ACCESS_TOKEN"
 PRIVATE_KEY = "SENTINEL_PRIVATE_KEY"
@@ -74,6 +79,10 @@ FAKES = (
           <arg type="as" direction="out"/><arg type="b" direction="out"/></method>
         <method name="ResolveKey"><arg type="s" direction="in"/>
           <arg type="s" direction="out"/><arg type="b" direction="out"/></method>
+        <method name="AddAppKey"><arg type="s" direction="in"/><arg type="s" direction="in"/>
+          <arg type="s" direction="in"/><arg type="b" direction="out"/></method>
+        <method name="RemoveAppKey"><arg type="s" direction="in"/>
+          <arg type="b" direction="out"/></method>
       </interface></node>"""),
     ("org.freedesktop.impl.portal.desktop.gtk", "/org/freedesktop/portal/desktop", """
       <node><interface name="org.freedesktop.impl.portal.Access">
@@ -118,7 +127,8 @@ def client(method, arguments):
     """The test app: one portal call, its outcome printed as JSON. It holds
     its connection until the reply, so the portal can look its process up."""
     bus = connect(os.environ["DBUS_SESSION_BUS_ADDRESS"])
-    signature = {"GetIdentity": "()", "ResolveCollaborators": "(as)", "SignIn": "(ss)"}[method]
+    signature = {"GetIdentity": "()", "ResolveCollaborators": "(as)", "SignIn": "(ss)",
+                 "AddAppKey": "(ss)", "RemoveAppKey": "()"}[method]
     out = {"sandboxed": os.path.exists("/.flatpak-info")}
     try:
         reply = bus.call_sync(PORTAL, PORTAL_PATH, PORTAL, method,
@@ -171,6 +181,7 @@ class Proof:
         self.dialogs, self.opened, self.identity_calls = [], [], []
         self.answer = 1  # AccessDialog's response: 0 allows, 1 refuses
         self.calls = []
+        self.added, self.removed = [], []
 
     def start(self):
         self.prefix = sandbox_prefix()
@@ -248,6 +259,12 @@ class Proof:
                 fields = {**IDENTITY, "access-token": ACCESS_TOKEN, "private-key": PRIVATE_KEY}
                 reply = GLib.Variant("(a{sv})", ({k: GLib.Variant("s", v)
                                                   for k, v in fields.items()},))
+            elif method == "AddAppKey":
+                self.added.append(arguments)
+                reply = GLib.Variant("(b)", (True,))
+            elif method == "RemoveAppKey":
+                self.removed.append(arguments[0])
+                reply = GLib.Variant("(b)", (True,))
             elif method == "ResolveUser":
                 known = arguments[0] == FRIEND
                 reply = GLib.Variant("(asb)", ([FRIEND_KEY] if known else [], known))
@@ -326,6 +343,29 @@ class Proof:
         require((len(self.dialogs), len(self.identity_calls)) == asked,
                 "SignIn with an address asked the person or read the identity")
 
+    def app_key(self):
+        self.answer = 0
+        before = len(self.dialogs)
+        for _ in range(2):
+            result = self.call(APP, "AddAppKey", APP_KEY, APP_SIGNATURE)
+            require(result.get("reply") == [True], f"AddAppKey answered {result}")
+        shown = self.dialogs[before:]
+        require(len(shown) == 1 and "publish a key" in shown[0][3],
+                f"the dialogs shown were {shown}")
+        require(self.added == [(APP, APP_KEY, APP_SIGNATURE)] * 2, f"added {self.added}")
+        result = self.call(APP, "RemoveAppKey")
+        require(result.get("reply") == [] and self.removed == [APP],
+                f"RemoveAppKey answered {result}, removed {self.removed}")
+        result = self.call(KEY_REFUSED_APP, "GetIdentity")
+        require(result.get("reply") == [IDENTITY], f"GetIdentity answered {result}")
+        self.answer = 1
+        before = len(self.dialogs)
+        for _ in range(2):
+            self.refused(KEY_REFUSED_APP, "AddAppKey", APP_KEY, APP_SIGNATURE)
+            self.answer = 0
+        require(len(self.dialogs) == before + 1, "the refused app was asked again")
+        require(len(self.added) == 2, f"a refused app added a key: {self.added}")
+
     def revoke(self):
         # Control: the grant covers this method too until it is revoked.
         granted = self.call(APP, "ResolveCollaborators", QUERIES)
@@ -339,6 +379,7 @@ class Proof:
         self.refused(APP, "GetIdentity")
         self.refused(APP, "ResolveCollaborators", QUERIES)
         self.refused(APP, "SignIn", SIGN_IN_URL, "")
+        self.refused(APP, "AddAppKey", APP_KEY, APP_SIGNATURE)
         after = len(self.dialogs), len(self.opened), len(self.identity_calls)
         require(after == before, "after revocation (dialogs, opened URLs, identity reads) went "
                 f"from {before} to {after}")
@@ -348,7 +389,8 @@ class Proof:
         identities = [c["reply"][0] for c in replies if c["method"] == "GetIdentity"]
         # Nothing collected would prove nothing.
         require({c["method"] for c in replies} ==
-                {"GetIdentity", "ResolveCollaborators", "SignIn"}, "not every method replied")
+                {"GetIdentity", "ResolveCollaborators", "SignIn", "AddAppKey", "RemoveAppKey"},
+                "not every method replied")
         require(any("error" in c for c in self.calls) and self.opened, "no error or URL collected")
         require("WhoAmI" in self.identity_calls, "the sentinels were never offered")
         for keys in map(set, identities):
@@ -368,8 +410,11 @@ STEPS = (
     ("G-ACCOUNTS-SIGNIN", Proof.sign_in, "SignIn opens one URL, the app's own request plus the "
      "encoded login_hint, and returns nothing; an account address the app names is the hint as it "
      "is, with no grant"),
+    ("G-ACCOUNTS-APP-KEY", Proof.app_key, "AddAppKey shows its own dialog about publishing a "
+     "key, once; an app allowed the identity but refused that dialog adds no key; RemoveAppKey "
+     "removes only the calling app's"),
     ("G-ACCOUNTS-REVOKE", Proof.revoke, "Once the permission store says no, GetIdentity, "
-     "ResolveCollaborators and SignIn are refused without data and no URL opens"),
+     "ResolveCollaborators, SignIn and AddAppKey are refused without data and no URL opens"),
     ("G-ACCOUNTS-NO-TOKEN", Proof.no_token, "No reply, error or opened URL holds the access token "
      "or private key, and GetIdentity has only its five fields"),
 )

@@ -39,6 +39,7 @@ use crate::panel::{self, Panel};
 use crate::parts;
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
+use crate::read_aloud;
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck, Swipe};
 use crate::share_prompt::{self, ShareUi};
 use crate::sheet::{self, Sheet};
@@ -635,6 +636,26 @@ pub fn run() {
         app.overlay(floating(OSD_NAMESPACE, popups::osd_view), popup()),
         shell::FADE,
     );
+    let read_aloud = Moving::new(
+        app.overlay(
+            layer(
+                read_aloud::NAMESPACE,
+                read_aloud::size(),
+                ScreenEdge::Bottom,
+                read_aloud::view,
+            )
+            .margin(popups::OSD_MARGIN)
+            .options(OverlayOptions {
+                keys: KeyPolicy::OnDemand,
+                ..regions()
+            })
+            .on_key(read_aloud::key)
+            .wayland_layer(WaylandLayer::Overlay)
+            .exclusive_zone(ExclusiveZone::Ignore),
+            popup(),
+        ),
+        shell::FADE,
+    );
     let workspace = Moving::new(
         app.overlay(
             floating(WORKSPACE_POPUP_NAMESPACE, popups::workspace_view),
@@ -864,6 +885,7 @@ pub fn run() {
     a11y::name(&banner.handle, "Notifications");
     a11y::name(&osd.handle, "On-Screen Display");
     a11y::name(&workspace.handle, "Workspace");
+    a11y::name(&read_aloud.handle, "Read Aloud");
     a11y::name(&map.handle, "Strip Minimap");
     a11y::name(&tour.handle, "Tour");
     a11y::name(&dialog.handle, "Dialog");
@@ -1276,6 +1298,7 @@ pub fn run() {
         }
         for (popup, on) in [
             (&osd, s.osd.is_some()),
+            (&read_aloud, s.read_aloud.is_some()),
             (&workspace, on && s.workspace_popup.is_some()),
         ] {
             // The last content stays while a surface goes away.

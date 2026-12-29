@@ -165,6 +165,7 @@ pub struct DrmOutput {
     pub paced_until: Option<std::time::Instant>,
     pub(crate) last_frame: Option<crate::native_repaint::FrameSignature>,
     pub(crate) damage_tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
+    pub(crate) beneath: crate::blur_beneath::BeneathDamage,
     wake_trace: bool,
     /// GAMMA_LUT/CTM of the CRTC (P-DS-03).
     color: color::CrtcColor,
@@ -823,6 +824,7 @@ fn discover_output(
         scanout_lock: Default::default(),
         last_frame: None,
         damage_tracker: None,
+        beneath: Default::default(),
         wake_trace: false,
         color,
         edid,

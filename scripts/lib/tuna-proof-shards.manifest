@@ -242,6 +242,7 @@ gtk-shell	assertions.txt	G-NUMLOCK
 gtk-shell	assertions.txt	G-OCCLUSION-CULL
 gtk-shell	assertions.txt	G-OV-APPGRID
 gtk-shell	assertions.txt	G-OV-DND
+gtk-shell	assertions.txt	G-OV-DRAG-REVERT-HOVER
 gtk-shell	assertions.txt	G-OV-LAUNCH
 gtk-shell	assertions.txt	G-OV-OPEN
 gtk-shell	assertions.txt	G-OV-PICK
@@ -347,6 +348,7 @@ gtk-shell	assertions.txt	G-SCROLL-SELECTION
 gtk-shell	assertions.txt	G-SCROLL-SELECTION-STYLE
 gtk-shell	assertions.txt	G-SCROLL-SETTING
 gtk-shell	assertions.txt	G-SCROLL-SIZES
+gtk-shell	assertions.txt	G-SCROLL-STRIP-SCROLLBAR
 gtk-shell	assertions.txt	G-SCROLL-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-SWIPE-SPRING
@@ -408,6 +410,7 @@ gtk-shell	assertions.txt	G-SWITCHER-GROUP
 gtk-shell	assertions.txt	G-SWITCHER-REBIND
 gtk-shell	assertions.txt	G-SWITCHER-WORKSPACE
 gtk-shell	assertions.txt	G-SYSTEM-STATUS
+gtk-shell	assertions.txt	G-SYSTEM-ACTIONS-SEARCH
 gtk-shell	assertions.txt	G-TAILSCALE-DROP
 gtk-shell	assertions.txt	G-TAILSCALE-FILES
 gtk-shell	assertions.txt	G-TAILSCALE-INDICATOR
@@ -562,6 +565,7 @@ gtk-shell	menu-bounds/assertions.txt	MENU-BOUNDS
 gtk-shell	greeter-bounds/assertions.txt	GREETER-BOUNDS
 gtk-shell	dictation/assertions.txt	G-DICTATION-CANCEL
 gtk-shell	dictation/assertions.txt	G-DICTATION-COMMIT
+gtk-shell	dictation/assertions.txt	G-DICTATION-GLOBAL
 gtk-shell	dictation/assertions.txt	G-DICTATION-KEYS
 gtk-shell	dictation/assertions.txt	G-DICTATION-LISTED
 gtk-shell	dictation/assertions.txt	G-DICTATION-PROPERTIES
@@ -851,6 +855,7 @@ gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB
 gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB-LOCK
 gtk-shell	qs-bounds/assertions.txt	QS-BOUNDS
 gtk-shell	qs-dim/assertions.txt	QS-DIM
+gtk-shell	qs-top-row/assertions.txt	QS-TOP-ROW
 gtk-shell	remote-access-indicator/assertions.txt	REMOTE-ACCESS-INDICATOR
 gtk-shell	run-dialog-role/assertions.txt	RUN-DIALOG-ROLE
 gtk-shell	scale-1.25/assertions.txt	S-FRACTIONAL
@@ -1257,6 +1262,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NUMLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-OCCLUSION-CULL
 tuna-deb-installed-proof	controls/assertions.txt	G-OV-APPGRID
 tuna-deb-installed-proof	controls/assertions.txt	G-OV-DND
+tuna-deb-installed-proof	controls/assertions.txt	G-OV-DRAG-REVERT-HOVER
 tuna-deb-installed-proof	controls/assertions.txt	G-OV-LAUNCH
 tuna-deb-installed-proof	controls/assertions.txt	G-OV-OPEN
 tuna-deb-installed-proof	controls/assertions.txt	G-OV-PICK
@@ -1420,6 +1426,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-FADE
 tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-GROUP
 tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-REBIND
 tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-WORKSPACE
+tuna-deb-installed-proof	controls/assertions.txt	G-SYSTEM-ACTIONS-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-DROP
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-FILES
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-INDICATOR

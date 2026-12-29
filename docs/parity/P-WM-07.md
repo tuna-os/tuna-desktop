@@ -29,6 +29,11 @@
 - cargo:strip_position_bar_draws_the_part_in_view
 - cargo:strip_position_bar_names_the_column_and_the_range
 - proof:G-SCROLL-PANEL-WHEEL
+- proof:G-SCROLL-STRIP-SCROLLBAR
+- cargo:the_position_indicator_scrolls_the_strip_like_a_scrollbar
+- cargo:rows_shrink_to_fit_the_bar
+- cargo:pressing_the_thumb_drags_it_one_to_one
+- cargo:dragging_the_thumb_scrolls_the_strip_and_letting_go_settles_it
 - cargo:panel_wheel_steps_focus_the_neighbouring_column
 - cargo:panel_wheel_steps_along_a_strip_of_several_columns
 - cargo:hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor

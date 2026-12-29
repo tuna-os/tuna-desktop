@@ -2738,14 +2738,14 @@ position_bar_shows() {
     cstate ".strip_view_position | .columns >= 2 and ($2)" "strip position at its $1" ||
         fail G-SCROLL-POSITION "the reported strip position is not at its $1: $(jq -c .strip_view_position "$CSTATE")"
     snapshot_state "$CSTATE" "$ARTIFACTS/scroll-position-$1.json"
-    position_name="$(jq -r '.strip_view_position | def percent: (. + 5) / 10 | floor;
-        "Column \(.focused + 1) of \(.columns), showing \(.start | percent)–\(.end | percent)% of the strip"' "$ARTIFACTS/scroll-position-$1.json")"
+    position_pattern="$(jq -r '.strip_view_position | "^Workspace [0-9]+ of [0-9]+, column \(.focused + 1) of \(.columns)$"' "$ARTIFACTS/scroll-position-$1.json")"
     a11y_until "$ARTIFACTS/a11y-scroll-position-$1.json" \
-        "any(.[]; .showing and .name == \"$position_name\" and .bounds[2] > 0)" ||
-        fail G-SCROLL-POSITION "the top bar does not show \"$position_name\""
+        "any(.[]; .showing and (.name | test(\"$position_pattern\")) and .bounds[2] > 0)" ||
+        fail G-SCROLL-POSITION "the top bar does not show a workspace indicator matching $position_pattern"
+    # The first workspace's row: the rows are centred in the indicator.
     read -r position_left position_right position_y <<EOF
-$(jq -r --arg name "$position_name" '[.[] | select(.showing and .name == $name)][0].bounds |
-    "\(.[0] + 4 | floor) \(.[0] + .[2] - 5 | floor) \(.[1] + .[3] / 2 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
+$(jq -r --arg re "$position_pattern" '[.[] | select(.showing and (.name | test($re)))][0].bounds |
+    "\(.[0] + 4 | floor) \(.[0] + .[2] - 5 | floor) \(.[1] + .[3] / 2 - 3 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
 EOF
     position_png="$ARTIFACTS/24l-scroll-position-$1.png"
     scrot -o "$position_png" >/dev/null
@@ -2790,7 +2790,7 @@ full_column_from_end() {
 }
 full_column_from_end ||
     fail G-SCROLL-POSITION "focus did not return to column $full_column"
-pass G-SCROLL-POSITION "the top bar's position bar names the focused column and the visible range of a multi-column strip, draws the part in view, and follows both from one end to the other"
+pass G-SCROLL-POSITION "the top bar's workspace indicator names the workspace and the focused column of a multi-column strip, draws the part in view in its row, and follows both from one end to the other"
 # The wheel over the top bar (#2010, PaperWM): down focuses a column to the
 # right and up one to the left, with no key held. As in G-SCROLL-WHEEL one
 # nested click may be several detents, so this checks the direction in strip
@@ -2820,6 +2820,43 @@ for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
 full_column_from_end ||
     fail G-SCROLL-PANEL-WHEEL "focus did not return to column $full_column"
 pass G-SCROLL-PANEL-WHEEL "a wheel over the top bar focuses a column to the right (down, $swipe_first to $panel_wheel_right) and one to the left (up), and the view follows"
+# The workspace indicator is a scrollbar for the strip: dragging its thumb
+# moves the view with the pointer and leaves focus alone, letting go settles on
+# a column and focuses one shown there, and Escape during a drag gives the view
+# back. The thumb is in the first row, at the strip's start.
+for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+position_bar_shows start '.focused == 0 and .start == 0 and .end < 1000'
+thumb_x="$(jq -r --argjson left "$position_left" '.strip_view_position | $left - 4 + ((.start + .end) / 2000 * 40 | floor)' "$ARTIFACTS/scroll-position-start.json")"
+scrollbar_drag() {
+    xdotool mousemove --window "$WID" "$thumb_x" "$position_y"
+    sleep 0.3
+    xdotool mousedown 1
+    sleep 0.3
+    for step in 4 8 12 16; do
+        xdotool mousemove --window "$WID" $((thumb_x + step)) "$position_y"
+        sleep 0.15
+    done
+}
+scrollbar_drag
+cstate ".strip_offset > 0 and .focused == 0 and .strip_view == .strip_offset" "the view follows the dragged thumb" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "dragging the thumb did not move the view with the pointer: $(jq -c '[.focused, .strip_offset, .strip_view]' "$CSTATE")"
+xdotool key Escape
+sleep 0.5
+xdotool mouseup 1
+cstate ".strip_offset == 0 and .focused == 0" "escape gives the view back" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "Escape during the drag did not give the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+scrollbar_drag
+xdotool mouseup 1
+cstate ".focused != 0 and .strip_offset > 0 and (.strip_view == .strip_offset)" "letting go settles on a column" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "letting go of the thumb did not focus a column: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+strip_whole "scrollbar-focused column whole" || fail G-SCROLL-STRIP-SCROLLBAR "the column the thumb settled on is not whole"
+xdotool mousemove --window "$WID" $((position_left + 1)) "$position_y"
+sleep 0.2
+xdotool click 1
+cstate ".focused == 0 and .strip_offset == 0" "a click on the track jumps there" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "a click on the track's start did not bring the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH - 10)) 400
+pass G-SCROLL-STRIP-SCROLLBAR "dragging the workspace indicator's thumb scrolls the view with the pointer, Escape gives it back, letting go focuses the column it settles on, and a click on the track jumps there"
 # PaperWM's minimap (#2010): while Super is held in a strip navigation a pill
 # under the top bar shows the strip's columns. A failure lets Super go first.
 minimap_fail() {
@@ -6667,6 +6704,21 @@ newest="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' -ne
 dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$newest")"
 [ "$dims" = "$WIDTH,$HEIGHT" ] || fail G-SCREENSHOT-UI "the Screen capture is $dims, not $WIDTH,$HEIGHT"
 pass G-SCREENSHOT-UI "Print opens GNOME's screenshot UI; Screen and Capture save the whole screen"
+
+xdotool key Super_L
+cstate '.overview_open' "overview for the system actions search" ||
+    fail G-SYSTEM-ACTIONS-SEARCH "the overview did not open"
+xdotool type --delay 40 "screenshot"
+a11y_until "$ARTIFACTS/a11y-system-actions.json" 'any(.[]; .showing and .name == "Take a Screenshot")' ||
+    fail G-SYSTEM-ACTIONS-SEARCH "typing screenshot in the overview did not list Take a Screenshot"
+scrot -o "$ARTIFACTS/24p-system-actions-search.png" >/dev/null
+xdotool key Return
+cstate 'any(.layers[]; .namespace == "tuna-screenshot-ui") and (.overview_open | not)' "the screenshot UI from the search" 15 ||
+    fail G-SYSTEM-ACTIONS-SEARCH "Return on Take a Screenshot did not close the overview and open the screenshot UI"
+xdotool key Escape
+cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI closed after the search" 5 ||
+    fail G-SYSTEM-ACTIONS-SEARCH "Escape did not close the screenshot UI"
+pass G-SYSTEM-ACTIONS-SEARCH "typing screenshot in the overview lists Take a Screenshot, and Return on it closes the overview and opens the screenshot UI"
 
 screenshot_keys_proof
 keyboard_screenshot_proof

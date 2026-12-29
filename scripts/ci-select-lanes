@@ -153,6 +153,7 @@ VM_PRIMARY = [
     {"profile": "lifecycle", "artifact": "marlin-vm"},
     {"profile": "integration", "artifact": "marlin-vm-integration"},
     {"profile": "autotz", "artifact": "marlin-vm-autotz"},
+    {"profile": "smartcard-unlock", "artifact": "marlin-vm-smartcard"},
     {"profile": "colour", "artifact": "native-colour"},
     {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
 ]
@@ -706,6 +707,8 @@ OWNED = [
     # reach Orca only in orca-speech's G-GREETER-ORCA. An OWNED match
     # replaces the code rule, so code keeps CORE.
     ("crates/greeter/*", [*CORE, "orca-speech"]),
+    ("crates/read-aloud/*", [*CORE, "orca-speech"]),
+    ("scripts/tuna-read-aloud-proof", ["orca-speech"]),
     ("crates/compositor/src/login_services.rs", [*CORE, "orca-speech"]),
     # The login screen's org.gnome.ScreenSaver (G-GREETER-SERVICES in the
     # greeter proof, gtk-shell and journey): only marlin-vm's real GDM
@@ -1164,6 +1167,7 @@ OWNED = [
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_smartcard_unlock.py", ["marlin-vm"]),
     ("scripts/lib/marlin_smartcard_image.py", ["marlin-vm"]),
     ("scripts/check-marlin-smartcard-image", ["marlin-vm"]),
     ("scripts/tuna-marlin-smartcard-image-proof", ["marlin-vm"]),
@@ -1286,8 +1290,6 @@ NO_LANE = [
     "scripts/himachal-bench.sh",
     # A read-only probe run by hand on hardware; the check job tests it.
     "scripts/tuna-package-sleep",
-    # Developer-only host hot-patch helper; check-scripts runs its tests.
-    "scripts/tuna-hot-patch",
     "scripts/lib/bench_*.py",
     # The GNOME 51 container runner and the overview motion sampler it
     # runs: by hand on a host with podman and KVM (P-AN-07, #1748).

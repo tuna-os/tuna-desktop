@@ -6,10 +6,10 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Surface | Done | Missing |
 |---|---|---|
 | Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, the buttons and menus of [extensions](#extensions), what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the recording that goes on, a Thunderbolt device that is looked at, the battery with its percentage or as a [gauge](#battery-gauge), the kinds of hover click, and the smaller indicators | |
-| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness with Automatic Screen Brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, Auto Rotate, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu with [Switch User…](#leaving); the user's own order and hidden toggles, with [their editor](#quick-settings); the toggles of [extensions](#extensions) | |
+| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness with Automatic Screen Brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, Auto Rotate, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu with [Switch User…](#leaving); the user's own order and hidden toggles, edited in place by [dragging](#quick-settings); the toggles of [extensions](#extensions) | |
 | Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
-| Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
-| Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
+| Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | The GTK shell's wider shadow since #3550 ([#3616](https://github.com/tuna-os/tuna-desktop/issues/3616)) |
+| Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; GNOME's system actions (`system_actions.rs`: Power Off, Restart, Lock Screen, Log Out, Suspend, Switch User, Lock Screen Rotation, Take a Screenshot), in its words, where the power menu, the lock button and Auto Rotate offer them; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
 | Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin, [counts and progress](#counts-on-icons) of apps; as a [dock](#dock); [store pages and Uninstall](#apps-from-the-store) for Flatpak apps | |
 | App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad or a [touch screen](#touch-screens); folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash. Other monitors take no drop, in the GTK shell neither | |
 | Window previews | Icon, title and close button, which fade in and out and go with the window as it grows; keyboard navigation | |
@@ -20,7 +20,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | [Tours](#tours) | Of the desktop, the scrolling layout and Mosaic, with windows to practise on | |
 | Dialogs | Log out, restart and power off with [what they tell](#leaving) and Boot Options, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with the tour, online accounts and an AI agent | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?), with the [tours](#tours); the choice of parts with Ctrl+Alt+Tab; the clipboard history; the chosen coding agent | |
-| Screenshots | An area, a monitor or a window, with GNOME's keys; [the pointer](#screenshots) in the first two; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; [recording](#recording) an area or a monitor; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | |
+| Screenshots | An area, a monitor or a window, with GNOME's keys; [the pointer](#screenshots) in the first two; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; [recording](#recording) an area or a monitor, with the microphone by Record Microphone (M, #3614); Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | Show Webcam, the card choosing the camera and the microphone, and copying the finished recording ([#3615](https://github.com/tuna-os/tuna-desktop/issues/3615)) |
 | Clipboard | [What was copied before](#clipboard), with search, a page to change a text, and masked secrets | |
 | Buttons of a tablet | The picture of its pad with what each button does, and choosing that, from Settings and from the pad (`runa/src/pad_osd.rs`) | Not tried with a tablet |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
@@ -253,8 +253,8 @@ in a slowed down session, and checks that nothing is drawn once they are over.
   Escape leaves it.
 - Arrow keys walk the top bar, quick settings and the days of the calendar. A menu opened with a key
   gives the keyboard to its first control.
-- A day of the calendar says its week when weeks have numbers, and a toggle that is moved in the quick
-  settings editor says its new place. The GTK shell says neither.
+- A day of the calendar says its week when weeks have numbers, which the GTK shell doesn't. A toggle
+  moved in quick settings says its new place in both.
 - High contrast has the colours of GNOME Shell's own high contrast style. The open button of the
   top bar is outlined, as in the GTK shell. Known gap: the compositor still draws the overview's
   background in the usual colour. The on-screen keyboard, the screenshot tool, the monitor labels,
@@ -305,7 +305,7 @@ shell translates.
 - Where the English of the two shells differs, `tr_or` shows the GTK shell's to who reads English and
   looks GNOME's up for everybody else.
 - What GNOME has no text for stays in English, such as Printers, Updates, Caffeine, window layouts
-  and the editor of quick settings.
+  and the menu of a toggle of quick settings.
 
 ## Dictation
 
@@ -323,9 +323,14 @@ that is to be written down.
 
 `org.tuna.shell.quick-settings` has the user's own toggles, with the rules of the GTK shell
 (`crates/shell-gtk/src/quick_layout.rs`, `docs/settings-map.md`). With `editable`, `layout` is their
-order, `hidden` is what isn't shown, and an Edit button puts the editor (`runa/src/tiles.rs`) in the
-place of the toggles. It shows a change before the settings have it. The order and the
-hidden toggles stay stored, but don't count, while `editable` is off. The toggles of
+order, `hidden` is what isn't shown. A toggle is picked up by holding it for 0.4 s or dragging it
+8 points (`runa/src/tile_drag.rs`); the others move aside, and letting go saves the order. While one
+is dragged, and while any is hidden, a Hidden tray shows under the toggles: letting go on it hides the toggle, and dragging
+one from it back puts it where it lands. Escape cancels, and a plain click still toggles. By keys,
+the menu of each toggle (Shift+F10, the Menu key, a secondary press) has Move Earlier, Move Later
+and Hide, and the tray's entries have Show (or Enter); a move says the new place. It shows a change
+before the settings have it. The order and the hidden toggles stay stored, but don't count, while
+`editable` is off, which also leaves no dragging and no menu. The toggles of
 extensions come after the shell's own until the user moves them. Ids that Runa doesn't know, of
 extensions that are off, keep their place.
 

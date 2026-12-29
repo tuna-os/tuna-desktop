@@ -1052,6 +1052,19 @@ pub fn announcement(source: &str, summary: &str, body: &str) -> String {
     text
 }
 
+fn read_aloud_text(source: &str, summary: &str, body: &str) -> String {
+    [source, summary, body]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(". ")
+}
+
+fn reads_notifications_aloud() -> bool {
+    tuna_read_aloud::settings::open()
+        .is_some_and(|s| s.boolean(tuna_read_aloud::settings::READ_NOTIFICATIONS))
+}
+
 /// messageList.js's Message key bindings: BackSpace and Delete, without
 /// modifiers, close the focused message.
 pub fn closes_message(key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
@@ -2427,10 +2440,12 @@ impl NotifyUi {
             let step = tray_step(self.tray.get(), self.showing.get(), &queue);
             let card = match step {
                 TrayStep::Show(id) => center.banners().into_iter().find(|n| n.id == id).map(|n| {
-                    let spoken = announcement(&source_of(n).0, n.summary(), &n.body_text());
+                    let source = source_of(n).0;
+                    let spoken = announcement(&source, n.summary(), &n.body_text());
+                    let read_aloud = read_aloud_text(&source, n.summary(), &n.body_text());
                     let expanded =
                         center.banner_opens_expanded(id) || self.banner_expanded.get() == Some(id);
-                    (self.banner_card(n, expanded), spoken)
+                    (self.banner_card(n, expanded), spoken, read_aloud)
                 }),
                 _ => None,
             };
@@ -2446,7 +2461,7 @@ impl NotifyUi {
             (step, card, sound)
         };
         match (step, card) {
-            (TrayStep::Show(id), Some((card, spoken))) => {
+            (TrayStep::Show(id), Some((card, spoken, read_aloud))) => {
                 while let Some(child) = self.banner_box.first_child() {
                     self.banner_box.remove(&child);
                 }
@@ -2471,6 +2486,9 @@ impl NotifyUi {
                 self.enter_banner(again);
                 if !again {
                     crate::accessibility::announce(&self.banner_window, &spoken);
+                    if reads_notifications_aloud() {
+                        tuna_read_aloud::client::speak(&read_aloud);
+                    }
                 }
                 if let Some(sound) = sound {
                     crate::sound_feedback::notification(&sound);
@@ -3581,6 +3599,18 @@ mod group_tests {
     }
 
     #[test]
+    fn read_aloud_text_joins_the_non_empty_parts_with_full_stops() {
+        assert_eq!(
+            read_aloud_text("Mail", "New message", "Hi"),
+            "Mail. New message. Hi"
+        );
+        assert_eq!(
+            read_aloud_text("Mail", "New message", ""),
+            "Mail. New message"
+        );
+    }
+
+    #[test]
     fn banner_announcement_is_role_then_source_title_and_body() {
         assert_eq!(
             announcement("Tuna Proof", "Build finished", "All tests passed"),
@@ -3692,6 +3722,27 @@ mod group_tests {
             .and_then(|rest| rest.split('}').next())
             .expect("a rule for the banner's content width");
         assert_eq!(rule.trim(), "padding-right: 12px;");
+    }
+
+    /// GNOME 51's banner shadow, measured in the paired capture's frames
+    /// (P-NT-03, state 26, 26b, 26c): it falls off over 8 px at the sides
+    /// and 10 px below the card (RGB blue 255 against 205 at the card's
+    /// edge, to bare wallpaper), where Tuna's `0 2px 4px 2px` fell off over
+    /// 4 px at the sides and 7 below. A surface clips its shadow, so the
+    /// banner's margin leaves the room: the sides and bottom hold the whole
+    /// falloff, and the top 4 px sit under the bar as GNOME's do.
+    #[test]
+    fn a_banners_shadow_falls_off_like_gnomes() {
+        let css = include_str!("style.css");
+        let rule = css
+            .split(".message.banner {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the banner's first rule");
+        assert_eq!(
+            rule.split_whitespace().collect::<Vec<_>>().join(" "),
+            "margin: 4px 10px 12px; box-shadow: 0 2px 6px 4px rgba(0, 0, 0, 0.2);"
+        );
     }
 
     #[test]
@@ -5122,7 +5173,7 @@ mod gtk_action_lifecycle_tests {
         prove_banner_header_and_actions(&ui, &center);
         window.close();
         ui.banner_window.close();
-        println!("CARD-EXPAND pass actual GTK banners draw the expand button only under the pointer, put the time on the app name's baseline, size their collapsed body to GNOME's 481 px width and span the card with their actions; message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
+        println!("CARD-EXPAND pass actual GTK banners draw the expand button only under the pointer, put the time on the app name's baseline, size their collapsed body to GNOME's 481 px width, leave their shadow 10 px at the sides and 12 below the card, and span the card with their actions; message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
     }
 
     /// GNOME 51's banner (P-NT-03's capture): no expand button while the
@@ -5170,6 +5221,11 @@ mod gtk_action_lifecycle_tests {
         assert!(collapsed_body.layout().is_ellipsized());
         assert_eq!(collapsed_banner.width(), 513);
         assert_eq!(collapsed_body.width(), 481);
+        // The card's margins leave its shadow room (`a_banners_shadow_falls_off_like_gnomes`):
+        // 10 px a side, 4 px above and 12 below, with the card still
+        // 4 px under the bar and centred.
+        assert_eq!(ui.banner_box.width() - collapsed_banner.width(), 20);
+        assert_eq!(ui.banner_box.height() - collapsed_banner.height(), 16);
         ui.remove(&[collapsed_id]);
         settle(ui);
         // The first two fit in equal shares. The long labels do not: those

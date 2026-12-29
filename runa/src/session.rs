@@ -31,7 +31,6 @@ use crate::notices::{Icon, Notice, Player};
 use crate::pad_osd::{Pad, PadAsk};
 use crate::parts;
 use crate::pie::Wait;
-use crate::quick_layout::QsMove;
 use crate::secret::{Typed, never};
 use crate::sensors::Follow;
 use crate::services::Ask;
@@ -369,6 +368,7 @@ pub struct Session {
     /// The workspace just switched to, and how many there are.
     pub workspace_popup: Option<(u32, u32)>,
     pub osd: Option<Osd>,
+    pub read_aloud: Option<crate::read_aloud::Reading>,
     pub apps: Same<Vec<App>>,
     /// The icon of an app that has none.
     pub no_icon: Same<Option<Pixels>>,
@@ -420,6 +420,8 @@ pub struct Session {
     pub switch_user: bool,
     /// The administrator allows no lock screen.
     pub never_locks: bool,
+    /// Whether the screen is locked in its orientation; none where it cannot turn.
+    pub orientation_lock: Option<bool>,
     /// The dialog over everything.
     pub dialog: Option<Dialog>,
     /// More of it, when it is the one that ends the session.
@@ -515,18 +517,20 @@ pub struct DashItem {
 
 impl Session {
     /// What differs from an earlier state. Takes `&mut` only to compare without copying.
-    pub fn redraw(&mut self, old: &mut Session) -> Redraw {
+    pub fn redraw(&mut self, old: &Session) -> Redraw {
         // The lock screen also follows what isn't in here: monitors and the lock itself.
         if self.locked || old.locked {
             return Redraw::All;
         }
         let moved =
             self.previews != old.previews || self.hovered != old.hovered || self.swipe != old.swipe;
-        let new = (std::mem::take(&mut self.previews), self.hovered.take());
-        (old.previews, old.hovered) = Default::default();
-        old.swipe = self.swipe;
-        let same = self == old;
-        (self.previews, self.hovered) = new;
+        let mine = (
+            std::mem::replace(&mut self.previews, old.previews.clone()),
+            std::mem::replace(&mut self.hovered, old.hovered),
+            std::mem::replace(&mut self.swipe, old.swipe),
+        );
+        let same = *self == *old;
+        (self.previews, self.hovered, self.swipe) = mine;
         match (same, moved) {
             (false, _) => Redraw::All,
             (true, true) => Redraw::Previews,
@@ -886,6 +890,8 @@ pub enum Cmd {
     CloseOverview,
     /// Goes to the column on the right of the strip, or with -1 to the one on the left.
     Column(i32),
+    StripScroll(tuna_shell_control::features::strip_scroll::StripScroll),
+    FocusWorkspace(u32),
     LayoutTour(crate::layout_guide::Answer),
     CloseShortcuts,
     /// The same, and takes a layout's tour once the list is gone.
@@ -941,10 +947,8 @@ pub enum Cmd {
     /// Quick settings have been opened.
     QuickOpened,
     QuickClosed,
-    /// Hides this toggle of quick settings, or shows it again.
-    HideTile(String, bool),
-    /// Moves it within its group.
-    MoveTile(String, QsMove),
+    /// The order and the hidden toggles of quick settings, as the user made them.
+    ArrangeTiles(Tiles),
     /// The slider of the volume (true) or the microphone was let go.
     Slid(bool),
     /// Ends all sharing of the screen.
@@ -1000,6 +1004,8 @@ pub enum Cmd {
     Screenshot(Option<u64>),
     /// Opens the tool to choose what is on a screenshot.
     OpenScreenshot,
+    /// The same from the search, once the overview has closed.
+    ScreenshotFromOverview,
     /// The same to record it, or ends the recording that goes on.
     OpenRecording,
     /// Something of that tool.

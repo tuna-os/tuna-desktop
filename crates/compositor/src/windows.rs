@@ -1418,6 +1418,11 @@ pub struct WindowManager {
     x11_grab_lock: Option<WlSurface>,
     /// Model ids bottom-to-top; focus raises to the top.
     stacking: Vec<u64>,
+    /// Windows kept across logins ([`crate::window_memory`]); none unless
+    /// switched on.
+    memory: Option<crate::window_memory::Memory>,
+    /// The saved place in the order of each window put back at login.
+    remembered: HashMap<u64, usize>,
     // Explicit activation history is independent of raising transient families.
     // GNOME workspace.c focus_ancestor_or_mru_window uses MRU after detach.
     focus_history: Vec<u64>,
@@ -1524,6 +1529,9 @@ pub struct WindowManager {
     strip_gesture: Option<crate::strip_swipe::StripGesture>,
     /// The output of the strip `strip_gesture` began on.
     strip_gesture_output: String,
+    /// Where the view was when the top bar's position indicator took hold
+    /// of it, for a cancelled drag.
+    strip_scrollbar_held: Option<f64>,
     /// Dwell belongs to the active strip move, never an idle global timer.
     strip_edge_direction: i8,
     strip_edge_elapsed: f64,
@@ -1678,6 +1686,7 @@ pub struct WindowManager {
     /// Floating windows `maximize-vertically` / `maximize-horizontally`
     /// stretched, with the extent each axis goes back to.
     partial_maximized: HashMap<u64, PartialMaximize>,
+    maximize_requested: HashSet<u64>,
     /// The shell's text direction: mutter mirrors automatic placement.
     right_to_left: bool,
     workspace_outputs: Vec<crate::workspace_policy::OutputBounds>,
@@ -2302,6 +2311,7 @@ impl WindowManager {
             strip_wheel_workspace_at: None,
             strip_gesture: None,
             strip_gesture_output: String::new(),
+            strip_scrollbar_held: None,
             strip_edge_direction: 0,
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
@@ -2372,6 +2382,7 @@ impl WindowManager {
             auto_maximize: true,
             showing_desktop: HashMap::new(),
             partial_maximized: HashMap::new(),
+            maximize_requested: HashSet::new(),
             right_to_left: false,
             workspace_outputs: Vec::new(),
             floating_workareas: Vec::new(),
@@ -2396,6 +2407,8 @@ impl WindowManager {
             suspension: Default::default(),
             attention: Default::default(),
             mosaic: Default::default(),
+            memory: None,
+            remembered: HashMap::new(),
             capture_marks: HashSet::new(),
             launcher_app_ids: HashSet::new(),
             round_corner_app_ids: DEFAULT_ROUND_CORNER_APP_IDS
@@ -4585,6 +4598,9 @@ impl WindowManager {
                     }
                     state.sync_selection_focus(Some(&menu));
                 } else {
+                    // The surface no longer holds the keyboard from the
+                    // window that takes it now.
+                    self.exclusive_held = None;
                     let focused = self.model.focused();
                     self.apply_focus(state, focused);
                 }
@@ -4754,6 +4770,9 @@ impl WindowManager {
         // client hears `restored` before the configure carrying it. It
         // stays where the session had it, not where a rule would open it.
         let restore = state.window_sessions.take_restore(surface.wl_surface());
+        if restore.is_some() {
+            self.leave_to_its_app(id);
+        }
         self.open_on_rule_output(state, id, restore.is_none());
         if let Some(restore) = restore {
             restore.announce();
@@ -4806,6 +4825,7 @@ impl WindowManager {
     }
 
     fn finish_map(&mut self, state: &mut State, id: u64) {
+        let order = self.place_remembered(state, id);
         let launcher = self.is_launcher(id);
         // A window sent to its named workspace is a new column at the end
         // there, whatever has focus here.
@@ -4831,6 +4851,9 @@ impl WindowManager {
             self.note_preferred_output(state, id);
         }
         self.focus_opened(state, id);
+        if let Some(order) = order {
+            self.order_remembered(state, id, order);
+        }
     }
 
     /// Give a window that opens its place in the stacking order, and so in
@@ -5489,6 +5512,90 @@ impl WindowManager {
                 rect(work),
                 rect(area)
             );
+        }
+    }
+
+    /// Start keeping windows across logins, if switched on.
+    pub fn start_window_memory(&mut self) {
+        self.memory = crate::window_memory::Memory::start(std::time::Instant::now());
+    }
+
+    /// When [`Self::keep_windows`] next has something to do.
+    pub fn window_memory_deadline(&self) -> Option<std::time::Instant> {
+        self.memory.as_ref().map(|memory| memory.deadline())
+    }
+
+    /// Bring the saved list of windows up to date, when it is time to.
+    pub(crate) fn keep_windows(&mut self, outputs: &[crate::OutputEntry]) {
+        let now = std::time::Instant::now();
+        if !self.memory.as_mut().is_some_and(|memory| memory.due(now)) {
+            return;
+        }
+        let windows: Vec<_> = self
+            .stacking
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| !self.is_launcher(**id) && self.transient_parent(**id).is_none())
+            .filter_map(|(order, id)| {
+                let entry = self.model.window(*id)?;
+                let state = self.session_snapshot(outputs, *id)?;
+                Some(crate::window_memory::Remembered {
+                    app_id: entry.app_id.clone().filter(|app| !app.is_empty())?,
+                    title: entry.title.clone(),
+                    state: state.restorable().then_some(state)?,
+                    order,
+                })
+            })
+            .collect();
+        if let Some(memory) = self.memory.as_mut() {
+            memory.write(&windows);
+        }
+    }
+
+    /// An app that restores its own windows is left to do it.
+    fn leave_to_its_app(&mut self, id: u64) {
+        let app = self.model.window(id).and_then(|entry| entry.app_id.clone());
+        if let (Some(memory), Some(app)) = (self.memory.as_mut(), app) {
+            memory.forget(&app);
+        }
+    }
+
+    /// Put a window of the last session back where it was. Returns its
+    /// place in that session's order.
+    fn place_remembered(&mut self, state: &mut State, id: u64) -> Option<usize> {
+        if self.transient_parent(id).is_some() {
+            return None;
+        }
+        let entry = self.model.window(id)?;
+        let app = entry.app_id.clone()?;
+        let title = entry.title.clone();
+        let saved = self
+            .memory
+            .as_mut()?
+            .take(&app, &title, std::time::Instant::now())?;
+        self.apply_session_restore(state, id, &saved.state);
+        Some(saved.order)
+    }
+
+    /// Apps start in any order: stack the restored windows as they were,
+    /// which in the scrolling layout is the order of the columns.
+    fn order_remembered(&mut self, state: &mut State, id: u64, order: usize) {
+        self.remembered.insert(id, order);
+        let slots: Vec<usize> = self
+            .stacking
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| self.remembered.contains_key(id))
+            .map(|(slot, _)| slot)
+            .collect();
+        let mut ids: Vec<u64> = slots.iter().map(|&slot| self.stacking[slot]).collect();
+        ids.sort_by_key(|id| self.remembered[id]);
+        for (slot, id) in slots.into_iter().zip(ids) {
+            self.stacking[slot] = id;
+        }
+        self.keep_above_on_top();
+        if self.mode == SessionMode::Scroll {
+            self.relayout_strip(state);
         }
     }
 
@@ -6304,6 +6411,7 @@ impl WindowManager {
                         .is_some_and(|window| window.surface.alive())
             });
         self.partial_maximized.remove(&id);
+        self.maximize_requested.remove(&id);
         for hidden in self.showing_desktop.values_mut() {
             hidden.retain(|w| *w != id);
         }
@@ -6793,7 +6901,14 @@ impl WindowManager {
         // `unlock_input` hand the keyboard over. So does an open shell
         // menu, as gnome-shell's modal grab does: its surface losing the
         // keyboard would close it. The grab's end hands it over.
-        let locked = self.session_locked || state.shell_menu_open();
+        // A layer surface holding the keyboard exclusively (the welcome
+        // dialog a login opens) keeps it as well: a window mapping behind
+        // it, such as Initial Setup, takes the model focus and gets the
+        // keyboard when the surface goes (#3584).
+        let locked = self.session_locked
+            || state.shell_menu_open()
+            || self.exclusive_held.is_some()
+            || self.overview_held.is_some();
         // A locking Xwayland grab keeps the keyboard (and the clipboard
         // that follows it) while the focus window changes under it, as
         // Mutter's grab event handler does.
@@ -6928,8 +7043,7 @@ impl WindowManager {
             return;
         };
         let layout = window.layout;
-        let maximized = layout == WindowLayout::Maximized
-            || (layout == WindowLayout::Strip && self.strip_column_width(id).full);
+        let maximized = layout == WindowLayout::Maximized || self.maximize_requested_column(id);
         let fullscreen = window.windowed_fullscreen
             || matches!(
                 layout,
@@ -7783,7 +7897,7 @@ impl WindowManager {
     }
 
     /// The full-width strip column whose resize edges `pos` is just outside
-    /// of, and those edges. Its windows are told they are maximized, and a
+    /// of, and those edges. Windows maximized by request are told so, and a
     /// maximized client draws no resize border and ignores its edges, so the
     /// compositor resizes from the gap itself.
     fn full_column_edge_at(&self, state: &State, pos: Point<f64, Logical>) -> Option<(u64, u32)> {
@@ -10954,6 +11068,18 @@ impl WindowManager {
     /// Whether `id` is hidden (minimized).
     pub fn is_minimized(&self, id: u64) -> bool {
         self.windows.get(&id).is_some_and(|w| w.minimized)
+    }
+
+    /// A full-width column is told it is maximized only when its client or a
+    /// window action asked for maximize; Super+F (niri `maximize-column`)
+    /// sends no state, so the client keeps its rounded corners.
+    fn maximize_requested_column(&self, id: u64) -> bool {
+        self.maximize_requested.contains(&id)
+            && self
+                .windows
+                .get(&id)
+                .is_some_and(|window| window.layout == WindowLayout::Strip)
+            && self.strip_column_width(id).full
     }
 
     /// Whether `id` is maximized.
@@ -14957,6 +15083,91 @@ impl WindowManager {
         true
     }
 
+    /// The top bar's position indicator used as a scrollbar: `Drag` moves
+    /// the view with the pointer and the others hold, settle or give back
+    /// what a drag moved. False outside scroll mode, in the overview, under
+    /// a pointer grab and with no column on the active workspace.
+    pub fn strip_scroll(
+        &mut self,
+        state: &mut State,
+        scroll: tuna_shell_control::features::strip_scroll::StripScroll,
+    ) -> bool {
+        use tuna_shell_control::features::strip_scroll::StripScroll as S;
+        if self.mode != SessionMode::Scroll
+            || self.overview_open
+            || self.grab.is_some()
+            || self.strip_active_columns().is_empty()
+        {
+            self.strip_scrollbar_held = None;
+            return false;
+        }
+        match scroll {
+            S::Grab => self.grab_strip_view(state),
+            S::Drag { start } => {
+                if self.strip_scrollbar_held.is_some() {
+                    self.drag_strip_view(state, start);
+                }
+            }
+            S::Release => {
+                if self.strip_scrollbar_held.take().is_some() {
+                    let current = self.strip_view();
+                    self.settle_strip_view(state, current, current, 0.0);
+                }
+            }
+            S::Cancel => {
+                if let Some(held) = self.strip_scrollbar_held.take() {
+                    let current = self.strip_view();
+                    self.set_strip_offset(held);
+                    self.relayout_strip(state);
+                    self.spring_strip_view(current, 0.0);
+                }
+            }
+            S::Jump { start } => {
+                self.grab_strip_view(state);
+                self.drag_strip_view(state, start);
+                self.strip_scrollbar_held = None;
+                let current = self.strip_view();
+                let columns = self.strip_active_columns().len() as i32;
+                match start {
+                    0 => {
+                        self.focus_strip_column(state, -columns);
+                        self.spring_strip_view(current, 0.0);
+                    }
+                    tuna_shell_control::STRIP_VIEW_SCALE => {
+                        self.focus_strip_column(state, columns);
+                        self.spring_strip_view(current, 0.0);
+                    }
+                    _ => self.settle_strip_view(state, current, current, 0.0),
+                }
+            }
+        }
+        true
+    }
+
+    fn grab_strip_view(&mut self, state: &mut State) {
+        self.strip_drift = None;
+        self.strip_gesture = None;
+        self.commit_strip_preview(state);
+        let max = self.strip_max_offset(state);
+        let held = self.strip_view().clamp(0.0, max);
+        self.strip_scrollbar_held = Some(held);
+        self.scroll_strip_view(state, held - self.strip_offset());
+    }
+
+    /// Put the view's left edge at `start` thousandths of the strip.
+    fn drag_strip_view(&mut self, state: &mut State, start: u32) {
+        let columns = self.strip_active_columns();
+        let view_w = self
+            .strip_work_area_on(state, &self.active_strip_key().output)
+            .size
+            .w;
+        let total = f64::from(self.strip_total(&columns, view_w) + 2 * self.strip_layout_gap());
+        let offset = f64::from(start) / f64::from(tuna_shell_control::STRIP_VIEW_SCALE)
+            * total.max(f64::from(view_w));
+        let offset = offset.clamp(0.0, self.strip_max_offset(state));
+        self.scroll_strip_view(state, offset - self.strip_offset());
+    }
+
     /// Whether a three-finger swipe holds the strip view.
     pub fn strip_swiping(&self) -> bool {
         self.strip_gesture.is_some()
@@ -14998,12 +15209,26 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return;
         }
+        let max = self.strip_max_offset(state);
+        let (current, projected, velocity) = gesture.release(time, max);
+        self.settle_strip_view(state, current, projected, velocity);
+    }
+
+    /// Put the view on the column edge nearest `projected`, focus a column
+    /// shown there, and spring the drawn view there from `current` with
+    /// `velocity`.
+    fn settle_strip_view(
+        &mut self,
+        state: &mut State,
+        current: f64,
+        projected: f64,
+        velocity: f64,
+    ) {
         let work_w = self
             .strip_work_area_on(state, &self.active_strip_key().output)
             .size
             .w;
         let max = self.strip_max_offset(state);
-        let (current, projected, velocity) = gesture.release(time, max);
         let columns = self.strip_active_columns();
         let mut start = 0;
         let spans: Vec<(f64, f64)> = columns
@@ -15040,6 +15265,12 @@ impl WindowManager {
         // A column wider than the view still shows its focused part.
         self.follow_focus(state);
         self.relayout_strip(state);
+        self.spring_strip_view(current, velocity);
+    }
+
+    /// Draw the view from `current` to its target on the view-movement
+    /// spring, or at once with animations off.
+    fn spring_strip_view(&mut self, current: f64, velocity: f64) {
         let view = self.strip_view_mut(self.active_strip_key());
         view.shown = current;
         view.anim = None;
@@ -15148,6 +15379,7 @@ impl WindowManager {
             return false;
         };
         let full = !self.strip_column_width(focused).full;
+        self.maximize_requested.remove(&focused);
         self.set_strip_column_full_width(state, focused, full)
     }
 
@@ -16410,6 +16642,11 @@ impl WindowManager {
         let scroll_column = self.takes_column(id);
         if scroll_column {
             let already_strip = self.window_layout(id) == Some(WindowLayout::Strip);
+            if maximized {
+                self.maximize_requested.insert(id);
+            } else {
+                self.maximize_requested.remove(&id);
+            }
             if !already_strip {
                 self.apply_layout(state, id, WindowLayout::Strip);
             }

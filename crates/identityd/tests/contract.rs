@@ -22,8 +22,11 @@ use base64::Engine as _;
 use matrix_sdk_crypto::olm::{Account, PickledAccount};
 use p2panda_core::{Signature, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
+use tuna_identityd::binding::app_key_message;
 use tuna_identityd::binding::{canonical_json, Binding, DeviceSigner, PROFILE_FIELD};
-use tuna_identityd::{CallerPolicy, ASSIST_BUS_NAME, BUS_NAME, INTERFACE, OBJECT_PATH};
+use tuna_identityd::{
+    CallerPolicy, Callers, ASSIST_BUS_NAME, BUS_NAME, INTERFACE, OBJECT_PATH, PORTAL_BUS_NAME,
+};
 use zbus::{ObjectServer, OwnedObjectPath, OwnedVariant};
 
 const ALICE: &str = "@alice:example.org";
@@ -510,7 +513,7 @@ impl Machine {
 
     /// Replaces the built daemon with the library in this process, which
     /// admits the callers `callers` says. It runs until the bus stops.
-    fn serve_library(&mut self, callers: CallerPolicy) {
+    fn serve_library(&mut self, callers: Callers) {
         self.daemon = None;
         self.wait_for_owner(false);
         let connection = zbus::connection::Builder::address(self.address.as_str());
@@ -745,6 +748,114 @@ fn the_chosen_account_is_bound_and_survives_a_restart() {
     bound_to_bob(&machine.who_am_i());
 }
 
+// --- App keys (ADR 0034) ------------------------------------------------------
+
+/// The arguments of `AddAppKey` for a key of an app's own.
+fn app_key(signing: &SigningKey, user_id: &str, app_id: &str) -> (String, String, String) {
+    (
+        app_id.to_owned(),
+        signing.verifying_key().to_hex(),
+        signing.sign(&app_key_message(user_id, app_id)).to_hex(),
+    )
+}
+
+#[test]
+fn an_apps_key_is_published_resolved_and_removed() {
+    const APP: &str = "org.example.Letters";
+    let homeserver = Homeserver::start();
+    let mut alice = Machine::start(&homeserver, ALICE, ALICE_DEVICE);
+    alice.serve_library(admits_this_process());
+    let bob = Machine::start(&homeserver, BOB, BOB_DEVICE);
+    let identity = text(&alice.who_am_i(), "p2panda-key");
+    let signing = SigningKey::generate();
+    let key = signing.verifying_key().to_hex();
+    let add = |args: &(String, String, String)| alice.try_call("AddAppKey", args);
+    let resolve = |method: &str, key: &str| -> (String, bool) {
+        bob.call(method, &(key,)).body().deserialize().unwrap()
+    };
+
+    // Only the portal may add a key.
+    let good = app_key(&signing, ALICE, APP);
+    assert_eq!(error_name(add(&good)), ACCESS_DENIED);
+    zbus::block_on(alice.client.request_name(PORTAL_BUS_NAME)).unwrap();
+
+    // A key signed for another person or app is refused.
+    for refused in [
+        app_key(&signing, BOB, APP),
+        (
+            APP.to_owned(),
+            good.1.clone(),
+            app_key(&signing, ALICE, "a.B").2,
+        ),
+    ] {
+        assert_eq!(
+            error_name(add(&refused)),
+            "org.tunaos.Identity1.Error.Failed"
+        );
+    }
+
+    // Adding publishes nothing while publishing is off.
+    let published: bool = add(&good).unwrap().body().deserialize().unwrap();
+    assert!(!published);
+    assert_eq!(homeserver.profile(ALICE), None);
+
+    alice.call("SetPublished", &(true,));
+    assert!(flag(&alice.who_am_i(), "published"));
+    let field = homeserver.profile(ALICE).expect("published");
+    assert_eq!(field["app_keys"][0]["p2panda"], key.as_str());
+    assert_eq!(field["keys"][0]["p2panda"], identity.as_str());
+    assert_eq!(
+        bob.resolve_user(ALICE),
+        (vec![identity.clone(), key.clone()], false)
+    );
+    assert_eq!(resolve("ResolveKey", &key), (ALICE.into(), false));
+    assert_eq!(resolve("ResolveIdentityKey", &identity).0, ALICE);
+    assert_eq!(resolve("ResolveIdentityKey", &key), (String::new(), false));
+
+    // The homeserver cannot add, drop or move an app's key.
+    let mut dropped = field.clone();
+    dropped.as_object_mut().unwrap().remove("app_keys");
+    let mut added = field.clone();
+    let other = app_key(&SigningKey::generate(), ALICE, "org.example.Evil");
+    added["app_keys"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"app_id": other.0, "p2panda": other.1, "created": 1, "signature": other.2}));
+    for tampered in [dropped, added] {
+        homeserver.tamper(ALICE, tampered);
+        assert_eq!(bob.resolve_user(ALICE), (vec![], false));
+    }
+    homeserver.tamper(ALICE, field);
+
+    // Removal takes it off the profile.
+    let listed: Vec<(String, String, u64)> =
+        alice.call("ListAppKeys", &()).body().deserialize().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].0.as_str(), listed[0].1.as_str()), (APP, &*key));
+    let removed: bool = alice
+        .call("RemoveAppKey", &(APP,))
+        .body()
+        .deserialize()
+        .unwrap();
+    assert!(removed);
+    assert!(homeserver.profile(ALICE).unwrap().get("app_keys").is_none());
+    assert_eq!(bob.resolve_user(ALICE), (vec![identity], false));
+    assert_eq!(resolve("ResolveKey", &key), (String::new(), false));
+}
+
+/// The shipped daemon admits only the installed portal.
+#[test]
+fn the_built_daemon_refuses_an_app_key_from_another_executable() {
+    let homeserver = Homeserver::start();
+    let machine = Machine::start(&homeserver, ALICE, ALICE_DEVICE);
+    machine.who_am_i();
+    zbus::block_on(machine.client.request_name(PORTAL_BUS_NAME)).unwrap();
+    let args = app_key(&SigningKey::generate(), ALICE, "org.example.Letters");
+    let refused = machine.try_call("AddAppKey", &args);
+    assert_eq!(error_name(refused), ACCESS_DENIED);
+    assert_eq!(machine.items.lock().unwrap().len(), 2, "nothing stored");
+}
+
 // --- Pairing signatures for remote assistance (ADR 0023, step 2) -------------
 
 const ACCESS_DENIED: &str = "org.tunaos.Identity1.Error.AccessDenied";
@@ -797,12 +908,16 @@ fn the_built_daemon_refuses_to_sign_a_pairing_for_another_executable() {
 }
 
 /// A policy that admits this test process, standing in for `tuna-assisted`.
-fn admits_this_process() -> CallerPolicy {
+fn admits_this_process() -> Callers {
     let executable = std::env::current_exe().unwrap();
     // A permissive umask may leave the test binary group-writable.
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     let owner = std::fs::metadata(&executable).unwrap().uid();
-    CallerPolicy::new(vec![executable], owner)
+    let policy = CallerPolicy::new(vec![executable], owner);
+    Callers {
+        assist: policy.clone(),
+        portal: policy,
+    }
 }
 
 /// The bytes `SigningRequest::signed_bytes` of `crates/assist` builds.

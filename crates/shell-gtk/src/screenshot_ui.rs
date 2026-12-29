@@ -116,6 +116,8 @@ enum Binding {
     ToggleCast,
     /// `pointer` (P).
     TogglePointer,
+    ToggleMicrophone,
+    ToggleWebcam,
     /// `reset` (R).
     Reset,
     /// `move-*` (plain), `resize-selection-*-control/-shift` and
@@ -178,6 +180,8 @@ fn binding(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<Binding> {
         gdk::Key::w if plain => Binding::Mode(Mode::Window),
         gdk::Key::v if plain => Binding::ToggleCast,
         gdk::Key::p if plain => Binding::TogglePointer,
+        gdk::Key::m if plain => Binding::ToggleMicrophone,
+        gdk::Key::b if plain => Binding::ToggleWebcam,
         gdk::Key::r if plain => Binding::Reset,
         _ => return None,
     })
@@ -247,6 +251,14 @@ pub struct ScreenshotUi {
     cast: gtk::ToggleButton,
     capture: gtk::Button,
     pointer: gtk::ToggleButton,
+    microphone: gtk::ToggleButton,
+    webcam: gtk::ToggleButton,
+    /// The webcam picture of the recording in progress.
+    bubble: RefCell<Option<crate::webcam_bubble::Bubble>>,
+    /// The card choosing the camera and the microphone.
+    sources: crate::screencast_sources::Sources,
+    /// Where the panel was placed, which the card sits above.
+    panel_at: Cell<(i32, i32)>,
     /// Every monitor, frozen on open, in the compositor's order.
     screens: RefCell<Vec<Screen>>,
     /// The screen the main overlay (panel, area and window selectors)
@@ -273,6 +285,8 @@ pub struct ScreenshotUi {
     shoot_window: ShootWindow,
     notify: Notify,
     recorder: Rc<Recorder>,
+    /// The file being recorded, to copy once it is finished.
+    recording: Rc<Cell<Option<std::path::PathBuf>>>,
     move_pointer: Rc<dyn Fn((f64, f64))>,
     /// Who waits for this opening's screenshot (the portal).
     requests: Requests,
@@ -285,6 +299,61 @@ pub struct ScreenshotUi {
     freezes: Cell<u32>,
     /// A colour pick holds the frozen pictures ([`crate::color_picker`]).
     picking: Rc<Cell<bool>>,
+}
+
+/// Put a finished recording on the clipboard as a file, so that it pastes
+/// into a chat or a folder. A recording that left nothing is not copied.
+///
+/// Wayland takes a selection only from a client that has just had input, and
+/// a recording stopped by its shortcut gave the shell none. An unseen window
+/// takes the keyboard for the moment it takes to set the clipboard.
+fn copy_recording(app: &gtk::Application, path: &std::path::Path) {
+    if !std::fs::metadata(path).is_ok_and(|file| file.len() > 0) {
+        return;
+    }
+    let window = gtk::Window::builder()
+        .application(app)
+        .default_width(1)
+        .default_height(1)
+        .opacity(0.0)
+        .build();
+    window.init_layer_shell();
+    window.set_layer(Layer::Overlay);
+    window.set_keyboard_mode(KeyboardMode::Exclusive);
+    let path = path.to_owned();
+    window.connect_is_active_notify(move |window| {
+        if window.is_active() {
+            set_clipboard_file(&path);
+            window.destroy();
+        }
+    });
+    window.present();
+    // Never hold the keyboard, were focus not to come.
+    let window = window.downgrade();
+    glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+        if let Some(window) = window.upgrade() {
+            window.destroy();
+        }
+    });
+}
+
+fn set_clipboard_file(path: &std::path::Path) {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let file = gtk::gio::File::for_path(path);
+    let files = gdk::FileList::from_array(std::slice::from_ref(&file));
+    let gnome = format!("copy\n{}", file.uri());
+    let content = gdk::ContentProvider::new_union(&[
+        gdk::ContentProvider::for_value(&files.to_value()),
+        gdk::ContentProvider::for_bytes(
+            "x-special/gnome-copied-files",
+            &glib::Bytes::from_owned(gnome.into_bytes()),
+        ),
+    ]);
+    if let Err(e) = display.clipboard().set_content(Some(&content)) {
+        eprintln!("tuna-shell-gtk: the recording was not copied: {e}");
+    }
 }
 
 fn icon_label_button(icon: &str, label: &str) -> gtk::ToggleButton {
@@ -382,9 +451,34 @@ impl ScreenshotUi {
         pointer.add_css_class("screenshot-ui-show-pointer-button");
         pointer.set_valign(gtk::Align::Center);
         pointer.update_property(&[gtk::accessible::Property::Label("Show Pointer")]);
-        bottom.set_end_widget(Some(&pointer));
+        // Only a recording has sound, so only video mode offers it.
+        let microphone = gtk::ToggleButton::builder()
+            .child(&gtk::Image::from_icon_name(
+                "audio-input-microphone-symbolic",
+            ))
+            .tooltip_text("Record Microphone (M)")
+            .visible(false)
+            .build();
+        microphone.add_css_class("screenshot-ui-show-pointer-button");
+        microphone.set_valign(gtk::Align::Center);
+        microphone.update_property(&[gtk::accessible::Property::Label("Record Microphone")]);
+        let webcam = gtk::ToggleButton::builder()
+            .child(&gtk::Image::from_icon_name("camera-web-symbolic"))
+            .tooltip_text("Show Webcam (B)")
+            .visible(false)
+            .build();
+        webcam.add_css_class("screenshot-ui-show-pointer-button");
+        webcam.set_valign(gtk::Align::Center);
+        webcam.update_property(&[gtk::accessible::Property::Label("Show Webcam")]);
+        let end = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        end.append(&webcam);
+        end.append(&microphone);
+        end.append(&pointer);
+        bottom.set_end_widget(Some(&end));
         panel.append(&bottom);
         fixed.put(&panel, 0.0, 0.0);
+        let sources = crate::screencast_sources::Sources::new(PANEL_W);
+        fixed.put(&sources.root, 0.0, 0.0);
 
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("screenshot-ui-close-button");
@@ -403,6 +497,11 @@ impl ScreenshotUi {
             cast,
             capture: capture.clone(),
             pointer,
+            microphone,
+            webcam,
+            bubble: RefCell::default(),
+            sources,
+            panel_at: Cell::default(),
             screens: RefCell::new(Vec::new()),
             primary: Cell::new(0),
             selected_screen: Cell::new(0),
@@ -418,6 +517,7 @@ impl ScreenshotUi {
             shoot_window,
             notify,
             recorder,
+            recording: Rc::default(),
             move_pointer,
             requests: Requests::default(),
             opening: Cell::new(None),
@@ -440,6 +540,27 @@ impl ScreenshotUi {
             button.connect_clicked(move |_| {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_mode(mode);
+                }
+            });
+        }
+        // A finished recording goes on the clipboard, however it was stopped.
+        {
+            let weak = Rc::downgrade(&ui);
+            ui.recorder.watch(Rc::new(move |recording| {
+                let Some(ui) = weak.upgrade() else { return };
+                if !recording {
+                    ui.bubble.take();
+                    if let Some(path) = ui.recording.take() {
+                        copy_recording(&ui.app, &path);
+                    }
+                }
+            }));
+        }
+        for toggle in [&ui.webcam, &ui.microphone] {
+            let weak = Rc::downgrade(&ui);
+            toggle.connect_toggled(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.sync_sources();
                 }
             });
         }
@@ -559,6 +680,16 @@ impl ScreenshotUi {
                         }
                     }
                     Binding::TogglePointer => ui.pointer.set_active(!ui.pointer.is_active()),
+                    Binding::ToggleMicrophone => {
+                        if ui.cast.is_active() {
+                            ui.microphone.set_active(!ui.microphone.is_active());
+                        }
+                    }
+                    Binding::ToggleWebcam => {
+                        if ui.cast.is_active() {
+                            ui.webcam.set_active(!ui.webcam.is_active());
+                        }
+                    }
                     Binding::Reset => {
                         ui.selection.set(Some(initial_selection(
                             f64::from(ui.canvas.width()),
@@ -796,6 +927,9 @@ impl ScreenshotUi {
     /// and Window is off (recording a window is not supported).
     fn sync_cast(&self) {
         let cast = self.cast.is_active();
+        self.microphone.set_visible(cast);
+        self.webcam.set_visible(cast);
+        self.sync_sources();
         if cast {
             self.capture.add_css_class("cast");
             if self.mode.get() == Mode::Window {
@@ -810,6 +944,19 @@ impl ScreenshotUi {
             }
         }
         self.queue_draw_screens();
+    }
+
+    /// The card for what is turned on, just above the panel.
+    fn sync_sources(&self) {
+        let cast = self.cast.is_active();
+        let webcam = cast && self.webcam.is_active();
+        let microphone = cast && self.microphone.is_active();
+        let height = self.sources.show(webcam, microphone);
+        let (x, y) = self.panel_at.get();
+        // Clear of the close button, which overlaps the panel's corner.
+        let above = (y - height - 26).max(0);
+        self.fixed
+            .move_(&self.sources.root, f64::from(x), f64::from(above));
     }
 
     /// Freeze the screen and show the UI.
@@ -1101,6 +1248,9 @@ impl ScreenshotUi {
         self.check_focused_window();
         // The panel and the close button stay above the windows.
         self.panel.insert_before(&self.fixed, None::<&gtk::Widget>);
+        self.sources
+            .root
+            .insert_before(&self.fixed, None::<&gtk::Widget>);
         self.close.insert_before(&self.fixed, None::<&gtk::Widget>);
     }
 
@@ -1175,6 +1325,9 @@ impl ScreenshotUi {
         let px = (monitor.0 - PANEL_W) / 2;
         let py = monitor.1 - PANEL_BOTTOM - PANEL_H;
         self.fixed.move_(&self.panel, f64::from(px), f64::from(py));
+        self.panel_at.set((px, py));
+        self.sources.refresh();
+        self.sync_sources();
         self.fixed.move_(
             &self.close,
             f64::from(px + PANEL_W - 30),
@@ -1501,16 +1654,32 @@ impl ScreenshotUi {
             let selected = rect_of(self.selected_screen.get()).unwrap_or(primary);
             let area = recording_area(selection, primary, selected);
             let draw_cursor = self.pointer.is_active();
+            let microphone = self.microphone.is_active();
+            self.recorder
+                .set_microphone(microphone.then(|| self.sources.microphone()));
+            // Opened first, to be in the recording from its start.
+            let bubble = self
+                .webcam
+                .is_active()
+                .then(|| crate::webcam_bubble::open(&self.app, area, &self.sources.camera()))
+                .flatten();
+            self.bubble.replace(bubble);
             // Close first, so the UI is not recorded.
             self.close();
             let recorder = self.recorder.clone();
+            let recording = self.recording.clone();
             glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
                 let template = crate::screencast::TEMPLATE;
-                recorder.start(area, draw_cursor, template, None, |result| {
-                    if let Err(e) = result {
-                        eprintln!("tuna-shell-gtk: screencast did not start: {e}");
-                    }
-                });
+                recorder.start(
+                    area,
+                    draw_cursor,
+                    template,
+                    None,
+                    move |result| match result {
+                        Ok(path) => recording.set(Some(path)),
+                        Err(e) => eprintln!("tuna-shell-gtk: screencast did not start: {e}"),
+                    },
+                );
             });
             return;
         }

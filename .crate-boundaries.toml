@@ -333,6 +333,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
           "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-assisted", "tuna-assist-app",
           "tuna-ipp",
+          "tuna-read-aloud",
           "tuna-shell-agents"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as

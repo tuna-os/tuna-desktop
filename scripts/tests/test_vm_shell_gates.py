@@ -767,6 +767,7 @@ class World:
         self.osd_until = 0.0
         self.panel, self.wired, self.wired_saved = None, WIRED, None
         self.a11y_late_served = set()
+        self.goa_reads, self.bt_reads = 0, 0
         # The clicks on the Network panel's switch, a layout still to settle, and
         # the switch's own state when it is not the device's.
         self.clicks, self.late_layout, self.switch_shows = [], "network-late-layout" in self.quirks, None
@@ -857,6 +858,58 @@ class World:
         rygel = "sharing-rygel" in self.quirks
         return {"file_sharing_schema": "sharing-schema" in self.quirks,
                 "rygel_found": rygel, "rygel_path": "/usr/bin/rygel" if rygel else None}
+
+    def online_accounts_probe(self, sub):
+        if sub == "settings":
+            self.open_settings("online-accounts")
+            return {"pid": 900}
+        if sub == "release":
+            self.close_settings()
+            return {"released": True}
+        assert sub == "read", sub
+        if "goa-missing-bus" in self.quirks:
+            return {"bus": "wrong"}
+        owned = any(q in self.quirks for q in ("goa-owned-empty", "goa-account-present", "goa-bus-error",
+                                               "goa-truncated"))
+        result = {"bus": "session", "service": "org.gnome.OnlineAccounts", "path": "/org/gnome/OnlineAccounts",
+                  "owned": owned, "owner": {"pid": 930, "comm": "goa-daemon"} if owned else None,
+                  "activatable": True, "objects": {}, "object_count": 0, "truncated": False}
+        if "goa-bus-error" in self.quirks:
+            result["error"] = "GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: denied"
+        elif "goa-account-present" in self.quirks:
+            result["objects"] = {"/org/gnome/OnlineAccounts/Accounts/account_1": ["org.gnome.OnlineAccounts.Account"]}
+            result["object_count"] = 1
+        elif "goa-owned-empty" in self.quirks:
+            result["objects"] = {"/org/gnome/OnlineAccounts/Manager": ["org.gnome.OnlineAccounts.Manager"]}
+            result["object_count"] = 1
+        elif "goa-truncated" in self.quirks:
+            result["object_count"] = 65
+            result["truncated"] = True
+        return result
+
+    def bluetooth_probe(self, sub):
+        if sub == "settings":
+            self.open_settings("bluetooth")
+            return {"pid": 900}
+        if sub == "release":
+            self.close_settings()
+            return {"released": True}
+        assert sub == "read", sub
+        if "bt-missing-bus" in self.quirks:
+            return {"bus": "wrong"}
+        owned = any(q in self.quirks for q in ("bt-owned-no-adapter", "bt-adapter-present", "bt-bus-error"))
+        result = {"bus": "system", "service": "org.bluez", "path": "/", "owned": owned,
+                  "owner": {"pid": 940, "comm": "bluetoothd"} if owned else None,
+                  "activatable": True, "objects": {}, "object_count": 0, "truncated": False}
+        if "bt-bus-error" in self.quirks:
+            result["error"] = "GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: denied"
+        elif "bt-adapter-present" in self.quirks:
+            result["objects"] = {"/org/bluez/hci0": ["org.bluez.Adapter1"]}
+            result["object_count"] = 1
+        elif "bt-owned-no-adapter" in self.quirks:
+            result["objects"] = {"/org/bluez": ["org.bluez.AgentManager1"]}
+            result["object_count"] = 1
+        return result
 
     def click_formats(self):
         self.row_clicks += 1
@@ -1081,6 +1134,52 @@ class World:
                 return rows
         return [{**n, "toplevel": shown} for n in rows]
 
+    def online_accounts_nodes(self):
+        self.goa_reads += 1
+        sidebar = ["Network", "Bluetooth", "Displays", "Sound", "Power", "Online Accounts", "Keyboard",
+                   "Printers", "Accessibility", "System"]
+        if "goa-late-sidebar-first" in self.quirks and self.goa_reads <= 2:
+            shown = "Network"
+            rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
+            return [{**n, "toplevel": shown} for n in rows]
+        shown = "Network" if "goa-wrong-panel" in self.quirks else "Online Accounts"
+        rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
+        if shown == "Online Accounts" and not ("goa-late-content" in self.quirks and self.goa_reads <= 2):
+            if "goa-online" not in self.quirks:
+                rows.append(node("label", "Offline \u2014 unable to connect accounts", 20))
+            if "goa-your-accounts" in self.quirks:
+                rows.append(node("label", "Your Accounts", 20))
+            if "goa-no-connect" not in self.quirks:
+                rows.append(node("label", "Connect an Account", 20))
+            if "goa-never-settles" in self.quirks:
+                rows.append(node("label", f"Loading {self.goa_reads % 2}", 20))
+        if "goa-no-toplevel" in self.quirks:
+            return rows
+        return [{**n, "toplevel": shown} for n in rows]
+
+    def bluetooth_nodes(self):
+        self.bt_reads += 1
+        sidebar = ["Network", "Bluetooth", "Displays", "Sound", "Power", "Online Accounts", "Keyboard",
+                   "Printers", "Accessibility", "System"]
+        if "bt-late-sidebar-first" in self.quirks and self.bt_reads <= 2:
+            shown = "Network"
+            rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
+            return [{**n, "toplevel": shown} for n in rows]
+        shown = "Network" if "bt-wrong-panel" in self.quirks else "Bluetooth"
+        rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
+        if shown == "Bluetooth":
+            rows.append({**node("switch", "Enable", 15), "checked": False})
+            if "bt-no-banner" in self.quirks or ("bt-late-banner" in self.quirks and self.bt_reads <= 2):
+                rows.append(node("label", "Bluetooth Turned Off", 20))
+            else:
+                rows.append(node("label", "No Bluetooth Found", 20))
+                rows.append(node("label", "Plug in a dongle to use Bluetooth", 20))
+            if "bt-never-settles" in self.quirks:
+                rows.append(node("label", f"Scanning {self.bt_reads % 2}", 20))
+        if "bt-no-toplevel" in self.quirks:
+            return rows
+        return [{**n, "toplevel": shown} for n in rows]
+
     def settings_nodes(self):
         """Stock Settings' panel. Sound: Tab reaches Configuration, whose list opens on the active profile."""
         self.land_arrows()
@@ -1092,6 +1191,10 @@ class World:
             return self.system_nodes()
         if self.panel == "sharing":
             return self.sharing_nodes()
+        if self.panel == "online-accounts":
+            return self.online_accounts_nodes()
+        if self.panel == "bluetooth":
+            return self.bluetooth_nodes()
         if self.panel == "users":
             return [{"role": "list item", "name": "Name Name", "depth": 22, "focused": False, "extents": [0, 0, 0, 0]},
                     {"role": "text", "name": "Name", "depth": 25, "focused": self.entry_focused,
@@ -1209,8 +1312,8 @@ class World:
         return [HDA_OUTPUT] + (["Analog Output \u2013 QEMU USB Audio " + card["description"]] if card else [])
 
     def profile(self, sub, *args):
-        if sub == "tree" and self.panel in ("region", "network", "system", "sharing") and "settings-a11y-late" in self.quirks \
-                and self.panel not in self.a11y_late_served:
+        if sub == "tree" and self.panel in ("region", "network", "system", "sharing", "online-accounts", "bluetooth") \
+                and "settings-a11y-late" in self.quirks and self.panel not in self.a11y_late_served:
             self.a11y_late_served.add(self.panel)  # the first read of each panel, not just the first panel
             return {"gates_error": "RuntimeError: the application's accessibility root is not unique (0 roots)"}
         if sub == "stored":
@@ -2057,6 +2160,12 @@ class FakeAgent:
         if action == "gates-sharing":
             assert args[1] and timeout >= 60
             return w.sharing_probe(args[0])
+        if action == "gates-online-accounts":
+            assert args[1] and timeout >= 60
+            return w.online_accounts_probe(args[0])
+        if action == "gates-bluetooth":
+            assert args[1] and timeout >= 60
+            return w.bluetooth_probe(args[0])
         if action == "gates-touchpad":
             assert timeout >= 60
             return w.touchpad(*args)
@@ -2820,7 +2929,8 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn(90, world.windows, "Settings is closed")
         self.assertNotIn(91, world.windows, "its Add Printer dialog is closed")
         order = [(action, *args[:1]) for action, args in agent.calls]
-        self.assertLess(order.index((f"gates-{report.split('-')[1].replace('printer', 'printers')}", "release")),
+        self.assertLess(order.index((f"gates-{report.removeprefix('settings-').replace('printer-add', 'printers')}",
+                                     "release")),
                         order.index(("gates-network", "start")), "Network stays last")
         return world, result, evidence, dumps
 
@@ -2960,6 +3070,90 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn(message, evidence["failure"])
                 self.assertIn("settings-sharing-tree.json", dumps)
 
+    def test_settings_online_accounts_asserts_panel_and_zero_accounts(self):
+        self.assertIn("V-SETTINGS-ONLINE-ACCOUNTS", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SETTINGS-ONLINE-ACCOUNTS", shell.GATES)
+        for quirks, offline, owned in (
+                ((), True, False),
+                (("settings-a11y-late",), True, False),
+                (("goa-late-content",), True, False),
+                (("goa-late-sidebar-first",), True, False),
+                (("goa-owned-empty",), True, True),
+                (("goa-online",), False, False)):
+            with self.subTest(quirks):
+                world, result, evidence, _ = self.settings_outcome("settings-online-accounts", *quirks)
+                self.assertIs(result["passed"], True, result)
+                self.assertIn("Online Accounts", result["detail"])
+                self.assertIn("Connect an Account", result["detail"])
+                self.assertIn("app-owned", result["detail"])
+                self.assertIn("app-owned", evidence["disposition"])
+                self.assertEqual(evidence["shown_panel"], "Online Accounts")
+                self.assertIs(evidence["offline_banner"], offline)
+                self.assertIs(evidence["goa_bus"]["owned"], owned)
+                if "settings-a11y-late" in quirks:
+                    self.assertIn("online-accounts", world.a11y_late_served)
+                if "goa-late-content" in quirks or "goa-late-sidebar-first" in quirks:
+                    self.assertGreaterEqual(world.goa_reads, 4)
+
+    def test_settings_online_accounts_names_each_breakage(self):
+        for quirk, message in (
+                (("goa-wrong-panel",), "Settings showed 'Network', not 'Online Accounts'"),
+                (("goa-no-toplevel",), "Settings showed no panel frame"),
+                (("goa-no-connect",), "lacked 'Connect an Account'"),
+                (("goa-your-accounts",), "showed 'Your Accounts'"),
+                (("goa-late-content", "goa-your-accounts"), "showed 'Your Accounts'"),
+                (("goa-never-settles",), "Settings never showed a settled Online Accounts panel"),
+                (("goa-account-present",), "org.gnome.OnlineAccounts has configured account object(s)"),
+                (("goa-bus-error",), "org.gnome.OnlineAccounts GetManagedObjects failed"),
+                (("goa-truncated",), "exceeded the 64-object bound"),
+                (("goa-missing-bus",), "the session bus reading for org.gnome.OnlineAccounts is missing or malformed")):
+            with self.subTest(quirk):
+                _, result, evidence, dumps = self.settings_outcome("settings-online-accounts", *quirk)
+                self.assertIs(result["passed"], False)
+                self.assertIn(message, result["detail"])
+                self.assertIn(message, evidence["failure"])
+                self.assertIn("settings-online-accounts-tree.json", dumps)
+
+    def test_settings_bluetooth_asserts_no_adapter_and_records_nodes(self):
+        self.assertIn("V-SETTINGS-BLUETOOTH", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SETTINGS-BLUETOOTH", shell.GATES)
+        for quirks, owned in (
+                ((), False),
+                (("settings-a11y-late",), False),
+                (("bt-late-banner",), False),
+                (("bt-late-sidebar-first",), False),
+                (("bt-owned-no-adapter",), True)):
+            with self.subTest(quirks):
+                world, result, evidence, _ = self.settings_outcome("settings-bluetooth", *quirks)
+                self.assertIs(result["passed"], True, result)
+                self.assertIn("No Bluetooth Found", result["detail"])
+                self.assertIn("no-adapter", result["detail"])
+                self.assertIn("no-adapter", evidence["disposition"])
+                self.assertEqual(evidence["shown_panel"], "Bluetooth")
+                self.assertEqual(evidence["subtitles"], ["Plug in a dongle to use Bluetooth"])
+                self.assertEqual(evidence["switches"], [{"name": "Enable", "checked": False}])
+                self.assertIs(evidence["bluez_bus"]["owned"], owned)
+                if "settings-a11y-late" in quirks:
+                    self.assertIn("bluetooth", world.a11y_late_served)
+                if "bt-late-banner" in quirks or "bt-late-sidebar-first" in quirks:
+                    self.assertGreaterEqual(world.bt_reads, 4)
+
+    def test_settings_bluetooth_names_each_breakage(self):
+        for quirk, message in (
+                (("bt-wrong-panel",), "Settings showed 'Network', not 'Bluetooth'"),
+                (("bt-no-toplevel",), "Settings showed no panel frame"),
+                (("bt-no-banner",), "did not show 'No Bluetooth Found'"),
+                (("bt-never-settles",), "Settings never showed a settled Bluetooth panel"),
+                (("bt-adapter-present",), "org.bluez has Bluetooth adapter object(s)"),
+                (("bt-bus-error",), "org.bluez GetManagedObjects failed"),
+                (("bt-missing-bus",), "the system bus reading for org.bluez is missing or malformed")):
+            with self.subTest(quirk):
+                _, result, evidence, dumps = self.settings_outcome("settings-bluetooth", *quirk)
+                self.assertIs(result["passed"], False)
+                self.assertIn(message, result["detail"])
+                self.assertIn(message, evidence["failure"])
+                self.assertIn("settings-bluetooth-tree.json", dumps)
+
     def test_settled_settings_tree_requires_predicate_and_two_matching_reads(self):
         gate = shell.ShellGates(mock.Mock(), mock.Mock(), ".", lambda *_a, **_k: None, lambda *_a: b"")
         reads = [
@@ -2997,15 +3191,19 @@ class EndToEnd(unittest.TestCase):
         verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
         self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
         self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SETTINGS-PRINTER-ADD": False, "V-SETTINGS-UPDATES": True, "V-SETTINGS-SHARING": True})
+                         {"V-SETTINGS-PRINTER-ADD": False, "V-SETTINGS-UPDATES": True, "V-SETTINGS-SHARING": True,
+                          "V-SETTINGS-ONLINE-ACCOUNTS": True, "V-SETTINGS-BLUETOOTH": True})
         self.assertIn("CUPS has no queue", verdicts["V-SETTINGS-PRINTER-ADD"][1])
         shell.VERDICTS.clear()
-        run_world({"updates-row", "sharing-panel"})
+        run_world({"updates-row", "sharing-panel", "goa-account-present", "bt-adapter-present"})
         verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
         self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SETTINGS-PRINTER-ADD": True, "V-SETTINGS-UPDATES": False, "V-SETTINGS-SHARING": False})
+                         {"V-SETTINGS-PRINTER-ADD": True, "V-SETTINGS-UPDATES": False, "V-SETTINGS-SHARING": False,
+                          "V-SETTINGS-ONLINE-ACCOUNTS": False, "V-SETTINGS-BLUETOOTH": False})
         self.assertIn("Software Updates", verdicts["V-SETTINGS-UPDATES"][1])
         self.assertIn("Sharing", verdicts["V-SETTINGS-SHARING"][1])
+        self.assertIn("org.gnome.OnlineAccounts", verdicts["V-SETTINGS-ONLINE-ACCOUNTS"][1])
+        self.assertIn("org.bluez", verdicts["V-SETTINGS-BLUETOOTH"][1])
 
     def test_the_restart_half_never_raises(self):
         with tempfile.TemporaryDirectory() as out:
@@ -3291,6 +3489,194 @@ class UpdatesAndSharingGuest(unittest.TestCase):
         self.assertEqual(closed, ["k"])
         with self.assertRaises(ValueError):
             scope["sharing"]("other", "k")
+
+
+class OnlineAccountsAndBluetoothGuest(unittest.TestCase):
+    """The guest's gates-online-accounts, gates-bluetooth and --managed-objects actions."""
+
+    def test_guest_constants_match_host_harness(self):
+        self.assertEqual(guest_constant("GOA_SERVICE"), shell.GOA_SERVICE)
+        self.assertEqual(guest_constant("GOA_PATH"), shell.GOA_PATH)
+        self.assertEqual(guest_constant("BLUEZ_SERVICE"), shell.BLUEZ_SERVICE)
+        self.assertEqual(guest_constant("BLUEZ_PATH"), shell.BLUEZ_PATH)
+        self.assertEqual(guest_constant("MANAGED_OBJECT_TARGETS"), {
+            "online-accounts": ("session", shell.GOA_SERVICE, shell.GOA_PATH),
+            "bluetooth": ("system", shell.BLUEZ_SERVICE, shell.BLUEZ_PATH),
+        })
+
+    def _fake_gi(self, session_bus, system_bus):
+        class FakeGError(Exception):
+            pass
+
+        class FakeVariant:
+            def __init__(self, sig, value):
+                self.sig = sig
+                self.value = value
+
+            def unpack(self):
+                return self.value
+
+        fake_gio = types.SimpleNamespace(
+            BusType=types.SimpleNamespace(SESSION=1, SYSTEM=2),
+            DBusCallFlags=types.SimpleNamespace(NONE=0, NO_AUTO_START=1),
+            bus_get_sync=lambda kind, cancellable: (
+                session_bus if (kind, cancellable) == (1, None)
+                else system_bus if (kind, cancellable) == (2, None)
+                else None
+            ),
+        )
+        fake_glib = types.SimpleNamespace(
+            Error=FakeGError, Variant=FakeVariant, VariantType=lambda sig: sig
+        )
+        repository = types.SimpleNamespace(Gio=fake_gio, GLib=fake_glib)
+        return types.SimpleNamespace(repository=repository), repository, FakeGError, FakeVariant
+
+    def test_managed_objects_returns_unowned_empty_without_activating(self):
+        calls = []
+
+        class FakeBus:
+            def call_sync(self, dest, path, iface, method, variant, reply_type, flags, timeout, cancellable):
+                calls.append((dest, path, iface, method, flags))
+                if method == "ListNames":
+                    return FakeVariant("(as)", (["org.freedesktop.Notifications"],))
+                if method == "ListActivatableNames":
+                    return FakeVariant("(as)", (["org.gnome.OnlineAccounts", "org.bluez"],))
+                raise AssertionError(f"unexpected call {dest} {method}")
+
+        FakeBusObj = FakeBus()
+        gi_mod, repository, _, FakeVariant = self._fake_gi(FakeBusObj, FakeBusObj)
+        scope = guest_scope(
+            "managed_objects",
+            MANAGED_OBJECT_TARGETS=guest_constant("MANAGED_OBJECT_TARGETS"),
+            MANAGED_OBJECT_LIMIT=guest_constant("MANAGED_OBJECT_LIMIT"),
+        )
+        with mock.patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": repository}):
+            goa = scope["managed_objects"]("online-accounts")
+            bt = scope["managed_objects"]("bluetooth")
+        self.assertEqual(goa, {
+            "bus": "session", "service": "org.gnome.OnlineAccounts", "path": "/org/gnome/OnlineAccounts",
+            "owned": False, "owner": None, "activatable": True, "objects": {}, "object_count": 0, "truncated": False,
+        })
+        self.assertEqual(bt, {
+            "bus": "system", "service": "org.bluez", "path": "/",
+            "owned": False, "owner": None, "activatable": True, "objects": {}, "object_count": 0, "truncated": False,
+        })
+        self.assertFalse(any(method in ("GetConnectionUnixProcessID", "GetManagedObjects")
+                             for _, _, _, method, _ in calls))
+
+    def test_managed_objects_reads_goa_and_bluez_safely_when_owned(self):
+        calls = []
+
+        class FakeBus:
+            def __init__(self, listed, pids, managed):
+                self.listed = listed
+                self.pids = pids
+                self.managed = managed
+
+            def call_sync(self, dest, path, iface, method, variant, reply_type, flags, timeout, cancellable):
+                calls.append((dest, path, iface, method, reply_type, flags))
+                if method == "ListNames":
+                    return FakeVariant("(as)", (self.listed,))
+                if method == "ListActivatableNames":
+                    return FakeVariant("(as)", (self.listed,))
+                if method == "GetConnectionUnixProcessID":
+                    name, = variant.value
+                    outcome = self.pids[name]
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    return FakeVariant("(u)", (outcome,))
+                if method == "GetManagedObjects":
+                    if isinstance(self.managed, Exception):
+                        raise self.managed
+                    return FakeVariant("(a{oa{sa{sv}}})", (self.managed,))
+                raise AssertionError(method)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp, "proc")
+            (proc / "930").mkdir(parents=True)
+            (proc / "930" / "comm").write_text("goa-daemon\n")
+            # pid 940 intentionally has no /proc/940/comm to test OSError fallback.
+
+            def fake_path(raw):
+                prefix = "/proc/"
+                if isinstance(raw, str) and raw.startswith(prefix):
+                    return proc / raw.removeprefix(prefix)
+                return Path(raw)
+
+            session_bus = FakeBus(
+                listed=["org.gnome.OnlineAccounts"],
+                pids={"org.gnome.OnlineAccounts": 930},
+                managed={
+                    "/org/gnome/OnlineAccounts/Manager": {"org.gnome.OnlineAccounts.Manager": {"Secret": b"x"}},
+                    "/org/gnome/OnlineAccounts/Accounts/a1": {"org.gnome.OnlineAccounts.Account": {"Identity": "u"}},
+                },
+            )
+            system_bus = FakeBus(
+                listed=["org.bluez"],
+                pids={"org.bluez": 940},
+                managed={f"/obj/{i:02d}": {"org.bluez.Device1": {}} for i in range(65)},
+            )
+            gi_mod, repository, FakeGError, FakeVariant = self._fake_gi(session_bus, system_bus)
+            scope = guest_scope(
+                "managed_objects",
+                MANAGED_OBJECT_TARGETS=guest_constant("MANAGED_OBJECT_TARGETS"),
+                MANAGED_OBJECT_LIMIT=guest_constant("MANAGED_OBJECT_LIMIT"),
+                pathlib=types.SimpleNamespace(Path=fake_path),
+            )
+            with mock.patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": repository}):
+                goa = scope["managed_objects"]("online-accounts")
+                bt = scope["managed_objects"]("bluetooth")
+                system_bus.managed = FakeGError("AccessDenied")
+                bt_err = scope["managed_objects"]("bluetooth")
+
+        self.assertEqual(goa, {
+            "bus": "session", "service": "org.gnome.OnlineAccounts", "path": "/org/gnome/OnlineAccounts",
+            "owned": True, "owner": {"pid": 930, "comm": "goa-daemon"}, "activatable": True,
+            "objects": {
+                "/org/gnome/OnlineAccounts/Accounts/a1": ["org.gnome.OnlineAccounts.Account"],
+                "/org/gnome/OnlineAccounts/Manager": ["org.gnome.OnlineAccounts.Manager"],
+            },
+            "object_count": 2, "truncated": False,
+        })
+        self.assertIs(bt["owned"], True)
+        self.assertEqual(bt["owner"], {"pid": None})
+        self.assertEqual(bt["object_count"], 65)
+        self.assertIs(bt["truncated"], True)
+        self.assertEqual(len(bt["objects"]), 64)
+        self.assertIn("AccessDenied", bt_err["error"])
+        self.assertEqual(bt_err["objects"], {})
+        self.assertIn(("org.gnome.OnlineAccounts", "/org/gnome/OnlineAccounts",
+                       "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", "(a{oa{sa{sv}}})", 1), calls)
+        self.assertIn(("org.bluez", "/", "org.freedesktop.DBus.ObjectManager",
+                       "GetManagedObjects", "(a{oa{sa{sv}}})", 1), calls)
+        with self.assertRaises(ValueError):
+            scope["managed_objects"]("unknown")
+
+    def test_online_accounts_and_bluetooth_actions_reuse_unit_settings(self):
+        calls, closed = [], []
+        payload = json.dumps({"bus": "session", "owned": False, "objects": {}})
+        scope = guest_scope(
+            "panel_disposition", "online_accounts", "bluetooth",
+            call_user=lambda *cmd, timeout=15: calls.append(cmd) or payload,
+            start_unit_settings=lambda key, *panel: calls.append((key, panel)) or {"pid": 900},
+            close_unit_settings=lambda key: closed.append(key),
+            SELF="/probe", sys=sys,
+        )
+        self.assertEqual(scope["online_accounts"]("settings", "k"), {"pid": 900})
+        self.assertEqual(calls[-1], ("k", ("online-accounts",)))
+        self.assertEqual(scope["online_accounts"]("read", "k"), json.loads(payload))
+        self.assertEqual(calls[-1], (sys.executable, "/probe", "--managed-objects", "online-accounts"))
+        self.assertEqual(scope["online_accounts"]("release", "k"), {"released": True})
+        self.assertEqual(scope["bluetooth"]("settings", "k2"), {"pid": 900})
+        self.assertEqual(calls[-1], ("k2", ("bluetooth",)))
+        self.assertEqual(scope["bluetooth"]("read", "k2"), json.loads(payload))
+        self.assertEqual(calls[-1], (sys.executable, "/probe", "--managed-objects", "bluetooth"))
+        self.assertEqual(scope["bluetooth"]("release", "k2"), {"released": True})
+        self.assertEqual(closed, ["k", "k2"])
+        with self.assertRaises(ValueError):
+            scope["online_accounts"]("other", "k")
+        with self.assertRaises(ValueError):
+            scope["bluetooth"]("other", "k")
 
 
 class FakeCups(unittest.TestCase):

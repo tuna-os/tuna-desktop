@@ -348,6 +348,9 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::FocusPanel { backward: true } => s(C::Overview, "Switch system controls backward"),
         Action::ShowKeyboardShortcuts => p(C::Overview, OWN_TITLE),
         Action::OpenAgent => s(C::Overview, "Open the default coding agent"),
+        Action::SpeakSelection => s(C::System, "Speak the selection (Read Aloud)"),
+        Action::ReadWindow => s(C::System, "Read the window aloud (Read Aloud)"),
+        Action::Dictate => s(C::System, "Dictate into the focused text field"),
         Action::SwitchMonitor => s(C::System, "Switch monitor"),
         Action::RotateMonitor => s(C::System, "Rotate monitor"),
         Action::PowerOffMonitors => s(C::System, "Turn off the displays"),
@@ -848,6 +851,13 @@ pub fn empty_state(query: &str, tours: bool) -> (&'static str, String) {
 /// by default.
 pub const OPEN_AGENT_KEY: &str = "open-agent";
 
+pub const SPEAK_SELECTION_KEY: &str = "speak-selection";
+pub const SPEAK_SELECTION_ACCELERATOR: &str = "<Super><Alt>v";
+pub const READ_WINDOW_KEY: &str = "read-window";
+pub const READ_WINDOW_ACCELERATOR: &str = "<Super><Alt>w";
+pub const DICTATE_KEY: &str = "dictate";
+pub const DICTATE_ACCELERATORS: [&str; 2] = ["F9", "XF86Dictate"];
+
 /// [`SCHEMA`]'s key that turns the displays off until the next input
 /// (#2031); unbound by default.
 pub const POWER_OFF_MONITORS_KEY: &str = "power-off-monitors";
@@ -887,6 +897,14 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
             read(KEY, &[DEFAULT_ACCELERATOR]),
         ),
         (Action::OpenAgent, read(OPEN_AGENT_KEY, &[])),
+        (
+            Action::SpeakSelection,
+            read(SPEAK_SELECTION_KEY, &[SPEAK_SELECTION_ACCELERATOR]),
+        ),
+        (
+            Action::ReadWindow,
+            read(READ_WINDOW_KEY, &[READ_WINDOW_ACCELERATOR]),
+        ),
         (Action::PowerOffMonitors, read(POWER_OFF_MONITORS_KEY, &[])),
     ]
     .into_iter()
@@ -903,6 +921,30 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
             })
     })
     .collect()
+}
+
+/// Runa's dictation key: F9 is taken from applications only while dictation is on.
+pub fn dictation_bindings(settings: Option<&gio::Settings>, enabled: bool) -> Vec<Binding> {
+    if !enabled {
+        return vec![];
+    }
+    let accelerators: Vec<String> = match settings.filter(|s| {
+        s.settings_schema()
+            .is_some_and(|schema| schema.has_key(DICTATE_KEY))
+    }) {
+        Some(s) => s.strv(DICTATE_KEY).iter().map(|a| a.to_string()).collect(),
+        None => DICTATE_ACCELERATORS.map(str::to_owned).to_vec(),
+    };
+    accelerators
+        .into_iter()
+        .filter(|a| !a.is_empty())
+        .map(|accelerator| Binding {
+            action: Action::Dictate,
+            accelerator,
+            modes: MODE_NORMAL | MODE_OVERVIEW,
+            flags: Action::Dictate.grab_flags(),
+        })
+        .collect()
 }
 
 /// A schema's settings when installed.
@@ -928,6 +970,8 @@ pub struct Watched {
     mutter: Option<gio::Settings>,
     clipboard: Option<gio::Settings>,
     strip: Option<gio::Settings>,
+    /// Set by Runa only: the dictation key's switch, watched and listed.
+    pub dictation: Option<gio::Settings>,
 }
 
 impl Watched {
@@ -941,7 +985,18 @@ impl Watched {
             mutter: schema(MUTTER_SCHEMA),
             clipboard: clipboard::settings(),
             strip: schema(STRIP_SCHEMA),
+            dictation: None,
         }
+    }
+
+    /// The shell's own bindings, the dictation key's included when watched.
+    pub fn own_bindings(&self) -> Vec<Binding> {
+        let mut own = own_bindings(self.own.as_ref());
+        if let Some(dictation) = &self.dictation {
+            let enabled = dictation.boolean(tuna_ibus::dictation::ENABLED_KEY);
+            own.extend(dictation_bindings(self.own.as_ref(), enabled));
+        }
+        own
     }
 
     pub fn all(&self) -> impl Iterator<Item = &gio::Settings> {
@@ -954,6 +1009,7 @@ impl Watched {
             &self.mutter,
             &self.clipboard,
             &self.strip,
+            &self.dictation,
         ]
         .into_iter()
         .flatten()
@@ -970,7 +1026,7 @@ impl Watched {
             false,
             &clipboard::accelerators(self.clipboard.as_ref()),
         );
-        bindings.extend(own_bindings(self.own.as_ref()));
+        bindings.extend(self.own_bindings());
         let overlay_key = match self.mutter.as_ref() {
             Some(m)
                 if m.settings_schema()
@@ -1141,10 +1197,12 @@ pub(crate) mod tests {
 
     #[test]
     fn the_overlay_key_defaults_to_super_question_and_follows_the_schema() {
-        let own = own_bindings(None);
+        let own: Vec<Binding> = own_bindings(None)
+            .into_iter()
+            .filter(|b| b.action == Action::ShowKeyboardShortcuts)
+            .collect();
         assert_eq!(own.len(), 1);
         assert_eq!(own[0].accelerator, "<Super>question");
-        assert_eq!(own[0].action, Action::ShowKeyboardShortcuts);
         assert_eq!(own[0].modes, MODE_NORMAL | MODE_OVERVIEW);
         // The shipped schema carries the same default.
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
@@ -1153,6 +1211,56 @@ pub(crate) mod tests {
         ));
         assert!(xml.contains(r#"<key name="show-keyboard-shortcuts" type="as">"#));
         assert!(xml.contains("<default>['&lt;Super&gt;question']</default>"));
+    }
+
+    #[test]
+    fn the_read_aloud_keys_default_to_free_chords_and_follow_the_schema() {
+        let chord = |action| {
+            own_bindings(None)
+                .into_iter()
+                .find(|b| b.action == action)
+                .map(|b| b.accelerator)
+        };
+        assert_eq!(
+            chord(Action::SpeakSelection).as_deref(),
+            Some("<Super><Alt>v")
+        );
+        assert_eq!(chord(Action::ReadWindow).as_deref(), Some("<Super><Alt>w"));
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        for (key, accelerator) in [
+            (SPEAK_SELECTION_KEY, "&lt;Super&gt;&lt;Alt&gt;v"),
+            (READ_WINDOW_KEY, "&lt;Super&gt;&lt;Alt&gt;w"),
+        ] {
+            let schema_key = xml
+                .split(&format!(r#"<key name="{key}" type="as">"#))
+                .nth(1)
+                .unwrap();
+            assert!(schema_key.contains(&format!("<default>['{accelerator}']</default>")));
+        }
+    }
+
+    #[test]
+    fn only_the_dictation_bindings_take_f9_and_only_while_dictation_is_on() {
+        let dictate = |on| {
+            dictation_bindings(None, on)
+                .into_iter()
+                .map(|b| b.accelerator)
+                .collect::<Vec<_>>()
+        };
+        assert!(dictate(false).is_empty());
+        assert!(own_bindings(None)
+            .iter()
+            .all(|b| b.action != Action::Dictate));
+        assert_eq!(dictate(true), ["F9", "XF86Dictate"]);
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let key = xml
+            .split(r#"<key name="dictate" type="as">"#)
+            .nth(1)
+            .unwrap();
+        assert!(key.contains("<default>['F9', 'XF86Dictate']</default>"));
+        let keybindings =
+            include_str!("../../../share/gnome-control-center/keybindings/50-tuna-shell.xml");
+        assert!(keybindings.contains(r#"<KeyListEntry name="dictate" description="Dictation"/>"#));
     }
 
     #[test]

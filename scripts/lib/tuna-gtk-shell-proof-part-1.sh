@@ -149,97 +149,9 @@ showing "$ARTIFACTS/a11y-qs.json" "Dark Style" ||
     fail G-QS-OPEN "quick settings contents not showing"
 pass G-QS-OPEN "system indicators open quick settings"
 
-# Editable Quick Settings is opt-in. The real editor writes its GSettings
-# layout and the open menu's grid follows it. The shell stays the original
-# one: G-TRAY below checks its identity (qs_editor_restart_proof restarts).
-qs_dump() {
-    qs_dump_out="$ARTIFACTS/$1"
-    shift
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$qs_dump_out" 20 "$@"
-}
-# A showing grid toggle named NAME; the editor's rows are check boxes.
-qs_toggle_showing() {
-    jq -e --arg n "$2" 'any(.[]; .name == $n and .showing and .role == "toggle button")' "$1" >/dev/null
-}
-# The editor's Wi-Fi row is showing and unchecked.
-qs_wifi_unchecked() {
-    jq -e 'any(.[]; .name == "Wi-Fi" and .showing and .role == "check box" and .checked == false)' \
-        "$1" >/dev/null
-}
-qs_dark_before_night() {
-    jq -e '[.[] | select(.showing and .role == "toggle button") | .name]
-        | index("Dark Style") as $dark | index("Night Light") as $night
-        | $dark != null and $night != null and $dark < $night' "$1" >/dev/null
-}
-qs_editor_reset() {
-    tuna_gsettings_reset org.tuna.shell.quick-settings editable
-    tuna_gsettings_reset org.tuna.shell.quick-settings layout
-    tuna_gsettings_reset org.tuna.shell.quick-settings hidden
-}
-qs_editor_proof() {
-    qs_editor_reset
-    qs_dump a11y-qs-edit-off.json ||
-        fail G-QS-EDIT "could not inspect Quick Settings with editing disabled"
-    if jq -e 'any(.[]; .name == "Edit Quick Settings" and .showing)' \
-        "$ARTIFACTS/a11y-qs-edit-off.json" >/dev/null; then
-        fail G-QS-EDIT "the edit button is visible while editable is false"
-    fi
-
-    tuna_gsettings_set org.tuna.shell.quick-settings editable true
-    qs_dump a11y-qs-edit-on.json ||
-        fail G-QS-EDIT "could not inspect the enabled editor button"
-    showing "$ARTIFACTS/a11y-qs-edit-on.json" "Edit Quick Settings" ||
-        fail G-QS-EDIT "editable true did not show the edit button"
-    qs_dump a11y-qs-editor.json --press "Edit Quick Settings" ||
-        fail G-QS-EDIT "could not open the Quick Settings editor"
-    for category in Connectivity Device Personalization Privacy Accessibility; do
-        showing "$ARTIFACTS/a11y-qs-editor.json" "$category" ||
-            fail G-QS-EDIT "the editor is missing its $category group"
-    done
-    showing "$ARTIFACTS/a11y-qs-editor.json" "Move Dark Style up" ||
-        fail G-QS-EDIT "the editor has no accessible reorder control"
-    qs_dump a11y-qs-reordered.json --press "Move Dark Style up" ||
-        fail G-QS-EDIT "could not reorder Dark Style"
-    # The press goes through the check box's accessible action, which the
-    # shell adds itself: GTK gives a GtkCheckButton none.
-    qs_dump a11y-qs-hidden.json --press "Wi-Fi" ||
-        fail G-QS-EDIT "could not remove Wi-Fi from the visible layout"
-    qs_dump a11y-qs-grid.json --press "Finish editing Quick Settings" ||
-        fail G-QS-EDIT "could not finish editing Quick Settings"
-    [ "$(gsettings get org.tuna.shell.quick-settings hidden)" = "['wifi']" ] ||
-        fail G-QS-EDIT "removing Wi-Fi did not persist its hidden id"
-    layout="$(gsettings get org.tuna.shell.quick-settings layout)"
-    case "$layout" in *"'dark-style', 'night-light'"*) ;; *)
-        fail G-QS-EDIT "the reorder did not persist: $layout" ;;
-    esac
-
-    if qs_toggle_showing "$ARTIFACTS/a11y-qs-grid.json" "Wi-Fi"; then
-        fail G-QS-EDIT "the grid still shows the removed Wi-Fi toggle"
-    fi
-    qs_dark_before_night "$ARTIFACTS/a11y-qs-grid.json" ||
-        fail G-QS-EDIT "the grid does not show Dark Style before Night Light"
-    qs_dump a11y-qs-editor-again.json --press "Edit Quick Settings" ||
-        fail G-QS-EDIT "could not reopen the editor"
-    qs_wifi_unchecked "$ARTIFACTS/a11y-qs-editor-again.json" ||
-        fail G-QS-EDIT "the reopened editor does not show Wi-Fi unchecked"
-    qs_dump a11y-qs-added.json --press "Wi-Fi" ||
-        fail G-QS-EDIT "could not add Wi-Fi back to the Quick Settings layout"
-    case "$(gsettings get org.tuna.shell.quick-settings hidden)" in
-        "[]" | "@as []") ;;
-        *) fail G-QS-EDIT "adding Wi-Fi back did not clear its hidden id" ;;
-    esac
-    qs_dump a11y-qs-grid-restored.json --press "Finish editing Quick Settings" ||
-        fail G-QS-EDIT "could not finish the second editor session"
-    qs_toggle_showing "$ARTIFACTS/a11y-qs-grid-restored.json" "Wi-Fi" ||
-        fail G-QS-EDIT "adding Wi-Fi back did not restore its tile"
-    qs_editor_reset
-    # The battery section reads the open menu: leave it showing the grid.
-    qs_dump a11y-qs-edit-done.json ||
-        fail G-QS-EDIT "could not inspect Quick Settings after the editor"
-    qs_toggle_showing "$ARTIFACTS/a11y-qs-edit-done.json" "Dark Style" ||
-        fail G-QS-EDIT "Quick Settings did not stay open on its grid after editing"
-    pass G-QS-EDIT "Quick Settings editing stays off by default; accessible controls remove, restore and reorder toggles, and the grid follows the saved layout"
-}
+# Editable Quick Settings is opt-in (tuna-qs-edit-proof.sh). The shell stays
+# the original one: G-TRAY below checks its identity (qs_editor_restart_proof
+# restarts).
 # The saved layout, background colours, accent and icon theme across one
 # deliberate shell restart, which shell_stable_gate admits by its log range.
 qs_editor_restart_proof() {
@@ -280,16 +192,12 @@ qs_editor_restart_proof() {
     fi
     qs_dark_before_night "$ARTIFACTS/a11y-qs-after-restart.json" ||
         fail G-QS-EDIT-RESTART "the reordered layout did not return after the shell restart"
-    qs_dump a11y-qs-editor-after-restart.json --press "Edit Quick Settings" ||
-        fail G-QS-EDIT-RESTART "could not open the editor after the shell restart"
-    qs_wifi_unchecked "$ARTIFACTS/a11y-qs-editor-after-restart.json" ||
-        fail G-QS-EDIT-RESTART "the editor did not keep Wi-Fi unchecked after the restart"
-    qs_dump a11y-qs-restart-done.json --press "Finish editing Quick Settings" ||
-        fail G-QS-EDIT-RESTART "could not finish editing after the restart"
+    qs_tray_shows "$ARTIFACTS/a11y-qs-after-restart.json" "Wi-Fi" ||
+        fail G-QS-EDIT-RESTART "the hidden tray did not list Wi-Fi after the restart"
     qs_editor_reset
     xdotool key Escape
     sleep 1
-    pass G-QS-EDIT-RESTART "the saved Quick Settings order and hidden toggle survive a shell restart, in the grid and the editor"
+    pass G-QS-EDIT-RESTART "the saved Quick Settings order and hidden toggle survive a shell restart, in the grid and the hidden tray"
 }
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     qs_editor_proof
@@ -2679,6 +2587,120 @@ xdotool key Escape
 cstate '.overview_open | not' "drag-fade overview closed" ||
     fail G-DASH-DRAG-FADE "the overview would not close"
 pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 over 125 ms ease-out-quad and restores it ease-in-quad on the proof clock ($dash_before_px -> $dash_dim_px); a drop that changes nothing keeps it dimmed until the 750 ms revert completes, then restores it; Reduced Motion keeps the fade, animations off is instant"
+
+# GNOME 51's post-revert preview hover (`drag-revert`, 750-950 ms): while a
+# 750 ms revert runs, preview hover and chrome overlays stay suppressed; after
+# the 750 ms revert completes (`window-drag-end`), hover enables and the shell
+# runs its 200 ms overlay fade and chrome travel (#499). This gate polls
+# `cstate` on the frozen proof clock (it does not isolate the single 750 ms
+# tick).
+motion_policy Full
+xdotool key Super_L
+cstate '.overview_open and .overview_progress == 1' "overview for drag revert hover" ||
+    fail G-OV-DRAG-REVERT-HOVER "the overview did not open"
+dash_window Zeta '#3584e4'
+zeta_pid=$dash_pid
+rh_ws_now() {
+    jq -r '.windows[] | select(.app_id == "tuna-test-zeta") | .workspace' "$CSTATE"
+}
+rh_ws_before="$(rh_ws_now)"
+if ! jq -e --argjson ws "$rh_ws_before" 'any(.thumbnails[]?; .workspace == $ws)' "$CSTATE" >/dev/null; then
+    rh_px="$(jq -r '[.previews[] | select(.app_id == "tuna-test-zeta")][0].rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+    xdotool mousemove --window "$WID" "${rh_px% *}" "${rh_px#* }" click 1
+    cstate '.overview_open | not' "Zeta focused for revert hover" ||
+        fail G-OV-DRAG-REVERT-HOVER "clicking Zeta's preview did not focus it"
+    xdotool key super+shift+Page_Down
+    cstate "any(.windows[]; .app_id == \"tuna-test-zeta\" and .workspace != $rh_ws_before)" "Zeta moved" ||
+        fail G-OV-DRAG-REVERT-HOVER "Super+Shift+Page_Down did not move Zeta to the next workspace"
+    xdotool key Super_L
+    cstate '.overview_open and .overview_progress == 1' "overview reopened for revert hover" ||
+        fail G-OV-DRAG-REVERT-HOVER "the overview did not reopen for the revert hover check"
+fi
+rh_ws_active="$(rh_ws_now)"
+dash_window Eta '#2ec27e'
+eta_pid=$dash_pid
+cstate "any(.thumbnails[]?; .workspace == $rh_ws_active) and any(.previews[]; .app_id == \"tuna-test-zeta\") and any(.previews[]; .app_id == \"tuna-test-eta\")" "Zeta and Eta previews with thumbnail" ||
+    fail G-OV-DRAG-REVERT-HOVER "the overview shows no Zeta/Eta previews or workspace thumbnail"
+sleep 1
+rh_eta_id="$(jq -r '[.windows[] | select(.app_id == "tuna-test-eta")][0].id' "$CSTATE")"
+rh_thumb="$(jq -r --argjson ws "$rh_ws_active" '[.thumbnails[] | select(.workspace == $ws)][0].rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+rh_thumb_x="${rh_thumb% *}"
+rh_thumb_y="${rh_thumb#* }"
+rh_check_revert_hover() {
+    rh_mode="$1"
+    rh_dash_mode="$2"
+    rh_expect_travel="$3"
+    real_clock || fail G-OV-DRAG-REVERT-HOVER "removing the clock file did not resume real time ($rh_mode)"
+    motion_policy "$rh_mode"
+    rh_leave_mark="$(log_mark)"
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT - 20))
+    cstate '.preview_hovered == null' "hover cleared before revert ($rh_mode)" ||
+        fail G-OV-DRAG-REVERT-HOVER "hover did not clear before starting the revert ($rh_mode)"
+    sleep 0.3
+    if log_has "$rh_leave_mark" "grid-anim preview-overlay out start"; then
+        log_wait "$rh_leave_mark" "grid-anim preview-overlay out done" ||
+            fail G-OV-DRAG-REVERT-HOVER "prior preview overlay fade-out did not finish ($rh_mode)"
+    fi
+    rh_zeta_px="$(jq -r '[.previews[] | select(.app_id == "tuna-test-zeta")][0].rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+    rh_zeta_x="${rh_zeta_px% *}"
+    rh_zeta_y="${rh_zeta_px#* }"
+    rh_eta_px="$(jq -r '[.previews[] | select(.app_id == "tuna-test-eta")][0].rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+    rh_eta_x="${rh_eta_px% *}"
+    rh_eta_y="${rh_eta_px#* }"
+    anim_clock 0
+    cstate '.animation_clock_manual' "frozen revert hover clock ($rh_mode)" ||
+        fail G-OV-DRAG-REVERT-HOVER "the clock file did not freeze animation time ($rh_mode)"
+    dash_clock=0
+    rh_drag_mark="$(log_mark)"
+    xdotool mousemove --window "$WID" "$rh_zeta_x" "$rh_zeta_y"
+    sleep 0.2
+    xdotool mousedown 1
+    xdotool mousemove --window "$WID" $((rh_zeta_x + 24)) $((rh_zeta_y + 24))
+    log_wait "$rh_drag_mark" "dash drag-fade dim start from=1.0000 ms=125 motion=$rh_dash_mode clock=manual" ||
+        { xdotool mouseup 1 || true; real_clock; fail G-OV-DRAG-REVERT-HOVER "dragging Zeta's preview did not start drag fade ($rh_mode)"; }
+    dash_after 125
+    log_wait "$rh_drag_mark" "dash drag-fade settle opacity=0.5020" ||
+        { xdotool mouseup 1 || true; real_clock; fail G-OV-DRAG-REVERT-HOVER "the dash did not settle dimmed before revert ($rh_mode)"; }
+    xdotool mousemove --window "$WID" "$rh_thumb_x" "$rh_thumb_y"
+    sleep 0.2
+    xdotool mouseup 1
+    cstate '.overview_motion.revert != null' "revert running ($rh_mode)" ||
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "dropping on Zeta's own workspace thumbnail did not start the 750 ms revert ($rh_mode)"; }
+    rh_hover_mark="$(log_mark)"
+    xdotool mousemove --window "$WID" "$rh_eta_x" "$rh_eta_y"
+    sleep 0.2
+    cstate '.overview_motion.revert != null and .preview_hovered == null' "hover suppressed at revert start ($rh_mode)" ||
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "hover was not suppressed at the start of the revert ($rh_mode)"; }
+    dash_after 749
+    sleep 0.5
+    cstate '.overview_motion.revert != null and .preview_hovered == null' "hover still suppressed at 749 ms ($rh_mode)" ||
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "hover enabled before the 750 ms revert ended ($rh_mode)"; }
+    log_has "$rh_hover_mark" "grid-anim preview-overlay in" &&
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "preview overlay faded in before 750 ms ($rh_mode)"; }
+    dash_after 1
+    cstate ".overview_motion.revert == null and .preview_hovered == $rh_eta_id" "hover returned after 750 ms revert ($rh_mode)" ||
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "hover did not return after the 750 ms revert ended ($rh_mode)"; }
+    log_wait "$rh_hover_mark" "grid-anim preview-overlay in start from=0.0000 ms=200 window=$rh_eta_id" ||
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "post-revert preview overlay fade-in did not start after the 750 ms revert ($rh_mode)"; }
+    log_wait "$rh_hover_mark" "grid-anim preview-overlay in done window=$rh_eta_id" ||
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "post-revert preview overlay fade-in did not complete ($rh_mode)"; }
+    if [ "$rh_expect_travel" = yes ]; then
+        log_wait "$rh_hover_mark" "grid-anim preview-travel in done close=" ||
+            { real_clock; fail G-OV-DRAG-REVERT-HOVER "post-revert close-button travel did not complete ($rh_mode)"; }
+    fi
+}
+rh_check_revert_hover Full full yes
+rh_check_revert_hover FadesOnly fade-only no
+motion_policy Full
+real_clock || fail G-OV-DRAG-REVERT-HOVER "removing the clock file did not resume real time"
+dash_windows=$(($(jq '.windows | length' "$CSTATE") - 1))
+dash_close "$eta_pid"
+dash_windows=$(($(jq '.windows | length' "$CSTATE") - 1))
+dash_close "$zeta_pid"
+xdotool key Escape
+cstate '.overview_open | not' "drag-revert hover overview closed" ||
+    fail G-OV-DRAG-REVERT-HOVER "the overview would not close"
+pass G-OV-DRAG-REVERT-HOVER "hovering another preview during a 750 ms drag revert suppresses preview_hovered and overlays through 749 ms, then restores preview_hovered after the 750 ms revert completes with 200 ms overlay fade and chrome travel under Full and Reduced Motion"
 
 # GNOME 51 fades search in and out over 250 ms ease-out-quad, and the app
 # grid under it the other way (overviewControls.js `_onSearchChanged`,

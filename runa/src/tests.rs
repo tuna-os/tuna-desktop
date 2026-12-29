@@ -39,7 +39,7 @@ mod tools;
 
 type Sent = async_channel::Receiver<Cmd>;
 
-fn app(id: &str, name: &str) -> App {
+pub fn app(id: &str, name: &str) -> App {
     App {
         id: id.into(),
         name: name.into(),
@@ -221,6 +221,14 @@ impl<T: 'static> Surface<T> {
 }
 
 pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surface<MenuState> {
+    sized_menu(view, s, (766.0, 489.0))
+}
+
+pub fn sized_menu(
+    view: fn(&MenuState, &mut Cx<MenuState>) -> El,
+    s: Session,
+    size: (f32, f32),
+) -> Surface<MenuState> {
     let make = |session, cmds| MenuState {
         session,
         cmds,
@@ -230,7 +238,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         open_notices: Default::default(),
         heights: Default::default(),
         unfolded: None,
-        editing: false,
+        edit: Default::default(),
         tray: None,
         ext: Default::default(),
         clip: Default::default(),
@@ -238,7 +246,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         keyboard: false,
         sender: None,
     };
-    Surface::new(make, view, (766.0, 489.0), s)
+    Surface::new(make, view, size, s)
 }
 
 /// The parts of quick settings that need services.
@@ -289,12 +297,16 @@ fn popup(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
 }
 
 fn search() -> Surface<Search> {
+    search_in(session())
+}
+
+fn search_in(session: Session) -> Surface<Search> {
     let make = |session, cmds| {
         let mut search = Search::new(cmds, Keys::default());
         _ = search.set(session);
         search
     };
-    let mut search = Surface::new(make, overview::search, (980.0, 240.0), session());
+    let mut search = Surface::new(make, overview::search, (980.0, 240.0), session);
     search.runtime.update(Search::focus);
     search.settle();
     search
@@ -440,14 +452,80 @@ fn typing_searches_and_enter_opens() {
     assert_eq!(search.press(Key::Enter), [Cmd::OpenApp("calc".into())]);
 }
 
+fn selected(value: &serde_json::Value, found: &mut Vec<String>) {
+    let states = value["states"].as_array().into_iter().flatten();
+    if states.into_iter().any(|state| state == "selected") {
+        found.extend(value["key"].as_str().map(str::to_owned));
+    }
+    let children = value["children"].as_array().into_iter().flatten();
+    children.for_each(|child| selected(child, found));
+}
+
+#[test]
+fn a_screen_reader_is_told_which_result_enter_opens() {
+    let mut search = search();
+    search.press(Key::Text("c".into()));
+    let chosen = |search: &Surface<Search>| {
+        let mut found = Vec::new();
+        let tree = serde_json::from_str(&search.read()).unwrap();
+        selected(&tree, &mut found);
+        found
+    };
+    assert_eq!(chosen(&search), ["app-calc"]);
+    search.press(Key::Down);
+    assert_eq!(chosen(&search), ["system-Screenshot"]);
+}
+
+fn type_in(search: &mut Surface<Search>, text: &str) {
+    for key in text.chars() {
+        search.press(Key::Text(key.to_string()));
+    }
+}
+
+#[test]
+fn searching_for_screenshot_offers_the_tool_after_the_overview() {
+    let mut search = search();
+    type_in(&mut search, "screenshot");
+    search.commands();
+    assert_eq!(
+        search.click("system-Screenshot"),
+        [Cmd::ScreenshotFromOverview]
+    );
+    assert_eq!(search.press(Key::Enter), [Cmd::ScreenshotFromOverview]);
+}
+
+#[test]
+fn system_actions_are_found_only_where_the_menus_offer_them() {
+    let mut idle = search();
+    type_in(&mut idle, "power off");
+    assert!(idle.runtime.find("system-PowerOff").is_none());
+    let mut offered = session();
+    offered.power = vec![PowerAction::PowerOff, PowerAction::Suspend];
+    offered.orientation_lock = Some(true);
+    let mut search = search_in(offered);
+    type_in(&mut search, "power off");
+    search.commands();
+    let power = [Cmd::CloseOverview, Cmd::Power(PowerAction::PowerOff)];
+    assert_eq!(search.click("system-PowerOff"), power);
+    let mut search = search_in({
+        let mut s = session();
+        s.orientation_lock = Some(true);
+        s
+    });
+    type_in(&mut search, "rotation");
+    let unlock = [
+        Cmd::CloseOverview,
+        Cmd::Follow(crate::sensors::Follow::Rotation(true)),
+    ];
+    assert_eq!(search.click("system-LockOrientation"), unlock);
+}
+
 #[test]
 fn searching_for_a_tour_offers_it() {
     use crate::layout_guide::Answer;
     use crate::layout_mode::Layout;
     let mut search = search();
-    for key in "scrolling tour".chars() {
-        search.press(Key::Text(key.to_string()));
-    }
+    type_in(&mut search, "scrolling tour");
     assert!(search.runtime.find("tour-Scrolling Tour").is_some());
     assert!(search.runtime.find("tour-Mosaic Tour").is_none());
     search.commands();
@@ -1513,7 +1591,7 @@ fn only_what_changed_is_drawn_again() {
         let mut new = old.clone();
         change(&mut new);
         let previews = new.previews.clone();
-        let redraw = new.redraw(&mut old.clone());
+        let redraw = new.redraw(&old);
         assert_eq!(new.previews, previews);
         redraw
     };

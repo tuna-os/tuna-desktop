@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
@@ -585,6 +586,91 @@ class Failures(unittest.TestCase):
             f'{wait}command sleep 60 >/dev/null 2>&1 & pid=$!\n'
             'if gone "$pid"; then found=gone; else found=alive; fi\nkill "$pid"; pass G-X "$found"')
         self.assertEqual((status, assertions), (0, "G-X pass alive\n"), err)
+
+    def mouse_review(self, gamma=None, activities=None, panel_rect=None):
+        """Run G-ORCA-SPEECH-MOUSE-REVIEW with scripted CSTATE, a11y dump and Orca."""
+        start = self.PROOF.index("# ---- G-ORCA-SPEECH-MOUSE-REVIEW")
+        block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
+        gamma_lines = ["Gamma", "frame", "Gamma button", "button."] if gamma is None else gamma
+        act_lines = ["Top Bar", "frame", "Activities", "toggle button not pressed."] if activities is None else activities
+        panel = [0, 0, 1280, 32] if panel_rect is None else panel_rect
+        cstate_doc = json.dumps({
+            "focused_app_id": "org.tuna.ProbeGamma",
+            "focused_rect": [400, 256, 480, 320],
+            "screen_reader_state": "active",
+            "layers": [{"namespace": "tuna-panel", "rect": panel}],
+        })
+        tree_doc = json.dumps([
+            {"role": "frame", "name": "Top Bar", "showing": True, "bounds": [0, 0, 1280, 32]},
+            {"role": "toggle button", "name": "Activities", "showing": True, "bounds": [4, 2, 60, 28]},
+        ])
+        setup = (
+            'ROOT="$ARTIFACTS/root"\n'
+            'mkdir -p "$ROOT/scripts/lib"\n'
+            f'cat >"$CSTATE" <<\'JSON\'\n{cstate_doc}\nJSON\n'
+            'cat >"$ROOT/scripts/lib/tuna-a11y-dump.py" <<\'PYDUMP\'\n'
+            'import sys\n'
+            'assert sys.argv[1] == "*" and "--pid" in sys.argv\n'
+            'assert sys.argv[sys.argv.index("--pid") + 1] == "777"\n'
+            f'open(sys.argv[2], "w", encoding="utf-8").write({tree_doc!r})\n'
+            'PYDUMP\n'
+            'COMPOSITOR_PID=555; WID=999\n'
+            'pgrep() { echo 777; }\n'
+            'gsettings() {\n'
+            '  echo "gsettings:$*" >>"$ARTIFACTS/actions.log"\n'
+            '  [ "$1" = set ] && [ "$2" = "org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/" ] && '
+            '[ "$3" = enabled ] && echo "$4" >"$ARTIFACTS/mr-enabled"\n'
+            '}\n'
+            'xdotool() {\n'
+            '  echo "xdotool:$*" >>"$ARTIFACTS/actions.log"\n'
+            '  [ "$(cat "$ARTIFACTS/mr-enabled" 2>/dev/null || true)" = true ] || return 0\n'
+            f'  if [ "$4" = 640 ] && [ "$5" = 416 ]; then printf "%s\\n" {" ".join(map(repr, gamma_lines))} >>"$SPOKEN"; fi\n'
+            f'  if [ "$4" = {panel[0] + 34} ] && [ "$5" = {panel[1] + 16} ]; then printf "%s\\n" {" ".join(map(repr, act_lines))} >>"$SPOKEN"; fi\n'
+            '}\n'
+        )
+        # Keep the shell's actions log in stderr via tail or inspect in a temp file?
+        # Read actions.log inside the same sh invocation to return via assertions or stderr.
+        body = (
+            f"{self.function('mark')}{self.function('said')}{setup}{block}\n"
+            'sed "s/^/ACTION:/" "$ARTIFACTS/actions.log" >&2\n'
+        )
+        status, err, assertions = self.shell(body)
+        actions = [line[len("ACTION:"):] for line in err.splitlines() if line.startswith("ACTION:")]
+        return status, err, assertions, actions
+
+    def test_the_mouse_review_gate_reads_gamma_and_activities_and_resets_setting(self):
+        status, err, assertions, actions = self.mouse_review(panel_rect=[100, 20, 1280, 32])
+        self.assertEqual((status, assertions.splitlines()), (
+            0,
+            ["G-ORCA-SPEECH-MOUSE-REVIEW pass mouse review read Gamma ('Gamma button', 'button.') "
+             "and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator"],
+        ), err)
+        self.assertEqual(actions, [
+            "xdotool:mousemove --window 999 10 400",
+            "gsettings:set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled true",
+            "xdotool:mousemove --window 999 640 416",
+            "xdotool:mousemove --window 999 134 36",
+            "gsettings:set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled false",
+        ])
+
+    def test_the_mouse_review_gate_requires_each_spoken_line(self):
+        for kwargs, missing in (
+                ({"gamma": ["Gamma button"]}, "'button.'"),
+                ({"gamma": ["button."]}, "'Gamma button'"),
+                ({"activities": ["Activities"]}, "'toggle button not pressed.'"),
+                ({"activities": ["toggle button not pressed."]}, "'Activities'")):
+            with self.subTest(kwargs):
+                status, _, assertions, _ = self.mouse_review(**kwargs)
+                self.assertEqual(status, 1)
+                self.assertTrue(assertions.startswith("G-ORCA-SPEECH-MOUSE-REVIEW fail "), assertions)
+                self.assertIn(missing, assertions)
+
+    def test_the_mouse_review_gate_is_documented_and_cited_partial(self):
+        header = self.PROOF[:self.PROOF.index("\nset -eu")]
+        self.assertIn("G-ORCA-SPEECH-MOUSE-REVIEW", header)
+        ledger = (ROOT / "docs/parity/P-A11Y-06.md").read_text(encoding="utf-8")
+        self.assertIn("\n- proof:G-ORCA-SPEECH-MOUSE-REVIEW\n", ledger)
+        self.assertIn("\n**Status:** partial\n", ledger)
 
 
 class GnomeReferenceRecorder(unittest.TestCase):
