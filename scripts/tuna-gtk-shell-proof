@@ -974,6 +974,8 @@
 #   G-EDGE-RESISTANCE a header drag holds at the screen edge for 32 px,
 #               a keyboard move (Alt+F7) stops on it, and Shift snaps a
 #               drag flush to an edge (#1192, P-WM-12)
+#   G-SEARCH-NO-RESULTS a query that finds nothing says No results.; a
+#                      result or a cleared query takes it away
 #   G-SYSTEM-ACTIONS-SEARCH typing screenshot in the overview lists Take a
 #                    Screenshot; Return on it opens the screenshot UI
 #   G-TILE-PREVIEW dragging a window to the left edge shows GNOME's tile
