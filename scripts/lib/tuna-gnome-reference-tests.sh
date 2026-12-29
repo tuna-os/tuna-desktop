@@ -1814,7 +1814,8 @@ steps="overview dash-enter dash-first dash-second dash-close app-grid app-grid-c
     notify notify-focus notify-close
     run-dialog run-dialog-close
     logout-dialog logout-tab logout-tab-2 logout-close
-    keyring-dialog keyring-tab keyring-tab-2 keyring-close lock lock-prompt lock-type lock-leave"
+    keyring-dialog keyring-tab keyring-tab-2 keyring-close
+    mouse-off-activities mouse-off-window mouse-review-on mouse-activities mouse-window lock lock-prompt lock-type lock-leave"
 mkdir -p "$TMP/orca-complete" "$TMP/orca-missing" "$TMP/orca-local"
 {
     echo 'fake startup speech'
@@ -1858,7 +1859,7 @@ grep -Fxq '::notice title=GNOME 51 Orca group switcher::=== group-switcher%0A  |
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca notification::=== notify%0A  | fake notify%0A=== notify-focus%0A  | fake notify-focus%0A=== notify-close%0A  | fake notify-close' \
     "$TMP/orca-complete.stdout"
-grep -Fxq '::notice title=GNOME 51 Orca run and log out dialogs and lock screen::=== run-dialog%0A  | fake run-dialog%0A=== run-dialog-close%0A  | fake run-dialog-close%0A=== logout-dialog%0A  | fake logout-dialog%0A=== logout-tab%0A  | fake logout-tab%0A=== logout-tab-2%0A  | fake logout-tab-2%0A=== logout-close%0A  | fake logout-close%0A=== keyring-dialog%0A  | fake keyring-dialog%0A=== keyring-tab%0A  | fake keyring-tab%0A=== keyring-tab-2%0A  | fake keyring-tab-2%0A=== keyring-close%0A  | fake keyring-close%0A=== lock%0A  | fake lock%0A=== lock-prompt%0A  | fake lock-prompt%0A=== lock-type%0A  | fake lock-type%0A=== lock-leave%0A  | fake lock-leave' \
+grep -Fxq '::notice title=GNOME 51 Orca run and log out dialogs and lock screen::=== run-dialog%0A  | fake run-dialog%0A=== run-dialog-close%0A  | fake run-dialog-close%0A=== logout-dialog%0A  | fake logout-dialog%0A=== logout-tab%0A  | fake logout-tab%0A=== logout-tab-2%0A  | fake logout-tab-2%0A=== logout-close%0A  | fake logout-close%0A=== keyring-dialog%0A  | fake keyring-dialog%0A=== keyring-tab%0A  | fake keyring-tab%0A=== keyring-tab-2%0A  | fake keyring-tab-2%0A=== keyring-close%0A  | fake keyring-close%0A=== mouse-off-activities%0A  | fake mouse-off-activities%0A=== mouse-off-window%0A  | fake mouse-off-window%0A=== mouse-review-on%0A  | fake mouse-review-on%0A=== mouse-activities%0A  | fake mouse-activities%0A=== mouse-window%0A  | fake mouse-window%0A=== lock%0A  | fake lock%0A=== lock-prompt%0A  | fake lock-prompt%0A=== lock-type%0A  | fake lock-type%0A=== lock-leave%0A  | fake lock-leave' \
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-day%0A  | fake calendar-day%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
     "$TMP/orca-complete.stdout"
@@ -1951,7 +1952,9 @@ const source = readFileSync(process.argv[2], 'utf8')
 // shield: whether GNOME has a screen shield; prompts: whether Return raises
 // the unlock prompt; cancels: whether Escape cancels it.
 function load({failAt = null, unmapped = null, shield = true, prompts = true, cancels = true,
-    logoutOpens = true, logoutCloses = true, keyringOpens = true, keyringCloses = true} = {}) {
+    logoutOpens = true, logoutCloses = true, keyringOpens = true, keyringCloses = true,
+    reviewSticks = true, reloadKills = false} = {}) {
+    let review = false, orca = true;
     const events = [], windows = [], running = new Set(), held = new Set(), steps = new Map(), pages = new Map();
     let keys = null;
     // UnlockDialog, as far as the script sees it. _fail shows the curtain.
@@ -1998,7 +2001,7 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
     };
     const fakes = {
         Clutter: {
-            InputDeviceType: {KEYBOARD_DEVICE: 'keyboard'},
+            InputDeviceType: {KEYBOARD_DEVICE: 'keyboard', POINTER_DEVICE: 'pointer'},
             KeyState: {PRESSED: '+', RELEASED: '-'},
             ...Object.fromEntries(['Super_L', 'Control_L', 'Alt_L', 'Shift_L', 'Tab', 'Escape', 'Left',
                 'Right', 'Up', 'Down', 'Return', 'F2', ...'avnsprobetuk'].map(key => [`KEY_${key}`, key])),
@@ -2008,8 +2011,16 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
             DBusConnection: class {},
             DBusCallFlags: {NONE: 0},
             FileCreateFlags: {NONE: 0},
-            SubprocessFlags: {NONE: 0},
-            Settings: class { set_boolean() {} },
+            SubprocessFlags: {NONE: 0, STDOUT_PIPE: 1},
+            Settings: class {
+                static sync() {}
+                set_boolean(key, value) {
+                    if (key !== 'enabled')
+                        return;
+                    review = value && reviewSticks;
+                    events.push(`mouse review ${value}`);
+                }
+            },
             DBus: {session: {call: async (_name, _path, _iface, method, args) => {
                 if (method === 'Open') {
                     if (!logoutOpens)
@@ -2019,7 +2030,9 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
                 }
                 if (method === 'Notify')
                     keys.push(args.value);
-                return {deepUnpack: () => [true]};
+                if (method === 'NameHasOwner')
+                    return {deepUnpack: () => [orca]};
+                return {deepUnpack: () => [method === 'GetConnectionUnixProcessID' ? 4321 : true]};
             }}},
             File: {new_for_path: () => ({append_to: () => ({
                 write_all: bytes => {
@@ -2032,6 +2045,13 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
                 close() {},
             })})},
             Subprocess: {new: argv => {
+                if (argv[0] === 'gsettings')
+                    return {communicate_utf8: () => [true, `${review}\n`, '']};
+                if (argv[2] === 'kill -HUP "$1"') {
+                    events.push(`SIGHUP ${argv[4]}`);
+                    orca = !reloadKills;
+                    return {wait_check: () => true};
+                }
                 if (argv[0] === '/bin/sh') {
                     assert.deepEqual(argv,
                         ['/bin/sh', '/proof-lib/tuna-keyring-prompt-client.sh', 'unlock', '/fake/run']);
@@ -2056,14 +2076,17 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
             Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } },
         },
         Main: {overview: {visible: false, hide() {}}, screenShield: shield ? screenShield : null,
-            endSessionDialog},
+            endSessionDialog, panel: {statusArea: {activities: {
+            get_transformed_position: () => [0, 0], get_size: () => [100, 32]}}}},
         ModalDialog: {State: {CLOSED: 'closed'}},
         St: {Widget, Entry},
         Scripting: {sleep: async () => {}, disableHelperAutoExit: async () => {}},
         global: {
             display: {focus_window: null},
-            get_window_actors: () => windows.map(title => ({meta_window: {get_title: () => title}})),
-            stage: {mapped: true, get_children: () => keyring ? [keyringDialog] : [], context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
+            get_window_actors: () => windows.map(title => ({meta_window: {get_title: () => title,
+                get_frame_rect: () => ({x: 400, y: 240, width: 480, height: 320})}})),
+            stage: {mapped: true, height: 800, get_children: () => keyring ? [keyringDialog] : [], context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
+                notify_absolute_motion: (_time, x, y) => keys?.push(`@${x},${y}`),
                 notify_keyval: (_time, key, state) => {
                     assert(key, 'an unknown key');
                     held[state === '+' ? 'add' : 'delete'](key);
@@ -2145,7 +2168,9 @@ const tests = {
     async 'the run dialog, Log Out and the lock screen come last'() {
         const fake = load();
         await fake.run();
-        const pressed = [...fake.steps].slice(-14).map(([name, keys]) => [name, keys.join(' ')]);
+        const pressed = [...fake.steps].filter(([name]) => !name.startsWith('mouse-')).slice(-14)
+            // The park before mouse review is logged under keyring-close.
+            .map(([name, keys]) => [name, keys.filter(k => !k.startsWith('@')).join(' ')]);
         assert.deepEqual(pressed, [
             ['run-dialog', combo('Alt_L', 'F2')], ['run-dialog-close', tap('Escape')],
             ['logout-dialog', ''], ['logout-tab', tap('Tab')], ['logout-tab-2', tap('Tab')],
@@ -2167,6 +2192,36 @@ const tests = {
             await assert.rejects(fake.run(), {message});
             assert(fake.steps.has('lock-leave'), message);
             assert(fake.events.includes('keyring client exit'), message);
+            assert(!fake.events.includes('GREF orca done'), message);
+        }
+    },
+    async 'mouse review moves onto both targets off then on, and ends switched off'() {
+        const fake = load();
+        await fake.run();
+        const moved = [...fake.steps].filter(([name]) => name.startsWith('mouse-'))
+            // The park before the next step is logged under the step before it.
+            .map(([name, keys]) => [name, keys.filter(k => k !== '@10,400').join(' ')]);
+        assert.deepEqual(moved, [
+            ['mouse-off-activities', '@50,16'], ['mouse-off-window', '@640,400'],
+            ['mouse-review-on', ''],
+            ['mouse-activities', '@50,16'], ['mouse-window', '@640,400'],
+        ]);
+        assert.deepEqual(fake.events.filter(e => /^(mouse review|SIGHUP)/.test(e)),
+            ['mouse review false', 'mouse review true', 'SIGHUP 4321', 'mouse review false']);
+        assert.equal(fake.steps.get('mouse-window').at(-1), '@10,400');
+        assert.equal(fake.running.size, 0);
+    },
+    async 'a mouse review failure still records the lock screen, then fails the run'() {
+        for (const [options, message] of [
+            [{unmapped: 'Gamma'}, 'probe window Gamma never mapped'],
+            [{reviewSticks: false}, "mouse review reads 'false' after setting it to true"],
+            [{reloadKills: true}, 'Orca is gone from the session bus'],
+        ]) {
+            const fake = load(options);
+            await assert.rejects(fake.run(), {message});
+            assert(fake.steps.has('lock-leave'), message);
+            assert(fake.events.includes(`GREF orca mouse review error: ${message}`), message);
+            assert.equal(fake.running.size, 0, message);
             assert(!fake.events.includes('GREF orca done'), message);
         }
     },
