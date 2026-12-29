@@ -98,6 +98,6 @@ extension-menu	96-extension-menu	10,203,210,115	10,208,210,115	5.5
 # The scrolling layout. Only the letters differ, which GTK 4.22 gives whole pixels, and what is moved by them.
 strip-in-bar	102-strip	60,0,160,32	=	3.0
 strip-map	103-strip-map	340,36,600,140	=	0.6
-tour-offer	100-tour-offer	0,300,330,230	=	8.5
-tour-step	101-tour-step	0,300,330,230	=	9.3
+tour-offer	100-tour-offer	0,300,330,230	=	7.5
+tour-step	101-tour-step	0,300,330,230	=	8.4
 workspaces-in-a-column	104-workspaces-in-a-column	590,600,100,150	=	0.9
