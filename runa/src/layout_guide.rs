@@ -81,7 +81,7 @@ pub enum Answer {
     Decline,
     /// Ends the one under way.
     Skip,
-    /// Goes on to the whole tour's next part.
+    /// Offers the whole tour's next part.
     NextPart,
 }
 
@@ -535,9 +535,14 @@ mod tests {
         tour.did(DesktopEvent::CalendarClosed);
         tour.follow(None, false, false);
         assert!(says(&tour).contains("step 4 of 4"));
-        tour.answer(Answer::NextPart);
+        tour.did(DesktopEvent::QuickSettingsClosed);
+        tour.follow(None, false, false);
+        assert!(says(&tour).contains("Would you like a short tour of Scrolling?"));
+        tour.answer(Answer::Take(Layout::Scrolling));
         assert!(says(&tour).contains("Part 2 of 3: Scrolling, step 1 of 12"));
         tour.answer(Answer::NextPart);
+        assert!(says(&tour).contains("Would you like a short tour of Mosaic?"));
+        tour.answer(Answer::Take(Layout::Mosaic));
         assert!(says(&tour).contains("Part 3 of 3: Mosaic, step 1 of 5"));
         tour.answer(Answer::NextPart);
         assert_eq!(tour.card(Vec::new), None);
