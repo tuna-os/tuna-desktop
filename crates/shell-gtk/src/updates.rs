@@ -15,13 +15,18 @@
 //!
 //! - `flatpak`: `flatpak remote-ls --updates --columns=ref`, every
 //!   installation (user and system), apps and runtimes counted apart;
-//! - `image`: on an image-based system (`/run/ostree-booted`), `bootc
-//!   status --json`, else `rpm-ostree status --json`: a staged deployment
-//!   (restart to finish) or a cached update the system found.
+//! - `image`: on an image-based system, a staged deployment (restart to
+//!   finish) or a cached update the system found. On composefs only root
+//!   may run `bootc status`, so a privileged service publishes `bootc status
+//!   --json`, world-readable, in `/run/tuna/bootc-status.json` (write it
+//!   aside and rename); `/run/composefs/staged-deployment` also says staged.
+//!   Without the file, ostree (`/run/ostree-booted`) is asked directly:
+//!   `bootc status --json`, else `rpm-ostree status --json`.
 //!
 //! Checks run off the main thread: the first a minute after start, then
 //! every `check-interval` minutes, again soon after a Flatpak transaction
-//! (`.changed` in an installation), never on a metered network. A source
+//! (`.changed` in an installation) or a change of the published image
+//! status or staged marker, never on a metered network. A source
 //! that is missing or fails counts nothing; it never shows an error.
 
 use std::path::{Path, PathBuf};
@@ -156,6 +161,51 @@ pub fn parse_rpm_ostree(json: &str) -> Option<Image> {
     })
 }
 
+/// Where the system image's state shows.
+#[derive(Debug, Clone)]
+pub struct ImagePaths {
+    /// Present on ostree, where the session user may ask `bootc` itself.
+    ostree_booted: PathBuf,
+    /// `bootc status --json` as a privileged service publishes it: on
+    /// composefs only root may run it.
+    published: PathBuf,
+    /// Present on composefs while a deployment is staged.
+    composefs_staged: PathBuf,
+}
+
+impl ImagePaths {
+    pub fn under(root: &Path) -> Self {
+        Self {
+            ostree_booted: root.join("run/ostree-booted"),
+            published: root.join("run/tuna/bootc-status.json"),
+            composefs_staged: root.join("run/composefs/staged-deployment"),
+        }
+    }
+
+    /// This system's, or those under `TUNA_SYSTEM_STATUS_ROOT` (proofs).
+    pub fn system() -> Self {
+        let root = std::env::var_os("TUNA_SYSTEM_STATUS_ROOT");
+        Self::under(Path::new(root.as_deref().unwrap_or("/".as_ref())))
+    }
+
+    fn present(&self) -> bool {
+        self.ostree_booted.exists() || self.published.exists() || self.composefs_staged.exists()
+    }
+
+    /// The image's state; `ask` runs the status commands. Blocking.
+    pub fn image(&self, ask: impl FnOnce() -> Option<Image>) -> Image {
+        // The marker can be newer than what was published.
+        if self.composefs_staged.exists() {
+            return Image::Staged;
+        }
+        std::fs::read_to_string(&self.published)
+            .ok()
+            .and_then(|json| parse_bootc(&json))
+            .or_else(|| self.ostree_booted.exists().then(ask).flatten())
+            .unwrap_or_default()
+    }
+}
+
 /// A source of pending updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -173,10 +223,10 @@ impl Source {
     }
 
     /// Whether this system has the source at all.
-    pub fn present(self, ostree_booted: &Path) -> bool {
+    pub fn present(self, image: &ImagePaths) -> bool {
         match self {
             Source::Flatpak => true,
-            Source::Image => ostree_booted.exists(),
+            Source::Image => image.present(),
         }
     }
 
@@ -187,13 +237,14 @@ impl Source {
                 .map(|out| parse_flatpak(&out))
                 .unwrap_or_default(),
             Source::Image => {
-                let image = run(&["bootc", "status", "--json"])
-                    .and_then(|out| parse_bootc(&out))
-                    .or_else(|| {
-                        run(&["rpm-ostree", "status", "--json"])
-                            .and_then(|out| parse_rpm_ostree(&out))
-                    })
-                    .unwrap_or_default();
+                let image = ImagePaths::system().image(|| {
+                    run(&["bootc", "status", "--json"])
+                        .and_then(|out| parse_bootc(&out))
+                        .or_else(|| {
+                            run(&["rpm-ostree", "status", "--json"])
+                                .and_then(|out| parse_rpm_ostree(&out))
+                        })
+                });
                 Summary {
                     image,
                     ..Summary::default()
@@ -217,21 +268,25 @@ fn run(argv: &[&str]) -> Option<String> {
 }
 
 /// The sources named in `names` that this system has, in order, once each.
-pub fn chosen(names: &[String], ostree_booted: &Path) -> Vec<Source> {
+pub fn chosen(names: &[String], image: &ImagePaths) -> Vec<Source> {
     let mut sources = Vec::new();
     for source in names.iter().filter_map(|n| Source::from_name(n)) {
-        if source.present(ostree_booted) && !sources.contains(&source) {
+        if source.present(image) && !sources.contains(&source) {
             sources.push(source);
         }
     }
     sources
 }
 
-/// Where flatpak records that an installation changed.
+/// What says to check again: flatpak's record that an installation
+/// changed, the published image status and the composefs staged marker.
 pub fn changed_files() -> Vec<PathBuf> {
+    let image = ImagePaths::system();
     vec![
         glib::user_data_dir().join("flatpak/.changed"),
         PathBuf::from("/var/lib/flatpak/.changed"),
+        image.published,
+        image.composefs_staged,
     ]
 }
 
@@ -319,17 +374,68 @@ mod tests {
         );
     }
 
+    /// An empty filesystem root of the test's own.
+    fn root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tuna-updates-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("run/tuna")).unwrap();
+        std::fs::create_dir_all(dir.join("run/composefs")).unwrap();
+        dir
+    }
+
     #[test]
     fn the_image_source_needs_an_image_based_system() {
-        let dir = std::env::temp_dir().join(format!("tuna-updates-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let booted = dir.join("ostree-booted");
         let names: Vec<String> = ["image", "flatpak", "flatpak", "bogus"]
             .map(String::from)
             .to_vec();
-        assert_eq!(chosen(&names, &booted), [Source::Flatpak]);
-        std::fs::write(&booted, "").unwrap();
-        assert_eq!(chosen(&names, &booted), [Source::Image, Source::Flatpak]);
+        for marker in [
+            "run/ostree-booted",
+            "run/tuna/bootc-status.json",
+            "run/composefs/staged-deployment",
+        ] {
+            let dir = root("present");
+            let paths = ImagePaths::under(&dir);
+            assert_eq!(chosen(&names, &paths), [Source::Flatpak]);
+            std::fs::write(dir.join(marker), "").unwrap();
+            assert_eq!(
+                chosen(&names, &paths),
+                [Source::Image, Source::Flatpak],
+                "{marker}"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn composefs_reads_what_was_published_and_never_asks_bootc() {
+        let dir = root("composefs");
+        let paths = ImagePaths::under(&dir);
+        let ask = || panic!("only root may ask bootc on composefs");
+        let published = dir.join("run/tuna/bootc-status.json");
+        std::fs::write(
+            &published,
+            r#"{"status":{"staged":null,"booted":{"image":{"imageDigest":"sha256:a"},"cachedUpdate":{"imageDigest":"sha256:b"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(paths.image(ask), Image::Available);
+        // A deployment staged since the file was published.
+        std::fs::write(dir.join("run/composefs/staged-deployment"), "").unwrap();
+        assert_eq!(paths.image(ask), Image::Staged);
+        // The marker alone is enough, also beside a broken file.
+        std::fs::write(&published, "not json").unwrap();
+        assert_eq!(paths.image(ask), Image::Staged);
+        std::fs::remove_file(dir.join("run/composefs/staged-deployment")).unwrap();
+        assert_eq!(paths.image(ask), Image::None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ostree_still_asks_the_status_commands() {
+        let dir = root("ostree");
+        let paths = ImagePaths::under(&dir);
+        std::fs::write(dir.join("run/ostree-booted"), "").unwrap();
+        assert_eq!(paths.image(|| Some(Image::Available)), Image::Available);
+        assert_eq!(paths.image(|| None), Image::None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
