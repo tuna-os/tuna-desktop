@@ -7,7 +7,8 @@
 //! `ResolveKey`) and copy only public fields, never a token or private
 //! key. App keys go to `Identity1`, which admits only the
 //! connection that owns the portal's bus name, so the binary hands this
-//! backend that connection. Consent is asked through the desktop Access dialog; if it is
+//! backend that connection. Consent is asked through the shell's Access
+//! dialog, or the GTK backend's where the shell has none ([`crate::shell`]); if it is
 //! unavailable, the request fails closed. `SignIn` opens the app's own
 //! authorization request through the desktop portal's `OpenURI`.
 
@@ -15,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::core::{Backend, Collaborator, Fut, Grant, Identity, PortalError, SignInHint};
+use crate::shell;
 
 const STORE_NAME: &str = "org.freedesktop.impl.portal.PermissionStore";
 const STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
@@ -123,16 +125,29 @@ fn is_user_id(query: &str) -> bool {
     query.starts_with('@') && query.contains(':')
 }
 
-#[derive(Debug, Default)]
 pub struct HostBackend {
     /// `None` connects to the session bus on first use.
     conn: Option<zbus::Connection>,
+    /// Who the shell's dialog and the compositor have to be.
+    genuine: shell::Check,
+}
+
+impl Default for HostBackend {
+    fn default() -> Self {
+        Self {
+            conn: None,
+            genuine: shell::installed(),
+        }
+    }
 }
 
 impl HostBackend {
     /// A backend that calls from `conn`.
     pub fn on(conn: zbus::Connection) -> Self {
-        Self { conn: Some(conn) }
+        Self {
+            conn: Some(conn),
+            ..Self::default()
+        }
     }
 
     async fn connection(&self) -> Result<zbus::Connection, PortalError> {
@@ -257,8 +272,12 @@ impl Backend for HostBackend {
             let Ok(handle) = zbus::OwnedObjectPath::try_from(handle) else {
                 return Ok(None);
             };
-            let Ok(proxy) = zbus::Proxy::new(&conn, ACCESS_NAME, ACCESS_PATH, ACCESS_IFACE).await
-            else {
+            // Asked by unique name, so the name can't change hands in between.
+            let dialog = match shell::shell_access(&conn, &self.genuine).await {
+                Some(shell) => shell.to_string(),
+                None => ACCESS_NAME.to_owned(),
+            };
+            let Ok(proxy) = zbus::Proxy::new(&conn, dialog, ACCESS_PATH, ACCESS_IFACE).await else {
                 return Ok(None);
             };
             let Ok(grant_label) = zbus::OwnedVariant::try_from(zbus::Variant::from("Allow")) else {

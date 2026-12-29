@@ -142,6 +142,7 @@ use shared::{
 mod a11y;
 #[cfg(test)]
 mod a11y_tests;
+mod access;
 mod app_icons;
 mod app_menu;
 mod attention;

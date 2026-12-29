@@ -11,7 +11,7 @@ use crate::end_session::BOOT_OPTIONS;
 use crate::notices::Icon;
 use crate::popups::Popup;
 use crate::removal::Answer;
-use crate::session::{Cmd, Cmds, Dialog, Ending, Files, Same, Session, Stuck, WindowMenu};
+use crate::session::{Asker, Cmd, Cmds, Dialog, Ending, Files, Same, Session, Stuck, WindowMenu};
 use crate::uninstall::text;
 use crate::words::{ptr, ptrs, tr};
 
@@ -171,6 +171,29 @@ fn files(files: &Files) -> El {
     shell::scrolling(list, "files-list", 0.0)
 }
 
+/// The app a question is about: its icon, name and id.
+fn asker(s: &Session, asker: &Asker) -> El {
+    let app = asker.app.as_deref().and_then(|id| s.app(id));
+    let icon = match s.icon(app) {
+        Some(icon) => el().size(PICTURE, PICTURE).pixels(icon),
+        None => symbolic(
+            "application-x-executable-symbolic",
+            PICTURE,
+            shell::tint(1.0),
+        ),
+    };
+    let name = app.map(|a| shell::line(a.name.clone(), shell::bold()));
+    let id = shell::line(asker.id.clone(), shell::small(400.0)).color(shell::tint(0.7));
+    col()
+        .w_full()
+        .mt(18.0)
+        .gap(6.0)
+        .items_center()
+        .child(icon)
+        .children(name)
+        .child(id)
+}
+
 /// The card of a dialog, with more under its text and before its buttons.
 fn card<S: Answers>(
     s: &Session,
@@ -271,7 +294,10 @@ pub fn asking(p: &Popup, dialog: Option<&Dialog>, own: bool, cx: &mut Cx<Popup>)
             )
         }
         (None, Some(more)) => (ending(more), WIDTH),
-        (None, None) => (Default::default(), WIDTH),
+        (None, None) => {
+            let who = p.session.asker.as_ref().map(|a| asker(&p.session, a));
+            ((who.into_iter().collect(), Vec::new()), WIDTH)
+        }
     };
     let ending = p.session.ending.as_ref().filter(|_| own && p.alt);
     let boot_menu = ending.is_some_and(|e| e.boot_menu);

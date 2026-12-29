@@ -25,6 +25,7 @@ its own dialog for them, so a fix to a service is made once:
 | `crates/shell-agents/src/location.rs` | The location | The user; the portal's permission store remembers | Yes |
 | `crates/shell-agents/src/shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
 | `crates/shell-gtk/src/share_prompter/service.rs`, `crates/shell-host/src/share_prompt.rs` | Sharing a file of a cloud drive | The user; the cloud drive service shares | Yes |
+| `runa/src/access.rs` | An app's access to the Matrix identity | The user; the Accounts portal remembers | Runa only; elsewhere the GTK portal backend asks |
 
 Runa's part:
 
@@ -137,6 +138,21 @@ can read these queues, and `runa/cloud` stops the shell during the second, click
 
 `runa/cloud` needs a bus that reports `ProcessFD` for this, so it runs in the job with Orca too.
 There is only a stand-in for the service.
+
+## The Accounts portal's question
+
+Runa serves the standard `org.freedesktop.impl.portal.Access` under its own name,
+`org.tuna.Shell.Access`. No portal configuration changes: other permissions stay with their backend.
+
+| | Checked by |
+|---|---|
+| 1. The portal believes only a connection that the genuine compositor names as its shell's and that runs an installed, root-owned shell; else it asks the GTK backend | `G-ACCOUNTS-SHELL-SPOOF`, `runa/consent` |
+| 2. Only the owner of `org.tunaos.portal.Accounts` may ask | `runa/consent` |
+| 3. Enter denies and the portal remembers it. Escape, the lock screen and a text too long to show refuse without remembering | `access.rs`'s tests, `runa/consent` |
+| 4. One question shows at a time, four at most wait, and the next comes after a pause so that a double click can't answer it | `access.rs`'s tests |
+
+The title and text are the portal's, so another question needs no change here. The buttons are
+always Deny and Allow. Under the text is the app's icon, name and id.
 
 ## Input methods
 
