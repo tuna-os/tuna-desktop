@@ -119,6 +119,12 @@ impl Sensors {
         Some(rotation(!touch.boolean(LOCK)))
     }
 
+    /// Whether the screen is locked in its orientation, where it can turn.
+    pub fn orientation_locked(&self) -> Option<bool> {
+        let touch = self.touch.as_ref().filter(|_| self.turns.get())?;
+        Some(touch.boolean(LOCK))
+    }
+
     /// What the brightness slider's menu has in it, where there is a sensor for it.
     pub fn brightness(&self) -> Option<QuickMenu> {
         let offered = self.offered.as_ref().filter(|_| self.light.get())?;
