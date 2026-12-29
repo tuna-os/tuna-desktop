@@ -561,7 +561,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
         for name in (*BINS, 'tuna-extensions', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent',
-                     'tuna-portal-accounts'):
+                     'tuna-portal-accounts', 'tuna-read-aloud'):
             shutil.copyfile(self.elf, target / name)
         stage = self.root / 'arch-stage'
         stage.mkdir()
