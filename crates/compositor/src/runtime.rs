@@ -1289,6 +1289,9 @@ pub struct Runtime {
     /// (see [`idle_fallback`]).
     idle_streak: u32,
     hold_report: crate::hold_report::HoldReport,
+    input_since_tick: bool,
+    full_tick_at: Option<Instant>,
+    full_tick_owed: bool,
     /// The DRM device's page-flip events, on a loop of their own so that a
     /// wake that brought nothing else is served without a full tick
     /// ([`FlipLoop`]).
@@ -2491,6 +2494,9 @@ impl Runtime {
             loop_timers: 0,
             idle_streak: 0,
             hold_report: Default::default(),
+            input_since_tick: false,
+            full_tick_at: None,
+            full_tick_owed: false,
             #[cfg(feature = "drm")]
             flips,
             flip_changed: false,
@@ -8363,7 +8369,12 @@ impl Runtime {
     /// coalesced motion falling due.
     fn next_wake(&self) -> NextWake {
         let wake = self.producer_wake().no_later_than(self.commit_timer_wake());
-        match self.motion_wake() {
+        match self
+            .motion_wake()
+            .into_iter()
+            .chain(self.owed_full_tick_wake())
+            .min()
+        {
             Some(due) => NextWake {
                 after: wake.after.min(due),
                 idle: false,
@@ -8709,7 +8720,45 @@ impl Runtime {
 
     /// The tick after a dispatch: everything, the frame included.
     fn tick(&mut self) -> Result<bool, RuntimeError> {
+        if self.input_only_since_recent_full_tick() {
+            return self.input_tick();
+        }
         self.run_tick(false)
+    }
+
+    fn input_only_since_recent_full_tick(&mut self) -> bool {
+        let input = std::mem::take(&mut self.input_since_tick) && !self.animation_clock.is_manual();
+        input_tick_suffices(
+            input,
+            self.full_tick_at.map(|at| at.elapsed()),
+            self.motion_wake() == Some(Duration::ZERO),
+        )
+    }
+
+    /// Input faster than the frame rate: what it sent to clients goes out
+    /// now, and the full tick it may have made due runs within a frame.
+    fn input_tick(&mut self) -> Result<bool, RuntimeError> {
+        if let Some(keyboard) = self.state.seat.get_keyboard() {
+            keyboard.repeat_key_if_due(Instant::now());
+        }
+        let commits = self.state.commit_count;
+        let requests = self
+            .display
+            .dispatch_clients(&mut self.state)
+            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+        if requests > 0 || self.state.commit_count != commits {
+            return self.run_tick(false);
+        }
+        self.full_tick_owed = true;
+        self.display
+            .flush_clients()
+            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+        Ok(!self.exit)
+    }
+
+    fn owed_full_tick_wake(&self) -> Option<Duration> {
+        let at = self.full_tick_at.filter(|_| self.full_tick_owed)?;
+        Some(FRAME_BUDGET.saturating_sub(at.elapsed()))
     }
 
     /// The tick after a wait that no event source and no deadline ended
@@ -8729,7 +8778,7 @@ impl Runtime {
     /// next wait, which ends at once.
     fn flip_tick(&mut self) -> Result<bool, RuntimeError> {
         if std::mem::take(&mut self.flip_changed) {
-            return self.tick();
+            return self.run_tick(false);
         }
         self.display
             .flush_clients()
@@ -8773,6 +8822,9 @@ impl Runtime {
     }
 
     fn run_tick(&mut self, idle: bool) -> Result<bool, RuntimeError> {
+        self.full_tick_at = Some(Instant::now());
+        self.full_tick_owed = false;
+        self.input_since_tick = false;
         // A full tick draws what the page flips it follows changed.
         self.flip_changed = false;
         // The recovery overlay is no motion: the tick that shows or hides
@@ -16405,6 +16457,12 @@ fn run_loop(
     }
 }
 
+/// Whether a tick after input may only flush it to the clients: a full
+/// tick ran less than a frame ago, and no coalesced motion is due.
+fn input_tick_suffices(input: bool, since_full_tick: Option<Duration>, motion_due: bool) -> bool {
+    input && !motion_due && since_full_tick.is_some_and(|since| since < FRAME_BUDGET)
+}
+
 /// Input-event timestamp in the backend event base, for the session-lock
 /// idle accumulator. Every [`ManagerInput`] variant carries one; axis
 /// scroll counts as activity like any other event.
@@ -17484,5 +17542,36 @@ mod cursor_constraint_sync_tests {
         sync_shared(&shared, false, &manager, &comp.state, false);
         assert!(!shared.is_constrained());
         assert!(shared.apply_motion((5.0, 5.0).into()).is_some());
+    }
+}
+
+#[cfg(test)]
+mod input_tick_tests {
+    use super::{input_tick_suffices, FRAME_BUDGET};
+    use std::time::Duration;
+
+    #[test]
+    fn input_within_a_frame_of_a_full_tick_only_flushes() {
+        assert!(input_tick_suffices(
+            true,
+            Some(Duration::from_millis(1)),
+            false
+        ));
+    }
+
+    #[test]
+    fn anything_else_runs_the_full_tick() {
+        assert!(!input_tick_suffices(
+            false,
+            Some(Duration::from_millis(1)),
+            false
+        ));
+        assert!(!input_tick_suffices(true, None, false));
+        assert!(!input_tick_suffices(true, Some(FRAME_BUDGET), false));
+        assert!(!input_tick_suffices(
+            true,
+            Some(Duration::from_millis(1)),
+            true
+        ));
     }
 }
