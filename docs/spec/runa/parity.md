@@ -172,6 +172,8 @@ tray-menu (11.1 %) is the GTK popover lighting its first row after a click; Runa
 These numbers are from main at `895f17093`, in CI run 52440530121. strip-in-bar after the arrow is
 with #3613 (run 52451007985). On main, strip-in-bar was the only element over its limit: the rows
 of scroll mode sat 21 px right of the GTK shell's.
+tour-offer and tour-step are from after the tour's card moved up half a pixel (#3619), in a local
+Ubuntu 26.04 container that gave main the same numbers as that run, give or take 0.1.
 
 | Element | Scale 1 | Scale 2 | Element | Scale 1 | Scale 2 | Element | Scale 1 | Scale 2 |
 |---|---|---|---|---|---|---|---|---|
