@@ -506,6 +506,15 @@ impl Services {
                 }
             }
             Ask::Settings(panel) => settings_panel(panel),
+            Ask::WifiScan => {
+                let Some(bus) = self.bus.borrow().clone() else {
+                    return;
+                };
+                self.wifi_menu_until
+                    .set(Some(Instant::now() + WIFI_MENU_WINDOW));
+                glib::spawn_future_local(read_network(self.clone(), bus.clone()));
+                self.ask_daemon(&bus, Ask::WifiScan);
+            }
             ask => {
                 let Some(bus) = self.bus.borrow().clone() else {
                     return;
@@ -520,8 +529,6 @@ impl Services {
         match ask {
             Ask::Wifi(on) => set(bus, NM, NM_PATH, NM, "WirelessEnabled", on),
             Ask::WifiScan => {
-                self.wifi_menu_until
-                    .set(Some(Instant::now() + WIFI_MENU_WINDOW));
                 if let Some(w) = state.network.wifi.as_ref().filter(|w| w.enabled) {
                     let none: HashMap<String, Variant> = HashMap::new();
                     send(bus, NM, &w.device, NM_WIRELESS, "RequestScan", (none,));
