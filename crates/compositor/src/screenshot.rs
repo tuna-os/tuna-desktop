@@ -746,6 +746,7 @@ pub fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::R
     let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
     // Capture rendering uses Mutter 51's SDR target, not the monitor's
     // ICC/HDR state. Its transfer function is gamma 2.2, not piecewise
     // sRGB: describe the actual encoding with gAMA/cHRM, never sRGB/iCCP.
@@ -1391,6 +1392,28 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         event_loop_thread.join().unwrap();
         assert_eq!(*reached.lock().unwrap(), vec![(method, own)]);
+    }
+
+    #[test]
+    fn noisy_picture_round_trips_losslessly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("noise.png");
+        let (width, height) = (64u32, 48u32);
+        let mut state = 0x2545_f491u32;
+        let rgba: Vec<u8> = (0..width * height * 4)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        save_png(&path, width, height, &rgba).unwrap();
+        let mut reader =
+            png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()))
+                .read_info()
+                .unwrap();
+        let mut decoded = vec![0; reader.output_buffer_size()];
+        reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(decoded, rgba);
     }
 
     #[test]
