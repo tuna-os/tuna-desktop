@@ -1339,7 +1339,7 @@
       <default>['F9', 'XF86Dictate']</default>
       <summary>Dictate into the focused text field</summary>
       <description>
-        Start dictation in the focused text field; pressing it again types
+        Runa only: start dictation in the focused text field; pressing it again types
         what was said, and Escape cancels. Taken from applications only
         while org.tuna.dictation enabled is on. Several GNOME apps bind
         plain F9 (Files and Evolution show or hide the sidebar), so change
