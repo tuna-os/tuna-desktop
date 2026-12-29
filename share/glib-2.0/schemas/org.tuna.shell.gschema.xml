@@ -703,9 +703,10 @@
         cubic-bezier(0.25,0.1,0.25,1), without spaces: x1,y1,x2,y2 with
         x from 0 to 1 and y from -10 to 10), or "spring
         damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default is
-        GNOME's slide; "spring" is niri's. A swipe follows the fingers
-        and settles as in GNOME whatever this says. An invalid value
-        acts as the default.
+        GNOME's slide; "spring" is niri's. A vertical workspace swipe
+        follows the fingers and, with "spring" or "off", releases on
+        this animation from their velocity; "easing" and sideways swipes
+        keep GNOME's release timing. An invalid value acts as the default.
       </description>
     </key>
     <key name="view-movement-animation" type="s">
