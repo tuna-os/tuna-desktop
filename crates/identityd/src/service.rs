@@ -45,6 +45,11 @@
 //!   the account's `org.tunaos.p2panda.keys` MSC4133 profile field. Fails
 //!   with `…Error.NoAccount`, `…Error.RestoreNeeded` or `…Error.Failed`
 //!   (refuses to publish an unsigned binding).
+//! - `SetPublishedFor(s user_id, b publish) -> ()`: the same, only while
+//!   `user_id` is the bound account. Else fails with
+//!   `…Error.AccountChanged` and publishes and removes nothing. A caller
+//!   that asked the person about one account uses this: the account may
+//!   have changed since.
 //! - `AddAppKey(s app_id, s p2panda_key, s signature) -> b published`: adds
 //!   an app's own public key to the binding (ADR 0033), replacing the key
 //!   that app had. `signature` is the app key's signature over
@@ -252,6 +257,7 @@ enum Error {
     Conflict(String),
     Failed(String),
     AccessDenied(String),
+    AccountChanged(String),
 }
 
 impl From<BackupError> for Error {
@@ -283,6 +289,8 @@ enum Request {
     },
     SetPublished {
         publish: bool,
+        /// The account it is meant for, when the caller says.
+        user_id: Option<String>,
         reply: async_channel::Sender<Result<(), Error>>,
     },
     ListAccounts {
@@ -372,8 +380,21 @@ impl Identity1 {
     }
 
     async fn set_published(&self, publish: bool) -> Result<(), Error> {
-        self.call_service(|reply| Request::SetPublished { publish, reply })
-            .await
+        self.call_service(|reply| Request::SetPublished {
+            publish,
+            user_id: None,
+            reply,
+        })
+        .await
+    }
+
+    async fn set_published_for(&self, user_id: String, publish: bool) -> Result<(), Error> {
+        self.call_service(|reply| Request::SetPublished {
+            publish,
+            user_id: Some(user_id),
+            reply,
+        })
+        .await
     }
 
     async fn list_accounts(&self) -> Result<Vec<String>, Error> {
@@ -610,8 +631,12 @@ pub(crate) async fn serve(
                 retry = service.refresh().await;
                 let _ = reply.send(result).await;
             }
-            Wake::Request(Request::SetPublished { publish, reply }) => {
-                let result = service.set_published(publish).await;
+            Wake::Request(Request::SetPublished {
+                publish,
+                user_id,
+                reply,
+            }) => {
+                let result = service.set_published(publish, user_id.as_deref()).await;
                 retry = service.refresh().await;
                 let _ = reply.send(result).await;
             }
@@ -1018,8 +1043,15 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         Ok(outcome)
     }
 
-    async fn set_published(&self, publish: bool) -> Result<(), Error> {
+    async fn set_published(&self, publish: bool, user_id: Option<&str>) -> Result<(), Error> {
+        // What is checked here is what is published with: one task serves the
+        // requests, and the session is this account's.
         let (account, session) = self.active_session().await?;
+        if user_id.is_some_and(|expected| expected != account.user_id) {
+            return Err(Error::AccountChanged(
+                "another Matrix account is bound now".into(),
+            ));
+        }
         if !publish {
             self.api
                 .delete_profile_field(&session, binding::PROFILE_FIELD)
@@ -1499,6 +1531,24 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::keystore::memory::MemoryStore;
+
+    /// Runa reads the bound account from the start of this message (`restore_user` in
+    /// `runa/src/matrix_setup.rs`).
+    #[test]
+    fn restore_needed_starts_with_the_bound_account() {
+        let account = MatrixAccount {
+            path: zbus::OwnedObjectPath::try_from("/a").unwrap(),
+            user_id: "@ada:example.org".into(),
+            homeserver_url: String::new(),
+            device_id: "D".into(),
+            account_management_url: String::new(),
+        };
+        let error = Snapshot::RestoreNeeded(account).bound().unwrap_err();
+        let Error::RestoreNeeded(message) = error else {
+            panic!("{error:?}");
+        };
+        assert!(message.starts_with("@ada:example.org's p2panda identity"));
+    }
     use crate::matrix::memory::MemoryHomeserver;
 
     pub(crate) const ACCOUNT: &str = "/org/gnome/OnlineAccounts/Accounts/account_1733390000_0";
@@ -1688,6 +1738,25 @@ pub(crate) mod tests {
                     Some(INTERFACE),
                     "SetPublished",
                     &(publish,),
+                )
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn set_published_for(
+        client: &zbus::Connection,
+        user_id: &str,
+        publish: bool,
+    ) -> zbus::Result<()> {
+        zbus::block_on(async {
+            client
+                .call_method(
+                    Some(BUS_NAME),
+                    OBJECT_PATH,
+                    Some(INTERFACE),
+                    "SetPublishedFor",
+                    &(user_id, publish),
                 )
                 .await?;
             Ok(())
@@ -2383,6 +2452,40 @@ pub(crate) mod tests {
             [vec![ALICE.to_owned(), BOB.to_owned()]],
             "one signal, for the switch only"
         );
+    }
+
+    #[test]
+    fn publishing_for_an_account_is_refused_once_another_is_bound() {
+        const CHANGED: &str = "org.tunaos.Identity1.Error.AccountChanged";
+        let server = MemoryHomeserver::default();
+        let m = machine_with_two_accounts(&server);
+        let published = || -> Vec<String> {
+            let state = server.state.lock().unwrap();
+            let fields = state.profile_fields.keys();
+            fields.map(|(user_id, _)| user_id.clone()).collect()
+        };
+        set_published_for(&m.client, ALICE, true).unwrap();
+        assert_eq!(published(), [ALICE]);
+        set_published_for(&m.client, ALICE, false).unwrap();
+        assert!(published().is_empty());
+
+        // The caller looks, the account changes, the caller's call arrives.
+        assert_eq!(bound_user(&m.client), ALICE);
+        set_account(&m.client, BOB).unwrap();
+        assert_eq!(
+            error_name(set_published_for(&m.client, ALICE, true)),
+            CHANGED
+        );
+        assert!(published().is_empty(), "neither account publishes");
+
+        // `SetPublished` still acts on whoever is bound.
+        set_published(&m.client, true).unwrap();
+        assert_eq!(published(), [BOB]);
+        assert_eq!(
+            error_name(set_published_for(&m.client, ALICE, false)),
+            CHANGED
+        );
+        assert_eq!(published(), [BOB], "nor is anything removed");
     }
 
     #[test]

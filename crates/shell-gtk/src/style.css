@@ -1312,6 +1312,14 @@ window.tuna-banners {
   background-color: rgba(255, 255, 255, 0.3);
 }
 
+/* A query that finds nothing (GNOME's .search-statustext). */
+.search-status {
+  color: alpha(#ffffff, 0.7);
+  font-size: 1.4em;
+  font-weight: bold;
+  margin-top: 24px;
+}
+
 /* Search providers (#57): GNOME 51 list results under the app row. */
 /* The compositor hides the workspace view while search shows results,
    so results sit on the overview background, as in GNOME. */
