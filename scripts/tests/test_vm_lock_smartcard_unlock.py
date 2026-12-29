@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -541,6 +542,17 @@ class ContainerfileAndLaneContract(unittest.TestCase):
         self.assertIn("/etc/pam.d/gdm-smartcard", cf)
         self.assertIn("pcscd.socket", cf)
         self.assertIn("serial-getty@ttyS0.service", cf)
+
+    def test_containerfile_smartcard_hashes_only_binaries_the_package_installs(self):
+        cf = (ROOT / "packaging/marlin/vm-lane/Containerfile.smartcard").read_text()
+        pkgbuild = (ROOT / "packaging/arch/PKGBUILD").read_text()
+        package = pkgbuild.split("\npackage() {", 1)[1]
+        installed = set(re.findall(r'"\$pkgdir/usr/bin/([\w-]+)"', package))
+        for names in re.findall(r"for bin in ([\w -]+); do", package):
+            installed.update(names.split())
+        hashed = set(re.findall(r"/usr/bin/(tuna-[\w-]+)", cf))
+        self.assertTrue(hashed)
+        self.assertEqual(hashed - installed, set())
 
     def test_lane_wires_smartcard_unlock_profile_and_qemuccid(self):
         lane = (ROOT / "scripts/tuna-vm-lane").read_text()
