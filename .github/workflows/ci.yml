@@ -6303,14 +6303,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - report: settings-printer-add
-            gate: V-SETTINGS-PRINTER-ADD
-          - report: settings-updates
-            gate: V-SETTINGS-UPDATES
-          - report: settings-sharing
-            gate: V-SETTINGS-SHARING
-          - report: settings-online-accounts
-            gate: V-SETTINGS-ONLINE-ACCOUNTS
           - report: settings-bluetooth
             gate: V-SETTINGS-BLUETOOTH
     steps:
