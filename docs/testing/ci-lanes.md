@@ -41,13 +41,12 @@ To measure only the installed-VM sound gates (V-SOUND-FEEDBACK,
 V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
 `gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
 `marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
-(`scripts/ci-select-lanes --sound-gates-only`), and the report jobs of the
-report-only gates (`settings-printer-add-report`, `settings-updates-report`,
-`settings-sharing-report`, `settings-online-accounts-report` and
-`settings-bluetooth-report`). V-SETTINGS-USERS, which changes
-the user's Full Name in GNOME Settings, and V-SETTINGS-NETWORK, which switches
-the wired connection there, are blocking gates with no report job: they run in
-the `marlin-vm` leg, and a failure there fails the leg.
+(`scripts/ci-select-lanes --sound-gates-only`), and the report job of the one
+report-only gate (`settings-bluetooth-report`). V-SETTINGS-USERS,
+V-SETTINGS-REGION, V-SETTINGS-PRINTER-ADD, V-SETTINGS-UPDATES,
+V-SETTINGS-SHARING, V-SETTINGS-ONLINE-ACCOUNTS and V-SETTINGS-NETWORK are
+blocking gates with no report job: they run in the `marlin-vm` leg, and a
+failure there fails the leg.
 The four sound gates are blocking: their results show in the `marlin-vm` job
 itself. In this dispatch only, a report whose gate did not
 pass fails, and its log ends with the evidence and the verdict line. It is a
@@ -150,7 +149,8 @@ requests ahead of that entry. A merge group is not a `pull_request`; it
 runs a fixed fast battery: `scripts/ci-select-lanes` selects only
 `gtk-shell-smoke` (its `MERGE_QUEUE`), so the group runs `select-lanes` and
 that one GTK session, `check`, and `ratchet`, because two pull requests can
-exceed a budget together. `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
+exceed a budget together, plus `coverage` and `visual-capture` when the diff
+selects them ([why](#where-coverage-and-visual-capture-run)). `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
 --smoke-only`: session start, the bar (`G-PANEL`, `A11Y-PANEL`), three app
 windows (`G-WINDOWS`), the overview (`G-OV-OPEN`, `G-OV-PICK`), locking
 over the bar's menus and unlocking through PAM (`G-LOCK-WITH-MENU-OPEN`)
@@ -165,9 +165,9 @@ Two things to keep in mind:
   affordable; see [ci-runners.md](../ci-runners.md#what-a-merge-group-runs).
   A regression only the full battery catches shows on `main` after the
   merge, not in the queue.
-- Only `ci` and `actions-security` report on a merge group. The workflows
-  `ci` calls on a pull request (below), except `ratchet`, run on pull
-  requests and on `main` only; requiring one of them from the queue without
+- Only `ci` and `actions-security` report on a merge group. Of the workflows
+  `ci` calls (below), the group runs `ratchet`, `coverage` and
+  `visual-capture`; requiring one of the others from the queue without
   running it on `merge_group` holds every queued pull request forever.
 
 `WorkflowSync.test_the_merge_queue_gets_its_required_check` in
@@ -177,13 +177,14 @@ Two things to keep in mind:
 
 A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 (the `ci-gate` job) covers everything. The other PR-time workflows are reusable (`workflow_call`) and
-`ci` calls each one as a job of its own when the change touches its paths:
+`ci` calls each one as a job of its own when the change touches its paths,
+on the pull request unless the table says otherwise:
 
 | `ci` job | Workflow | Runs when the change touches |
 |---|---|---|
 | `ratchet` | `ratchet.yml` | every pull request and merge group |
-| `coverage` | `measured-coverage.yml` | `crates/`, `Cargo.*`, the coverage scripts and floors |
-| `visual-capture` | `visual-capture.yml` | the capture scripts, `docs/visual-capture-*` |
+| `coverage` | `measured-coverage.yml` | `crates/`, `Cargo.*`, the coverage scripts and floors; merge group only |
+| `visual-capture` | `visual-capture.yml` | the capture scripts, `docs/visual-capture-*`; merge group only |
 | `site` | `pages.yml` | `site/` |
 | `vm-release` | `vm-release.yml` | the VM release scripts |
 | `perf-baseline` | `performance-baseline.yml` | performance scripts and budgets |
@@ -194,7 +195,8 @@ A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 | `runa` | `runa-gpu.yml` | `runa/`, `crates/`, `Cargo.lock`; its `gpu` job is by hand only |
 
 The exact paths are in `scripts/ci-select-workflows`, which `select-lanes`
-runs on the pull request's diff. Editing that script calls every workflow.
+runs on the pull request's or merge group's diff. Editing that script
+selects every workflow.
 On push, schedule and dispatch each workflow keeps its own triggers and runs
 as before. `baseline.yml` (the GNOME baseline capture) runs on schedule and
 dispatch only.
@@ -209,6 +211,24 @@ trigger on `pull_request`.
 `actions-security.yml` is not called by `ci`. It triggers itself on every
 pull request and merge group, with no paths filter, because the organization
 ruleset requires its checks by their exact names, `lockfile` and `zizmor`.
+
+### Where coverage and visual-capture run
+
+Decided in [#3670](https://github.com/tuna-os/tuna-desktop/issues/3670):
+**in the merge group**. In a CI minutes audit (December 2026) `coverage` was
+about 10% and `visual-capture` about 3% of pull request `ci` minutes, and no
+ruleset requires either.
+
+| Option | Cost | Effect |
+|---|---|---|
+| Every push (before) | about 13% of pull request `ci` minutes | result on each push |
+| Merge group (chosen) | once per queued pull request; a branch is pushed about four times ([ci-runners.md](../ci-runners.md#proof-lanes-in-the-merge-group-ci_proof_lanes_at)) | result at queue time |
+| Label | least | runs only when someone remembers to add it |
+
+The cost of the choice: a pull request no longer shows a coverage floor or a
+capture failure before it is queued. Neither blocks the merge, as before.
+Coverage also runs on the push to `main`; visual capture has no push trigger,
+so look at the group's `proof-lanes` or dispatch `visual-capture.yml`.
 
 ## Before opening a PR
 
