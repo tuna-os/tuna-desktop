@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 from tuna_agent import AgentError, Desktop, Session, mcp, remote, watch  # noqa: E402
-from tuna_agent.desktop import changes_between, render_screen, role_and_name  # noqa: E402
+from tuna_agent.desktop import changes_between, render_screen, split_target  # noqa: E402
 from tuna_agent.a11y import Node, Tree, is_app  # noqa: E402
 from tuna_agent.session import find_shell, process_start  # noqa: E402
 
@@ -98,11 +98,10 @@ class Targets(unittest.TestCase):
         self.assertIs(self.desktop.resolve("button:save"), self.save)
 
     def test_a_name_may_have_colons_in_it_with_a_role_or_without(self):
-        self.assertEqual(role_and_name("button:Camera: Automatic"), ("button", "Camera: Automatic"))
-        self.assertEqual(role_and_name("menuitem:12:30"), ("menuitem", "12:30"))
-        self.assertEqual(role_and_name("Camera: Automatic"), ("", "Camera: Automatic"))
-        self.assertEqual(role_and_name(":button: Up"), ("", "button: Up"))
-        self.assertEqual(role_and_name("Save"), ("", "Save"))
+        self.assertEqual(split_target("button:Camera: Automatic"), ("button", "Camera: Automatic"))
+        self.assertEqual(split_target("menuitem:12:30"), ("menuitem", "12:30"))
+        self.assertEqual(split_target("Camera: Automatic"), ("", "Camera: Automatic"))
+        self.assertEqual(split_target("Save"), ("", "Save"))
 
     def test_an_ambiguous_target_is_refused_with_the_candidates(self):
         with self.assertRaisesRegex(AgentError, r"matches 2 nodes(.|\n)*Save As"):
@@ -111,6 +110,12 @@ class Targets(unittest.TestCase):
     def test_a_missing_target_says_what_to_do(self):
         with self.assertRaisesRegex(AgentError, "`snapshot` lists"):
             self.desktop.resolve("button:Nope", timeout=0)
+
+    def test_a_name_with_a_colon_is_found_with_and_without_a_role(self):
+        camera = node(self.window, "button", "Camera: Automatic", (20, 60, 200, 30))
+        for target in ("button:Camera: Automatic", "Camera: Automatic"):
+            self.assertIs(self.desktop.resolve(target, timeout=0), camera)
+            self.assertIn("is on screen", self.desktop.wait(target, timeout=0))
 
     def test_click_lands_in_the_middle_of_the_widget_on_screen(self):
         self.desktop.click("button:Save")

@@ -1,8 +1,8 @@
 name: pages
 
 # The GitHub Pages overview (docs/site.md): GNOME 51 and Tuna Desktop side by
-# side, built by scripts/tuna-site from the newest successful main runs'
-# artifacts (ci.yml, performance-baseline.yml) and the committed docs. A
+# side, built by scripts/tuna-site from main runs' artifacts (ci.yml,
+# performance-baseline.yml, runa.yml, runa-gpu.yml) and the committed docs. A
 # missing artifact leaves its section saying so; it never fails the deploy.
 # A pull request that edits the generator runs its tests and a full build,
 # without deploying; ci.yml does not run them, so the site tooling selects
@@ -10,6 +10,9 @@ name: pages
 on:
   push:
     branches: [main]
+  # Picks up the nightly benchmark and capture runs on a day without pushes.
+  schedule:
+    - cron: '37 15 * * *'
   # Pull requests: ci.yml calls this workflow behind ci-gate when the
   # change touches the paths scripts/ci-select-workflows lists for it.
   workflow_call:

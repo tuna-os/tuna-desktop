@@ -476,6 +476,29 @@ fn welcome_prompt(app: &adw::Application) -> Surface {
     window("welcome dialog", "tuna-end-session", Vec::new())
 }
 
+/// Large Text is 1.25, where a button's text still fits GNOME's 25px: the
+/// welcome's buttons are to grow with it all the same (#3590).
+fn welcome_buttons_grow_at_large_text(app: &adw::Application) {
+    let heights = |scale| {
+        // Set before the dialog is built, as in a session started with it.
+        set_scale(scale);
+        let surface = welcome_prompt(app);
+        let heights: Vec<i32> = all::<gtk::Button>(&surface.root)
+            .iter()
+            .map(|button| button.height())
+            .collect();
+        close(surface);
+        heights
+    };
+    let (normal, large) = (heights(1.0), heights(1.25));
+    set_scale(1.0);
+    assert_eq!(normal, [25, 25], "Take Tour and Skip at GNOME's height");
+    assert!(
+        normal.iter().zip(&large).all(|(old, new)| new > old),
+        "welcome buttons at text 1.0 {normal:?}, at 1.25 {large:?}"
+    );
+}
+
 fn tour_offer(app: &adw::Application) -> Surface {
     let ui = layout_tour_window::LayoutTourWindow::new(app.upcast_ref());
     ui.preview_offer(layout_mode::Layout::Mosaic);
@@ -698,6 +721,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
     let app = app("org.tuna.TextScaleProof");
     within_in_a_menu();
     fixed_size_text_does_not_grow();
+    welcome_buttons_grow_at_large_text(&app);
     let builders: [&dyn Fn() -> Surface; 25] = [
         &|| run_command(&app),
         &|| end_session(&app, 2),

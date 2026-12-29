@@ -5,7 +5,7 @@
 //! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEBDAV-VERSIONS, G-CLOUDDRIVE-SHARES,
 //! G-CLOUDDRIVE-RESTORE, G-CLOUDDRIVE-WEBDAV-RESTORE,
 //! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
-//! G-CLOUDDRIVE-FILES-VERSIONS,
+//! G-CLOUDDRIVE-FILES-VERSIONS, G-CLOUDDRIVE-FILES-EMBLEMS,
 //! G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-AUTO-PAUSE, G-CLOUDDRIVE-ACCOUNT,
 //! G-CLOUDDRIVE-ACCOUNT-LIVE, G-CLOUDDRIVE-HELD, G-CLOUDDRIVE-SHARE-SEND), and
 //! the built `tuna-clouddrive` as a child
@@ -689,6 +689,54 @@ fn the_files_menu_opens_and_copies_the_web_address_of_a_gvfs_location_over_the_b
     // Nothing was downloaded.
     assert_eq!(session.state("docs/a b.txt"), "online-only");
     assert!(!std::path::Path::new(&session.path("docs/a b.txt")).exists());
+}
+
+#[test]
+fn the_files_emblems_follow_the_state_over_the_bus() {
+    let mut session = Session::start(&[("a.txt", "one"), ("b.txt", "two"), ("c.gdoc", "three")]);
+    session.remote.set_web_only("c.gdoc");
+    // The interface has no refresh.
+    session.stop();
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    session.serve(drive);
+    session.pin("a.txt").unwrap();
+    session.pin("b.txt").unwrap();
+    std::fs::write(session.path("b.txt"), "edited").unwrap();
+    std::fs::write(session.path("new.txt"), "mine").unwrap();
+    let outside = format!("{}2.txt", session.root);
+    std::fs::write(&outside, "other").unwrap();
+
+    let [synced, edited, new, web] =
+        ["a.txt", "b.txt", "new.txt", "c.gdoc.tuna-web"].map(|name| session.path(name));
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/files_emblems.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([&edited, &synced, &edited, &new, &web, &outside])
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    let done = serde_json::json!(["object-select-symbolic"]);
+    let waiting = serde_json::json!(["view-refresh-symbolic"]);
+    assert_eq!(seen["before"][&synced], done);
+    assert_eq!(seen["before"][&edited], waiting);
+    assert_eq!(seen["before"][&new], waiting);
+    assert_eq!(
+        seen["before"][&web],
+        serde_json::json!(["web-browser-symbolic"])
+    );
+    assert_eq!(seen["before"][&outside], serde_json::json!([]));
+    // ItemStateChanged had the plugin ask again.
+    assert_eq!(seen["after"], done);
+    assert_eq!(errors, "");
 }
 
 #[test]

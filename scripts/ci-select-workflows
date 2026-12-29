@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci-select-workflows — choose which reusable workflows a pull request runs.
+"""ci-select-workflows — choose which reusable workflows a change runs.
 
 Usage:
   git diff --name-only BASE...HEAD | scripts/ci-select-workflows
@@ -10,7 +10,8 @@ workflow run and one required check. These workflows used to trigger on
 pull_request themselves, outside the gate: a red one blocked nothing and
 a green pull request could still look broken. baseline.yml (the GNOME 51
 reference capture) is not a check of the pull request and runs on its
-schedule and on dispatch only.
+schedule and on dispatch only. ci.yml runs coverage and visual-capture in
+the merge group and the others on the pull request (ratchet on both).
 
 WORKFLOWS keeps each workflow's former `pull_request.paths` filter, in
 GitHub's glob syntax (`*` stops at `/`, `**` does not). None means every

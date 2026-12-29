@@ -5173,6 +5173,27 @@ class Lane:
             "restored": restored_store,
         }
 
+    def settings_apps_background_control(self, evidence):
+        """The portal enforces the Run in Background entry on a call from the
+        app's own sandbox: refused at "no", granted at "yes". The caller
+        restores the original entries."""
+        notifications = serialize_settings_apps_store_value(
+            self.app("app-settings-apps-store", "get")["notifications"], "notifications")
+        control = evidence["background_control"] = {}
+        for value, granted in (("no", False), ("yes", True)):
+            store = self.app("app-settings-apps-store", "restore", json.dumps([value]), notifications)
+            reply = self.app("app-settings-apps-background")
+            control[value] = {"store": store, "reply": reply}
+            if reply.get("event") != "background":
+                raise AppError(f"RequestBackground got no answer: {reply.get('error')}")
+            if reply.get("sandboxed") is not True:
+                raise AppError("RequestBackground was not made from inside a Flatpak sandbox")
+            response, background = reply.get("response"), reply.get("background")
+            expected = (response == 0 and background is True) if granted else (response == 1 or background is False)
+            if not expected:
+                raise AppError(f"with the background store at {value!r}, RequestBackground answered "
+                               f"Response {response}, background={background}")
+
     def run_settings_apps(self):
         """GNOME Settings' Apps page on the installed Marlin image (#361,
         P-ST-09)."""
@@ -5231,6 +5252,7 @@ class Lane:
             missing = [key for key, _, _ in SETTINGS_APPS_TOGGLES if key not in evidence["toggles"]]
             if missing:
                 raise AppError(f"Settings > Apps did not toggle {', '.join(missing)}")
+            self.settings_apps_background_control(evidence)
         except errors as error:
             failures.append(f"{type(error).__name__}: {error}")
             if last_tree is not None:
@@ -6366,7 +6388,9 @@ def run(qmp, connect, out, record, display_bus):
                f"stock GNOME Settings' Apps page with {SETTINGS_APPS_ID} installed from tuna-vm: lists both native "
                "apps and the Flatpak app with neither No Apps Found nor Unable to List Apps, opens the Flatpak app's "
                "Permissions page without App is not sandboxed, and toggles, verifies against PermissionStore, and "
-               "restores both Run in Background and Notifications (app-integration/settings-apps.json, settings-apps*.png)")
+               "restores both Run in Background and Notifications; a RequestBackground call from inside that app's "
+               "sandbox is refused with its background entry at no and granted at yes "
+               "(app-integration/settings-apps.json, settings-apps*.png)")
         from vm_removable_media import PASSED as media_passed, run as run_removable_media
         media = run_removable_media(lane)
         record("V-REMOVABLE-MEDIA", not media, "; ".join(media)[:900] if media else media_passed)

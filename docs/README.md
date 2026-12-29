@@ -378,7 +378,8 @@ format. Architecture decisions are recorded there, not in other documents.
   code changes.
 - [0034](adr/0034-shell-access-backend.md) — the shell as the
   `impl.portal.Access` backend for all permissions, so the question follows
-  Dark Style. Proposed; needs the owner's decision.
+  Dark Style. Accepted, ruled on the maintainer's behalf; nothing is
+  implemented yet (#3589).
 - [0031](adr/0031-kms-overlay-planes.md) — KMS overlay planes for
   non-fullscreen clients extend the `GbmBufferedSurface` path, not
   `DrmCompositor`. Accepted for the first slice; the commit is not built.

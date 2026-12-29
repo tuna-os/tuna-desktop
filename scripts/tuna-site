@@ -5,17 +5,17 @@ Usage:
   scripts/tuna-site fetch --out DIR [--repo OWNER/NAME]
   scripts/tuna-site build --data DIR [--out _site]
 
-`fetch` finds, for each evidence artifact in ARTIFACTS, the newest
-successful run on main of its workflow that still holds it, downloads the
+`fetch` looks up each evidence artifact in ARTIFACTS by name, takes the
+newest one a run on main made (see PRODUCERS for what counts), downloads the
 artifact zip through the REST API (token from $GH_TOKEN or $GITHUB_TOKEN)
 and extracts only the listed members into DIR/<key>/. DIR/sources.json
-records the run behind every artifact, or why none was found. A missing
-artifact is never an error: the page section that needs it says that no
+records the run behind every artifact, or why none was found, and
+DIR/release.json the newest release. A missing artifact is never an error: the page section that needs it says that no
 current capture exists.
 
 `build` writes a static site to --out from DIR, the committed docs
 (docs/parity/, docs/gnome-parity.md, committed reference images)
-and site/ (style sheet and script). Image pairs are measured as
+and site/ (style sheet, script and the feature list). Image pairs are measured as
 scripts/lib/tuna-parity-compare.py measures them: the mean channel
 difference and the share of pixels off by more than 24 levels. Pillow is
 needed only when there are images to measure. See docs/site.md.
@@ -61,6 +61,25 @@ ARTIFACTS = {
                            ("perf-gate.json", "stock/gnome-version", "stock/installed-tuna-version",
                             "stock/gnome/report.json", "stock/tuna/report.json",
                             "stock/gnome/*.png", "stock/tuna/*.png")),
+    "runa-parity": ("runa.yml", "runa-parity", ("runa/*.png",)),
+    "runa-gpu-report": ("runa-gpu.yml", "runa-gpu-report", ("report.json",)),
+}
+
+# key -> (the job that uploads the artifact, whether one from a failed job may
+# stand in). Without a job, the whole run has to have succeeded. With one, that
+# job has to have succeeded, so an unrelated red lane in a long run does not
+# hide its screenshots. Where a stand-in may be used, it is used only if no
+# recent job succeeded, and the page says that the job failed: runa.yml's job
+# fails on any one pixel limit although every screenshot was taken, and the
+# GTK shell's lanes upload what they recorded whether or not they passed.
+PRODUCERS = {
+    "native-gnome51-reference": ("native-gnome51-reference", False),
+    "native-tuna-reference": ("native-tuna-reference", False),
+    "gtk-shell": ("gtk-shell", True),
+    "overview-demo": ("gtk-shell-shard (5)", False),
+    "marlin-performance": (None, False),
+    "runa-parity": ("runa", True),
+    "runa-gpu-report": ("gpu", False),
 }
 
 PERF_PAIR_NOTE = ("Same TunaOS Marlin image and VM profile, GNOME Shell session and "
@@ -196,79 +215,74 @@ def from_main(run, repo):
 
 
 def listed(get, path, key):
-    """Yield the rows under KEY of every page of the listing PATH, lazily.
-
-    Ten pages of 100 are all the API serves of a filtered run listing, so a
-    caller that may need more runs splits its search (run_windows).
-    """
-    for page in range(1, 11):
+    """Yield the rows under KEY of every page of the listing PATH, lazily."""
+    for page in range(1, MAX_PAGES + 1):
         rows = get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}").get(key, [])
         yield from rows
         if len(rows) < 100:
             return
 
 
-# The API requests one fetch may spend searching one workflow's runs. Listing
-# a run's artifacts takes one or more, and GITHUB_TOKEN's 1000 an hour are
-# shared with the repository's other workflows.
-MAX_SEARCH_REQUESTS = 300
+# Pages of one listing, and runs of one artifact's name looked at, newest first.
+# One artifact then costs at most a few dozen of the 1000 requests an hour that
+# GITHUB_TOKEN shares with the repository's other workflows.
+MAX_PAGES = 10
+MAX_CANDIDATES = 25
 
 
-class SearchCapped(Exception):
-    """A search needed more than MAX_SEARCH_REQUESTS requests."""
+def candidates(get, repo, name):
+    """Unexpired artifacts called NAME that a main branch of REPO holds, newest first.
 
-
-def capped(get):
-    """GET, answering a repeated path from memory and at most MAX_SEARCH_REQUESTS others."""
-    spent = 0
-
-    @functools.cache
-    def limited(path):
-        nonlocal spent
-        if spent >= MAX_SEARCH_REQUESTS:
-            raise SearchCapped
-        spent += 1
-        return get(path)
-    return limited
-
-
-def run_windows(today=None):
-    """The `created` filters that cover every run still holding artifacts, newest first.
-
-    Runs created over 120 days ago hold nothing: an artifact is kept 90 days
-    at most, and a run can be re-run for 30. One search serves 1000 runs, so
-    each covers seven days: main has had 70 merges in a day.
+    Listed by name, so that the cost does not grow with the number of runs: main
+    has had 70 merges in a day, and most of them upload nothing.
     """
-    today = today or datetime.datetime.now(datetime.timezone.utc).date()
-    oldest = today - datetime.timedelta(days=120)
-    since = today - datetime.timedelta(days=6)
-    windows = [f"%3E%3D{since}"]
-    while since > oldest:
-        until = since - datetime.timedelta(days=1)
-        since = max(oldest, until - datetime.timedelta(days=6))
-        windows.append(f"{since}..{until}")
-    return windows
+    for artifact in listed(get, f"repos/{repo}/actions/artifacts?name={name}", "artifacts"):
+        run = artifact.get("workflow_run") or {}
+        if (artifact.get("name") == name and not artifact.get("expired") and run.get("head_branch") == "main"
+                and run.get("head_repository_id") == run.get("repository_id")):
+            yield artifact
 
 
-def newest_artifact(get, repo, workflow, name, windows=None):
-    """The newest successful main run of WORKFLOW holding unexpired NAME.
+def job_conclusion(get, repo, run_id, job):
+    for row in listed(get, f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest", "jobs"):
+        if row.get("name") == job:
+            return row.get("conclusion")
+    return None
 
-    GET(path) returns decoded JSON. Returns (run, artifact) or (None, None).
-    Reads as many pages of runs as it takes: light pushes and the nightlies
-    ci.yml skips succeed without artifacts, and any number of them can
-    follow the run that holds NAME. WINDOWS are the `created` filters to
-    search, newest first; by default all of run_windows().
+
+def newest_artifact(get, repo, workflow, name, job=None, allow_failed=False):
+    """(run, artifact, conclusion) of the newest usable NAME from main, or Nones.
+
+    GET(path) returns decoded JSON. PRODUCERS says what JOB and ALLOW_FAILED
+    mean. CONCLUSION is the job's, or the run's without a JOB.
     """
-    for created in windows or run_windows():
-        for run in listed(get, f"repos/{repo}/actions/workflows/{workflow}/runs"
-                               f"?branch=main&status=success&created={created}", "workflow_runs"):
-            if not from_main(run, repo):
-                continue
-            # Not filtered by name, so that fetch's searches share the answer.
-            for artifact in listed(get, f"repos/{repo}/actions/runs/{run['id']}/artifacts", "artifacts"):
-                if artifact.get("name") == name and not artifact.get("expired"):
-                    return run, artifact
-    return None, None
+    stand_in = (None, None, None)
+    seen = 0
+    for artifact in candidates(get, repo, name):
+        run = get(f"repos/{repo}/actions/runs/{artifact['workflow_run']['id']}")
+        if not from_main(run, repo) or run.get("path") != f".github/workflows/{workflow}":
+            continue
+        conclusion = (job_conclusion(get, repo, run["id"], job) if job
+                      else run.get("conclusion"))
+        if conclusion == "success":
+            return run, artifact, conclusion
+        if allow_failed and conclusion == "failure" and stand_in[0] is None:
+            stand_in = (run, artifact, conclusion)
+        seen += 1
+        if seen >= MAX_CANDIDATES:
+            break
+    return stand_in
+
+
+def newest_release(get, repo):
+    """The newest published v1 release or prerelease, or None."""
+    rows = [r for r in get(f"repos/{repo}/releases?per_page=30")
+            if not r.get("draft") and str(r.get("tag_name", "")).startswith("v1.")]
+    if not rows:
+        return None
+    newest = max(rows, key=lambda r: r.get("published_at") or "")
+    return {"tag": newest["tag_name"], "url": newest.get("html_url"),
+            "published_at": newest.get("published_at")}
 
 
 def safe_member(name):
@@ -314,47 +328,38 @@ def source_record(workflow, run, artifact):
     }
 
 
-def fetch(out, repo, token, get=None, fetch_zip=None, today=None):
+def fetch(out, repo, token, get=None, fetch_zip=None):
     """Fetch every artifact in ARTIFACTS into OUT; never raises for a missing one."""
-    get = get or (lambda path: api_json(path, token))
-    # Searches of one workflow read the same runs, so they share answers and a
-    # cap. Another workflow's cap is its own: ci.yml's many runs cannot use up
-    # the search for the performance artifact.
-    searches = {workflow: capped(get) for workflow, _, _ in ARTIFACTS.values()}
+    get = functools.cache(get or (lambda path: api_json(path, token)))
     fetch_zip = fetch_zip or (lambda artifact, path: download(
         f"{API}/repos/{repo}/actions/artifacts/{artifact['id']}/zip", token, path))
     out.mkdir(parents=True, exist_ok=True)
     sources = {}
-    # One window at a time for every artifact, so that the search for a missing
-    # one cannot spend the requests that fetch what newer runs still hold.
-    for created in run_windows(today):
-        for key, (workflow, name, globs) in ARTIFACTS.items():
-            if key in sources:
-                continue
-            try:
-                run, artifact = newest_artifact(searches[workflow], repo, workflow, name, [created])
-                if run is None:
-                    continue
+    for key, (workflow, name, globs) in ARTIFACTS.items():
+        try:
+            run, artifact, conclusion = newest_artifact(get, repo, workflow, name, *PRODUCERS[key])
+            if run is None:
+                sources[key] = {"workflow": workflow, "artifact": name,
+                                "missing": "no usable run on main still holds it"}
+            else:
                 with tempfile.TemporaryDirectory() as tmp:
                     archive = Path(tmp) / "artifact.zip"
                     fetch_zip(artifact, archive)
                     dest = out / key
                     shutil.rmtree(dest, ignore_errors=True)
                     members = extract_members(archive, globs, dest)
-                record = source_record(workflow, run, artifact)
-                record["members"] = members
-                sources[key] = record
-            except SearchCapped:
-                sources[key] = {"workflow": workflow, "artifact": name, "capped": True,
-                                "missing": f"search stopped after {MAX_SEARCH_REQUESTS} API requests; "
-                                           "an older run may still hold it"}
-            except (urllib.error.URLError, OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
-                sources[key] = {"workflow": workflow, "artifact": name, "missing": f"fetch failed: {error}"}
-    for key, (workflow, name, _) in ARTIFACTS.items():
-        sources.setdefault(key, {"workflow": workflow, "artifact": name,
-                                 "missing": "no successful main run still holds it"})
+                sources[key] = {**source_record(workflow, run, artifact), "members": members,
+                                "conclusion": conclusion}
+        except (urllib.error.URLError, OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
+            sources[key] = {"workflow": workflow, "artifact": name, "missing": f"fetch failed: {error}"}
         print(f"{key}: {sources[key].get('missing') or sources[key]['run_url']}", file=sys.stderr)
     (out / "sources.json").write_text(json.dumps(sources, indent=1, sort_keys=True) + "\n")
+    try:
+        release = newest_release(get, repo)
+    except (urllib.error.URLError, OSError, KeyError, ValueError) as error:
+        print(f"release: fetch failed: {error}", file=sys.stderr)
+        release = None
+    (out / "release.json").write_text(json.dumps(release) + "\n")
     return sources
 
 
@@ -657,7 +662,8 @@ def run_label(record):
     date = (record.get("created_at") or "")[:10]
     sha = (record.get("head_sha") or "")[:7]
     what = f"{record['workflow']} run {record['run_id']}"
-    return (f'<a href="{e(record["run_url"])}">{e(what)}</a>'
+    failed = " (the job that made it failed)" if record.get("conclusion") == "failure" else ""
+    return (f'<a href="{e(record["run_url"])}">{e(what)}</a>{failed}'
             + (f", {e(date)}" if date else "") + (f", main @ <code>{e(sha)}</code>" if sha else ""))
 
 
@@ -742,7 +748,8 @@ def render_intro(ctx):
 <h2 id="intro-h" class="visually-hidden">What this is</h2>
 <p><strong>Tuna Desktop is a slop copy of GNOME</strong>: an independent Rust compositor (Smithay) and a
 GTK4/libadwaita shell rebuilt, element by element and state by state, to look and behave like GNOME Shell 51.
-It runs no GNOME Shell code and no extensions. It ships as the <code>tuna</code> flavor of the TunaOS images.</p>
+It runs no GNOME Shell code and no extensions. It ships as the <code>tuna</code> flavor of the TunaOS images.
+A new shell, <a href="#features">Runa</a>, drawn with Rune, is replacing the GTK one.</p>
 <p>Calling it a copy is the point, and this page shows how close the copy is. Every frame, curve and number
 below comes from a CI run against a real GNOME 51 session, and links to that run.</p>
 <ul class="facts">{pair_line}{motion_line}{cpu_line}{ledger_line}</ul>
@@ -1079,7 +1086,8 @@ COMPARISON = [
      "docs/niri-parity.md"),
     ("Extensions",
      "JavaScript extensions loaded into gnome-shell, patching its internals",
-     "None: GNOME Shell extensions do not load. Tray icons (StatusNotifierItem/AppIndicator) work",
+     "GNOME Shell extensions do not load. Tuna's own out-of-process extensions do (API v1, experimental), "
+     "and tray icons (StatusNotifierItem/AppIndicator) work",
      "docs/extensions.md"),
     ("Login and lock",
      "GDM, with GNOME Shell as the greeter; the lock screen inside gnome-shell",
@@ -1092,7 +1100,8 @@ COMPARISON = [
      "crates/compositor/src/bin/tuna-session.rs"),
     ("Colour",
      "colord ICC profiles, the Wayland colour-management protocol, HDR",
-     "colord device profiles and calibration as Mutter does them; wp_color_manager_v1 and HDR not yet (#867)",
+     "colord profiles and calibration, and wp_color_manager_v1 (#867). HDR output is implemented but "
+     "qualified only on emulated hardware (the ledger row is still partial)",
      "docs/parity/P-DS-03.md"),
     ("Hardware",
      "Production on physical GPUs",
@@ -1100,7 +1109,7 @@ COMPARISON = [
      "README.md"),
     ("Status",
      "Stable release",
-     "Beta (1.0.0-beta.3), not yet a daily driver",
+     "Beta ({release}), not yet a daily driver",
      "docs/v1.md"),
 ]
 
@@ -1113,12 +1122,12 @@ CHOOSE = [
      "It ships as the tuna flavor of the TunaOS bootc images; scripts/tuna-nested run starts it in a window."),
     ("You depend on GNOME Shell extensions such as Dash to Panel or Blur my Shell",
      "GNOME 51",
-     "They do not load in Tuna Desktop. Tray icons through StatusNotifierItem/AppIndicator do work (P-TR-01); "
-     "a contract for out-of-process panel applets is proposed in #1364."),
-    ("You need colour management, HDR or a proven bare-metal daily driver",
+     "They do not load in Tuna Desktop. Tray icons through StatusNotifierItem/AppIndicator do work (P-TR-01), "
+     "and Tuna has its own experimental extension API (#1364)."),
+    ("You need HDR proven on a physical display, or a proven bare-metal daily driver",
      "GNOME 51, for now",
-     "Tuna Desktop does not offer wp_color_manager_v1 or HDR yet (#867), its physical-GPU qualification is "
-     "open, and it is a beta (#1363 proposes the daily-driver cutline)."),
+     "Tuna Desktop's HDR path is qualified only on emulated hardware, its physical-GPU qualification is "
+     "open, and it is a beta."),
 ]
 
 
@@ -1128,8 +1137,9 @@ def linkify(text):
 
 
 def render_compare(ctx):
+    release = (ctx.get("release") or {}).get("tag", "").removeprefix("v") or "1.0.0"
     rows = "".join(
-        f'<tr><th scope="row">{e(dim)}</th><td>{linkify(g)}</td><td>{linkify(t)}</td>'
+        f'<tr><th scope="row">{e(dim)}</th><td>{linkify(g)}</td><td>{linkify(t.replace("{release}", release))}</td>'
         f'<td><a href="{BLOB}/{e(src)}">{e(src.rsplit("/", 1)[-1])}</a></td></tr>'
         for dim, g, t, src in COMPARISON)
     table = ('<div class="table-scroll"><table class="compare-table"><thead><tr><th scope="col">Dimension</th>'
@@ -1143,7 +1153,142 @@ def render_compare(ctx):
               f"<tbody>{choose}</tbody></table></div>")
     lead = ("The two stacks, side by side, as they stand on main. Each Tuna row links the document or code it "
             "comes from.")
-    return section("compare", "GNOME 51 and Tuna Desktop, compared", lead, table + matrix)
+    return section("compare", "GNOME 51 and Tuna Desktop, compared", lead,
+                   table + matrix + render_differences(ctx) + render_desktops())
+
+
+def render_differences(ctx):
+    """Where Tuna Desktop knowingly differs from GNOME 51: the ledger's deviation rows."""
+    rows = [r for r in ctx["ledger_rows"] if r["status"] == "deviation"]
+    if not rows:
+        return ""
+    items = "".join(f'<li><a href="{BLOB}/{parity_ledger.DIRECTORY}/{e(r["id"])}.md">{e(r["id"])}</a> '
+                    f'{linkify(r["behavior"])}</li>' for r in rows)
+    partial = sum(1 for r in ctx["ledger_rows"] if r["status"] == "partial")
+    return (f'<h3 id="differences">Where it differs from GNOME 51</h3><p>{len(rows)} ledger rows record a '
+            "deliberate difference from GNOME. Each row says what differs and who owns it."
+            + (f' Another {partial} rows are still partial (<a href="#ledger">Parity ledger</a>).' if partial else "")
+            + f'</p><ul class="differences">{items}</ul>')
+
+
+# Other desktops: (name, what it is, written in, how it is extended, scrolling
+# tiling, source links). A claim goes in only if a linked page states it.
+DESKTOPS = [
+    ("Tuna Desktop", "A compositor that supervises a separate shell, copying GNOME 51", "Rust",
+     "Its own out-of-process extensions (experimental)", "Built in",
+     [(f"{BLOB}/docs/architecture.md", "architecture"), (f"{BLOB}/docs/extensions.md", "extensions")]),
+    ("GNOME 51", "Compositor and shell in one process, gnome-shell", "C and JavaScript",
+     "JavaScript extensions inside gnome-shell", "Through an extension such as PaperWM",
+     [("https://github.com/GNOME/gnome-shell", "gnome-shell"), ("https://github.com/paperwm/PaperWM", "PaperWM")]),
+    ("niri", "A scrollable-tiling compositor, not a complete desktop by itself; panels come from other projects",
+     "Rust", "Not compared", "Its core design",
+     [("https://github.com/niri-wm/niri", "README")]),
+    ("COSMIC", "System76's desktop, with panels, applets and wallpaper as independent processes", "Rust",
+     "Applets that run as their own processes", "Not compared (it has integrated tiling)",
+     [("https://system76.com/blog/post/cosmic-team-interview-byoux", "System76 interview"),
+      ("https://github.com/pop-os/cosmic-comp", "cosmic-comp")]),
+    ("KDE Plasma 6", "The KWin compositor with the Plasma shell; HDR was partial at Plasma 6.0", "Not compared",
+     "KWin scripts in JavaScript or QML", "Not compared",
+     [("https://github.com/KDE/kwin", "KWin"), ("https://develop.kde.org/docs/plasma/kwin/", "scripting"),
+      ("https://kde.org/announcements/megarelease/6/", "6.0 announcement")]),
+]
+
+
+def render_desktops():
+    rows = "".join(
+        f'<tr><th scope="row">{e(name)}</th><td>{e(what)}</td><td>{e(lang)}</td><td>{e(ext)}</td><td>{e(scroll)}</td>'
+        "<td>" + ", ".join(f'<a href="{e(url)}">{e(label)}</a>' for url, label in links) + "</td></tr>"
+        for name, what, lang, ext, scroll, links in DESKTOPS)
+    return ('<h3 id="desktops">Other desktops</h3><p class="note">Written by hand from the linked pages, not '
+            "measured. Only GNOME is benchmarked on this page.</p>"
+            '<div class="table-scroll"><table><thead><tr><th scope="col">Desktop</th><th scope="col">What it is</th>'
+            '<th scope="col">Written in</th><th scope="col">Extending it</th><th scope="col">Scrolling tiling</th>'
+            f'<th scope="col">Sources</th></tr></thead><tbody>{rows}</tbody></table></div>')
+
+
+def load_features():
+    groups = load_json(ROOT / "site/features.json")
+    return groups if isinstance(groups, list) else []
+
+
+def render_features(ctx):
+    record = source_of(ctx["sources"], "runa-parity")
+    shots = ctx["shots"]
+    if shots:
+        provenance = f"Screens of Runa, taken by CI: {run_label(record)}."
+    else:
+        provenance = missing(missing_reason(ctx["sources"], "runa-parity"))
+    groups = []
+    for group in ctx["features"]:
+        cards = []
+        for feature in group["features"]:
+            shot = shots.get(feature["state"])
+            image = (f'<a href="{e(shot["full"])}"><img src="{e(shot["thumb"])}" width="640" height="400" '
+                     f'loading="lazy" alt="{e(feature["name"])} in Runa"></a>') if shot else ""
+            cards.append(f'<li>{image}<strong>{e(feature["name"])}</strong> {e(feature["text"])}</li>')
+        groups.append(f'<h3>{e(group["group"])}</h3><ul class="features">{"".join(cards)}</ul>')
+    lead = ("What the shell does today, shown in Runa, the new shell that replaces the GTK one "
+            f'({doc("docs/adr/0027-rune-shell.md", "ADR 0027")}). What Runa still lacks is listed in '
+            f'{doc("docs/spec/runa/surfaces.md", "surfaces.md")}.')
+    return section("features", "Features", lead, (provenance if not shots else f'<p class="note">{provenance}</p>')
+                   + "".join(groups))
+
+
+def render_runa(ctx):
+    record = source_of(ctx["sources"], "runa-gpu-report")
+    report = ctx["gpu"]
+    lead = ("The benchmarks above measure the GTK shell in virtual machines on software rendering. Runa draws "
+            "with the GPU, so it is measured against the GTK shell on real hardware.")
+    if not report:
+        return section("runa", "Runa against the GTK shell, on a real GPU", lead,
+                       missing(missing_reason(ctx["sources"], "runa-gpu-report")))
+    devices = ", ".join(f"{d[0]} ({d[1]})" for d in report["devices"] if d[2]) or "no real GPU reported"
+    rows = []
+    for r in report["results"]:
+        overview, frames = r.get("overview") or {}, r.get("frames") or {}
+        cells = (f"{fmt(r.get('scale'), 0)}×", fmt(r.get("ready"), 2), fmt(r.get("shell_mib"), 0),
+                 fmt(overview.get("shell_cpu"), 2), fmt(overview.get("compositor_cpu"), 2),
+                 fmt(frames.get("median")), fmt(frames.get("p95")), fmt(frames.get("late")))
+        name = {"gtk": "GTK", "runa": "Runa"}.get(r.get("shell"), str(r.get("shell")))
+        rows.append(f'<tr><th scope="row">{e(name)}</th>' + "".join(f"<td>{e(c)}</td>" for c in cells) + "</tr>")
+    head = "".join(f'<th scope="col">{e(h)}</th>' for h in (
+        "Shell", "Scale", "Ready, s", "Shell memory, MiB", "Shell CPU, overview, s", "Compositor CPU, overview, s",
+        "Frame median, ms", "Frame p95, ms", "Late frames, %"))
+    body = (f'<p>Hardware: {e(devices)}. Source: {run_label(record)}. Lower is better in every column.</p>'
+            f'<div class="table-scroll"><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+            '<p class="note">One run on a machine that also does other work, so single numbers move. CPU is over '
+            f'ten openings and closings of the overview. Method: {doc("docs/spec/runa/gpu.md", "gpu.md")}.</p>')
+    return section("runa", "Runa against the GTK shell, on a real GPU", lead, body)
+
+
+def gpu_report(data):
+    """report.json of runa/gpu, or None when it is absent or not of that shape."""
+    report = load_json(Path(data) / "runa-gpu-report/report.json")
+    if (isinstance(report, dict) and isinstance(report.get("results"), list) and report["results"]
+            and all(isinstance(r, dict) for r in report["results"])
+            and isinstance(report.get("devices"), list)
+            and all(isinstance(d, list) and len(d) == 3 for d in report["devices"])):
+        return report
+    return None
+
+
+def feature_shots(data, features, out):
+    """{state: {full, thumb}} for the features whose state Runa's run captured."""
+    shots = {}
+    for group in features:
+        for feature in group["features"]:
+            state = feature["state"]
+            path = Path(data) / f"runa-parity/runa/{state}.png"
+            if state in shots or not path.is_file():
+                continue
+            Image, _ = _pil()
+            names = {"full": f"img/features/{state}.jpg", "thumb": f"img/features/{state}-640.jpg"}
+            (Path(out) / "img/features").mkdir(parents=True, exist_ok=True)
+            with Image.open(path) as image:
+                save_jpeg(image, Path(out) / names["full"])
+                save_jpeg(image, Path(out) / names["thumb"], width=640, quality=80)
+            shots[state] = names
+    return shots
 
 
 SOURCES = [
@@ -1428,7 +1573,8 @@ def render_verified(ctx):
     lane_items = "".join(f'<li><a href="{e(url)}"><strong>{e(name)}</strong></a>: {e(text)}</li>' for name, url, text in lanes)
     built = ctx["built"]
     return section("verified", "How it's verified",
-                   "Nothing on this page is drawn by hand. It is rebuilt on every push to main from the newest successful runs.",
+                   "Measurements and screen captures come from CI. The page is rebuilt on every push to main and once a "
+                   "day, from the newest runs on main; a run whose job failed says so.",
                    f'<ul class="lanes">{lane_items}</ul><h3>Runs behind this build</h3><ul class="runs">{"".join(used)}</ul>'
                    f'<p class="note">Built {e(built)} by <a href="{BLOB}/scripts/tuna-site">scripts/tuna-site</a> '
                    f'(<a href="{BLOB}/docs/site.md">how it is built</a>).</p>')
@@ -1436,8 +1582,9 @@ def render_verified(ctx):
 
 def render_page(ctx):
     nav = "".join(f'<a href="#{i}">{t}</a>' for i, t in (
-        ("different", "What GNOME can't copy"), ("side-by-side", "Side by side"), ("motion", "Motion"),
-        ("benchmarks", "Benchmarks"), ("compare", "Compared"), ("ledger", "Parity ledger"),
+        ("different", "What GNOME can't copy"), ("features", "Features"), ("side-by-side", "Side by side"),
+        ("motion", "Motion"), ("benchmarks", "Benchmarks"), ("runa", "Runa"), ("compare", "Compared"),
+        ("ledger", "Parity ledger"),
         ("verified", "How it's verified"), ("sources", "Sources")))
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -1449,8 +1596,8 @@ def render_page(ctx):
 <a class="skip" href="#different">Skip to the content</a>
 <nav class="top" aria-label="Sections"><div class="wrap"><a class="brand" href="#top">Tuna Desktop</a>{nav}
 <a class="gh" href="{REPO_URL}">GitHub</a></div></nav>
-<main>{render_hero(ctx)}{render_different(ctx)}{render_intro(ctx)}{render_side_by_side(ctx)}{render_motion(ctx)}
-{render_benchmarks(ctx)}{render_compare(ctx)}{render_ledger(ctx)}{render_verified(ctx)}{render_sources(ctx)}</main>
+<main>{render_hero(ctx)}{render_different(ctx)}{render_intro(ctx)}{render_features(ctx)}{render_side_by_side(ctx)}
+{render_motion(ctx)}{render_benchmarks(ctx)}{render_runa(ctx)}{render_compare(ctx)}{render_ledger(ctx)}{render_verified(ctx)}{render_sources(ctx)}</main>
 <footer><div class="wrap"><p>Tuna Desktop is an independent project, not affiliated with the GNOME Foundation.
 GNOME frames are captures of GNOME Shell 51 running unmodified. <a href="{REPO_URL}">Source</a></p></div></footer>
 <script src="site.js" defer></script>
@@ -1555,7 +1702,12 @@ def build(data, out, built=None):
             return ""
 
     rows = ledger_rows(parity_ledger.load(ROOT / parity_ledger.DIRECTORY)[0])
+    features = load_features()
     ctx = {
+        "features": features,
+        "shots": feature_shots(data, features, out),
+        "gpu": gpu_report(data),
+        "release": load_json(data / "release.json"),
         "sources": sources,
         "pairs": pairs,
         "hero": bool(frames),

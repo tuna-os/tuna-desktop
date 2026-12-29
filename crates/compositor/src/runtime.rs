@@ -4513,6 +4513,23 @@ impl Runtime {
                 .manager
                 .selection_rect()
                 .map(|g| [g.loc.x, g.loc.y, g.size.w, g.size.h]),
+            // Every focus mark drawn: the focused workspace's, and each
+            // other workspace's while a switch slides them into view.
+            "focus_marks": self
+                .manager
+                .focus_marks()
+                .iter()
+                .map(|mark| {
+                    let g = mark.rect;
+                    serde_json::json!({
+                        "workspace": mark.workspace,
+                        "window": mark.window,
+                        "rect": [g.loc.x, g.loc.y, g.size.w, g.size.h],
+                        "alpha": mark.alpha,
+                        "focused": mark.focused,
+                    })
+                })
+                .collect::<Vec<_>>(),
             // Where the strip is drawn this frame: trails the target
             // on niri's view-movement spring, equal once settled.
             "strip_view": self.manager.strip_view(),
@@ -14176,33 +14193,44 @@ fn focus_ring_elements(
         return Vec::new();
     }
     let mut elements = border_elements(manager, state, view, excluded);
-    if manager
-        .strip_selected()
-        .is_some_and(|id| excluded.contains(&id))
-    {
-        return elements;
-    }
-    let border = manager
-        .strip_selected()
-        .map_or(0, |id| manager.strip_border_width(id));
-    let clip = manager
-        .strip_selected()
-        .and_then(|id| slide_clip(manager.window_clip(id), view));
-    let mark = match manager.focus_indicator() {
-        crate::windows::FocusIndicator::PaperWm => match manager.selection_rect() {
-            Some(rect) => selection_elements(
-                grown(rect, border),
+    for mark in manager.focus_marks() {
+        if excluded.contains(&mark.window) {
+            continue;
+        }
+        let rect = grown(mark.rect, manager.strip_border_width(mark.window));
+        let owner = if mark.focused {
+            RingOwner::Focus
+        } else {
+            RingOwner::Workspace(mark.workspace)
+        };
+        let solids = match manager.focus_indicator() {
+            crate::windows::FocusIndicator::PaperWm => selection_elements(
+                owner,
+                rect,
                 manager.selection_style(),
                 accent,
                 manager.high_contrast(),
+                mark.alpha,
                 view,
             ),
-            None => Vec::new(),
-        },
-        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, border, view),
-        crate::windows::FocusIndicator::None => Vec::new(),
-    };
-    elements.extend(clip_solids(mark, clip));
+            crate::windows::FocusIndicator::Ring => {
+                let look = if mark.focused {
+                    manager
+                        .focus_ring_color(state)
+                        .map(|color| (color, manager.focus_ring_gradient(state)))
+                } else {
+                    Some(manager.unfocused_ring_look(mark.window))
+                };
+                look.map_or_else(Vec::new, |look| {
+                    let width = manager.focus_ring().width;
+                    ring_elements(owner, rect, width, look, mark.alpha, view)
+                })
+            }
+            crate::windows::FocusIndicator::None => Vec::new(),
+        };
+        let clip = slide_clip(manager.window_clip(mark.window), view);
+        elements.extend(clip_solids(solids, clip));
+    }
     elements
 }
 
@@ -14381,10 +14409,12 @@ mod tab_indicator_tests {
 /// as a rounded rectangle around `rect`, the focused window, in the size
 /// and corner radius of `style`.
 fn selection_elements(
+    owner: RingOwner,
     rect: Rectangle<i32, Logical>,
     style: crate::windows::SelectionStyle,
     accent: [f32; 3],
     high_contrast: bool,
+    alpha: f32,
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     use crate::focus_selection::{pieces, FEATHER, OPACITY};
@@ -14413,29 +14443,32 @@ fn selection_elements(
     // look can leave a piece in place with another colour or coverage, so
     // it damages the selection through a new commit.
     type Look = (crate::windows::SelectionStyle, [f32; 3], f32);
-    thread_local! {
-        static IDS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
-        static LAST: std::cell::RefCell<(CommitCounter, Option<Look>)> =
-            std::cell::RefCell::new((CommitCounter::default(), None));
+    #[derive(Default)]
+    struct SelectionTrack {
+        ids: Vec<Id>,
+        commit: CommitCounter,
+        look: Option<Look>,
     }
-    let commit = LAST.with(|last| {
-        let (commit, last) = &mut *last.borrow_mut();
-        let look = Some((style, accent, opacity));
-        if *last != look {
-            *last = look;
-            commit.increment();
-        }
-        *commit
-    });
+    thread_local! {
+        static TRACKS: std::cell::RefCell<std::collections::HashMap<RingOwner, SelectionTrack>> =
+            std::cell::RefCell::default();
+    }
+    let opacity = opacity * alpha;
     let pieces = pieces(outer, radius, ramp);
-    IDS.with(|ids| {
-        let mut ids = ids.borrow_mut();
-        while ids.len() < pieces.len() {
-            ids.push(Id::new());
+    TRACKS.with_borrow_mut(|tracks| {
+        let track = tracks.entry(owner).or_default();
+        let look = Some((style, accent, opacity));
+        if track.look != look {
+            track.look = look;
+            track.commit.increment();
         }
+        while track.ids.len() < pieces.len() {
+            track.ids.push(Id::new());
+        }
+        let commit = track.commit;
         pieces
             .into_iter()
-            .zip(ids.iter())
+            .zip(track.ids.iter())
             .map(|((geo, coverage), id)| {
                 // Premultiplied.
                 let a = opacity * coverage;
@@ -14467,7 +14500,7 @@ mod selection_style_tests {
 
     fn draw(style: SelectionStyle) -> Vec<SolidColorRenderElement> {
         let rect = Rectangle::new((100, 50).into(), (300, 200).into());
-        selection_elements(rect, style, ACCENT, false, VIEW)
+        selection_elements(RingOwner::Focus, rect, style, ACCENT, false, 1.0, VIEW)
     }
 
     /// The rectangle all the pieces fill.
@@ -14529,7 +14562,15 @@ mod selection_style_tests {
     fn a_new_selection_style_damages_the_drawn_selection() {
         let rect = Rectangle::new((100, 50).into(), (300, 200).into());
         let commit = |style, accent, high_contrast| {
-            let elements = selection_elements(rect, style, accent, high_contrast, VIEW);
+            let elements = selection_elements(
+                RingOwner::Focus,
+                rect,
+                style,
+                accent,
+                high_contrast,
+                1.0,
+                VIEW,
+            );
             let commit = elements[0].current_commit();
             assert!(elements.iter().all(|e| e.current_commit() == commit));
             commit
@@ -14564,37 +14605,14 @@ mod selection_style_tests {
     }
 }
 
-/// niri's focus ring in scroll mode, around the focused column, in the
-/// width and colours or gradients of `org.tuna.shell.strip focus-ring-*`
-/// (#2027), outside the `border` the column has.
-fn niri_ring_elements(
-    manager: &WindowManager,
-    state: &State,
-    border: i32,
-    view: View,
-) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
-    let rect = manager
-        .strip_selected()
-        .and_then(|id| manager.render_geometry(id));
-    match (rect, manager.focus_ring_color(state)) {
-        (Some(rect), Some(color)) => ring_elements(
-            RingOwner::Focus,
-            grown(rect, border),
-            manager.focus_ring().width,
-            (color, manager.focus_ring_gradient(state)),
-            1.0,
-            view,
-        ),
-        _ => Vec::new(),
-    }
-}
-
 /// What a ring is drawn for. Each owner's ring has its own element ids
 /// and commits, so rings drawn together do not damage each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RingOwner {
     /// The focus indicator.
     Focus,
+    /// The mark of a workspace that is not focused, while it slides.
+    Workspace(u32),
     /// The border of a window.
     Border(u64),
 }
@@ -14625,7 +14643,7 @@ thread_local! {
 fn forget_borders(exists: impl Fn(u64) -> bool) {
     RINGS.with_borrow_mut(|rings| {
         rings.retain(|owner, _| match owner {
-            RingOwner::Focus => true,
+            RingOwner::Focus | RingOwner::Workspace(_) => true,
             RingOwner::Border(id) => exists(*id),
         });
     });

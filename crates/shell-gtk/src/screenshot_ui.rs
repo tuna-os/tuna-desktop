@@ -8,10 +8,11 @@
 //! Window shows GNOME's window selectors (`UIWindowSelector`), one per
 //! monitor: the active workspace's windows on it, pictured when the UI
 //! opened and spread out as the overview spreads them, on the dark system
-//! background; the focused one starts selected (with none focused, the
-//! first), one selection across all monitors, ringed in the accent color
-//! with a check; the arrows move it, between monitors too, and Capture
-//! saves that window alone at full size. The video
+//! background; the focused one starts selected (with none focused, none
+//! does), one selection across all monitors, ringed in the accent color
+//! with a check; the arrows move it, between monitors too (with none
+//! selected, they select the first), and Capture saves that window alone
+//! at full size, or nothing with none selected. The video
 //! switch records the selection or the screen instead
 //! (`screencast.rs`), with GNOME's recording indicator in the panel and
 //! the pointer in the recording if the pointer toggle is on.
@@ -43,6 +44,7 @@ pub use crate::screenshot_rules::{
     drag, file_name, hit, initially_selected, parse_windows, Grab, ShotWindow, HANDLE,
     WINDOWS_REPLY,
 };
+use crate::screenshot_rules::{window_capture, WindowCapture};
 use crate::screenshot_screens::{
     layout, neighbour, parse_outputs, recording_area, selected_on_open, window_neighbour,
     ShotOutput, OUTPUTS_REPLY,
@@ -736,7 +738,7 @@ impl ScreenshotUi {
                         } else if ui.mode.get() == Mode::Screen {
                             // `_moveFocus` on the screen selectors.
                             ui.move_screen(direction);
-                        } else if !ui.screen_windows.borrow().is_empty() {
+                        } else if !ui.screen_windows.borrow().is_empty() || ui.none_checked() {
                             ui.move_window(direction);
                         } else {
                             // `_moveFocus` on the window selector.
@@ -838,9 +840,16 @@ impl ScreenshotUi {
         }
     }
 
-    /// An arrow in Window mode with several monitors: the check moves to
-    /// the window that way, on this monitor or another
-    /// ([`window_neighbour`]). The keyboard stays with the main overlay.
+    /// The window selector has windows and none of them is checked.
+    fn none_checked(&self) -> bool {
+        let windows = self.windows.borrow();
+        !windows.is_empty() && !windows.iter().any(|w| w.button.is_active())
+    }
+
+    /// An arrow in Window mode with several monitors, or with no window
+    /// checked: the check moves to the window that way, on this monitor or
+    /// another ([`window_neighbour`]), or to the first. The keyboard stays
+    /// with the main overlay.
     fn move_window(&self, direction: Direction) {
         let screens = self.screens.borrow();
         let monitors: Vec<Rect> = screens.iter().map(|s| s.output.rect).collect();
@@ -853,9 +862,11 @@ impl ScreenshotUi {
                     Some((screen, w.slot))
                 })
                 .collect();
-            let from = windows.iter().position(|w| w.button.is_active());
-            from.and_then(|from| window_neighbour(&monitors, &slots, from, direction))
-                .map(|to| (windows[to].button.clone(), slots[to].0))
+            let to = match windows.iter().position(|w| w.button.is_active()) {
+                Some(from) => window_neighbour(&monitors, &slots, from, direction),
+                None => (!slots.is_empty()).then_some(0),
+            };
+            to.map(|to| (windows[to].button.clone(), slots[to].0))
         };
         let Some((button, screen)) = target else {
             return;
@@ -1254,7 +1265,7 @@ impl ScreenshotUi {
         self.close.insert_before(&self.fixed, None::<&gtk::Widget>);
     }
 
-    /// Check the focused window, else the first ([`initially_selected`]).
+    /// Check the focused window, if one is ([`initially_selected`]).
     fn check_focused_window(&self) {
         let windows = self.windows.borrow();
         let focused: Vec<bool> = windows.iter().map(|w| w.focused).collect();
@@ -1363,13 +1374,14 @@ impl ScreenshotUi {
         for other in others {
             other.present();
         }
-        // With several monitors the checked window may be on another one:
-        // no window button here may take the keyboard, and with it the
-        // check, as the overlay is mapped.
-        let several = !self.screen_windows.borrow().is_empty();
-        self.canvas.set_focusable(several);
+        // With several monitors the checked window may be on another one,
+        // and with no window focused none is checked: no window button here
+        // may take the keyboard, and with it the check, as the overlay is
+        // mapped.
+        let keep_keyboard = !self.screen_windows.borrow().is_empty() || self.none_checked();
+        self.canvas.set_focusable(keep_keyboard);
         window.present();
-        if several {
+        if keep_keyboard {
             self.canvas.grab_focus();
             self.check_focused_window();
         }
@@ -1685,12 +1697,16 @@ impl ScreenshotUi {
         }
         match self.mode.get() {
             Mode::Window => {
-                let chosen = self
-                    .windows
-                    .borrow()
-                    .iter()
-                    .find(|w| w.button.is_active())
-                    .map(|w| w.texture.clone());
+                let (taken, chosen) = {
+                    let windows = self.windows.borrow();
+                    let checked: Vec<bool> = windows.iter().map(|w| w.button.is_active()).collect();
+                    let taken = window_capture(&checked);
+                    let chosen = match taken {
+                        WindowCapture::Window(i) => windows.get(i).map(|w| w.texture.clone()),
+                        WindowCapture::Nothing | WindowCapture::Fallback => None,
+                    };
+                    (taken, chosen)
+                };
                 let waiting = self.requests.take();
                 self.close();
                 match chosen {
@@ -1708,7 +1724,11 @@ impl ScreenshotUi {
                     }
                     // No selector (the compositor could not picture the
                     // windows): the focused window, as before.
-                    None => (self.shoot_window)(Box::new(move |file| waiting.finish(file))),
+                    None if taken == WindowCapture::Fallback => {
+                        (self.shoot_window)(Box::new(move |file| waiting.finish(file)))
+                    }
+                    // Windows, but none checked: nothing is saved.
+                    None => waiting.finish(None),
                 }
             }
             Mode::Screen => {
