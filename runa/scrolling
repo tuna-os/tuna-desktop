@@ -117,12 +117,12 @@ for window in Alpha Beta Gamma Delta; do
     agent run "$python" "$root/scripts/lib/tuna-test-window.py" "$window" >/dev/null 2>&1 &
     check "$window is a column" shows "\"$window\""
 done
-check "the bar says where the view is" shows 'image "Column 4 of 4'
+check "the bar says where the view is" shows ', column 4 of 4"'
 agent scroll 700,16 -1 >/dev/null
 # A turn here is one or two steps, depending on the X server.
-check "the wheel over it goes to a column before" hides 'image "Column 4 of 4'
+check "the wheel over it goes to a column before" hides ', column 4 of 4"'
 agent scroll 700,16 1 >/dev/null
-check "and back" shows 'image "Column 4 of 4'
+check "and back" shows ', column 4 of 4"'
 press keydown super key Left
 check "the map is there while Super is held" has "layer('$map')"
 check "and says where the view is" shows 'image "Strip minimap: Column 3 of 4'

@@ -1298,8 +1298,10 @@ fn keep_syncing(
     let mut delay = Duration::ZERO;
     // `None` is never, for a delay beyond what the clock can tell.
     let mut due = Some(Instant::now());
-    // Before this, changes do not start a sync.
+    // Before this, changes do not start a sync of the files they name.
     let mut earliest = due;
+    // Before this, an unknown change does not start a sync of the whole drive.
+    let mut rest_until = due;
     // Before the first sync, which so finds what was there before.
     crate::watch::start(drive.content_folder(), alarm);
     loop {
@@ -1332,8 +1334,32 @@ fn keep_syncing(
         // What changed until now, this sync sees.
         let changes = alarm.take_changes();
         let timed = due.is_some_and(|due| due <= Instant::now());
-        let files = changes.files.iter().map(|path| path.as_str());
-        if !timed && !changes.unknown && !drive.has_changes(files) {
+        let files = || changes.files.iter().map(|path| path.as_str());
+        // A file that is held is not uploaded, but a sync of the drive tells
+        // that it is: the list of held files and its signal are that sync's.
+        if !timed && !changes.unknown && !drive.holds_changed(files()) {
+            if !drive.has_changes(files()) {
+                continue;
+            }
+            // The files that were saved, and nothing else, so that it does not
+            // wait for the rest that the whole drive needs.
+            let started = Instant::now();
+            let result = shared.signalling(served, emitter, |drive, sink| {
+                drive.sync_changed(files(), sink)
+            });
+            let ended = Instant::now();
+            if result.map_or(true, |report| !report.failed.is_empty()) {
+                // The next sync of the drive tries again, but not at once.
+                delay = schedule.delay(delay, ended - started, true);
+                let retry = ended.checked_add(delay);
+                due = retry.map_or(due, |retry| Some(due.map_or(retry, |due| due.min(retry))));
+                earliest = ended.checked_add(schedule.quiet_after(delay, true));
+            }
+            continue;
+        }
+        if !timed && rest_until.is_some_and(|until| Instant::now() < until) {
+            // It is too soon after the last: the timer does it.
+            due = rest_until;
             continue;
         }
         let started = Instant::now();
@@ -1342,7 +1368,8 @@ fn keep_syncing(
         let failed = result.map_or(true, |report| !report.failed.is_empty());
         delay = schedule.delay(delay, ended - started, failed);
         due = ended.checked_add(delay);
-        earliest = ended.checked_add(schedule.rest(delay, ended - started, failed));
+        earliest = ended.checked_add(schedule.quiet_after(delay, failed));
+        rest_until = ended.checked_add(schedule.rest(delay, ended - started, failed));
     }
     // Ends the watch too.
     alarm.stop();

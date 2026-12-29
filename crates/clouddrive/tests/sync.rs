@@ -203,6 +203,176 @@ fn a_local_change_is_uploaded() {
 }
 
 #[test]
+fn a_sync_of_an_unchanged_tree_asks_for_no_revision_of_any_file() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "two"), ("sub/c.txt", "three")]);
+    for path in ["a.txt", "b.txt", "sub/c.txt"] {
+        f.pin(path).unwrap();
+    }
+    f.sync();
+    let before = f.remote.revisions();
+    f.sync();
+    f.sync();
+    assert_eq!(f.remote.revisions(), before, "one request per file");
+    for path in ["a.txt", "b.txt", "sub/c.txt"] {
+        assert_eq!(f.state(path), ItemState::Synced);
+    }
+    // Only the file that changed is asked about.
+    f.write("b.txt", "mine");
+    f.remote.write("sub/c.txt", "theirs");
+    f.sync();
+    assert_eq!(f.remote.revisions() - before, 2);
+    assert_eq!(f.remote.read("b.txt").unwrap(), "mine");
+    assert_eq!(f.read("sub/c.txt"), "theirs");
+}
+
+/// The default state of a synced file: a placeholder that is not pinned.
+#[test]
+fn a_sync_of_online_only_files_asks_for_no_revision_of_any_file() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "two"), ("sub/c.txt", "three")]);
+    let paths = ["a.txt", "b.txt", "sub/c.txt"];
+    let before = f.remote.revisions();
+    for _ in 0..3 {
+        f.sync();
+    }
+    assert_eq!(f.remote.revisions(), before, "one request per file");
+    for path in paths {
+        assert_eq!(f.state(path), ItemState::OnlineOnly);
+    }
+    assert!(f.names().is_empty());
+    // A change on the remote is still found, and a file that was deleted
+    // there, the only one that is asked about.
+    f.remote.write("a.txt", "new");
+    f.remote.remove("b.txt");
+    f.sync();
+    assert_eq!(f.remote.revisions() - before, 1);
+    assert_eq!(f.state("a.txt"), ItemState::OnlineOnly);
+    assert!(matches!(f.drive.state("b.txt"), Err(DriveError::NotFound)));
+    f.pin("a.txt").unwrap();
+    assert_eq!(f.read("a.txt"), "new");
+    // A file that was uploaded and then deleted locally is a placeholder
+    // again, without a request.
+    f.write("n.txt", "mine");
+    f.sync();
+    fs::remove_file(f.local("n.txt")).unwrap();
+    let before = f.remote.revisions();
+    f.sync();
+    assert_eq!(f.remote.revisions(), before);
+    assert_eq!(f.state("n.txt"), ItemState::OnlineOnly);
+    assert_eq!(f.remote.read("n.txt").unwrap(), "mine");
+}
+
+#[test]
+fn a_sync_of_web_only_files_asks_for_no_revision_of_any_file() {
+    let f = Fixture::new(&[("a.gdoc", "x"), ("b.gdoc", "y")]);
+    f.remote.set_web_only("a.gdoc");
+    f.remote.set_web_only("b.gdoc");
+    f.refresh();
+    f.sync();
+    let before = f.remote.revisions();
+    f.sync();
+    f.sync();
+    assert_eq!(f.remote.revisions(), before, "one request per file");
+    assert_eq!(f.state("a.gdoc"), ItemState::WebOnly);
+    assert_eq!(f.state("b.gdoc"), ItemState::WebOnly);
+}
+
+#[test]
+fn sync_changed_uploads_only_the_files_named_and_lists_nothing() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "two")]);
+    f.pin("a.txt").unwrap();
+    f.pin("b.txt").unwrap();
+    f.write("a.txt", "mine");
+    f.write("b.txt", "also mine");
+    f.write("new.txt", "new");
+    let listings = f.remote.listings();
+    let report = f
+        .drive
+        .sync_changed(["a.txt", "new.txt", "missing.txt"], &|event| {
+            f.record(event)
+        })
+        .unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(f.remote.listings(), listings);
+    assert_eq!(f.remote.read("a.txt").unwrap(), "mine");
+    assert_eq!(f.remote.read("new.txt").unwrap(), "new");
+    assert_eq!(f.remote.read("b.txt").unwrap(), "two");
+    assert_eq!(f.state("a.txt"), ItemState::Synced);
+    assert_eq!(f.state("new.txt"), ItemState::Synced);
+    assert_eq!(f.state("b.txt"), ItemState::Syncing);
+    // The next full sync still finds the one that was not named.
+    f.sync();
+    assert_eq!(f.remote.read("b.txt").unwrap(), "also mine");
+}
+
+#[test]
+fn sync_changed_refuses_the_clashes_that_sync_refuses() {
+    let f = Fixture::new(&[("file", "remote file"), ("folder/a.txt", "remote")]);
+    fs::create_dir_all(f.local("file/sub")).unwrap();
+    f.write("file/sub/new.txt", "below a remote file");
+    f.write("folder", "a local file");
+    f.write("fine.txt", "fine");
+    let paths = ["file/sub/new.txt", "folder", "fine.txt"];
+    let report = f.drive.sync_changed(paths, &|_| {}).unwrap();
+    let failed: Vec<_> = report
+        .failed
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(failed, ["file/sub/new.txt", "folder"]);
+    let texts: Vec<_> = report.failed.iter().map(|(_, e)| e.to_string()).collect();
+    assert!(
+        texts[0].contains("file in place of its folder"),
+        "{texts:?}"
+    );
+    assert!(texts[1].contains("folder of this name"), "{texts:?}");
+    assert_eq!(f.remote.paths(), ["file", "fine.txt", "folder/a.txt"]);
+}
+
+#[test]
+fn sync_changed_leaves_held_files_and_says_that_a_sync_must_deal_with_them() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("old.txt"), "another account's").unwrap();
+    let remote = MockRemote::with(&[]);
+    let drive = Drive::new(dir.path(), remote.clone()).unwrap();
+    assert!(drive.holds_changed(["old.txt"]));
+    assert_eq!(drive.sync(&|_| {}).unwrap().held, ["old.txt"]);
+    assert_eq!(drive.held_files().unwrap(), ["old.txt"]);
+    fs::write(dir.path().join("new.txt"), "new").unwrap();
+    // Only a sync of the drive finds the new file to be held.
+    assert!(drive.holds_changed(["new.txt"]));
+    assert!(drive.holds_changed(["gone.txt", "old.txt"]));
+    assert!(!drive.holds_changed(["gone.txt"]));
+    let report = drive.sync_changed(["new.txt"], &|_| {}).unwrap();
+    assert!(report.failed.is_empty());
+    assert!(remote.paths().is_empty());
+    assert_eq!(drive.held_files().unwrap(), ["old.txt"]);
+    assert_eq!(drive.sync(&|_| {}).unwrap().held, ["new.txt", "old.txt"]);
+    assert_eq!(drive.held_files().unwrap(), ["new.txt", "old.txt"]);
+    // Nothing is held once they are accepted.
+    drive.accept_local_files().unwrap();
+    assert!(!drive.holds_changed(["new.txt"]));
+}
+
+#[test]
+fn sync_changed_reports_a_failure_and_does_nothing_while_paused() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    f.pin("a.txt").unwrap();
+    f.write("a.txt", "mine");
+    f.drive.set_paused(true);
+    let report = f.drive.sync_changed(["a.txt"], &|_| {}).unwrap();
+    assert!(report.paused);
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    f.drive.set_paused(false);
+    f.remote.set_offline(true);
+    let report = f.drive.sync_changed(["a.txt"], &|_| {}).unwrap();
+    assert_eq!(report.failed.len(), 1);
+    f.remote.set_offline(false);
+    let report = f.drive.sync_changed(["a.txt"], &|_| {}).unwrap();
+    assert!(report.failed.is_empty());
+    assert_eq!(f.remote.read("a.txt").unwrap(), "mine");
+}
+
+#[test]
 fn free_up_space_drops_only_synced_content() {
     let f = Fixture::new(&[("a.txt", "one")]);
     f.pin("a.txt").unwrap();

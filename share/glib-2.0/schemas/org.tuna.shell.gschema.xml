@@ -1336,6 +1336,17 @@
         stops. Super+Alt+W is free in GNOME 51.
       </description>
     </key>
+    <key name="dictate" type="as">
+      <default>['F9', 'XF86Dictate']</default>
+      <summary>Dictate into the focused text field</summary>
+      <description>
+        Start dictation in the focused text field; pressing it again types
+        what was said, and Escape cancels. Taken from applications only
+        while org.tuna.dictation enabled is on. Several GNOME apps bind
+        plain F9 (Files and Evolution show or hide the sidebar), so change
+        it here if you use those with dictation on.
+      </description>
+    </key>
     <key name="open-agent" type="as">
       <default>[]</default>
       <summary>Open the default coding agent</summary>

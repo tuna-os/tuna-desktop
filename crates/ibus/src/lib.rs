@@ -7,6 +7,7 @@
 use gio::glib;
 use gio::prelude::*;
 
+pub mod dictation;
 pub mod engines;
 pub mod ibus_properties;
 

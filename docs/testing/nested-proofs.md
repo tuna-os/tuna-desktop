@@ -1149,7 +1149,11 @@ listed (G-DICTATION-LISTED) and that ordinary keys pass through
 multipart request (G-DICTATION-COMMIT). The properties must follow the
 state (G-DICTATION-PROPERTIES), focus-out must cancel without a request
 (G-DICTATION-CANCEL), and a non-loopback endpoint must be refused before
-recording (G-DICTATION-REMOTE). It needs `ibus`, `gir1.2-ibus-1.0` and
+recording (G-DICTATION-REMOTE). From another input source,
+`tuna-dictation-engine --toggle` (what the shells' dictate key runs) must
+do nothing while `enabled` is off, and with it on must listen, commit the
+text and give the input source back, and change nothing without a focused
+field (G-DICTATION-GLOBAL). It needs `ibus`, `gir1.2-ibus-1.0` and
 `python3-gi`. No microphone or speech model is involved.
 
 ## One IBus daemon owner
