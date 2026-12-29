@@ -13,7 +13,7 @@ mkdir -p "$artifacts"
 export TUNA_READ_ALOUD_BINARY=$binary TUNA_READ_ALOUD_ARTIFACTS=$artifacts TUNA_ROOT=$root
 
 if [ -z "${TUNA_READ_ALOUD_PROOF_BUS:-}" ]; then
-    TUNA_READ_ALOUD_PROOF_BUS=1 exec dbus-run-session -- "$0" "$@"
+    TUNA_READ_ALOUD_PROOF_BUS=1 exec "$root/scripts/lib/tuna-proof-session" --bus -- "$0" "$@"
 fi
 
 cd "$TUNA_ROOT"
