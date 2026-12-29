@@ -1849,8 +1849,7 @@ fn publish_overview_previews_when_ready(
 }
 
 /// Whether a 750 ms drag revert finished during the just-completed render
-/// step so `Runtime::tick` must republish previews and state before flushing
-/// (#499).
+/// step, so `Runtime::tick` must publish compositor state (#499).
 fn revert_just_ended(
     was_reverting: bool,
     overview_motion: &crate::overview::OverviewMotion,
@@ -18901,8 +18900,8 @@ mod overview_revert_publish_tests {
             motion.step_scene(0.0, &base, cues, None, over_two);
 
             // 749 ms: pre-render publish sees reverting(), render step leaves it
-            // reverting, and the post-render helper neither republishes nor
-            // requests publish_state.
+            // reverting, and the post-render helper republishes the previews
+            // and opacity but does not request publish_state.
             assert!(overview_preview_base_ready(&hub, &motion, false, false));
             assert!(!overview_preview_base_ready(&hub, &motion, true, false));
             assert!(!overview_preview_base_ready(&hub, &motion, false, true));
@@ -18933,6 +18932,7 @@ mod overview_revert_publish_tests {
             ));
             hub.flush(&model);
             let at_749 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_preview_opacities().previews, [(1, 254)]);
             assert_eq!(hub.overview_previews().1, None);
             assert!(at_749
                 .iter()
@@ -18973,6 +18973,7 @@ mod overview_revert_publish_tests {
             ));
             hub.flush(&model);
             let at_750 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_preview_opacities().previews, []);
             assert_eq!(hub.overview_previews().1, Some(2));
             assert!(
                 at_750.iter().any(|m| matches!(

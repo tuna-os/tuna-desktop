@@ -2915,7 +2915,7 @@ mod tests {
     }
 
     #[test]
-    fn overview_preview_opacities_are_held_until_a_new_connection() {
+    fn overview_preview_opacities_hold_the_latest_payload() {
         use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities as O;
         let (mut client, mut peer) = handshook();
         assert_eq!(client.overview_preview_opacities(), []);
@@ -2933,6 +2933,45 @@ mod tests {
             assert!(matches!(client.poll().unwrap(), Handled::Feature { .. }));
             assert_eq!(client.overview_preview_opacities(), previews);
         }
+        // An undecodable payload drops the held value.
+        for body in [
+            features::encode(&O {
+                previews: vec![(3, 77)],
+            })
+            .unwrap(),
+            features::FeatureBody::new(vec![1]),
+        ] {
+            let name = O::NAME.into();
+            server_write(&mut peer, &Message::Feature { name, body });
+            client.poll().unwrap();
+        }
+        assert_eq!(client.overview_preview_opacities(), []);
+    }
+
+    /// A compositor lost mid-revert: the next one has no opacity to send, so
+    /// the redial must not leave the icon dimmed.
+    #[test]
+    fn overview_preview_opacities_are_dropped_on_reconnect() {
+        use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities as O;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).expect("connect");
+        let (mut server1, _) = listener.accept().expect("accept one");
+        let body = features::encode(&O {
+            previews: vec![(3, 77)],
+        })
+        .unwrap();
+        let name = O::NAME.into();
+        server_write(&mut server1, &Message::Feature { name, body });
+        assert!(matches!(client.poll().unwrap(), Handled::Feature { .. }));
+        assert_eq!(client.overview_preview_opacities(), [(3, 77)]);
+        server1
+            .shutdown(std::net::Shutdown::Both)
+            .expect("peer shutdown");
+        drop(server1);
+        assert!(matches!(client.poll(), Err(ControlError::WouldBlock)));
+        let _server2 = listener.accept().expect("idle reconnect");
+        assert_eq!(client.overview_preview_opacities(), []);
     }
 
     #[test]
