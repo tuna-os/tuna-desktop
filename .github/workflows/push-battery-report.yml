@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       since:
-        description: First day, YYYY-MM-DD (empty for the last 7 days)
+        description: First day, YYYY-MM-DD (empty for the last day alone)
         type: string
         default: ''
       until:
-        description: Last day, YYYY-MM-DD (empty for today)
+        description: Last day, YYYY-MM-DD (empty for yesterday, UTC)
         type: string
         default: ''
 

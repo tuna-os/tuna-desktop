@@ -592,13 +592,35 @@ two of those, passed and not run, count as caught by the push battery alone.
 Missing data is listed as incomplete, never counted as a pass. It only reads
 the API.
 
+Hosted and self-hosted runner-minutes are reported apart, told from each job's
+labels; hosted is the figure to compare with #3672's. A push run cancelled while
+it was still pending, superseded by the next push, never started: it is counted
+apart, not as a light run. The script knows one without reading its jobs, by its
+ending within 10 s of the next push run's creation.
+
+**Request budget.** `ci` shares the `GITHUB_TOKEN` limit, and `select-lanes` runs
+a full battery when a read fails, so one report makes at most 500 requests
+(`--max-requests`) and stops earlier when 400 of the hour are left. It reads the
+newest runs first. A report that stops says why and how many push runs it did
+not read, and is marked incomplete; a full run whose earlier runs it could not
+read has its failures listed as unknown. The cost grows with the merges in the
+range, mostly for the runs before merge: a week of heavy merging does not fit.
+
 [`push-battery-report.yml`](../.github/workflows/push-battery-report.yml) runs
-it on demand, by default for the last 7 days. The report goes to the run
-summary and the `push-battery-report` artifact.
+it on demand, by default for yesterday (UTC). A day with very many merges can
+reach the cap; the report then covers the later part of the day. The report goes
+to the run summary and the `push-battery-report` artifact.
 
 ```sh
 gh workflow run push-battery-report.yml --ref main
-gh workflow run push-battery-report.yml --ref main -f since=2026-12-22 -f until=2026-12-28
+gh workflow run push-battery-report.yml --ref main -f since=2026-12-27 -f until=2026-12-27
+```
+
+A longer range needs a token with a larger budget of its own, such as yours:
+
+```sh
+GH_TOKEN=$(gh auth token) scripts/tuna-push-battery-report \
+  --since 2026-12-22 --until 2026-12-28 --max-requests 4500 --out /tmp/push-battery
 ```
 
 ## Measuring evidence uploads

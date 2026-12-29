@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """tuna-push-battery-report on canned API data (#3672)."""
+import datetime
 import importlib.machinery
 import importlib.util
 import json
@@ -18,18 +19,19 @@ _loader.exec_module(m)
 FILLER = [f"filler-{i}" for i in range(21)]
 
 
-def job(name, conclusion="success", minutes=1):
+def job(name, conclusion="success", minutes=1, labels=("ubuntu-24.04",), **more):
     return {"name": name, "conclusion": conclusion, "started_at": "2026-12-27T00:00:00Z",
-            "completed_at": f"2026-12-27T00:{minutes:02d}:00Z"}
+            "completed_at": f"2026-12-27T00:{minutes:02d}:00Z", "labels": list(labels), **more}
 
 
 def full(*jobs):
     return [job(name) for name in FILLER] + list(jobs)
 
 
-def run(number, sha, day, event="push"):
+def run(number, sha, day, event="push", at="00:00:00", **more):
     return {"id": number, "run_number": number, "head_sha": sha, "event": event, "status": "completed",
-            "run_attempt": 1, "created_at": f"2026-12-{day}T00:00:00Z", "html_url": f"https://x/runs/{number}"}
+            "conclusion": "success", "run_attempt": 1, "created_at": f"2026-12-{day}T{at}Z",
+            "updated_at": f"2026-12-{day}T23:00:00Z", "html_url": f"https://x/runs/{number}", **more}
 
 
 class Api:
@@ -38,9 +40,11 @@ class Api:
     def __init__(self, push, jobs, others=(), commits=(), pulls=None, broken=(), error="HTTP 502"):
         self.push, self.jobs, self.others = push, jobs, list(others)
         self.commits, self.pulls, self.broken, self.calls = list(commits), pulls or {}, broken, []
-        self.error = error
+        self.error, self.remaining = error, 1000
 
     def __call__(self, path):
+        if path == "rate_limit":  # Free: it does not count against the limit.
+            return {"resources": {"core": {"remaining": self.remaining - len(self.calls)}}}
         self.calls.append(path)
         url = urlsplit(path)
         query = {key: value[0] for key, value in parse_qs(url.query).items()}
@@ -101,8 +105,8 @@ def classes(report, number=3):
 
 
 class Report(unittest.TestCase):
-    def collect(self, api, since="2026-12-27", until="2026-12-28"):
-        return m.collect(api, "o/r", since, until)
+    def collect(self, api, since="2026-12-27", until="2026-12-28", **options):
+        return m.collect(api, "o/r", since, until, **options)
 
     def test_full_and_light_runs_and_their_minutes(self):
         report = self.collect(scenario())
@@ -111,7 +115,7 @@ class Report(unittest.TestCase):
         self.assertEqual([r["id"] for r in report["light_runs"]], [2])
         self.assertEqual(report["full_runs"][0]["minutes"], 21 + 5 * 2)
         self.assertEqual(report["light_runs"][0]["minutes"], 7)
-        self.assertEqual(report["minutes_by_job"]["check"], {"full": 0, "light": 7})
+        self.assertEqual(report["minutes_by_job"]["check"], {"hosted": {"full": 0, "light": 7}})
         self.assertNotIn("marlin-vm", report["minutes_by_job"])
 
     def test_more_than_twenty_jobs_not_skipped_is_full(self):
@@ -145,9 +149,9 @@ class Report(unittest.TestCase):
     def test_a_spent_rate_limit_stops_the_requests(self):
         api = scenario(broken=("actions/runs/1/jobs",), error="HTTP 403: API rate limit exceeded")
         report = self.collect(api)
-        self.assertEqual(report["full_runs"], [])
-        self.assertEqual(sum("/jobs" in path for path in api.calls), 1)
-        self.assertEqual(len(report["incomplete"]), 3)
+        self.assertIn("actions/runs/1/jobs", api.calls[-1])  # nothing after it
+        self.assertEqual(set(classes(report).values()), {m.UNKNOWN})
+        self.assertEqual(len(report["incomplete"]), 2)
 
     def test_no_known_previous_full_run_is_unknown(self):
         for api in (scenario(broken=("actions/runs/1/jobs",)), scenario(push=[run(3, "c", 27)])):
@@ -157,9 +161,9 @@ class Report(unittest.TestCase):
 
     def test_runs_jobs_and_commits_are_paginated(self):
         shas = ["a"] + [f"m{i}" for i in range(120)] + ["c"]
-        push = [run(1, "a", 26), run(3, "c", 27)] + [run(1000 + i, "x", 27) for i in range(105)]
+        push = [run(1, "a", 26), run(3, "c", 28)] + [run(1000 + i, "x", 27) for i in range(105)]
         api = scenario(push=push, commits=chain(*shas), others=[], pulls={})
-        api.jobs.update({1000 + i: [] for i in range(105)})
+        api.jobs.update({1000 + i: [job("check")] for i in range(105)})
         api.jobs[3] = [job(f"j{i}") for i in range(100)] + [job("late", "failure")]
         report = self.collect(api)
         self.assertEqual(len(report["light_runs"]), 105)
@@ -178,8 +182,89 @@ class Report(unittest.TestCase):
         self.assertIn("caught only by the push battery: 2", text)
         self.assertIn("https://x/runs/3", text)
 
-    def test_empty_dates_are_the_last_seven_days(self):
-        self.assertEqual(m.date_range("", "2026-12-28"), ("2026-12-22", "2026-12-28"))
+    def test_runs_that_never_started_are_not_light_runs(self):
+        # 4 is superseded: cancelled while pending, as 5 was pushed. 6 has only
+        # a job that never reached a runner. 7 was cancelled after it started.
+        push = [run(1, "a", 26), run(2, "b", 27, at="01:00:00"),
+                run(4, "x", 27, at="02:00:00", conclusion="cancelled", updated_at="2026-12-27T03:00:02Z"),
+                run(5, "x", 27, at="03:00:00"),
+                run(6, "x", 27, at="04:00:00", conclusion="cancelled"),
+                run(7, "x", 27, at="05:00:00", conclusion="cancelled"),
+                run(3, "c", 27, at="06:00:00")]
+        api = scenario(push=push)
+        api.jobs.update({5: [job("check")], 6: [job("check", "cancelled", 9), job("s", "skipped")],
+                         7: [job("check", "cancelled", 4, runner_name="r"), job("late", "cancelled", 9)]})
+        report = self.collect(api)
+        self.assertEqual([r["id"] for r in report["light_runs"]], [2, 5, 7])
+        self.assertEqual(report["light_runs"][-1]["minutes"], 4)
+        self.assertEqual(report["superseded_runs"], 2)
+        self.assertFalse(any("actions/runs/4/jobs" in path for path in api.calls))
+        self.assertIn("2 push runs never started", m.markdown(report))
+
+    def test_hosted_and_self_hosted_minutes_are_apart(self):
+        api = scenario()
+        api.jobs[2] = [job("check", minutes=7), job("gate", minutes=2, labels=["tuna-ci-24.04"]),
+                       job("old", minutes=3, labels=[])]
+        report = self.collect(api)
+        self.assertEqual(report["light_runs"][0]["runner_minutes"],
+                         {"hosted": 7, "self-hosted": 2, "unknown": 3})
+        self.assertEqual(report["minutes_by_job"]["gate"], {"self-hosted": {"full": 0, "light": 2}})
+        text = m.markdown(report)
+        self.assertIn("1 light runs, runner-minutes: 7.0 hosted, 2.0 self-hosted, 3.0 unknown", text)
+        self.assertIn("| gate | self-hosted | 0.0 | 2.0 |", text)
+
+    def test_the_request_cap_holds_and_the_unread_part_is_reported(self):
+        shas = ["a"] + [f"m{i}" for i in range(60)]
+        push = [run(1, "a", 26)] + [run(i + 2, sha, 27, at=f"00:{i:02d}:00") for i, sha in enumerate(shas[1:])]
+        api = scenario(push=push, commits=chain(*shas), others=[], pulls={})
+        api.jobs = {r["id"]: full(job("red", "failure" if r["id"] % 2 else "success")) for r in push}
+        report = self.collect(api, max_requests=40)
+        self.assertEqual(len(api.calls), 40)
+        self.assertEqual(report["requests"], 40)
+        read = [r["id"] for r in report["full_runs"]]
+        self.assertEqual(read[-1], 61)  # the newest runs are read first
+        self.assertLess(len(read), 60)
+        # One note says why it stopped and what is left, not one per request.
+        self.assertLessEqual(len(report["incomplete"]), 3)
+        self.assertIn(f"{60 - len(read)} push runs in the range were not read", " ".join(report["incomplete"]))
+        self.assertIn("The data is incomplete", m.markdown(report))
+
+    def test_leaves_a_reserve_of_the_token_budget_for_ci(self):
+        for remaining, used in ((m.RESERVE + 3, 3), (m.RESERVE - 1, 0)):
+            api = scenario()
+            api.remaining = remaining
+            report = self.collect(api)
+            self.assertEqual(len(api.calls), used)
+            self.assertIn(str(m.RESERVE), " ".join(report["incomplete"]))
+
+    def test_the_pull_request_head_of_a_merge_commit_costs_no_request(self):
+        commits = chain("a", "b", "c")
+        commits[-1]["parents"].append({"sha": "head-c"})
+        api = scenario(commits=commits)
+        self.assertEqual(classes(self.collect(api))["passed"], m.PASSED)
+        self.assertFalse(any("commits/c/pulls" in path for path in api.calls))
+
+    def test_a_truncated_listing_matters_only_inside_the_range(self):
+        for oldest, incomplete in ((26, False), (27, True)):
+            api = scenario(push=[run(1, "a", oldest), run(2, "b", 27), run(3, "c", 27)])
+
+            def truncated(path, api=api):
+                body = api(path)
+                if "event=push" in path:
+                    body["total_count"] += 1
+                return body
+
+            report = self.collect(truncated)
+            self.assertEqual(any("push runs are listed" in n for n in report["incomplete"]), incomplete)
+
+    def test_empty_dates_are_yesterday(self):
+        today = datetime.date(2026, 12, 29)
+        self.assertEqual(m.date_range("", "", today), ("2026-12-28", "2026-12-28"))
+        self.assertEqual(m.date_range("", "2026-12-20", today), ("2026-12-20", "2026-12-20"))
+        self.assertEqual(m.date_range("2026-12-26", "", today), ("2026-12-26", "2026-12-28"))
+        self.assertEqual(m.date_range("2026-12-29", "", today), ("2026-12-29", "2026-12-29"))
+        with self.assertRaises(ValueError):
+            m.date_range("2026-12-29", "2026-12-28", today)
 
     def test_the_api_is_only_read(self):
         with mock.patch.object(m.subprocess, "run") as call:
