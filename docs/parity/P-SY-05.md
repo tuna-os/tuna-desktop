@@ -125,6 +125,7 @@
 - proof:V-CAPTURE-SCREENSHOT
 - proof:V-CAPTURE-SCREENSHOT-MULTI
 - proof:V-CAPTURE-SCREENSHOT-POINTER
+- proof:V-CAPTURE-SCREENCAST
 - proof:V-CAPTURE-PICK-COLOR
 - proof:V-CAPTURE-CAST-PIXELS
 - proof:V-REMOTE-LOCK
@@ -155,6 +156,7 @@ on the source-built Marlin image only, V-SERVICE-BOUNDARY checks that an untrust
 on the source-built Marlin image only, V-CAPTURE-SCREENSHOT checks an ordinary app's interactive Screenshot request through the installed portal with real keys: Escape returns nothing, Screen mode and Return return a PNG of the output's size, a dragged area returns the screen's pixels there and Window mode returns a clicked unfocused window at its own size, a lock closes the open UI and a locked session shows none;
 on the source-built Marlin image only, V-CAPTURE-SCREENSHOT-MULTI checks Window mode's per-monitor selectors across a 100% primary and a hotplugged 125% second output with real Right/Left arrows and Return capturing the second output's window at its 125%-scaled pixel size, which has not yet passed on a VM;
 on the source-built Marlin image only, V-CAPTURE-SCREENSHOT-POINTER checks Selection mode's Show Pointer toggle (`P` on then back off) over a two-colour window with the pointer in its left half before the UI opens, which has not yet passed on a VM;
+on the source-built Marlin image only, V-CAPTURE-SCREENCAST checks the Record Screen UI's `V` toggle and a real dragged Selection recording through org.gnome.Shell.Screencast into VP8/WebM, stopped by the red panel indicator, whose decoded frame count, scaled area size and two window halves must be right, which has not yet passed on a VM;
 the source-built Marlin image lane also has V-CAPTURE-PICK-COLOR for an ordinary app's PickColor request (a real click returns the screen's color there, Escape and a lock return none, a locked session shows no picker, no picture is left behind), which passed in CI run 51920681093 (commit `e5d08ba8f`; the run failed as a whole on other gates);
 on the source-built Marlin image only, V-CAPTURE-CAST-PIXELS checks that a granted window cast's decoded PipeWire frame has the window's size and colour, which has not yet passed on a VM;
 on the source-built Marlin image only, V-CAPTURE-LOCK checks that locking the session ends a window screen cast that was already granted, and that it stays ended after unlocking (#776);

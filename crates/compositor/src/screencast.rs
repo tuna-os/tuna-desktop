@@ -3,10 +3,11 @@
 //!
 //! Monitor and window streams over shared memory (PipeWire allocates
 //! and maps the memfd buffers), full frames at most every
-//! [`FRAME_INTERVAL`]. SDR BT.709/gamma 2.2 BGRx is always the default.
+//! [`FRAME_INTERVAL`] while the scene changes and once a second while
+//! it does not. SDR BT.709/gamma 2.2 BGRx is always the default.
 //! An admitted HDR monitor additionally offers ten-bit BT.2020/PQ.
-//! Window/area streams remain SDR, as in Mutter 51. dmabuf zero-copy and
-//! damage tracking are not implemented here.
+//! Window/area streams remain SDR, as in Mutter 51. dmabuf zero-copy is
+//! not implemented here.
 //!
 //! Streams recorded with `cursor-mode` metadata carry
 //! `SPA_META_Cursor` as mutter 51.0's meta-stream-source.c writes it: id
@@ -14,8 +15,9 @@
 //! is no pointer information (outside the source or, for a window
 //! stream, not over the window, for one), and an RGBA
 //! bitmap only when the image or its hotspot changes. A pointer a client
-//! hid is id 1 with a transparent bitmap, as mutter's blank cursor is. Every frame is a full one at [`FRAME_INTERVAL`], so a moved
-//! pointer needs no cursor-only buffer of mutter's kind.
+//! hid is id 1 with a transparent bitmap, as mutter's blank cursor is. Every
+//! frame is a full one, and a moved pointer counts as a scene change, so it
+//! needs no cursor-only buffer of mutter's kind.
 
 use std::cell::RefCell;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -41,6 +43,7 @@ use pipewire::stream::{StreamFlags, StreamListener, StreamRc, StreamState};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction};
 
+use crate::cast_gate::{FrameGate, SceneMarks};
 use crate::mutter::{CastTarget, OutputSnapshot};
 
 /// Longest gap a client waits between frames, and the shortest we send.
@@ -592,7 +595,7 @@ impl PipeWire {
             stream,
             _listener: listener,
             inner,
-            last_frame: None,
+            gate: FrameGate::default(),
             sequence: 0,
             cursor_mode,
             cursor_sent: CursorSent::default(),
@@ -638,7 +641,7 @@ pub struct Cast {
     stream: StreamRc,
     _listener: StreamListener<()>,
     inner: Rc<RefCell<Inner>>,
-    last_frame: Option<Instant>,
+    gate: FrameGate,
     sequence: u64,
     /// The stream's `cursor-mode`.
     pub cursor_mode: CursorMode,
@@ -646,22 +649,41 @@ pub struct Cast {
 }
 
 impl Cast {
-    /// Whether a frame is wanted now: streaming, negotiated, and at
+    /// Whether a frame is wanted now: streaming, negotiated, the scene
+    /// changed since the last frame (or a keep-alive is due), and at
     /// least [`FRAME_INTERVAL`] since the last one.
-    pub fn wants_frame(&self) -> Option<CaptureFrame> {
+    pub fn wants_frame(&mut self, marks: &SceneMarks) -> Option<CaptureFrame> {
+        let frame = self.negotiated()?;
+        let fresh_buffers = self.inner.borrow().cursor_stale;
+        let now = Instant::now();
+        let wanted = self.gate.wants(marks, now, fresh_buffers, FRAME_INTERVAL);
+        if wanted {
+            self.gate.requested(now);
+        }
+        wanted.then_some(frame)
+    }
+
+    fn negotiated(&self) -> Option<CaptureFrame> {
         let inner = self.inner.borrow();
         if !inner.streaming {
-            return None;
-        }
-        if self
-            .last_frame
-            .is_some_and(|t| t.elapsed() < FRAME_INTERVAL)
-        {
             return None;
         }
         inner
             .frame
             .filter(|frame| frame.format != CaptureFormat::Hdr10 || inner.hdr_available)
+    }
+
+    /// A frame is owed whatever the scene does: the loop must keep ticking.
+    pub fn overdue(&self) -> bool {
+        self.negotiated().is_some()
+            && self
+                .gate
+                .overdue(Instant::now(), self.inner.borrow().cursor_stale)
+    }
+
+    pub fn next_keepalive(&self) -> Option<Instant> {
+        self.negotiated()?;
+        self.gate.next_keepalive()
     }
 
     /// Offer the consumer a new frame size (a cast window resized), the
@@ -710,17 +732,31 @@ impl Cast {
         height: i32,
         pixels: &[u8],
         cursor: Option<&CursorSample>,
+        marks: &SceneMarks,
     ) {
-        self.last_frame = Some(Instant::now());
+        if self.write_frame(width, height, pixels, cursor) {
+            self.gate.delivered(marks, Instant::now());
+        } else {
+            self.gate.failed();
+        }
+    }
+
+    fn write_frame(
+        &mut self,
+        width: i32,
+        height: i32,
+        pixels: &[u8],
+        cursor: Option<&CursorSample>,
+    ) -> bool {
         let stride = (width * BYTES_PER_PIXEL) as usize;
         let size = stride * height as usize;
         if pixels.len() < size {
-            return;
+            return false;
         }
         unsafe {
             let buffer = self.stream.dequeue_raw_buffer();
             if buffer.is_null() {
-                return;
+                return false;
             }
             let spa_buffer = (*buffer).buffer;
             if std::mem::take(&mut self.inner.borrow_mut().cursor_stale) {
@@ -765,6 +801,7 @@ impl Cast {
             }
             pipewire::sys::pw_stream_queue_buffer(self.stream.as_raw_ptr(), buffer);
         }
+        true
     }
 }
 

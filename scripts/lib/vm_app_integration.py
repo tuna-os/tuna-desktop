@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
+V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
 V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
@@ -1092,6 +1092,21 @@ def cast_frame_image(picture):
     if len(image[2]) != size[0] * size[1] * 3:
         return None, f"decode: the {size} frame has {len(image[2])} bytes, not {size[0] * size[1] * 3}"
     return image, None
+
+
+def screencast_ui_problems(movie, size):
+    """A recorded Selection screencast: at least one decoded frame at the
+    scaled selection size, with both of the target window's halves."""
+    if movie.get("frames", 0) < 1:
+        return [f"the recording has {movie.get('frames', 0)} frames"]
+    if movie.get("size") != size:
+        return [f"the recording is {movie.get('size')}, the selected area {size}"]
+    image, problem = cast_frame_image(movie)
+    if problem:
+        return [problem]
+    points = [(size[0] * quarter // 4, size[1] // 2) for quarter in (1, 3)]
+    return [problem for point, colour in zip(points, SHOT_HALVES)
+            if (problem := colour_problem(image, point, colour))]
 
 
 def no_color_problems(answer, expected=None):
@@ -3259,6 +3274,106 @@ class Lane:
             evidence["cleanup"] = cleanup = self.screenshot_cleanup(shared)
             failures.extend(cleanup)
             self.save("capture-screenshot-pointer.json", evidence)
+        return failures
+
+    # ---- V-CAPTURE-SCREENCAST -------------------------------------------
+    def screencast_files(self):
+        return set(self.app("app-screencasts-list")["names"])
+
+    def screencast_stop_node(self):
+        return next((node for node in self.screenshot_nodes() if node.get("name") == "Stop Screencast"), None)
+
+    def screencast_stop_recording(self):
+        node = self.screencast_stop_node()
+        if node is None:
+            return
+        stage = stage_extents(self.app("app-scene"))
+        self.tablet_click(*center(node["extents"]), stage)
+        wait_for(lambda: self.screencast_stop_node() is None, 10, "Stop Screencast stayed on the panel")
+
+    def screencast_cleanup(self, shared, before):
+        """Stop an open recording, leave the UI, and remove its WebM files."""
+        failures = []
+
+        def attempt(step):
+            try:
+                step()
+            except (RuntimeError, KeyError, OSError) as error:
+                failures.append(f"cleanup: {error}")
+
+        attempt(self.screencast_stop_recording)
+        time.sleep(1)
+        failures.extend(self.screenshot_cleanup(shared))
+
+        def forget_recordings():
+            if before is None:
+                return
+            for name in self.screencast_files() - set(before):
+                self.app("app-screencasts-take", name)
+        attempt(forget_recordings)
+        return failures
+
+    def run_capture_screencast(self):
+        """The shell's Record Screen UI records a selected area to WebM:
+        real V, mode and drag keys, Return starts it, and the red panel
+        indicator stops it. The decoded movie has the area's size and both
+        of the target window's halves."""
+        failures = []
+        evidence = {}
+        shared = {"key": secrets.token_hex(8), "clients": [], "locked": False, "window": False}
+        before = None
+        try:
+            rect = evidence["target"] = self.shot_window_start("target", shared)["rect"]
+            stage = stage_extents(self.app("app-scene"))
+            scale = self.screenshot_scale()
+            want = evidence["area"] = [rect[0], rect[1] + 40, rect[2] - 20, rect[3] - 80]
+            if not (want[0] >= 0 and want[1] >= 0 and want[0] + want[2] + 60 < stage[0]
+                    and want[1] + want[3] + 60 < stage[1]):
+                failures.append(f"the window at {rect} leaves no room for the area {want} on {stage}")
+            if not failures:
+                before = set(self.screencast_files())
+                evidence["before"] = sorted(before)
+                self.print_window()
+                wait_for(self.screenshot_mapped, 20, "the screenshot UI never mapped")
+                self.screenshot_mode("v", "Record Screen")
+                self.screenshot_mode("s", "Selection")
+                initial = wait_for(self.screenshot_selection, 20, "the UI showed no selection")
+                if initial != want:
+                    self.screenshot_drag(*drag_corners(want, initial), stage)
+                    wait_for(lambda: self.screenshot_selection() == want, 20,
+                             f"the drag never selected {want}")
+                self.tablet_move(want[0] + want[2] + 60, want[1] + want[3] + 60, stage)
+                time.sleep(0.2)
+                self.qmp.keys("ret")
+                wait_for(lambda: not self.screenshot_mapped(), 10,
+                         "the screenshot UI stayed open after Capture")
+                wait_for(self.screencast_stop_node, 10, "the Stop Screencast indicator never appeared")
+                time.sleep(2)
+                self.screencast_stop_recording()
+                names = wait_for(lambda: sorted(self.screencast_files() - before), 15,
+                                 "stopping the recording saved no WebM")
+                evidence["names"] = names
+                time.sleep(1)  # the file is named before its last byte is written
+                if len(names) != 1:
+                    failures.append(f"stopping the recording saved {len(names)} WebM files: {names}")
+                else:
+                    movie = self.app("app-screencasts-take", names[0])
+                    evidence["recording"] = {key: value for key, value in movie.items() if key != "rgb"}
+                    size = evidence["size"] = [round(value * scale) for value in want[2:]]
+                    failures.extend(screencast_ui_problems(movie, size))
+                    if left := self.screencast_files() - before:
+                        failures.append(f"screencasts were left behind: {sorted(left)}")
+        except (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError) as error:
+            failures.append(str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}")
+        finally:
+            if failures:
+                try:
+                    self.frame("capture-screencast-failure.png")
+                except (RuntimeError, OSError) as failed:
+                    evidence["frame_error"] = str(failed)
+            evidence["cleanup"] = cleanup = self.screencast_cleanup(shared, before)
+            failures.extend(cleanup)
+            self.save("capture-screencast.json", evidence)
         return failures
 
     # ---- V-CAPTURE-PICK-COLOR -------------------------------------------
@@ -5911,7 +6026,7 @@ GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSP
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
          "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI", "V-CAPTURE-SCREENSHOT-POINTER",
-         "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK",
+         "V-CAPTURE-SCREENCAST", "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
          "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, SETTINGS_APPS_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA",
@@ -6159,6 +6274,13 @@ def run(qmp, connect, out, record, display_bus):
                "opens, Show Pointer starts unchecked, P toggles it on then off on a second pass, the captured PNGs "
                "match the left half at the pointer box only when off and match the right half away from the pointer "
                "in both (app-integration/capture-screenshot-pointer.json)")
+        screencast = lane.run_capture_screencast()
+        record("V-CAPTURE-SCREENCAST", not screencast,
+               "; ".join(screencast)[:900] if screencast else
+               "Record Screen toggled on with V in the shell's screenshot UI records a real dragged Selection area "
+               "across a two-colour window; Return starts the WebM, Stop Screencast in the panel stops it after "
+               "2 s, and the decoded movie has the scaled area's size, frames, and both window halves, with no WebM "
+               "left behind (app-integration/capture-screencast.json)")
         pick_color = lane.run_capture_pick_color()
         record("V-CAPTURE-PICK-COLOR", not pick_color,
                "; ".join(pick_color)[:900] if pick_color else

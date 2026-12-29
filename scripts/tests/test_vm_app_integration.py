@@ -192,6 +192,7 @@ class Run(unittest.TestCase):
                     run_capture_screenshot=lambda lane: ['escape: failed'],
                     run_capture_screenshot_multi=lambda lane: ['right: failed'],
                     run_capture_screenshot_pointer=lambda lane: ['pointer: failed'],
+                    run_capture_screencast=lambda lane: ['screencast: failed'],
                     run_capture_pick_color=lambda lane: ['pick: failed'],
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
                     run_shortcuts=lambda lane: [],
@@ -211,13 +212,14 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-26], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-25], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-24], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-23], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
-        self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
-        self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
-        self.assertEqual(recorded[-20], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
+        self.assertEqual(recorded[-27], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-26], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-25], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-24], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
+        self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
+        self.assertEqual(recorded[-20], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
         self.assertEqual(recorded[-19], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
         self.assertEqual(recorded[-18], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
         self.assertEqual(recorded[-17][0:2], ('V-GLOBAL-SHORTCUTS', True))
@@ -5267,6 +5269,133 @@ class CaptureScreenshotPointer(unittest.TestCase):
         self.assertIn('capture-screenshot-pointer-failure.png', guest.frames)
         self.assertEqual(guest.windows, {})
         self.assertEqual(guest.clients, {})
+
+
+class ScreencastGuest(ScreenshotGuest):
+    """Record Screen's V toggle, the WebM it records through the real
+    selection UI, and the panel's Stop Screencast indicator."""
+    STOP = (1100, 16, 140, 28)
+
+    def __init__(self, fault=None):
+        super().__init__(fault)
+        self.cast = False
+        self.recording = False
+        self.screencasts = {'Screencast From old.webm'}
+        self.alt = False
+        self.keys_seen = []
+
+    def cmd(self, command, **args):
+        if command == 'input-send-event' and args['events'][0]['type'] == 'key':
+            for event in args['events']:
+                data = event['data']
+                name, down = data['key']['data'], data['down']
+                if name == 'alt':
+                    self.alt = down
+                elif name == 'print' and down and self.alt:
+                    self.mapped = True
+                    self.mode = 'Selection'
+                    self.selection = list(self.INITIAL)
+            return None
+        return super().cmd(command, **args)
+
+    def keys(self, *codes):
+        self.keys_seen.extend(codes)
+        if not self.mapped:
+            return
+        (key,) = codes
+        if key == 'v':
+            self.cast = not self.cast
+            return
+        if key == 'ret' and self.cast:
+            super().keys(*codes)
+            self.recording = True
+            return
+        super().keys(*codes)
+
+    def pointer_event(self, events):
+        for event in events:
+            data = event['data']
+            if (event['type'] == 'btn' and not data['down'] and self.recording
+                    and self.STOP[0] <= self.pointer[0] < self.STOP[0] + self.STOP[2]
+                    and self.STOP[1] <= self.pointer[1] < self.STOP[1] + self.STOP[3]):
+                self.recording = False
+                self.screencasts.add('Screencast From new.webm')
+                if self.fault == 'leftover recording':
+                    self.screencasts.add('Screencast From leftover.webm')
+                continue
+            super().pointer_event([event])
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screencasts-list':
+            return {'names': sorted(self.screencasts)}
+        if action == 'app-screencasts-take':
+            name = args[0]
+            self.screencasts.remove(name)
+            if self.fault == 'no frames':
+                return {'name': name, 'size': [0, 0], 'frames': 0, 'rgb': None}
+            width, height = (320, 160) if self.fault == 'wrong size' else (340, 160)
+            if self.fault == 'bad pixels':
+                pixels = paint(width, height, lambda x, y: (9, 9, 9))[2]
+            else:
+                pixels = paint(width, height, lambda x, y: self.colour('target', x))[2]
+            return {'name': name, 'size': [width, height], 'frames': 2,
+                    'rgb': base64.b64encode(zlib.compress(pixels)).decode()}
+        if action == 'app-screenshot-request-tree':
+            tree = super().run(action, *args, timeout=timeout)
+            if self.mapped:
+                tree['nodes'].append({'name': 'Record Screen', 'checked': self.cast})
+            if self.recording:
+                tree['nodes'].append({'name': 'Stop Screencast', 'extents': list(self.STOP)})
+            return tree
+        return super().run(action, *args, timeout=timeout)
+
+
+class CaptureScreencast(unittest.TestCase):
+    """V-CAPTURE-SCREENCAST: the shell's Record Screen UI on a two-colour
+    window, including its guest WebM helper and the Stop Screencast button."""
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = ScreencastGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_screencast()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-screencast.json').read_text())
+        return failures, evidence, guest
+
+    def test_recorded_area_matches_both_window_halves(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual(evidence['cleanup'], [])
+        self.assertEqual(evidence['size'], [340, 160])
+        self.assertEqual(evidence['recording']['frames'], 2)
+        self.assertFalse(guest.recording)
+        self.assertEqual(guest.screencasts, {'Screencast From old.webm'})
+        self.assertEqual(guest.windows, {})
+        self.assertFalse(guest.mapped)
+
+    def test_broken_recordings_fail_and_clean_up(self):
+        for fault, message in (
+                ('no frames', 'frames'),
+                ('bad pixels', 'the picture has'),
+                ('wrong size', 'selected area')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                self.assertTrue(failures)
+                self.assertIn(message, '; '.join(failures))
+                self.assertIn('capture-screencast-failure.png', guest.frames)
+                self.assertEqual(guest.screencasts, {'Screencast From old.webm'})
+                self.assertFalse(guest.recording)
+                self.assertEqual(guest.windows, {})
+
+    def test_leftover_webm_files_are_removed(self):
+        failures, evidence, guest = self.play('leftover recording')
+        self.assertIn('2 WebM', '; '.join(failures))
+        self.assertIn('capture-screencast-failure.png', guest.frames)
+        self.assertEqual(guest.screencasts, {'Screencast From old.webm'})
+        self.assertFalse(guest.recording)
+        self.assertEqual(guest.windows, {})
 
 
 class ColorPickGuest(ScreenshotGuest):

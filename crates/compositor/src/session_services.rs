@@ -421,8 +421,7 @@ fn refresh_inhibit_portal(run: &mut Runner<'_>) {
     }
 }
 
-/// Start tuna-session.target, then clear and refresh portal backends that
-/// were activated before it existed. False when shutdown overtook it.
+/// Start tuna-session.target. False when shutdown overtook it.
 fn start_graphical_session(alive: &AtomicBool, run: &mut Runner<'_>) -> bool {
     if !alive.load(Ordering::Acquire) {
         return false;
@@ -442,10 +441,17 @@ fn start_graphical_session(alive: &AtomicBool, run: &mut Runner<'_>) -> bool {
     } else {
         eprintln!("tuna-compositor: session services: graphical target active");
     }
-    // A portal backend activated before graphical-session.target (which
-    // xdg-desktop-portal-gnome requires) failed or hit its start limit.
-    // Clear that and refresh the frontend so it picks Tuna Desktop's
-    // backends using the imported desktop.
+    true
+}
+
+/// A portal backend activated before graphical-session.target (which
+/// xdg-desktop-portal-gnome requires) failed or hit its start limit, and a
+/// frontend from before the environment import has the wrong desktop. Clear
+/// the failures and restart the frontend so it picks Tuna Desktop's backends.
+/// This runs before the shell is spawned: a restart after the shell's own
+/// portal request would stop the activation that request started. The
+/// restart job waits behind the queued target.
+fn refresh_portals(run: Utility) {
     let _ = run(
         "systemctl",
         &argv(&[
@@ -466,7 +472,6 @@ fn start_graphical_session(alive: &AtomicBool, run: &mut Runner<'_>) -> bool {
     ) {
         eprintln!("tuna-compositor: session services: portals refreshed");
     }
-    true
 }
 
 /// Waits for session bus names.
@@ -684,6 +689,8 @@ fn publish_with(
     // dbus-daemon leaves the caller hanging for the whole D-Bus timeout.
     if systemd && !run("systemctl", &argv(QUEUE_TARGET)) {
         eprintln!("tuna-compositor: session services: graphical target could not be queued");
+    } else if systemd {
+        refresh_portals(run);
     }
     if systemd {
         hardware.store(true, Ordering::Release);
@@ -806,7 +813,6 @@ mod tests {
     }
 
     const START: &str = "systemctl --user start tuna-session.target";
-    const PORTALS: &str = "systemctl --user --no-block restart xdg-desktop-portal.service";
 
     fn position(calls: &[String], needle: &str) -> usize {
         calls
@@ -870,15 +876,11 @@ mod tests {
     fn the_graphical_session_starts_before_the_shell_owns_its_name() {
         let calls = session(true);
         let start = position(&calls, START);
-        let portals = position(&calls, PORTALS);
         let register_session = position(&calls, "RegisterSession");
         let wait = position(&calls, "wait org.gnome.Shell");
         let register_display = position(&calls, "RegisterDisplay");
         assert!(
-            start < portals
-                && portals < register_session
-                && register_session < wait
-                && wait < register_display,
+            start < register_session && register_session < wait && wait < register_display,
             "{calls:#?}"
         );
         assert_eq!(calls.iter().filter(|c| c.contains(START)).count(), 1);
@@ -916,12 +918,11 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_that_never_appears_still_gets_the_graphical_session_and_portals() {
+    fn a_shell_that_never_appears_still_gets_the_graphical_session() {
         let calls = session(false);
         let start = position(&calls, START);
-        let portals = position(&calls, PORTALS);
         let register_session = position(&calls, "RegisterSession");
-        assert!(start < portals && portals < register_session, "{calls:#?}");
+        assert!(start < register_session, "{calls:#?}");
         assert!(!calls.iter().any(|c| c.contains("RegisterDisplay")));
         assert!(!calls.iter().any(|c| c.contains("stop tuna-session.target")));
     }
@@ -1222,11 +1223,10 @@ mod tests {
                  'XDG_SESSION_DESKTOP': 'tuna'}",
                 "systemctl --user unset-environment XDG_SEAT XDG_SESSION_ID XDG_VTNR",
                 "systemctl --user --no-block start tuna-session.target",
+                "systemctl --user reset-failed xdg-desktop-portal-gtk.service \
+                 xdg-desktop-portal-gnome.service",
+                "systemctl --user --no-block restart xdg-desktop-portal.service",
             ]
-        );
-        assert_eq!(
-            USER_CALLS.lock().unwrap().last().map(String::as_str),
-            Some("systemctl --user --no-block start tuna-session.target")
         );
         assert!(guard.leader.is_some());
         assert!(USER_HARDWARE.load(Ordering::Acquire));

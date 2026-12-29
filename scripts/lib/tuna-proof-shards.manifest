@@ -242,6 +242,7 @@ gtk-shell	assertions.txt	G-NUMLOCK
 gtk-shell	assertions.txt	G-OCCLUSION-CULL
 gtk-shell	assertions.txt	G-OV-APPGRID
 gtk-shell	assertions.txt	G-OV-DND
+gtk-shell	assertions.txt	G-OV-DRAG-REVERT-HOVER
 gtk-shell	assertions.txt	G-OV-LAUNCH
 gtk-shell	assertions.txt	G-OV-OPEN
 gtk-shell	assertions.txt	G-OV-PICK
@@ -1261,6 +1262,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NUMLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-OCCLUSION-CULL
 tuna-deb-installed-proof	controls/assertions.txt	G-OV-APPGRID
 tuna-deb-installed-proof	controls/assertions.txt	G-OV-DND
+tuna-deb-installed-proof	controls/assertions.txt	G-OV-DRAG-REVERT-HOVER
 tuna-deb-installed-proof	controls/assertions.txt	G-OV-LAUNCH
 tuna-deb-installed-proof	controls/assertions.txt	G-OV-OPEN
 tuna-deb-installed-proof	controls/assertions.txt	G-OV-PICK
