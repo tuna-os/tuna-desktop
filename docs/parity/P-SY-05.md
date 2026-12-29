@@ -161,3 +161,5 @@ the source-built Marlin image lane also has V-CAPTURE-PICK-COLOR for an ordinary
 on the source-built Marlin image only, V-CAPTURE-CAST-PIXELS checks that a granted window cast's decoded PipeWire frame has the window's size and colour, which has not yet passed on a VM;
 on the source-built Marlin image only, V-CAPTURE-LOCK checks that locking the session ends a window screen cast that was already granted, and that it stays ended after unlocking (#776);
 on the source-built Marlin image only, V-REMOTE-LOCK checks that locking the session ends a granted RemoteDesktop session's keyboard and pointer (two sessions, since the portal refuses `Notify*` on a session that uses EIS: the portal refuses the first one's `Notify*`, and the second one's EIS connection is disconnected and hung up), and that they stay ended after unlocking (#776)
+
+Runa Tuna answers the portal's interactive screenshots and `PickColor` with the same service (`crates/shell-gtk/src/screenshot_request.rs`), checked in a session with the installed portal by `runa/requests`.

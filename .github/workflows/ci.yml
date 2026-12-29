@@ -2208,7 +2208,7 @@ jobs:
             sync_changed_reports_a_failure_and_does_nothing_while_paused > "$RUNNER_TEMP/clouddrive/requests.log" 2>&1 \
             && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/requests.log" \
             && cargo test --locked -p tuna-clouddrive --lib service::confirm:: > "$RUNNER_TEMP/clouddrive/confirm.log" 2>&1 \
-            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
             && cargo test --locked -p tuna-clouddrive --lib drive::outcome:: > "$RUNNER_TEMP/clouddrive/outcome.log" 2>&1 \
             && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/clouddrive/outcome.log" \
             && cargo test --locked -p tuna-clouddrive --test webdav -- --exact \

@@ -127,6 +127,10 @@ pub fn read(session: &mut Session) {
             italic: font.italic,
             scroll_bars: interface
                 .is_some_and(|s| has(s, "overlay-scrolling") && !s.boolean("overlay-scrolling")),
+            shapes: s
+                .a11y_interface
+                .as_ref()
+                .is_some_and(|s| has(s, "show-status-shapes") && s.boolean("show-status-shapes")),
         };
         session.access = SWITCHES
             .iter()
@@ -234,9 +238,12 @@ const PADDING: f32 = 6.0;
 
 /// How big the menu's surface is.
 pub fn menu_size(s: &Session) -> (f32, f32) {
-    let rows = (SWITCHES.len() + 1) as f32 * shell::window_menu_row_height();
+    let settings = crate::panel::settings_app(s).map_or(0.0, |_| {
+        shell::window_menu_row_height() + shell::WINDOW_MENU_LINE
+    });
+    let rows = SWITCHES.len() as f32 * shell::window_menu_row_height();
     let width = WIDTH * s.look.text_scale.max(1.0);
-    shell::menu_size((width, rows + shell::WINDOW_MENU_LINE), PADDING)
+    shell::menu_size((width, rows + settings), PADDING)
 }
 
 /// GNOME's accessibility menu.

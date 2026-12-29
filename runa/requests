@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# What an app gets that asks for a picture or a colour of the screen, through GNOME's own portal, in a
+# headless session with Runa; the shapes on switches; and the keys that an extension left cleared.
+#
+# Usage: runa/requests GTK_BIN_DIR RUNA_BINARY
+#
+# Needs xdg-desktop-portal-gnome and glib-compile-schemas. Takes a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+portal=/usr/libexec/xdg-desktop-portal-gnome
+[ -x "$portal" ] || { echo "FAIL: there is no $portal" >&2; exit 1; }
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-requests-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi, PIL' 2>/dev/null && break
+done
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() {
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+trap stop EXIT
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; cat "$dir"/*.log >&2; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 75); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+# The commands write all they have to say before they are searched, or `pipefail` sees them fail.
+has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
+shows() { has "$1" agent snapshot; }
+hides() { ! shows "$1"; }
+# ask METHOD: as the portal's front does for an app. Its answer goes to a file of that name.
+ask() {
+    rm -f "$dir/$1"
+    agent run gdbus call --session --timeout 60 --dest org.freedesktop.impl.portal.desktop.gnome \
+        --object-path /org/freedesktop/portal/desktop \
+        --method "org.freedesktop.impl.portal.Screenshot.$1" /org/freedesktop/portal/desktop/request/a/b \
+        org.example.App '' "$2" >"$dir/$1.part" 2>&1 || true
+    mv "$dir/$1.part" "$dir/$1"
+}
+# told METHOD PATTERN: what it was answered.
+told() { grep -qE "$2" "$dir/$1"; }
+# pixel PICTURE X Y: as three numbers.
+pixel() {
+    "$python" -c 'import sys; from PIL import Image
+print(*Image.open(sys.argv[1]).convert("RGB").getpixel((int(sys.argv[2]), int(sys.argv[3]))))' "$@"
+}
+picture() { agent screenshot | tail -n 1; }
+
+# The extension isn't installed, but what it saved can be read.
+schemas=$dir/share/glib-2.0/schemas
+mkdir -p "$schemas"
+cat >"$schemas/org.tuna.fixture-tilingshell.gschema.xml" <<'END'
+<schemalist>
+  <schema id="org.gnome.shell.extensions.tilingshell" path="/org/gnome/shell/extensions/tilingshell/">
+    <key name="overridden-settings" type="s"><default>'{}'</default></key>
+  </schema>
+</schemalist>
+END
+glib-compile-schemas "$schemas"
+export XDG_DATA_DIRS=$dir/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+
+agent start --bin-dir "$dir/bin" >/dev/null
+check "the shell is there" shows 'button "Activities"'
+agent run "$portal" >"$dir/portal.log" 2>&1 &
+asks() { has "org.freedesktop.impl.portal.Screenshot" agent run gdbus introspect --session \
+    --dest org.freedesktop.impl.portal.desktop.gnome --object-path /org/freedesktop/portal/desktop; }
+check "the portal is" asks
+
+# The desktop fades in when the session starts.
+settled() { local was=$want; want=$(pixel "$(picture)" 500 400); [ "$want" = "$was" ]; }
+want=
+sleep 1
+check "the desktop has faded in" settled
+ask PickColor '{}' &
+check "an app that asks for a colour gets the picker" shows 'Pick a color'
+agent hover 480,380 >/dev/null
+sleep 0.5
+[ -z "${KEEP:-}" ] || cp "$(picture)" "$KEEP/pick.png"
+agent click 500,400 >/dev/null
+check "a click answers it" told PickColor "'color'"
+got=$("$python" -c 'import re, sys
+print(*(round(float(n) * 255) for n in re.findall(r"\d+\.\d+(?:e-\d+)?|\d+(?=[,)])", sys.stdin.read().split("color")[1])[:3]))' <"$dir/PickColor")
+[ "$got" = "$want" ] || fail "the colour is the screen's own: $want, and not $got"
+echo "ok: with the colour that was there ($got)"
+check "the picker is gone" hides 'Pick a color'
+ask PickColor '{}' &
+check "it opens again" shows 'Pick a color'
+agent key Escape >/dev/null
+check "Escape answers that there is none" told PickColor 'uint32 1'
+check "and closes it" hides 'Pick a color'
+
+ask Screenshot "{'interactive': <true>}" &
+check "an app that asks for a picture gets the tool" shows 'button "Capture"'
+shows '"Record Screen" [ref=' || fail "it has its parts"
+agent snapshot | grep -q '"Record Screen".*disabled' || fail "it doesn't record for an app"
+echo "ok: which doesn't record for it"
+agent key Escape >/dev/null
+check "closed, it gives none" told Screenshot 'uint32 [12]'
+ask Screenshot "{'interactive': <true>}" &
+check "it opens again" shows 'button "Capture"'
+agent key Return >/dev/null
+check "a picture is answered with its file" told Screenshot 'file:///.*\.png'
+[ -z "$(ls -A "$(agent run printenv XDG_RUNTIME_DIR)/tuna-screenshot-outputs" 2>/dev/null)" ] ||
+    fail "no picture of the screen stays behind"
+echo "ok: no picture of the screen stays behind"
+ask PickColor '{}' &
+check "an app asks again" shows 'Pick a color'
+agent run gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >/dev/null
+check "a lock answers that there is none" told PickColor 'uint32 [12]'
+check "and is all there is to see" hides 'Pick a color'
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"
+
+# What Tiling Shell took over and never put back, which a shell that starts sees to.
+wm=org.gnome.desktop.wm.keybindings
+agent run gsettings set $wm maximize '[]'
+agent run gsettings set org.gnome.shell.extensions.tilingshell overridden-settings \
+    "{\"$wm\": {\"maximize\": \"['<Super>Up']\"}}"
+pkill -f "^$dir/bin/tuna-shell-gtk"
+restored() { has "['<Super>Up']" agent run gsettings get $wm maximize; }
+check "a shell that starts gives back a key that an extension had cleared" restored

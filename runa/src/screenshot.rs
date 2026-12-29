@@ -12,6 +12,7 @@ use rune::edit::{Key, KeyEvent};
 use rune::*;
 
 use crate::capture::{Frozen, Shot};
+use crate::color_picker::{self, Picks};
 use crate::recording;
 use crate::screenshot_rules::{Grab, HANDLE, drag, hit, initially_selected};
 use crate::screenshot_screens::{layout, neighbour, selected_on_open, window_neighbour};
@@ -129,6 +130,8 @@ struct Look {
     pointer: bool,
     /// A recording has the microphone's sound. Stays, as in the GTK shell.
     microphone: bool,
+    /// It is open for a colour instead: the size of the pointer.
+    pick: Option<f32>,
 }
 
 /// The tool on the primary monitor, which has the keyboard.
@@ -148,6 +151,8 @@ pub struct Tool {
     copied: u32,
     waiting: Option<Same<ClipboardImage>>,
     focused: bool,
+    /// Where the pointer is, for the colour under it.
+    pub under: Option<(f32, f32)>,
 }
 
 impl Tool {
@@ -165,6 +170,7 @@ impl Tool {
             copied: 0,
             waiting: None,
             focused: false,
+            under: None,
         }
     }
 
@@ -185,6 +191,7 @@ impl Tool {
         let before = std::mem::replace(&mut self.look.open, tool.open.clone());
         let opened = tool.open.is_some() && tool.open != before;
         let (open, record) = (tool.open.clone(), tool.record);
+        self.look.pick = tool.pick;
         self.session = session;
         if let Some(frozen) = open.filter(|_| opened) {
             self.opened(&frozen);
@@ -224,6 +231,7 @@ impl Tool {
         self.built = layout(&outputs);
         self.look.chosen = chosen;
         self.look.hovered = None;
+        self.under = None;
         self.name = outputs.get(chosen).map(|o| o.name.clone());
         let focused: Vec<bool> = frozen.windows.iter().map(|(w, _)| w.focused).collect();
         self.look.window = initially_selected(&focused);
@@ -414,6 +422,8 @@ impl Tool {
         };
         match binding {
             Binding::Close => self.ask(Shot::Close),
+            // There is nothing else to choose, and the keys are no program's.
+            _ if self.look.pick.is_some() => {}
             Binding::Capture => self.capture(),
             Binding::Mode(mode) => self.mode(mode),
             Binding::Record => self.record(!self.look.record),
@@ -448,10 +458,31 @@ impl Tool {
     }
 }
 
+impl Picks for Tool {
+    fn under(&mut self) -> &mut Option<(f32, f32)> {
+        &mut self.under
+    }
+
+    fn picked(&mut self, color: color_picker::Rgb) {
+        self.ask(Shot::Color(color));
+    }
+}
+
+impl Picks for Other {
+    fn under(&mut self) -> &mut Option<(f32, f32)> {
+        &mut self.under
+    }
+
+    fn picked(&mut self, color: color_picker::Rgb) {
+        self.tell(move |t| t.ask(Shot::Color(color)));
+    }
+}
+
 /// The tool on a monitor that isn't the primary one.
 pub struct Other {
     look: Look,
     screen: usize,
+    under: Option<(f32, f32)>,
     tool: Option<OverlayHandle<Tool>>,
 }
 
@@ -460,6 +491,7 @@ impl Other {
         Self {
             look: Look::default(),
             screen: usize::MAX,
+            under: None,
             tool: None,
         }
     }
@@ -774,6 +806,12 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
     let primary = open.primary();
     let (w, h) = t.size();
     let size = (px(w), px(h));
+    if let Some(pointer) = t.look.pick {
+        return color_picker::view::<Tool>(&open.screens[primary].1.plain, size, pointer, t.under)
+            .key("screenshot")
+            .focusable(true)
+            .on_key_preview(|t: &mut Tool, key, _| t.key(key));
+    }
     let mut canvas = el()
         .key("canvas")
         .role("img")
@@ -835,10 +873,13 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
 
 pub fn other(o: &Other, _: &mut Cx<Other>) -> El {
     let shown = o.look.open.as_ref();
-    let Some((output, _)) = shown.and_then(|f| f.screens.get(o.screen)) else {
+    let Some((output, screen)) = shown.and_then(|f| f.screens.get(o.screen)) else {
         return el();
     };
     let size = (px(output.rect.w), px(output.rect.h));
+    if let Some(pointer) = o.look.pick {
+        return color_picker::view::<Other>(&screen.plain, size, pointer, o.under);
+    }
     let page = el()
         .key("canvas")
         .role("img")

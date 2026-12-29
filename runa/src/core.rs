@@ -13,11 +13,13 @@ use gio::prelude::*;
 use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{
     CloseDialogResponse, CommandStatus, DwellClick, MAX_WINDOW_ICON_GEOMETRIES,
-    OVERVIEW_STATE_SCALE, PadOsdTarget, WORKSPACE_PROGRESS_SCALE, WindowAction, WindowIconGeometry,
+    OVERVIEW_STATE_SCALE, OutputInfo, PadOsdTarget, WORKSPACE_PROGRESS_SCALE, WindowAction,
+    WindowIconGeometry,
 };
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
-    CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
+    BackgroundMenuRequest, CloseDialogRequest, ControlClient, ControlError, Handled,
+    WindowMenuRequest,
 };
 use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::model::ShellModel;
@@ -32,6 +34,7 @@ use crate::blur::Blur;
 use crate::capture::{self, Shot, Taken};
 use crate::clipboard::{self, Clipboard};
 use crate::clock::{self, ClockSettings};
+use crate::color_picker::{self, ColorPicker};
 use crate::commands;
 use crate::compass::{self, Windows};
 use crate::dates::Dates;
@@ -71,6 +74,8 @@ use crate::run_completion::{command_completion, completion_dirs, completion_pref
 #[cfg(not(test))]
 use crate::screen_time;
 use crate::screensaver;
+use crate::screenshot_request::{self, Requests};
+use crate::screenshot_ui::ScreenshotUi;
 use crate::sensors::Sensors;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
@@ -221,6 +226,9 @@ struct Core {
     extras: Option<Rc<Extras>>,
     /// The pictures for the screenshot tool are being taken.
     freezing: bool,
+    /// The apps that wait for a picture of the user's choice, and one for a colour.
+    asked: Rc<Requests>,
+    picking: Option<color_picker::Done>,
     light: Option<Rc<Light>>,
     sensors: Option<Rc<Sensors>>,
     monitors: Option<Rc<Monitors>>,
@@ -348,6 +356,10 @@ fn run(
         }
     }
 
+    // Keys that an extension Tuna replaces cleared and never put back: once, and before they are
+    // grabbed.
+    crate::extension_restore::run_at_session_start();
+
     let mut center = NotificationCenter::load_system();
     center.set_policy(Arc::new(GioPolicyStore::new()));
     // An app may have been switched off since.
@@ -433,6 +445,8 @@ fn run(
         services: None,
         extras: None,
         freezing: false,
+        asked: Rc::default(),
+        picking: None,
         light: None,
         sensors: None,
         monitors: None,
@@ -512,6 +526,7 @@ fn run(
     start_share_prompt(&core);
     start_own_notices(&core);
     start_recording(&core);
+    serve_requests(&core);
     start_thunderbolt(&core);
     start_pads(&core);
     let marked = core.clone();
@@ -1057,6 +1072,10 @@ fn refresh(core: &Shared) {
     }
     if c.session.locked {
         c.session.shot.open = None;
+        c.asked.take().finish(None);
+        if let Some(done) = c.picking.take() {
+            done(None);
+        }
     }
     if c.session.locked {
         let gone = c.pads.close();
@@ -2214,6 +2233,7 @@ fn watch_control(core: &Shared) {
                 p.sync_compass_windows();
             }
             if now != Some(generation) {
+                source.borrow_mut().session.resizing = None;
                 share(&source, |s, at| s.connected(now.unwrap_or(0), at));
                 authenticate(&source, Auth::reconnected);
                 watch_control(&source);
@@ -2409,6 +2429,14 @@ fn handle(core: &Shared, message: Handled) {
         Handled::WindowMenu(request) => {
             core.borrow_mut().session.window_menu = Some(window_menu(&request));
         }
+        Handled::BackgroundMenu(request) => {
+            let c = &mut *core.borrow_mut();
+            if locked(c) == Some(false) {
+                let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
+                c.session.window_menu = Some(wallpaper_menu(&request, outputs));
+            }
+        }
+        Handled::ResizePopup(popup) => core.borrow_mut().session.resizing = popup,
         Handled::MonitorSwitch {
             can_switch,
             has_builtin,
@@ -2571,7 +2599,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         return complete(core, line);
     }
     if let Cmd::OpenScreenshot = cmd {
-        return open_screenshot(core, false);
+        return open_screenshot(core, Opens::Tool);
     }
     if let Cmd::ScreenshotFromOverview = cmd {
         return screenshot_after_overview(core);
@@ -2584,7 +2612,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         let recording = core.borrow().recording.clone();
         return match recording.filter(|r| r.seconds().is_some()) {
             Some(recording) => recording.stop(),
-            None if cmd == Cmd::OpenRecording => open_screenshot(core, true),
+            None if cmd == Cmd::OpenRecording => open_screenshot(core, Opens::Recording),
             None => {}
         };
     }
@@ -2898,6 +2926,11 @@ fn execute(core: &Shared, cmd: Cmd) {
                 Some((window, action)) => control.window_action(window, action).map(drop),
                 None => Ok(()),
             }
+        }
+        (Cmd::WallpaperSettings(panel), _) => {
+            c.session.window_menu = None;
+            commands::settings_panel(panel);
+            Ok(())
         }
         (Cmd::Screenshot(window), Some(control)) => {
             c.session.window_menu = None;
@@ -3261,14 +3294,37 @@ fn confirm_displays(core: &Shared, seconds: u32) {
     c.display_timer = Some(glib::timeout_add_local(Duration::from_secs(1), tick));
 }
 
-/// GNOME's rows for this window.
-fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
-    let row = |label, cmd| WindowRow {
+fn window_row(label: &'static str, cmd: Cmd) -> WindowRow {
+    WindowRow {
         label,
         enabled: true,
         checked: false,
+        icon: None,
         cmd,
-    };
+    }
+}
+
+/// GNOME's menu of the wallpaper.
+fn wallpaper_menu(r: &BackgroundMenuRequest, outputs: &[OutputInfo]) -> WindowMenu {
+    let row = |label, panel| Some(window_row(label, Cmd::WallpaperSettings(panel)));
+    let on = outputs
+        .iter()
+        .find(|o| Some(&o.name) == r.connector.as_ref());
+    WindowMenu {
+        at: (r.x as f32, r.y as f32),
+        monitor: on.map(|o| (o.name.clone(), (o.width as f32, o.height as f32))),
+        rows: vec![
+            row(trs("Change Background…"), "background"),
+            None,
+            row(trs("Display Settings"), "display"),
+            row(trs("Settings"), ""),
+        ],
+    }
+}
+
+/// GNOME's rows for this window.
+fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
+    let row = window_row;
     let does = |label, action| row(label, Cmd::CloseWindowMenu(Some((r.window, action))));
     let size = if r.maximized {
         trs("Restore")
@@ -3276,10 +3332,13 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
         trs("Maximize")
     };
     let mut rows = vec![
-        row(
-            ptrs("window-menu", "Take Screenshot"),
-            Cmd::Screenshot(Some(r.window)),
-        ),
+        WindowRow {
+            enabled: r.capture_excluded != Some(true),
+            ..row(
+                ptrs("window-menu", "Take Screenshot"),
+                Cmd::Screenshot(Some(r.window)),
+            )
+        },
         does(trs("Hide"), WindowAction::Minimize),
         does(size, WindowAction::ToggleMaximize),
         does(trs("Move"), WindowAction::Move),
@@ -3304,6 +3363,20 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
             ..does("Float Above Mosaic", WindowAction::ToggleMosaicFloat)
         });
     }
+    if let Some(floated) = r.strip_floated {
+        let label = if floated { "Tile" } else { "Float" };
+        rows.push(does(label, WindowAction::ToggleStripFloat));
+    }
+    if let Some(excluded) = r.capture_excluded {
+        rows.push(WindowRow {
+            checked: excluded,
+            icon: excluded.then_some("view-conceal-symbolic"),
+            ..does(
+                "Hide from Screen Sharing",
+                WindowAction::ToggleCaptureExclusion,
+            )
+        });
+    }
     // A window on every workspace has nowhere to go.
     if r.workspace_left && !r.sticky {
         let left = WindowAction::MoveToWorkspaceLeft;
@@ -3318,6 +3391,7 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
     rows.extend([None, Some(close)]);
     WindowMenu {
         at: (r.x as f32, r.y as f32),
+        monitor: None,
         rows,
     }
 }
@@ -3878,12 +3952,66 @@ fn screenshot_after_overview(core: &Shared) {
         }
         let fade = Duration::from_secs_f32(adw::shell::time(adw::shell::FADE));
         let core = core.clone();
-        glib::timeout_add_local_once(fade, move || open_screenshot(&core, false));
+        glib::timeout_add_local_once(fade, move || open_screenshot(&core, Opens::Tool));
         glib::ControlFlow::Break
     });
 }
 
-fn open_screenshot(core: &Shared, record: bool) {
+/// What the screenshot tool is opened for.
+#[derive(Clone, Copy, PartialEq)]
+enum Opens {
+    Tool,
+    Recording,
+    /// An app asked for a picture, so it doesn't record.
+    Picture,
+    Color,
+}
+
+/// Lets apps ask for a picture or a colour of the user's choice. The compositor has checked who asks,
+/// and the user's own click is the consent.
+fn serve_requests(core: &Shared) {
+    let own = core.clone();
+    let picture = ScreenshotUi(Box::new(move |done| {
+        let (asked, open) = {
+            let c = own.borrow();
+            let picks = c.picking.is_some();
+            (c.asked.clone(), !picks && !c.session.locked)
+        };
+        if !open {
+            return done(None);
+        }
+        // One that is open already answers this too, as in GNOME.
+        asked.add(done);
+        open_screenshot(&own, Opens::Picture);
+    }));
+    let own = core.clone();
+    let color = ColorPicker(Box::new(move |done| {
+        {
+            let c = &mut *own.borrow_mut();
+            let taken = c.freezing || c.session.shot.open.is_some() || c.picking.is_some();
+            if taken || c.session.locked || c.session_bus.is_none() {
+                return done(None);
+            }
+            c.picking = Some(done);
+        }
+        open_screenshot(&own, Opens::Color);
+    }));
+    screenshot_request::serve(&Rc::new(picture), &Rc::new(color));
+}
+
+/// Tells the apps that still wait that there is nothing.
+fn end_requests(core: &Shared) {
+    let (asked, picking) = {
+        let c = &mut *core.borrow_mut();
+        (c.asked.take(), c.picking.take())
+    };
+    asked.finish(None);
+    if let Some(done) = picking {
+        done(None);
+    }
+}
+
+fn open_screenshot(core: &Shared, opens: Opens) {
     let bus = {
         let c = &mut *core.borrow_mut();
         // The compositor refuses too.
@@ -3891,6 +4019,7 @@ fn open_screenshot(core: &Shared, record: bool) {
             return;
         }
         let Some(bus) = c.session_bus.clone() else {
+            c.asked.take().finish(None);
             return;
         };
         c.freezing = true;
@@ -3903,9 +4032,17 @@ fn open_screenshot(core: &Shared, record: bool) {
             let c = &mut *core.borrow_mut();
             c.freezing = false;
             let shot = &mut c.session.shot;
-            shot.records = screencast_recorder::supported();
-            shot.record = record && shot.records;
-            c.session.shot.open = frozen.filter(|_| !c.session.locked).map(Same::new);
+            shot.records =
+                matches!(opens, Opens::Tool | Opens::Recording) && screencast_recorder::supported();
+            shot.record = opens == Opens::Recording && shot.records;
+            shot.pick = (opens == Opens::Color).then(color_picker::pointer_size);
+            // A lock ends what was asked for before it.
+            let ended = opens == Opens::Color && c.picking.is_none();
+            let locked = c.session.locked;
+            shot.open = frozen.filter(|_| !locked && !ended).map(Same::new);
+        }
+        if core.borrow().session.shot.open.is_none() {
+            end_requests(&core);
         }
         refresh(&core);
     });
@@ -3923,19 +4060,33 @@ fn screenshot(core: &Shared, shot: Shot) {
         c.session.shot.busy = false;
         (c.session.shot.open.take(), c.session.locked)
     };
+    if let Shot::Color(color) = shot {
+        let picking = core.borrow_mut().picking.take();
+        if let Some(done) = picking.filter(|_| !locked) {
+            done(Some(color));
+        }
+        return refresh(core);
+    }
     if let Some(frozen) = open
         && !locked
         && !matches!(shot, Shot::Close | Shot::Copied)
     {
         if let Shot::Record(area, pointer, microphone) = shot {
+            end_requests(core);
             refresh(core);
             return record(core, area, pointer, microphone);
         }
         hold(core);
+        let waiting = core.borrow().asked.take();
         let core = core.clone();
         glib::spawn_future_local(async move {
-            taken(&core, capture::take(frozen, shot).await);
+            let shot = capture::take(frozen, shot).await;
+            let file = shot.as_ref().and_then(|t| t.file.clone());
+            taken(&core, shot);
+            waiting.finish(file);
         });
+    } else if shot == Shot::Close {
+        end_requests(core);
     }
     refresh(core);
 }
@@ -4314,6 +4465,76 @@ mod tests {
     use rune::SecretString;
 
     use super::*;
+
+    fn labels(menu: &WindowMenu) -> Vec<&str> {
+        let label = |row: &Option<WindowRow>| row.as_ref().map_or("", |r| r.label);
+        menu.rows.iter().map(label).collect()
+    }
+
+    #[test]
+    fn the_wallpaper_has_gnomes_menu_on_its_monitor() {
+        let output = |name: &str, width, primary| OutputInfo {
+            name: name.into(),
+            width,
+            height: 800,
+            primary,
+        };
+        let outputs = [output("A", 1280, true), output("B", 1920, false)];
+        let at = |connector: Option<&str>| {
+            let request = BackgroundMenuRequest {
+                connector: connector.map(Into::into),
+                x: 300,
+                y: 200,
+            };
+            wallpaper_menu(&request, &outputs)
+        };
+        let menu = at(Some("B"));
+        let rows = ["Change Background…", "", "Display Settings", "Settings"];
+        assert_eq!(labels(&menu), rows);
+        assert_eq!(menu.at, (300.0, 200.0));
+        assert_eq!(menu.monitor, Some(("B".into(), (1920.0, 800.0))));
+        assert_eq!(at(None).monitor, None);
+        let does = menu.rows.iter().flatten().map(|r| r.cmd.clone());
+        let panels = ["background", "display", ""].map(Cmd::WallpaperSettings);
+        assert_eq!(does.collect::<Vec<_>>(), panels);
+    }
+
+    #[test]
+    fn a_window_can_float_over_the_strip_and_hide_from_screen_sharing() {
+        let menu = |strip_floated, capture_excluded| {
+            window_menu(&WindowMenuRequest {
+                window: 1,
+                x: 0,
+                y: 0,
+                maximized: false,
+                above: false,
+                sticky: false,
+                workspace_left: false,
+                workspace_right: false,
+                mosaic_floated: None,
+                mosaic_can_toggle: false,
+                capture_excluded,
+                strip_floated,
+            })
+        };
+        let plain = menu(None, None);
+        for own in ["Float", "Tile", "Hide from Screen Sharing"] {
+            assert!(!labels(&plain).contains(&own));
+        }
+        assert!(labels(&menu(Some(false), None)).contains(&"Float"));
+        assert!(labels(&menu(Some(true), None)).contains(&"Tile"));
+        for excluded in [false, true] {
+            let menu = menu(None, Some(excluded));
+            let rows: Vec<_> = menu.rows.iter().flatten().collect();
+            // Nobody takes a picture of a window that is left out of them.
+            assert_eq!(rows[0].enabled, !excluded);
+            let hide = rows
+                .iter()
+                .find(|r| r.label == "Hide from Screen Sharing")
+                .unwrap();
+            assert_eq!((hide.checked, hide.icon.is_some()), (excluded, excluded));
+        }
+    }
 
     /// Files has window 3 on another workspace, used last, and window 5 on this one.
     #[test]

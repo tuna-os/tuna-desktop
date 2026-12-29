@@ -28,9 +28,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use gtk4::gio;
-use gtk4::glib;
-use gtk4::prelude::*;
+use gio::prelude::*;
 
 /// One saved original: what to put back where.
 #[derive(Debug, Clone, PartialEq)]
@@ -318,7 +316,7 @@ pub fn run_at_session_start() {
     for (entry, outcome) in restore(&store, &saved, &mut done) {
         if outcome != Outcome::AlreadyDone {
             eprintln!(
-                "tuna-shell-gtk: extension settings: {} {} {} {:?} ({})",
+                "extension settings: {} {} {} {:?} ({})",
                 entry.extension,
                 entry.schema,
                 entry.key,
@@ -330,7 +328,7 @@ pub fn run_at_session_start() {
     if done.len() != before {
         if let Err(e) = save(&path, &done) {
             eprintln!(
-                "tuna-shell-gtk: extension settings: {}: {e}",
+                "extension settings: {}: {e}",
                 path.display()
             );
         }

@@ -201,6 +201,20 @@ set_key org.tuna.shell.quick-settings auto-brightness true
 check "with the option on, it has a menu" shows 'Open brightness menu'
 agent click "Open brightness menu" >/dev/null
 check "which has the switch" shows 'Automatic Screen Brightness'
+sleep 1
+# How much white there is on the screen.
+white() {
+    agent screenshot "$bins/shot.png" >/dev/null
+    "$python" -c 'import sys; from PIL import Image
+print(sum(Image.open(sys.argv[1]).convert("L").histogram()[235:]))' "$bins/shot.png"
+}
+before=$(white)
+shaped() { [ "$(white)" -ge $((before + 12)) ]; }
+plain() { [ "$(white)" -lt $((before + 12)) ]; }
+set_key org.gnome.desktop.a11y.interface show-status-shapes true
+check "a switch has a shape for who can't tell its colours apart" shaped
+set_key org.gnome.desktop.a11y.interface show-status-shapes false
+check "and only then" plain
 agent click "Automatic Screen Brightness" >/dev/null
 check "that sets what the settings daemon follows" is_set $power ambient-enabled true
 echo "light 0" >&9

@@ -35,6 +35,7 @@ mod shared {
     pub mod dock_outputs;
     pub mod end_session;
     pub mod events;
+    pub mod extension_restore;
     /// The host of extensions, whose checks are in here and in `crates/extension`.
     pub mod extensions {
         pub mod crash_guard;
@@ -83,6 +84,7 @@ mod shared {
     pub mod run_completion;
     pub mod screencast_recorder;
     pub mod screensaver;
+    pub mod screenshot_request;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
     pub mod screenshot_selection;
@@ -126,18 +128,19 @@ use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     battery_gauge_rules, blur_my_shell, blur_state, brightness, brightness_service, bus_names,
     caffeine, captive_portal, client_grants, clipboard_rules, cloud_state, compass_windows,
-    consent, default_agent, dock_outputs, end_session, events, extensions, folders, gradia,
-    hotplug_sniffer, i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward,
-    kbd_backlight, keybindings, launcher_entries, layout_mode, layout_tour, live_settings,
-    location, lock_curtain_rules, logic, magnifier_sync, malcontent, malcontent_usage,
-    monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram, pad_osd_dbus, printers,
-    privacy, privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
-    screenshot_screens, screenshot_selection, share_service, shell_callers, shell_dbus,
-    shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_choices, strip_focus_mode,
-    strip_minimap_layout, strip_position, strip_view, switcheroo, system_actions, thunderbolt,
-    tray_identity, tray_switch, uninstall, updates, user_switch, weather, welcome_offers,
-    welcome_rules, wellbeing, window_attention, workspace_names, ws_grid, wwan,
+    consent, default_agent, dock_outputs, end_session, events, extension_restore, extensions,
+    folders, gradia, hotplug_sniffer, i18n, ibus_lookup, idle_lock, input_aid_rules,
+    introspect_forward, kbd_backlight, keybindings, launcher_entries, layout_mode, layout_tour,
+    live_settings, location, lock_curtain_rules, logic, magnifier_sync, malcontent,
+    malcontent_usage, monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram,
+    pad_osd_dbus, printers, privacy, privacy_enforcer, privacy_portal, providers, quick_layout,
+    remote_access_rules, removable_media, rfkill, run_completion, screencast_recorder, screensaver,
+    screenshot_request, screenshot_rules, screenshot_screens, screenshot_selection, share_service,
+    shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store,
+    strip_choices, strip_focus_mode, strip_minimap_layout, strip_position, strip_view, switcheroo,
+    system_actions, thunderbolt, tray_identity, tray_switch, uninstall, updates, user_switch,
+    weather, welcome_offers, welcome_rules, wellbeing, window_attention, workspace_names, ws_grid,
+    wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -156,6 +159,7 @@ mod clipboard;
 mod clipboard_menu;
 mod clock;
 mod cloud_drives;
+mod color_picker;
 mod commands;
 mod compass;
 mod core;
@@ -226,6 +230,18 @@ mod lock_swipe;
 #[cfg(test)]
 mod lock_tests;
 mod matrix_setup;
+/// What `screenshot_request` opens for an app that asked for a picture.
+mod screenshot_ui {
+    use crate::screenshot_request::Done;
+
+    pub struct ScreenshotUi(pub Box<dyn Fn(Done)>);
+
+    impl ScreenshotUi {
+        pub fn open_for_request(&self, done: Done) {
+            (self.0)(done);
+        }
+    }
+}
 /// What `screencast_recorder`, and the tests of `user_switch`, ask of the GTK
 /// shell's `lockdown.rs`.
 mod lockdown {
@@ -316,6 +332,7 @@ mod prompts;
 mod read_aloud;
 mod recording;
 mod removal;
+mod resize_popup;
 mod restart;
 mod results;
 mod screen_time;

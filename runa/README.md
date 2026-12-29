@@ -65,6 +65,7 @@ runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; need
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/controls target/debug runa/target/debug/runa-tuna    # quick settings, with stand-ins for their services
 runa/defaults target/debug runa/target/debug/runa-tuna    # with what Ohio switches on for everybody
+runa/wallpaper target/debug runa/target/debug/runa-tuna  # the wallpaper's menu, blur of the bar and the dash
 runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do
 runa/aids target/debug runa/target/debug/runa-tuna        # hover click, keyboard aids, sensors, the gauge, an IBus engine
 runa/marks target/debug runa/target/debug/runa-tuna target/debug       # what extensions hear and mark, and their window
@@ -84,6 +85,7 @@ runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and
 runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches
 runa/parent target/debug runa/target/debug/runa-tuna      # the time a parent allows, and tries to get past it
 runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout, the offer of its tour, the coding agent's key
+runa/requests target/debug runa/target/debug/runa-tuna   # pictures and colours of the screen for apps, through GNOME's portal
 runa/screenshot-windows target/debug runa/target/debug/runa-tuna # the screenshot tool's Window mode lists the open windows
 runa/tours target/debug runa/target/debug/runa-tuna       # each step of the tours, with keys and the pointer
 runa/welcome target/debug runa/target/debug/runa-tuna     # what a new user is offered, and what comes of it
