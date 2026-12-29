@@ -1854,6 +1854,12 @@ fn revert_just_ended(
     was_reverting && !overview_motion.reverting()
 }
 
+/// Which overview surfaces are showing: the search field and the app grid.
+struct OverviewShown {
+    search: bool,
+    app_grid: bool,
+}
+
 /// Post-render revert-completion republish shared between [`Runtime::tick`]
 /// and unit tests: when a 750 ms drag revert ends during the render step,
 /// recompute readiness, republish overview previews and window-drag state into
@@ -1862,8 +1868,7 @@ fn republish_after_overview_revert_into(
     was_reverting: bool,
     control: &mut ControlHub,
     overview_motion: &crate::overview::OverviewMotion,
-    overview_search: bool,
-    overview_app_grid: bool,
+    shown: OverviewShown,
     build_base: impl FnOnce() -> crate::overview::OverviewLayout,
     dragged: Option<(u64, Point<f64, Logical>)>,
     pointer: Point<f64, Logical>,
@@ -1874,8 +1879,8 @@ fn republish_after_overview_revert_into(
     publish_overview_previews_when_ready(
         control,
         overview_motion,
-        overview_search,
-        overview_app_grid,
+        shown.search,
+        shown.app_grid,
         build_base,
         dragged,
         pointer,
@@ -9811,8 +9816,10 @@ impl Runtime {
                 overview_was_reverting,
                 &mut self.control,
                 &self.overview_motion,
-                self.overview_search,
-                self.overview_app_grid,
+                OverviewShown {
+                    search: self.overview_search,
+                    app_grid: self.overview_app_grid,
+                },
                 || {
                     overview_base_for(
                         &self.state,
@@ -17806,8 +17813,10 @@ mod overview_revert_publish_tests {
                 was_reverting,
                 &mut hub,
                 &motion,
-                false,
-                false,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
                 || unreachable!("749 ms step must not rebuild overview base"),
                 None,
                 over_two,
@@ -17844,8 +17853,10 @@ mod overview_revert_publish_tests {
                 was_reverting,
                 &mut hub,
                 &motion,
-                false,
-                false,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
                 || base.clone(),
                 None,
                 over_two,
@@ -17877,8 +17888,10 @@ mod overview_revert_publish_tests {
                 was_reverting,
                 &mut hub,
                 &motion,
-                false,
-                false,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
                 || unreachable!("settled step must not rebuild overview base"),
                 None,
                 over_two,
