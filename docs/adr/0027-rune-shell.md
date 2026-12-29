@@ -71,7 +71,10 @@ What was open at the switch:
   password dialogs to real logins, which the owner approved in the
   [2026-12-29 sign-off](0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29).
   The security reviews before it were an agent's;
-- frame times and CPU time on real hardware against the GTK shell's.
+- speed in the overview. On a Radeon 8060S on 2026-12-25 Runa took about half as
+  much CPU time again as the GTK shell, and 4.4 to 6.7 % of its frames came late
+  against 0.6 % ([measurements](../spec/runa/gpu.md#result)). It used less
+  memory. So the last condition below is met for memory only.
 
 ### The conditions set on 2026-12-24
 
