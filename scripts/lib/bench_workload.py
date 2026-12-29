@@ -35,6 +35,11 @@ Phases (docs/benchmarks.md has the rationale):
   typing    --type-seconds of typing into a maximised GTK text editor
   spinner   --spinner-seconds with one small window that redraws a text
             spinner ten times a second, as a terminal spinner does
+  scroll    --paint-seconds with a fullscreen window that scrolls, a new
+            frame for every frame callback
+  repaint   the same, every pixel changing instead
+  small_damage
+            the same, only a 60x60 patch changing (the control)
   idle2     --idle-seconds of nothing again
 
 Writes into --out: summary.json, samples.csv (one row a second) and
@@ -44,11 +49,15 @@ import argparse
 import fcntl
 import itertools
 import json
+import math
+import mmap
 import os
 import pwd
 import re
+import select
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -60,7 +69,8 @@ from pathlib import Path
 PAGE = os.sysconf("SC_PAGE_SIZE")
 HZ = os.sysconf("SC_CLK_TCK")
 CLOCK_MONOTONIC = 1
-PHASES = ("idle1", "overview", "windows", "appgrid", "typing", "spinner", "idle2")
+PAINT_PHASES = ("scroll", "repaint", "small_damage")
+PHASES = ("idle1", "overview", "windows", "appgrid", "typing", "spinner", *PAINT_PHASES, "idle2")
 
 # ---------------------------------------------------------------- uinput ---
 
@@ -781,6 +791,9 @@ class Apps:
         self.marks = self.dir / "marks"
         self.marks.mkdir()
         os.chown(self.marks, uid, -1)
+        self.paint_script = self.dir / "bench_paint.py"
+        shutil.copyfile(__file__, self.paint_script)
+        self.paint_script.chmod(0o644)
         self.units = []
         env = session_environment(user)
         self.setenv = [f"--setenv={k}={env[k]}" for k in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR",
@@ -792,8 +805,10 @@ class Apps:
         unit = f"tuna-bench-{mode}-{tag}"
         marker = self.marks / f"{mode}-{tag}"
         user_systemctl(self.user, "reset-failed", unit + ".service", check=False)
+        args = ([str(self.paint_script), "--client", mode, str(marker)] if mode in PAINT_PHASES
+                else [str(self.script), mode, str(tag), str(marker)])
         run(["systemd-run", "--user", "-M", f"{self.user}@", "--collect", "--quiet", f"--unit={unit}",
-             *self.setenv, "/usr/bin/python3", str(self.script), mode, str(tag), str(marker)])
+             *self.setenv, "/usr/bin/python3", *args])
         self.units.append(unit)
         return marker
 
@@ -821,6 +836,231 @@ class Apps:
     def close(self):
         self.stop()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------- paint client ---
+# A Wayland client of its own, on wl_shm, for the scroll, repaint and
+# small_damage phases: unlike a toolkit, it says exactly what it damaged, and
+# it sees when each frame callback arrives.
+
+PATCH = 60
+# Close greys: a whole screen flashing between far colours is a seizure hazard.
+GREYS = tuple(bytes((v, v, v, 0xFF)) for v in (0x60, 0x62, 0x64, 0x66))
+SCROLL_STEP, SCROLL_ROW, SCROLL_PERIOD = 8, 24, 384
+
+
+def wl_string(text):
+    raw = text.encode() + b"\0"
+    return struct.pack("<I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
+
+
+def scroll_page(width, height):
+    """Lines of "text" (blocks of differing lengths), one period taller than
+    the window, so any offset below the period is a slice of it."""
+    light, dark = b"\xe0\xe0\xe0\xff", b"\x30\x30\x30\xff"
+    blank = light * width
+    lines = []
+    for n in range(SCROLL_PERIOD // SCROLL_ROW):
+        word = dark * (20 + n * 13 % 60) + light * 12
+        used = width * (40 + n * 37 % 55) // 100
+        line = (word * (used * 4 // len(word) + 1))[:used * 4]
+        lines.append(line + light * (width - used))
+    return b"".join(lines[y % SCROLL_PERIOD // SCROLL_ROW] if y % SCROLL_ROW < 14 else blank
+                    for y in range(height + SCROLL_PERIOD))
+
+
+class PaintClient:
+    """One fullscreen window that commits a frame, waits for its frame
+    callback, and commits the next, until .stop is set."""
+
+    def __init__(self, mode):
+        path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), os.environ.get("WAYLAND_DISPLAY") or "wayland-0")
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(path)
+        self.mode, self.stop = mode, False
+        self.ids = itertools.count(2)  # 1 is wl_display
+        self.handlers = {1: self.on_display}
+        self.inbox = b""
+        self.globals = {}
+        self.size, self.fullscreen, self.configured = (1280, 720), False, False
+        self.buffers = []  # [wl_buffer, offset, free, full frame still to damage]
+        self.memory, self.drawn_size = None, None
+
+    def new(self, handler=None):
+        oid = next(self.ids)
+        self.handlers[oid] = handler
+        return oid
+
+    def send(self, oid, opcode, payload=b"", fds=()):
+        msg = struct.pack("<II", oid, (8 + len(payload)) << 16 | opcode) + payload
+        if fds:
+            socket.send_fds(self.sock, [msg], list(fds))
+        else:
+            self.sock.sendall(msg)
+
+    def dispatch(self):
+        if not select.select([self.sock], [], [], 0.2)[0]:
+            return
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise ConnectionError("the compositor closed the connection")
+        self.inbox += chunk
+        while len(self.inbox) >= 8:
+            oid, head = struct.unpack_from("<II", self.inbox)
+            if len(self.inbox) < head >> 16:
+                break
+            body, self.inbox = self.inbox[8:head >> 16], self.inbox[head >> 16:]
+            handler = self.handlers.get(oid)
+            if handler:
+                handler(head & 0xFFFF, body)
+
+    def on_display(self, opcode, body):
+        if opcode == 0:  # error
+            raise RuntimeError(f"wl_display error: {body[12:].split(bytes(1))[0].decode(errors='replace')}")
+
+    def on_global(self, opcode, body):
+        if opcode == 0:
+            name, length = struct.unpack_from("<II", body)
+            version, = struct.unpack_from("<I", body, len(body) - 4)
+            self.globals[body[8:7 + length].decode()] = (name, version)
+
+    def on_toplevel(self, opcode, body):
+        if opcode == 0:  # configure: width, height, states
+            width, height, length = struct.unpack_from("<iiI", body)
+            self.fullscreen = 2 in struct.unpack_from(f"<{length // 4}I", body, 12)
+            if width > 0 and height > 0:
+                self.size = (width, height)
+        elif opcode == 1:  # close
+            self.stop = True
+
+    def bind(self, registry, interface, version, handler=None):
+        name, offered = self.globals[interface]
+        oid = self.new(handler)
+        self.send(registry, 0, struct.pack("<I", name) + wl_string(interface)
+                  + struct.pack("<II", min(version, offered), oid))
+        return oid
+
+    def setup(self):
+        registry, done = self.new(self.on_global), []
+        self.send(1, 1, struct.pack("<I", registry))
+        self.send(1, 0, struct.pack("<I", self.new(lambda *_: done.append(True))))
+        while not done and not self.stop:
+            self.dispatch()
+        compositor = self.bind(registry, "wl_compositor", 4)  # 4 has damage_buffer
+        self.shm = self.bind(registry, "wl_shm", 1)
+        wm = self.bind(registry, "xdg_wm_base", 1)
+        self.handlers[wm] = lambda op, body: self.send(wm, 3, body) if op == 0 else None  # ping, pong
+        self.surface = self.new()
+        self.send(compositor, 0, struct.pack("<I", self.surface))
+
+        def on_xdg_surface(opcode, body):
+            self.send(xdg, 4, body)  # ack_configure
+            self.configured = True
+
+        xdg = self.new(on_xdg_surface)
+        self.send(wm, 2, struct.pack("<II", xdg, self.surface))
+        toplevel = self.new(self.on_toplevel)
+        self.send(xdg, 1, struct.pack("<I", toplevel))
+        self.send(toplevel, 2, wl_string(f"Bench {self.mode}"))
+        self.send(toplevel, 3, wl_string("org.tuna.Bench.Paint"))
+        self.send(toplevel, 11, struct.pack("<I", 0))  # set_fullscreen
+        self.send(self.surface, 6)  # commit, without a buffer
+        while not self.configured and not self.stop:
+            self.dispatch()
+
+    def allocate(self):
+        """Three buffers of the configured size and the frames drawn into them."""
+        for buf in self.buffers:
+            self.send(buf[0], 0)  # destroy
+        if self.memory:
+            self.memory.close()
+        width, height = self.drawn_size = self.size
+        stride = width * 4
+        self.frame_bytes = stride * height
+        fd = os.memfd_create("tuna-bench-paint")
+        os.ftruncate(fd, 3 * self.frame_bytes)
+        self.memory = mmap.mmap(fd, 3 * self.frame_bytes)
+        pool = self.new()
+        self.send(self.shm, 0, struct.pack("<Ii", pool, 3 * self.frame_bytes), fds=[fd])
+        os.close(fd)
+        self.buffers = []
+        for i in range(3):
+            buf = [self.new(), i * self.frame_bytes, True, True]
+            self.handlers[buf[0]] = lambda op, _body, b=buf: b.__setitem__(2, True)  # release
+            self.send(pool, 0, struct.pack("<IiiiiI", buf[0], buf[1], width, height, stride, 1))  # XRGB8888
+            self.buffers.append(buf)
+        self.send(pool, 1)  # destroy; the buffers keep the memory
+        if self.mode == "scroll":
+            self.page = memoryview(scroll_page(width, height))
+        elif self.mode == "repaint":
+            self.frames = [grey * (width * height) for grey in GREYS]
+        else:
+            for buf in self.buffers:
+                self.memory[buf[1]:buf[1] + self.frame_bytes] = GREYS[0] * (width * height)
+
+    def draw(self, buf, n):
+        """Paint frame N into BUF: the damaged rectangle, in buffer pixels."""
+        width, height = self.drawn_size
+        offset = buf[1]
+        if self.mode == "scroll":
+            start = n * SCROLL_STEP % SCROLL_PERIOD * width * 4
+            self.memory[offset:offset + self.frame_bytes] = self.page[start:start + self.frame_bytes]
+        elif self.mode == "repaint":
+            self.memory[offset:offset + self.frame_bytes] = self.frames[n % len(self.frames)]
+        else:
+            x, y = (width - PATCH) // 2, (height - PATCH) // 2
+            row = GREYS[1 + n % 3] * PATCH
+            for line in range(y, y + PATCH):
+                at = offset + (line * width + x) * 4
+                self.memory[at:at + len(row)] = row
+            return x, y, PATCH, PATCH
+        return 0, 0, width, height
+
+    def paint(self, updates, first=lambda: None):
+        """Commit frames until stopped, appending [commit, callback] times
+        (CLOCK_MONOTONIC, microseconds) to UPDATES."""
+        for n in itertools.count():
+            if self.drawn_size != self.size:
+                self.allocate()
+            while not self.stop and not any(b[2] for b in self.buffers):
+                self.dispatch()
+            if self.stop:
+                return
+            buf = next(b for b in self.buffers if b[2])
+            damage = self.draw(buf, n)
+            if buf[3] and n == 0:
+                damage = (0, 0, *self.drawn_size)
+            buf[2] = buf[3] = False
+            done = []
+            callback = self.new(lambda *_: done.append(monotonic_us()))
+            self.send(self.surface, 1, struct.pack("<Iii", buf[0], 0, 0))  # attach
+            self.send(self.surface, 9, struct.pack("<iiii", *damage))  # damage_buffer
+            self.send(self.surface, 3, struct.pack("<I", callback))  # frame
+            committed = monotonic_us()
+            self.send(self.surface, 6)  # commit
+            while not done and not self.stop:
+                self.dispatch()
+            if done:
+                del self.handlers[callback]
+                updates.append([committed, done[0]])
+                if len(updates) == 1:
+                    first()
+
+
+def paint_client(mode, marker):
+    """Run as the session user (bench_workload.py --client MODE MARKER):
+    MARKER appears after the first frame callback, and MARKER.json is written
+    on SIGTERM."""
+    client = PaintClient(mode)
+    signal.signal(signal.SIGTERM, lambda *_: setattr(client, "stop", True))
+    updates = []
+    try:
+        client.setup()
+        client.paint(updates, lambda: Path(marker).write_text("mapped\n"))
+    finally:
+        Path(marker + ".json").write_text(json.dumps(
+            {"size": list(client.size), "fullscreen": client.fullscreen, "updates": updates}))
+    return 0
 
 
 # ---------------------------------------------------------------- phases ---
@@ -1051,6 +1291,43 @@ def phase_spinner(ctx):
     return {"seconds": ctx.args.spinner_seconds, "mapped": mapped}
 
 
+def paint_stats(updates, start_us, end_us, cpu_s):
+    """The figures of the [commit, callback] pairs acknowledged in the window:
+    CPU_S is the desktop's CPU time over that same window."""
+    latencies = sorted(done - commit for commit, done in updates if start_us <= done <= end_us)
+    n = len(latencies)
+    return {"updates": n,
+            "updates_per_s": round(n / ((end_us - start_us) / 1e6), 2),
+            "frame_callback_p95_ms": round(latencies[math.ceil(0.95 * n) - 1] / 1000, 2) if n else None,
+            "desktop_cpu_ms_per_update": round(cpu_s * 1000 / n, 3) if n else None}
+
+
+def phase_paint(ctx):
+    """scroll, repaint and small_damage: the client runs for the whole phase,
+    and only what it and the desktop did between two snapshots counts."""
+    marker = ctx.apps.start(ctx.phase, 0)
+    unit = f"tuna-bench-{ctx.phase}-0"
+    deadline = time.monotonic() + 20
+    while not ctx.apps.mapped(marker) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    time.sleep(2.0)  # past the fullscreen animation
+    ctx.sampler.load_started()
+    a = ctx.sampler.snapshot()
+    time.sleep(ctx.args.paint_seconds)
+    b = ctx.sampler.snapshot()
+    mapped = ctx.apps.mapped(marker) and ctx.apps.running(unit)
+    shot(ctx.phase)
+    ctx.apps.stop(unit)  # returns once the client has written its figures
+    try:
+        result = json.loads(read(f"{marker}.json"))
+    except ValueError:
+        result = {"updates": []}
+    seconds = (b["t"] - a["t"]) / 1e6
+    cpu_s = group_delta(a, b, "desktop", seconds)["cpu_s"]
+    return {"seconds": ctx.args.paint_seconds, "mapped": mapped, "size": result.get("size"),
+            "fullscreen": result.get("fullscreen"), **paint_stats(result["updates"], a["t"], b["t"], cpu_s)}
+
+
 def overview_active(ctx):
     """org.gnome.Shell's OverviewActive where the shell has it (GNOME
     Shell; Tuna does not export it), else None."""
@@ -1159,7 +1436,7 @@ def compositor_version():
 
 PHASE_FN = {"idle1": phase_idle, "overview": phase_overview, "windows": phase_windows,
             "appgrid": phase_appgrid, "typing": phase_typing,
-            "spinner": phase_spinner, "idle2": phase_idle,
+            "spinner": phase_spinner, **dict.fromkeys(PAINT_PHASES, phase_paint), "idle2": phase_idle,
             # Not in PHASES: overview_blur_off runs it.
             "overview-noblur": phase_overview}
 
@@ -1318,6 +1595,8 @@ def run_phase(ctx, sampler, name):
 
 
 def main():
+    if sys.argv[1:2] == ["--client"]:
+        return paint_client(*sys.argv[2:4])
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--user", required=True)
     p.add_argument("--out", required=True, type=Path)
@@ -1329,6 +1608,8 @@ def main():
     p.add_argument("--appgrid-cycles", type=int, default=5)
     p.add_argument("--type-seconds", type=float, default=60)
     p.add_argument("--spinner-seconds", type=float, default=60)
+    p.add_argument("--paint-seconds", type=float, default=30,
+                   help="measured length of each of scroll, repaint and small_damage")
     p.add_argument("--settle-seconds", type=float, default=120,
                    help="fixed wait after the desktop is ready, before idle1")
     p.add_argument("--settle-quiet-max", type=float, default=180,

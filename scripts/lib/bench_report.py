@@ -23,7 +23,8 @@ import statistics
 import sys
 from pathlib import Path
 
-PHASES = ("idle1", "overview", "windows", "appgrid", "typing", "spinner", "idle2")
+PAINT_PHASES = ("scroll", "repaint", "small_damage")
+PHASES = ("idle1", "overview", "windows", "appgrid", "typing", "spinner", *PAINT_PHASES, "idle2")
 IDLE = ("idle1", "idle2")
 # Watts are noisy: a rise counts above both of these.
 WATTS_TOLERANCE, WATTS_FLOOR = 0.10, 0.1
@@ -129,6 +130,8 @@ def invalid(s, p, what):
         return "screensaver on"
     if p == "spinner" and (ph.get("workload") or {}).get("mapped") is not True:
         return "spinner window not mapped"
+    if p in PAINT_PHASES and (ph.get("workload") or {}).get("mapped") is not True:
+        return "client window not mapped"
     if what == "battery watts" and (s.get("checks") or {}).get("on_ac_at_start"):
         return "on AC power"
     return None
@@ -288,6 +291,25 @@ def main():
     for v in variants:
         rows.append([NAMES.get(v, v)] + [metric(v, ("phase:" + p, "desktop", "wakeups_per_s"), 0) for p in PHASES])
     out += ["", "Desktop wakeups/s in every phase:", "", table(["Desktop"] + list(PHASES), rows)]
+
+    if any(get(s, ("phase:" + p, "workload", "updates_per_s")) is not None
+           for v in variants for s in runs[v] for p in PAINT_PHASES):
+        out += ["", "## Scrolling and repaint", "",
+                "A fullscreen wl_shm client that commits its next frame on each frame callback. Updates are "
+                "acknowledged frames; latency is commit to frame callback; CPU is the desktop's over the same window. "
+                "Runs whose window did not map or whose screen blanked are left out.", ""]
+        rows = []
+        for v in variants:
+            for p in PAINT_PHASES:
+                row = [NAMES.get(v, v), p]
+                for key, digits in (("updates_per_s", 1), ("frame_callback_p95_ms", 1),
+                                    ("desktop_cpu_ms_per_update", 2)):
+                    st = stat(usable(runs[v], p, key, ("workload", key))[0])
+                    agg.setdefault(v, {})[f"phase:{p}.workload.{key}"] = st
+                    row.append(fmt(st, digits))
+                rows.append(row)
+        out.append(table(["Desktop", "Phase", "Updates/s", "Frame callback p95 ms", "Desktop CPU ms per update"],
+                         rows))
 
     # Presented frames (page flips, kernel tracepoint), the same count for
     # every desktop: over-rendering shows as more flips per transition.

@@ -6,9 +6,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -339,6 +342,164 @@ class PowerStates(unittest.TestCase):
         for path in (HERE.parents[1] / ".github/workflows/bench-vs-gnome.yml", HERE.parent / "himachal-bench.sh"):
             text = path.read_text()
             self.assertEqual(text.count("--type-seconds"), text.count("--spinner-seconds"), path.name)
+            self.assertEqual(text.count("--type-seconds"), text.count("--paint-seconds"), path.name)
+
+
+class FakeCompositor(threading.Thread):
+    """The server side of what the paint client uses. It answers each commit
+    with a release and a frame callback, and keeps what was committed."""
+
+    def __init__(self, path, size=(320, 200), commits=5):
+        super().__init__(daemon=True)
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(path))
+        self.listener.listen(1)
+        self.size, self.want = size, commits
+        self.fullscreen, self.damage, self.done = False, [], threading.Event()
+
+    def run(self):
+        conn, _ = self.listener.accept()
+        ids, buf, fds = {1: "wl_display"}, b"", []
+        frame = attached = damage = None
+        configured = False
+
+        def send(oid, opcode, payload=b""):
+            conn.sendall(struct.pack("<II", oid, (8 + len(payload)) << 16 | opcode) + payload)
+
+        while True:
+            chunk, got, *_ = socket.recv_fds(conn, 65536, 8)
+            fds += got
+            if not chunk:
+                break
+            buf += chunk
+            while len(buf) >= 8:
+                oid, head = struct.unpack_from("<II", buf)
+                if len(buf) < head >> 16:
+                    break
+                body, buf = buf[8:head >> 16], buf[head >> 16:]
+                kind, op = ids[oid], head & 0xFFFF
+                new = struct.unpack_from("<I", body)[0] if len(body) >= 4 else 0
+                if kind == "wl_display":
+                    ids[new] = "wl_registry" if op == 1 else "wl_callback"
+                    if op == 1:
+                        for name, iface in enumerate(("wl_compositor", "wl_shm", "xdg_wm_base"), 1):
+                            send(new, 0, struct.pack("<I", name) + wl.wl_string(iface) + struct.pack("<I", 4))
+                    else:
+                        send(new, 0, struct.pack("<I", 0))
+                elif kind == "wl_registry":
+                    length = struct.unpack_from("<I", body, 4)[0]
+                    ids[struct.unpack_from("<I", body, len(body) - 4)[0]] = body[8:7 + length].decode()
+                elif kind == "wl_compositor":
+                    ids[new] = "wl_surface"
+                elif kind == "xdg_wm_base" and op == 2:
+                    ids[new], xdg = "xdg_surface", new
+                elif kind == "xdg_surface" and op == 1:
+                    ids[new], top = "xdg_toplevel", new
+                elif kind == "xdg_toplevel" and op == 11:
+                    self.fullscreen = True
+                elif kind == "wl_shm":
+                    ids[new] = "wl_shm_pool"
+                elif kind == "wl_shm_pool" and op == 0:
+                    ids[new] = "wl_buffer"
+                elif kind == "wl_surface" and op == 1:
+                    attached = new
+                elif kind == "wl_surface" and op == 3:
+                    frame, ids[new] = new, "wl_callback"
+                elif kind == "wl_surface" and op == 9:
+                    damage = struct.unpack("<iiii", body)
+                elif kind == "wl_surface" and op == 6:
+                    if not configured:
+                        configured = True
+                        send(top, 0, struct.pack("<iiII", *self.size, 4, 2))
+                        send(xdg, 0, struct.pack("<I", 1))
+                    elif len(self.damage) < self.want:
+                        self.damage.append(damage)
+                        send(attached, 0)
+                        send(frame, 0, struct.pack("<I", 0))
+                    else:
+                        self.done.set()
+        conn.close()
+        for fd in fds:
+            os.close(fd)
+
+
+class Paint(unittest.TestCase):
+    def client(self, mode):
+        with tempfile.TemporaryDirectory() as d:
+            server = FakeCompositor(Path(d) / "wayland-9")
+            server.start()
+            marker = Path(d) / "mark"
+            env = {**os.environ, "XDG_RUNTIME_DIR": d, "WAYLAND_DISPLAY": "wayland-9"}
+            proc = subprocess.Popen([sys.executable, str(HERE / "bench_workload.py"), "--client", mode,
+                                     str(marker)], env=env)
+            try:
+                self.assertTrue(server.done.wait(20), "no commits")
+                self.assertTrue(marker.exists())
+                proc.terminate()
+                self.assertEqual(proc.wait(20), 0)
+            finally:
+                proc.kill()
+                proc.wait()
+                server.join(20)
+                server.listener.close()
+            return server, json.loads(Path(f"{marker}.json").read_text())
+
+    def test_client_is_fullscreen_and_damages_what_it_changes(self):
+        for mode, damage in (("scroll", (0, 0, 320, 200)), ("repaint", (0, 0, 320, 200)),
+                             ("small_damage", (130, 70, 60, 60))):
+            with self.subTest(mode):
+                server, result = self.client(mode)
+                self.assertTrue(server.fullscreen)
+                # The first frame is the whole new window.
+                self.assertEqual(server.damage, [(0, 0, 320, 200)] + [damage] * 4)
+                self.assertEqual(result["size"], [320, 200])
+                self.assertTrue(result["fullscreen"])
+                self.assertEqual(len(result["updates"]), 5)
+                self.assertTrue(all(done >= commit for commit, done in result["updates"]))
+
+    def test_figures_count_only_the_window(self):
+        # 20 acknowledged updates in 2 s with latencies of 1..20 ms, and one
+        # on each side of the window.
+        updates = [[1_000_000 + i * 50_000, 1_000_000 + i * 50_000 + (i + 1) * 1000] for i in range(20)]
+        updates += [[0, 900_000], [3_000_000, 3_500_000]]
+        out = wl.paint_stats(updates, 1_000_000, 3_000_000, 0.5)
+        self.assertEqual(out, {"updates": 20, "updates_per_s": 10.0, "frame_callback_p95_ms": 19.0,
+                               "desktop_cpu_ms_per_update": 25.0})
+        self.assertEqual(wl.paint_stats([], 0, 1_000_000, 0.5),
+                         {"updates": 0, "updates_per_s": 0.0, "frame_callback_p95_ms": None,
+                          "desktop_cpu_ms_per_update": None})
+
+    def test_phase_takes_cpu_and_updates_from_the_same_window(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / "m"
+            write(Path(f"{marker}.json"), json.dumps({"size": [1920, 1080], "fullscreen": True,
+                                                      "updates": [[1_000_000, 1_016_000]] * 4}))
+            snaps = iter([snap(1_000_000, [proc(1, "tuna-compositor", "desktop", 0)]),
+                          snap(3_000_000, [proc(1, "tuna-compositor", "desktop", wl.HZ)])])
+            stopped = []
+            apps = SimpleNamespace(start=lambda *_: marker, mapped=lambda _m: True, running=lambda _u: True,
+                                   stop=stopped.append)
+            ctx = SimpleNamespace(phase="scroll", apps=apps, args=SimpleNamespace(paint_seconds=0),
+                                  sampler=SimpleNamespace(load_started=lambda: None, snapshot=lambda: next(snaps)))
+            with mock.patch.object(wl, "shot", lambda _name: None), mock.patch.object(wl.time, "sleep"):
+                out = wl.PHASE_FN["scroll"](ctx)
+        self.assertEqual(stopped, ["tuna-bench-scroll-0"])
+        self.assertEqual((out["mapped"], out["updates_per_s"], out["desktop_cpu_ms_per_update"],
+                          out["frame_callback_p95_ms"], out["size"]), (True, 2.0, 250.0, 16.0, [1920, 1080]))
+
+    def test_report_table_leaves_out_a_window_that_did_not_map(self):
+        def run(mapped, rate):
+            return {"label": "ohio", "complete": True, "phases": [
+                {"name": p, "desktop": {}, "system": {},
+                 "workload": {"mapped": mapped, "updates_per_s": rate, "frame_callback_p95_ms": 17.5,
+                              "desktop_cpu_ms_per_update": 8.25}} for p in ("scroll", "repaint", "small_damage")]}
+        with tempfile.TemporaryDirectory() as d:
+            write(Path(d) / "ohio-1/summary.json", json.dumps(run(True, 59.5)))
+            write(Path(d) / "ohio-2/summary.json", json.dumps(run(False, 0.0)))
+            out = subprocess.run([sys.executable, str(HERE / "bench_report.py"), d], capture_output=True,
+                                 text=True, check=True).stdout
+        for name in ("scroll", "repaint", "small_damage"):
+            self.assertIn(f"| Ohio Tuna | {name} | 59.5 | 17.5 | 8.25 |", out)
 
 
 class Regression(unittest.TestCase):
