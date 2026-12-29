@@ -243,8 +243,10 @@ A Quick Settings toggle titled Tailscale, over the LocalAPI
 `/localapi/v0/prefs`, `PATCH /localapi/v0/prefs` with `…Set` keys).
 It does not poll on a short timer as Ohio's patch does: it streams
 `GET /localapi/v0/watch-ipn-bus` and reads the daemon again when a
-notification arrives (bursts make one read, at most one a second), after
-an action, and every 60 s as a safety net. While the daemon is absent or
+notification arrives (bursts make one read, at most one a second, or one
+every 5 s for changes to peers alone), after an action, and every 60 s as a
+safety net. It subscribes with `mask=4112` (no private keys, peer changes),
+which tailscaled 1.104 and later accept; a refusal is logged once. While the daemon is absent or
 the stream fails it reconnects after 1 s, doubling to 60 s. The menu has:
 
 - **Exit Node**: None, the current node, the daemon's suggestion and the
@@ -425,9 +427,12 @@ GNOME Shell extension (`valent@andyholmes.ca`) uses:
     `charging`, `percentage` and `is-present`), `findmyphone.ring`,
     `clipboard.push`, `sftp.browse`, `ping.ping` and `sms.sync`.
 
-It re-reads on Valent's signals, its name coming and going, and the bus's
-`ActivatableServicesChanged` (installing or removing it). Without a signal
-it checks every 5 minutes, for an install that adds no D-Bus service.
+It re-reads on Valent's signals, its name coming and going, and its desktop
+file or icon appearing or disappearing in the data directories (file
+monitors, also for directories that do not exist yet). That is how an install
+or removal shows at once on any bus. The bus's `ActivatableServicesChanged`
+is also followed where the bus sends it (dbus-daemon does, dbus-broker does
+not). It also checks every 5 minutes, for anything neither reports.
 
 The tile:
 

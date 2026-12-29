@@ -60,6 +60,8 @@ pub const POLL: Duration = Duration::from_secs(60);
 const SETTLE: Duration = Duration::from_millis(200);
 /// The least time between two polls the bus asked for.
 const MIN_GAP: Duration = Duration::from_secs(1);
+/// The same for news of peers alone, which a busy tailnet sends all day.
+const PEER_GAP: Duration = Duration::from_secs(5);
 const KEY: &str = "toggle";
 /// Upstream's `icons/tailscale-symbolic.svg`, installed in the
 /// extensions' icon theme (`share/tuna/extensions/icons`).
@@ -944,7 +946,7 @@ enum Job {
     /// Carry out this action, then poll at once.
     Act(Action),
     /// The bus has news: poll soon.
-    Changed,
+    Changed(watch::News),
     /// The loop ended.
     Stop,
 }
@@ -1001,11 +1003,12 @@ pub fn run(ext: Extension, api: &LocalApi, user: &str, desktop: &Desktop) -> io:
     {
         let (socket, jobs, inbox) = (api.socket.clone(), jobs.clone(), inbox.clone());
         std::thread::spawn(move || {
-            watch::watch(&socket, || {
-                if let Some(inbox) = &inbox {
+            watch::watch(&socket, |news| {
+                // Waiting files are never news of peers alone.
+                if let (watch::News::Now, Some(inbox)) = (news, &inbox) {
                     let _ = inbox.send(Wake::Check);
                 }
-                jobs.send(Job::Changed).is_ok()
+                jobs.send(Job::Changed(news)).is_ok()
             })
         });
     }
@@ -1089,7 +1092,13 @@ fn daemon_thread(
                 acted = true;
             }
             // Only ever sooner, so a steady stream cannot put it off.
-            Ok(Job::Changed) => next = next.min((Instant::now() + SETTLE).max(last + MIN_GAP)),
+            Ok(Job::Changed(news)) => {
+                let gap = match news {
+                    watch::News::Now => MIN_GAP,
+                    watch::News::Peers => PEER_GAP,
+                };
+                next = next.min((Instant::now() + SETTLE).max(last + gap));
+            }
             Ok(Job::Stop) => return,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,

@@ -794,6 +794,16 @@ fn bus_localapi(path: &Path, running: Arc<AtomicBool>) -> std::sync::mpsc::Sende
                 let n = conn.read(&mut buf).unwrap_or(0);
                 let head = String::from_utf8_lossy(&buf[..n]).to_string();
                 if head.starts_with("GET /localapi/v0/watch-ipn-bus?") {
+                    // As tailscaled 1.104: two bits are no longer taken.
+                    let mask: u64 = head
+                        .split_once("mask=")
+                        .and_then(|(_, m)| m.split(' ').next()?.parse().ok())
+                        .unwrap_or(0);
+                    if mask & (1 << 8 | 1 << 3) != 0 {
+                        let _ = conn
+                            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+                        return;
+                    }
                     let _ =
                         conn.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
                     let rx = rx.lock().unwrap();
