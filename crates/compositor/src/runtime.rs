@@ -1136,12 +1136,6 @@ mod remote_touch_slot_tests {
     }
 }
 
-struct PendingScreenshotReply {
-    deadline: Duration,
-    reply: std::sync::mpsc::Sender<Option<std::path::PathBuf>>,
-    saved: std::sync::mpsc::Receiver<Option<std::path::PathBuf>>,
-}
-
 enum UnlockEvent {
     Pending,
     Finished(bool),
@@ -1261,7 +1255,7 @@ pub struct Runtime {
     /// keyboard's popups, the login screen's), drawn over the layer they
     /// hang off.
     menu_close: crate::menu_close::MenuClose,
-    screenshot_replies: Vec<PendingScreenshotReply>,
+    screenshot_replies: Vec<crate::screenshot::PendingReply>,
     /// Worker threads (idle watches, Orca, wallpaper, Night Light, IME,
     /// X11 icons, PAM, logind) ping the loop through this (#503).
     wake: crate::wake::Wake,
@@ -2334,7 +2328,7 @@ impl Runtime {
                                 },
                             );
                             if let (Some(deadline), Some(reply)) = (deadline, reply_at_deadline) {
-                                rt.screenshot_replies.push(PendingScreenshotReply {
+                                rt.screenshot_replies.push(crate::screenshot::PendingReply {
                                     deadline,
                                     reply,
                                     saved,
@@ -9778,20 +9772,8 @@ impl Runtime {
         // Locking or disabling animations also ends pending feedback promptly.
         let now = self.animation_clock.now();
         let ended = self.is_locked() || !self.input_settings.motion.allows_fades();
-        let mut index = 0;
-        while index < self.screenshot_replies.len() {
-            if ended || now >= self.screenshot_replies[index].deadline {
-                match self.screenshot_replies[index].saved.try_recv() {
-                    Err(std::sync::mpsc::TryRecvError::Empty) => index += 1,
-                    saved => {
-                        let pending = self.screenshot_replies.swap_remove(index);
-                        let _ = pending.reply.send(saved.ok().flatten());
-                    }
-                }
-            } else {
-                index += 1;
-            }
-        }
+        self.screenshot_replies
+            .retain_mut(|pending| !pending.settle(now, ended));
         let primary = self.state.primary_size();
         self.manager.reconcile_dynamic_workspaces(
             self.overview_drag.is_some(),
