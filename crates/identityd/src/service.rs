@@ -4,6 +4,9 @@
 //! - `WhoAmI() -> a{sv}`: the bound identity. Keys:
 //!   - `user-id` (s), `device-id` (s), `homeserver-url` (s): the Online
 //!     Accounts Matrix account and its identity device;
+//!   - `display-name` (s), `avatar` (s): the account's Matrix profile
+//!     `displayname` and `avatar_url`, or empty strings when the profile is
+//!     unset or the homeserver could not be reached;
 //!   - `p2panda-key` (s): the person's p2panda Ed25519 public key, hex;
 //!   - `binding` (s): the signed binding, canonical JSON (see
 //!     [`crate::binding`]), with this machine's app keys;
@@ -168,6 +171,8 @@ struct Bound {
     backed_up: bool,
     published: bool,
     credentials_valid: bool,
+    display_name: String,
+    avatar: String,
 }
 
 impl Snapshot {
@@ -344,6 +349,8 @@ impl Identity1 {
             ("device-id", Value::from(bound.account.device_id)),
             ("homeserver-url", Value::from(bound.account.homeserver_url)),
             ("p2panda-key", Value::from(bound.key_hex)),
+            ("display-name", Value::from(bound.display_name)),
+            ("avatar", Value::from(bound.avatar)),
             ("binding", Value::from(bound.binding)),
             ("device-signed", Value::from(bound.device_signed)),
             ("device-key", Value::from(bound.device_key)),
@@ -892,6 +899,19 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
             None => false,
         };
 
+        let (display_name, avatar) = match &session {
+            Some(session) => match self.api.profile(session, &account.user_id).await {
+                Ok(profile) => (profile.display_name, profile.avatar_url),
+                Err(error) if error.is_not_found() => (String::new(), String::new()),
+                Err(error) => {
+                    eprintln!("tuna-identityd: Matrix profile: {error}");
+                    retry = true;
+                    (String::new(), String::new())
+                }
+            },
+            None => (String::new(), String::new()),
+        };
+
         Read {
             snapshot: Snapshot::Bound(Bound {
                 key_hex: identity.public().to_hex(),
@@ -903,6 +923,8 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
                 binding: binding.to_json(),
                 credentials_valid: session.is_some(),
                 account,
+                display_name,
+                avatar,
             }),
             retry,
         }
@@ -2002,6 +2024,31 @@ pub(crate) mod tests {
 
     fn machine(server: &MemoryHomeserver, device_id: &str) -> Machine {
         machine_for(server, ALICE, device_id)
+    }
+
+    #[test]
+    fn profile_fields_are_empty_when_the_homeserver_cannot_be_reached() {
+        let server = MemoryHomeserver::default();
+        let machine = machine(&server, "TUNAA");
+        server.state.lock().unwrap().down = true;
+        let shared = Shared {
+            snapshot: Mutex::new(Snapshot::Starting),
+            ready: Event::new(),
+        };
+        let service = Service {
+            connection: &machine.client,
+            store: &machine.store,
+            api: &server,
+            shared: &shared,
+            known_keys: Mutex::default(),
+        };
+        match zbus::block_on(service.read()).snapshot {
+            Snapshot::Bound(bound) => {
+                assert_eq!(bound.display_name, "");
+                assert_eq!(bound.avatar, "");
+            }
+            other => panic!("a homeserver outage should not unbind the identity: {other:?}"),
+        }
     }
 
     #[test]

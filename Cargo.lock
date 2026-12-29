@@ -7909,6 +7909,7 @@ name = "tuna-portal-accounts"
 version = "0.1.0"
 dependencies = [
  "futures-lite",
+ "rustix 1.1.7",
  "zbus",
 ]
 

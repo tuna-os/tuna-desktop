@@ -276,6 +276,29 @@ In a nested session, `scripts/tuna-nested kill-shell --socket <socket>` kills
 that session's shell only; the `pkill` above would also kill the shell of a
 hardware session you are logged into.
 
+To build and hot-patch local changes directly into a live `bootc` or source
+session, use [scripts/tuna-hot-patch](../scripts/tuna-hot-patch):
+
+```sh
+scripts/tuna-hot-patch --dry-run            # print every step without touching /usr
+scripts/tuna-hot-patch shell-gtk schemas    # rebuild, compile schemas, restart your shell
+scripts/tuna-hot-patch compositor           # warns that logout/re-login is required
+```
+
+It selects among `compositor` (`tuna-compositor` and `tuna-session`), `shell-gtk`
+(`tuna-shell-gtk` and `tuna-extensions`), `runa-tuna`, and `schemas` (default:
+`compositor`, `shell-gtk`, `schemas`), runs `bootc usr-overlay` only when `/usr`
+is read-only, runs `glib-compile-schemas /usr/share/glib-2.0/schemas` after
+installing schemas, and notes when a logout/re-login is needed because
+`tuna-compositor` was replaced. For `shell-gtk`, it restarts only the current
+user's `tuna-shell-gtk` (`pkill -u "$USER" -x tuna-shell-gtk`), which spends
+one of the five supervisor restarts and also kills any nested session's
+`tuna-shell-gtk` for the same user (pass `--no-restart` to skip this).
+`runa-tuna` is not restarted automatically because `tuna-shell-gtk` is the only
+shell supervised by default (`TUNA_SHELL_BIN` or `--shell-bin` selects
+`runa-tuna`, and sessions pointed at `runa/target/...` will not pick up
+`/usr/bin/runa-tuna`).
+
 ## Lock screen
 
 The session locks after five minutes without input, on Super+L, on
