@@ -80,17 +80,22 @@ impl State {
         );
         let remotes = chosen.into_iter().map(|info| Remote::new(info, &bus));
         *self.remotes.borrow_mut() = remotes.collect();
+        self.clear();
     }
 
-    /// Asks all programs again. What they found before goes.
-    fn ask(self: &Rc<Self>) {
-        self.asked.replace(gio::Cancellable::new()).cancel();
+    fn clear(&self) {
         if !self.found.borrow().is_empty() {
             *self.found.borrow_mut() = Same::default();
             (self.changed)();
         }
+    }
+
+    /// Asks all programs again. What a program found stays until its new answer or its timeout.
+    fn ask(self: &Rc<Self>) {
+        self.asked.replace(gio::Cancellable::new()).cancel();
         let terms = self.terms.borrow().clone();
         if terms.is_empty() {
+            self.clear();
             return;
         }
         let asked = self.asked.borrow().clone();
@@ -102,7 +107,12 @@ impl State {
                 .trim_end_matches(".desktop")
                 .to_owned();
             remote.search(terms.clone(), &asked, move |results| {
-                if !results.is_empty() && !question.is_cancelled() {
+                if question.is_cancelled() {
+                    return;
+                }
+                if results.is_empty() {
+                    state.replace(program, None);
+                } else {
                     glib::spawn_future_local(state.take(question, program, app, results));
                 }
             });
@@ -141,19 +151,48 @@ impl State {
         if question.is_cancelled() {
             return;
         }
-        let mut found: Vec<Section> = self.found.borrow().to_vec();
-        let before = |s: &Section| matches!(s.program, Program::App(other) if other < program);
-        let at = found.partition_point(before);
         let section = Section {
             program: Program::App(program),
             app,
             icon: None,
             hits,
         };
-        found.insert(at, section);
-        *self.found.borrow_mut() = Same::new(found);
-        (self.changed)();
+        self.replace(program, Some(section));
     }
+
+    fn replace(&self, program: usize, section: Option<Section>) {
+        let found = with_section(&self.found.borrow(), program, section);
+        if let Some(found) = found {
+            *self.found.borrow_mut() = Same::new(found);
+            (self.changed)();
+        }
+    }
+}
+
+/// The sections with program's one replaced or, for `None`, dropped. `None` when nothing differs.
+fn with_section(
+    found: &[Section],
+    program: usize,
+    section: Option<Section>,
+) -> Option<Vec<Section>> {
+    let is_program = |s: &Section| s.program == Program::App(program);
+    let old = found.iter().find(|s| is_program(s));
+    match (old, &section) {
+        (None, None) => return None,
+        (Some(old), Some(new)) if same_hits(&old.hits, &new.hits) => return None,
+        _ => {}
+    }
+    let mut found: Vec<Section> = found.iter().filter(|s| !is_program(s)).cloned().collect();
+    if let Some(section) = section {
+        let before = |s: &Section| matches!(s.program, Program::App(other) if other < program);
+        found.insert(found.partition_point(before), section);
+    }
+    Some(found)
+}
+
+fn same_hits(a: &[Hit], b: &[Hit]) -> bool {
+    let key = |h: &Hit| (h.id.clone(), h.name.clone(), h.about.clone());
+    a.len() == b.len() && a.iter().map(key).eq(b.iter().map(key))
 }
 
 /// What the icon themes or files have of an icon.
@@ -351,4 +390,62 @@ fn result(program: &Program, at: usize, hit: &Hit, selected: bool) -> El {
             s.cmds
                 .send(Cmd::Launcher(Do::Result(program.clone(), id.clone())));
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(program: usize, ids: &[&str]) -> Section {
+        let hit = |id: &&str| Hit {
+            id: id.to_string(),
+            name: id.to_string(),
+            about: None,
+            icon: None,
+        };
+        Section {
+            program: Program::App(program),
+            app: format!("app{program}"),
+            icon: None,
+            hits: ids.iter().map(hit).collect(),
+        }
+    }
+
+    fn programs(found: &[Section]) -> Vec<usize> {
+        let program = |s: &Section| match s.program {
+            Program::App(p) => p,
+            _ => usize::MAX,
+        };
+        found.iter().map(program).collect()
+    }
+
+    #[test]
+    fn inserts_in_program_order() {
+        let found = vec![section(0, &["a"]), section(2, &["c"])];
+        let found = with_section(&found, 1, Some(section(1, &["b"]))).unwrap();
+        assert_eq!(programs(&found), [0, 1, 2]);
+    }
+
+    #[test]
+    fn replaces_only_its_own_section() {
+        let found = vec![section(0, &["a"]), section(1, &["b"])];
+        let found = with_section(&found, 1, Some(section(1, &["b2"]))).unwrap();
+        assert_eq!(programs(&found), [0, 1]);
+        assert_eq!(found[0].hits[0].id, "a");
+        assert_eq!(found[1].hits[0].id, "b2");
+    }
+
+    #[test]
+    fn drops_a_section_on_an_empty_answer() {
+        let found = vec![section(0, &["a"]), section(1, &["b"])];
+        let found = with_section(&found, 0, None).unwrap();
+        assert_eq!(programs(&found), [1]);
+    }
+
+    #[test]
+    fn unchanged_answers_change_nothing() {
+        let found = vec![section(0, &["a"])];
+        assert!(with_section(&found, 0, Some(section(0, &["a"]))).is_none());
+        assert!(with_section(&found, 1, None).is_none());
+    }
 }

@@ -1703,6 +1703,8 @@ fn release(manager: &mut WindowManager, comp: &mut TestCompositor, keycode: u32)
 
 /// Evdev `a`: a bare key proving delivery by who records it.
 const KEY_A: u32 = 30;
+const KEY_TAB: u32 = 15;
+const KEY_ENTER: u32 = 28;
 
 /// Real socket consumers establish positive delivery and the negative control:
 /// the lock owner receives physical input while the original app does not.
@@ -3688,6 +3690,59 @@ fn a_window_gets_the_keyboard_once_the_welcome_dialog_goes() {
     f.manager.reconcile(&mut f.comp.state);
     tap(&mut f, &mut dialog);
     assert_eq!(f.client_a.keys, typed);
+}
+
+/// A window that maps while the modal welcome dialog is up (Initial Setup, the
+/// first app of a session) must not take the keyboard from it (#3584): Tab,
+/// Enter and Escape stay the dialog's, with or without the overview open.
+#[test]
+fn a_window_mapping_over_the_welcome_dialog_leaves_it_the_keyboard() {
+    for overview in [false, true] {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.set_overview_open(overview);
+        let mut dialog = shell_layer(
+            &mut f.comp,
+            WELCOME_NAMESPACE,
+            KeyboardInteractivity::Exclusive,
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        // A third window opens behind the dialog.
+        let opened = open_app(&mut f, Some("org.example.InitialSetup"), false);
+        f.manager.reconcile(&mut f.comp.state);
+        // Escape, Tab and Enter, as the dialog's and the window's clients
+        // see them.
+        for keycode in [ESCAPE_KEYCODE, KEY_TAB, KEY_ENTER] {
+            f.client_a.keys.clear();
+            dialog.2.keys.clear();
+            press(&mut f.manager, &mut f.comp, keycode);
+            release(&mut f.manager, &mut f.comp, keycode);
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+            sync_client(&mut f.comp, &dialog.0, &mut dialog.1, &mut dialog.2);
+            assert_eq!(
+                dialog.2.keys,
+                vec![(keycode, true), (keycode, false)],
+                "key {keycode}, overview: {overview}"
+            );
+            assert!(
+                f.client_a.keys.is_empty(),
+                "key {keycode} leaked to a window, overview: {overview}"
+            );
+        }
+
+        // Once the dialog goes, the window that mapped over it is focused.
+        dialog.4.destroy();
+        dialog.3.destroy();
+        sync_client(&mut f.comp, &dialog.0, &mut dialog.1, &mut dialog.2);
+        f.manager.set_overview_open(false);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.model().focused(), Some(opened.id));
+        f.client_a.keys.clear();
+        press(&mut f.manager, &mut f.comp, KEY_A);
+        release(&mut f.manager, &mut f.comp, KEY_A);
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        assert_eq!(f.client_a.keys, [(KEY_A, true), (KEY_A, false)]);
+    }
 }
 
 /// GNOME's app folder dialog takes Escape and the overview stays: the folder

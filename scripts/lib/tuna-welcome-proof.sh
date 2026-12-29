@@ -8,8 +8,8 @@
 #
 #   G-WELCOME-DIALOG   a fresh session shows "Welcome to <OS>" with Take Tour
 #                      and Skip, records the shell's version, holds the keyboard over the
-#                      overview a login opens (Take Tour focused), and Escape
-#                      is Skip: the overview stays open (#2530)
+#                      overview a login opens (Take Tour focused, Tab moves to
+#                      Skip), and Escape is Skip: the overview stays open (#2530)
 #   G-WELCOME-ONCE     a recorded version is never shown again; a version
 #                      before 40.beta is, and 40.0 is not
 #   G-WELCOME-TOUR     Take Tour starts the Tuna Tour, not an installed
@@ -178,6 +178,13 @@ welcome_proof() {
     [ "$(welcome_key)" = "'51.0'" ] ||
         fail G-WELCOME-DIALOG "the key is $(welcome_key), not the shell's version '51.0'"
     [ ! -e "$tour_marker" ] || fail G-WELCOME-DIALOG "the tour launched before it was asked for"
+    # Tab moves the focus along the two buttons (#3584): the dialog has the
+    # keyboard, not a window that mapped after it.
+    xdotool key Tab
+    a11y_until "$ARTIFACTS/a11y-welcome-tab.json" \
+        'any(.[]; .name == "Skip" and .showing and .focused) and
+            all(.[]; (.name == "Take Tour" and .focused) | not)' 10 ||
+        fail G-WELCOME-DIALOG "Tab did not move the focus from Take Tour to Skip"
     # Escape is the Skip button (addButton key: Clutter.KEY_Escape).
     xdotool key Escape
     welcome_layer_is false || fail G-WELCOME-DIALOG "Escape did not close the dialog"
