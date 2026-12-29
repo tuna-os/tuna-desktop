@@ -826,6 +826,8 @@ class GnomeReferenceRecorder(unittest.TestCase):
             "run-dialog", "run-dialog-close",
             "logout-dialog", "logout-tab", "logout-tab-2", "logout-close",
             "keyring-dialog", "keyring-tab", "keyring-tab-2", "keyring-close",
+            "mouse-off-activities", "mouse-off-window", "mouse-review-on",
+            "mouse-activities", "mouse-window",
             "lock", "lock-prompt", "lock-type", "lock-leave"])
         # The recorder's format: a mark line, then speech-dispatcher's lines.
         log = "".join(f"=== {name}\nspoken {name}\n" for name in steps)
@@ -852,7 +854,8 @@ class GnomeReferenceRecorder(unittest.TestCase):
                               ("'notify-close'", "'run-dialog'"),
                               ("'run-dialog-close'", "'logout-dialog'"),
                               ("'logout-close'", "'keyring-dialog'"),
-                              ("'keyring-close'", "'lock'")):
+                              ("'keyring-close'", "openProbe('Gamma')"),
+                              ("'mouse-window'", "'lock'")):
             between = session[session.index(before):session.index(after)]
             self.assertIn("await showDesktop();", between, f"{before} to {after}")
 
@@ -870,6 +873,18 @@ class GnomeReferenceRecorder(unittest.TestCase):
                         source.index("print('GREF orca done')"))
         self.assertGreater(source.index("throw keyringError", start),
                            source.index("await step('lock-leave'"))
+
+    def test_mouse_review_is_recorded_off_then_on_with_one_reload(self):
+        source = (ROOT / "tests/gnome-reference/orca.js").read_text()
+        steps = self.steps()
+        on = steps.index("mouse-review-on")
+        self.assertEqual(steps[on - 2:on], ["mouse-off-activities", "mouse-off-window"])
+        self.assertEqual(steps[on + 1:on + 3], ["mouse-activities", "mouse-window"])
+        # Orca 50.3 does not survive a second SIGHUP.
+        self.assertEqual(source.count("kill -HUP"), 1)
+        lock = source.index("await step('lock-leave'")
+        self.assertGreater(source.index("throw mouseError"), lock)
+        self.assertLess(source.index("throw mouseError"), source.index("print('GREF orca done')"))
 
     def test_the_calendar_steps_reach_days_whatever_the_weekday(self):
         # A model of the focus order in gnome-shell 51.2's calendar.js. Tab

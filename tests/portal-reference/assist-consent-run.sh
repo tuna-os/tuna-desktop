@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# G-ASSIST-CONSENT and G-ASSIST-VIEW (ADR 0028 steps 3 and 4b-ii, #1825):
-# attended help asks the installed portal for the screen only after Allow, sends
-# it to the helper only after the grant, and every ending withdraws it.
+# G-ASSIST-CONSENT, G-ASSIST-VIEW and G-ASSIST-CONTROL-CONSENT (ADR 0028 steps 3
+# and 4b-ii, ADR 0030 step 2b, #1825): attended help asks the installed portal
+# for the screen only after Allow and for control only after AnswerControl, and
+# every ending withdraws both.
 if [ "$(id -u)" -eq 0 ]; then
     # tuna-assisted listens only on a local network. The container has none
     # (--network=none), so it gets a veth pair of its own, as
