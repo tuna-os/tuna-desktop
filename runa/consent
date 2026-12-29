@@ -56,8 +56,12 @@ owned() { has true agent run gdbus call --session --dest org.freedesktop.DBus \
 check "the portal is there" owned org.tunaos.portal.Accounts
 check "the shell offers its dialog" owned org.tuna.Shell.Access
 
+# Allow and Deny count once the question has been there for a second.
+seen() { sleep 1.5; }
+
 # ask APP: a sandboxed app asks for the identity; its outcome is in APP.log.
 ask() {
+    : >"$dir/$1.log"
     printf '[Application]\nname=%s\n' "$1" >"$dir/$1.info"
     local binds=() entry
     for entry in /*; do
@@ -101,7 +105,16 @@ agent key Escape >/dev/null
 check "Escape refuses" refused "$app"
 check "and closes it" hides "$title"
 ask "$app"
+check "but not again at once" refused "$app"
+hides "$title" || fail "an escaped app is quiet for a while"
+sleep 10
+ask "$app"
 check "without remembering it" shows "$title"
+agent key Return >/dev/null
+sleep 0.5
+shows "$title" || fail "an Enter as it appears decides nothing"
+echo "ok: an Enter as it appears decides nothing"
+seen
 agent key Return >/dev/null
 check "Enter is Deny" refused "$app"
 ask "$app"
@@ -111,6 +124,7 @@ hides "$title" || fail "a refused app isn't asked again"
 other=org.example.Other
 ask "$other"
 check "an app that isn't installed goes by its id" shows "Allow $other to access your account?"
+seen
 agent click button:Allow >/dev/null
 check "Allow gives the identity" allowed "$other"
 ! grep -q AccessDialog "$dir/stubs.txt" || fail "the GTK dialog was never asked"

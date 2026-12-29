@@ -183,7 +183,13 @@ fn asker(s: &Session, asker: &Asker) -> El {
         ),
     };
     let name = app.map(|a| shell::line(a.name.clone(), shell::bold()));
-    let id = shell::line(asker.id.clone(), shell::small(400.0)).color(shell::tint(0.7));
+    // All of it, however long: it is what an app can't choose as it likes.
+    let id = text(asker.id.clone())
+        .font(shell::small(400.0))
+        .color(shell::tint(0.7))
+        .align(Align::Center)
+        .w_full()
+        .wrap();
     col()
         .w_full()
         .mt(18.0)

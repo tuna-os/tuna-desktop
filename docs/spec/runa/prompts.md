@@ -149,7 +149,8 @@ Runa serves the standard `org.freedesktop.impl.portal.Access` under its own name
 | 1. The portal believes only a connection that the genuine compositor names as its shell's and that runs an installed, root-owned shell; else it asks the GTK backend | `G-ACCOUNTS-SHELL-SPOOF`, `runa/consent` |
 | 2. Only the owner of `org.tunaos.portal.Accounts` may ask | `runa/consent` |
 | 3. Enter denies and the portal remembers it. Escape, the lock screen and a text too long to show refuse without remembering | `access.rs`'s tests, `runa/consent` |
-| 4. One question shows at a time, four at most wait, and the next comes after a pause so that a double click can't answer it | `access.rs`'s tests |
+| 4. Allow and Deny count only after a question has been seen for a second. Every answer is followed by a pause, also for a question that comes later | `access.rs`'s tests, `runa/consent` |
+| 5. After Escape an app isn't asked about for 10 s, after three in a row for 10 minutes. One question shows at a time and four at most wait | `access.rs`'s tests, `runa/consent` |
 
 The title and text are the portal's, so another question needs no change here. The buttons are
 always Deny and Allow. Under the text is the app's icon, name and id.

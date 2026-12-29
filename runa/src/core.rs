@@ -3162,8 +3162,14 @@ fn show_dialogs(c: &mut Core) {
             // The title has the id, as the GTK dialog needs; here the name and the id are
             // under it.
             dialog.title = dialog.title.replace(&id, &app.name);
+        } else if let Some((start, _)) = id.char_indices().nth(64) {
+            // All of it is under the title.
+            dialog.title = dialog.title.replace(&id, &format!("{}…", &id[..start]));
         }
         c.session.asker = Some(Asker { app, id });
+    }
+    if let Some(prompts) = prompts {
+        prompts.access_on_screen(c.session.asker.is_some());
     }
     c.session.delete_data = None;
     if free
