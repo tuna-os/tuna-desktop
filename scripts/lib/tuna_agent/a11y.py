@@ -7,6 +7,14 @@ lives.
 """
 from .errors import AgentError
 
+SHELL_APPS = ("tuna-shell", "runa-tuna")
+
+
+def is_app(name, app):
+    """`app` names part of an accessible app's name; "shell" is either shell."""
+    return app.lower() in name.lower() or app == "shell" and name.startswith(SHELL_APPS)
+
+
 A = "org.a11y.atspi."
 ROOT_BUS, ROOT_PATH = "org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root"
 STATES = {1: "active", 4: "checked", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded",
@@ -177,7 +185,7 @@ class Tree:
                 node.extents = tuple(extents[0]) if extents else None
                 node.interfaces = {i.rsplit(".", 1)[-1] for i in interfaces[0]} if interfaces else set()
                 node.app = node if node.role == "application" else node.parent and node.parent.app
-                if node.role == "application" and only and only.lower() not in node.name.lower():
+                if node.role == "application" and only and not is_app(node.name, only):
                     continue
                 if node.depth >= 2 and "showing" not in node.states or node.depth > MAX_DEPTH:
                     continue

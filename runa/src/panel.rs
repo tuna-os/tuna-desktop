@@ -668,7 +668,11 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     if s.locked {
         return el();
     }
-    let activities = bar_button("activities", &tr("Activities"), 12.0, s.overview)
+    let mut activities = bar_button("activities", &tr("Activities"), 12.0, s.overview);
+    if s.strip.stacked {
+        activities = activities.pr(0.0);
+    }
+    let activities = activities
         .checked(s.overview)
         .on_layout(Panel::activities_moved)
         .on_wheel(|_: &mut Panel, _, _| true)
@@ -677,7 +681,9 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             p.cmds.send(Cmd::ToggleOverview);
         })
         .child(match s.strip.stacked {
-            true => el().size(crate::ws_grid::GUTTER as f32, 8.0).a11y_hidden(),
+            true => el()
+                .size(crate::ws_rows::GUTTER_IN_ACTIVITIES, 8.0)
+                .a11y_hidden(),
             false => p.dots.view(s.workspaces.len()),
         })
         .child(
