@@ -1,0 +1,49 @@
+name: Measure the push battery
+
+# Read-only report on what the full push battery on main costs and catches
+# (#3672). Run by hand: docs/ci-runners.md, "Measuring the push battery".
+on:
+  workflow_dispatch:
+    inputs:
+      since:
+        description: First day, YYYY-MM-DD (empty for the last 7 days)
+        type: string
+        default: ''
+      until:
+        description: Last day, YYYY-MM-DD (empty for today)
+        type: string
+        default: ''
+
+# Two passes at once would share one hourly API request budget.
+concurrency:
+  group: push-battery-report
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report the push battery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SINCE: ${{ inputs.since }}
+          UNTIL: ${{ inputs.until }}
+        run: |
+          python3 scripts/tuna-push-battery-report --since="$SINCE" --until="$UNTIL" --out "$RUNNER_TEMP/push-battery-report"
+          cat "$RUNNER_TEMP/push-battery-report/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: push-battery-report
+          path: ${{ runner.temp }}/push-battery-report/
+          if-no-files-found: error
+          retention-days: 90

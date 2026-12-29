@@ -580,6 +580,27 @@ To see what past reruns recovered, run the workflow with its `report` input
 `2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
 [Why ci-gate looked flaky](testing/ci-lanes.md#why-ci-gate-looked-flaky).
 
+## Measuring the push battery
+
+[`scripts/tuna-push-battery-report`](../scripts/tuna-push-battery-report)
+reports, for push runs of `ci` on main, the runner-minutes of full and light
+runs and, for each job that failed in a full run, whether it was already red in
+the previous full run, failed or passed in the `merge_group` or `pull_request`
+runs of the commits covered since then, or did not run there
+([#3672](https://github.com/tuna-os/tuna-desktop/issues/3672)). Only the last
+two of those, passed and not run, count as caught by the push battery alone.
+Missing data is listed as incomplete, never counted as a pass. It only reads
+the API.
+
+[`push-battery-report.yml`](../.github/workflows/push-battery-report.yml) runs
+it on demand, by default for the last 7 days. The report goes to the run
+summary and the `push-battery-report` artifact.
+
+```sh
+gh workflow run push-battery-report.yml --ref main
+gh workflow run push-battery-report.yml --ref main -f since=2026-12-22 -f until=2026-12-28
+```
+
 ## Measuring evidence uploads
 
 [`scripts/ci-evidence-measure`](../scripts/ci-evidence-measure) compares `ci`

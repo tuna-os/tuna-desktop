@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""tuna-push-battery-report — what the full push battery on main catches (#3672).
+
+Usage:
+  scripts/tuna-push-battery-report --since YYYY-MM-DD --until YYYY-MM-DD --out DIR
+
+Read-only: every request is a `gh api` GET. Writes DIR/report.md and
+DIR/report.json. docs/ci-runners.md, "Measuring the push battery".
+"""
+import argparse
+import datetime
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+FULL_JOBS = 20  # select-lanes in ci.yml: more jobs than this not skipped is full
+LOOKBACK_DAYS = 3  # how far before --since to look for the previous full run
+# These only repeat other jobs' verdicts, under another name on a pull request.
+AGGREGATES = {"ci-gate", "pr-gate", "proof-lanes"}
+FAILED = {"failure", "timed_out"}
+STANDING = "already failing in the previous full run"
+BEFORE_MERGE = "failed before merge"
+PASSED = "passed before merge"
+NOT_RUN = "not run before merge"
+UNKNOWN = "unknown (incomplete data)"
+CLASSES = (STANDING, BEFORE_MERGE, PASSED, NOT_RUN, UNKNOWN)
+
+
+class ApiError(Exception):
+    pass
+
+
+def gh_api(path):
+    done = subprocess.run(["gh", "api", "--method", "GET", path], capture_output=True, text=True)
+    if done.returncode:
+        raise ApiError(done.stderr.strip() or f"gh api exited {done.returncode}")
+    return json.loads(done.stdout)
+
+
+def date_range(since, until):
+    """Both ends inclusive; empty means the 7 days ending today (UTC)."""
+    end = datetime.date.fromisoformat(until) if until else datetime.datetime.now(datetime.timezone.utc).date()
+    start = datetime.date.fromisoformat(since) if since else end - datetime.timedelta(days=6)
+    return start.isoformat(), end.isoformat()
+
+
+def is_full(jobs):
+    return sum(job["conclusion"] != "skipped" for job in jobs) > FULL_JOBS
+
+
+def job_minutes(job):
+    """Minutes of a job; None when it ran and its times are missing."""
+    if job["conclusion"] == "skipped":
+        return 0.0
+    if not job.get("started_at") or not job.get("completed_at"):
+        return None
+    start, end = (datetime.datetime.fromisoformat(job[key].replace("Z", "+00:00"))
+                  for key in ("started_at", "completed_at"))
+    return max(0.0, (end - start).total_seconds() / 60)
+
+
+class Reader:
+    """Paginated reads, each made once. A spent rate limit ends all of them."""
+
+    def __init__(self, api, repo):
+        self.api, self.prefix, self.cache, self.limited = api, f"repos/{repo}/", {}, None
+
+    def get(self, path):
+        if self.limited:
+            raise ApiError(self.limited)
+        try:
+            return self.api(self.prefix + path)
+        except ApiError as error:
+            if "rate limit" in str(error).lower():
+                self.limited = str(error)
+            raise
+
+    def pages(self, path, key=None):
+        """All items of a list, and the total the API claims (or None)."""
+        if path not in self.cache:
+            items, page = [], 1
+            while True:
+                body = self.get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+                batch = body[key] if key else body
+                items += batch
+                if len(batch) < 100:
+                    break
+                page += 1
+            total = (body.get("total_count", body.get("total_commits"))) if key else None
+            self.cache[path] = items, total
+        return self.cache[path]
+
+    def jobs(self, run_id):
+        return self.pages(f"actions/runs/{run_id}/jobs", "jobs")[0]
+
+
+def covered_commits(reader, base, head):
+    """Commits of main after BASE up to HEAD, along first parents, oldest first."""
+    commits, total = reader.pages(f"compare/{base}...{head}", "commits")
+    by_sha = {commit["sha"]: commit for commit in commits}
+    chain, sha = [], head
+    while sha != base:
+        if sha not in by_sha or (total is not None and len(commits) < total):
+            raise ApiError(f"compare {base}...{head} does not reach the previous full run")
+        chain.append(sha)
+        sha = by_sha[sha]["parents"][0]["sha"]
+    return chain[::-1]
+
+
+def before_merge_jobs(reader, sha, incomplete):
+    """Jobs of the merge_group and pull_request runs of one main commit, and
+    whether all of them could be read."""
+    jobs, complete, heads = [], True, [("merge_group", sha)]
+    try:
+        pulls = reader.pages(f"commits/{sha}/pulls")[0]
+        heads += [("pull_request", pull["head"]["sha"]) for pull in pulls if pull.get("merged_at")]
+    except ApiError as error:
+        complete = False
+        incomplete.add(f"pull request of {sha}: {error}")
+    for event, head in heads:
+        try:
+            runs, total = reader.pages(
+                f"actions/workflows/ci.yml/runs?head_sha={head}&event={event}", "workflow_runs")
+            if total is not None and len(runs) < total:
+                raise ApiError("the run list is truncated")
+            for run in runs:
+                jobs += reader.jobs(run["id"])
+        except ApiError as error:
+            complete = False
+            incomplete.add(f"{event} runs of {head}: {error}")
+    return jobs, complete
+
+
+def classify(name, previous, covered, evidence):
+    """One failed job of a full run. PREVIOUS maps the last full run's jobs to
+    conclusions, or is None; EVIDENCE is before_merge_jobs() per covered commit."""
+    if previous is None:
+        return UNKNOWN
+    if previous.get(name) in FAILED:
+        return STANDING
+    # A job the previous run did not finish may have been red already.
+    if name in previous and previous[name] != "success":
+        return UNKNOWN
+    if not covered:
+        return UNKNOWN
+    results = [({job["conclusion"] for job in jobs if job["name"] == name}, complete)
+               for jobs, complete in evidence]
+    if any(conclusions & FAILED for conclusions, _ in results):
+        return BEFORE_MERGE
+    if not all(complete for _, complete in results):
+        return UNKNOWN
+    return PASSED if all("success" in conclusions for conclusions, _ in results) else NOT_RUN
+
+
+def collect(api, repo, since, until):
+    reader, incomplete = Reader(api, repo), set()
+    first = (datetime.date.fromisoformat(since) - datetime.timedelta(days=LOOKBACK_DAYS)).isoformat()
+    runs, total = reader.pages(
+        f"actions/workflows/ci.yml/runs?event=push&branch=main&created={first}..{until}", "workflow_runs")
+    if total is not None and len(runs) < total:
+        incomplete.add(f"only {len(runs)} of {total} push runs are listed; use a shorter range")
+    runs = sorted(runs, key=lambda run: (run["created_at"], run["run_number"]))
+    in_range = [run for run in runs if run["created_at"][:10] >= since]
+
+    previous = None  # (head sha, {job: conclusion}) of the last full run
+    for run in reversed([run for run in runs if run["created_at"][:10] < since]):
+        try:
+            jobs = reader.jobs(run["id"])
+        except ApiError as error:
+            incomplete.add(f"jobs of {run['html_url']}: {error}")
+            break
+        if is_full(jobs):
+            previous = run["head_sha"], {job["name"]: job["conclusion"] for job in jobs}
+            break
+
+    full_runs, light_runs, by_job, catches = [], [], {}, []
+    counts = dict.fromkeys(CLASSES, 0)
+    for run in in_range:
+        url = run["html_url"]
+        if run["status"] != "completed":
+            incomplete.add(f"{url} has not completed; it is not counted")
+            previous = None
+            continue
+        try:
+            jobs = reader.jobs(run["id"])
+        except ApiError as error:
+            incomplete.add(f"jobs of {url}: {error}")
+            previous = None
+            continue
+        if run.get("run_attempt", 1) > 1:
+            incomplete.add(f"{url} was re-run: only the latest attempt's minutes and failures are counted")
+        kind = "full" if is_full(jobs) else "light"
+        minutes = 0.0
+        for job in jobs:
+            spent = job_minutes(job)
+            if spent is None:
+                incomplete.add(f"{url}: job {job['name']} has no times")
+            elif job["conclusion"] != "skipped":
+                minutes += spent
+                by_job.setdefault(job["name"], {"full": 0.0, "light": 0.0})[kind] += spent
+        entry = {"id": run["id"], "url": url, "head_sha": run["head_sha"], "minutes": round(minutes, 1)}
+        if kind == "light":
+            light_runs.append(entry)
+            continue
+        failed = sorted({job["name"] for job in jobs if job["conclusion"] in FAILED} - AGGREGATES)
+        covered, evidence = [], []
+        if previous is None:
+            incomplete.add(f"{url}: no known previous full run")
+        else:
+            try:
+                covered = covered_commits(reader, previous[0], run["head_sha"])
+            except ApiError as error:
+                incomplete.add(f"commits covered by {url}: {error}")
+        # Only a failure that is not a standing red needs the runs before merge.
+        if previous and any(previous[1].get(name, "success") == "success" for name in failed):
+            evidence = [before_merge_jobs(reader, sha, incomplete) for sha in covered]
+        entry.update(covered_commits=covered, failed_jobs=[])
+        for name in failed:
+            found = classify(name, previous and previous[1], covered, evidence)
+            counts[found] += 1
+            entry["failed_jobs"].append({"job": name, "classification": found})
+            if found in (PASSED, NOT_RUN):
+                catches.append({"job": name, "classification": found, "url": url, "covered_commits": covered})
+        full_runs.append(entry)
+        previous = run["head_sha"], {job["name"]: job["conclusion"] for job in jobs}
+
+    return {"since": since, "until": until, "full_runs": full_runs, "light_runs": light_runs,
+            "minutes_by_job": {name: {kind: round(value, 1) for kind, value in spent.items()}
+                               for name, spent in sorted(by_job.items())},
+            "counts": counts, "push_only_catches": catches, "incomplete": sorted(incomplete)}
+
+
+def markdown(report):
+    totals = {kind: sum(run["minutes"] for run in report[f"{kind}_runs"]) for kind in ("full", "light")}
+    lines = [f"# Push battery on main, {report['since']} to {report['until']}", ""]
+    if report["incomplete"]:
+        lines += ["**The data is incomplete**: the numbers below miss what is listed at the end.", ""]
+    lines += [f"- {len(report[f'{kind}_runs'])} {kind} runs, {totals[kind]:.1f} runner-minutes"
+              for kind in totals]
+    lines += [f"- New failures caught only by the push battery: {len(report['push_only_catches'])}", "",
+              "A standing red is matched by job name, not by cause. Aggregate jobs "
+              f"({', '.join(sorted(AGGREGATES))}) are not classified.", "",
+              "| Failed job in a full run | Count |", "| --- | ---: |"]
+    lines += [f"| {name} | {count} |" for name, count in report["counts"].items()]
+    lines += ["", "## Caught only by the push battery", ""]
+    for catch in report["push_only_catches"]:
+        commits = ", ".join(sha[:9] for sha in catch["covered_commits"])
+        lines.append(f"- `{catch['job']}` ({catch['classification']}): {catch['url']}, covering {commits}")
+    lines += ["", "## Full runs", "", "| Run | Minutes | Failed jobs |", "| --- | ---: | --- |"]
+    for run in report["full_runs"]:
+        failed = "; ".join(f"{job['job']}: {job['classification']}" for job in run["failed_jobs"])
+        lines.append(f"| {run['url']} | {run['minutes']:.1f} | {failed or 'none'} |")
+    lines += ["", "## Runner-minutes by job", "", "| Job | Full runs | Light runs |", "| --- | ---: | ---: |"]
+    lines += [f"| {name} | {spent['full']:.1f} | {spent['light']:.1f} |"
+              for name, spent in sorted(report["minutes_by_job"].items(),
+                                        key=lambda item: -sum(item[1].values()))]
+    if report["incomplete"]:
+        lines += ["", "## Incomplete data", ""] + [f"- {note}" for note in report["incomplete"]]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--since", default="", help="first day, YYYY-MM-DD (default: 6 days before --until)")
+    parser.add_argument("--until", default="", help="last day, YYYY-MM-DD (default: today, UTC)")
+    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "tuna-os/tuna-desktop"))
+    parser.add_argument("--out", required=True, type=Path, help="output directory")
+    args = parser.parse_args(argv)
+    report = collect(gh_api, args.repo, *date_range(args.since, args.until))
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    (args.out / "report.md").write_text(markdown(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
