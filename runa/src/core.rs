@@ -3888,9 +3888,9 @@ fn screenshot(core: &Shared, shot: Shot) {
         && !locked
         && !matches!(shot, Shot::Close | Shot::Copied)
     {
-        if let Shot::Record(area, pointer) = shot {
+        if let Shot::Record(area, pointer, microphone) = shot {
             refresh(core);
-            return record(core, area, pointer);
+            return record(core, area, pointer, microphone);
         }
         hold(core);
         let core = core.clone();
@@ -3902,12 +3902,24 @@ fn screenshot(core: &Shared, shot: Shot) {
 }
 
 /// Records a part of the desktop, unless the session is locked first.
-fn record(core: &Shared, area: Area, pointer: bool) {
+fn record(core: &Shared, area: Area, pointer: bool, microphone: bool) {
     let recording = core.borrow().recording.clone();
     if let Some(recording) = recording {
+        recording.set_microphone(microphone.then(chosen_microphone));
         let core = core.clone();
         recording.begin(area, pointer, move || locked(&core.borrow()) == Some(false));
     }
+}
+
+/// The source GNOME Settings' Screenshot page or the GTK shell's tool chose, empty for the default.
+fn chosen_microphone() -> String {
+    settings("org.tuna.shell.screenshot")
+        .filter(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key("microphone-device"))
+        })
+        .map(|s| s.string("microphone-device").into())
+        .unwrap_or_default()
 }
 
 /// Keeps the keyboard for the clipboard, but not for long.

@@ -72,6 +72,7 @@ enum Binding {
     Capture,
     Mode(Mode),
     Pointer,
+    Microphone,
     Reset,
     /// Between pictures and recordings.
     Record,
@@ -101,6 +102,7 @@ fn binding(key: &KeyEvent) -> Option<Binding> {
             "c" => Binding::Mode(Mode::Screen),
             "w" => Binding::Mode(Mode::Window),
             "p" => Binding::Pointer,
+            "m" => Binding::Microphone,
             "r" => Binding::Reset,
             "v" => Binding::Record,
             _ => return None,
@@ -125,6 +127,8 @@ struct Look {
     /// The pointer is in the picture or the recording. Stays from one time to the next, as in
     /// GNOME.
     pointer: bool,
+    /// A recording has the microphone's sound. Stays, as in the GTK shell.
+    microphone: bool,
 }
 
 /// The tool on the primary monitor, which has the keyboard.
@@ -265,6 +269,13 @@ impl Tool {
         self.tell();
     }
 
+    fn microphone(&mut self) {
+        if self.look.record {
+            self.look.microphone = !self.look.microphone;
+            self.tell();
+        }
+    }
+
     #[cfg(test)]
     pub fn records(&self) -> bool {
         self.look.record
@@ -307,7 +318,7 @@ impl Tool {
             let chosen =
                 recording::chosen(area, primary, screen(self.look.chosen).unwrap_or(primary));
             if let Some(area) = chosen {
-                self.ask(Shot::Record(area, self.look.pointer));
+                self.ask(Shot::Record(area, self.look.pointer, self.look.microphone));
             }
             return;
         }
@@ -407,6 +418,7 @@ impl Tool {
             Binding::Mode(mode) => self.mode(mode),
             Binding::Record => self.record(!self.look.record),
             Binding::Pointer => self.pointer(),
+            Binding::Microphone => self.microphone(),
             Binding::Reset => {
                 let (w, h) = self.size();
                 let area = initial_selection(w, h);
@@ -563,7 +575,7 @@ fn type_button(t: &Tool, (mode, key, label, icon): (Mode, &str, &str, &str)) -> 
     };
     let missing = t.look.record && mode == Mode::Window;
     let e = button(&format!("take-{key}"), label)
-        .a11y_selected(on)
+        .checked(on)
         .size(TYPE.0, TYPE.1)
         .gap(6.0)
         .radius(14.0)
@@ -588,7 +600,7 @@ fn panel(t: &Tool) -> El {
             Color::WHITE
         };
         let e = button(key, label)
-            .a11y_selected(on)
+            .checked(on)
             .size(40.0, 28.0)
             .radius(14.0)
             .fill(Color::WHITE.alpha(if on { 1.0 } else { 0.0 }))
@@ -639,29 +651,39 @@ fn panel(t: &Tool) -> El {
         .border(4.0, Color::WHITE)
         .child(el().size(32.0, 32.0).radius(16.0).fill(fill))
         .on_press(|t: &mut Tool| t.capture());
-    let pointer = button("show-pointer", &tr("Show Pointer"))
-        .a11y_selected(t.look.pointer)
-        .size(40.0, 40.0)
-        .radius(20.0)
-        .fill(match (t.look.pointer, shell::glass().screenshot) {
-            (true, _) => Color::srgb(0x414148),
-            (false, Some(_)) => Color::TRANSPARENT,
-            (false, None) => dark,
-        })
-        .child(symbolic(
-            "screenshot-ui-show-pointer-symbolic",
-            16.0,
-            Color::WHITE,
-        ))
-        .on_press(|t: &mut Tool| t.pointer());
-    let pointer = shell::outlined_if(t.look.pointer, pointer);
+    let round = |key: &str, label: &str, icon: &str, on: bool| {
+        let e = button(key, label)
+            .checked(on)
+            .size(40.0, 40.0)
+            .radius(20.0)
+            .fill(match (on, shell::glass().screenshot) {
+                (true, _) => Color::srgb(0x414148),
+                (false, Some(_)) => Color::TRANSPARENT,
+                (false, None) => dark,
+            })
+            .child(symbolic(icon, 16.0, Color::WHITE));
+        shell::outlined_if(on, e)
+    };
+    let pointer = round(
+        "show-pointer",
+        &tr("Show Pointer"),
+        "screenshot-ui-show-pointer-symbolic",
+        t.look.pointer,
+    )
+    .on_press(|t: &mut Tool| t.pointer());
     let side = |part: El| row().grow(1.0).w(0.0).items_center().child(part);
-    let end = row()
-        .grow(1.0)
-        .w(0.0)
-        .items_center()
-        .justify_end()
-        .child(pointer);
+    let mut end = row().grow(1.0).w(0.0).gap(6.0).items_center().justify_end();
+    if recording {
+        let microphone = round(
+            "record-microphone",
+            "Record Microphone",
+            "audio-input-microphone-symbolic",
+            t.look.microphone,
+        )
+        .on_press(|t: &mut Tool| t.microphone());
+        end = end.child(microphone);
+    }
+    let end = end.child(pointer);
     let bottom = row()
         .w_full()
         .grow(1.0)

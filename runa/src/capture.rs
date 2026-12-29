@@ -110,8 +110,9 @@ pub enum Shot {
     Area(usize, Rect, (f64, f64), bool),
     Screen(usize, bool),
     Window(usize),
-    /// Records this part of the desktop, with the pointer or without.
-    Record(Area, bool),
+    /// Records this part of the desktop, with the pointer or without, and with the microphone or
+    /// without.
+    Record(Area, bool, bool),
 }
 
 /// What there is to say about a screenshot.
