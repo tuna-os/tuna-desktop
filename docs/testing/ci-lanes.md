@@ -8,7 +8,10 @@ Part of [running tests locally](../testing.md).
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)); a `core_apps_only` or `sound_gates_only`
+[Merge queue](#merge-queue)), except that a push within 3 hours of a full push
+run is light (`check` and `gtk-shell-smoke` only;
+[`CI_PUSH_BATTERY_WINDOW_HOURS`](../ci-runners.md#proof-lanes-in-the-merge-group-ci_proof_lanes_at)
+sets the hours); a `core_apps_only` or `sound_gates_only`
 dispatch (below) does not.
 `select-lanes` and `check` always run, except that the nightly
 (05:07 UTC) skips `check` and every proof lane when a push,

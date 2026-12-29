@@ -1334,7 +1334,10 @@ on every push. The repository variable `CI_PROOF_LANES_AT` moves them:
 | `main` | `check` + `gtk-shell-smoke` | `check` + `gtk-shell-smoke` | every lane |
 
 A push to `main` runs every lane at most once in 3 hours; the nightly covers the
-rest.
+rest. The repository variable `CI_PUSH_BATTERY_WINDOW_HOURS` changes that
+window: a whole number of hours up to 999, where `0` runs every lane on every
+push. Unset, or any other value, means 3. Delete the variable to return to the
+default; no workflow change is needed.
 
 Drafts and lower pull requests in a stack run `check` alone in both modes.
 
@@ -1357,7 +1360,7 @@ return to per-push proof lanes; no workflow change is needed.
 `main` is in use since 2026-12-22. No ruleset requires `proof-lanes`, so in the
 merge group a red lane did not stop a merge, but each group held about 30 jobs
 on the shared runners. What it costs: a broken lane shows on `main` up to 3
-hours later, and the run covers several merges. If `proof-lanes` becomes a
+hours (the window above) later, and the run covers several merges. If `proof-lanes` becomes a
 required check, set the variable back to `merge_group` first.
 
 Turn it on with `gh variable set CI_PROOF_LANES_AT --body main` (or
