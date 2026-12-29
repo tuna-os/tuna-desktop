@@ -575,7 +575,7 @@ fn type_button(t: &Tool, (mode, key, label, icon): (Mode, &str, &str, &str)) -> 
     };
     let missing = t.look.record && mode == Mode::Window;
     let e = button(&format!("take-{key}"), label)
-        .a11y_selected(on)
+        .checked(on)
         .size(TYPE.0, TYPE.1)
         .gap(6.0)
         .radius(14.0)
@@ -600,7 +600,7 @@ fn panel(t: &Tool) -> El {
             Color::WHITE
         };
         let e = button(key, label)
-            .a11y_selected(on)
+            .checked(on)
             .size(40.0, 28.0)
             .radius(14.0)
             .fill(Color::WHITE.alpha(if on { 1.0 } else { 0.0 }))
@@ -653,7 +653,7 @@ fn panel(t: &Tool) -> El {
         .on_press(|t: &mut Tool| t.capture());
     let round = |key: &str, label: &str, icon: &str, on: bool| {
         let e = button(key, label)
-            .a11y_selected(on)
+            .checked(on)
             .size(40.0, 40.0)
             .radius(20.0)
             .fill(match (on, shell::glass().screenshot) {
