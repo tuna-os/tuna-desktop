@@ -59,19 +59,23 @@
 //!   homeserver with this machine's local entries and rewrites the field at
 //!   once (`published` true; refuses if the merged total exceeds
 //!   [`crate::binding::MAX_APP_KEYS`]); publishing is never turned on by
-//!   this. Only the installed Accounts portal may call it, after the
+//!   this. The same app on two machines has two keys, and the field holds
+//!   only the one published last. Only the installed Accounts portal may call it, after the
 //!   person's consent: the sender must own `org.tunaos.portal.Accounts`
 //!   and run that root-owned executable. Fails with `…Error.AccessDenied`,
 //!   `…Error.NoAccount`, `…Error.RestoreNeeded` or `…Error.Failed`; after an
-//!   error nothing was added.
+//!   error nothing was stored here (if only the local write failed, the
+//!   profile field may already hold the key, until `RemoveAppKey`).
 //! - `RemoveAppKey(s app_id) -> b removed`: takes `app_id`'s key out of
 //!   the active account's stored entries on this machine (preserving other
 //!   Matrix accounts' stored entries) and, when published, republishes the
 //!   profile field with any other valid cross-signed machine's app keys
 //!   merged and `app_id` excluded; withdraws the app's stored `app-key`
 //!   `"yes"` grant once no Matrix account on this machine still holds an
-//!   entry for `app_id`. Any host process may call it. After
-//!   `…Error.Failed` the key is still there.
+//!   entry for `app_id`. Any host process may call it. The grant is withdrawn
+//!   first, so a permission store that fails leaves everything as it was.
+//!   After `…Error.Failed` the key is still stored here; when the grant was
+//!   already withdrawn, the next refresh finishes the removal.
 //! - `ListAppKeys() -> a(sst)`: the bound account's app keys on this
 //!   machine as (app ID, key, creation time).
 //! - `ResolveKey(s p2panda_key) -> (s user_id, b verified)`: resolves a
@@ -727,8 +731,15 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
     /// Reads the account and the keys again, and says `Changed` if the
     /// answer differs. Returns whether to try again later.
     async fn refresh(&self) -> bool {
-        let reconcile_retry = self.reconcile_permissions().await;
-        let Read { snapshot, retry } = self.read().await;
+        // Read once: each read asks Online Accounts for an access token.
+        let account = self.account().await;
+        let reconcile_retry = match &account {
+            Ok(Some((account, session))) => {
+                self.reconcile_permissions(account, session.as_ref()).await
+            }
+            _ => false,
+        };
+        let Read { snapshot, retry } = self.read(account).await;
         let retry = retry || reconcile_retry;
         if let Snapshot::Failed(reason) = &snapshot {
             eprintln!("tuna-identityd: {reason}");
@@ -788,12 +799,15 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         Ok(Some((account, session)))
     }
 
-    async fn read(&self) -> Read {
+    async fn read(
+        &self,
+        account: Result<Option<(MatrixAccount, Option<Session>)>, String>,
+    ) -> Read {
         let failed = |reason: String, retry: bool| Read {
             snapshot: Snapshot::Failed(reason),
             retry,
         };
-        let (account, session) = match self.account().await {
+        let (account, session) = match account {
             Ok(Some(found)) => found,
             Ok(None) => {
                 return Read {
@@ -1190,6 +1204,12 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         let before = entries.len();
         entries.retain(|entry| entry.user_id != account.user_id || entry.app_id != app_id);
         let mut removed = entries.len() != before;
+        // Before the homeserver is touched: a store that fails then leaves
+        // everything as it was, and the app cannot put the key back without
+        // asking.
+        if should_forget_app_key_grant(&entries, app_id) {
+            self.forget_app_key_grant(app_id).await?;
+        }
         let identity = self.stored_identity(&account, &session).await?;
         if let Some(field) = self.published_field(&session, &identity).await? {
             // Another machine may have published this app's key.
@@ -1203,9 +1223,6 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
                     .await?;
                 removed = true;
             }
-        }
-        if should_forget_app_key_grant(&entries, app_id) {
-            self.forget_app_key_grant(app_id).await?;
         }
         app_keys::save(self.store, &entries)
             .await
@@ -1233,11 +1250,12 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
     /// Removes stored app keys for the active account whose `app-key` or
     /// `identity` grant was revoked or deleted in `PermissionStore`, and
     /// republishes if published. No-op when `PermissionStore` is absent.
-    async fn reconcile_permissions(&self) -> bool {
+    async fn reconcile_permissions(
+        &self,
+        account: &MatrixAccount,
+        session: Option<&Session>,
+    ) -> bool {
         let Ok(entries) = app_keys::load(self.store).await else {
-            return false;
-        };
-        let Ok(Some((account, session))) = self.account().await else {
             return false;
         };
         if !entries.iter().any(|entry| entry.user_id == account.user_id) {
@@ -1264,10 +1282,9 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
             self.api,
             self.shared,
             entries,
-            &account,
-            session.as_ref(),
-            &app_key_grants,
-            &identity_grants,
+            account,
+            session,
+            (&app_key_grants, &identity_grants),
         )
         .await
     }
@@ -1588,7 +1605,6 @@ async fn publish_binding(
         .map_err(|error| Error::Failed(error.to_string()))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn reconcile_user_grants(
     store: &impl SecretStore,
     api: &impl MatrixApi,
@@ -1596,8 +1612,7 @@ async fn reconcile_user_grants(
     entries: Vec<app_keys::Entry>,
     account: &MatrixAccount,
     session: Option<&Session>,
-    app_key_grants: &HashMap<String, Vec<String>>,
-    identity_grants: &HashMap<String, Vec<String>>,
+    (app_key_grants, identity_grants): (&Grants, &Grants),
 ) -> bool {
     let revoked =
         revoked_apps_for_user(&entries, &account.user_id, app_key_grants, identity_grants);
@@ -1678,8 +1693,11 @@ fn names_key(field: &serde_json::Value, key_hex: &str) -> bool {
     })
 }
 
+/// One `PermissionStore` row: each app's permissions.
+type Grants = HashMap<String, Vec<String>>;
+
 enum GrantLookup {
-    Present(HashMap<String, Vec<String>>),
+    Present(Grants),
     NoStore,
 }
 
@@ -3384,6 +3402,7 @@ pub(crate) mod tests {
         #[zbus(error)]
         ZBus(zbus::Error),
         NotFound(String),
+        Failed(String),
     }
 
     type PermissionTables = HashMap<(String, String), HashMap<String, Vec<String>>>;
@@ -3391,6 +3410,7 @@ pub(crate) mod tests {
     #[derive(Clone, Default)]
     struct TestPermissionStore {
         tables: Arc<Mutex<PermissionTables>>,
+        fail_delete: Arc<std::sync::atomic::AtomicBool>,
     }
 
     #[zbus::interface(name = "org.freedesktop.impl.portal.PermissionStore")]
@@ -3436,17 +3456,21 @@ pub(crate) mod tests {
             id: String,
             app: String,
             #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-        ) {
+        ) -> Result<(), TestStoreError> {
+            if self.fail_delete.load(Ordering::SeqCst) {
+                return Err(TestStoreError::Failed("simulated store failure".into()));
+            }
             let snapshot = {
                 let mut tables = self.tables.lock().unwrap();
                 let Some(rows) = tables.get_mut(&(table.clone(), id.clone())) else {
-                    return;
+                    return Ok(());
                 };
                 rows.remove(&app);
                 rows.clone()
             };
             let data = Value::from(0u8);
             let _ = Self::changed(&emitter, &table, &id, false, data, snapshot).await;
+            Ok(())
         }
 
         async fn delete(
@@ -3700,6 +3724,64 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_failed_consent_withdrawal_leaves_the_app_key_published() {
+        let server = MemoryHomeserver::default();
+        let m = machine_with_callers(&server, ALICE, DEVICE, admits_this_process());
+        zbus::block_on(m.client.request_name(PORTAL_BUS_NAME)).unwrap();
+        who_am_i(&m.client).unwrap();
+
+        let store = TestPermissionStore::default();
+        for id in [IDENTITY_GRANT, APP_KEY_GRANT] {
+            store.tables.lock().unwrap().insert(
+                (GRANT_TABLE.into(), id.into()),
+                HashMap::from([("org.example.App".into(), vec!["yes".into()])]),
+            );
+        }
+        let _store_conn = zbus::block_on(
+            zbus::connection::Builder::address(m._bus.address.as_str())
+                .name(PERMISSION_STORE)
+                .serve_at(PERMISSION_STORE_PATH, store.clone())
+                .build(),
+        )
+        .unwrap();
+        let key = p2panda_core::SigningKey::generate();
+        add_app_key_call(&m.client, ALICE, "org.example.App", &key).unwrap();
+        set_published(&m.client, true).unwrap();
+
+        store.fail_delete.store(true, Ordering::SeqCst);
+        assert_eq!(
+            error_name(remove_app_key_call(&m.client, "org.example.App")),
+            "org.tunaos.Identity1.Error.Failed"
+        );
+        assert_eq!(list_app_keys_call(&m.client).unwrap().len(), 1);
+        let field = server
+            .state
+            .lock()
+            .unwrap()
+            .profile_fields
+            .get(&(ALICE.into(), binding::PROFILE_FIELD.into()))
+            .unwrap()
+            .clone();
+        assert_eq!(Binding::from_value(field).unwrap().app_keys().len(), 1);
+    }
+
+    #[test]
+    fn a_refresh_with_stored_app_keys_asks_for_one_access_token() {
+        let bus = TestBus::spawn();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let _goa = stub_goa(&bus, true, calls.clone());
+        let store = MemoryStore::default();
+        let key = make_app_key(&StubMatrix::default().user_id, "org.example.App", 10);
+        let entry = app_keys::Entry::new(&StubMatrix::default().user_id, &key);
+        zbus::block_on(app_keys::save(&store, &[entry])).unwrap();
+        let _daemon = start_daemon(&bus, store);
+        let client = bus.connect();
+        wait_for_name(&client);
+        who_am_i(&client).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
     #[derive(Clone, Default)]
     struct FailingAppKeysSaveStore {
         inner: MemoryStore,
@@ -3784,8 +3866,7 @@ pub(crate) mod tests {
                     vec![entry.clone()],
                     &account,
                     Some(&session),
-                    &app_key_grants,
-                    &identity_grants,
+                    (&app_key_grants, &identity_grants),
                 )
                 .await,
                 "failed local save after republish must ask for retry"
@@ -3811,8 +3892,7 @@ pub(crate) mod tests {
                     vec![entry],
                     &account,
                     Some(&session),
-                    &app_key_grants,
-                    &identity_grants,
+                    (&app_key_grants, &identity_grants),
                 )
                 .await
             );
@@ -3863,8 +3943,7 @@ pub(crate) mod tests {
                     vec![entry],
                     &account,
                     None,
-                    &app_key_grants,
-                    &identity_grants,
+                    (&app_key_grants, &identity_grants),
                 )
                 .await
             );

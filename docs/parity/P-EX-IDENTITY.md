@@ -36,6 +36,8 @@
 - cargo:reconcile_user_grants_drops_unpublished_entries_without_session
 - cargo:permission_store_revocation_removes_app_key_and_republishes
 - cargo:remove_app_key_preserves_other_accounts_stored_keys
+- cargo:a_failed_consent_withdrawal_leaves_the_app_key_published
+- cargo:a_refresh_with_stored_app_keys_asks_for_one_access_token
 
 **Evidence:**
 

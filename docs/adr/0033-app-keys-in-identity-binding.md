@@ -73,8 +73,10 @@ person from every old reader.
   withdraws the app's stored `app-key` "yes" once no Matrix account on the
   machine still holds an entry for that app (keeping the grant while another
   account keeps a key so `PermissionStore` reconciliation does not wipe the
-  other account's key). `SetPublished(false)` removes everything from the
-  profile.
+  other account's key). The grant is withdrawn before the profile is
+  rewritten: a store that fails leaves everything as it was, and a failure
+  after it leaves the key stored until the next refresh finishes the removal.
+  `SetPublished(false)` removes everything from the profile.
 - `identityd` subscribes to `org.freedesktop.impl.portal.PermissionStore`
   `Changed` signals for table `"accounts"` (ids `"app-key"` and `"identity"`)
   and reconciles against `PermissionStore` when present on the bus: revoking
@@ -112,6 +114,16 @@ needs the cross-signing chain.
   publishes still race on the single profile field, and the identity record
   does not model separate devices directly (see
   [#3569](https://github.com/tuna-os/tuna-desktop/issues/3569)).
+- **The same app on two machines (accepted v2 limit).** Each install has its
+  own app key, but the binding holds one entry per `app_id` and local entries
+  override. The two machines overwrite each other's key every time they
+  publish, only the key published last resolves, and the other machine reads
+  `published` as `false` until it publishes again, which in turn does the same
+  to the first. Holding both needs per-device entries
+  ([#3569](https://github.com/tuna-os/tuna-desktop/issues/3569)).
+- **Removal is per machine (accepted v2 limit).** A key removed or revoked on
+  one machine returns to the profile the next time another machine that still
+  stores it publishes. It has to be removed on each machine that stores it.
 - **Rollback (accepted v2 limit).** A homeserver can replay an older,
   validly signed binding that still names a removed key. Version 1 had one
   unchanging key, so this is new. Because `publish` merges `app_keys` from

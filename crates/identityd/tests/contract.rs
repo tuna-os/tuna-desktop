@@ -246,6 +246,10 @@ fn route(
                 .insert(user_id.to_owned(), body[*field].clone());
             (200, json!({}))
         }
+        ("DELETE", ["profile", user, field]) if *user == user_id && *field == PROFILE_FIELD => {
+            state.profiles.remove(*user);
+            (200, json!({}))
+        }
         // No secret storage, so no backup to restore before making a key.
         ("GET", ["user", _, "account_data", _]) => {
             (404, json!({"errcode": "M_NOT_FOUND", "error": ""}))
@@ -954,13 +958,7 @@ fn app_keys_merge_across_machines_reconcile_permissions_and_scope_removal() {
     alice_b.who_am_i();
     copy_p2panda_identity(&alice_a, &alice_b);
     alice_a.serve_library(admits_this_process());
-    alice_b.serve_library(admits_this_process());
-    assert_eq!(
-        text(&alice_a.who_am_i(), "p2panda-key"),
-        text(&alice_b.who_am_i(), "p2panda-key")
-    );
     zbus::block_on(alice_a.client.request_name(PORTAL_BUS_NAME)).unwrap();
-    zbus::block_on(alice_b.client.request_name(PORTAL_BUS_NAME)).unwrap();
 
     let cs = CrossSigning::publish(&homeserver, &alice_a, ALICE, ALICE_DEVICE);
     cs.sign_device(&homeserver, &alice_b, SECOND_DEVICE);
@@ -992,10 +990,17 @@ fn app_keys_merge_across_machines_reconcile_permissions_and_scope_removal() {
     alice_a.call("SetPublished", &(true,));
     assert!(flag(&alice_a.who_am_i(), "published"));
 
-    // Restarting B's service refreshes against the server and sees published = true.
+    // B's service starts now, so its first refresh sees what A published. (A
+    // library service cannot be restarted: it holds the name until its bus
+    // stops.)
     alice_b.serve_library(admits_this_process());
     zbus::block_on(alice_b.client.request_name(PORTAL_BUS_NAME)).unwrap();
-    assert!(flag(&alice_b.who_am_i(), "published"));
+    let answer_b = alice_b.who_am_i();
+    assert_eq!(
+        text(&alice_a.who_am_i(), "p2panda-key"),
+        text(&answer_b, "p2panda-key")
+    );
+    assert!(flag(&answer_b, "published"));
 
     let published_b: bool = alice_b
         .call("AddAppKey", &app_key(&key_b, ALICE, "org.example.B"))
