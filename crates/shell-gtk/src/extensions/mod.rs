@@ -1215,7 +1215,7 @@ mod tests {
     use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS, MAX_TEXT};
     use tuna_extension::link::{FromShell, ToShell};
     use tuna_extension::protocol::{Event, Request, SearchResult};
-    use tuna_extension::system_status::Monitor;
+    use tuna_extension::system_status::{Monitor, POLL};
     use tuna_extension::{Capability, Manifest};
 
     use crate::test_settings::{dispatch_until, SettingsFixture};
@@ -2464,6 +2464,20 @@ mod tests {
         assert_eq!(event["value"]["source"], "reboot-required");
         assert!(event["value"]["since"].is_u64());
         assert!(other.try_recv().is_err(), "only subscribers are told");
+        // Unasked, a later change arrives at the status poll, which does
+        // not wait for the slower heartbeat.
+        std::fs::remove_file(root.path().join("run/reboot-required")).unwrap();
+        let context = gtk::glib::MainContext::default();
+        let deadline = Instant::now() + POLL + Duration::from_secs(3);
+        let event = loop {
+            context.iteration(false);
+            if let Some(event) = next() {
+                break event;
+            }
+            assert!(Instant::now() < deadline, "no status poll");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(event["value"]["pending"], false);
     }
 
     /// Every descendant of `root` of type `T`, in order.
