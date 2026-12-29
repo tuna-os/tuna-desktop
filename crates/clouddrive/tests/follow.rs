@@ -450,7 +450,7 @@ fn an_account_added_while_paused_starts_paused() {
     machine.write("Nextcloud/a.txt", "one");
     give_it_time();
     assert_eq!(server.requests(), [""; 0]);
-    assert_eq!(machine.status(), ("paused".to_owned(), 0));
+    assert_eq!(machine.status(), ("paused".to_owned(), 1));
     paused(false);
     wait_for_upload(&server, "a.txt", "one");
 }
