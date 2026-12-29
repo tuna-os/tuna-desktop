@@ -102,18 +102,30 @@ pub struct Sources {
     pub camera: String,
     /// Saved `microphone-device`, empty for `"Default Microphone"`.
     pub microphone: String,
+    /// The lists above are filled. Until then the saved devices stand.
+    pub listed: bool,
 }
 
 impl Sources {
     pub fn camera_choices(&self) -> Vec<(String, String)> {
-        let mut all = vec![(String::new(), "Automatic".to_owned())];
-        all.extend(self.cameras.iter().cloned());
-        all
+        self.choices("Automatic", &self.cameras, &self.camera)
     }
 
     pub fn microphone_choices(&self) -> Vec<(String, String)> {
-        let mut all = vec![(String::new(), "Default Microphone".to_owned())];
-        all.extend(self.microphones.iter().cloned());
+        self.choices("Default Microphone", &self.microphones, &self.microphone)
+    }
+
+    fn choices(
+        &self,
+        first: &str,
+        found: &[(String, String)],
+        saved: &str,
+    ) -> Vec<(String, String)> {
+        let mut all = vec![(String::new(), first.to_owned())];
+        all.extend(found.iter().cloned());
+        if !self.listed && !saved.is_empty() {
+            all.push((saved.to_owned(), saved.to_owned()));
+        }
         all
     }
 

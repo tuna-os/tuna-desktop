@@ -275,6 +275,7 @@ fn the_sources_card_picks_camera_and_microphone() {
         microphones: vec![("alsa_input.usb".into(), "USB Mic".into())],
         camera: "Unplugged Camera".into(),
         microphone: "alsa_input.usb".into(),
+        listed: true,
     };
     let mut tool = closed();
     open(&mut tool, s);
@@ -336,6 +337,7 @@ fn more_sources_than_fit_are_reached_by_scrolling() {
     s.shot.sources = Sources {
         cameras: many.clone(),
         microphones: many,
+        listed: true,
         ..Default::default()
     };
     let mut tool = closed();
@@ -827,6 +829,60 @@ fn a_finished_recording_is_copied_to_the_clipboard() {
         board.read_format("x-special/gnome-copied-files").as_deref(),
         Some(format!("copy\n{uri}").as_bytes())
     );
+}
+
+#[test]
+fn a_copy_that_never_got_the_keyboard_is_given_up() {
+    let board = rune::clipboard::memory();
+    let mut tool = closed();
+    tool.runtime.use_clipboard(&board);
+    let mut held = session();
+    held.shot.busy = true;
+    held.shot.copy = (1, Some(CopyShot::File("/tmp/old.webm".into())));
+    // The tool gives up on the keyboard, and is opened much later.
+    let mut given_up = held.clone();
+    given_up.shot.busy = false;
+    let mut later = given_up.clone();
+    later.shot.open = Some(Same::new(frozen()));
+    tool.runtime.update(move |t, tx| {
+        t.set(Arc::new(held), tx);
+        t.set(Arc::new(given_up), tx);
+        t.set(Arc::new(later), tx);
+        t.focus(true, tx);
+        assert!(!tx.has_pending_copy(), "the old recording is left alone");
+    });
+}
+
+#[test]
+fn the_saved_devices_stand_until_the_sources_are_listed() {
+    let mut s = session();
+    s.shot.open = Some(Same::new(frozen()));
+    (s.shot.records, s.shot.record) = (true, true);
+    s.shot.sources = Sources {
+        camera: "USB Camera".into(),
+        microphone: "alsa_input.usb".into(),
+        ..Default::default()
+    };
+    let choices = s.shot.sources.microphone_choices();
+    assert_eq!(
+        Sources::chosen(&choices, "alsa_input.usb").0,
+        "alsa_input.usb"
+    );
+    let mut tool = closed();
+    open(&mut tool, s.clone());
+    tool.click("show-webcam");
+    tool.click("record-microphone");
+    let read = tool.read();
+    assert!(read.contains("Camera: USB Camera"), "{read}");
+    assert!(read.contains("Microphone: alsa_input.usb"), "{read}");
+
+    // Listed, and neither is plugged in.
+    s.shot.sources.listed = true;
+    tool.runtime.update(move |t, tx| _ = t.set(Arc::new(s), tx));
+    tool.settle();
+    let read = tool.read();
+    assert!(read.contains("Camera: Automatic"), "{read}");
+    assert!(read.contains("Microphone: Default Microphone"), "{read}");
 }
 
 #[test]

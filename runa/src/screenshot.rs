@@ -201,6 +201,10 @@ impl Tool {
     /// Takes what the session says. True when the tool has just been opened.
     pub fn set(&mut self, session: Arc<Session>, tx: &mut Tx) -> bool {
         let tool = &session.shot;
+        // The keyboard never came: don't replace the clipboard when the tool is next opened.
+        if !tool.busy && tool.open.is_none() {
+            self.waiting = None;
+        }
         if tool.copy.0 != self.copied {
             self.copied = tool.copy.0;
             self.waiting = tool.copy.1.clone();
