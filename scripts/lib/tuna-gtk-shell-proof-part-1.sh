@@ -3688,6 +3688,23 @@ sysprop org.freedesktop.NetworkManager /org/freedesktop/NetworkManager \
     fail G-QS-WIFI "NetworkManager's WirelessEnabled is still true"
 pass G-QS-WIFI "the Wi-Fi tile turns NetworkManager's radio off"
 
+# With the radio off, pulling the cable leaves no connection at all: the
+# panel says so, until the profile comes back.
+offline_mark=$(($(wc -l <"$LOG") + 1))
+gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.NetworkManager \
+    --object-path /org/freedesktop/NetworkManager/Devices/1 \
+    --method org.freedesktop.NetworkManager.Device.Disconnect >/dev/null
+wait_log "$offline_mark" '^tuna-shell-gtk: network indicator network-offline-symbolic$' 5 ||
+    fail G-NET-OFFLINE "the panel did not show the disconnected indicator"
+offline_mark=$(($(wc -l <"$LOG") + 1))
+gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.NetworkManager \
+    --object-path /org/freedesktop/NetworkManager \
+    --method org.freedesktop.NetworkManager.ActivateConnection \
+    /org/freedesktop/NetworkManager/Settings/3 /org/freedesktop/NetworkManager/Devices/1 / >/dev/null
+wait_log "$offline_mark" '^tuna-shell-gtk: network indicator network-wired-symbolic$' 5 ||
+    fail G-NET-OFFLINE "the indicator did not return with the cable"
+pass G-NET-OFFLINE "the panel shows network-offline-symbolic while NetworkManager has no connection"
+
 # GNOME's Bluetooth menu: paired devices only, connected first; the
 # tile names the connected one; a row connects its device.
 qs_press "Bluetooth Menu" bt-menu || fail G-QS-BT-MENU "could not open the Bluetooth menu"

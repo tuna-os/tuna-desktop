@@ -222,6 +222,13 @@ blockquote.pull footer { color: var(--muted); font-size: .9rem; }
 td.pick { font-weight: 600; white-space: nowrap; }
 .sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 1.5rem; }
 .sources li { margin: .3rem 0; }
+.features { list-style: none; padding: 0; margin: 0; display: grid; gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); }
+.features li { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .8rem;
+  color: var(--muted); font-size: .93rem; }
+.features img { width: 100%; border-radius: 8px; margin-bottom: .6rem; }
+.features strong { display: block; color: var(--fg); font-size: 1rem; margin-bottom: .2rem; }
+.differences li { margin: .35rem 0; }
 
 @media (max-width: 760px) {
   .flipbook, .duo, .arch-pair { grid-template-columns: 1fr; }

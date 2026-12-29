@@ -139,6 +139,8 @@ EOF
 apps="$build/apps"
 mkdir -p "$apps/files/bin" "$apps/export/share/applications"
 install -m755 /usr/libexec/tuna-vm-sandbox-client "$apps/files/bin/tuna-vm-sandbox-client"
+# Its RequestBackground caller (--background), run with --command.
+install -m755 /usr/libexec/tuna-vm-shortcuts-client "$apps/files/bin/tuna-vm-shortcuts-client"
 cat > "$apps/metadata" <<'EOF'
 [Application]
 name=org.tuna.VmApps

@@ -1,0 +1,34 @@
+name: Runa on a GPU, weekly
+
+# Keeps the project site's Runa against GTK figures current (docs/site.md).
+# runa-gpu.yml measures on karnataka's GPU only on a dispatch from main, so
+# this asks for one once a week.
+on:
+  schedule:
+    - cron: '37 9 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: runa-gpu-weekly
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: github.repository == 'tuna-os/tuna-desktop' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      # Starting runa-gpu.yml.
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dispatch the GPU measurement
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: gh workflow run runa-gpu.yml --repo "$REPOSITORY" --ref main
