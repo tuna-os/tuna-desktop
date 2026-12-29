@@ -16968,6 +16968,7 @@ fn run_loop(
         idle: false,
         flips: false,
     };
+    let defers_input = may_defer_input(matches!(runtime.backend, Backend::Winit(_)));
     loop {
         if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
             runtime.shutdown_colord();
@@ -16994,7 +16995,7 @@ fn run_loop(
                 // Interrupted: wait in the dispatch itself, as ever.
                 Err(_) => (false, false, next.after),
             }
-        } else if runtime.loop_timers == 0 {
+        } else if defers_input && runtime.loop_timers == 0 {
             let timeout = (next.after != FOREVER).then_some(next.after);
             match crate::wake::ready_within(&event_loop, timeout) {
                 Ok(_) => (false, false, Duration::ZERO),
@@ -17003,8 +17004,11 @@ fn run_loop(
         } else {
             (false, false, next.after)
         };
-        runtime.input_alone =
-            !quiet && !flips && wait == Duration::ZERO && runtime.input_alone(&event_loop);
+        runtime.input_alone = defers_input
+            && !quiet
+            && !flips
+            && wait == Duration::ZERO
+            && runtime.input_alone(&event_loop);
         let dispatched = if quiet {
             Ok(())
         } else if flips {
@@ -17083,6 +17087,14 @@ struct FullTickHolds {
     motion_due: bool,
     animating: bool,
     control_pending: bool,
+}
+
+/// Whether the loop may look for input before dispatching, and defer the
+/// full tick after it. Not nested: the winit source holds events its
+/// descriptor does not report, which only the dispatch's `before_sleep`
+/// finds, so a poll ahead of it can sleep past them.
+fn may_defer_input(nested: bool) -> bool {
+    !nested
 }
 
 /// Whether a tick after input may only flush it to the clients: only
@@ -18939,7 +18951,7 @@ mod overview_revert_publish_tests {
 
 #[cfg(test)]
 mod input_tick_tests {
-    use super::{input_tick_suffices, DispatchKind, FullTickHolds, FRAME_BUDGET};
+    use super::{input_tick_suffices, may_defer_input, DispatchKind, FullTickHolds, FRAME_BUDGET};
     use std::time::Duration;
 
     const PURE_INPUT: DispatchKind = DispatchKind {
@@ -18993,6 +19005,14 @@ mod input_tick_tests {
         ] {
             assert!(!input_tick_suffices(PURE_INPUT, held, RECENT));
         }
+    }
+
+    #[test]
+    fn a_nested_session_waits_in_the_dispatch_and_never_defers_input() {
+        // Winit buffers events its descriptor does not report; only the
+        // dispatch's `before_sleep` finds them.
+        assert!(!may_defer_input(true));
+        assert!(may_defer_input(false));
     }
 
     #[test]
