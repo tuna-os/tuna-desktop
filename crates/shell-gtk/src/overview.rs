@@ -2238,6 +2238,13 @@ impl OverviewUi {
             self.provider_box.set_visible(false);
             return;
         }
+        let actions = self.actions.clone();
+        crate::speech_search::append(
+            &self.provider_box,
+            &terms,
+            &self.selection,
+            Rc::new(move || actions.close_overview()),
+        );
         let cancel = gio::Cancellable::new();
         *self.search_cancel.borrow_mut() = Some(cancel.clone());
         for remote in self.remotes.borrow().iter() {

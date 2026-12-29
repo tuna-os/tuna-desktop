@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.tuna.ReadAloud
+Exec=/usr/bin/tuna-read-aloud daemon
+SystemdService=tuna-read-aloud.service

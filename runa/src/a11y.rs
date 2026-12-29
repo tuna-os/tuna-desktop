@@ -21,12 +21,14 @@ const A11Y: &str = "org.gnome.desktop.a11y";
 const A11Y_INTERFACE: &str = "org.gnome.desktop.a11y.interface";
 const APPLICATIONS: &str = "org.gnome.desktop.a11y.applications";
 const KEYBOARD: &str = "org.gnome.desktop.a11y.keyboard";
+const READ_ALOUD: &str = tuna_read_aloud::settings::SCHEMA;
+const SHORTCUTS_ENABLED: &str = tuna_read_aloud::settings::SHORTCUTS_ENABLED;
 const SCALE: &str = "text-scaling-factor";
 /// GNOME's Large Text.
 const LARGE: f64 = 1.25;
 
 /// The menu's switches, in GNOME's order, then Tuna's own.
-const SWITCHES: [(&str, &str, &str); 11] = [
+const SWITCHES: [(&str, &str, &str); 12] = [
     (later("High Contrast"), A11Y_INTERFACE, "high-contrast"),
     (later("Zoom"), APPLICATIONS, "screen-magnifier-enabled"),
     (later("Large Text"), INTERFACE, SCALE),
@@ -35,6 +37,7 @@ const SWITCHES: [(&str, &str, &str); 11] = [
         APPLICATIONS,
         "screen-reader-enabled",
     ),
+    ("Read Aloud", READ_ALOUD, SHORTCUTS_ENABLED),
     (
         later("Screen Keyboard"),
         APPLICATIONS,
@@ -139,7 +142,9 @@ pub fn read(session: &mut Session) {
             .a11y
             .as_ref()
             .is_some_and(|s| has(s, always) && s.boolean(always));
-        session.access_shown = always || session.access.iter().any(|a| a.on());
+        let lit = SWITCHES.iter().zip(&session.access);
+        let lit = lit.filter(|((_, _, key), _)| *key != SHORTCUTS_ENABLED);
+        session.access_shown = always || lit.into_iter().any(|(_, a)| a.on());
     });
 }
 
@@ -192,6 +197,16 @@ pub fn banner_words(n: &Notice) -> String {
         .filter(|p| !p.is_empty())
         .collect();
     parts.join(", ")
+}
+
+/// Hands a banner to Read Aloud when the user asked for that. Without the setting the daemon
+/// is not started.
+pub fn read_aloud_banner(n: &Notice) {
+    let wanted = tuna_read_aloud::settings::open()
+        .is_some_and(|s| s.boolean(tuna_read_aloud::settings::READ_NOTIFICATIONS));
+    if wanted {
+        tuna_read_aloud::client::speak(&banner_words(n));
+    }
 }
 
 /// Says `text` once this surface has drawn, without moving the keyboard.

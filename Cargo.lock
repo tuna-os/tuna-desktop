@@ -7926,6 +7926,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-read-aloud"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "rustix 1.1.7",
+ "serde",
+ "zbus",
+]
+
+[[package]]
 name = "tuna-shell-agents"
 version = "0.1.0"
 dependencies = [
@@ -7988,6 +7999,7 @@ dependencies = [
  "tuna-magnifier",
  "tuna-osk",
  "tuna-output",
+ "tuna-read-aloud",
  "tuna-shell-agents",
  "tuna-shell-control",
  "tuna-shell-host",
