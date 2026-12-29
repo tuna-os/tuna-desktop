@@ -82,18 +82,26 @@ impl SystemAction {
     }
 }
 
+/// `g_str_tokenize_and_fold`: the words, case-folded, and their ASCII forms where those differ.
 fn tokenize_and_fold(text: &str) -> (Vec<String>, Vec<String>) {
-    use glib::translate::{FromGlibPtrContainer, ToGlibPtr};
-    let mut alternates = std::ptr::null_mut();
-    // SAFETY: both returned arrays are owned by us and read once; `alternates` is null when empty.
-    unsafe {
-        let tokens = glib::ffi::g_str_tokenize_and_fold(
-            text.to_glib_none().0,
-            std::ptr::null(),
-            &mut alternates,
-        );
-        (Vec::from_glib_full(tokens), Vec::from_glib_full(alternates))
-    }
+    let tokens: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| glib::casefold(word).to_string())
+        .collect();
+    let alternates = tokens
+        .iter()
+        .map(|token| ascii_form(token))
+        .filter(|ascii| !ascii.is_empty() && !tokens.contains(ascii))
+        .collect();
+    (tokens, alternates)
+}
+
+fn ascii_form(token: &str) -> String {
+    glib::normalize(token, glib::NormalizeMode::All)
+        .chars()
+        .filter(char::is_ascii)
+        .collect()
 }
 
 fn folded_with_alternates(text: &str) -> Vec<String> {
@@ -165,6 +173,12 @@ mod tests {
         assert_eq!(without(LockOrientation), vec![LockScreen]);
         assert_eq!(without(LockScreen), vec![LockOrientation]);
         assert_eq!(matching("screenshot", |_| false), vec![]);
+    }
+
+    #[test]
+    fn accents_and_case_fold_away() {
+        assert_eq!(terms("ÉCRAN"), ["écran"]);
+        assert_eq!(tokenize_and_fold("écran").1, ["ecran"]);
     }
 
     #[test]
