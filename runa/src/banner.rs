@@ -17,7 +17,9 @@ use crate::words::tr;
 
 /// Wide enough for GNOME's banner, and as high as the longest one.
 pub fn size() -> (f32, f32) {
-    (521.0, (300.0 * shell::look().text_scale.max(1.0)).ceil())
+    let (above, below) = shell::BANNER_ENDS;
+    let high = (292.0 * shell::look().text_scale.max(1.0)).ceil();
+    (513.0 + 2.0 * shell::BANNER_SIDES, above + high + below)
 }
 
 pub struct Banner {

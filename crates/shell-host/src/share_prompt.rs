@@ -12,7 +12,7 @@ mod request;
 
 use std::time::{Duration, Instant};
 
-pub use caller::{may_call, SERVICE_NAME};
+pub use caller::{may_call, runs_installed, SERVICE_NAME};
 pub use delay::{ConfirmDelay, CONFIRM_DELAY};
 pub use link::{LinkOffer, ShowLinkError, OFFER_TIMEOUT};
 pub use request::{DialogContent, Invalid, Line, Request, Value, Values, CANCEL};

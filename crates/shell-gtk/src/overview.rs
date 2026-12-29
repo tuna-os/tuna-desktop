@@ -1031,6 +1031,8 @@ pub struct OverviewUi {
     entry: gtk::SearchEntry,
     /// The results and the provider sections, which fade as one.
     results_area: gtk::Box,
+    /// "No results.", under the results.
+    search_status: crate::search_status::SearchStatus,
     results_fade: Rc<crate::search_fade::SearchFade>,
     /// The app grid's fade under search.
     grid_search_fade: Rc<crate::search_fade::SearchFade>,
@@ -1265,6 +1267,8 @@ impl OverviewUi {
         results_area.set_visible(false);
         results_area.append(&results);
         results_area.append(&provider_box);
+        let search_status = crate::search_status::SearchStatus::new(&results, &provider_box);
+        results_area.append(search_status.widget());
         column.append(&entry);
         column.append(&results_area);
         search.set_child(Some(&column));
@@ -1401,6 +1405,7 @@ impl OverviewUi {
             search,
             entry,
             results_area,
+            search_status,
             results_fade: crate::search_fade::SearchFade::new("search-results"),
             grid_search_fade: crate::search_fade::SearchFade::new("search-grid"),
             results,
@@ -2286,6 +2291,7 @@ impl OverviewUi {
             host,
             self.provider_box.clone(),
             self.selection.clone(),
+            self.search_status.clone(),
             Rc::new(move || actions.close_overview()),
         ));
     }
@@ -2314,11 +2320,13 @@ impl OverviewUi {
             self.provider_box.remove(&child);
         }
         *self.first_remote_hit.borrow_mut() = None;
+        // Shown again by whatever puts a result in it.
+        self.provider_box.set_visible(false);
         // First: the query names the extension it is for.
         self.search_extensions(query);
         let terms = providers::terms(query);
         if terms.is_empty() {
-            self.provider_box.set_visible(false);
+            self.search_status.start(0);
             return;
         }
         let actions = self.actions.clone();
@@ -2330,6 +2338,7 @@ impl OverviewUi {
         );
         let cancel = gio::Cancellable::new();
         *self.search_cancel.borrow_mut() = Some(cancel.clone());
+        self.search_status.start(self.remotes.borrow().len());
         for remote in self.remotes.borrow().iter() {
             // Sections exist up front so answers keep provider order.
             let section = gtk::Box::new(gtk::Orientation::Horizontal, 18);
@@ -2342,13 +2351,20 @@ impl OverviewUi {
             let actions = self.actions.clone();
             let first = self.first_remote_hit.clone();
             let selection = self.selection.clone();
+            let (status, cancelled) = (self.search_status.clone(), cancel.clone());
             remote.search(terms.clone(), &cancel, move |metas| {
+                // A newer query counts its own answers.
+                if cancelled.is_cancelled() {
+                    return;
+                }
                 if metas.is_empty() {
+                    status.answered();
                     return;
                 }
                 fill_section(&section2, &remote2, app.as_ref(), &metas, &terms2, actions);
                 section2.set_visible(true);
                 box2.set_visible(true);
+                status.answered();
                 selection.refresh();
                 let mut first = first.borrow_mut();
                 if first.is_none() {

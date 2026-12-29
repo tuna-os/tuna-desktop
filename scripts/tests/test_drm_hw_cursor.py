@@ -324,7 +324,8 @@ class InstalledVmTest(unittest.TestCase):
     def test_only_the_flagged_legs_and_tuna_reference_set_the_flag(self):
         lane = ROOT / "packaging/marlin/vm-lane"
         flagged = ("Containerfile.protocol-clients", "Containerfile.colour", "Containerfile.explicit-sync",
-                   "Containerfile.lifecycle", "Containerfile.autotz", "Containerfile.core-apps")
+                   "Containerfile.lifecycle", "Containerfile.autotz", "Containerfile.core-apps",
+                   "Containerfile.suite-search")
         for name in flagged:
             self.assertRegex((lane / name).read_text(),
                              r"TUNA_HW_CURSOR=1\\n.*>> /usr/share/tuna-vm/environment\.conf", name)
@@ -364,6 +365,9 @@ class InstalledVmTest(unittest.TestCase):
         self.assertRegex(ci, r'if \[\[ "\$MATRIX_PROFILE" == autotz \]\]; then\n\s+sudo podman build -f '
                              r'packaging/marlin/vm-lane/Containerfile\.autotz ')
         self.assertEqual(ci.count("Containerfile.autotz"), 1)
+        self.assertRegex(ci, r'if \[\[ "\$MATRIX_PROFILE" == suite-search \]\]; then\n\s+sudo podman build -f '
+                             r'packaging/marlin/vm-lane/Containerfile\.suite-search ')
+        self.assertEqual(ci.count("Containerfile.suite-search"), 1)
 
     def test_the_probe_and_the_lane_read_it_back_into_the_integration_artifacts(self):
         probe = (ROOT / "packaging/marlin/vm-lane/tuna-vm-app-integration").read_text()
@@ -969,7 +973,7 @@ class LifecycleLegTest(unittest.TestCase):
         self.assertIn("Revert by deleting this.", layer)
         self.assertIn("#1931", layer)
         lane = self.LANE.read_text()
-        self.assertEqual(lane.count("hw_cursor_problems("), 4)
+        self.assertEqual(lane.count("hw_cursor_problems("), 5)
         self.assertIn("hw_cursor_failures = hw_cursor_problems(agent, out)", lane)
         self.assertIn('record("V-DISPLAY-MANAGER", manager_ready and not hw_cursor_failures,', lane)
         self.assertNotIn("V-HW-CURSOR", lane)
@@ -1076,12 +1080,14 @@ class AutotzLegTest(unittest.TestCase):
         self.assertIn("Containerfile.lifecycle", lifecycle)
         self.assertIn("Containerfile.autotz", lifecycle)
         self.assertIn("Containerfile.core-apps", lifecycle)
+        self.assertIn("Containerfile.suite-search", lifecycle)
 
         adr = " ".join((ROOT / "docs/adr/0015-off-main-loop-hardware-cursor.md").read_text().split())
         self.assertNotIn("the remaining `marlin-vm` leg, `gnome-reference`, is GNOME-only", adr)
         flagged_begin = adr.index("- With the flag, in these passes:")
         flagged_section = adr[flagged_begin:adr.index("- Without it:", flagged_begin)]
         self.assertIn("native-core-apps", flagged_section)
+        self.assertIn("suite-search", flagged_section)
         regions = (
             ("Still open: the DRM", "which no run has recorded yet."),
             ("- Without it:", "- The nested lanes"),
@@ -1091,9 +1097,76 @@ class AutotzLegTest(unittest.TestCase):
         for start, end in regions:
             begin = adr.index(start)
             section = adr[begin:adr.index(end, begin)]
-            for name in ("suite-search", "gnome-reference"):
+            for name in ("smartcard-unlock", "gnome-reference"):
                 self.assertIn(name, section, f"{name} missing in {start!r}")
+            self.assertNotIn("suite-search", section, f"suite-search still open in {start!r}")
             self.assertNotIn("native-core-apps", section, f"native-core-apps still open in {start!r}")
+
+
+class SuiteSearchLegTest(unittest.TestCase):
+    """The flag-on check of marlin-vm's report-only suite-search leg (#1931):
+    scripts/tuna-vm-lane reuses tuna-vm-lifecycle's `hw-cursor` action with
+    require_flag=True and fails V-DISPLAY-MANAGER unless TUNA_HW_CURSOR=1
+    reached the compositor."""
+
+    LANE = ROOT / "scripts/tuna-vm-lane"
+
+    @classmethod
+    def lane_module(cls):
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_lane_suite_search_hw_cursor", str(cls.LANE))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return module
+
+    def judge(self, sample):
+        lane = self.lane_module()
+        calls = []
+
+        class Agent:
+            def run(self, action, *arguments, timeout=30):
+                calls.append((action, arguments, timeout))
+                return sample
+
+        with tempfile.TemporaryDirectory() as out:
+            problems = lane.hw_cursor_problems(Agent(), out, label="suite-search", require_flag=True)
+            path = Path(out, "hw-cursor.json")
+            receipt = json.loads(path.read_text()) if path.exists() else None
+        self.assertEqual(calls, [("hw-cursor", (), 30)])
+        return problems, receipt
+
+    def test_the_lane_fails_and_writes_nothing_without_the_flag(self):
+        self.assertEqual(self.judge({"flag": None}),
+                         (["TUNA_HW_CURSOR=1 did not reach the compositor"], None))
+
+    def test_the_lane_keeps_the_receipt_and_fails_on_a_refused_plane_call(self):
+        problems, receipt = self.judge({"flag": "1", "pid": 7, "threads": THREADS, "log": ""})
+        self.assertEqual((problems, receipt["lifecycle"]), ([], "suite-search"))
+        problems, _ = self.judge({"flag": "1", "pid": 7, "threads": THREADS, "log": REFUSAL})
+        self.assertIn(REFUSAL, problems[0])
+
+    def test_the_layer_and_the_lane_agree(self):
+        layer = (ROOT / "packaging/marlin/vm-lane/Containerfile.suite-search").read_text()
+        self.assertRegex(layer, r"(?m)^ARG BASE_IMAGE=localhost/marlin-tuna-vm:ci\nFROM \$\{BASE_IMAGE\}$")
+        self.assertRegex(layer, r"(?m)^RUN printf 'TUNA_HW_CURSOR=1\\n' >> /usr/share/tuna-vm/environment\.conf$")
+        self.assertIn("Revert by deleting this.", layer)
+        self.assertIn("#1931", layer)
+        self.assertIn("ADR 0015", layer)
+        lane = self.LANE.read_text()
+        call_text = 'hw_cursor_problems(agent, out, label="suite-search", require_flag=True)'
+        self.assertIn(f"hw_cursor_failures = {call_text}", lane)
+        call = lane.index(call_text)
+        guard = lane.rindex("if not a.published", 0, call)
+        self.assertIn('a.profile == "suite-search"', lane[guard:call])
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertRegex(
+            ci,
+            r'if \[\[ "\$MATRIX_PROFILE" == suite-search \]\]; then\n'
+            r'\s+sudo podman build -f packaging/marlin/vm-lane/Containerfile\.suite-search \\\n'
+            r'\s+-t localhost/marlin-tuna-vm-suite-search:ci \.\n'
+            r'\s+sudo podman tag localhost/marlin-tuna-vm-suite-search:ci localhost/marlin-tuna-vm:ci\n'
+            r'\s+fi',
+        )
 
 
 class CoreAppsLegTest(unittest.TestCase):
