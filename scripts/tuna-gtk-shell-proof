@@ -973,6 +973,8 @@
 #   G-EDGE-RESISTANCE a header drag holds at the screen edge for 32 px,
 #               a keyboard move (Alt+F7) stops on it, and Shift snaps a
 #               drag flush to an edge (#1192, P-WM-12)
+#   G-SYSTEM-ACTIONS-SEARCH typing screenshot in the overview lists Take a
+#                    Screenshot; Return on it opens the screenshot UI
 #   G-TILE-PREVIEW dragging a window to the left edge shows GNOME's tile
 #               preview over the left half; dragging back drops it
 #   G-ACCENT-COLOR accent-color recolours the held tile preview live, and
@@ -1123,6 +1125,8 @@
 #                    Window Layout menu through all 5 steps (#2015)
 #   G-SCROLL-TOUR-POINTER the pointer alone takes the Scrolling tour from
 #                    the Window Layout menu through all 12 steps (#2015)
+#   G-TOUR-SEARCH typing scrolling tour in the overview lists that tour; Return
+#                    starts it
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)

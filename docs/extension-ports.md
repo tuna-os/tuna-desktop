@@ -248,7 +248,7 @@ polled every 5 s as Ohio's patch does. The menu has:
 - **Mullvad**: a submenu of countries, each a submenu of cities, as
   Tailscale's own apps list them. A city is one row (its current server,
   else its highest-priority online one), so hundreds of servers fit.
-- **Devices** (upstream's "Nodes"): each device with its address;
+- **Devices** (upstream's "Nodes"): online devices first, each with its address;
   choosing one copies it (`set-clipboard`). Upstream copies on a long
   press.
 - The Accept Routes / Accept DNS / Allow LAN Access / Shields Up / SSH

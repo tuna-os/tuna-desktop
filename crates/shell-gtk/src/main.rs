@@ -245,6 +245,7 @@ mod run_completion;
 mod run_dialog;
 mod screencast;
 mod screencast_recorder;
+mod screencast_sources;
 mod screensaver;
 mod screenshot_request;
 mod screenshot_rules;
@@ -275,6 +276,7 @@ mod strip_view;
 mod strip_view_bar;
 mod switcher;
 mod switcheroo;
+mod system_actions;
 #[cfg(test)]
 mod test_settings;
 mod thunderbolt;
@@ -290,6 +292,7 @@ mod user_switch;
 mod wall_clock;
 mod weather;
 mod weather_section;
+mod webcam_bubble;
 mod welcome;
 mod welcome_offers;
 mod welcome_rules;
@@ -2421,6 +2424,95 @@ struct PanelIcons {
     shutdown: gtk::Image,
 }
 
+fn power_action(action: system_actions::SystemAction) -> Option<power::Action> {
+    use system_actions::SystemAction as S;
+    match action {
+        S::PowerOff => Some(power::Action::PowerOff),
+        S::Restart => Some(power::Action::Restart),
+        S::LogOut => Some(power::Action::LogOut),
+        S::Suspend => Some(power::Action::Suspend),
+        _ => None,
+    }
+}
+
+fn system_action_available(
+    power_ui: &Rc<power::PowerUi>,
+    quick: &QuickActions,
+) -> Rc<dyn Fn(system_actions::SystemAction) -> bool> {
+    use system_actions::SystemAction as S;
+    let (power_ui, quick_switch, orientation) = (
+        power_ui.clone(),
+        quick.switch_user_available.clone(),
+        quick.orientation_locked.clone(),
+    );
+    Rc::new(move |action| {
+        let visible = lockdown::read().entry_visibility();
+        match action {
+            S::LockScreen => visible.lock_screen,
+            S::SwitchUser => quick_switch(),
+            S::LockOrientation => orientation().is_some(),
+            S::Screenshot => true,
+            _ => power_action(action).is_some_and(|a| {
+                power_ui.actions().contains(&a) && power::action_allowed(a, visible.log_out)
+            }),
+        }
+    })
+}
+
+fn system_action_activate(
+    power_ui: &Rc<power::PowerUi>,
+    quick: QuickActions,
+    shell: &Rc<RefCell<Shell>>,
+    screenshot_ui: &Rc<screenshot_ui::ScreenshotUi>,
+) -> Rc<dyn Fn(system_actions::SystemAction)> {
+    use system_actions::SystemAction as S;
+    let (power_ui, shell, screenshot_ui) = (power_ui.clone(), shell.clone(), screenshot_ui.clone());
+    Rc::new(move |action| match action {
+        S::LockScreen => (quick.lock_screen)(),
+        S::SwitchUser => (quick.switch_user)(),
+        S::LockOrientation => (quick.toggle_orientation)(),
+        S::Screenshot => open_screenshot_ui_once_overview_is_gone(&shell, &screenshot_ui),
+        _ => {
+            if let Some(action) = power_action(action) {
+                power_ui.activate(action);
+            }
+        }
+    })
+}
+
+/// GNOME opens the screenshot UI when the overview has hidden, so that it is not in the picture.
+fn open_screenshot_ui_once_overview_is_gone(
+    shell: &Rc<RefCell<Shell>>,
+    screenshot_ui: &Rc<screenshot_ui::ScreenshotUi>,
+) {
+    const POLL: Duration = Duration::from_millis(50);
+    const GIVE_UP_AFTER_POLLS: u32 = 40;
+    let (shell, screenshot_ui, polls) = (shell.clone(), screenshot_ui.clone(), Cell::new(0));
+    glib::timeout_add_local(POLL, move || {
+        let open = shell
+            .try_borrow()
+            .ok()
+            .and_then(|s| s.control.as_ref().map(|c| c.model().is_overview_open()))
+            .unwrap_or(false);
+        polls.set(polls.get() + 1);
+        if open && polls.get() < GIVE_UP_AFTER_POLLS {
+            return glib::ControlFlow::Continue;
+        }
+        screenshot_ui.open();
+        glib::ControlFlow::Break
+    });
+}
+
+/// What the quick settings menu does for the overview's system action results.
+struct QuickActions {
+    lock_screen: Rc<dyn Fn()>,
+    switch_user: Rc<dyn Fn()>,
+    switch_user_available: Rc<dyn Fn() -> bool>,
+    /// Whether the screen is locked in its orientation; none where it cannot turn.
+    orientation_locked: Rc<dyn Fn() -> Option<bool>>,
+    toggle_orientation: Rc<dyn Fn()>,
+}
+
 fn quick_settings_popover(
     app: &adw::Application,
     shell: &Rc<RefCell<Shell>>,
@@ -2433,6 +2525,7 @@ fn quick_settings_popover(
     gtk::Popover,
     Rc<services::PowerSaver>,
     Rc<layout_tour_window::LayoutTourWindow>,
+    QuickActions,
 ) {
     let power_saver = Rc::new(services::PowerSaver::default());
     let popover = transient::MenuPopover::new_popover();
@@ -2543,11 +2636,9 @@ fn quick_settings_popover(
                 .map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &e.to_string()))
         });
     });
-    {
+    let lock_screen: Rc<dyn Fn()> = {
         let shell = shell.clone();
-        let popover = popover.clone();
-        lock.connect_clicked(move |_| {
-            popover.popdown();
+        Rc::new(move || {
             // Administrative lockdown (#357): a disabled lock screen
             // refuses the click (live read per activation, so no stale
             // shell path can bypass the policy).
@@ -2560,6 +2651,13 @@ fn quick_settings_popover(
                     eprintln!("tuna-shell-gtk: lock failed: {e}");
                 }
             }
+        })
+    };
+    {
+        let (popover, lock_screen) = (popover.clone(), lock_screen.clone());
+        lock.connect_clicked(move |_| {
+            popover.popdown();
+            lock_screen();
         });
     }
 
@@ -2600,16 +2698,24 @@ fn quick_settings_popover(
         .offers_switch_user()
         .then(|| power_menu_box.item(None, user_switch::LABEL).0);
     let switch_availability = user_switch::Availability::new();
-    if let Some(item) = switch_user.as_ref() {
-        let (shell, popover, availability) =
-            (shell.clone(), popover.clone(), switch_availability.clone());
-        item.connect_clicked(move |_| {
-            popover.popdown();
-            // `activateSwitchUser` refuses an unavailable action; the
-            // rule is re-read live, so a stale row cannot bypass it.
+    let switch_user_available: Rc<dyn Fn() -> bool> = {
+        let (shell, availability, offered) = (
+            shell.clone(),
+            switch_availability.clone(),
+            switch_user.is_some(),
+        );
+        Rc::new(move || {
             let locked = shell.borrow().control.as_ref().is_some_and(|c| c.locked());
             let allowed = lockdown::read().entry_visibility().user_switch;
-            if !user_switch::switch_user_visible(allowed, &availability.facts(), locked) {
+            offered && user_switch::switch_user_visible(allowed, &availability.facts(), locked)
+        })
+    };
+    let switch_user_now: Rc<dyn Fn()> = {
+        let (shell, available) = (shell.clone(), switch_user_available.clone());
+        Rc::new(move || {
+            // `activateSwitchUser` refuses an unavailable action; the
+            // rule is re-read live, so a stale row cannot bypass it.
+            if !available() {
                 eprintln!("tuna-shell-gtk: switch user is not available");
                 return;
             }
@@ -2632,6 +2738,13 @@ fn quick_settings_popover(
                     eprintln!("tuna-shell-gtk: switch user: no compositor to lock; not switching");
                 }
             }
+        })
+    };
+    if let Some(item) = switch_user.as_ref() {
+        let (popover, switch_user_now) = (popover.clone(), switch_user_now.clone());
+        item.connect_clicked(move |_| {
+            popover.popdown();
+            switch_user_now();
         });
     }
     let power_menu = power_menu_box.revealer.clone();
@@ -3248,7 +3361,9 @@ fn quick_settings_popover(
     // DisplayConfig manages the panel orientation; checked is the inverse
     // of the touchscreen orientation-lock key, icon follows the lock.
     auto_rotate.present(false);
-    if let Some(touch) = settings(TOUCHSCREEN_SCHEMA) {
+    let orientation_managed = Rc::new(Cell::new(false));
+    let touchscreen = settings(TOUCHSCREEN_SCHEMA);
+    if let Some(touch) = touchscreen.clone() {
         let sync = {
             let tile = auto_rotate.clone();
             move |locked: bool| {
@@ -3264,7 +3379,7 @@ fn quick_settings_popover(
         };
         sync(touch.boolean("orientation-lock"));
         touch.connect_changed(Some("orientation-lock"), move |s, key| sync(s.boolean(key)));
-        let managed = Rc::new(Cell::new(false));
+        let managed = orientation_managed.clone();
         {
             let (touch, managed) = (touch.clone(), managed.clone());
             auto_rotate.button.connect_toggled(move |t| {
@@ -3477,7 +3592,29 @@ fn quick_settings_popover(
     drag_overlay.add_overlay(&grid.layer);
     grid.take_drags_in(&drag_overlay);
     popover.set_child(Some(&drag_overlay));
-    (popover, power_saver, layout_tour)
+    let quick_actions = QuickActions {
+        lock_screen,
+        switch_user: switch_user_now,
+        switch_user_available,
+        orientation_locked: {
+            let (touch, managed) = (touchscreen.clone(), orientation_managed.clone());
+            Rc::new(move || {
+                let locked = touch.as_ref().map(|t| t.boolean("orientation-lock"));
+                locked.filter(|_| managed.get())
+            })
+        },
+        toggle_orientation: {
+            let (touch, managed) = (touchscreen, orientation_managed);
+            Rc::new(move || {
+                let Some(touch) = touch.as_ref().filter(|_| managed.get()) else {
+                    return;
+                };
+                let locked = touch.boolean("orientation-lock");
+                let _ = touch.set_boolean("orientation-lock", !locked);
+            })
+        },
+    };
+    (popover, power_saver, layout_tour, quick_actions)
 }
 
 /// Open a GNOME Settings panel, as the quick-settings menus' "… Settings"
@@ -4140,7 +4277,7 @@ fn build(app: &adw::Application) {
             }
         });
     }
-    let (qs, power_saver, layout_tour) = quick_settings_popover(
+    let (qs, power_saver, layout_tour, quick_actions) = quick_settings_popover(
         app,
         &shell,
         &notify,
@@ -5195,8 +5332,24 @@ fn build(app: &adw::Application) {
     });
     if layout_tour.available() {
         let layout_tour = layout_tour.clone();
-        shortcuts_overlay.set_tour(move |layout| layout_tour.start(layout));
+        shortcuts_overlay.set_tour({
+            let layout_tour = layout_tour.clone();
+            move |layout| layout_tour.start(layout)
+        });
+        overview_ui
+            .borrow()
+            .attach_tours(move |layout| layout_tour.start(layout));
     }
+    overview_ui
+        .borrow()
+        .attach_system_actions(overview::SystemActionsHost {
+            available: system_action_available(&power_ui, &quick_actions),
+            orientation_locked: {
+                let orientation = quick_actions.orientation_locked.clone();
+                Rc::new(move || orientation() == Some(true))
+            },
+            activate: system_action_activate(&power_ui, quick_actions, &shell, &screenshot_ui),
+        });
 
     // GNOME's on-screen keyboard (#349): typed through the compositor,
     // following its input-method focus and the current input source.

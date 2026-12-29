@@ -409,10 +409,12 @@ gtk-shell	assertions.txt	G-SWITCHER-GROUP
 gtk-shell	assertions.txt	G-SWITCHER-REBIND
 gtk-shell	assertions.txt	G-SWITCHER-WORKSPACE
 gtk-shell	assertions.txt	G-SYSTEM-STATUS
+gtk-shell	assertions.txt	G-SYSTEM-ACTIONS-SEARCH
 gtk-shell	assertions.txt	G-TAILSCALE-DROP
 gtk-shell	assertions.txt	G-TAILSCALE-FILES
 gtk-shell	assertions.txt	G-TAILSCALE-INDICATOR
 gtk-shell	assertions.txt	G-TILE-PREVIEW
+gtk-shell	assertions.txt	G-TOUR-SEARCH
 gtk-shell	assertions.txt	G-TRANSIENT-CLOSE-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-MESSAGE-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-MODAL-CLOCK
@@ -1421,10 +1423,12 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-FADE
 tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-GROUP
 tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-REBIND
 tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-WORKSPACE
+tuna-deb-installed-proof	controls/assertions.txt	G-SYSTEM-ACTIONS-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-DROP
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-FILES
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-INDICATOR
 tuna-deb-installed-proof	controls/assertions.txt	G-TILE-PREVIEW
+tuna-deb-installed-proof	controls/assertions.txt	G-TOUR-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-CLOSE-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-MESSAGE-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-MODAL-CLOCK

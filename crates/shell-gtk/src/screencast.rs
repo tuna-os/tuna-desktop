@@ -9,6 +9,17 @@ use gtk4::prelude::*;
 
 pub use crate::screencast_recorder::{elapsed, serve, supported, Recorder, TEMPLATE};
 
+/// `org.tuna.shell.screenshot recording-indicator`; shown where the
+/// installed schema predates the key.
+fn indicator_wanted() -> bool {
+    const SCHEMA: &str = "org.tuna.shell.screenshot";
+    const KEY: &str = "recording-indicator";
+    let known = gtk4::gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCHEMA, true))
+        .is_some_and(|schema| schema.has_key(KEY));
+    !known || gtk4::gio::Settings::new(SCHEMA).boolean(KEY)
+}
+
 /// GNOME's recording indicator (status/remoteAccess.js
 /// `ScreenRecordingIndicator`): a red panel button with the elapsed time
 /// and a stop icon, shown while recording; pressing it stops.
@@ -35,7 +46,7 @@ pub fn indicator(recorder: &Rc<Recorder>) -> gtk4::Button {
         if let Some(id) = ticker.borrow_mut().take() {
             id.remove();
         }
-        button.set_visible(recording);
+        button.set_visible(recording && indicator_wanted());
         if recording {
             label.set_text(&elapsed(0));
             let label = label.clone();

@@ -8614,6 +8614,8 @@ impl Runtime {
             self.manager.background_menu_deadline(),
             // Window sessions are written 3 s after a change (Mutter).
             self.state.window_sessions().save_deadline(),
+            // The list of windows kept across logins.
+            self.manager.window_memory_deadline(),
             // The lock conversation's shared idle/total deadline.
             self.auth.next_deadline(),
             // A pending launch's startup sequence timing out (#1193).
@@ -8904,6 +8906,7 @@ impl Runtime {
             self.active_at = Instant::now();
         }
         self.state.window_sessions_mut().save_if_due(Instant::now());
+        self.manager.keep_windows(&self.state.outputs);
         self.focus_policy_tick();
         self.client_dnd_tick();
         self.alive_checks_tick();
@@ -16294,6 +16297,18 @@ fn run_loop(
     } else {
         None
     };
+    // Windows are kept and brought back in the session on the hardware alone:
+    // a nested run would overwrite its list.
+    #[cfg(feature = "drm")]
+    let hardware = matches!(runtime.backend, Backend::Drm(_));
+    #[cfg(not(feature = "drm"))]
+    let hardware = false;
+    if (hardware && !session.greeter) || crate::window_memory::forced() {
+        runtime.manager.start_window_memory();
+        if runtime.manager.window_memory_deadline().is_some() {
+            crate::session_manager::reopen_windows(&runtime.socket_name);
+        }
+    }
     #[cfg(feature = "drm")]
     let sleep_monitor = if matches!(runtime.backend, Backend::Drm(_)) {
         // The logind thread wakes the loop so lock-on-suspend and resume

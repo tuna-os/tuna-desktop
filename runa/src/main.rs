@@ -101,6 +101,7 @@ mod shared {
     pub mod strip_position;
     pub mod strip_view;
     pub mod switcheroo;
+    pub mod system_actions;
     pub mod thunderbolt;
     pub mod tray_identity;
     pub mod tray_switch;
@@ -134,9 +135,9 @@ use shared::{
     removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
     screenshot_screens, screenshot_selection, share_service, shell_callers, shell_dbus,
     shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_choices, strip_focus_mode,
-    strip_minimap_layout, strip_position, strip_view, switcheroo, thunderbolt, tray_identity,
-    tray_switch, uninstall, updates, user_switch, weather, welcome_offers, welcome_rules,
-    wellbeing, window_attention, workspace_names, ws_grid, wwan,
+    strip_minimap_layout, strip_position, strip_view, switcheroo, system_actions, thunderbolt,
+    tray_identity, tray_switch, uninstall, updates, user_switch, weather, welcome_offers,
+    welcome_rules, wellbeing, window_attention, workspace_names, ws_grid, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -317,6 +318,7 @@ mod restart;
 mod results;
 mod screen_time;
 mod screenshot;
+mod search_extras;
 mod secret;
 mod sensors;
 mod services;
