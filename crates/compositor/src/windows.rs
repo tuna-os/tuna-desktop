@@ -3895,7 +3895,7 @@ impl WindowManager {
         if self.mode == SessionMode::Scroll {
             self.animation_settings
         } else {
-            Default::default()
+            crate::animation_settings::AnimationSettings::gnome()
         }
     }
 

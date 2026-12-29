@@ -191,7 +191,7 @@ impl Default for AnimationKeys {
     fn default() -> Self {
         Self {
             time: ANIMATION_TIME,
-            workspace_switch: "easing".into(),
+            workspace_switch: "spring".into(),
             view_movement: "spring".into(),
             window_movement: "spring".into(),
             window_resize: "spring".into(),
@@ -220,15 +220,12 @@ pub struct AnimationSettings {
 }
 
 impl Default for AnimationSettings {
-    /// GNOME's 250 ms ease-out-cubic workspace switch and niri's springs.
+    /// niri's springs.
     fn default() -> Self {
         let spring = Animation::spring(crate::spring::VIEW_STIFFNESS);
         Self {
             time: ANIMATION_TIME,
-            workspace_switch: Animation::Easing {
-                seconds: ANIMATION_TIME,
-                curve: Curve::EaseOutCubic,
-            },
+            workspace_switch: Animation::spring(SWITCH_STIFFNESS),
             view_movement: spring,
             window_movement: spring,
             window_resize: spring,
@@ -239,6 +236,18 @@ impl Default for AnimationSettings {
 }
 
 impl AnimationSettings {
+    /// The timing outside scroll mode: GNOME's 250 ms ease-out-cubic
+    /// workspace switch, whatever the strip's keys say.
+    pub fn gnome() -> Self {
+        Self {
+            workspace_switch: Animation::Easing {
+                seconds: ANIMATION_TIME,
+                curve: Curve::EaseOutCubic,
+            },
+            ..Self::default()
+        }
+    }
+
     /// The settings `keys` ask for, and the names of the keys whose value
     /// is not valid. Those fall back to their default kind of animation.
     pub fn from_keys(keys: &AnimationKeys) -> (Self, Vec<&'static str>) {
@@ -401,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn animation_settings_default_to_gnomes_slide_and_niris_springs() {
+    fn animation_settings_default_to_niris_springs() {
         let (settings, invalid) = AnimationSettings::from_keys(&AnimationKeys::default());
         assert_eq!(settings, AnimationSettings::default());
         assert!(invalid.is_empty());
@@ -448,6 +457,29 @@ mod tests {
         );
         let off = AnimationSettings::from_keys(&keys("off")).0;
         assert_eq!(off.workspace_switch, Animation::Off);
+    }
+
+    #[test]
+    fn workspace_switch_defaults_to_niris_spring() {
+        let niri = Animation::Spring {
+            damping_ratio: 1.0,
+            stiffness: 1000.0,
+            epsilon: 0.0001,
+        };
+        assert_eq!(AnimationSettings::default().workspace_switch, niri);
+        let (read, invalid) = AnimationSettings::from_keys(&AnimationKeys::default());
+        assert!(invalid.is_empty(), "{invalid:?}");
+        assert_eq!(read, AnimationSettings::default());
+        // `easing` is still GNOME's slide.
+        assert_eq!(
+            AnimationSettings::from_keys(&keys("easing"))
+                .0
+                .workspace_switch,
+            Animation::Easing {
+                seconds: 0.25,
+                curve: Curve::EaseOutCubic
+            }
+        );
     }
 
     #[test]
