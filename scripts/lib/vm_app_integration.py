@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
+V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
 V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
@@ -31,14 +31,14 @@ import zlib
 
 import drm_hw_cursor
 from vm_desktop_gates import (BACKGROUND_KEYS, BLEND_SECONDS, COLOR_TOLERANCE, CYCLE_SECONDS, LAG_SECONDS,
-                              MAGENTA, PICTURE_SIZE, REPAINT_SECONDS, SAME_TOLERANCE, STATIC_SECONDS, near_color,
-                              picture_color)
+                              MAGENTA, PICTURE_SIZE, REPAINT_SECONDS, SAME_TOLERANCE, STATIC_SECONDS, GateError,
+                              near_color, picture_color, widget_point)
 from vm_multitasking import (ALL_APPS, ALL_DISPLAYS, APPS_EDGES_GATE, COUNT, CURRENT_APPS, DYNAMIC, EDGE_TILING,
                              FIXED, PAGE, PRIMARY_ONLY, SETTINGS_GATE, applied_values, edge_drop_problems,
                              switcher_items, switcher_problems,
                              in_silent_control, page_focus, value_problems)
 from tuna_portal_area import check_area, check_color
-from vm_shell_gates import SETTINGS_APP_ID
+from vm_shell_gates import SETTINGS_APP_ID, labels_under
 from vm_wm_gates import MODAL_PARENT_COLOR, fixed_workspace_problems
 
 # Nautilus file chooser typed-location keys: QEMU qcodes for path characters.
@@ -53,6 +53,21 @@ PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "ca
 PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
 # V-WORKSPACES-SETTINGS, on the same layout: the fixed counts it steps between.
 WORKSPACES_MOST, WORKSPACES_LEAST = 5, 2
+# V-SETTINGS-APPS: GNOME Settings > Apps with the visible Flatpak app from tuna-vm.
+SETTINGS_APPS_GATE = "V-SETTINGS-APPS"
+SETTINGS_APPS_ID = "org.tuna.VmApps"
+SETTINGS_APPS_NAME = "Tuna VM Apps client"
+SETTINGS_APPS_NATIVE = ("Files", "Settings")
+SETTINGS_APPS_ERRORS = ("No Apps Found", "Unable to List Apps")
+SETTINGS_APPS_NOT_SANDBOXED = "App is not sandboxed"
+SETTINGS_APPS_PERMISSIONS = "Permissions"
+SETTINGS_APPS_TOGGLES = (
+    ("background", "Run in Background", "Allow activity when the app is closed"),
+    ("notifications", "Notifications", "Show system notifications"),
+)
+SETTINGS_APPS_REGISTER_TIMEOUT = 30
+SETTINGS_APPS_TIMEOUT = 30
+SETTINGS_APPS_TAB_LIMIT = 120
 # V-BACKGROUND-OUTPUTS: the second head's plugged mode and both scales; the
 # grid of points compared on each head; how far, in physical pixels, a point
 # keeps from a colour's edge; how many points a head must compare, and how many
@@ -948,6 +963,51 @@ def window_screenshot_problems(answer, picture, size):
     points = [(size[0] * quarter // 4, size[1] // 2) for quarter in (1, 3)]
     return [problem for point, colour in zip(points, SHOT_HALVES)
             if (problem := colour_problem(image, point, colour))]
+
+
+def screenshot_selectors(nodes, scene):
+    """Window-selector toggle buttons in `nodes`, translated from each
+    top-level Screenshot window's local coordinates to stage coordinates."""
+    outputs = scene.get("outputs") or []
+    by_name = {row["name"]: row["rect"] for row in outputs}
+    primary = next((row["rect"] for row in outputs if row.get("primary")), [0, 0, *TOPLEVEL])
+    if any("depth" in node for node in nodes):
+        frames = []
+        for node in nodes:
+            if node.get("depth") == 1 or not frames:
+                frames.append([node])
+            else:
+                frames[-1].append(node)
+    else:
+        frames = [nodes] if nodes else []
+    found = {}
+    titles = set(SHOT_TITLES.values())
+    for group in frames:
+        screen = next((n["name"][7:] for n in group
+                       if n.get("name", "").startswith("Screen ") and n["name"][7:] in by_name), None)
+        if screen is not None:
+            origin = by_name[screen][:2]
+        elif any(n.get("name") in ("Selection", "Screen", "Window") for n in group):
+            origin = primary[:2]
+        elif group[0].get("depth") == 1 and group[0].get("extents"):
+            matched = [row["rect"] for row in outputs if row["rect"][2:] == group[0]["extents"][2:]]
+            origin = matched[0][:2] if len(matched) == 1 else primary[:2]
+        else:
+            origin = [0, 0]
+        for node in group:
+            name = node.get("name")
+            if name not in titles or node.get("role", "toggle button") != "toggle button":
+                continue
+            extents = node.get("extents")
+            if not (isinstance(extents, list) and len(extents) == 4):
+                continue
+            found[name] = {
+                "name": name,
+                "checked": bool(node.get("checked")),
+                "extents": list(extents),
+                "rect": [origin[0] + extents[0], origin[1] + extents[1], extents[2], extents[3]],
+            }
+    return found
 
 
 def cast_frame_problems(picture, size, steps=24, image=None, record=None):
@@ -2999,6 +3059,93 @@ class Lane:
             problems.append("a locked session showed the screenshot UI")
         return problems
 
+    # ---- V-CAPTURE-SCREENSHOT-MULTI -------------------------------------
+    def run_capture_screenshot_multi(self):
+        """Per-monitor window selectors on a 125% second output beside the
+        100% primary one: arrows move the check between outputs and Return
+        captures the second output's window at its 125%-scaled size."""
+        failures = []
+        evidence = {}
+        shared = {"key": secrets.token_hex(8), "clients": [], "locked": False, "window": False}
+        try:
+            scene, second = self.plug_second(evidence)
+            evidence["outputs"] = output_rects(scene)
+            primary = next((row["rect"] for row in scene["outputs"] if row.get("primary")), [0, 0, *TOPLEVEL])
+            stage = stage_extents(scene)
+            self.tablet_move(*center(second), stage)
+            target = evidence["target"] = self.shot_window_start("target", shared)
+            self.tablet_move(*center(primary), stage)
+            front = evidence["front"] = self.shot_window_start("front", shared)
+            if not contains(second, target["rect"]):
+                failures.append(f"target window {target['rect']} is not on the second output {second}")
+            if not contains(primary, front["rect"]):
+                failures.append(f"front window {front['rect']} is not on the primary output {primary}")
+            focused = self.app("app-scene").get("focused")
+            if focused != front["id"]:
+                failures.append(f"front window {front['id']} is not focused ({focused} has the focus)")
+            if not failures:
+                key = self.screenshot_open(shared, evidence)
+                self.screenshot_mode("w", "Window")
+
+                def both_selectors():
+                    selectors = screenshot_selectors(self.screenshot_nodes(), scene)
+                    return selectors if set(SHOT_TITLES.values()) <= set(selectors) else None
+
+                initial = evidence["initial"] = wait_for(
+                    both_selectors, 10, "both window selectors never appeared in Window mode")
+                front_sel = initial[SHOT_TITLES["front"]]
+                target_sel = initial[SHOT_TITLES["target"]]
+                if front_sel["rect"][2] <= 0 or front_sel["rect"][3] <= 0 or not contains(primary, front_sel["rect"]):
+                    failures.append(f"front selector {front_sel['rect']} is not within the primary output {primary}")
+                if not front_sel["checked"]:
+                    failures.append("front selector did not start checked")
+                if target_sel["rect"][2] <= 0 or target_sel["rect"][3] <= 0 or not contains(second, target_sel["rect"]):
+                    failures.append(f"target selector {target_sel['rect']} is not within the second output {second}")
+                if target_sel["checked"]:
+                    failures.append("target selector started checked instead of unchecked")
+            if not failures:
+                def checked_is(wanted, other):
+                    selectors = screenshot_selectors(self.screenshot_nodes(), scene)
+                    wanted_sel = selectors.get(SHOT_TITLES[wanted])
+                    other_sel = selectors.get(SHOT_TITLES[other])
+                    if wanted_sel and other_sel and wanted_sel["checked"] and not other_sel["checked"]:
+                        return selectors
+                    return None
+
+                self.qmp.keys("right")
+                evidence["after_right"] = wait_for(
+                    lambda: checked_is("target", "front"), 10,
+                    "Right arrow did not move the check from front to target")
+                self.qmp.keys("left")
+                evidence["after_left"] = wait_for(
+                    lambda: checked_is("front", "target"), 10,
+                    "Left arrow did not move the check back from target to front")
+                self.qmp.keys("right")
+                evidence["selected_target"] = wait_for(
+                    lambda: checked_is("target", "front"), 10,
+                    "second Right arrow did not move the check back to target")
+                size = evidence["window_size"] = [round(value * PICKER_SCALE) for value in target["rect"][2:]]
+                answer, picture = self.screenshot_captured(shared, key, evidence)
+                failures.extend(window_screenshot_problems(answer, picture, size))
+        except (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError) as error:
+            failures.append(str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}")
+        finally:
+            if failures:
+                try:
+                    self.frame("capture-screenshot-multi-failure.png")
+                except (RuntimeError, OSError) as failed:
+                    evidence["frame_error"] = str(failed)
+            evidence["cleanup"] = cleanup = self.screenshot_cleanup(shared)
+            failures.extend(cleanup)
+            try:
+                self.set_head(1, 0, 0)
+                wait_for(lambda: len(self.app("app-display")["monitors"]) == 1, 20,
+                         "cleanup: the second head did not unplug", interval=1)
+            except (RuntimeError, OSError) as error:
+                failures.append(str(error))
+            self.save("capture-screenshot-multi.json", evidence)
+        return failures
+
     # ---- V-CAPTURE-PICK-COLOR -------------------------------------------
     def run_capture_pick_color(self):
         """An ordinary app's PickColor request through the installed portal,
@@ -4689,6 +4836,196 @@ class Lane:
             self.save("multitasking-apps-edges.json", evidence)
         return failures
 
+    # ---- V-SETTINGS-APPS -------------------------------------------------
+    def settings_apps_tree(self, timeout=SETTINGS_APPS_REGISTER_TIMEOUT):
+        """Settings' showing AT-SPI nodes, waiting while Settings registers on
+        the accessibility bus."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return self.app("wm-settings", "tree", self.settings_key)["nodes"]
+            except AppError as error:
+                if "accessibility root is not unique" not in str(error) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.3)
+
+    def focus_settings_apps(self):
+        """Focus GNOME Settings using app-scene."""
+        def focused():
+            scene = self.app("app-scene")
+            window = self.settings_window(scene)
+            return scene if window and scene.get("focused") == window["id"] else None
+        scene = wait_for(lambda: (s := self.app("app-scene")) and self.settings_window(s) and s,
+                         40, "GNOME Settings never mapped")
+        window = self.settings_window(scene)
+        if scene.get("focused") != window["id"]:
+            x, y, width, _ = window["rect"]
+            self.tablet_click(x + width / 2, y + 24, stage_extents(scene))
+        return wait_for(focused, 15, "GNOME Settings never took focus")
+
+    def settings_apps_bring(self, find, title, what):
+        """Bring `find`'s node into the Settings window and return its settled
+        screen centre, node and tree."""
+        deadline, tabs, last = time.monotonic() + SETTINGS_APPS_TIMEOUT, 0, None
+        while True:
+            nodes = self.settings_apps_tree()
+            window = self.settings_window(self.app("app-scene"))
+            node = find(nodes)
+            point = None
+            if window is not None and node is not None:
+                try:
+                    point = widget_point(window["rect"], node["extents"])
+                except GateError:
+                    if not apps_focus_on(nodes, title):
+                        if tabs >= SETTINGS_APPS_TAB_LIMIT:
+                            raise AppError(f"Tab never brought {what} into view")
+                        tabs += 1
+                        deadline = time.monotonic() + SETTINGS_APPS_TIMEOUT
+                        self.qmp.keys("tab")
+            if point is not None and point == last:
+                return point, node, nodes
+            last = point
+            if time.monotonic() >= deadline:
+                raise AppError(f"Settings never showed {what} on screen")
+            time.sleep(0.3)
+
+    def toggle_apps_permission(self, key, title, subtitle, evidence):
+        """Click one permission switch, verify its backing store updates, click
+        again to restore it, and verify the backing store restores."""
+        point, node, _ = self.settings_apps_bring(
+            lambda nodes: apps_switch_row(nodes, title, subtitle),
+            title,
+            f"the {title!r} switch",
+        )
+        initial_checked = bool(node["checked"])
+        before = self.app("app-settings-apps-store", "get")
+
+        def matches(store, expected_checked):
+            return store.get(key) == (["yes"] if expected_checked else ["no"])
+
+        self.qmp.click(*point)
+        toggled_checked = not initial_checked
+        toggled_store = wait_for(
+            lambda: (s := self.app("app-settings-apps-store", "get")) and (s if matches(s, toggled_checked) else None),
+            15,
+            f"toggling {title!r} did not update the backing store to {toggled_checked}",
+        )
+        wait_for(
+            lambda: (sw := apps_switch_row(self.settings_apps_tree(), title, subtitle))
+            and bool(sw["checked"]) is toggled_checked,
+            10,
+            f"the {title!r} switch state did not update to {toggled_checked}",
+        )
+
+        point, _, _ = self.settings_apps_bring(
+            lambda nodes: apps_switch_row(nodes, title, subtitle),
+            title,
+            f"the {title!r} switch to restore",
+        )
+        self.qmp.click(*point)
+        restored_store = wait_for(
+            lambda: (s := self.app("app-settings-apps-store", "get"))
+            and (s if matches(s, initial_checked) else None),
+            15,
+            f"restoring {title!r} did not update the backing store back to {initial_checked}",
+        )
+        wait_for(
+            lambda: (sw := apps_switch_row(self.settings_apps_tree(), title, subtitle))
+            and bool(sw["checked"]) is initial_checked,
+            10,
+            f"the {title!r} switch state did not restore to {initial_checked}",
+        )
+        evidence["toggles"][key] = {
+            "label": title,
+            "initial_checked": initial_checked,
+            "before": before,
+            "toggled": toggled_store,
+            "restored": restored_store,
+        }
+
+    def run_settings_apps(self):
+        """GNOME Settings' Apps page on the installed Marlin image (#361,
+        P-ST-09)."""
+        failures, evidence = [], {"app_id": SETTINGS_APPS_ID, "app_name": SETTINGS_APPS_NAME, "toggles": {}}
+        self.settings_key = secrets.token_hex(8)
+        original_store = None
+        last_tree = None
+        errors = (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError, StopIteration,
+                  subprocess.SubprocessError)
+        try:
+            evidence["install"] = self.app("app-flatpak-apps-install", timeout=400)
+            original_store = evidence["store_before"] = self.app("app-settings-apps-store", "get")
+            self.app("wm-settings", "open", self.settings_key, "applications")
+            self.focus_settings_apps()
+
+            def list_settled():
+                nonlocal last_tree
+                nodes = self.settings_apps_tree()
+                last_tree = nodes
+                status, detail = apps_list_ready(nodes)
+                if status == "error":
+                    raise AppError(f"Settings > Apps showed {detail!r}")
+                return (nodes, detail) if status == "ready" else None
+
+            _, listed = wait_for(list_settled, SETTINGS_APPS_TIMEOUT,
+                                 "Settings > Apps did not list a native app and the Flatpak app")
+            evidence["listed"] = listed
+            self.frame("settings-apps-list.png")
+
+            point, _, _ = self.settings_apps_bring(
+                lambda nodes: app_list_label(nodes, SETTINGS_APPS_NAME),
+                SETTINGS_APPS_NAME,
+                f"the row of {SETTINGS_APPS_NAME!r}",
+            )
+            self.qmp.click(*point)
+
+            def page_opened():
+                nonlocal last_tree
+                nodes = self.settings_apps_tree()
+                last_tree = nodes
+                return nodes if apps_page_permissions_shown(nodes) else None
+
+            page_nodes = wait_for(page_opened, SETTINGS_APPS_TIMEOUT,
+                                  f"clicking {SETTINGS_APPS_NAME!r} did not open its Permissions page")
+            if apps_not_sandboxed_shown(page_nodes):
+                raise AppError(f"{SETTINGS_APPS_NAME!r} showed {SETTINGS_APPS_NOT_SANDBOXED!r}")
+            evidence["permissions_shown"] = True
+            evidence["not_sandboxed_shown"] = False
+            evidence["page_labels"] = [n["name"] for n in page_nodes if n["role"] == "label" and n["name"]]
+            self.frame("settings-apps.png")
+
+            for key, title, subtitle in SETTINGS_APPS_TOGGLES:
+                self.toggle_apps_permission(key, title, subtitle, evidence)
+                page_nodes = self.settings_apps_tree()
+                last_tree = page_nodes
+            missing = [key for key, _, _ in SETTINGS_APPS_TOGGLES if key not in evidence["toggles"]]
+            if missing:
+                raise AppError(f"Settings > Apps did not toggle {', '.join(missing)}")
+        except errors as error:
+            failures.append(f"{type(error).__name__}: {error}")
+            if last_tree is not None:
+                evidence["last_tree"] = last_tree
+            try:
+                evidence["failure_scene"] = self.app("app-scene")
+                self.frame("settings-apps-failure.png")
+            except errors as diagnostic:
+                evidence["failure_diagnostic"] = f"{type(diagnostic).__name__}: {diagnostic}"
+        finally:
+            steps = [lambda: self.app("wm-settings", "close", self.settings_key)]
+            if original_store is not None:
+                def restore_store():
+                    bg_arg = serialize_settings_apps_store_value(original_store["background"], "background")
+                    notif_arg = serialize_settings_apps_store_value(original_store["notifications"], "notifications")
+                    return self.app("app-settings-apps-store", "restore", bg_arg, notif_arg)
+                steps.append(restore_store)
+            for step in steps:
+                try:
+                    step()
+                except errors as error:
+                    failures.append(f"cleanup: {type(error).__name__}: {error}")
+            self.save("settings-apps.json", evidence)
+        return failures
+
     # ---- V-SCALE-MIXED ---------------------------------------------------
     def head_frame(self, head, name):
         """Capture one virtio-gpu head's scanout via QMP screendump (PPM)."""
@@ -5334,6 +5671,116 @@ def is_marker_rgb(rgb):
     return rgb[0] > 200 and rgb[1] < 60 and rgb[2] > 200
 
 
+def serialize_settings_apps_store_value(value, key):
+    """Serialize one PermissionStore entry (`None` or `list[str]`), or fail."""
+    if value is not None and not (isinstance(value, list) and all(isinstance(item, str) for item in value)):
+        raise ValueError(f"unexpected {key} PermissionStore value: {value!r}")
+    return json.dumps(value)
+
+
+def apps_node_texts(nodes):
+    """Cleaned name, description and text strings across showing AT-SPI nodes."""
+    for node in nodes:
+        for field in ("name", "description", "text"):
+            value = (node.get(field) or "").replace("_", "")
+            if value:
+                yield value
+
+
+def apps_error_text(nodes):
+    """First empty/error placeholder shown in Settings > Apps, or None."""
+    texts = list(apps_node_texts(nodes))
+    return next((err for err in SETTINGS_APPS_ERRORS if any(err in text for text in texts)), None)
+
+
+def app_list_label(nodes, title):
+    """The showing row/label for app `title` in Settings > Apps, ignoring
+    top-level window frames."""
+    for index, node in enumerate(nodes):
+        if node["role"] in ("application", "frame", "window", "dialog"):
+            continue
+        if node["role"] == "list item":
+            if node["name"] == title:
+                return node
+            for child in nodes[index + 1:]:
+                if child["depth"] <= node["depth"]:
+                    break
+                if child["role"] == "label" and child["name"] == title:
+                    return child
+    if title != "Settings":
+        for node in nodes:
+            if node["role"] == "label" and node["name"] == title:
+                return node
+    return None
+
+
+def apps_list_ready(nodes):
+    """Status of the Settings > Apps list: ('error', text), ('ready', detail), or
+    ('waiting', None)."""
+    err = apps_error_text(nodes)
+    if err is not None:
+        return "error", err
+    native = next((name for name in SETTINGS_APPS_NATIVE if app_list_label(nodes, name) is not None), None)
+    flatpak_node = app_list_label(nodes, SETTINGS_APPS_NAME)
+    if native is not None and flatpak_node is not None:
+        return "ready", {"native": native, "flatpak": SETTINGS_APPS_NAME}
+    return "waiting", None
+
+
+def apps_page_permissions_shown(nodes):
+    """Whether the app details page is showing its Permissions section."""
+    return any(node["role"] not in ("application", "frame", "window", "dialog")
+               and node["name"].replace("_", "") == SETTINGS_APPS_PERMISSIONS
+               for node in nodes)
+
+
+def apps_not_sandboxed_shown(nodes):
+    """Whether 'App is not sandboxed' is shown on the app details page."""
+    return any(SETTINGS_APPS_NOT_SANDBOXED in text for text in apps_node_texts(nodes))
+
+
+def apps_focus_on(nodes, title):
+    """Whether keyboard focus is on a widget/row carrying `title`."""
+    for index, node in enumerate(nodes):
+        if not node.get("focused") or node["role"] in ("application", "frame", "window", "dialog"):
+            continue
+        if (node["name"].replace("_", "") == title
+                or (node.get("description") or "").replace("_", "") == title
+                or title in (text.replace("_", "") for text in labels_under(nodes, index))):
+            return True
+    return False
+
+
+def apps_switch_row(nodes, title, subtitle=None):
+    """The one switch of the row with `title` (or `subtitle`), or None."""
+    targets = {title} | ({subtitle} if subtitle else set())
+    found, outer = [], None
+    for index, node in enumerate(nodes):
+        if outer is not None and node["depth"] > outer:
+            continue
+        outer = None
+        if node["role"] != "switch":
+            continue
+        depth = outer = node["depth"]
+        if ((node.get("description") or "").replace("_", "") in targets
+                or node["name"].replace("_", "") in targets):
+            found.append(node)
+            continue
+        labels = {text.replace("_", "") for text in labels_under(nodes, index)}
+        for above in range(index - 1, -1, -1):
+            if labels:
+                break
+            if nodes[above]["depth"] >= depth:
+                continue
+            depth = nodes[above]["depth"]
+            labels = {text.replace("_", "") for text in labels_under(nodes, above)}
+        if labels & targets:
+            found.append(node)
+    if len(found) > 1:
+        raise AppError(f"{len(found)} switches match {title!r}")
+    return found[0] if found else None
+
+
 X11_APP_GATES = {
     "V-X11-RESIZE": "a real Super+middle-button drag from its lower right corner grows an X11 app's window by the "
                     "drag; the client is allocated that size and paints the new corner (app-integration/x11-apps.json)",
@@ -5348,11 +5795,11 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
-         "V-CAPTURE-SCREENSHOT",
+         "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI",
          "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
-         "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA",
+         "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, SETTINGS_APPS_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA",
          "V-CLOUDDRIVE-MOUNT", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER", "V-PROTOCOL-CLIENTS")
 
 
@@ -5583,6 +6030,13 @@ def run(qmp, connect, out, record, display_bus):
                "window and Return give that window's picture at its own size; loginctl lock-session closes the open "
                "UI without a picture, and a request while locked shows no UI and returns nothing "
                "(app-integration/capture-screenshot.json)")
+        screenshot_multi = lane.run_capture_screenshot_multi()
+        record("V-CAPTURE-SCREENSHOT-MULTI", not screenshot_multi,
+               "; ".join(screenshot_multi)[:900] if screenshot_multi else
+               "with a hotplugged 125% second output beside the 100% primary one, Window mode shows each window's "
+               "selector on its own output with the focused primary window checked first; real Right and Left arrows "
+               "move the check across outputs and Return captures the second output's window at its 125% pixel size "
+               "with both its colours (app-integration/capture-screenshot-multi.json)")
         pick_color = lane.run_capture_pick_color()
         record("V-CAPTURE-PICK-COLOR", not pick_color,
                "; ".join(pick_color)[:900] if pick_color else
@@ -5662,6 +6116,13 @@ def run(qmp, connect, out, record, display_bus):
                "lists it for apps from all workspaces and not for the current one only; a title bar dragged to the "
                "left edge with Window Resize off shows no preview and drops floating, with it on tiles on the left "
                "half; the settings are restored (app-integration/multitasking-apps-edges.json)")
+        settings_apps = lane.run_settings_apps()
+        record(SETTINGS_APPS_GATE, not settings_apps,
+               "; ".join(settings_apps)[:900] if settings_apps else
+               f"stock GNOME Settings' Apps page with {SETTINGS_APPS_ID} installed from tuna-vm: lists both native "
+               "apps and the Flatpak app with neither No Apps Found nor Unable to List Apps, opens the Flatpak app's "
+               "Permissions page without App is not sandboxed, and toggles, verifies against PermissionStore, and "
+               "restores both Run in Background and Notifications (app-integration/settings-apps.json, settings-apps*.png)")
         from vm_removable_media import PASSED as media_passed, run as run_removable_media
         media = run_removable_media(lane)
         record("V-REMOVABLE-MEDIA", not media, "; ".join(media)[:900] if media else media_passed)

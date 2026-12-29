@@ -48,6 +48,71 @@ pub enum WorkspaceAxis {
     Column,
 }
 
+/// A vertical scroll over the open overview, turned into workspace steps
+/// (GNOME's workspaces display scrolls the same way, and the scroll-mode
+/// column is the one place the scroll axis is the workspaces' own). Each
+/// step moves the column one workspace, whatever the distance scrolled.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WheelSteps {
+    /// Scrolled since the last step, in the scroll's own units.
+    scrolled: f64,
+    /// When the last step was taken.
+    last: Option<u32>,
+}
+
+impl WheelSteps {
+    /// One wheel detent, in value120.
+    pub const WHEEL_STEP: f64 = 120.0;
+    /// A touchpad's or continuous device's distance for one workspace,
+    /// in pixels.
+    pub const SMOOTH_STEP: f64 = 60.0;
+    /// Least time between two steps.
+    pub const COOLDOWN_MS: u32 = 150;
+
+    /// The workspaces to move, `1` down or `-1` up, or `0`, for a scroll
+    /// of `vertical` (`stopped`: the fingers lifted) at `time`.
+    pub fn feed(
+        &mut self,
+        vertical: f64,
+        source: crate::windows::ScrollSource,
+        stopped: bool,
+        time: u32,
+    ) -> i32 {
+        if stopped {
+            self.scrolled = 0.0;
+        }
+        if vertical == 0.0 || !vertical.is_finite() {
+            return 0;
+        }
+        if vertical * self.scrolled < 0.0 {
+            self.scrolled = 0.0;
+        }
+        self.scrolled += vertical;
+        let step = match source {
+            crate::windows::ScrollSource::Wheel => Self::WHEEL_STEP,
+            _ => Self::SMOOTH_STEP,
+        };
+        if self.scrolled.abs() < step {
+            return 0;
+        }
+        let direction = self.scrolled.signum() as i32;
+        self.scrolled = 0.0;
+        let cooling = self
+            .last
+            .is_some_and(|at| time.wrapping_sub(at) < Self::COOLDOWN_MS);
+        if cooling {
+            return 0;
+        }
+        self.last = Some(time);
+        direction
+    }
+
+    /// Forget a half-made step: the overview closed, or scrolling moved on.
+    pub fn reset(&mut self) {
+        self.scrolled = 0.0;
+    }
+}
+
 /// How [`layout_directed`] arranges the workspaces.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Arrangement {
@@ -1324,28 +1389,34 @@ fn spread_in_box(
         let shrink = bounds.size.w / f64::from(work_area.size.w);
         let mode = (1.0 - q) * (1.0 - q);
         let lerp = |a: f64, b: f64| a + (b - a) * mode;
-        let previews: Vec<(u64, Rectangle<f64, Logical>)> =
-            window_slots(work_area, output.size.h, area, &sizes)
-                .into_iter()
-                .filter_map(|(id, slot, scale)| {
-                    let window = picker.windows.iter().find(|w| w.id == id)?;
-                    let place = window.place.to_f64();
-                    let size = place.size.upscale(scale);
-                    let exact = Rectangle::new(
-                        (
-                            bounds.loc.x + lerp(place.loc.x * shrink, f64::from(slot.loc.x)),
-                            bounds.loc.y + lerp(place.loc.y * shrink, f64::from(slot.loc.y)),
-                        )
-                            .into(),
-                        (
-                            lerp(place.size.w * shrink, size.w),
-                            lerp(place.size.h * shrink, size.h),
-                        )
-                            .into(),
-                    );
-                    Some((id, exact))
-                })
-                .collect();
+        let previews: Vec<(u64, Rectangle<f64, Logical>)> = window_slots_along(
+            work_area,
+            output.size.h,
+            area,
+            &sizes,
+            PREVIEW_SPACING,
+            picker.axis,
+        )
+        .into_iter()
+        .filter_map(|(id, slot, scale)| {
+            let window = picker.windows.iter().find(|w| w.id == id)?;
+            let place = window.place.to_f64();
+            let size = place.size.upscale(scale);
+            let exact = Rectangle::new(
+                (
+                    bounds.loc.x + lerp(place.loc.x * shrink, f64::from(slot.loc.x)),
+                    bounds.loc.y + lerp(place.loc.y * shrink, f64::from(slot.loc.y)),
+                )
+                    .into(),
+                (
+                    lerp(place.size.w * shrink, size.w),
+                    lerp(place.size.h * shrink, size.h),
+                )
+                    .into(),
+            );
+            Some((id, exact))
+        })
+        .collect();
         (bounds, previews)
     };
     let from_picker = ends.from.look.grid <= 0.0;
@@ -3229,6 +3300,30 @@ pub fn window_slots_spaced(
     windows: &[(u64, Rectangle<i32, Logical>)],
     spacing: f64,
 ) -> Vec<(u64, Rectangle<i32, Logical>, f64)> {
+    window_slots_along(
+        workarea,
+        monitor_height,
+        area,
+        windows,
+        spacing,
+        WorkspaceAxis::Row,
+    )
+}
+
+/// [`window_slots_spaced`] for windows laid out as `axis` says. GNOME's
+/// spread deals windows out to its rows by their vertical position. In
+/// scroll mode ([`WorkspaceAxis::Column`]) the windows are a strip, a
+/// single line left to right, whose columns differ in height and in the
+/// order they were opened: the rows take them by horizontal position, so
+/// the previews read in the strip's order.
+fn window_slots_along(
+    workarea: Rectangle<i32, Logical>,
+    monitor_height: i32,
+    area: Rectangle<i32, Logical>,
+    windows: &[(u64, Rectangle<i32, Logical>)],
+    spacing: f64,
+    axis: WorkspaceAxis,
+) -> Vec<(u64, Rectangle<i32, Logical>, f64)> {
     let degenerate = |r: &Rectangle<i32, Logical>| r.size.w <= 0 || r.size.h <= 0;
     if windows.is_empty() || monitor_height <= 0 || degenerate(&workarea) || degenerate(&area) {
         return Vec::new();
@@ -3251,10 +3346,16 @@ pub fn window_slots_spaced(
         let ideal = total_width / num_rows as f64;
         let mut sorted: Vec<usize> = (0..windows.len()).collect();
         sorted.sort_by(|a, b| {
-            center(&windows[*a].1)
-                .1
-                .partial_cmp(&center(&windows[*b].1).1)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            let (a, b) = (center(&windows[*a].1), center(&windows[*b].1));
+            let by_y = a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal);
+            match axis {
+                WorkspaceAxis::Row => by_y,
+                WorkspaceAxis::Column => {
+                    a.0.partial_cmp(&b.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then(by_y)
+                }
+            }
         });
         let mut rows = Vec::new();
         let mut idx = 0;
@@ -3588,7 +3689,14 @@ pub fn layout_directed(
         })
         .collect();
     out.windows.sort_by_key(|w| w.id);
-    for (id, rect, scale) in window_slots(workarea, output.size.h, picker, &mine) {
+    for (id, rect, scale) in window_slots_along(
+        workarea,
+        output.size.h,
+        picker,
+        &mine,
+        PREVIEW_SPACING,
+        axis,
+    ) {
         // GNOME floors the clone's position, not its size.
         let size = mine
             .iter()
@@ -5921,7 +6029,7 @@ mod tests {
         cards.iter().map(|c| c.workspace).collect()
     }
 
-    use crate::windows::SessionMode;
+    use crate::windows::{ScrollSource, SessionMode};
 
     #[test]
     fn scroll_mode_stacks_workspaces_in_gnomes_order() {
@@ -5956,6 +6064,88 @@ mod tests {
             assert!(t.rect.loc.x > active.loc.x + active.size.w + PICKER_PAD_X);
             assert!(column.cards.iter().all(|c| !c.rect.overlaps(t.rect)));
         }
+    }
+
+    /// The active workspace's previews read left to right, top to bottom:
+    /// by row, then by column within the row.
+    fn reading_order(layout: &OverviewLayout) -> Vec<u64> {
+        let mut active: Vec<_> = layout.previews.iter().filter(|p| p.active).collect();
+        active.sort_by_key(|p| (p.rect.loc.y, p.rect.loc.x));
+        active.iter().map(|p| p.id).collect()
+    }
+
+    #[test]
+    fn scroll_mode_previews_keep_the_strips_horizontal_order() {
+        // Six equal columns, opened in an order that is not the strip's.
+        // The strip runs 4, 2, 5, 3, 1, 6 from left to right.
+        let xs = [
+            (1, 2000),
+            (2, 100),
+            (3, 1500),
+            (4, -900),
+            (5, 700),
+            (6, 3000),
+        ];
+        let windows: Vec<_> = xs
+            .iter()
+            .map(|&(id, x)| win(id, 0, x, 100, 600, 400))
+            .collect();
+        let layout = |mode| {
+            let arrangement = Arrangement::of(mode, false);
+            layout_directed(output(), 32, &[0, 1], 0, &windows, true, arrangement)
+        };
+        let column = layout(SessionMode::Scroll);
+        assert!(
+            column
+                .previews
+                .iter()
+                .filter(|p| p.active)
+                .any(|p| p.rect.loc.y != column.previews[0].rect.loc.y),
+            "the spread has more than one row"
+        );
+        assert_eq!(reading_order(&column), [4, 2, 5, 3, 1, 6]);
+        // GNOME's own spread is not reordered.
+        assert_ne!(
+            reading_order(&layout(SessionMode::Gnome)),
+            [4, 2, 5, 3, 1, 6]
+        );
+    }
+
+    #[test]
+    fn a_vertical_scroll_steps_the_column_one_workspace_at_a_time() {
+        let mut wheel = WheelSteps::default();
+        // A detent is a step, down for positive.
+        assert_eq!(wheel.feed(120.0, ScrollSource::Wheel, false, 1000), 1);
+        // Another detent inside the cooldown waits; a later one steps.
+        assert_eq!(wheel.feed(120.0, ScrollSource::Wheel, false, 1050), 0);
+        assert_eq!(wheel.feed(-120.0, ScrollSource::Wheel, false, 1300), -1);
+        // A high-resolution wheel adds its fractions up to a detent.
+        assert_eq!(wheel.feed(40.0, ScrollSource::Wheel, false, 2000), 0);
+        assert_eq!(wheel.feed(40.0, ScrollSource::Wheel, false, 2010), 0);
+        assert_eq!(wheel.feed(40.0, ScrollSource::Wheel, false, 2020), 1);
+        // Several detents at once are still one workspace.
+        assert_eq!(wheel.feed(360.0, ScrollSource::Wheel, false, 3000), 1);
+        // A touchpad scrolls by pixels, and lifting the fingers drops the rest.
+        assert_eq!(wheel.feed(20.0, ScrollSource::Finger, false, 4000), 0);
+        assert_eq!(wheel.feed(0.0, ScrollSource::Finger, true, 4010), 0);
+        assert_eq!(
+            wheel.feed(
+                WheelSteps::SMOOTH_STEP - 20.0,
+                ScrollSource::Finger,
+                false,
+                4020
+            ),
+            0
+        );
+        assert_eq!(wheel.feed(20.0, ScrollSource::Finger, false, 4030), 1);
+        // Turning round starts again.
+        assert_eq!(wheel.feed(30.0, ScrollSource::Finger, false, 5000), 0);
+        assert_eq!(
+            wheel.feed(-WheelSteps::SMOOTH_STEP, ScrollSource::Finger, false, 5010),
+            -1
+        );
+        // A sideways or empty scroll is nothing.
+        assert_eq!(wheel.feed(0.0, ScrollSource::Wheel, false, 6000), 0);
     }
 
     #[test]

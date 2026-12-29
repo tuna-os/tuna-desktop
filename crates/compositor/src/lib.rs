@@ -186,6 +186,7 @@ pub mod pam_conversation;
 pub mod pam_helper;
 #[cfg(feature = "drm")]
 mod performance_trace;
+mod placed_cache;
 pub mod pointer_aids;
 mod pointer_grab;
 pub mod popup;

@@ -1116,6 +1116,8 @@
 #                    Window Layout menu through all 5 steps (#2015)
 #   G-SCROLL-TOUR-POINTER the pointer alone takes the Scrolling tour from
 #                    the Window Layout menu through all 12 steps (#2015)
+#   G-TOUR-SEARCH typing scrolling tour in the overview lists that tour; Return
+#                    starts it
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
@@ -1140,6 +1142,10 @@
 #   G-SCROLL-WS-VERTICAL Ctrl+Alt+Down and Up switch workspace in scroll
 #                    mode only, with the switcher popup a column, and a
 #                    layout switch re-arranges an open overview (#2004)
+#   G-SCROLL-OVERVIEW-ORDER in scroll mode's open overview the previews
+#                    keep the strip's left-to-right order, and a wheel
+#                    steps the workspace column one workspace without
+#                    moving a window (#3513)
 #   G-SCROLL-OVERVIEW-SWIPE in scroll mode's open overview a three-finger
 #                    up or down swipe moves the workspace column with the
 #                    fingers; four fingers down close the overview (#2004)
@@ -1158,6 +1164,10 @@
 #                    vertical switches workspaces, sliding vertically
 #                    300 units each (#1669); four fingers still open the
 #                    overview (#1648)
+#   G-SCROLL-SWIPE-SPRING vertical workspace swipe releases on the
+#                    workspace-switch-animation spring from finger
+#                    velocity and keeps GNOME's release under easing
+#                    (#3540)
 #   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
 #                    sideways swipes, or none, live (#2028); the other
 #                    sideways swipes, the default's four-finger one among
@@ -1611,6 +1621,7 @@ CD_STUB_PID=""
 INHIBITOR_PID=""
 SCROLL_PROBE_PID=""
 SIZES_PIDS=""
+SCROLL_ORDER_PIDS=""
 SET_FONTS_PID=""
 HOT_CORNER_PID=""
 OCCLUSION_PIDS=""
@@ -1649,6 +1660,7 @@ cleanup() {
     fi
     if [ -n "$SCROLL_PROBE_PID" ]; then kill "$SCROLL_PROBE_PID" 2>/dev/null || true; fi
     for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
+    for order_pid in $SCROLL_ORDER_PIDS; do kill "$order_pid" 2>/dev/null || true; done
     if [ -n "$SET_FONTS_PID" ]; then kill "$SET_FONTS_PID" 2>/dev/null || true; fi
     if [ -n "$HOT_CORNER_PID" ]; then kill "$HOT_CORNER_PID" 2>/dev/null || true; fi
     if [ -n "$A11Y_INPUT_PID" ]; then kill "$A11Y_INPUT_PID" 2>/dev/null || true; fi

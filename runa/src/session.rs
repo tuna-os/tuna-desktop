@@ -436,6 +436,8 @@ pub struct Session {
     pub window_menu: Option<WindowMenu>,
     /// The scrolling layout.
     pub strip: crate::strip::Strip,
+    /// What the keys of scroll mode's indicators are set to.
+    pub strip_choices: BTreeMap<&'static str, String>,
     /// The tours of the desktop and its layouts: the card, and the windows to practise on.
     pub layout_tour: Option<crate::layout_guide::Card>,
     pub practice: Vec<(u64, String)>,
@@ -903,6 +905,8 @@ pub enum Cmd {
     DoNotDisturb(bool),
     /// Does what a notification offers.
     Invoke(u64, String),
+    /// Uses a notification without a default action.
+    Activate(u64),
     /// Of the clipboard history. Prints without texts.
     Clip(crate::clipboard::Request),
     /// Answers the question of [`crate::removal`].
@@ -964,6 +968,8 @@ pub enum Cmd {
     Follow(Follow),
     /// Resting the pointer makes this click next.
     ClickType(DwellClick),
+    /// Sets this key of scroll mode's indicators to a value.
+    StripChoice(&'static str, String),
     /// Takes the keyboard off the banner.
     LeaveBanner,
     /// Something for a system service.

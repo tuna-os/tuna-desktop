@@ -245,6 +245,16 @@ impl ScaledSurface {
             && self.placement.origin == self.placement.anchor.to_f64()
     }
 
+    /// The whole quad's pixels, before any clip takes part of it off: what
+    /// the corner clip rounds, since the shader maps the buffer's texture
+    /// coordinates (not the cut part's) onto it.
+    pub fn quad(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        if self.unscaled() {
+            return self.element.geometry(scale);
+        }
+        covered(self.exact(scale))
+    }
+
     /// The pixels this draw shades: the scaled quad's, inside the clip.
     fn shaded(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
         drawn(self.exact(scale), self.clip)
@@ -394,12 +404,22 @@ impl Element for ScaledSurface {
             return regions;
         };
         // The clipped corners show what is behind them.
-        let size = self.geometry(scale).size;
-        let cross =
-            crate::overview_card::opaque_cross(size.w, size.h, corner.radius * scale.x as f32);
+        // The cross is the whole quad's, placed where the clip leaves it:
+        // an edge the clip cut is not a corner.
+        let (quad, geometry) = (self.quad(scale), self.geometry(scale));
+        let cross = crate::overview_card::opaque_cross(
+            quad.size.w,
+            quad.size.h,
+            corner.radius * scale.x as f32,
+        );
+        let off = quad.loc - geometry.loc;
         regions
             .into_iter()
-            .flat_map(|rect| cross.iter().filter_map(move |c| rect.intersection(*c)))
+            .flat_map(|rect| {
+                cross
+                    .iter()
+                    .filter_map(move |c| rect.intersection(Rectangle::new(c.loc + off, c.size)))
+            })
             .collect()
     }
 

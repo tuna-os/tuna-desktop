@@ -2356,6 +2356,7 @@ mod tests {
         ];
         // Keys only the GTK shell reads; its `workspace_names` tests cover them.
         const SHELL_ONLY: &[&str] = &[
+            "show-bar-indicators",
             "workspace-backgrounds",
             "workspace-colors",
             "workspace-directories",

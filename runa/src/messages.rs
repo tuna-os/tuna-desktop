@@ -84,6 +84,44 @@ pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictu
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Used {
+    pub app: Option<String>,
+    pub resident: bool,
+    pub others: Vec<u64>,
+}
+
+/// What messageTray.js `activate()` does with `id`; nothing for one with a default action.
+pub fn used(center: &NotificationCenter, id: u64) -> Option<Used> {
+    let history = center.history();
+    let n = history.iter().find(|n| n.id == id)?;
+    if n.actions().iter().any(|a| a.id == "default") {
+        return None;
+    }
+    let app = (!n.shell_owned() && !n.app_id().is_empty()).then(|| n.app_id().to_owned());
+    let goes = |o: &&Notification| !o.resident() && !o.shell_owned() && o.gtk().is_none();
+    let same = |o: &&Notification| match (app.as_deref(), n.sender_pid()) {
+        _ if n.shell_owned() || n.gtk().is_some() => false,
+        (Some(app), _) => o.app_id() == app,
+        (None, Some(pid)) => {
+            o.app_id().is_empty() && o.sender_pid() == Some(pid) && o.app() == n.app()
+        }
+        (None, None) => false,
+    };
+    let others = history
+        .iter()
+        .filter(|o| o.id != id)
+        .filter(same)
+        .filter(goes)
+        .map(|o| o.id)
+        .collect();
+    Some(Used {
+        app,
+        resident: n.resident(),
+        others,
+    })
+}
+
 /// The banner to show: the one that is up, else the most urgent one, and of those the first.
 pub fn next_banner(center: &NotificationCenter, up: Option<u64>) -> Option<&Notification> {
     let all = center.banners();
@@ -209,6 +247,45 @@ mod tests {
             urgency,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn using_a_notice_without_an_app_takes_its_senders_others_away() {
+        let mut center = NotificationCenter::new();
+        let from = |title: &str, app: &str, pid, resident| Incoming {
+            app: app.into(),
+            title: title.into(),
+            sender_pid: pid,
+            resident,
+            ..Default::default()
+        };
+        let [first, same, resident, other_pid, other_name, unknown] = [
+            from("used", "Backup", Some(11), false),
+            from("same", "Backup", Some(11), false),
+            from("resident", "Backup", Some(11), true),
+            from("other pid", "Backup", Some(22), false),
+            from("other name", "Sync", Some(11), false),
+            from("unknown", "Backup", None, false),
+        ]
+        .map(|n| center.deliver(n));
+        let nothing = [other_pid, other_name, unknown, resident];
+        let got = used_by(&center, first);
+        assert_eq!(got.others, [same]);
+        assert!(got.app.is_none() && !got.resident);
+        assert!(used_by(&center, unknown).others.is_empty());
+        assert!(nothing.iter().all(|id| !got.others.contains(id)));
+        assert_eq!(used(&center, 999), None, "it is gone");
+    }
+
+    #[test]
+    fn a_notice_with_a_default_action_is_invoked_not_used() {
+        let mut center = NotificationCenter::new();
+        let id = arrive(&mut center, "hi", Urgency::Normal);
+        assert_eq!(used(&center, id), None);
+    }
+
+    fn used_by(center: &NotificationCenter, id: u64) -> Used {
+        used(center, id).expect("it has no default action")
     }
 
     #[test]

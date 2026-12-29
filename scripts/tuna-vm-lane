@@ -1022,7 +1022,7 @@ def safe_navigation_diagnostic(value):
     if (matches is not None and type(matches) is not bool) or type(target) is not dict or set(target)!={"present","showing","focused"}:
         return None
     if any(type(x) is not int or not 0<=x<=512 for x in target.values()):return None
-    if type(roles) is not list or len(roles)>512 or any(type(x) is not str or x not in {"entry","text","push button","slider","frame","other"} for x in roles):return None
+    if type(roles) is not list or len(roles)>512 or any(type(x) is not str or x not in {"entry","text","password text","push button","slider","frame","toggle button","menu","other"} for x in roles):return None
     return {"known_query_matches":matches,"Disks_result":dict(target),"focused_role_classes":list(roles)}
 
 
@@ -1349,21 +1349,21 @@ def record_wayland_info(agent, out, record):
     record("V-WAYLAND-INFO", compared.returncode == 0, f"installed session on {socket_name}: {detail}")
 
 
-def hw_cursor_problems(agent, out):
-    """TUNA_HW_CURSOR=1 (#1931, ADR 0015): where the lifecycle leg's image
-    sets it for the Tuna session, the compositor must have run on the input
-    thread and the boot journal must show no refused plane call. Returns the
-    problems, which fail V-DISPLAY-MANAGER. No plane need be in use: the
-    guest's virtual GPU may offer none. Without the flag nothing is checked or
-    written."""
+def hw_cursor_problems(agent, out, label="lifecycle", require_flag=False):
+    """TUNA_HW_CURSOR=1 (#1931, ADR 0015): where the leg's image sets it for
+    the Tuna session, the compositor must have run on the input thread and the
+    boot journal must show no refused plane call. Returns the problems, which
+    fail V-DISPLAY-MANAGER. No plane need be in use: the guest's virtual GPU
+    may offer none. Without the flag nothing is checked or written unless
+    require_flag is set."""
     import drm_hw_cursor
     try:
         sample = agent.run("hw-cursor", timeout=30)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         return [f"TUNA_HW_CURSOR=1 could not be read from the compositor: {error}"]
-    receipt = drm_hw_cursor.guest_receipt(sample, "lifecycle")
+    receipt = drm_hw_cursor.guest_receipt(sample, label)
     if receipt is None:
-        return []
+        return ["TUNA_HW_CURSOR=1 did not reach the compositor"] if require_flag else []
     with open(os.path.join(out, "hw-cursor.json"), "w") as stream:
         json.dump(receipt, stream, indent=2)
         stream.write("\n")
@@ -1572,7 +1572,7 @@ def public_speech_tokens(entries):
     # Preserve only fixed public fixture labels, never arbitrary presenter text.
     labels = {"search", "disks", "take screenshot", "volume", "tuna orca notify",
               "run a command", "log out", "cancel", "password", "lock screen",
-              "previous month", "next month"}
+              "previous month", "next month", "activities", "date and time"}
     import re
     found = set()
     for entry in entries:
@@ -2525,7 +2525,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                                  "Take Screenshot": {"push button"}, "Volume": {"slider"},
                                  "Run a Command": {"entry", "text"}, "Cancel": {"push button"},
                                  "Log Out": {"push button"}, "Password": {"password text"},
-                                 "Previous month": {"push button"}, "Next month": {"push button"}}
+                                 "Previous month": {"push button"}, "Next month": {"push button"},
+                                 "Activities": {"toggle button"}, "Date and Time": {"menu"}}
                         if label is None or any(node["label"] == label and node["role"] in roles[label] and node["focused"]
                                                 for node in focus["public_controls"]):
                             return actual
@@ -2856,6 +2857,43 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     restore_input()
                     record("V-ORCA-SHELL-CALENDAR", True,
                            "physical Super+v opens the calendar on its Previous month button, then Tab reaches Next month, each fixed name in the original Orca presenter with fresh mixed-sink PCM; no role word, date or clock text asserted; Escape closes it, same session, shell and reader")
+
+                    # The top bar (#352). Ctrl+Alt+Tab focuses Activities and
+                    # one Tab moves to Date and Time: both names are fixed.
+                    # Neither role words nor the clock text are asserted, since
+                    # the clock changes every minute.
+                    def open_panel():
+                        qmp.keys("ctrl", "alt", "tab")
+                        return public_focus("Activities")
+
+                    def focus_panel_clock():
+                        qmp.keys("tab")
+                        return public_focus("Date and Time")
+
+                    def close_panel():
+                        qmp.keys("esc")
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            controls = public_focus()["focus"]["public_controls"]
+                            activities = shell_control(controls, "Activities", "toggle button")
+                            clock = shell_control(controls, "Date and Time", "menu")
+                            if (not (activities and activities["focused"])
+                                    and not (clock and clock["focused"])):
+                                return
+                            time.sleep(0.1)
+                        raise RuntimeError("physical Escape did not leave the top bar")
+
+                    panel_session = running_session()
+                    try:
+                        public_capture("orca-panel", "activities", open_panel)
+                        public_capture("orca-panel-clock", "date and time", focus_panel_clock)
+                    finally:
+                        close_panel()
+                    if running_session() != panel_session or not same_reader(agent.run("orca-read")):
+                        raise RuntimeError("leaving the top bar disturbed the session or reader")
+                    restore_input()
+                    record("V-ORCA-SHELL-PANEL", True,
+                           "physical Ctrl+Alt+Tab focuses Activities, then Tab reaches Date and Time, each fixed name in the original Orca presenter with fresh mixed-sink PCM; no role word or clock text asserted; Escape leaves the top bar, same session, shell and reader")
 
                     # The real keyring unlock prompt (#352), from the session's
                     # own gnome-keyring. Nothing is typed into it: Escape
@@ -6730,6 +6768,8 @@ def main():
                     # The lifecycle leg's own boots only: the integration leg's
                     # app-integration boot gates its flag in app_integration.run.
                     hw_cursor_failures = hw_cursor_problems(agent, out)
+                if not a.published and a.profile == "autotz":
+                    hw_cursor_failures = hw_cursor_problems(agent, out, label="autotz", require_flag=True)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 log(f"guest session ownership probe failed: {error}")
             finally:

@@ -45,6 +45,8 @@ session-user GTK fixtures it launches from this same file:
   --sound-client NONCE       a GTK3 client for V-SOUND-FEEDBACK: on SIGUSR1 it
                              shows a message dialog, and plays nothing itself
   --search-user-keys         which of gates-search's SEARCH_KEYS the user has set
+  --bus-services             session and system bus ListActivatableNames and
+                             owners for V-SETTINGS-UPDATES
   --search-provider NONCE    the search providers of the J-SEARCH-COMPOSE-*
                              gates (scripts/lib/vm_search_gates.py), one bus
                              name each: fixed results after fixed delays, every
@@ -213,6 +215,8 @@ FOCUS_TIMEOUTS = ("-1", "2", "5", "0")
 SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
 SHIPPED_PACKAGES = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt")
 SOUND_RATE, SOUND_SECONDS = 24000, 8
+UPDATES_SERVICES = ("org.freedesktop.PackageKit", "org.gnome.Software")
+FILE_SHARING_SCHEMA = "org.gnome.desktop.file-sharing"
 SOUND_CASE_SECONDS = 60
 # V-NOTIFY-SOUND: one capture per notification, started before its Notify call,
 # and the freedesktop theme sound the calls name.
@@ -773,6 +777,34 @@ def screensaver_user_keys():
 def search_user_keys():
     from gi.repository import Gio
     return [name for name, schema in SEARCH_KEYS.items() if Gio.Settings.new(schema).get_user_value(name) is not None]
+
+
+def bus_services(services=UPDATES_SERVICES):
+    """Session user: each bus's ListActivatableNames and the owning process
+    (None if unowned) of each D-Bus name in `services`. Calls nothing that
+    activates."""
+    from gi.repository import Gio, GLib
+    result = {}
+    for label, kind in (("session", Gio.BusType.SESSION), ("system", Gio.BusType.SYSTEM)):
+        bus = Gio.bus_get_sync(kind, None)
+
+        def ask(method, *arg, bus=bus):
+            variant = GLib.Variant("(s)", arg) if arg else None
+            return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method,
+                                 variant, None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+        listed = set(ask("ListNames"))
+        owners = {}
+        for name in services:
+            if name not in listed:
+                owners[name] = None
+                continue
+            try:
+                pid = ask("GetConnectionUnixProcessID", name)
+                owners[name] = {"pid": pid, "comm": pathlib.Path(f"/proc/{pid}/comm").read_text().strip()}
+            except (GLib.Error, OSError):
+                owners[name] = {"pid": None}
+        result[label] = {"owners": owners, "activatable": sorted(ask("ListActivatableNames"))}
+    return result
 
 
 def notify_monitor(key):
@@ -3994,6 +4026,48 @@ def printers(action, key):
     return {"released": True, "queues_left": left}
 
 
+# ---- V-SETTINGS-UPDATES and V-SETTINGS-SHARING -----------------------------
+
+def updates(action, key):
+    """V-SETTINGS-UPDATES: stock Settings on its System panel, and whether
+    PackageKit or org.gnome.Software is owned or activatable on either bus."""
+    if action == "settings":
+        return start_unit_settings(key, "system")
+    if action == "read":
+        return json.loads(call_user(sys.executable, SELF, "--bus-services", timeout=30))
+    if action == "release":
+        close_unit_settings(key)
+        return {"released": True}
+    raise ValueError("unknown updates action")
+
+
+def sharing_prereqs():
+    """Whether file-sharing's schema or rygel is present for the session user."""
+    schemas = call_user("gsettings", "list-schemas").splitlines()
+    rygel = subprocess.run(
+        ["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), "sh", "-c", "command -v rygel"],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    return {
+        "file_sharing_schema": FILE_SHARING_SCHEMA in schemas,
+        "rygel_found": rygel.returncode == 0,
+        "rygel_path": rygel.stdout.strip() or None,
+    }
+
+
+def sharing(action, key):
+    """V-SETTINGS-SHARING: whether file-sharing schema or rygel is present,
+    and stock Settings opened on `sharing`."""
+    if action == "settings":
+        return start_unit_settings(key, "sharing")
+    if action == "read":
+        return sharing_prereqs()
+    if action == "release":
+        close_unit_settings(key)
+        return {"released": True}
+    raise ValueError("unknown sharing action")
+
+
 # ---- V-TOUCHPAD-SWIPE ------------------------------------------------------
 
 def touchpad_emulator():
@@ -4158,6 +4232,9 @@ def main():
     if sys.argv[1:] == ["--search-user-keys"]:
         print(json.dumps(search_user_keys()))
         return
+    if sys.argv[1:] == ["--bus-services"]:
+        print(json.dumps(bus_services()))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
         return
@@ -4260,6 +4337,10 @@ def main():
         result = region(args[0], nonce(args[1]))
     elif action == "gates-printers":
         result = printers(args[0], nonce(args[1]))
+    elif action == "gates-updates":
+        result = updates(args[0], nonce(args[1]))
+    elif action == "gates-sharing":
+        result = sharing(args[0], nonce(args[1]))
     elif action == "gates-touchpad":
         result = touchpad(*args)
     elif action == "gates-password-entry":

@@ -1,8 +1,8 @@
 # Reports to Rune
 
 What was reported to [Rune](https://github.com/anomalyco/rune)
-([#2565](https://github.com/tuna-os/tuna-desktop/issues/2565)), as drafted here. Both hold for Rune
-`fe9b5cfd5` (2026-12-23), and both were open on 2026-12-25.
+([#2565](https://github.com/tuna-os/tuna-desktop/issues/2565)), as drafted here. The first two hold for
+Rune `fe9b5cfd5` (2026-12-23), and both were open on 2026-12-25.
 
 ## Popup menus from a layer-shell surface ([12027](https://github.com/anomalyco/rune/issues/12027))
 
@@ -52,3 +52,20 @@ Could one of these be done?
 - Let an app opt into the system's fonts for icons, which are files the user installed.
 - Say in the documentation of `svg_rgba` and `themed_icon_rgba` that text needs `svg-text` and
   fonts, and that without them it is left out.
+
+## Scrolling in popups ([13290](https://github.com/anomalyco/rune/issues/13290))
+
+**Title:** Popups: a list scrolls in jumps, a fling stops dead, and a layer-shell popup animates at
+half rate
+
+Reported 2026-12-28, for `fe9b5cfd5`, with the measurements in [gpu.md](gpu.md#scrolling-the-date-menu):
+
+> A list in a popup scrolls in jumps, and a popup on a layer-shell surface draws every other refresh while it animates. We build a desktop shell on Rune and found three causes at `fe9b5cfd5`:
+>
+> 1. `configure_child_runtime` (`rune-shell/src/popup/host/runtime.rs`) calls `rt.set_wheel_glide(false)`, so a wheel notch moves a popup's list 120 points in one frame. Windows keep the glide.
+> 2. A popup's runtime never gets `set_trackpad_momentum`, so a touchpad fling stops when the fingers lift. Windows get `NATIVE_TRACKPAD_MOMENTUM`, on for Linux.
+> 3. With popups parented to a layer surface (our patch, see #12027), popup events wake the overlay with `OverlayHandle::update`. Each update runs the overlay's view and draws it, and the overlay then waits for its own frame callback before it polls the popup again. A popup that animates draws every 32 ms at 60 Hz. `update_if(|_, tx| { tx.wake_after(Duration::ZERO); false })` polls without drawing.
+>
+> Measured on a Radeon 8060S at 60 Hz, a menu with twenty messages, the wheel turning twelve notches 40 ms apart: before, one frame per notch (median 41 ms between frames) and the top bar drawing four times as often as the menu; after, median 17.7 ms and the bar draws nothing.
+>
+> Our patch, with tests that fail without it: [`rune-popup-scroll.patch`](https://github.com/hanthor/rune-adwaita/blob/claude/upbeat-dirac-m6jn8d/patches/rune-popup-scroll.patch). Since Rune takes no pull requests, take from it whatever is useful. Point 3 only applies on top of the layer-popup patch; points 1 and 2 apply to every popup.

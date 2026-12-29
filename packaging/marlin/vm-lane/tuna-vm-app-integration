@@ -64,6 +64,12 @@ PICKER_SERVICES = {"provider": "org.gnome.Nautilus"}
 # V-PICKER-FLATPAK: the Flatpak FileChooser caller and its binary's name.
 DOCUMENTS_APP = "org.tuna.VmDocuments"
 DOCUMENTS_CLIENT = "tuna-vm-documents-client"
+# V-SETTINGS-APPS: the visible Flatpak app and its PermissionStore entries.
+SETTINGS_APPS_APP = "org.tuna.VmApps"
+SETTINGS_APPS_ENTRIES = {
+    "background": ("background", "background"),
+    "notifications": ("notifications", "notification"),
+}
 # V-IME: the nested proof's IBus engine (scripts/lib/tuna-ibus-test-engine.py)
 # and the installed programs it composes through.
 IME_ENGINE = "/usr/libexec/tuna-ibus-test-engine"
@@ -952,6 +958,8 @@ def flatpak(action, *args):
         return {"clients": sandbox_clients()}
     if action == "x11-install":
         return flatpak_install(X11_APP)
+    if action == "apps-install":
+        return flatpak_install(SETTINGS_APPS_APP)
     if action in ("x11-sandboxed", "x11-forged"):
         command = (["flatpak", "run", X11_APP, X11_CLASS] if action == "x11-sandboxed"
                    else [XCB_CLIENT, X11_APP])
@@ -2541,6 +2549,63 @@ def consent_permissions(*command):
     return value
 
 
+def parse_settings_apps_permission(raw):
+    """Parse one serialized PermissionStore entry: None ('null') or list[str]."""
+    if not isinstance(raw, str):
+        raise ValueError("permission value must be a JSON string")
+    value = json.loads(raw)
+    if value is not None and not (isinstance(value, list) and all(isinstance(item, str) for item in value)):
+        raise ValueError("invalid PermissionStore value")
+    return value
+
+
+def user_settings_apps_store(action="get", background=None, notifications=None):
+    """Session user: read or restore the PermissionStore entries backed by
+    GNOME Settings > Apps for SETTINGS_APPS_APP."""
+    from gi.repository import Gio, GLib
+    store = "org.freedesktop.impl.portal.PermissionStore"
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def ask(method, signature, *arguments):
+        return bus.call_sync(store, "/org/freedesktop/impl/portal/PermissionStore", store, method,
+                             GLib.Variant(signature, arguments), None, Gio.DBusCallFlags.NONE, 5000, None).unpack()
+
+    def read_entry(entry):
+        try:
+            found = ask("Lookup", "(ss)", *entry)[0]
+        except GLib.Error as error:
+            if Gio.DBusError.get_remote_error(error) != "org.freedesktop.portal.Error.NotFound":
+                raise
+            found = {}
+        return list(found[SETTINGS_APPS_APP]) if SETTINGS_APPS_APP in found else None
+
+    if action == "restore":
+        for key, raw in (("background", background), ("notifications", notifications)):
+            entry = SETTINGS_APPS_ENTRIES[key]
+            value = parse_settings_apps_permission(raw)
+            if value is None:
+                if read_entry(entry) is not None:
+                    ask("DeletePermission", "(sss)", *entry, SETTINGS_APPS_APP)
+            else:
+                ask("SetPermission", "(sbsas)", entry[0], True, entry[1], SETTINGS_APPS_APP, value)
+    elif action != "get":
+        raise ValueError("unknown settings-apps store action")
+
+    return {"app": SETTINGS_APPS_APP,
+            "background": read_entry(SETTINGS_APPS_ENTRIES["background"]),
+            "notifications": read_entry(SETTINGS_APPS_ENTRIES["notifications"])}
+
+
+def settings_apps_store(action, *args):
+    if action == "get" and not args:
+        return consent_permissions("user-settings-apps-store", "get")
+    if action == "restore" and len(args) == 2:
+        parse_settings_apps_permission(args[0])
+        parse_settings_apps_permission(args[1])
+        return consent_permissions("user-settings-apps-store", "restore", args[0], args[1])
+    raise ValueError("unknown settings-apps store request")
+
+
 # ---- V-CLOUDDRIVE-MOUNT ----------------------------------------------------
 
 CLOUDDRIVE_SERVICE = "tuna-clouddrive.service"
@@ -3489,6 +3554,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "user-consent-forget":
         print(json.dumps(user_consent_permissions(sys.argv[2])))
         return
+    if len(sys.argv) in (3, 5) and sys.argv[1] == "user-settings-apps-store":
+        print(json.dumps(user_settings_apps_store(*sys.argv[2:])))
+        return
     if len(sys.argv) == 3 and sys.argv[1] in ("user-media-settings", "user-media-state"):
         helper = user_media_settings if sys.argv[1].endswith("-settings") else user_media_state
         print(json.dumps(helper(sys.argv[2])))
@@ -3607,6 +3675,8 @@ def main():
         result = ime(action.removeprefix("app-ime-"), sys.argv[2])
     elif action == "app-client-permissions":
         result = consent_permissions("user-consent-permissions")
+    elif action == "app-settings-apps-store":
+        result = settings_apps_store(*sys.argv[2:])
     elif action.startswith("app-client-"):
         result = held_client(action.removeprefix("app-client-"), *sys.argv[2:])
     elif action.startswith("app-media-"):

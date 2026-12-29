@@ -1024,12 +1024,14 @@ fn gauge(item: &MenuItem) -> gtk::Box {
 }
 
 /// Whether a panel widget with these CSS classes is no item of its own: the
-/// workspace name, its colour swatch and the position bar.
+/// workspace name, its colour swatch, the position bar and scroll mode's
+/// two indicators.
 fn belongs_to_item_before(has_class: impl Fn(&str) -> bool) -> bool {
     [
         crate::workspace_label::LABEL_CLASS,
         crate::workspace_label::SWATCH_CLASS,
         crate::strip_view_bar::CLASS,
+        crate::layout_widgets::INDICATOR_CLASS,
     ]
     .into_iter()
     .any(has_class)

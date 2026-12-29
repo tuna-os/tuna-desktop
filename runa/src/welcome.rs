@@ -63,7 +63,6 @@ pub struct Greeter {
     logo: Option<Same<Pixels>>,
     /// The tour can run.
     tour: bool,
-    changed: Rc<dyn Fn()>,
     shown: RefCell<Option<Shown>>,
     last: Cell<u64>,
     /// The tour has the screen.
@@ -71,14 +70,8 @@ pub struct Greeter {
 }
 
 impl Greeter {
-    /// Calls `ready` later if there is, or may still be, something to show. `changed` runs when
-    /// that is something else.
-    pub fn start(
-        settings: &gio::Settings,
-        tour: bool,
-        changed: Rc<dyn Fn()>,
-        ready: impl FnOnce(Rc<Self>) + 'static,
-    ) {
+    /// Calls `ready` later if there is, or may still be, something to show.
+    pub fn start(settings: &gio::Settings, tour: bool, ready: impl FnOnce(Rc<Self>) + 'static) {
         if !rules::allowed(settings) {
             return;
         }
@@ -98,18 +91,17 @@ impl Greeter {
                 None => None,
             };
             let title = rules::title(&rules::os_name(&release, SHELL_VERSION));
-            let greeter = Self::new(title, logo, tour, changed);
+            let greeter = Self::new(title, logo, tour);
             greeter.present(true);
             ready(greeter);
         });
     }
 
-    fn new(title: String, logo: Option<Pixels>, tour: bool, changed: Rc<dyn Fn()>) -> Rc<Self> {
+    fn new(title: String, logo: Option<Pixels>, tour: bool) -> Rc<Self> {
         Rc::new(Self {
             title,
             logo: logo.map(Same::new),
             tour,
-            changed,
             shown: RefCell::default(),
             last: Cell::default(),
             touring: Cell::default(),
@@ -409,7 +401,7 @@ mod tests {
     }
 
     fn greeter() -> Rc<Greeter> {
-        Greeter::new("Welcome".into(), None, true, Rc::new(|| {}))
+        Greeter::new("Welcome".into(), None, true)
     }
 
     fn now(g: &Greeter) -> Option<(u64, bool, Vec<Offer>)> {

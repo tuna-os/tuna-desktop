@@ -14351,13 +14351,17 @@ impl WindowManager {
         }
         let (target, _) = self.selection_target()?;
         // A dragged window carries its column with the pointer.
+        let slide = self.slide_offset(target);
         if matches!(self.grab, Some(PointerGrab::StripMove { .. }))
             || self.toplevel_strip_dragged().is_some()
         {
-            return self.render_geometry(target);
+            return self
+                .render_geometry(target)
+                .map(|rect| Rectangle::new(rect.loc + slide, rect.size));
         }
         let mut rect = self.selection.as_ref()?.value();
         rect.loc.x = self.strip_drawn_x(target, rect.loc.x);
+        rect.loc += slide;
         Some(rect)
     }
 

@@ -60,6 +60,10 @@ The steps, the words and when a tour is offered are the GTK shell's `layout_tour
 - The scrolling layout and Mosaic each have a tour. It is offered once, to a user who turns the
   layout on, and can be taken from Window Layout in quick settings and from the list of shortcuts,
   whose search finds it. The whole tour, from that list, has the desktop as its first part.
+- The overview's search lists the Scrolling, Mosaic and Desktop tours with the apps, found by tour,
+  scrolling, mosaic, tiling, layout, paperwm, niri, help, tutorial and desktop (`layout_mode.rs`,
+  shared with the GTK shell). Choosing one closes the overview and starts it; the layout is turned on
+  for the tour only when it is off, and put back as it was when the tour ends.
 - A tour practises on an empty workspace, on windows of its own (`runa/src/practice.rs`). The key
   for a new window of the app opens another of those, also in Mosaic, which has no such key
   otherwise.
@@ -222,6 +226,8 @@ in a slowed down session, and checks that nothing is drawn once they are over.
 - A window that is dragged in the overview dims the dash, which comes back slowly at first.
 - A part of quick settings opens on GNOME's cubic curve, and the rest of the menu gets darker
   meanwhile. Pressed again on the way, it turns round where it is.
+- A notification without a default action is used all the same: its app opens and the others that
+  app sent go, or those of the same sending process and name when no app owns it (`messages::used`).
 - A notification in the date menu shows one line. Its button uncovers the rest and what it offers to
   do; that of a closed group opens the group and its first notification. What is uncovered isn't
   stretched meanwhile, as it is in GNOME: Rune can't animate one axis of a scale.

@@ -1547,6 +1547,107 @@ class PublicOrcaNavigation(unittest.TestCase):
         self.assertIsNone(module.public_node("March 2026", "push button", True, True, False))
         self.assertIsNone(module.public_node("Next month", "push button", False, True, False))
 
+    def panel_gate(self, speech_fails=None, stuck=False, restarted=False):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        names = ("public_focus", "running_session", "open_panel", "focus_panel_clock", "close_panel")
+        helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names]
+        gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
+                    and ast.unparse(n.finalbody[0]) == "close_panel()")
+        parent = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and gate in n.body)
+        start = next(i for i, n in enumerate(parent.body)
+                     if ast.unparse(n).startswith("panel_session = "))
+        end = next(i for i, n in enumerate(parent.body)
+                   if ast.unparse(n).startswith("record('V-ORCA-SHELL-PANEL'"))
+        events, clock, shown = [], iter(range(1000)), {"focus": None, "inventories": 0}
+        def keys(*chord):
+            events.append(chord)
+            if chord == ("ctrl", "alt", "tab"):
+                shown["focus"] = "Activities"
+            elif chord == ("tab",):
+                shown["focus"] = "Date and Time"
+            elif chord == ("esc",):
+                if stuck == "Activities":
+                    shown["focus"] = "Activities"
+                elif not stuck:
+                    shown["focus"] = None
+        def run(action, *arguments):
+            if action == "inventory":
+                shown["inventories"] += 1
+                ticks = 2 if restarted and shown["inventories"] > 1 else 1
+                return {"session": {"Id": "3"}, "processes": [
+                    {"executable": "tuna-shell-gtk", "pid": 9, "start_ticks": ticks}]}
+            if action == "orca-read":
+                return "reader"
+            controls = [
+                {"label": "Activities", "role": "toggle button", "focused": shown["focus"] == "Activities"},
+                {"label": "Date and Time", "role": "push button", "focused": False},
+                {"label": "Date and Time", "role": "menu", "focused": shown["focus"] == "Date and Time"}]
+            return {"orca": "reader", "focus": {"principal": "shell", "atspi_owner": ":1.2",
+                                               "public_controls": controls}}
+        def public_capture(label, expected, action, *also):
+            events.append((label, expected, *also))
+            action()
+            if label == speech_fails:
+                raise RuntimeError("no speech")
+        scope = {"public_capture": public_capture, "agent": SimpleNamespace(run=run),
+                 "qmp": SimpleNamespace(keys=keys, type_text=lambda text: self.fail("the top bar takes no text")),
+                 "shell_control": lane.shell_control,
+                 "time": SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda seconds: None),
+                 "navigation": [], "same_reader": lambda actual: actual == "reader",
+                 "shell_identity": "shell", "shell_owner": ":1.2",
+                 "restore_input": lambda: events.append("restore"),
+                 "record": lambda name, ok, detail: events.append((name, ok))}
+        code = compile(ast.Module(body=helpers + parent.body[start:end + 1], type_ignores=[]),
+                       str(file), "exec")
+        return events, lambda: exec(code, scope)
+
+    def test_panel_gate_focuses_activities_tabs_to_date_and_time_and_closes(self):
+        events, execute = self.panel_gate()
+        execute()
+        self.assertEqual(events, [
+            ("orca-panel", "activities"), ("ctrl", "alt", "tab"),
+            ("orca-panel-clock", "date and time"), ("tab",), ("esc",),
+            "restore", ("V-ORCA-SHELL-PANEL", True)])
+
+    def test_panel_gate_escapes_after_either_failed_capture(self):
+        for capture in ("orca-panel", "orca-panel-clock"):
+            events, execute = self.panel_gate(speech_fails=capture)
+            with self.subTest(capture=capture):
+                with self.assertRaisesRegex(RuntimeError, "no speech"):
+                    execute()
+                self.assertEqual(events[-1], ("esc",))
+                self.assertNotIn(("V-ORCA-SHELL-PANEL", True), events)
+
+    def test_panel_gate_fails_when_panel_focus_remains_or_the_shell_restarts(self):
+        for arguments, message in (({"stuck": True}, "did not leave"),
+                                   ({"stuck": "Activities"}, "did not leave"),
+                                   ({"restarted": True}, "disturbed")):
+            events, execute = self.panel_gate(**arguments)
+            with self.subTest(arguments=arguments):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    execute()
+                self.assertNotIn(("V-ORCA-SHELL-PANEL", True), events)
+
+    def test_public_speech_tokens_keep_only_the_fixed_panel_control_names(self):
+        entries = [{"kind": "speech", "text": "Activities toggle button not pressed"},
+                   {"kind": "speech", "text": "Date and Time menu Dec 28 22:14"},
+                   {"kind": "speech", "text": "Dec 28 22:14"},
+                   {"kind": "speech", "text": "Monday, March 9 2026"},
+                   {"kind": "speech", "text": "toggle button"},
+                   {"kind": "speech", "text": "menu"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["activities", "date and time"])
+        self.assertEqual(lane.public_speech_tokens(entries[2:]), [])
+
+    def test_focus_receipt_names_only_the_fixed_panel_controls(self):
+        module = self.focus_module()
+        for label, role in (("Activities", "toggle button"), ("Date and Time", "menu")):
+            self.assertEqual(module.public_node(label, role, True, True, False),
+                             {"label": label, "role": role, "focused": True, "active": False})
+            self.assertIsNone(module.public_node(label, role, False, True, False))
+        self.assertIsNone(module.public_node("System", "menu", True, True, False))
+        self.assertIsNone(module.public_node("Dec 28 22:14", "menu", True, True, False))
+
     def test_power_menu_row_can_be_focused_without_pressing_it(self):
         for press, expected in ((False, [("meta_l", "s"), ("ret",)]),
                                 (True, [("meta_l", "s"), ("ret",), ("ret",)])):
@@ -1943,6 +2044,10 @@ class ControlledOverviewDiagnostic(unittest.TestCase):
     def test_finite_host_summary_discards_private_or_oversized_values(self):
         good={"known_query_matches":True,"Disks_result":{"present":1,"showing":1,"focused":0},"focused_role_classes":["other"]}
         self.assertEqual(lane.safe_navigation_diagnostic(good),good)
+        for role in sorted(self.module().PUBLIC_ROLES | {"other"}):
+            with self.subTest(role=role):
+                accepted=dict(good,focused_role_classes=[role])
+                self.assertEqual(lane.safe_navigation_diagnostic(accepted),accepted)
         for value in (dict(good,message="private"),dict(good,known_query_matches="private"),
                       dict(good,Disks_result={"present":True,"showing":1,"focused":0}),
                       dict(good,focused_role_classes=["private"]),dict(good,focused_role_classes=["other"]*513)):

@@ -190,6 +190,7 @@ class Run(unittest.TestCase):
                     run_capture_lock=lambda lane: ['lock-revokes: failed'],
                     run_capture_cast_pixels=lambda lane: ['frame: failed'],
                     run_capture_screenshot=lambda lane: ['escape: failed'],
+                    run_capture_screenshot_multi=lambda lane: ['right: failed'],
                     run_capture_pick_color=lambda lane: ['pick: failed'],
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
                     run_shortcuts=lambda lane: [],
@@ -200,6 +201,7 @@ class Run(unittest.TestCase):
                     run_picker_outputs=lambda lane: ['x11: dialog off its output'],
                     run_workspaces_settings=lambda lane: ['window not migrated'],
                     run_apps_edges_settings=lambda lane: ['no tile preview'],
+                    run_settings_apps=lambda lane: ['Permissions missing'],
                     run_ime=lambda lane: ['compose: no preedit'],
                     run_clouddrive_mount=lambda lane: ['defaults: active'],
                     run_shortcut_inhibit=lambda lane: ['deny: granted'],
@@ -208,21 +210,23 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-23], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-22], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-21], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-20], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
-        self.assertEqual(recorded[-19], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
-        self.assertEqual(recorded[-18], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
-        self.assertEqual(recorded[-17], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
-        self.assertEqual(recorded[-16][0:2], ('V-GLOBAL-SHORTCUTS', True))
-        self.assertEqual(recorded[-15], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-14][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-13], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
-        self.assertEqual(recorded[-12], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
-        self.assertEqual(recorded[-11], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
-        self.assertEqual(recorded[-10], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
-        self.assertEqual(recorded[-9], ('V-MULTITASKING-SETTINGS-APPS-EDGES', False, 'no tile preview'))
+        self.assertEqual(recorded[-25], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-24], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-23], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-22], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-20], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
+        self.assertEqual(recorded[-19], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
+        self.assertEqual(recorded[-18], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-17][0:2], ('V-GLOBAL-SHORTCUTS', True))
+        self.assertEqual(recorded[-16], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-15][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-14], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-13], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
+        self.assertEqual(recorded[-12], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-11], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
+        self.assertEqual(recorded[-10], ('V-MULTITASKING-SETTINGS-APPS-EDGES', False, 'no tile preview'))
+        self.assertEqual(recorded[-9], ('V-SETTINGS-APPS', False, 'Permissions missing'))
         self.assertEqual(recorded[-8], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
         self.assertEqual(recorded[-7], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
         self.assertEqual(recorded[-6], ('V-ENCRYPTED-MEDIA', False, 'unlock: no dialog'))
@@ -4887,6 +4891,256 @@ class CaptureScreenshot(unittest.TestCase):
             self.assertFalse(shot.exists())
 
 
+class ScreenshotMultiGuest(ScreenshotGuest):
+    """Two-output screenshot guest (100% primary beside 125% second) with
+    real per-monitor Screenshot frames in AT-SPI."""
+    SECOND_RECT = [1280, 0, 1536, 864]
+    LOCAL_SELECTORS = {'front': [100, 200, 480, 320], 'target': [100, 200, 360, 240]}
+
+    MODES = [{'id': f'{w}x{h}', 'width': w, 'height': h, 'supported_scales': [1.0, 1.25]}
+             for w, h in ((1280, 800), (1920, 1080), (1024, 768))]
+
+    def __init__(self, fault=None):
+        super().__init__(fault)
+        self.second_plugged = False
+        self.second_scale = 1.0
+        self.display = {'serial': 1, 'monitors': [dict(FIRST, mode_details=list(self.MODES))],
+                        'logical': [logical(0, 0, ['Virtual-1'], True)]}
+        self.keys_seen = []
+        self.head_ops = []
+        self.window_outputs = {}
+
+    def stage(self):
+        if self.second_plugged and self.second_scale == app.PICKER_SCALE:
+            return [1280 + self.SECOND_RECT[2], self.SECOND_RECT[3]]
+        return list(self.OUTPUT)
+
+    def plug(self, head, width, height):
+        self.head_ops.append((head, width, height))
+        if head != 1:
+            return
+        if width and height:
+            self.second_plugged = True
+            self.second_scale = 1.0
+            first = dict(FIRST, mode_details=list(self.MODES))
+            other = dict(SECOND, current=[width, height], mode_details=list(self.MODES))
+            self.display = {'serial': 2, 'monitors': [first, other],
+                            'logical': [logical(0, 0, ['Virtual-1'], True),
+                                        logical(1280, 0, ['Virtual-2'], False, 1.0)]}
+        else:
+            self.second_plugged = False
+            self.second_scale = 1.0
+            self.display = {'serial': 3, 'monitors': [dict(FIRST, mode_details=list(self.MODES))],
+                            'logical': [logical(0, 0, ['Virtual-1'], True)]}
+
+    def pointer_event(self, events):
+        stage = self.stage()
+        for event in events:
+            data = event['data']
+            if event['type'] == 'abs':
+                axis = 0 if data['axis'] == 'x' else 1
+                at = list(self.pointer)
+                at[axis] = round(data['value'] * stage[axis] / 32767)
+                self.pointer = tuple(at)
+            elif data['down'] and self.mapped and self.mode == 'Window' and self.fault != 'window click ignored':
+                # Allow clicking target selector in second output if used.
+                sx, sy, sw, sh = self.SECOND_RECT
+                lx, ly, lw, lh = self.LOCAL_SELECTORS['target']
+                if sx + lx <= self.pointer[0] < sx + lx + lw and sy + ly <= self.pointer[1] < sy + ly + lh:
+                    self.checked = 'target'
+
+    def keys(self, *codes):
+        self.keys_seen.extend(codes)
+        if not self.mapped:
+            return
+        (key,) = codes
+        if self.mode == 'Window' and key == 'right':
+            if self.fault not in ('right ignored', 'ignores escape'):
+                self.checked = 'target'
+            return
+        if self.mode == 'Window' and key == 'left':
+            if self.fault != 'left ignored':
+                self.checked = 'front'
+            return
+        if key == 'ret' and self.checked == 'target':
+            self.mapped = False
+            if self.fault == 'wrong scale':
+                w, h = self.PLACES['target'][2:]
+            elif self.fault == 'window fallback':
+                w, h = self.PLACES['front'][2:]
+            else:
+                w = round(self.PLACES['target'][2] * self.second_scale)
+                h = round(self.PLACES['target'][3] * self.second_scale)
+            if self.fault == 'wrong pixels':
+                self.picture = paint(w, h, lambda x, y: (9, 9, 9))
+            elif self.fault == 'window fallback':
+                self.picture = self.window_picture('front')
+            else:
+                self.picture = paint(w, h, lambda x, y: self.colour('target', x * 360 // w))
+            self.answer(2 if self.fault == 'capture fails' else 0, save=self.fault != 'capture fails')
+            return
+        super().keys(*codes)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-display':
+            return copy.deepcopy(self.display)
+        if action == 'app-apply-monitors':
+            if self.fault == 'plug refused':
+                return {'ok': False, 'error': 'refused'}
+            configs = json.loads(args[2])
+            self.second_scale = configs[1][2]
+            self.display['logical'] = [
+                logical(0, 0, ['Virtual-1'], True, 1.0),
+                logical(1280, 0, ['Virtual-2'], False, self.second_scale),
+            ]
+            return {'ok': True}
+        if action == 'app-scene':
+            outputs = [{'name': 'Virtual-1', 'rect': [0, 0, *self.OUTPUT], 'primary': True}]
+            if self.second_plugged and self.second_scale == app.PICKER_SCALE:
+                outputs.append({'name': 'Virtual-2', 'rect': list(self.SECOND_RECT), 'primary': False})
+            layers = [{'namespace': app.SCREENSHOT_UI, 'rect': [0, 0, *self.OUTPUT]}] if self.mapped else []
+            if self.mapped and len(outputs) == 2:
+                layers.append({'namespace': app.SCREENSHOT_UI, 'rect': list(self.SECOND_RECT)})
+            focused = 'target' if self.fault == 'target focused' else (list(self.windows)[-1] if self.windows else None)
+            return {'layers': layers, 'locked': self.locked, 'focused': focused, 'outputs': outputs}
+        if action == 'app-shot-window-start':
+            kind, key = args
+            self.windows[kind] = key
+            on_second = self.pointer[0] >= 1280
+            if kind == 'target' and self.fault == 'wrong target output':
+                on_second = False
+            if kind == 'front' and self.fault == 'wrong front output':
+                on_second = True
+            self.window_outputs[kind] = 'second' if on_second else 'primary'
+            ox = self.SECOND_RECT[0] if on_second else 0
+            x, y, w, h = self.PLACES[kind]
+            return {'window': {'id': kind, 'rect': [ox + (x % 600), y, w, h]}}
+        if action == 'app-shot-window-stop':
+            self.window_outputs.pop(args[0], None)
+            return super().run(action, *args, timeout=timeout)
+        if action == 'app-screenshot-request-start':
+            resp = super().run(action, *args, timeout=timeout)
+            if self.fault == 'target starts checked':
+                self.checked = 'target'
+            else:
+                self.checked = 'front' if 'front' in self.windows else self.checked
+            return resp
+        if action == 'app-screenshot-request-tree':
+            nodes = [
+                {'role': 'frame', 'name': 'Screenshot', 'toplevel': 'Screenshot', 'depth': 1,
+                 'checked': False, 'focused': False, 'extents': [0, 0, *self.OUTPUT]},
+                *[{'role': 'toggle button', 'name': name, 'toplevel': 'Screenshot', 'depth': 2,
+                   'checked': name == self.mode, 'focused': False, 'extents': [500, 700, 80, 40]}
+                  for name in ('Selection', 'Screen', 'Window')],
+            ]
+            if self.mode == 'Window':
+                if 'front' in self.windows:
+                    nodes.append({'role': 'toggle button', 'name': app.SHOT_TITLES['front'],
+                                  'toplevel': 'Screenshot', 'depth': 3,
+                                  'checked': self.checked == 'front', 'focused': self.checked == 'front',
+                                  'extents': list(self.LOCAL_SELECTORS['front'])})
+                if 'target' in self.windows and self.fault == 'target selector on primary':
+                    nodes.append({'role': 'toggle button', 'name': app.SHOT_TITLES['target'],
+                                  'toplevel': 'Screenshot', 'depth': 3,
+                                  'checked': self.checked == 'target', 'focused': False,
+                                  'extents': list(self.LOCAL_SELECTORS['target'])})
+            if self.second_plugged:
+                nodes.extend([
+                    {'role': 'frame', 'name': 'Screenshot', 'toplevel': 'Screenshot', 'depth': 1,
+                     'checked': False, 'focused': False, 'extents': list(self.SECOND_RECT[2:])},
+                    {'role': 'image', 'name': 'Screen Virtual-2', 'toplevel': 'Screenshot', 'depth': 2,
+                     'checked': False, 'focused': False, 'extents': [0, 0, *self.SECOND_RECT[2:]]},
+                ])
+                if self.mode == 'Window' and 'target' in self.windows and self.fault not in (
+                        'target selector on primary', 'target selector missing'):
+                    extents = ([1400, 200, 360, 240] if self.fault == 'target selector outside second'
+                               else list(self.LOCAL_SELECTORS['target']))
+                    nodes.append({'role': 'toggle button', 'name': app.SHOT_TITLES['target'],
+                                  'toplevel': 'Screenshot', 'depth': 3,
+                                  'checked': self.checked == 'target', 'focused': False,
+                                  'extents': extents})
+            return {'nodes': nodes}
+        return super().run(action, *args, timeout=timeout)
+
+
+class CaptureScreenshotMulti(unittest.TestCase):
+    """V-CAPTURE-SCREENSHOT-MULTI: per-monitor window selectors on two outputs."""
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = ScreenshotMultiGuest(fault)
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', clock), \
+                mock.patch.object(app.Lane, 'set_head',
+                                  lambda lane, head, width, height, x=0, y=0: guest.plug(head, width, height)):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_screenshot_multi()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-screenshot-multi.json').read_text())
+        return failures, evidence, guest
+
+    def assert_clean(self, guest):
+        self.assertEqual((guest.clients, guest.locked, guest.mapped), ({}, False, False))
+        self.assertEqual(guest.files, {'Screenshot From old.png'})
+        self.assertEqual(guest.windows, {})
+        self.assertFalse(guest.second_plugged)
+        self.assertEqual(len(guest.display['monitors']), 1)
+        self.assertEqual(guest.head_ops[-1], (1, 0, 0))
+
+    def test_cross_monitor_arrows_and_scaled_window_capture_pass(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual(evidence['cleanup'], [])
+        self.assertTrue(evidence['initial'][app.SHOT_TITLES['front']]['checked'])
+        self.assertFalse(evidence['initial'][app.SHOT_TITLES['target']]['checked'])
+        self.assertTrue(app.contains([0, 0, 1280, 800], evidence['initial'][app.SHOT_TITLES['front']]['rect']))
+        self.assertTrue(app.contains([1280, 0, 1536, 864], evidence['initial'][app.SHOT_TITLES['target']]['rect']))
+        self.assertTrue(evidence['after_right'][app.SHOT_TITLES['target']]['checked'])
+        self.assertFalse(evidence['after_right'][app.SHOT_TITLES['front']]['checked'])
+        self.assertTrue(evidence['after_left'][app.SHOT_TITLES['front']]['checked'])
+        self.assertFalse(evidence['after_left'][app.SHOT_TITLES['target']]['checked'])
+        self.assertTrue(evidence['selected_target'][app.SHOT_TITLES['target']]['checked'])
+        self.assertEqual(evidence['window_size'], [450, 300])
+        self.assertEqual(evidence['picture']['size'], [450, 300])
+        self.assertIn('right', guest.keys_seen)
+        self.assertIn('left', guest.keys_seen)
+        self.assertEqual(guest.frames, [])
+        self.assert_clean(guest)
+
+    def test_wrong_output_or_scale_and_arrow_faults_fail_and_clean_up(self):
+        for fault, message in (
+                ('wrong target output', 'not on the second output'),
+                ('wrong front output', 'not on the primary output'),
+                ('target focused', 'is not focused'),
+                ('target starts checked', 'started checked'),
+                ('target selector on primary', 'not within the second output'),
+                ('target selector outside second', 'not within the second output'),
+                ('target selector missing', 'never appeared'),
+                ('right ignored', 'Right arrow'),
+                ('left ignored', 'Left arrow'),
+                ('wrong scale', 'the picture is [360, 240], the window [450, 300]'),
+                ('window fallback', 'the picture is [480, 320], the window [450, 300]'),
+                ('wrong pixels', 'the window has'),
+                ('plug refused', 'was refused')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                self.assertTrue(failures)
+                self.assertIn(message, '; '.join(failures))
+                self.assertIn('capture-screenshot-multi-failure.png', guest.frames)
+                self.assertEqual(evidence['cleanup'], [])
+                self.assert_clean(guest)
+
+    def test_cleanup_on_failure_reports_leftover_ui_and_still_unplugs(self):
+        failures, evidence, guest = self.play('ignores escape')
+        self.assertTrue(failures)
+        self.assertIn('never closed on Escape', '; '.join(evidence['cleanup']))
+        self.assertIn('never closed on Escape', '; '.join(failures))
+        self.assertEqual(guest.windows, {})
+        self.assertEqual(guest.clients, {})
+        self.assertFalse(guest.second_plugged)
+        self.assertEqual(guest.head_ops[-1], (1, 0, 0))
+
+
 class ColorPickGuest(ScreenshotGuest):
     """The portal's PickColor request and the shell's color picker: a click
     gives the screen's color there, Escape and a lock cancel."""
@@ -5889,6 +6143,278 @@ class CloudDriveMount(unittest.TestCase):
                 probe['main']()
             read_err = json.loads(err_buf.getvalue())
             self.assertIn('FileNotFoundError', read_err['error'])
+
+
+class SettingsAppsGuest:
+    """Simulated GNOME Settings > Apps session for V-SETTINGS-APPS."""
+    WINDOW = [100, 60, 960, 640]
+    SETTINGS_ID = 71
+
+    def __init__(self, broken=None, toggles=('background', 'notifications'), native='Files',
+                 start_focused=True, scrolled=True, initial_store=None):
+        self.broken = broken
+        self.toggles = tuple(toggles)
+        self.native = native
+        self.scrolled = scrolled
+        self.installed = False
+        self.open_panel = None
+        self.focused = self.SETTINGS_ID if start_focused else None
+        self.page = False
+        self.list_polls = 0
+        self.tree_calls = 0
+        self.tabs = 0
+        self.frames = []
+        self.store = (dict(initial_store) if initial_store is not None
+                      else {'background': None, 'notifications': None})
+        self.ui_override = {}
+        self.restores = []
+
+    def scene(self):
+        windows = ([{'id': self.SETTINGS_ID, 'app_id': 'org.gnome.Settings', 'rect': list(self.WINDOW)}]
+                   if self.open_panel is not None else [])
+        return {'windows': windows, 'focused': self.focused,
+                'outputs': [{'name': 'Virtual-1', 'primary': True, 'rect': [0, 0, 1280, 800]}]}
+
+    def cmd(self, command, **args):
+        assert command == 'input-send-event', command
+        event = args['events'][0]
+        if event['type'] == 'abs':
+            self.pointer = (round(event['data']['value'] * 1280 / 32767),
+                            self.pointer[1] if hasattr(self, 'pointer') else 0)
+            if event['data']['axis'] == 'y':
+                self.pointer = (self.pointer[0], round(event['data']['value'] * 800 / 32767))
+        elif event['type'] == 'btn' and event['data']['down'] and self.open_panel is not None:
+            self.focused = self.SETTINGS_ID
+
+    def keys(self, *names):
+        if names == ('tab',) and self.open_panel is not None and not self.page:
+            self.tabs += 1
+            if self.broken != 'tab stuck' and self.tabs >= 2:
+                self.scrolled = False
+
+    def click(self, x, y):
+        for node in self.nodes():
+            box = node['extents']
+            left, top = self.WINDOW[0] + box[0], self.WINDOW[1] + box[1]
+            if not (left <= x < left + box[2] and top <= y < top + box[3]):
+                continue
+            if not self.page and node['role'] == 'label' and node['name'] == app.SETTINGS_APPS_NAME:
+                if self.broken != 'page never opens':
+                    self.page = True
+                return
+            if self.page and node['role'] == 'switch':
+                title = node['name'].replace('_', '')
+                key = {'Run in Background': 'background', 'Notifications': 'notifications'}.get(title)
+                if key is None:
+                    return
+                if self.broken == f'{key} store dead':
+                    return
+                if self.broken == f'{key} no entry':
+                    cur = self.ui_override.get(key, self.store[key] is None or self.store[key] == ['yes'])
+                    self.ui_override[key] = not cur
+                    return
+                if self.broken == f'{key} unset on restore' and self.store[key] == ['no']:
+                    self.store[key] = None
+                    return
+                cur = self.store[key]
+                allowed = cur is None or cur == ['yes']
+                self.store[key] = ['no'] if allowed else ['yes']
+                return
+
+    def frame(self, path):
+        self.frames.append(Path(path).name)
+
+    def nodes(self):
+        def item(role, name, depth, top, **extra):
+            return {'role': role, 'name': name, 'depth': depth, 'toplevel': 'Settings',
+                    'description': '', 'checked': False, 'focused': False,
+                    'extents': [20, top, 320, 32], **extra}
+
+        nodes = [item('frame', 'Settings', 1, 0, extents=[0, 0, *self.WINDOW[2:]])]
+        if not self.page:
+            if self.broken == 'no apps found':
+                nodes.append(item('label', 'No Apps Found', 2, 120))
+                return nodes
+            if self.broken == 'unable to list':
+                nodes.append(item('label', 'Unable to List Apps', 2, 120))
+                return nodes
+            self.list_polls += 1
+            if self.list_polls < 2:
+                return nodes  # async list population
+            if self.native and self.broken != 'no native app':
+                nodes += [item('list item', '', 2, 100), item('label', self.native, 3, 100)]
+            if self.installed and self.broken != 'no flatpak app':
+                top = 720 if self.scrolled else 160
+                nodes += [item('list item', '', 2, top, focused=(not self.scrolled)),
+                          item('label', app.SETTINGS_APPS_NAME, 3, top)]
+            return nodes
+
+        nodes += [item('label', 'App Settings', 2, 60),
+                  item('label', 'Permissions', 2, 100)]
+        if self.broken == 'not sandboxed':
+            nodes.append(item('label', 'App is not sandboxed', 2, 80))
+        top = 150
+        for key, label, subtitle in (
+                ('background', '_Run in Background', 'Allow activity when the app is closed'),
+                ('notifications', '_Notifications', 'Show system notifications'),
+        ):
+            if key not in self.toggles:
+                continue
+            checked = self.ui_override.get(key, self.store[key] is None or self.store[key] == ['yes'])
+            nodes += [item('switch', label, 2, top, checked=checked),
+                      item('label', label, 3, top),
+                      item('label', subtitle, 3, top + 16),
+                      item('switch', '', 3, top, checked=checked)]
+            top += 60
+        return nodes
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-flatpak-apps-install':
+            self.installed = True
+            return {'installed': app.SETTINGS_APPS_ID, 'metadata': ['[Application]', f'name={app.SETTINGS_APPS_ID}']}
+        if action == 'app-settings-apps-store':
+            if args[0] == 'get':
+                return {'app': app.SETTINGS_APPS_ID, **self.store}
+            if args[0] == 'restore':
+                self.restores.append(args[1:])
+                bg, notif = json.loads(args[1]), json.loads(args[2])
+                self.store['background'] = bg
+                self.store['notifications'] = notif
+                return {'app': app.SETTINGS_APPS_ID, **self.store}
+        if action == 'wm-settings':
+            if args[0] == 'open':
+                assert args[2:] == ('applications',), args
+                self.open_panel = args[2]
+                return {'pid': 9001}
+            if args[0] == 'tree':
+                self.tree_calls += 1
+                if self.tree_calls == 1:
+                    return {'gates_error': "RuntimeError: the application's accessibility root is not unique (0 roots)"}
+                return {'nodes': self.nodes()}
+            if args[0] == 'close':
+                self.open_panel = None
+                return {'closed': [9001]}
+        if action == 'app-scene':
+            return self.scene()
+        raise AssertionError(f'unexpected action {action} {args}')
+
+    def close(self):
+        pass
+
+
+class SettingsApps(unittest.TestCase):
+    """V-SETTINGS-APPS (#361, P-ST-09)."""
+    SOURCE = CaptureLock.SOURCE
+
+    def drive(self, **options):
+        guest = SettingsAppsGuest(**options)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_settings_apps()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/settings-apps.json').read_text())
+        self.assertIsNone(guest.open_panel, 'wm-settings must always be closed in finally')
+        return failures, evidence, guest
+
+    def test_settings_apps_lists_apps_opens_permissions_and_toggles_stores(self):
+        failures, evidence, guest = self.drive(start_focused=False)
+        self.assertEqual(failures, [])
+        self.assertEqual(evidence['listed'], {'native': 'Files', 'flatpak': app.SETTINGS_APPS_NAME})
+        self.assertTrue(evidence['permissions_shown'])
+        self.assertFalse(evidence['not_sandboxed_shown'])
+        self.assertEqual(evidence['toggles']['background']['before']['background'], None)
+        self.assertEqual(evidence['toggles']['background']['toggled']['background'], ['no'])
+        self.assertEqual(evidence['toggles']['background']['restored']['background'], ['yes'])
+        self.assertEqual(evidence['toggles']['notifications']['before']['notifications'], None)
+        self.assertEqual(evidence['toggles']['notifications']['toggled']['notifications'], ['no'])
+        self.assertEqual(evidence['toggles']['notifications']['restored']['notifications'], ['yes'])
+        self.assertEqual(guest.store, {'background': None, 'notifications': None})
+        self.assertIn('settings-apps-list.png', guest.frames)
+        self.assertIn('settings-apps.png', guest.frames)
+
+    def test_settings_apps_accepts_either_native_app(self):
+        for native in ('Files', 'Settings'):
+            with self.subTest(native=native):
+                failures, evidence, _ = self.drive(native=native, scrolled=False)
+                self.assertEqual(failures, [])
+                self.assertEqual(evidence['listed']['native'], native)
+                self.assertEqual(set(evidence['toggles']), {'background', 'notifications'})
+
+    def test_settings_apps_fails_when_a_permission_switch_is_missing(self):
+        for toggles, snippet in (
+                (('notifications',), 'Run in Background'),
+                (('background',), 'Notifications'),
+                ((), 'Run in Background'),
+        ):
+            with self.subTest(toggles=toggles):
+                failures, _, guest = self.drive(toggles=toggles, scrolled=False)
+                self.assertTrue(failures)
+                self.assertIn(snippet, '; '.join(failures))
+                self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_settings_apps_fails_each_missing_or_broken_contract_and_restores(self):
+        for broken, snippet in (
+                ('no apps found', 'No Apps Found'),
+                ('unable to list', 'Unable to List Apps'),
+                ('no native app', 'native app and the Flatpak app'),
+                ('no flatpak app', 'native app and the Flatpak app'),
+                ('page never opens', 'Permissions page'),
+                ('not sandboxed', 'App is not sandboxed'),
+                ('background store dead', 'Run in Background'),
+                ('notifications store dead', 'Notifications'),
+                ('background no entry', 'Run in Background'),
+                ('notifications no entry', 'Notifications'),
+                ('background unset on restore', 'Run in Background'),
+                ('notifications unset on restore', 'Notifications'),
+        ):
+            with self.subTest(broken=broken):
+                failures, _, guest = self.drive(broken=broken, scrolled=False)
+                self.assertTrue(failures)
+                self.assertIn(snippet, '; '.join(failures))
+                self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_settings_apps_restores_exact_non_boolean_store_values_or_fails_cleanup(self):
+        initial = {'background': ['custom'], 'notifications': ['ask', 'extra']}
+        failures, _, guest = self.drive(broken='background store dead', scrolled=False, initial_store=initial)
+        self.assertTrue(failures)
+        self.assertEqual(guest.store, initial)
+
+        for bad_store in ({'background': 'corrupt', 'notifications': None}, {'background': None}):
+            with self.subTest(bad_store=bad_store):
+                failures, _, _ = self.drive(broken='page never opens', scrolled=False, initial_store=bad_store)
+                self.assertIn('cleanup:', '; '.join(failures))
+
+    def test_the_visible_flatpak_app_is_built_without_nodisplay(self):
+        lane = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane'
+        build = (lane / 'tuna-vm-flatpak-build').read_text()
+        self.assertIn(f'name={app.SETTINGS_APPS_ID}\n', build)
+        desktop = build[build.index(f'{app.SETTINGS_APPS_ID}.desktop'):].split('\nEOF\n', 1)[0]
+        self.assertNotIn('NoDisplay=true', desktop)
+        self.assertIn(f'Name={app.SETTINGS_APPS_NAME}\n', desktop)
+        self.assertIn('Exec=tuna-vm-sandbox-client', desktop)
+        guest = (lane / 'tuna-vm-app-integration').read_text()
+        self.assertIn(f'SETTINGS_APPS_APP = "{app.SETTINGS_APPS_ID}"', guest)
+        self.assertNotIn('org.gnome.desktop.notifications.application', guest)
+        self.assertIn('"notifications": ("notifications", "notification")', guest)
+
+    def test_guest_settings_apps_helpers_validate_and_dispatch(self):
+        probe = CaptureLock.probe(self)
+        with mock.patch.dict(probe, {'flatpak_install': lambda name: {'installed': name}}):
+            self.assertEqual(probe['flatpak']('apps-install'), {'installed': app.SETTINGS_APPS_ID})
+        with mock.patch.dict(probe, {'consent_permissions': lambda *cmd: {'cmd': cmd}}):
+            self.assertEqual(probe['settings_apps_store']('get'),
+                             {'cmd': ('user-settings-apps-store', 'get')})
+            self.assertEqual(probe['settings_apps_store']('restore', 'null', 'null'),
+                             {'cmd': ('user-settings-apps-store', 'restore', 'null', 'null')})
+            self.assertEqual(probe['settings_apps_store']('restore', '["yes"]', '["no"]'),
+                             {'cmd': ('user-settings-apps-store', 'restore', '["yes"]', '["no"]')})
+            self.assertEqual(probe['settings_apps_store']('restore', '["custom"]', '[]'),
+                             {'cmd': ('user-settings-apps-store', 'restore', '["custom"]', '[]')})
+            for bad in (('get', 'extra'), ('restore',), ('restore', 'none', 'null'),
+                        ('restore', 'maybe', 'null'), ('restore', '["yes"]', 'true'),
+                        ('restore', '["yes"]', '[1]'), ('restore', '{}', 'null'), ('delete',)):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    probe['settings_apps_store'](*bad)
 
 
 if __name__ == '__main__':

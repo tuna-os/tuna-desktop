@@ -95,6 +95,7 @@ mod shared {
     pub mod shortcuts_overlay;
     pub mod sound_feedback;
     pub mod store;
+    pub mod strip_choices;
     pub mod strip_focus_mode;
     pub mod strip_minimap_layout;
     pub mod strip_position;
@@ -131,7 +132,7 @@ use shared::{
     privacy, privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
     removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
     screenshot_screens, screenshot_selection, share_service, shell_callers, shell_dbus,
-    shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
+    shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_choices, strip_focus_mode,
     strip_minimap_layout, strip_position, strip_view, switcheroo, thunderbolt, tray_identity,
     tray_switch, uninstall, updates, user_switch, weather, welcome_offers, welcome_rules,
     wellbeing, window_attention, workspace_names, wwan,
@@ -206,8 +207,8 @@ mod keyboard_aids;
 mod keyboard_shortcuts;
 mod keynav;
 mod keysyms;
-mod last_appearance;
 mod labels;
+mod last_appearance;
 mod launcher;
 mod layout_guide;
 mod light;
@@ -324,6 +325,7 @@ mod shield;
 mod shortcuts;
 mod spot;
 mod strip;
+mod strip_menu;
 mod suggestions;
 mod surfaces;
 mod switch_user;

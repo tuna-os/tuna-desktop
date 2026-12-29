@@ -542,6 +542,8 @@ jobs:
       - run: python3 scripts/tests/test_tuna_redraws.py
       # tuna-package-sleep's parsing, deltas and comparison, on fixture files.
       - run: python3 scripts/tests/test_package_sleep.py
+      # tuna-hot-patch's component selection, dry-run, overlay and restart logic.
+      - run: python3 scripts/tests/test_tuna_hot_patch.py
       # `dash -n` on every `sh` script and every file one sources: one that only
       # bash can parse stops a lane midway (dash is /bin/sh here). It also
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
@@ -2083,9 +2085,9 @@ jobs:
             a_listed_apps only_floating_and_strip_windows_are_rounded \
             round_corner_app_ids_default_and_update_live \
             ship_schema_rounds_zen_browser_by_default > "$RUNNER_TEMP/round-corners/test.log" 2>&1 \
-            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/round-corners/test.log"; then
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/round-corners/test.log"; then
             cat "$RUNNER_TEMP/round-corners/test.log"
-            printf '%s\n' 'G-ROUND-CORNERS pass A window of an app on round-corner-app-ids (Zen Browser by default) is drawn with clipped round corners at rest, under a tint or modal dim, at a fractional scale, and while it opens, minimizes, restores and changes size; tiled, maximized, fullscreen and unlisted windows stay square' > "$RUNNER_TEMP/round-corners/assertions.txt"
+            printf '%s\n' 'G-ROUND-CORNERS pass A window of an app on round-corner-app-ids (Zen Browser by default) is drawn with clipped round corners at rest, under a tint or modal dim, at a fractional scale, and while it opens, minimizes, restores and changes size, and on a strip window the output cuts; tiled, maximized, fullscreen and unlisted windows stay square' > "$RUNNER_TEMP/round-corners/assertions.txt"
           else
             cat "$RUNNER_TEMP/round-corners/test.log"
             exit 1
@@ -2649,6 +2651,44 @@ jobs:
             printf '%s\n' 'G-ASSIST-FRAMES pass Over loopback, frames given as bytes cross a session from host to helper intact, up to 4 MiB; an over-long one is refused from its length and ends the session; a receiver or link that stalls holds up the source instead of growing a queue, and control messages still pass; after each tried ending the stream is not drained and the helper gives out no frame; the host accepts no unidirectional stream; none is opened before the path check has passed. No screen content is read or encoded' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/frames*.log
+            exit 1
+          fi
+      # The control and input messages of that session (#1825, ADR 0030 step
+      # 1), on loopback: a library, not wired into the service, that reaches
+      # no compositor.
+      - name: Verify the attended-help control wire
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            session::tests::the_input_bounds_and_tables_are_the_adrs \
+            session::tests::an_input_message_is_encoded_within_sixteen_bytes_and_decodes_to_itself \
+            session::tests::control_messages_are_accepted_in_their_places \
+            session::tests::a_duplicate_or_wrong_direction_control_message_ends_it \
+            session::tests::the_helper_follows_the_hosts_answers_in_the_same_order \
+            session::tests::a_refusal_and_a_silent_wait_leave_the_view \
+            session::tests::no_input_stream_opens_without_a_grant_and_one_opened_after_the_end_ends_it \
+            session::tests::a_second_input_stream_in_one_grant_ends_the_session \
+            session::tests::a_second_input_stream_beside_the_first_ends_the_session \
+            session::tests::replacing_the_sink_releases_what_the_old_one_holds \
+            session::tests::a_malformed_or_over_long_input_message_ends_the_session \
+            session::tests::input_is_passed_and_a_code_outside_the_tables_is_dropped_and_counted \
+            session::tests::two_hundred_messages_a_second_are_delivered_and_the_excess_dropped \
+            session::tests::a_two_second_overrun_ends_control_and_not_the_view \
+            session::tests::no_more_than_sixty_four_keys_are_held \
+            session::tests::every_ending_of_control_releases_what_is_held \
+            session::tests::every_ending_of_the_session_releases_what_is_held \
+            session::tests::control_ending_resets_the_input_stream_and_discards_what_is_in_flight \
+            session::tests::a_helper_sends_input_to_a_host_over_the_session \
+            session::tests::more_than_twenty_messages_in_a_second_end_it \
+            input::tests::rate_limiter_prunes_the_one_second_window_and_resets_overrun > "$RUNNER_TEMP/assist/control-wire.log" 2>&1 \
+            && grep -q '^test result: ok. 21 passed' "$RUNNER_TEMP/assist/control-wire.log"; then
+            cat "$RUNNER_TEMP/assist/control-wire.log"
+            printf '%s\n' 'G-ASSIST-CONTROL-WIRE pass Over loopback, control-request and control-stop are accepted in their places and a duplicate, a wrong-direction or an unanswered message ends the session; the host takes no input stream before a grant, raises the limit by one at each, accepts one stream for each grant and ends the session for a second one, also beside the first after a grant, an end and a grant, and resets it at control-ended; an input stream opened while control is off ends the session; key, button, motion and scroll are at most 16 bytes, a code outside the tables (no power or media keys) is dropped and counted and a malformed message ends the session; 200 messages in a one-second sliding window are delivered and the excess dropped (with window pruning and the one-second overrun reset verified on Limiter::admit), a 2 second overrun ends control and not the view, and at most 64 keys are held; every ending of control or of the session releases what is held, to a sink, and so does replacing the sink; a refusal and a wait leave the view; the 20 a second cap on the control stream still ends the session. Nothing reaches a portal, libei or a compositor' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/control-wire.log"
             exit 1
           fi
       # The encoder of those frames (#1825, ADR 0028 step 4b-i), on test
@@ -5794,6 +5834,11 @@ jobs:
               -t localhost/marlin-tuna-vm-lifecycle:ci .
             sudo podman tag localhost/marlin-tuna-vm-lifecycle:ci localhost/marlin-tuna-vm:ci
           fi
+          if [[ "$MATRIX_PROFILE" == autotz ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.autotz \
+              -t localhost/marlin-tuna-vm-autotz:ci .
+            sudo podman tag localhost/marlin-tuna-vm-autotz:ci localhost/marlin-tuna-vm:ci
+          fi
           if [[ "$MATRIX_PROFILE" == colour ]]; then
             sudo podman build -f packaging/marlin/vm-lane/Containerfile.colour \
               -t localhost/marlin-tuna-vm-colour:ci .
@@ -6064,6 +6109,8 @@ jobs:
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
       # V-WORKSPACES-SETTINGS: GNOME Settings' Multitasking page worked by keys,
       # V-MULTITASKING-SETTINGS-APPS-EDGES: its App Switching and Window Resize,
+      # V-SETTINGS-APPS: GNOME Settings' Apps page listing native and Flatpak
+      # apps and toggling Run in Background and Notifications in PermissionStore,
       # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
       # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
       # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);
@@ -6166,6 +6213,10 @@ jobs:
         include:
           - report: settings-printer-add
             gate: V-SETTINGS-PRINTER-ADD
+          - report: settings-updates
+            gate: V-SETTINGS-UPDATES
+          - report: settings-sharing
+            gate: V-SETTINGS-SHARING
     steps:
       # marlin-vm can fail before it uploads its artifact; the report step
       # then says that the result file is missing.

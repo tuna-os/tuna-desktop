@@ -650,20 +650,26 @@ pub fn snapshot_element(
     if frame.snapshot_alpha <= 0.0 {
         return None;
     }
-    let r = frame.snapshot;
-    let start = view.physical(r.loc.x, r.loc.y);
-    let end = view.physical(r.loc.x + r.size.w, r.loc.y + r.size.h);
-    let (w, h) = (end.x - start.x, end.y - start.y);
-    if w <= 0 || h <= 0 {
-        return None;
-    }
     snapshot_element_in_rect(
         renderer,
         snapshot,
         frame.snapshot_alpha,
-        Rectangle::new(start, (w, h).into()),
+        snapshot_destination(frame, view)?,
         clip,
     )
+}
+
+/// Where the snapshot of `frame` lands on the output of `view`, before any
+/// clip cuts it: the quad a corner clip rounds. `None` when it is empty.
+pub fn snapshot_destination(
+    frame: &Frame,
+    view: crate::runtime::View,
+) -> Option<Rectangle<i32, smithay::utils::Physical>> {
+    let r = frame.snapshot;
+    let start = view.physical(r.loc.x, r.loc.y);
+    let end = view.physical(r.loc.x + r.size.w, r.loc.y + r.size.h);
+    let (w, h) = (end.x - start.x, end.y - start.y);
+    (w > 0 && h > 0).then(|| Rectangle::new(start, (w, h).into()))
 }
 
 /// Draw an already quantized physical destination. Lifecycle actors use the

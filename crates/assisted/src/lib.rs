@@ -47,6 +47,7 @@ mod encoder;
 mod frames;
 mod helper;
 mod host;
+mod input;
 mod interfaces;
 mod mdns;
 mod portal;
@@ -62,6 +63,10 @@ pub use encoder::{EncodeError, Encoder, MAX_SOURCE_HEIGHT, MAX_SOURCE_WIDTH};
 pub use frames::{FrameReceiver, FrameSender, FrameSlot, MAX_FRAME_LEN};
 pub use helper::{pair, pair_session};
 pub use host::{HostError, HostEvent, PairingHost, MAX_UNSTARTED};
+pub use input::{
+    button_allowed, key_allowed, InputMessage, InputSender, InputSink, MAX_HELD_KEYS,
+    MAX_INPUT_LEN, MAX_INPUT_PER_SECOND, OVERRUN_LIMIT,
+};
 pub use mdns::{LanBrowser, SERVICE_NAME};
 pub use service::{serve, ServeError, BUS_NAME, INTERFACE, OBJECT_PATH};
 pub use session::{Cause, Notice, Session, SessionEnd, SessionEvent, Timing, SESSION_ALPN};

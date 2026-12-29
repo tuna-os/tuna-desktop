@@ -20,6 +20,7 @@ use crate::displays;
 use crate::dots::Dots;
 use crate::ext::{self, Slot};
 use crate::gauge;
+use crate::indicators::{Place, Status};
 use crate::input_menu;
 use crate::logic;
 use crate::motion::Leaving;
@@ -35,7 +36,10 @@ use crate::session::{
 use crate::tiles::Tile;
 use crate::tray::TrayAsk;
 use crate::words::{later, ptr, tr, tr_or, trs};
-use crate::{ext_view, extras, input_aid_rules, kbd_backlight, strip, tiles, tray_view};
+use crate::{
+    ext_view, extras, input_aid_rules, kbd_backlight, strip, strip_focus_mode, strip_menu,
+    strip_position, tiles, tray_view,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
@@ -45,6 +49,8 @@ pub enum Menu {
     Access,
     Click,
     Clipboard,
+    NewWindows,
+    FocusedColumn,
     /// Of this program in the tray.
     Tray(u64),
     /// Of this item of an extension.
@@ -74,6 +80,8 @@ pub struct Panel {
     system_at: [f32; 4],
     access_at: [f32; 4],
     click_at: [f32; 4],
+    new_windows_at: [f32; 4],
+    focused_column_at: [f32; 4],
     clipboard_at: Option<[f32; 4]>,
     clipboard_shape: clipboard_menu::Shape,
     tray_at: BTreeMap<u64, [f32; 4]>,
@@ -108,6 +116,8 @@ impl Panel {
             system_at: [0.0; 4],
             access_at: [0.0; 4],
             click_at: [0.0; 4],
+            new_windows_at: [0.0; 4],
+            focused_column_at: [0.0; 4],
             clipboard_at: None,
             clipboard_shape: Default::default(),
             tray_at: BTreeMap::new(),
@@ -176,6 +186,11 @@ impl Panel {
         }
         if self.session.click.is_none() && self.is_open(Menu::Click) {
             self.close();
+        }
+        for (menu, place) in STRIP_MENUS {
+            if self.is_open(menu) && !self.session.status.iter().any(|s| s.place == place) {
+                self.close();
+            }
         }
         let tray = &self.session.tray;
         self.tray_at
@@ -303,6 +318,14 @@ impl Panel {
             ),
             Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
             Menu::Click => (self.click_at, click_type::size()),
+            Menu::NewWindows => (
+                self.new_windows_at,
+                strip_menu::size(&strip_position::CHOICES),
+            ),
+            Menu::FocusedColumn => (
+                self.focused_column_at,
+                strip_menu::size(&strip_focus_mode::CHOICES),
+            ),
             Menu::Clipboard => {
                 // The button may only come with the menu, to the left of quick settings.
                 let [x, y, _, h] = self.system_at;
@@ -471,6 +494,8 @@ impl Panel {
             Menu::System => (QUICK, system_menu),
             Menu::Access => (*ACCESS, a11y::menu),
             Menu::Click => (*CLICK, click_type::view),
+            Menu::NewWindows => (strip_position::CHOICES.title, strip_menu::position_view),
+            Menu::FocusedColumn => (strip_focus_mode::CHOICES.title, strip_menu::focus_mode_view),
             Menu::Clipboard => ("Clipboard", clipboard_menu::view),
             Menu::Input => (*KEYBOARD, input_menu::view),
             Menu::Tray(_) => ("Tray Icon Menu", tray_view::view),
@@ -699,7 +724,31 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     .expanded(open)
     .on_layout(|p: &mut Panel, at| p.system_at = at)
     .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::System, false, tx));
-    system = system.children(s.status.iter().map(|status| {
+    let (strip_status, system_status): (Vec<_>, Vec<_>) = s
+        .status
+        .iter()
+        .partition(|status| matches!(status.place, Place::NewWindows | Place::FocusedColumn));
+    let strip_button = |status: &Status, menu: Menu, at: fn(&mut Panel, [f32; 4])| {
+        let open = p.is_open(menu);
+        bar_button(strip_menu::key(menu), &status.label, 9.0, open)
+            .role("menu")
+            .expanded(open)
+            .on_layout(at)
+            .on_press(move |p: &mut Panel, tx: &mut Tx| p.toggle(menu, false, tx))
+            .child(shell::panel_icon(&status.icon))
+    };
+    let strip_buttons: Vec<El> = strip_status
+        .iter()
+        .map(|status| match status.place {
+            Place::NewWindows => {
+                strip_button(status, Menu::NewWindows, |p, at| p.new_windows_at = at)
+            }
+            _ => strip_button(status, Menu::FocusedColumn, |p, at| {
+                p.focused_column_at = at
+            }),
+        })
+        .collect();
+    system = system.children(system_status.iter().map(|status| {
         let icon = match ext_view::tint(status.tone, hex(s.accent)) {
             _ if status.alert => shell::panel_alert(&status.icon),
             Some(tint) => shell::panel_tinted(&status.icon, tint),
@@ -715,7 +764,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     if let Some(b) = battery.filter(|b| b.in_bar) {
         system = system.child(shell::panel_text(b.title.clone()));
     }
-    let said = s.status.iter().map(|status| status.label.as_str());
+    let said = system_status.iter().map(|status| status.label.as_str());
     let said: Vec<&str> = said.chain(battery.map(|b| b.summary.as_str())).collect();
     if !said.is_empty() {
         system = system.description(said.join(", "));
@@ -781,7 +830,10 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         ("accessibility", access.into_iter().collect()),
         ("input-source", input.into_iter().collect()),
         ("clipboard", clipboard_menu::button(p).into_iter().collect()),
-        ("system", vec![system]),
+        (
+            "system",
+            strip_buttons.into_iter().chain([system]).collect(),
+        ),
     ]);
     let slots = ext::arranged(PARTS, EXTENSIONS, &s.extensions.items);
     let [left, center, right] = slots.map(|slots| {
@@ -821,6 +873,11 @@ const PARTS: [&[&str]; 3] = [
 ];
 /// Where the buttons of extensions are that say no place.
 const EXTENSIONS: &str = "extensions";
+
+const STRIP_MENUS: [(Menu, Place); 2] = [
+    (Menu::NewWindows, Place::NewWindows),
+    (Menu::FocusedColumn, Place::FocusedColumn),
+];
 
 /// What a menu draws from.
 pub struct MenuState {

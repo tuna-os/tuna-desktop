@@ -27,6 +27,7 @@
 - proof:G-ACCEL
 - cargo:a_listed_apps_window_is_drawn_with_rounded_corners
 - cargo:a_listed_apps_corners_stay_round_through_its_window_effects
+- cargo:a_listed_apps_strip_window_cut_by_its_output_keeps_its_real_corners
 - cargo:a_listed_apps_radius_follows_its_layout
 - cargo:only_floating_and_strip_windows_are_rounded
 - proof:G-ROUND-CORNERS

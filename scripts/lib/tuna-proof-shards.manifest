@@ -336,6 +336,7 @@ gtk-shell	assertions.txt	G-SCROLL-KEYBINDINGS
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-MINIMAP
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
+gtk-shell	assertions.txt	G-SCROLL-OVERVIEW-ORDER
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-PANEL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-POSITION
@@ -348,6 +349,7 @@ gtk-shell	assertions.txt	G-SCROLL-SETTING
 gtk-shell	assertions.txt	G-SCROLL-SIZES
 gtk-shell	assertions.txt	G-SCROLL-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-SWIPE-FINGERS
+gtk-shell	assertions.txt	G-SCROLL-SWIPE-SPRING
 gtk-shell	assertions.txt	G-SCROLL-SWIPE-TUNING
 gtk-shell	assertions.txt	G-SCROLL-SWITCHER
 gtk-shell	assertions.txt	G-SCROLL-TABS
@@ -410,6 +412,7 @@ gtk-shell	assertions.txt	G-TAILSCALE-DROP
 gtk-shell	assertions.txt	G-TAILSCALE-FILES
 gtk-shell	assertions.txt	G-TAILSCALE-INDICATOR
 gtk-shell	assertions.txt	G-TILE-PREVIEW
+gtk-shell	assertions.txt	G-TOUR-SEARCH
 gtk-shell	assertions.txt	G-TRANSIENT-CLOSE-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-MESSAGE-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-MODAL-CLOCK
@@ -1347,6 +1350,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-KEYBINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-MINIMAP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW-ORDER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-PANEL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-POSITION
@@ -1359,6 +1363,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SETTING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SIZES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-FINGERS
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-SPRING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-TUNING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWITCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS
@@ -1419,6 +1424,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-DROP
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-FILES
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-INDICATOR
 tuna-deb-installed-proof	controls/assertions.txt	G-TILE-PREVIEW
+tuna-deb-installed-proof	controls/assertions.txt	G-TOUR-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-CLOSE-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-MESSAGE-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-MODAL-CLOCK

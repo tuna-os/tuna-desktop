@@ -211,7 +211,7 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
             let default = b.session.banner.as_ref().is_some_and(|n| n.has_default);
             b.cmds.send(match default {
                 true => Cmd::Invoke(id, "default".into()),
-                false => Cmd::HideBanner(id),
+                false => Cmd::Activate(id),
             });
         });
     if some_actions {

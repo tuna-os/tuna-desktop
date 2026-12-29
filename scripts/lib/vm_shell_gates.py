@@ -80,6 +80,16 @@ checking the same user-visible claim on the real Marlin session:
                                  a print server on the guest's loopback and adds
                                  that queue. CUPS has it, the shell's Printers
                                  tile names it, and it is removed
+  V-SETTINGS-UPDATES  P-ST-10    (report-only) stock Settings opened on system
+                                 shows no Software Updates row, and neither
+                                 org.freedesktop.PackageKit nor
+                                 org.gnome.Software is owned or activatable on
+                                 the system or session bus (app-owned)
+  V-SETTINGS-SHARING  P-ST-10    (report-only) gsettings list-schemas has no
+                                 org.gnome.desktop.file-sharing, command -v
+                                 rygel fails, and stock Settings opened on
+                                 sharing shows no Sharing panel or sidebar row
+                                 (app-owned)
   V-SETTINGS-NETWORK  P-ST-10    real clicks on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
@@ -155,7 +165,7 @@ RESTART_GATE = "V-SOUND-PROFILE-RESTART"
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SETTINGS-PRINTER-ADD",)
+REPORT_ONLY_GATES = ("V-SETTINGS-PRINTER-ADD", "V-SETTINGS-UPDATES", "V-SETTINGS-SHARING")
 # Their verdicts, gate -> (passed, detail), for the lane's last lines.
 VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
@@ -205,6 +215,11 @@ ADD_DIALOG_APP_ID = "gnome-control-center"
 FIRST_ROW_Y = 24
 QMP_KEYS = {".": ("dot",), ":": ("shift", "semicolon")}
 PANEL_EVIDENCE_BYTES = 6000
+UPDATES_SERVICES = ("org.freedesktop.PackageKit", "org.gnome.Software")
+FILE_SHARING_SCHEMA = "org.gnome.desktop.file-sharing"
+SETTINGS_SIDEBAR = frozenset((
+    "Network", "Bluetooth", "Displays", "Sound", "Power", "Multitasking", "Appearance", "Notifications",
+    "Search", "Online Accounts", "Keyboard", "Printers", "Accessibility", "System"))
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -2269,6 +2284,111 @@ class ShellGates(Gates):
                 f"{queue} from a print server on the guest's loopback; CUPS had it, the shell's Printers tile named "
                 "it, and it was removed (shell-gates/settings-printer-add.json)")
 
+    # ---- V-SETTINGS-UPDATES and V-SETTINGS-SHARING -----------------------
+    def updates(self, action):
+        return self.guest("gates-updates", action, self.key, timeout=60)
+
+    def sharing(self, action):
+        return self.guest("gates-sharing", action, self.key, timeout=60)
+
+    def settled_settings_tree(self, predicate, message, timeout=20):
+        """Settings' accessibility tree once `predicate` holds and two reads in
+        a row match, reusing settings_tree()'s late-bus retry."""
+        deadline, before = time.monotonic() + timeout, None
+        while True:
+            nodes = self.settings_tree()
+            matched = predicate(nodes)
+            if matched and nodes == before:
+                return nodes
+            before = nodes if matched else None
+            if time.monotonic() > deadline:
+                raise GateError(message)
+            time.sleep(0.5)
+
+    def settings_updates(self):
+        def release(evidence):
+            evidence["released"] = self.updates("release")
+        return self.panel_gate("settings-updates", self.updates_absent, release)
+
+    def updates_absent(self, evidence):
+        evidence["disposition"] = "app-owned: no setting to change on this image"
+        self.idle_desktop()
+        self.updates("settings")
+        self.settings_focused()
+        nodes = self.settled_settings_tree(
+            lambda n: has(n, "About") and has(n, "Users"),
+            "Settings never showed a settled System panel",
+        )
+        evidence["system_rows"] = [
+            n["name"] for n in nodes if n.get("name") and n.get("role") in ("button", "list item")
+        ]
+        buses = evidence["buses"] = self.updates("read")
+        problems = []
+        if has(nodes, "Software Updates"):
+            problems.append("Settings' System panel showed a Software Updates row")
+        for bus_name in ("system", "session"):
+            bus = buses.get(bus_name)
+            if (not isinstance(bus, dict) or not isinstance(bus.get("owners"), dict)
+                    or not isinstance(bus.get("activatable"), list)):
+                problems.append(f"the {bus_name} bus reading is missing owners or activatable names")
+                continue
+            owners, activatable = bus["owners"], set(bus["activatable"])
+            for service in UPDATES_SERVICES:
+                if service not in owners:
+                    problems.append(f"the {bus_name} bus reading omitted {service}")
+                elif owners[service] is not None:
+                    problems.append(f"{service} is owned on the {bus_name} bus ({owners[service]})")
+                if service in activatable:
+                    problems.append(f"{service} is activatable on the {bus_name} bus")
+        if problems:
+            raise GateError("; ".join(problems))
+        self.frame("settings-updates")
+        return ("stock Settings opened on system with no Software Updates row, and neither "
+                f"{UPDATES_SERVICES[0]} nor {UPDATES_SERVICES[1]} is owned or activatable on the system or "
+                "session bus; app-owned with no setting to change on this image (shell-gates/settings-updates.json)")
+
+    def settings_sharing(self):
+        def release(evidence):
+            evidence["released"] = self.sharing("release")
+        return self.panel_gate("settings-sharing", self.sharing_hidden, release)
+
+    def sharing_hidden(self, evidence):
+        evidence["disposition"] = "app-owned: no setting to change on this image"
+        self.idle_desktop()
+        prereqs = evidence["prerequisites"] = self.sharing("read")
+        problems = []
+        if prereqs.get("file_sharing_schema") is not False:
+            problems.append(f"gsettings list-schemas includes {FILE_SHARING_SCHEMA}"
+                            if prereqs.get("file_sharing_schema") else "gsettings list-schemas check was missing")
+        if prereqs.get("rygel_found") is not False:
+            problems.append(f"command -v rygel succeeded ({prereqs.get('rygel_path')})"
+                            if prereqs.get("rygel_found") else "command -v rygel check was missing")
+        if problems:
+            raise GateError("; ".join(problems))
+        self.sharing("settings")
+        self.settings_focused()
+        nodes = self.settled_settings_tree(
+            lambda n: any(node.get("toplevel") == "Sharing" or node.get("name") == "Sharing" for node in n)
+            or len({node["name"] for node in n if node.get("name")} & SETTINGS_SIDEBAR) >= 6,
+            "Settings never showed a settled sidebar",
+        )
+        toplevels = list(dict.fromkeys(n["toplevel"] for n in nodes if n.get("toplevel")))
+        shown_panel = toplevels[0] if toplevels else None
+        evidence["shown_panel"] = shown_panel
+        evidence["toplevels"] = toplevels
+        if shown_panel is None:
+            problems.append("Settings showed no panel frame")
+        if any(n.get("toplevel") == "Sharing" or n.get("name") == "Sharing" for n in nodes):
+            problems.append("Settings showed a Sharing panel or Sharing sidebar row")
+        if any(n.get("name") in ("File Sharing", "Media Sharing") for n in nodes):
+            problems.append("Settings showed Sharing controls")
+        if problems:
+            raise GateError("; ".join(problems))
+        self.frame("settings-sharing")
+        return (f"gsettings list-schemas has no {FILE_SHARING_SCHEMA} and command -v rygel failed; "
+                f"gnome-control-center sharing showed {shown_panel!r} with no Sharing panel or Sharing sidebar row; "
+                "app-owned with no setting to change on this image (shell-gates/settings-sharing.json)")
+
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
         value = self.focus_main()
@@ -2955,6 +3075,8 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-SETTINGS-USERS", gates.settings_users)
         gates.gate("V-SETTINGS-REGION", gates.settings_region)
         gates.report_only("V-SETTINGS-PRINTER-ADD", "settings-printer-add-result.json", gates.settings_printer_add)
+        gates.report_only("V-SETTINGS-UPDATES", "settings-updates-result.json", gates.settings_updates)
+        gates.report_only("V-SETTINGS-SHARING", "settings-sharing-result.json", gates.settings_sharing)
         # Last: it takes the guest's network down, which no gate above may see.
         gates.gate("V-SETTINGS-NETWORK", gates.settings_network)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:

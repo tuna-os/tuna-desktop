@@ -6931,6 +6931,43 @@ fn strip_terminal_frame_is_exact_without_another_input_or_tick() {
 }
 
 #[test]
+fn paperwm_selection_slides_with_its_workspace() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    for _ in 0..400 {
+        f.manager.step_strip_view(0.016);
+    }
+    let focused = f.manager.model().focused().unwrap();
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, focused, 1));
+    let t0 = std::time::Duration::from_secs(10);
+    let on = tuna_shell_control::MotionPolicy::default();
+    let observe = |f: &mut ThreeFixture, at| {
+        let active = f.manager.model().active_workspace();
+        let workspaces = f.manager.model().workspaces().to_vec();
+        f.manager
+            .workspace_slide_mut()
+            .observe(active, &workspaces, STACK, on, false, at);
+    };
+    observe(&mut f, t0);
+    assert!(f.manager.switch_to_workspace(&mut f.comp.state, 1));
+    observe(&mut f, t0);
+    for _ in 0..400 {
+        f.manager.step_strip_view(0.016);
+    }
+    assert!(f
+        .manager
+        .workspace_slide_mut()
+        .step(t0 + std::time::Duration::from_millis(100)));
+    assert_ne!(f.manager.slide_offset(focused).y, 0);
+    assert_eq!(
+        f.manager.selection_rect(),
+        f.manager
+            .render_geometry(focused)
+            .map(|rect| { Rectangle::new(rect.loc + f.manager.slide_offset(focused), rect.size) })
+    );
+}
+
+#[test]
 fn paperwm_selection_springs_to_the_focused_column_and_follows_it() {
     let mut f = three_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));

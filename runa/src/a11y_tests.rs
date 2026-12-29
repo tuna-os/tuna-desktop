@@ -200,7 +200,7 @@ fn banners_answer_to_keys() {
     focus(&mut rt, "banner");
     assert_eq!(rt.presented_focus_key(), Some("banner"));
     press(&mut rt, Key::Text(" ".into()));
-    assert_eq!(sent.try_recv(), Ok(Cmd::HideBanner(7)));
+    assert_eq!(sent.try_recv(), Ok(Cmd::Activate(7)));
     for (key, cmd) in [
         (Key::Escape, Cmd::LeaveBanner),
         (Key::Delete, Cmd::Dismiss(7)),

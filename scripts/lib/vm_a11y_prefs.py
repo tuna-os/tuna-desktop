@@ -74,6 +74,11 @@ WATCH_SECONDS, MAX_FRAMES = 1.2, 60
 RESOLVED_SECONDS = 0.15
 GRID = 8
 NOISE, MOVED = 0.002, 0.05  # share of the sampled bytes: a blinking caret; the overview
+# Two-process Wayland surface commit skew (compositor snaps 0<->1 while
+# tuna-shell-gtk commits/unmaps search + dash within RESOLVED_SECONDS):
+# at most 6% of the sampled screen and 15% of the transition's pixel diff
+# remains to settle against `end`.
+SURFACE_SYNC_MAX, SURFACE_SYNC_SHARE = 0.06, 0.15
 FEATURE_ROWS = 10
 EXTENSION = ["Color Filter", False]
 MENU_EXPLAINED = "Tuna Desktop's menu has an eleventh feature row, Color Filter, a documented extension"
@@ -188,12 +193,39 @@ def changed(left, right):
     return sum(abs(a - b) > 24 for a, b in zip(left, right, strict=True)) / len(left)
 
 
+def is_surface_sync(frames, between, shown, start, end, settled, span):
+    """Whether `between` captures only the brief two-process Wayland surface
+    commit skew after the compositor already snapped to `end` (search/dash
+    mapping or unmapping), rather than a multi-frame overview animation,
+    slow fade, or flicker."""
+    if not between or span is None or span > RESOLVED_SECONDS:
+        return False
+    if any(shown[index] != "start" for index in range(between[0])):
+        return False
+    if any(shown[index] != "between" for index in range(between[0], settled)):
+        return False
+    total = changed(start, end)
+    if total < MOVED:
+        return False
+    limit = min(SURFACE_SYNC_MAX, total * SURFACE_SYNC_SHARE)
+    minimum_moved = total * (1.0 - SURFACE_SYNC_SHARE)
+    return all(
+        changed(frames[index][2], end) <= limit and changed(frames[index][2], start) >= minimum_moved
+        for index in between
+    )
+
+
 def motion_result(frames, start, end, released):
     """One transition's grabs, (begin, finish, samples) each, against the
     settled screens around it: "intermediate", "none", or "unresolved" when
     the captures were too slow to rule an animation out. A grab shows the
     screen at some moment between its begin and finish, and nothing moves
-    before Super is `released`."""
+    before Super is `released`.
+
+    A brief sub-RESOLVED_SECONDS skew where the compositor has already snapped
+    to `end` and only the separate GTK shell's search/dash layer surfaces are
+    still committing/unmapping is classified as "none" rather than an
+    overview animation."""
     shown = ["end" if changed(samples, end) <= NOISE else "start" if changed(samples, start) <= NOISE else "between"
              for _, _, samples in frames]
     settled = len(shown)
@@ -205,15 +237,18 @@ def motion_result(frames, start, end, released):
     if settled < len(shown):
         since = frames[waiting[-1]][0] if waiting else released
         span = round(frames[settled][1] - since, 3)
-    if between:
-        result = "intermediate"
+    surface_sync = is_surface_sync(frames, between, shown, start, end, settled, span)
+    if between and not surface_sync:
+        result, intermediate = "intermediate", between[0]
     else:
-        result = "none" if span is not None and span <= RESOLVED_SECONDS else "unresolved"
-    return result, between[0] if between else None, {
+        result, intermediate = ("none" if span is not None and span <= RESOLVED_SECONDS else "unresolved"), None
+    return result, intermediate, {
         "frames": len(frames), "change_seconds": span,
         "longest_capture_seconds": round(max(finish - begin for begin, finish, _ in frames), 3),
+        "surface_sync_only": surface_sync,
         "between": [{"from": round(frames[index][0] - released, 3), "to": round(frames[index][1] - released, 3),
-                     "changed_from_start": round(changed(frames[index][2], start), 4)} for index in between]}
+                     "changed_from_start": round(changed(frames[index][2], start), 4),
+                     "changed_from_end": round(changed(frames[index][2], end), 4)} for index in between]}
 
 
 def write_png(path, image):

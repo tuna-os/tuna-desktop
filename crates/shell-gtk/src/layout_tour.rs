@@ -167,6 +167,7 @@ pub struct Swipes {
     strip: Option<u32>,
     /// The fingers that switch workspaces up and down, if any do.
     workspace: Option<u32>,
+    gnome_mapping: bool,
 }
 
 impl Swipes {
@@ -186,6 +187,7 @@ impl Swipes {
             return Self {
                 strip: None,
                 workspace: None,
+                gnome_mapping: true,
             };
         }
         let fingers = |key| match nick(key).as_deref() {
@@ -196,11 +198,13 @@ impl Swipes {
         Self {
             strip: fingers("strip-swipe-fingers"),
             workspace: fingers("workspace-swipe-fingers"),
+            gnome_mapping: false,
         }
     }
 
     /// The swipe that makes `event` happen, if one does. A swipe scroll mode
-    /// does not take is GNOME's: sideways for workspaces, up for the overview.
+    /// does not take is GNOME's, except that scroll mode has no sideways
+    /// workspace swipe: up opens the overview.
     fn hint(self, event: Reported) -> Option<String> {
         let event = match event {
             Reported::Scrolling(event) => event,
@@ -213,7 +217,8 @@ impl Swipes {
             Event::ViewMoved => ("sideways", self.strip?),
             Event::WorkspaceSwitched => match self.workspace {
                 Some(fingers) => ("up or down", fingers),
-                None => ("sideways", gnome_fingers(self.strip)),
+                None if self.gnome_mapping => ("sideways", gnome_fingers(self.strip)),
+                None => return None,
             },
             Event::OverviewOpened => ("up", gnome_fingers(self.workspace)),
             _ => return None,
@@ -2851,7 +2856,7 @@ mod tests {
                 three,
                 three,
                 Some(three),
-                "up or down with three",
+                Some("up or down with three"),
                 four,
             ),
             (
@@ -2859,7 +2864,7 @@ mod tests {
                 four,
                 three,
                 Some(four),
-                "up or down with three",
+                Some("up or down with three"),
                 four,
             ),
             (
@@ -2867,13 +2872,20 @@ mod tests {
                 three,
                 four,
                 Some(three),
-                "up or down with four",
+                Some("up or down with four"),
                 three,
             ),
-            ("niri", three, off, Some(three), "sideways with four", three),
-            ("niri", four, off, Some(four), "sideways with three", three),
-            ("niri", off, off, None, "sideways with three", three),
-            ("gnome", four, four, None, "sideways with three", three),
+            ("niri", three, off, Some(three), None, three),
+            ("niri", four, off, Some(four), None, three),
+            ("niri", off, off, None, None, three),
+            (
+                "gnome",
+                four,
+                four,
+                None,
+                Some("sideways with three"),
+                three,
+            ),
         ] {
             settings.set_string("touchpad-swipe", mode).unwrap();
             settings.set_string("strip-swipe-fingers", strip).unwrap();
@@ -2894,7 +2906,7 @@ mod tests {
             );
             assert_eq!(
                 swipe(Event::WorkspaceSwitched).as_deref(),
-                Some(switch),
+                switch,
                 "{case:?}"
             );
             assert_eq!(
