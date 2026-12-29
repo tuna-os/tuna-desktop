@@ -154,7 +154,7 @@ state '.focused_app_id == "org.tuna.ProbeBeta"' 10 || die "Beta doesn't have the
 step bar ctrl+alt+Tab
 said "the top bar" bar "Top Bar" "Activities" "toggle button not pressed."
 step bar-next Right
-said "Right goes to the clock" bar-next "Date and Time" "menu."
+said "Right goes to the clock" bar-next "Date and Time" "menu collapsed."
 step bar-leave Escape
 said "Escape goes back to the window" bar-leave "Beta button"
 
@@ -410,7 +410,7 @@ gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true
 step access-bar ctrl+alt+Tab
 said "the top bar once more" access-bar "Activities"
 step access-menu Right Right
-said "the accessibility menu" access-menu "Accessibility" "menu."
+said "the accessibility menu" access-menu "Accessibility" "menu collapsed."
 step access-leave Escape
 said "Escape goes back" access-leave "Beta button"
 
