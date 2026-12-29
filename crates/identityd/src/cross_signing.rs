@@ -41,6 +41,7 @@ const SELF_SIGNING_SECRET: &str = "m.cross_signing.self_signing";
 /// Result of resolving a Matrix user's MSC4133 binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedUser {
+    /// The identity key first, then the apps' keys.
     pub keys: Vec<String>,
     pub verified: bool,
 }
@@ -494,7 +495,7 @@ pub(crate) async fn resolve_user(
     };
 
     Ok(ResolvedUser {
-        keys: vec![binding.key().to_hex()],
+        keys: binding.all_keys().map(VerifyingKey::to_hex).collect(),
         verified,
     })
 }

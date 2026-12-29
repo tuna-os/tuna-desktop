@@ -608,6 +608,18 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// Without a target nothing is due, so only the settings are looked at again.
+fn wait_for_events(target_is_set: bool, until_poll: Duration) -> Duration {
+    let until_poll = if target_is_set {
+        until_poll
+    } else {
+        SETTINGS_CHECK
+    };
+    SETTINGS_CHECK
+        .min(until_poll)
+        .max(Duration::from_millis(100))
+}
+
 /// The poller: reads the settings, fetches, publishes, all off the
 /// thread that answers the shell's pings.
 fn worker(sender: Sender, rx: mpsc::Receiver<Event>, mut config: impl FnMut() -> Config) {
@@ -626,6 +638,7 @@ fn worker(sender: Sender, rx: mpsc::Receiver<Event>, mut config: impl FnMut() ->
             }
         }
         let target = current.target().and_then(Result::ok);
+        let target_is_set = target.is_some();
         if target.is_some() && Instant::now() >= next_poll {
             if let Some(ep) = &target {
                 let result = ep.fetch();
@@ -647,8 +660,11 @@ fn worker(sender: Sender, rx: mpsc::Receiver<Event>, mut config: impl FnMut() ->
             }
             shown = request;
         }
-        let wait = SETTINGS_CHECK.min(next_poll.saturating_duration_since(Instant::now()));
-        match rx.recv_timeout(wait.max(Duration::from_millis(100))) {
+        let wait = wait_for_events(
+            target_is_set,
+            next_poll.saturating_duration_since(Instant::now()),
+        );
+        match rx.recv_timeout(wait) {
             Ok(Event::MenuItem { item, .. }) if item == REFRESH => next_poll = Instant::now(),
             Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,

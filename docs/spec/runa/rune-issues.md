@@ -69,3 +69,12 @@ Reported 2026-12-28, for `fe9b5cfd5`, with the measurements in [gpu.md](gpu.md#s
 > Measured on a Radeon 8060S at 60 Hz, a menu with twenty messages, the wheel turning twelve notches 40 ms apart: before, one frame per notch (median 41 ms between frames) and the top bar drawing four times as often as the menu; after, median 17.7 ms and the bar draws nothing.
 >
 > Our patch, with tests that fail without it: [`rune-popup-scroll.patch`](https://github.com/hanthor/rune-adwaita/blob/claude/upbeat-dirac-m6jn8d/patches/rune-popup-scroll.patch). Since Rune takes no pull requests, take from it whatever is useful. Point 3 only applies on top of the layer-popup patch; points 1 and 2 apply to every popup.
+
+## Expanded controls on AT-SPI ([13402](https://github.com/anomalyco/rune/issues/13402))
+
+**Title:** Linux AT-SPI: Expandable/Expanded states are never reported
+
+Rune's Linux bridge has no `Expandable` or `Expanded` state, so a menu button built with
+`.expanded(true)` doesn't read as open to Orca. We carry
+[`rune-wrapper-expanded.patch`](https://github.com/hanthor/rune-adwaita/blob/claude/upbeat-dirac-m6jn8d/patches/rune-wrapper-expanded.patch)
+until Rune has it.

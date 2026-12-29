@@ -19,11 +19,13 @@ fn release_version() -> &'static str {
 }
 
 async fn serve() -> zbus::Result<()> {
-    let conn = zbus::connection::Builder::session()
-        .name(BUS_NAME)
-        .serve_at(OBJECT_PATH, Accounts::new(HostBackend::default()))
-        .build()
+    let conn = zbus::Connection::session().await?;
+    // The backend calls from the connection that owns the name: identityd
+    // admits AddAppKey only from it.
+    conn.object_server()
+        .at(OBJECT_PATH, Accounts::new(HostBackend::on(conn.clone())))
         .await?;
+    conn.request_name(BUS_NAME).await?;
     // The session bus going away is the normal end of a session, not a
     // failure: exit successfully, so Restart=on-failure stays quiet.
     until_bus_closes(&conn).await;

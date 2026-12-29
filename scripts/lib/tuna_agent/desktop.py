@@ -10,7 +10,7 @@ import re
 import time
 from pathlib import Path
 
-from .a11y import MAX_PADDING, Tree
+from .a11y import MAX_PADDING, SHELL_APPS, Tree, is_app
 from .errors import AgentError
 from . import watch
 from .fixture import seed
@@ -159,7 +159,7 @@ class Desktop:
         placed, taken = {}, set()
         tops = [top for app in root.children for top in app.children
                 if "showing" in top.states and top.extents]
-        shell = {app.key for app in root.children if app.name.startswith(("tuna-shell", "runa-tuna"))}
+        shell = {app.key for app in root.children if app.name.startswith(SHELL_APPS)}
         # Active windows first, so of two alike the focused one gets the focused rect.
         for top in sorted(tops, key=lambda t: "active" not in t.states):
             size = list(top.extents[2:])
@@ -276,7 +276,7 @@ class Desktop:
         want = role and role_of(role)
         nodes = [n for n in root.walk() if n.depth >= 2 and "showing" in n.states
                  and (not want or role_of(n.role) == want)
-                 and (not app or n.app and app.lower() in n.app.name.lower())]
+                 and (not app or n.app and is_app(n.app.name, app))]
         if name is None:
             return nodes
         low = name.lower()

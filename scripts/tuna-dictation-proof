@@ -21,6 +21,10 @@
 #   G-DICTATION-KEYS     Keys other than F9 pass through to the app.
 #   G-DICTATION-PROPERTIES The engine registers its properties and the
 #                        Start/Stop item follows the state.
+#   G-DICTATION-GLOBAL   From another input source, `--toggle` (the shells' dictation key)
+#                        does nothing while `enabled` is off; on, it listens, types the
+#                        text and hands the input source back; with no focused field it
+#                        changes nothing.
 #   G-DICTATION-LISTED   The component lists "Dictation (Tuna)".
 #
 # No microphone or PipeWire is used: the stub stands in for pw-record.
@@ -50,6 +54,7 @@ chmod 700 "$work/runtime"
 
 sed "s|/usr/libexec/tuna-dictation-engine|$engine|" \
     "$root/share/ibus/component/tuna-dictation.xml" >"$work/components/tuna-dictation.xml"
+cp /usr/share/ibus/component/simple.xml "$work/components/"
 cp "$root/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml" "$work/schemas/"
 glib-compile-schemas --strict "$work/schemas"
 
@@ -84,6 +89,7 @@ export IBUS_COMPONENT_PATH=$work/components
 export GSETTINGS_SCHEMA_DIR=$work/schemas GSETTINGS_BACKEND=keyfile
 export PATH=$work/bin:$PATH
 export TUNA_DICTATION_PROOF_LOG=$artifacts/recorder.log
+export TUNA_DICTATION_ENGINE=$engine
 export TUNA_IBUS_DEBUG=1
 : >"$TUNA_DICTATION_PROOF_LOG"
 

@@ -324,7 +324,7 @@ class InstalledVmTest(unittest.TestCase):
     def test_only_the_flagged_legs_and_tuna_reference_set_the_flag(self):
         lane = ROOT / "packaging/marlin/vm-lane"
         flagged = ("Containerfile.protocol-clients", "Containerfile.colour", "Containerfile.explicit-sync",
-                   "Containerfile.lifecycle", "Containerfile.autotz")
+                   "Containerfile.lifecycle", "Containerfile.autotz", "Containerfile.core-apps")
         for name in flagged:
             self.assertRegex((lane / name).read_text(),
                              r"TUNA_HW_CURSOR=1\\n.*>> /usr/share/tuna-vm/environment\.conf", name)
@@ -351,7 +351,7 @@ class InstalledVmTest(unittest.TestCase):
         others = [path for path in sorted(lane.glob("Containerfile*"))
                   if path.name not in (*flagged, "Containerfile.reference")]
         self.assertEqual([path.name for path in others],
-                         ["Containerfile", "Containerfile.core-apps", "Containerfile.published"])
+                         ["Containerfile", "Containerfile.published", "Containerfile.smartcard"])
         for other in others:
             self.assertNotIn("TUNA_HW_CURSOR", other.read_text(), other.name)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -969,7 +969,7 @@ class LifecycleLegTest(unittest.TestCase):
         self.assertIn("Revert by deleting this.", layer)
         self.assertIn("#1931", layer)
         lane = self.LANE.read_text()
-        self.assertEqual(lane.count("hw_cursor_problems("), 3)
+        self.assertEqual(lane.count("hw_cursor_problems("), 4)
         self.assertIn("hw_cursor_failures = hw_cursor_problems(agent, out)", lane)
         self.assertIn('record("V-DISPLAY-MANAGER", manager_ready and not hw_cursor_failures,', lane)
         self.assertNotIn("V-HW-CURSOR", lane)
@@ -1075,9 +1075,13 @@ class AutotzLegTest(unittest.TestCase):
         self.assertNotIn("On that leg alone", lifecycle)
         self.assertIn("Containerfile.lifecycle", lifecycle)
         self.assertIn("Containerfile.autotz", lifecycle)
+        self.assertIn("Containerfile.core-apps", lifecycle)
 
         adr = " ".join((ROOT / "docs/adr/0015-off-main-loop-hardware-cursor.md").read_text().split())
         self.assertNotIn("the remaining `marlin-vm` leg, `gnome-reference`, is GNOME-only", adr)
+        flagged_begin = adr.index("- With the flag, in these passes:")
+        flagged_section = adr[flagged_begin:adr.index("- Without it:", flagged_begin)]
+        self.assertIn("native-core-apps", flagged_section)
         regions = (
             ("Still open: the DRM", "which no run has recorded yet."),
             ("- Without it:", "- The nested lanes"),
@@ -1087,8 +1091,101 @@ class AutotzLegTest(unittest.TestCase):
         for start, end in regions:
             begin = adr.index(start)
             section = adr[begin:adr.index(end, begin)]
-            for name in ("suite-search", "native-core-apps", "gnome-reference"):
+            for name in ("suite-search", "gnome-reference"):
                 self.assertIn(name, section, f"{name} missing in {start!r}")
+            self.assertNotIn("native-core-apps", section, f"native-core-apps still open in {start!r}")
+
+
+class CoreAppsLegTest(unittest.TestCase):
+    """The flag-on check of marlin-vm's native Core legs (#1931): scripts/tuna-vm-lane
+    reuses tuna-vm-lifecycle's `hw-cursor` action with label=core-apps-<leg> and
+    require_flag=True and fails V-DISPLAY-MANAGER (and thus core-apps-leg.json)
+    unless TUNA_HW_CURSOR=1 reached the compositor."""
+
+    LANE = ROOT / "scripts/tuna-vm-lane"
+
+    @classmethod
+    def lane_module(cls):
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_lane_core_apps_hw_cursor", str(cls.LANE))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return module
+
+    def judge(self, sample, error=None, leg="basic"):
+        lane = self.lane_module()
+        calls = []
+
+        class Agent:
+            def run(self, action, *arguments, timeout=30):
+                calls.append((action, arguments, timeout))
+                if error is not None:
+                    raise error
+                return sample
+
+        with tempfile.TemporaryDirectory() as out:
+            problems = lane.hw_cursor_problems(Agent(), out, label=f"core-apps-{leg}", require_flag=True)
+            path = Path(out, "hw-cursor.json")
+            receipt = json.loads(path.read_text()) if path.exists() else None
+        self.assertEqual(calls, [("hw-cursor", (), 30)])
+        return problems, receipt
+
+    def test_the_lane_fails_and_writes_nothing_without_the_flag(self):
+        for sample in ({"flag": None}, {"flag": "0"}):
+            with self.subTest(sample=sample):
+                problems, receipt = self.judge(sample)
+                self.assertEqual(problems, ["TUNA_HW_CURSOR=1 did not reach the compositor"])
+                self.assertIsNone(receipt)
+
+    def test_the_lane_keeps_the_receipt_and_passes_a_clean_session_without_a_plane(self):
+        import core_apps_legs
+        for leg in core_apps_legs.LEGS:
+            with self.subTest(leg=leg):
+                problems, receipt = self.judge({"flag": "1", "pid": 7, "threads": THREADS, "log": ""}, leg=leg)
+                self.assertEqual(problems, [])
+                self.assertEqual(receipt, {"lifecycle": f"core-apps-{leg}", "pid": 7,
+                                           "flag": "TUNA_HW_CURSOR=1", "thread": "tuna-input", "problems": []})
+
+    def test_the_lane_fails_without_the_thread_or_on_a_refused_plane_call(self):
+        problems, receipt = self.judge({"flag": "1", "pid": 7, "threads": ["tuna-compositor"], "log": ""})
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("TUNA_HW_CURSOR=1 did not reach the compositor: "), problems)
+        self.assertIn("tuna-input", problems[0])
+        self.assertEqual(receipt["lifecycle"], "core-apps-basic")
+        self.assertEqual(len(receipt["problems"]), 1)
+        problems, _ = self.judge({"flag": "1", "pid": 7, "threads": THREADS, "log": REFUSAL})
+        self.assertIn(REFUSAL, problems[0])
+
+    def test_a_probe_that_cannot_read_the_compositor_fails(self):
+        problems, receipt = self.judge(None, error=RuntimeError("guest exploded"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("guest exploded", problems[0])
+        self.assertIsNone(receipt)
+
+    def test_the_layer_and_the_lane_agree(self):
+        layer = (ROOT / "packaging/marlin/vm-lane/Containerfile.core-apps").read_text()
+        self.assertRegex(layer, r"(?m)^ARG BASE_IMAGE=localhost/marlin-tuna-vm:ci\nFROM \$\{BASE_IMAGE\}$")
+        self.assertRegex(layer, r"(?m)^RUN printf 'TUNA_HW_CURSOR=1\\n' >> /usr/share/tuna-vm/environment\.conf$")
+        self.assertIn("Revert by deleting this.", layer)
+        self.assertIn("#1931", layer)
+        self.assertIn("ADR 0015", layer)
+        lane = self.LANE.read_text()
+        call_text = 'hw_cursor_problems(agent, out, label=f"core-apps-{a.core_leg}", require_flag=True)'
+        self.assertIn(f"hw_cursor_failures = {call_text}", lane)
+        call = lane.index(call_text)
+        guard = lane.rindex("if not a.published", 0, call)
+        self.assertIn('a.profile == "core-apps"', lane[guard:call])
+        self.assertIn('record("V-DISPLAY-MANAGER", manager_ready and not hw_cursor_failures,', lane)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertRegex(
+            ci,
+            r'core-apps-image:[\s\S]*?'
+            r'sudo podman build -f packaging/marlin/vm-lane/Containerfile\.core-apps \\\n'
+            r'\s+--build-arg CORE_APPS=1 --build-arg "CORE_APPS_SOURCE_COMMIT=\$GITHUB_SHA" \\\n'
+            r'\s+-t localhost/marlin-tuna-vm-core-apps:ci \.\n'
+            r'\s+sudo podman tag localhost/marlin-tuna-vm-core-apps:ci localhost/marlin-tuna-vm:ci',
+        )
+        self.assertEqual(ci.count("Containerfile.core-apps"), 1)
 
 
 class HotplugStormTest(unittest.TestCase):

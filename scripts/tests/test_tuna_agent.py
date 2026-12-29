@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 from tuna_agent import AgentError, Desktop, Session, mcp, remote, watch  # noqa: E402
 from tuna_agent.desktop import changes_between, render_screen  # noqa: E402
-from tuna_agent.a11y import Node, Tree  # noqa: E402
+from tuna_agent.a11y import Node, Tree, is_app  # noqa: E402
 from tuna_agent.session import find_shell, process_start  # noqa: E402
 
 
@@ -226,6 +226,14 @@ class Reading(unittest.TestCase):
         self.assertEqual(found["Top Bar"].role, "window")
         self.assertIs(found["System"].toplevel, found["Top Bar"])
         self.assertEqual(found["System"].app.name, "shell")
+
+
+class Shells(unittest.TestCase):
+    def test_the_shell_is_either_shells_app(self):
+        for name in ("tuna-shell-gtk", "runa-tuna"):
+            self.assertTrue(is_app(name, "shell"), name)
+        self.assertFalse(is_app("gnome-calculator", "shell"))
+        self.assertTrue(is_app("gnome-calculator", "Calc"))
 
 
 class Reach(unittest.TestCase):

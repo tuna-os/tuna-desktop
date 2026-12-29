@@ -24,7 +24,10 @@
 //! ([`WorkspaceSlide::take_progress`]).
 //! Scroll mode can time the key switch differently
 //! ([`WorkspaceSlide::set_switch_animation`], #2025): another easing,
-//! niri's spring or none. A swipe's release keeps GNOME's timing.
+//! niri's spring or none. On the vertical axis (scroll mode) a spring or
+//! `off` switch animation also drives a swipe's release from the
+//! fingers' velocity; GNOME's horizontal swipe and `easing` keep GNOME's
+//! timing.
 //! Scroll mode also stacks workspaces vertically, as niri does (ADR 0016):
 //! each motion runs on the [`Axis`] it started on until it settles.
 //! Times are animation-clock time ([`crate::animation_clock`]).
@@ -1154,6 +1157,7 @@ impl WorkspaceSlide {
         };
         let velocity = history.velocity(time);
         let (progress, initial, bounds) = (*progress, *initial, *bounds);
+        let swipe_distance = self.axis.swipe_distance();
         let (end, ms) = release_within(
             progress,
             initial,
@@ -1161,26 +1165,48 @@ impl WorkspaceSlide {
             self.strip.len(),
             velocity,
             cancelled,
-            self.axis.swipe_distance(),
+            swipe_distance,
         );
         let target = self.strip.get(end as usize).copied();
-        let duration = scaled(self.policy, ms);
+        let use_switch_animation = self.axis == Axis::Vertical
+            && matches!(self.switch.0, Animation::Spring { .. } | Animation::Off);
+        let (duration, pace, motion) = if use_switch_animation {
+            let (duration, pace) = if (end - progress).abs() <= 1e-9 {
+                (Duration::ZERO, Pace::eased(Curve::Linear))
+            } else {
+                // `velocity` is touchpad units/ms; `plan_switch` takes slots/s.
+                let slots_per_second = if cancelled {
+                    0.0
+                } else {
+                    velocity * 1000.0 / swipe_distance.max(1.0)
+                };
+                self.plan_switch(self.policy, end - progress, slots_per_second)
+            };
+            self.gesture = false;
+            (duration, pace, Motion::of(self.policy))
+        } else {
+            (
+                scaled(self.policy, ms),
+                Pace::eased(Curve::EaseOutCubic),
+                Motion::Slide,
+            )
+        };
         let duration_ms = duration.as_secs_f64() * 1000.0;
         if let Some(record) = self.record.as_mut() {
             record.to = target.unwrap_or(record.to);
             record.duration_ms = duration_ms;
             record.velocity = velocity;
-            record.motion = Motion::Slide;
+            record.motion = motion;
         }
         self.phase = Phase::Easing {
             from: progress,
             to: end,
             start: now,
             duration,
-            pace: Pace::eased(Curve::EaseOutCubic),
+            pace,
         };
         self.publish(end, duration_ms);
-        // Animations off: GNOME eases the release over 0 ms.
+        // Animations off (or already at target): settle at once.
         if duration.is_zero() {
             self.archive(now);
         }
@@ -1211,9 +1237,15 @@ impl WorkspaceSlide {
                 "record": self.record.as_ref().map(SlideRecord::json),
             })
         });
+        let switch_animation = match self.switch.0 {
+            Animation::Off => "off",
+            Animation::Easing { .. } => "easing",
+            Animation::Spring { .. } => "spring",
+        };
         serde_json::json!({
             "edge_feedback": self.edge_feedback,
             "right_to_left": self.right_to_left,
+            "switch_animation": switch_animation,
             "in_flight": flight,
             "history": self.finished.iter().map(SlideRecord::json).collect::<Vec<_>>(),
         })
@@ -2105,5 +2137,162 @@ mod tests {
             assert_eq!(record["velocity"], 2.0, "{path:?}");
             assert_eq!(record["duration_ms"], ms, "{path:?}");
         }
+    }
+
+    #[test]
+    fn a_vertical_swipe_releases_on_the_switch_spring_with_finger_velocity() {
+        let t0 = Duration::from_secs(10);
+        let spring = Animation::Spring {
+            damping_ratio: 1.0,
+            stiffness: 1000.0,
+            epsilon: 0.0001,
+        };
+        let expected_spring = crate::spring::Spring::new(0.0, 1.0, 10.0 / 0.5, 1000.0, 0.0001);
+        let settle_s = expected_spring.settle_time();
+
+        let swipe_halfway = |policy: MotionPolicy, switch: Animation| {
+            let mut slide = WorkspaceSlide::default();
+            slide.set_switch_animation(switch, 0.25);
+            slide.observe(0, &[0, 1], STACK, policy, false, t0);
+            slide.begin_swipe(0, &[0, 1], STACK, policy, 1000, t0);
+            slide.update_swipe(-75.0, 1025);
+            slide.update_swipe(-75.0, 1050);
+            let target = slide.end_swipe(false, 1050, t0);
+            (slide, target)
+        };
+
+        let (mut slide, target) = swipe_halfway(MotionPolicy::default(), spring);
+        assert_eq!(slide.snapshot(t0)["switch_animation"], "spring");
+        assert_eq!(target, Some(1));
+        assert!((slide.velocity(t0) - 10.0).abs() < 1e-9);
+        assert!((slide.value(t0).unwrap() - 0.5).abs() < 1e-9);
+        let step_1ms = slide.value(t0 + ms(1)).unwrap();
+        let expected_1ms = 0.5 + 0.5 * expected_spring.value_at(0.001);
+        assert!(
+            (step_1ms - expected_1ms).abs() < 1e-9,
+            "1ms: {step_1ms} != {expected_1ms}"
+        );
+        let record = slide.snapshot(t0)["in_flight"]["record"].clone();
+        assert_eq!(record["velocity"], 3.0);
+        assert_eq!(record["gesture"], true);
+        assert_eq!(record["motion"], "slide");
+        assert_eq!(
+            record["duration_ms"].as_f64().unwrap(),
+            (settle_s * 1000.0).round()
+        );
+        assert!(slide.step(t0 + Duration::from_secs_f64(settle_s * 0.5)));
+        assert!(!slide.step(t0 + Duration::from_secs_f64(settle_s)));
+        assert!(!slide.running());
+        assert_eq!(slide.snapshot(t0)["history"][0]["to"], 1);
+
+        // Slow-down scales the spring release.
+        let slow = policy(MotionLevel::Full, 2.0);
+        let (mut slide, target) = swipe_halfway(slow, spring);
+        assert_eq!(target, Some(1));
+        let record = slide.snapshot(t0)["in_flight"]["record"].clone();
+        assert_eq!(
+            record["duration_ms"].as_f64().unwrap(),
+            (settle_s * 2000.0).round()
+        );
+        assert!(slide.step(t0 + Duration::from_secs_f64(settle_s)));
+        assert!(!slide.step(t0 + Duration::from_secs_f64(settle_s * 2.0)));
+
+        // Already at the target workspace (e.g. clamped at 0): settles at once.
+        let mut at_edge = WorkspaceSlide::default();
+        at_edge.set_switch_animation(spring, 0.25);
+        at_edge.observe(0, &[0, 1], STACK, MotionPolicy::default(), false, t0);
+        at_edge.begin_swipe(0, &[0, 1], STACK, MotionPolicy::default(), 1000, t0);
+        at_edge.update_swipe(75.0, 1025);
+        assert_eq!(at_edge.end_swipe(false, 1025, t0), Some(0));
+        assert!(!at_edge.running());
+        assert_eq!(at_edge.snapshot(t0)["history"][0]["duration_ms"], 0.0);
+
+        // `off` settles at once.
+        let (slide, target) = swipe_halfway(MotionPolicy::default(), Animation::Off);
+        assert_eq!(slide.snapshot(t0)["switch_animation"], "off");
+        assert_eq!(target, Some(1));
+        assert!(!slide.running());
+        assert_eq!(slide.snapshot(t0)["history"][0]["duration_ms"], 0.0);
+
+        // Exact stiffness=500 flick (matching G-SCROLL-SWIPE-SPRING): 240 units
+        // in 20 ms -> velocity 12 units/ms, remaining 0.2 slot -> 516 ms spring
+        // settle (vs 100 ms under GNOME easing).
+        let spring_500 = Animation::Spring {
+            damping_ratio: 1.0,
+            stiffness: 500.0,
+            epsilon: 0.0001,
+        };
+        let mut flick = WorkspaceSlide::default();
+        assert_eq!(flick.snapshot(t0)["switch_animation"], "easing");
+        flick.set_switch_animation(spring_500, 0.25);
+        flick.observe(0, &[0, 1], STACK, MotionPolicy::default(), false, t0);
+        flick.begin_swipe(0, &[0, 1], STACK, MotionPolicy::default(), 43710, t0);
+        flick.update_swipe(-150.0, 43710);
+        flick.update_swipe(-90.0, 43730);
+        assert_eq!(flick.end_swipe(false, 43730, t0), Some(1));
+        let flick_record = flick.snapshot(t0)["in_flight"]["record"].clone();
+        assert_eq!(flick_record["velocity"], 12.0);
+        assert_eq!(flick_record["duration_ms"], 516.0);
+    }
+
+    #[test]
+    fn a_vertical_swipe_release_crossfades_under_reduced_motion_and_horizontal_keeps_gnome() {
+        let t0 = Duration::from_secs(10);
+        let spring = Animation::Spring {
+            damping_ratio: 1.0,
+            stiffness: 1000.0,
+            epsilon: 0.0001,
+        };
+
+        // Reduced Motion crossfades a vertical swipe release over the
+        // scaled fade time, while still sliding under the held fingers.
+        let reduced = policy(MotionLevel::FadeOnly, 2.0);
+        let mut slide = WorkspaceSlide::default();
+        slide.set_switch_animation(spring, 0.25);
+        slide.observe(0, &[0, 1], STACK, reduced, false, t0);
+        slide.begin_swipe(0, &[0, 1], STACK, reduced, 1000, t0);
+        slide.update_swipe(-75.0, 1025);
+        let held = slide.placement(1, t0).unwrap();
+        assert!(held.dy > 0 && held.alpha == 1.0, "{held:?}");
+        assert_eq!(slide.end_swipe(false, 1025, t0), Some(1));
+        let record = slide.snapshot(t0)["in_flight"]["record"].clone();
+        assert_eq!(record["motion"], "fade");
+        assert_eq!(record["duration_ms"], 500.0);
+        let mid = slide.placement(1, t0 + ms(100)).unwrap();
+        assert_eq!((mid.dx, mid.dy), (0, 0));
+        assert!(mid.alpha < 1.0 && mid.alpha > 0.0, "{mid:?}");
+        assert!(!slide.step(t0 + ms(500)));
+
+        // Animations off settles a vertical swipe release at once.
+        let off = policy(MotionLevel::Off, 1.0);
+        let mut slide = WorkspaceSlide::default();
+        slide.set_switch_animation(spring, 0.25);
+        slide.observe(0, &[0, 1], STACK, off, false, t0);
+        slide.begin_swipe(0, &[0, 1], STACK, off, 1000, t0);
+        slide.update_swipe(-75.0, 1025);
+        assert_eq!(slide.end_swipe(false, 1025, t0), Some(1));
+        assert!(!slide.running());
+
+        // Horizontal (GNOME mode / GNOME sideways swipe) keeps GNOME's
+        // release timing and slide policy even when `switch` is a spring.
+        let mut gnome = WorkspaceSlide::default();
+        gnome.set_switch_animation(spring, 0.25);
+        gnome.observe(0, &[0, 1], ROW, MotionPolicy::default(), false, t0);
+        gnome.begin_swipe(0, &[0, 1], ROW, MotionPolicy::default(), 1000, t0);
+        gnome.update_swipe(-200.0, 1100);
+        assert_eq!(gnome.end_swipe(false, 1100, t0), Some(1));
+        assert_eq!(
+            gnome.snapshot(t0)["in_flight"]["record"]["duration_ms"],
+            300.0
+        );
+
+        let mut gnome_reduced = WorkspaceSlide::default();
+        gnome_reduced.set_switch_animation(spring, 0.25);
+        gnome_reduced.observe(0, &[0, 1], ROW, reduced, false, t0);
+        gnome_reduced.begin_swipe(0, &[0, 1], ROW, reduced, 1000, t0);
+        gnome_reduced.update_swipe(-100.0, 1010);
+        assert_eq!(gnome_reduced.end_swipe(false, 1500, t0), Some(0));
+        let mid = gnome_reduced.placement(0, t0 + ms(10)).unwrap();
+        assert!(mid.dx < 0 && mid.alpha == 1.0, "{mid:?}");
     }
 }

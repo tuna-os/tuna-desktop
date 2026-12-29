@@ -303,6 +303,20 @@ struct Entry {
     alarm: Option<Arc<Alarm>>,
 }
 
+impl Entry {
+    fn status(&self) -> crate::drive::Status {
+        let pending = self
+            .alarm
+            .as_ref()
+            .map(|alarm| alarm.pending())
+            .unwrap_or_default();
+        self.served
+            .folder
+            .drive
+            .status_with_pending(pending.files.iter(), pending.unknown)
+    }
+}
+
 /// The folders and the pause. Under one lock, so that a call, a change of the
 /// conditions and a change of the folders apply one after the other.
 #[derive(Default)]
@@ -385,7 +399,7 @@ impl Shared {
             Overall::UpToDate
         };
         let entries = state.entries.iter();
-        let each = entries.map(|entry| entry.served.folder.drive.status());
+        let each = entries.map(Entry::status);
         let (state, files) = each.fold((start, 0_usize), |(state, files), drive| {
             (state.min(drive.state), files + drive.files)
         });
@@ -684,6 +698,12 @@ impl Service {
     fn start_worker(&self, served: &Arc<Served>, schedule: Schedule) -> io::Result<Arc<Alarm>> {
         let alarm = Arc::<Alarm>::default();
         let (shared, emitter) = (self.shared.clone(), self.emitter.clone());
+        let changed_alarm = Arc::downgrade(&alarm);
+        alarm.on_change(move || {
+            if let Some(alarm) = changed_alarm.upgrade() {
+                alarm.status_changed();
+            }
+        });
         let (served, stopped_by) = (served.clone(), alarm.clone());
         std::thread::Builder::new()
             .name("clouddrive-sync".into())
@@ -1302,6 +1322,8 @@ fn keep_syncing(
     let mut earliest = due;
     // Before this, an unknown change does not start a sync of the whole drive.
     let mut rest_until = due;
+    // Changes are left in the alarm until a deferred whole-drive sync is due.
+    let mut deferred = false;
     // Before the first sync, which so finds what was there before.
     crate::watch::start(drive.content_folder(), alarm);
     loop {
@@ -1315,41 +1337,58 @@ fn keep_syncing(
         }
         // The end of a pause wakes, so there is nothing to wait for before.
         let running = !drive.paused();
-        let quiet = earliest.filter(|_| running).map(|earliest| Quiet {
-            period: schedule.quiet,
-            earliest,
-        });
+        let quiet = if deferred {
+            None
+        } else {
+            earliest.filter(|_| running).map(|earliest| Quiet {
+                period: schedule.quiet,
+                earliest,
+            })
+        };
         match alarm.wait(due.filter(|_| running), quiet) {
             Woken::Stopped => break,
             Woken::Watched => continue,
             Woken::Resumed => {
+                deferred = false;
                 delay = Duration::ZERO;
                 due = Some(Instant::now());
             }
-            Woken::Changed | Woken::Due => {}
+            Woken::Changed => {}
+            Woken::StatusChanged => {
+                shared.signal_status(emitter);
+                continue;
+            }
+            Woken::Due => deferred = false,
         }
         if drive.paused() {
             continue;
         }
-        // What changed until now, this sync sees.
-        let changes = alarm.take_changes();
+        let (changes, generation) = alarm.snapshot();
         let timed = due.is_some_and(|due| due <= Instant::now());
         let files = || changes.files.iter().map(|path| path.as_str());
         // A file that is held is not uploaded, but a sync of the drive tells
         // that it is: the list of held files and its signal are that sync's.
         if !timed && !changes.unknown && !drive.holds_changed(files()) {
             if !drive.has_changes(files()) {
+                if alarm.take_changes_at(generation).is_some() {
+                    shared.signal_status(emitter);
+                }
                 continue;
             }
             // The files that were saved, and nothing else, so that it does not
             // wait for the rest that the whole drive needs.
+            if alarm.take_changes_at(generation).is_none() {
+                continue;
+            }
             let started = Instant::now();
             let result = shared.signalling(served, emitter, |drive, sink| {
                 drive.sync_changed(files(), sink)
             });
             let ended = Instant::now();
             if result.map_or(true, |report| !report.failed.is_empty()) {
-                // The next sync of the drive tries again, but not at once.
+                // The next sync of the drive tries again, but not at once, and
+                // the change stays visible as waiting until then.
+                alarm.changed(changes.files.iter().cloned());
                 delay = schedule.delay(delay, ended - started, true);
                 let retry = ended.checked_add(delay);
                 due = retry.map_or(due, |retry| Some(due.map_or(retry, |due| due.min(retry))));
@@ -1358,8 +1397,13 @@ fn keep_syncing(
             continue;
         }
         if !timed && rest_until.is_some_and(|until| Instant::now() < until) {
-            // It is too soon after the last: the timer does it.
+            // It is too soon after the last: the timer does it. The changes
+            // stay in the alarm, so the status keeps counting them.
+            deferred = true;
             due = rest_until;
+            continue;
+        }
+        if alarm.take_changes_at(generation).is_none() {
             continue;
         }
         let started = Instant::now();

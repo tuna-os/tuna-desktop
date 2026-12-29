@@ -7,10 +7,15 @@ input-method path every other input source uses
 first. Recordings go to a speech-to-text server on this computer, and
 nothing is sent anywhere else unless you turn that on yourself.
 
-Dictation is off by default. It runs only while you have added the
-**Dictation (Tuna)** input source and switched to it.
+Dictation is off by default. Turn on `org.tuna.dictation enabled` and F9
+dictates into any text field, as on a Mac. Without that switch it runs only
+while you have added the **Dictation (Tuna)** input source and switched to it.
 
 ## Turning it on
+
+Set `enabled` (Settings, or `gsettings set org.tuna.dictation enabled true`),
+run a transcription server (see [Servers](#servers)), and press F9 in a text
+field. The other route, below, needs no switch.
 
 1. Run a local OpenAI-compatible transcription server (see
    [Servers](#servers)). The default endpoint is
@@ -28,7 +33,13 @@ Dictation is off by default. It runs only while you have added the
 
 ## Using it
 
-While Dictation (Tuna) is the current input source:
+With `enabled` on, Runa takes the **dictate** key
+(`org.tuna.shell.keybindings dictate`, F9 and XF86Dictate by default, row
+"Dictation" in Settings > Keyboard > Shortcuts) in any text field. It does
+nothing without a focused text field. The GTK shell gets no new features
+(ADR 0027), so there only the input source route below works. The same
+keys work while Dictation
+(Tuna) is the current input source, with or without `enabled`:
 
 | Key or menu item | What it does |
 |---|---|
@@ -49,11 +60,29 @@ recording stops and is transcribed after five minutes. If something goes
 wrong (no server, endpoint refused, recorder failed), the reason appears in
 the input method's auxiliary text and in the journal.
 
-**Why F9 and not a global shortcut.** An IBus engine sees keys only while
-it is the current input source and a text field has focus. A desktop-wide
-hold-to-talk chord such as Super+Ctrl+D would need the shell's keybinding
-layer, not an engine. F9 is a key few text applications bind; the property
-menu's Start works without the keyboard. The key is not configurable yet.
+**How the dictate key reaches the field.** An IBus engine sees keys only
+while it is the current input source, so Runa grabs the key and runs
+`tuna-dictation-engine --toggle`. If a field has focus, it makes
+`tuna-dictation` IBus's global engine, calls `org.tuna.Dictation.Toggle` on
+the engine (session bus) with the engine to give back, and the engine does
+the rest. When dictation ends (typed, cancelled, focus left or failed) the
+engine sets the earlier input source again. Switching source yourself
+meanwhile keeps your choice.
+
+**F9 conflicts.** The grab is on only while `enabled` is on, and takes plain
+F9 from every application. Of the GNOME apps Ohio ships or preinstalls,
+Files and Calendar (sidebar), Disks (drive menu), Image Viewer
+(properties), Text Editor (document properties), Papers (sidebar) and File
+Roller (sidebar) bind plain F9; Calculator, Characters, Clocks, Contacts,
+Logs, Maps, Weather, Camera, Fonts, Disk Usage, Connections, Ptyxis,
+Software and Settings do not. Change the key in
+Settings > Keyboard > Shortcuts > Dictation (XF86Dictate alone, or another
+chord) if you use those. Modified F9 is never taken.
+
+**Feedback.** The shell's OSD shows a microphone and "Listening…" or
+"Transcribing…" (`org.gnome.Shell.ShowOSD`), the sound theme plays
+`message-new-instant` and `complete` when event sounds are on, and the
+privacy indicator shows the microphone while recording.
 
 ## Settings
 
@@ -63,6 +92,7 @@ Settings are read each time dictation starts; no restart is needed.
 
 | Key | Default | Meaning |
 |---|---|---|
+| `enabled` | `false` | The dictate key (F9, XF86Dictate) dictates in any text field. |
 | `endpoint` | `'http://127.0.0.1:8000/v1'` | The server's OpenAI-compatible base URL. Audio is posted to `<endpoint>/audio/transcriptions`. |
 | `model` | `'whisper-1'` | The model name sent with each recording, as the server names it. |
 | `language` | `''` | ISO-639-1 code (`en`, `de`, …); empty lets the server detect it. |
