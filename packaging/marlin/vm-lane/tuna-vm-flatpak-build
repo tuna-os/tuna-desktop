@@ -2,10 +2,11 @@
 # CI image only: build tuna-vm-sandbox-client, tuna-vm-shortcuts-client,
 # tuna-vm-documents-client and tuna-vm-xcb-client, and a local Flatpak
 # repository holding them as the org.tuna.VmSandbox, org.tuna.VmSandboxHost,
-# org.tuna.VmShortcuts, org.tuna.VmDocuments and org.tuna.VmSandboxX11 apps on
-# a minimal runtime made of the clients' own shared libraries. V-INTROSPECT,
-# V-GLOBAL-SHORTCUTS and V-PICKER-FLATPAK install them from that local
-# repository in the booted guest and run them in Flatpak's real sandbox. The
+# org.tuna.VmShortcuts, org.tuna.VmDocuments, org.tuna.VmApps and
+# org.tuna.VmSandboxX11 apps on a minimal runtime made of the clients' own
+# shared libraries. V-INTROSPECT, V-GLOBAL-SHORTCUTS, V-PICKER-FLATPAK and
+# V-SETTINGS-APPS install them from that local repository in the booted guest
+# and run them in Flatpak's real sandbox. The
 # image needs libxcb and xorgproto too: xcb.pc requires xau.pc, and that
 # requires xorgproto's xproto.pc.
 set -euo pipefail
@@ -133,6 +134,27 @@ Exec=tuna-vm-documents-client
 NoDisplay=true
 EOF
 
+# V-SETTINGS-APPS's visible Flatpak app: no NoDisplay=true so
+# g_app_info_should_show() keeps it in GNOME Settings > Apps.
+apps="$build/apps"
+mkdir -p "$apps/files/bin" "$apps/export/share/applications"
+install -m755 /usr/libexec/tuna-vm-sandbox-client "$apps/files/bin/tuna-vm-sandbox-client"
+cat > "$apps/metadata" <<'EOF'
+[Application]
+name=org.tuna.VmApps
+runtime=org.tuna.VmProof.Platform/x86_64/1
+command=tuna-vm-sandbox-client
+
+[Context]
+sockets=wayland;
+EOF
+cat > "$apps/export/share/applications/org.tuna.VmApps.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Tuna VM Apps client
+Exec=tuna-vm-sandbox-client org.tuna.VmApps
+EOF
+
 repo=/usr/share/tuna-vm/flatpak-repo
 mkdir -p "$repo"
 ostree init --mode=archive-z2 --repo="$repo"
@@ -141,6 +163,7 @@ flatpak build-export --arch=x86_64 "$repo" "$app" 1
 flatpak build-export --arch=x86_64 "$repo" "$host" 1
 flatpak build-export --arch=x86_64 "$repo" "$shortcuts" 1
 flatpak build-export --arch=x86_64 "$repo" "$documents" 1
+flatpak build-export --arch=x86_64 "$repo" "$apps" 1
 flatpak build-export --arch=x86_64 "$repo" "$x11" 1
 flatpak build-update-repo "$repo"
 mkdir -p /usr/share/tuna-vm-sandbox

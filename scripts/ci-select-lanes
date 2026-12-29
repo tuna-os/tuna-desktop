@@ -254,6 +254,8 @@ CODE_OWNED = [
     # Direct scanout (#1045): only D-DIRECT-SCANOUT and
     # D-SCANOUT-TRANCHE on vkms read it back.
     ("crates/compositor/src/drm/direct_scanout.rs", ["drm-smoke"]),
+    # KMS overlay planes (#3503, ADR 0031): D-OVERLAY-PLANES-STATE on vkms.
+    ("crates/compositor/src/drm/overlay_planes.rs", ["drm-smoke"]),
     # Tearing control (#2660): D-TEARING-CONTROL.
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
     ("crates/compositor/src/tearing_control.rs", ["drm-smoke"]),
@@ -1290,6 +1292,8 @@ NO_LANE = [
     "scripts/himachal-bench.sh",
     # A read-only probe run by hand on hardware; the check job tests it.
     "scripts/tuna-package-sleep",
+    # Developer-only host hot-patch helper; check-scripts runs its tests.
+    "scripts/tuna-hot-patch",
     "scripts/lib/bench_*.py",
     # The GNOME 51 container runner and the overview motion sampler it
     # runs: by hand on a host with podman and KVM (P-AN-07, #1748).
