@@ -423,3 +423,10 @@ fn loop_publishes_refreshes_and_hides_when_unset() {
     write_frame(&mut out, &Event::Shutdown).unwrap();
     ext.join().unwrap().unwrap();
 }
+
+#[test]
+fn waits_for_the_settings_check_without_a_target() {
+    assert_eq!(wait_for_events(false, Duration::ZERO), SETTINGS_CHECK);
+    assert_eq!(wait_for_events(true, Duration::ZERO), Duration::from_millis(100));
+    assert_eq!(wait_for_events(true, Duration::from_secs(60)), SETTINGS_CHECK);
+}
