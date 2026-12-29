@@ -28,7 +28,7 @@ check() {
     for i in $(seq 40); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
 interface() { agent run gsettings set org.gnome.desktop.interface "$@" >/dev/null; }
 background() { agent run gsettings set org.gnome.desktop.background "$@" >/dev/null; }
 # sees EXPRESSION: of the picture of the screen: `count(R, G, B)` pixels are about of this colour, and

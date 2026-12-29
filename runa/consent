@@ -40,7 +40,7 @@ check() {
 }
 has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
 shows() { has "$1" agent snapshot; }
-hides() { ! shows "$1"; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 
 agent start --bin-dir "$dir/bin" >/dev/null
 agent run sh -c 'mkdir -p "$XDG_DATA_HOME/applications"

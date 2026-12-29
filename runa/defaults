@@ -59,7 +59,7 @@ check() {
 # The commands write all they have to say before they are searched, or `pipefail` sees them fail.
 has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
 shows() { has "$1" agent snapshot; }
-hides() { ! shows "$1"; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 logs() { has "$1" agent logs --lines 400; }
 last() { local lines; lines=$(agent logs --lines 400 | grep -F -- "runa-tuna: $1" | tail -n 1); [[ $lines == *"$2"* ]]; }
 set_() { agent run gsettings set "$@"; }
@@ -265,5 +265,5 @@ sleep 1
 hides 'frame "Clipboard"' || fail "the lock screen has no clipboard"
 echo "ok: the lock screen has no clipboard"
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

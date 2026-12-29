@@ -57,10 +57,10 @@ check() {
     for i in $(seq 80); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.25; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { local all; all=$(agent snapshot) && ! grep -qF -- "$1" <<<"$all"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 # describes NAME TEXT: what has this name has this description.
-describes() { agent snapshot | grep -F -- "$1" | grep -qF -- "$2"; }
+describes() { local all; all=$(agent snapshot) && all=$(grep -F -- "$1" <<<"$all") && grep -qF -- "$2" <<<"$all"; }
 list() {
     agent run gdbus call --session --dest org.tuna.Shell.Extensions \
         --object-path /org/tuna/Shell/Extensions --method org.tuna.Shell.Extensions.List | tr -d '\\'
@@ -247,7 +247,7 @@ check "the stand-in for ccleft is there" test -s "$dir/quota/port"
 quota=org.tuna.extensions.agent-quota
 set_quota() { agent run gsettings --schemadir "$dir/schemas" set $quota "$@" >/dev/null; }
 enable "['org.tuna.extensions.AgentQuota']"
-running() { list | grep -qF '"state":"running"'; }
+running() { local all; all=$(list) && grep -qF '"state":"running"' <<<"$all"; }
 check "the quota meter runs" running
 sleep 6
 { hides "Agent quota" && [ ! -e "$dir/quota/asked" ]; } || fail "it asks nobody until it is told whom"
@@ -298,11 +298,11 @@ sleep 2; shot window-restarted
 # With the keyboard: a list's scrolling moves its rows from where the agent takes them to be.
 for _ in $(seq 60); do
     agent key Tab >/dev/null
-    if agent snapshot | grep -qE 'switch "Turn on Zed".*\[focused\]'; then break; fi
+    if grep -qE 'switch "Turn on Zed".*\[focused\]' <<<"$(agent snapshot)"; then break; fi
 done
 agent key space >/dev/null
 check "its switch turns it off" is_on "@as []"
 check "and it is gone" hides 'button "Zed"'
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

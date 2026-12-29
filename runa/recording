@@ -174,7 +174,7 @@ shows 'button "Capture"' || fail "Escape from the source menu closed the tool"
 agent click "button:Camera: Automatic" >/dev/null
 picture camera-menu
 agent click "menuitem:Fake Camera" >/dev/null
-saved() { agent run gsettings get org.tuna.shell.screenshot webcam-device | grep -qF "'Fake Camera'"; }
+saved() { local all; all=$(agent run gsettings get org.tuna.shell.screenshot webcam-device) && grep -qF "'Fake Camera'" <<<"$all"; }
 check "the chosen camera is saved" saved
 agent key m >/dev/null
 check "Record Microphone adds its chooser" shows 'button "Microphone: Default Microphone"'
@@ -221,8 +221,8 @@ count 2 || fail "a file where saving is forbidden"
 agent run gsettings reset org.gnome.desktop.lockdown disable-save-to-disk
 
 refused() {
-    { agent run gdbus call --session --dest org.gnome.Shell.Screencast \
-        --object-path /org/gnome/Shell/Screencast --method "$@" 2>&1 || true; } | grep -q AccessDenied
+    grep -q AccessDenied <<<"$(agent run gdbus call --session --dest org.gnome.Shell.Screencast \
+        --object-path /org/gnome/Shell/Screencast --method "$@" 2>&1)"
 }
 begin
 check "a stranger can't stop it" refused org.gnome.Shell.Screencast.StopScreencast
@@ -235,5 +235,6 @@ check "with a file" count 3
 whole
 
 # GStreamer says that the lock took its picture away.
-problems=$(agent logs --problems | grep -v "GstPipeWireSrc:pipewiresrc0: stream error" || true)
+problems=$(agent logs --problems) || fail "the log can be read"
+problems=$(grep -v "GstPipeWireSrc:pipewiresrc0: stream error" <<<"$problems" || true)
 case $problems in '' | *"no crashes"*) echo "ok: nothing crashed" ;; *) echo "$problems" >&2; fail "a clean log" ;; esac
