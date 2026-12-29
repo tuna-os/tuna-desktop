@@ -1139,7 +1139,7 @@ mod remote_touch_slot_tests {
 struct PendingScreenshotReply {
     deadline: Duration,
     reply: std::sync::mpsc::Sender<Option<std::path::PathBuf>>,
-    saved: Option<std::path::PathBuf>,
+    saved: std::sync::mpsc::Receiver<Option<std::path::PathBuf>>,
 }
 
 enum UnlockEvent {
@@ -2293,29 +2293,83 @@ impl Runtime {
                                 let _ = reply.send(None);
                                 return;
                             }
-                            let saved = if window {
-                                rt.capture_window(&filename)
+                            let job = if window {
+                                rt.render_window_shot(&filename)
                             } else {
-                                rt.capture(&filename)
+                                rt.render_shot(&filename)
                             };
-                            let deadline = (flash && saved.is_some())
+                            let deadline = (flash && job.is_some())
                                 .then(|| rt.start_screenshot_flash(window))
                                 .flatten();
-                            if let Some(deadline) = deadline {
+                            let Some(job) = job else {
+                                let _ = reply.send(None);
+                                return;
+                            };
+                            let (saved_sender, saved) = std::sync::mpsc::channel();
+                            let (reply_now, reply_at_deadline) = match deadline {
+                                Some(_) => (None, Some(reply)),
+                                None => (Some(reply), None),
+                            };
+                            let path = job.path.clone();
+                            crate::screenshot::save_in_background(
+                                vec![(path, vec![job])],
+                                move |saved| {
+                                    let path = saved
+                                        .into_iter()
+                                        .find_map(|(path, flags)| flags[0].then_some(path));
+                                    if let Some(path) = &path {
+                                        eprintln!(
+                                            "tuna-compositor: screenshot saved to {}",
+                                            path.display()
+                                        );
+                                    }
+                                    match reply_now {
+                                        Some(reply) => {
+                                            let _ = reply.send(path);
+                                        }
+                                        None => {
+                                            let _ = saved_sender.send(path);
+                                        }
+                                    }
+                                },
+                            );
+                            if let (Some(deadline), Some(reply)) = (deadline, reply_at_deadline) {
                                 rt.screenshot_replies.push(PendingScreenshotReply {
                                     deadline,
                                     reply,
                                     saved,
                                 });
-                            } else {
-                                let _ = reply.send(saved);
                             }
                         }
                         calloop::channel::Event::Msg(Request::Windows { directory, reply }) => {
-                            let _ = reply.send(rt.capture_selector_windows(&directory));
+                            let (shots, jobs): (Vec<_>, Vec<_>) =
+                                rt.render_selector_windows(&directory).into_iter().unzip();
+                            let items = shots
+                                .into_iter()
+                                .zip(jobs.into_iter().map(|job| vec![job]))
+                                .collect();
+                            crate::screenshot::save_in_background(items, move |saved| {
+                                let shots = saved
+                                    .into_iter()
+                                    .filter_map(|(shot, flags)| flags[0].then_some(shot))
+                                    .collect();
+                                let _ = reply.send(shots);
+                            });
                         }
                         calloop::channel::Event::Msg(Request::Outputs { directory, reply }) => {
-                            let _ = reply.send(rt.capture_outputs(&directory));
+                            let items = rt.render_outputs(&directory);
+                            crate::screenshot::save_in_background(items, move |saved| {
+                                let shots = saved
+                                    .into_iter()
+                                    .filter_map(|(mut shot, flags)| {
+                                        if shot.pointer_path.is_some() && !flags[1] {
+                                            shot.pointer_path = None;
+                                        }
+                                        flags[0].then_some(shot)
+                                    })
+                                    .collect();
+                                let _ = reply.send(shots);
+                            });
                         }
                         calloop::channel::Event::Msg(Request::Flash { area, reply }) => {
                             let valid = !rt.is_locked()
@@ -5812,7 +5866,10 @@ impl Runtime {
     /// Render the primary output's current scene offscreen and save it
     /// as a PNG (`requested` when absolute, else GNOME's default path).
     /// Never while locked: nothing behind the lock may leave the session.
-    pub fn capture(&mut self, requested: &std::path::Path) -> Option<std::path::PathBuf> {
+    pub fn render_shot(
+        &mut self,
+        requested: &std::path::Path,
+    ) -> Option<crate::screenshot::PngJob> {
         if self.is_locked() {
             return None;
         }
@@ -5826,15 +5883,21 @@ impl Runtime {
             Ghosts::Omitted,
             &excluded,
         )?;
-        crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).ok()?;
-        eprintln!("tuna-compositor: screenshot saved to {}", path.display());
-        Some(path)
+        Some(crate::screenshot::PngJob {
+            path,
+            width: w as u32,
+            height: h as u32,
+            rgba,
+        })
     }
 
     /// Save the focused window alone as a PNG (GNOME's
     /// `ScreenshotWindow`): its visible geometry, popups included,
     /// client shadows left out. Never while locked.
-    pub fn capture_window(&mut self, requested: &std::path::Path) -> Option<std::path::PathBuf> {
+    pub fn render_window_shot(
+        &mut self,
+        requested: &std::path::Path,
+    ) -> Option<crate::screenshot::PngJob> {
         if self.is_locked() {
             return None;
         }
@@ -5850,12 +5913,12 @@ impl Runtime {
             smithay::backend::allocator::Fourcc::Abgr8888,
             None,
         )?;
-        crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).ok()?;
-        eprintln!(
-            "tuna-compositor: window screenshot saved to {}",
-            path.display()
-        );
-        Some(path)
+        Some(crate::screenshot::PngJob {
+            path,
+            width: w as u32,
+            height: h as u32,
+            rgba,
+        })
     }
 
     /// GNOME's screenshot window selector (screenshot.js
@@ -5864,10 +5927,10 @@ impl Runtime {
     /// at full size into `directory` and given its slot in its monitor's
     /// selector ([`crate::screenshot::selector_slots`]).
     /// Never while locked.
-    pub fn capture_selector_windows(
+    pub fn render_selector_windows(
         &mut self,
         directory: &std::path::Path,
-    ) -> Vec<crate::screenshot::WindowShot> {
+    ) -> Vec<(crate::screenshot::WindowShot, crate::screenshot::PngJob)> {
         if self.is_locked() || crate::screenshot::private_directory(directory).is_err() {
             return Vec::new();
         }
@@ -5918,10 +5981,13 @@ impl Runtime {
                 continue;
             };
             let path = directory.join(format!("window-{id}.png"));
-            if crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).is_err() {
-                continue;
-            }
-            shots.push(crate::screenshot::WindowShot {
+            let job = crate::screenshot::PngJob {
+                path: path.clone(),
+                width: w as u32,
+                height: h as u32,
+                rgba,
+            };
+            let shot = crate::screenshot::WindowShot {
                 id,
                 title,
                 focused: focused == Some(id),
@@ -5931,7 +5997,8 @@ impl Runtime {
                 height: rect.size.h,
                 output: names[output].clone(),
                 path,
-            });
+            };
+            shots.push((shot, job));
         }
         shots
     }
@@ -5944,10 +6011,13 @@ impl Runtime {
     /// rectangle and whether it is the primary. The output the pointer is
     /// on is also saved with the pointer drawn, for the UI's Show Pointer:
     /// the pointer as it was when the screen froze. Never while locked.
-    pub fn capture_outputs(
+    pub fn render_outputs(
         &mut self,
         directory: &std::path::Path,
-    ) -> Vec<crate::screenshot::OutputShot> {
+    ) -> Vec<(
+        crate::screenshot::OutputShot,
+        Vec<crate::screenshot::PngJob>,
+    )> {
         if self.is_locked() || crate::screenshot::private_directory(directory).is_err() {
             return Vec::new();
         }
@@ -5992,23 +6062,24 @@ impl Runtime {
                     Ghosts::Omitted,
                     &excluded,
                 )?;
-                let path = directory.join(file);
-                if crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).is_err() {
-                    // Nobody is told of a half-written picture.
-                    let _ = std::fs::remove_file(&path);
-                    return None;
-                }
-                Some(path)
+                Some(crate::screenshot::PngJob {
+                    path: directory.join(file),
+                    width: w as u32,
+                    height: h as u32,
+                    rgba,
+                })
             };
             // The pointer apart, as GNOME's stage screenshot keeps it: the
             // UI's Show Pointer picks between the two.
-            let Some(path) = picture(false, format!("output-{index}.png")) else {
+            let Some(job) = picture(false, format!("output-{index}.png")) else {
                 continue;
             };
-            let pointer_path = (pointer_on == Some(index))
+            let pointer_job = (pointer_on == Some(index))
                 .then(|| picture(true, format!("output-{index}-pointer.png")))
                 .flatten();
-            shots.push(crate::screenshot::OutputShot {
+            let path = job.path.clone();
+            let pointer_path = pointer_job.as_ref().map(|job| job.path.clone());
+            let shot = crate::screenshot::OutputShot {
                 primary: primary.as_deref() == Some(name.as_str()),
                 name,
                 x: loc.0,
@@ -6018,7 +6089,8 @@ impl Runtime {
                 scale,
                 path,
                 pointer_path,
-            });
+            };
+            shots.push((shot, std::iter::once(job).chain(pointer_job).collect()));
         }
         shots
     }
@@ -9709,8 +9781,13 @@ impl Runtime {
         let mut index = 0;
         while index < self.screenshot_replies.len() {
             if ended || now >= self.screenshot_replies[index].deadline {
-                let pending = self.screenshot_replies.swap_remove(index);
-                let _ = pending.reply.send(pending.saved);
+                match self.screenshot_replies[index].saved.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => index += 1,
+                    saved => {
+                        let pending = self.screenshot_replies.swap_remove(index);
+                        let _ = pending.reply.send(saved.ok().flatten());
+                    }
+                }
             } else {
                 index += 1;
             }

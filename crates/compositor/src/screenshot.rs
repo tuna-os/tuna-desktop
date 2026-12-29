@@ -765,6 +765,49 @@ pub fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::R
         .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
+pub struct PngJob {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl PngJob {
+    fn save(self) -> bool {
+        let saved = save_png(&self.path, self.width, self.height, &self.rgba).is_ok();
+        if !saved {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        saved
+    }
+}
+
+/// Encode every job on worker threads, then hand `done` each item with
+/// whether each of its jobs was saved. Keeps PNG encoding off the event loop.
+pub fn save_in_background<T: Send + 'static>(
+    items: Vec<(T, Vec<PngJob>)>,
+    done: impl FnOnce(Vec<(T, Vec<bool>)>) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let saved = std::thread::scope(|scope| {
+            let workers: Vec<_> = items
+                .into_iter()
+                .map(|(item, jobs)| {
+                    scope.spawn(move || {
+                        let flags = jobs.into_iter().map(PngJob::save).collect();
+                        (item, flags)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .filter_map(|worker| worker.join().ok())
+                .collect()
+        });
+        done(saved);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1414,6 +1457,28 @@ mod tests {
         let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut decoded).unwrap();
         assert_eq!(decoded, rgba);
+    }
+
+    #[test]
+    fn background_save_reports_each_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = |name: &str, parent: &Path| PngJob {
+            path: parent.join(name),
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 255],
+        };
+        let blocker = dir.path().join("file");
+        std::fs::write(&blocker, b"").unwrap();
+        let items = vec![
+            ("good", vec![job("a.png", dir.path())]),
+            ("bad", vec![job("b.png", &blocker)]),
+        ];
+        let (sender, receiver) = mpsc::channel();
+        save_in_background(items, move |saved| sender.send(saved).unwrap());
+        let saved = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(saved, vec![("good", vec![true]), ("bad", vec![false])]);
+        assert!(dir.path().join("a.png").exists());
     }
 
     #[test]
