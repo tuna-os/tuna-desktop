@@ -3895,9 +3895,9 @@ fn screenshot(core: &Shared, shot: Shot) {
         && !locked
         && !matches!(shot, Shot::Close | Shot::Copied)
     {
-        if let Shot::Record(area, pointer, microphone) = shot {
+        if let Shot::Record(area, pointer, microphone, webcam) = shot {
             refresh(core);
-            return record(core, area, pointer, microphone);
+            return record(core, area, pointer, microphone, webcam);
         }
         hold(core);
         let core = core.clone();
@@ -3909,7 +3909,7 @@ fn screenshot(core: &Shared, shot: Shot) {
 }
 
 /// Records a part of the desktop, unless the session is locked first.
-fn record(core: &Shared, area: Area, pointer: bool, microphone: bool) {
+fn record(core: &Shared, area: Area, pointer: bool, microphone: bool, _webcam: bool) {
     let recording = core.borrow().recording.clone();
     if let Some(recording) = recording {
         recording.set_microphone(microphone.then(chosen_microphone));

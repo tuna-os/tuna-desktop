@@ -161,7 +161,12 @@ fn recorder(record: bool) -> Surface<Tool> {
 #[test]
 fn the_tool_records_an_area_or_a_monitor_but_no_window() {
     let mut tool = recorder(false);
-    let area = [Cmd::Shot(Shot::Record((480, 300, 320, 200), false, false))];
+    let area = [Cmd::Shot(Shot::Record(
+        (480, 300, 320, 200),
+        false,
+        false,
+        false,
+    ))];
     tool.click("take-window");
     press(&mut tool, text("v"), plain());
     assert!(tool.runtime.state.records());
@@ -173,7 +178,7 @@ fn the_tool_records_an_area_or_a_monitor_but_no_window() {
     tool.click("take-screen");
     press(&mut tool, Key::Right, plain());
     tool.click("show-pointer");
-    let second = Shot::Record((1280, 0, 1280, 800), true, false);
+    let second = Shot::Record((1280, 0, 1280, 800), true, false, false);
     assert_eq!(tool.click("capture"), [Cmd::Shot(second)]);
     tool.click("photo");
     assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1, true))]);
@@ -193,17 +198,53 @@ fn a_recording_takes_the_microphone_only_when_asked() {
     let area = (480, 300, 320, 200);
     assert_eq!(
         tool.click("capture"),
-        [Cmd::Shot(Shot::Record(area, false, false))]
+        [Cmd::Shot(Shot::Record(area, false, false, false))]
     );
     tool.click("record-microphone");
     assert_eq!(
         tool.click("capture"),
-        [Cmd::Shot(Shot::Record(area, false, true))]
+        [Cmd::Shot(Shot::Record(area, false, true, false))]
     );
     press(&mut tool, text("m"), plain());
     assert_eq!(
         tool.click("capture"),
-        [Cmd::Shot(Shot::Record(area, false, false))]
+        [Cmd::Shot(Shot::Record(area, false, false, false))]
+    );
+}
+
+#[test]
+fn a_recording_shows_the_webcam_only_when_asked() {
+    let mut tool = recorder(false);
+    assert!(
+        tool.drawn("show-webcam").is_none(),
+        "a picture has no webcam"
+    );
+    press(&mut tool, text("b"), plain());
+    press(&mut tool, text("v"), plain());
+    let capture = tool.drawn("capture").unwrap();
+    let webcam = tool.drawn("show-webcam").unwrap();
+    let mic = tool.drawn("record-microphone").unwrap();
+    let pointer = tool.drawn("show-pointer").unwrap();
+    assert!(
+        capture[0] + capture[2] <= webcam[0]
+            && webcam[0] + webcam[2] <= mic[0]
+            && mic[0] + mic[2] <= pointer[0],
+        "{capture:?} {webcam:?} {mic:?} {pointer:?}"
+    );
+    let area = (480, 300, 320, 200);
+    assert_eq!(
+        tool.click("capture"),
+        [Cmd::Shot(Shot::Record(area, false, false, false))]
+    );
+    tool.click("show-webcam");
+    assert_eq!(
+        tool.click("capture"),
+        [Cmd::Shot(Shot::Record(area, false, false, true))]
+    );
+    press(&mut tool, text("b"), plain());
+    assert_eq!(
+        tool.click("capture"),
+        [Cmd::Shot(Shot::Record(area, false, false, false))]
     );
 }
 

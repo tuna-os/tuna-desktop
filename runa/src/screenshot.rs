@@ -20,6 +20,8 @@ use crate::session::{Cmd, Cmds, Same, Session};
 use crate::words::{tr, tr_or, trs};
 
 const PANEL: (f32, f32) = (329.0, 168.0);
+/// Wider in recording mode so three toggles fit beside the capture button without overlapping it.
+const RECORD_PANEL_W: f32 = 348.0;
 /// Under the panel.
 const PANEL_BOTTOM: f32 = 59.0;
 /// The big buttons for what to take.
@@ -73,6 +75,7 @@ enum Binding {
     Mode(Mode),
     Pointer,
     Microphone,
+    Webcam,
     Reset,
     /// Between pictures and recordings.
     Record,
@@ -103,6 +106,7 @@ fn binding(key: &KeyEvent) -> Option<Binding> {
             "w" => Binding::Mode(Mode::Window),
             "p" => Binding::Pointer,
             "m" => Binding::Microphone,
+            "b" => Binding::Webcam,
             "r" => Binding::Reset,
             "v" => Binding::Record,
             _ => return None,
@@ -129,6 +133,8 @@ struct Look {
     pointer: bool,
     /// A recording has the microphone's sound. Stays, as in the GTK shell.
     microphone: bool,
+    /// A recording shows the webcam bubble. Stays, as in the GTK shell.
+    webcam: bool,
 }
 
 /// The tool on the primary monitor, which has the keyboard.
@@ -276,6 +282,13 @@ impl Tool {
         }
     }
 
+    fn webcam(&mut self) {
+        if self.look.record {
+            self.look.webcam = !self.look.webcam;
+            self.tell();
+        }
+    }
+
     #[cfg(test)]
     pub fn records(&self) -> bool {
         self.look.record
@@ -318,7 +331,12 @@ impl Tool {
             let chosen =
                 recording::chosen(area, primary, screen(self.look.chosen).unwrap_or(primary));
             if let Some(area) = chosen {
-                self.ask(Shot::Record(area, self.look.pointer, self.look.microphone));
+                self.ask(Shot::Record(
+                    area,
+                    self.look.pointer,
+                    self.look.microphone,
+                    self.look.webcam,
+                ));
             }
             return;
         }
@@ -419,6 +437,7 @@ impl Tool {
             Binding::Record => self.record(!self.look.record),
             Binding::Pointer => self.pointer(),
             Binding::Microphone => self.microphone(),
+            Binding::Webcam => self.webcam(),
             Binding::Reset => {
                 let (w, h) = self.size();
                 let area = initial_selection(w, h);
@@ -591,6 +610,10 @@ fn type_button(t: &Tool, (mode, key, label, icon): (Mode, &str, &str, &str)) -> 
     }
 }
 
+fn panel_width(recording: bool) -> f32 {
+    if recording { RECORD_PANEL_W } else { PANEL.0 }
+}
+
 fn panel(t: &Tool) -> El {
     let types = Mode::all().map(|mode| type_button(t, mode));
     let small = |key: &str, label: &str, icon: &str, on: bool, can: bool| {
@@ -674,6 +697,13 @@ fn panel(t: &Tool) -> El {
     let side = |part: El| row().grow(1.0).w(0.0).items_center().child(part);
     let mut end = row().grow(1.0).w(0.0).gap(6.0).items_center().justify_end();
     if recording {
+        let webcam = round(
+            "show-webcam",
+            "Show Webcam",
+            "camera-web-symbolic",
+            t.look.webcam,
+        )
+        .on_press(|t: &mut Tool| t.webcam());
         let microphone = round(
             "record-microphone",
             "Record Microphone",
@@ -681,7 +711,7 @@ fn panel(t: &Tool) -> El {
             t.look.microphone,
         )
         .on_press(|t: &mut Tool| t.microphone());
-        end = end.child(microphone);
+        end = end.child(webcam).child(microphone);
     }
     let end = end.child(pointer);
     let bottom = row()
@@ -696,7 +726,7 @@ fn panel(t: &Tool) -> El {
         .role("toolbar")
         .label(tr_or("Screen Capture", "Screenshot"))
         .hit()
-        .size(PANEL.0, PANEL.1)
+        .size(panel_width(recording), PANEL.1)
         .px(18.0)
         .pt(18.0)
         .pb(12.0)
@@ -704,7 +734,7 @@ fn panel(t: &Tool) -> El {
         .radius(32.0)
         .fill(dark)
         .border(shell::pick(1.0, 2.0), shell::tint(shell::pick(0.02, 0.4)))
-        .child(row().gap(12.0).children(types))
+        .child(row().w_full().justify_center().gap(12.0).children(types))
         .child(bottom);
     // Over the picture of the screen, which this window draws itself.
     match shell::glass().screenshot {
@@ -796,12 +826,13 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
     let windows = windows(&t.look, primary)
         .into_iter()
         .map(|(i, w)| w.on_press(move |t: &mut Tool| t.choose_window(i)));
+    let panel_w = panel_width(t.look.record);
     let at = (
-        ((size.0 - PANEL.0) / 2.0).floor(),
+        ((size.0 - panel_w) / 2.0).floor(),
         size.1 - PANEL_BOTTOM - PANEL.1,
     );
     let close = button("close-screenshot", &tr("Close"))
-        .absolute(at.0 + PANEL.0 - 30.0, at.1 - 18.0)
+        .absolute(at.0 + panel_w - 30.0, at.1 - 18.0)
         .size(CLOSE, CLOSE)
         .radius(CLOSE / 2.0)
         .fill(Color::srgb(0x3f3f46).alpha(0.98))
