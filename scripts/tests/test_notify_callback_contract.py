@@ -34,7 +34,9 @@ class NotifyCallbackContract(unittest.TestCase):
         self.assertNotIn('dispatch_local_action(', refused)
         self.assertNotIn('drop_notice(', fixture)
         self.assertNotIn('thread::sleep', fixture)
-        self.assertIn('fired.get(),\n                0,', fixture)
+        # Only a notice kept for its listed card may still run afterwards.
+        self.assertIn('let kept = matches!(terminal, "user-close" | "timeout");', fixture)
+        self.assertIn('fired.get(),\n                u32::from(kept),', fixture)
         self.assertIn('new_fired.get(),', fixture)
 
 if __name__ == '__main__':
