@@ -18,12 +18,19 @@ pub const ASSIST_BUS_NAME: &str = "org.tunaos.Assist1";
 /// Where the packages install `tuna-assisted` (ADR 0023, step 3c-ii).
 const ASSIST_EXECUTABLE: &str = "/usr/bin/tuna-assisted";
 
+/// The bus name the caller of `AddAppKey` must own.
+pub const PORTAL_BUS_NAME: &str = "org.tunaos.portal.Accounts";
+
+/// Where the packages install the Accounts portal.
+const PORTAL_EXECUTABLE: &str = "/usr/bin/tuna-portal-accounts";
+
 /// The protocol name the signed bytes start with.
 const PROTOCOL: &str = "org.tunaos.assist.pairing.v1";
 
-/// Which executables may ask for a pairing signature. The daemon always
-/// passes [`CallerPolicy::installed`]; [`CallerPolicy::new`] exists so that
-/// tests can admit a caller of their own. Nothing at run time changes it.
+/// Which executables may make a restricted call: `SignAssistPairing` or
+/// `AddAppKey`. The daemon always passes [`Callers::installed`];
+/// [`CallerPolicy::new`] exists so that tests can admit a caller of their
+/// own. Nothing at run time changes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallerPolicy {
     executables: Vec<PathBuf>,
@@ -42,14 +49,24 @@ impl CallerPolicy {
         Self { executables, owner }
     }
 
+    /// The installed, root-owned Accounts portal.
+    pub fn installed_portal() -> Self {
+        Self::new(vec![PathBuf::from(PORTAL_EXECUTABLE)], 0)
+    }
+
     /// Whether the sender of the message with `header` owns
-    /// [`ASSIST_BUS_NAME`], is a process of our user and runs an admitted
+    /// `bus_name`, is a process of our user and runs an admitted
     /// executable. Whatever cannot be established is a refusal.
-    pub(crate) async fn admits(&self, connection: &zbus::Connection, header: &Header<'_>) -> bool {
+    pub(crate) async fn admits(
+        &self,
+        connection: &zbus::Connection,
+        header: &Header<'_>,
+        bus_name: &str,
+    ) -> bool {
         let Some(sender) = header.sender() else {
             return false;
         };
-        let Ok(name) = BusName::try_from(ASSIST_BUS_NAME) else {
+        let Ok(name) = BusName::try_from(bus_name) else {
             return false;
         };
         let Ok(bus) = zbus::fdo::DBusProxy::new(connection).await else {
@@ -118,6 +135,24 @@ impl CallerPolicy {
                 && meta.uid() == self.owner
                 && meta.mode() & 0o022 == 0
         })
+    }
+}
+
+/// Who may make each restricted call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Callers {
+    /// `SignAssistPairing`.
+    pub assist: CallerPolicy,
+    /// `AddAppKey`, after the portal has the person's consent.
+    pub portal: CallerPolicy,
+}
+
+impl Callers {
+    pub fn installed() -> Self {
+        Self {
+            assist: CallerPolicy::installed(),
+            portal: CallerPolicy::installed_portal(),
+        }
     }
 }
 

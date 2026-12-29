@@ -432,7 +432,9 @@ keys.
 
   The chain runs master key → self-signing key → the identity device's key
   → the binding, and the p2panda key signs the Matrix ID back. Every link
-  is in the spec except the last two signatures, which are ours. A peer
+  is in the spec except the last two signatures, which are ours. Apps add
+  their own public keys in `app_keys`, each signed by its own private key
+  ([ADR 0033](../adr/0033-app-keys-in-identity-binding.md)). A peer
   trusts the binding only if **its own** user-signing key has signed
   Alice's master key, that is, after SAS or QR verification in any Matrix
   client. Otherwise the peer is shown as unverified, never silently
@@ -440,9 +442,12 @@ keys.
 - **What it answers.** It serves `org.tunaos.Identity1` on the session bus
   (host only):
   - `WhoAmI`
-  - `ResolveKey(p2panda_key)`, which returns `(user_id, verified)`
-  - `ResolveUser(user_id)`, which returns its keys and whether they are
-    verified
+  - `ResolveKey(p2panda_key)`, which returns `(user_id, verified)` for
+    the identity key or an app's
+  - `ResolveIdentityKey(p2panda_key)`, the same for the identity key only
+  - `ResolveUser(user_id)`, which returns its keys, the identity key first,
+    and whether they are verified
+  - `AddAppKey`, for the portal only, and `RemoveAppKey` and `ListAppKeys`
   - `ListAccounts()`, the Matrix IDs signed in to Online Accounts, and
     `SetAccount(user_id)`, which chooses the one to bind and remembers it.
     Without a choice the first is bound. The p2panda key stays the same, so
@@ -465,6 +470,8 @@ does in tuna-desktop. Flatpak apps reach it with
 |---|---|---|
 | `GetIdentity()` | Matrix user id, display name, avatar, homeserver URL, p2panda public key | Once per app, kept in the permission store and revocable (a Settings → Apps row is part of phase 3) |
 | `ResolveCollaborators([keys or user ids])` | for each one: user id, display name, `verified` | Same grant as `GetIdentity` |
+| `AddAppKey(p2panda_key, signature)` | whether the key is public now; adds the app's **own** public key to the identity ([ADR 0033](../adr/0033-app-keys-in-identity-binding.md)) | The `GetIdentity` grant, and a second one that says the key is published; once per app, revocable |
+| `RemoveAppKey()` | nothing; removes the calling app's key | None |
 | `SignIn(authorization_url, hint)` | nothing; opens the app's **own** OAuth authorization request (its client id and PKCE, for its own device) in the browser, with the user prefilled as an MSC4198 `login_hint` where the server supports it. `hint` is a Matrix user id, or the account address (`alice@example.org`) that a [group of accounts](accounts-sso.md#additions-to-phase-3-the-accounts-portal) shares, sent as it is; empty means the signed-in user | Empty `hint`: same grant as `GetIdentity`. A user or address the app names itself: none; the browser's sign-in page is the consent |
 
 It never returns a token, the identity's private key, or another app's
@@ -643,6 +650,7 @@ This proposal adds identity and a peer-to-peer path under them.
   because the field is public on the homeserver.
 - Each app's first `GetIdentity` asks, and grants are listed and
   revocable.
+- Adding an app's key asks separately, and says the key becomes public.
 - Collaboration in the apps stays off by default (RFC-0001), and network
   permission stays the manifest's question (RFC-0005 section 4.1).
 

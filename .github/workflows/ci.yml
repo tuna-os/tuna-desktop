@@ -1848,12 +1848,15 @@ jobs:
           if cargo test --locked -p tuna-identityd --test contract -- --exact \
             the_daemon_signs_the_binding_with_the_p2panda_and_device_keys \
             a_peers_daemon_refuses_a_binding_tampered_with_on_the_server \
-            the_chosen_account_is_bound_and_survives_a_restart > "$RUNNER_TEMP/identity/test.log" 2>&1 \
-            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/identity/test.log"; then
+            the_chosen_account_is_bound_and_survives_a_restart \
+            an_apps_key_is_published_resolved_and_removed \
+            the_built_daemon_refuses_an_app_key_from_another_executable > "$RUNNER_TEMP/identity/test.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/identity/test.log"; then
             cat "$RUNNER_TEMP/identity/test.log"
             printf '%s\n' 'G-IDENTITY-DEVICE-SIGNED pass WhoAmI returns a binding signed by the p2panda key and by the published Matrix device key, and the same one after a restart' > "$RUNNER_TEMP/identity/assertions.txt"
             printf '%s\n' 'G-IDENTITY-TAMPER pass A peer reads a published binding as unverified, and gets no key once it is tampered with on the homeserver' >> "$RUNNER_TEMP/identity/assertions.txt"
             printf '%s\n' 'G-IDENTITY-ACCOUNT pass With two Matrix accounts, SetAccount binds the chosen one to the same p2panda key, a restart keeps it, and an unknown ID is refused' >> "$RUNNER_TEMP/identity/assertions.txt"
+            printf '%s\n' 'G-IDENTITY-APP-KEY pass With a test policy admitting the caller as the portal, an app key signed for the bound user and app is published, resolved by a peer and removed; a key signed for another user or app, a caller that is not the installed portal, and a profile with an app key added or dropped are refused, and ResolveIdentityKey does not accept an app key' >> "$RUNNER_TEMP/identity/assertions.txt"
           else
             cat "$RUNNER_TEMP/identity/test.log"
             exit 1
