@@ -452,6 +452,30 @@ fn typing_searches_and_enter_opens() {
     assert_eq!(search.press(Key::Enter), [Cmd::OpenApp("calc".into())]);
 }
 
+fn selected(value: &serde_json::Value, found: &mut Vec<String>) {
+    let states = value["states"].as_array().into_iter().flatten();
+    if states.into_iter().any(|state| state == "selected") {
+        found.extend(value["key"].as_str().map(str::to_owned));
+    }
+    let children = value["children"].as_array().into_iter().flatten();
+    children.for_each(|child| selected(child, found));
+}
+
+#[test]
+fn a_screen_reader_is_told_which_result_enter_opens() {
+    let mut search = search();
+    search.press(Key::Text("c".into()));
+    let chosen = |search: &Surface<Search>| {
+        let mut found = Vec::new();
+        let tree = serde_json::from_str(&search.read()).unwrap();
+        selected(&tree, &mut found);
+        found
+    };
+    assert_eq!(chosen(&search), ["app-calc"]);
+    search.press(Key::Down);
+    assert_eq!(chosen(&search), ["system-Screenshot"]);
+}
+
 fn type_in(search: &mut Surface<Search>, text: &str) {
     for key in text.chars() {
         search.press(Key::Text(key.to_string()));
@@ -1567,7 +1591,7 @@ fn only_what_changed_is_drawn_again() {
         let mut new = old.clone();
         change(&mut new);
         let previews = new.previews.clone();
-        let redraw = new.redraw(&mut old.clone());
+        let redraw = new.redraw(&old);
         assert_eq!(new.previews, previews);
         redraw
     };

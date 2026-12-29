@@ -2065,6 +2065,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
                                           "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
                                           "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI",
+                                          "V-CAPTURE-SCREENSHOT-POINTER",
                                           "V-CAPTURE-PICK-COLOR",
                                           "V-WORKSPACES-SETTINGS", "V-MULTITASKING-SETTINGS-APPS-EDGES",
                                           "V-SETTINGS-APPS",

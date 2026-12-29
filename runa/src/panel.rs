@@ -291,7 +291,12 @@ impl Panel {
             true => self.session.screen.0 - at[0] - at[2],
             false => at[0],
         };
-        let end = lead + at[2] + PANEL_MARGIN;
+        // The rows of scroll mode in it are theirs, not the overview's, as in the GTK shell.
+        let width = match self.session.strip.stacked {
+            true => ACTIVITIES_PX + crate::ws_grid::GUTTER as f32,
+            false => at[2],
+        };
+        let end = lead + width + PANEL_MARGIN;
         let start = if first { 0.0 } else { lead - PANEL_MARGIN };
         let span = (start.max(0.0).round(), end.max(0.0).round());
         let span = (span.0 as u32, (span.1 - span.0).max(0.0) as u32);
@@ -668,7 +673,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     if s.locked {
         return el();
     }
-    let activities = bar_button("activities", &tr("Activities"), 12.0, s.overview)
+    let activities = bar_button("activities", &tr("Activities"), ACTIVITIES_PX, s.overview)
         .checked(s.overview)
         .on_layout(Panel::activities_moved)
         .on_wheel(|_: &mut Panel, _, _| true)
@@ -690,6 +695,11 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
                 .focusable(false)
                 .a11y_hidden()
                 .on_press(|p: &mut Panel, tx: &mut Tx| _ = p.leave(tx)),
+        )
+        .children(
+            s.strip
+                .stacked
+                .then(|| crate::ws_rows::view(p, p.dots.at(), p.dots.motion())),
         );
 
     let open = p.is_open(Menu::Date);
@@ -824,15 +834,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         // What an extension counts as one, as in the GTK shell.
         (
             "activities",
-            [activities]
-                .into_iter()
-                .chain(
-                    s.strip
-                        .stacked
-                        .then(|| crate::ws_rows::view(p, p.dots.at(), p.dots.motion())),
-                )
-                .chain(strip::in_bar(s))
-                .collect(),
+            [activities].into_iter().chain(strip::in_bar(s)).collect(),
         ),
         ("clock", vec![clock]),
         ("recording", record.into_iter().collect()),
@@ -1033,6 +1035,7 @@ impl MenuState {
 
 /// Beside a button of the top bar, and part of it in GNOME.
 const PANEL_MARGIN: f32 = 3.0;
+const ACTIVITIES_PX: f32 = 12.0;
 const OPEN_APP: &str = "open-app";
 /// A day of the calendar was picked.
 const DAY: &str = "day";

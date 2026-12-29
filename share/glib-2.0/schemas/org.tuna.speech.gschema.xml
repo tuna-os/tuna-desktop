@@ -12,10 +12,10 @@
       <description>The Spiel voice identifier to read with, for example 'en_US-ljspeech-high'. Empty (or a voice that is no longer installed) uses the default of 'provider'.</description>
     </key>
     <key name="rate" type="d">
-      <range min="0.5" max="3.0"/>
+      <range min="0.1" max="10.0"/>
       <default>1.0</default>
       <summary>Speed</summary>
-      <description>How fast Read Aloud speaks, 1.0 being the voice's normal speed.</description>
+      <description>How fast Read Aloud speaks, 1.0 being the voice's normal speed. The range is Spiel's (spiel --rate), so Settings' speed slider maps onto it as Orca's does: the middle is 1.0, the right end 10.0.</description>
     </key>
     <key name="pitch" type="d">
       <range min="0.5" max="2.0"/>

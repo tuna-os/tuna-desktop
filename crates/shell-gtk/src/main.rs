@@ -5693,8 +5693,9 @@ fn build(app: &adw::Application) {
                             }
                         }
                     }
-                    // `resolve_layout_actions` leaves no InColumn action.
+                    // `resolve_layout_actions` leaves no InColumn action; dictation is Runa's.
                     Action::Swallow
+                    | Action::Dictate
                     | Action::WorkspaceInColumn(_)
                     | Action::MoveToWorkspaceInColumn(_) => {}
                     Action::Window(what) => {

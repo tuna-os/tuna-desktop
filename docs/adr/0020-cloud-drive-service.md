@@ -1335,18 +1335,21 @@ presses the button, and a compositor on the headless backend not taking the name
   5. `up-to-date`.
 - The number of files is given in every state. Neither member names a file or
   an account, or repeats an engine's error text.
-- `GetStatus` uses the states last reported for the files. It reads no file,
-  asks the engine nothing and answers during a transfer. So a local change or a
-  new file is not counted until an operation notices it, and after a start
-  nothing is counted before the first one. A held file counts as waiting if
-  the remote has its name too, as `GetState` says `syncing` for it.
+- `GetStatus` uses the states last reported for the files, plus local changes
+  the file watch has seen and no sync has taken. A pending path counts only if
+  a sync would upload it, so what a sync wrote itself, ignored files and
+  stand-ins do not count. An overflow of watch events counts as one waiting
+  change. It reads only those pending paths, not the whole tree, asks the
+  engine nothing and answers during a transfer. After a start, nothing is
+  counted before the first sync. A held file counts as waiting if the remote
+  has its name too, as `GetState` says `syncing` for it.
 - An answer from the service ends `offline`. Only a listing that works ends the
   error of a failed one. A new file that failed before it had a record is an
   error until a later sync gets through without such a failure.
 - `StatusChanged` is sent only if the state or the number differs from the last
   one sent, or, for the first, from that at the start. The service checks after
-  each file event, at the end of each call about a file, after `SetPaused` and
-  when an automatic pause starts or ends.
+  each file event, at the end of each call about a file, after `SetPaused`, when
+  an automatic pause starts or ends, and when the file watch reports a change.
 - `SetPaused` does not wait for a transfer, and repeating a value is not an
   error. While paused, a sync contacts no engine, and says so in
   `SyncReport::paused`. A sync that is running finishes its current file and
@@ -1395,6 +1398,11 @@ The file watch only brings the next sync forward.
   overlap or queue up.
 - The delay is 20 times what the last sync took, at least 5 minutes and at most
   1 hour, because each sync reads and hashes every file in the folder.
+  A sync lists each folder of the remote once and takes the revision of each file
+  from that. It asks for the revision of a file only if the file has local
+  content that differs from what was last synced, is pinned, or is no longer in
+  the listing. Online-only and web-only files, and files unchanged since the
+  last sync, cost no request, so a sync of an unchanged tree makes none per file.
 - After a sync that failed, or in which a file failed, the delay is twice the one
   before, or twice the normal one if that is longer, up to 1 hour. A wrong password
   must not hammer the server, and a large upload that was refused must not be sent
@@ -1408,8 +1416,13 @@ The file watch only brings the next sync forward.
   past the timer. Deletions and moves out start none, so what deleting does is
   unchanged. Before an early sync, one of the files reported must differ from
   what was last synced, so that what a sync downloads starts no other.
-- The watch may shorten the 5 minutes after a short sync, but not the rest of 20
-  times what the last sync took, the wait after a failed one, or a pause.
+- The watch may shorten the 5 minutes after a short sync, but not the wait after
+  a failed one, or a pause. It does not wait for 20 times what the last sync
+  took: it uploads only the files that it reported, with no listing, so the
+  cost is that of those files. A sync of the whole drive that the watch asks
+  for, after lost events, still waits for it. So does a save of a file
+  that is held: it is not uploaded, and only a sync of the drive lists it as
+  held.
 - A folder that cannot be watched, for example at the person's limit of
   watches, is left to the timer. If the kernel drops events, the drive counts as
   changed. The watches end with the drive's worker.

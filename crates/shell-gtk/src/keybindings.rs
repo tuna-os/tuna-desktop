@@ -130,6 +130,9 @@ pub enum Action {
     SpeakSelection,
     /// Read Aloud: speak the active window's text (`read-window`).
     ReadWindow,
+    /// Start or stop dictation in the focused text field
+    /// (`org.tuna.shell.keybindings dictate`, docs/dictation.md).
+    Dictate,
     /// One of mutter's other window keys, carried out by the compositor
     /// on the focused window (`show-desktop` needs none).
     Window(tuna_shell_control::WindowAction),
@@ -811,7 +814,7 @@ impl Action {
             Action::NewWindowOfFocusedApp => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             // Holding the chord blanks once: input meanwhile wakes for good.
             Action::PowerOffMonitors => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
-            Action::SpeakSelection | Action::ReadWindow => {
+            Action::SpeakSelection | Action::ReadWindow | Action::Dictate => {
                 tuna_shell_control::GRAB_IGNORE_AUTOREPEAT
             }
             // META_KEY_BINDING_IGNORE_AUTOREPEAT in mutter 51's

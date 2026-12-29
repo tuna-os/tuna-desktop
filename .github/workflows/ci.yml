@@ -1850,12 +1850,15 @@ jobs:
           if cargo test --locked -p tuna-identityd --test contract -- --exact \
             the_daemon_signs_the_binding_with_the_p2panda_and_device_keys \
             a_peers_daemon_refuses_a_binding_tampered_with_on_the_server \
-            the_chosen_account_is_bound_and_survives_a_restart > "$RUNNER_TEMP/identity/test.log" 2>&1 \
-            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/identity/test.log"; then
+            the_chosen_account_is_bound_and_survives_a_restart \
+            an_apps_key_is_published_resolved_and_removed \
+            the_built_daemon_refuses_an_app_key_from_another_executable > "$RUNNER_TEMP/identity/test.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/identity/test.log"; then
             cat "$RUNNER_TEMP/identity/test.log"
             printf '%s\n' 'G-IDENTITY-DEVICE-SIGNED pass WhoAmI returns a binding signed by the p2panda key and by the published Matrix device key, and the same one after a restart' > "$RUNNER_TEMP/identity/assertions.txt"
             printf '%s\n' 'G-IDENTITY-TAMPER pass A peer reads a published binding as unverified, and gets no key once it is tampered with on the homeserver' >> "$RUNNER_TEMP/identity/assertions.txt"
             printf '%s\n' 'G-IDENTITY-ACCOUNT pass With two Matrix accounts, SetAccount binds the chosen one to the same p2panda key, a restart keeps it, and an unknown ID is refused' >> "$RUNNER_TEMP/identity/assertions.txt"
+            printf '%s\n' 'G-IDENTITY-APP-KEY pass With a test policy admitting the caller as the portal, an app key signed for the bound user and app is published, resolved by a peer and removed; a key signed for another user or app, a caller that is not the installed portal, and a profile with an app key added or dropped are refused, and ResolveIdentityKey does not accept an app key' >> "$RUNNER_TEMP/identity/assertions.txt"
           else
             cat "$RUNNER_TEMP/identity/test.log"
             exit 1
@@ -2192,9 +2195,18 @@ jobs:
             after_a_yes_the_request_stays_unfinished_and_counts_as_confirmed_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
             && grep -q '^test result: ok. 50 passed' "$RUNNER_TEMP/clouddrive/test.log" \
             && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
-            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
+            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
             && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/schedule.log" \
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/schedule.log" \
+            && cargo test --locked -p tuna-clouddrive --test sync -- --exact \
+            a_sync_of_an_unchanged_tree_asks_for_no_revision_of_any_file \
+            a_sync_of_online_only_files_asks_for_no_revision_of_any_file \
+            a_sync_of_web_only_files_asks_for_no_revision_of_any_file \
+            sync_changed_uploads_only_the_files_named_and_lists_nothing \
+            sync_changed_refuses_the_clashes_that_sync_refuses \
+            sync_changed_leaves_held_files_and_says_that_a_sync_must_deal_with_them \
+            sync_changed_reports_a_failure_and_does_nothing_while_paused > "$RUNNER_TEMP/clouddrive/requests.log" 2>&1 \
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/requests.log" \
             && cargo test --locked -p tuna-clouddrive --lib service::confirm:: > "$RUNNER_TEMP/clouddrive/confirm.log" 2>&1 \
             && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
             && cargo test --locked -p tuna-clouddrive --lib drive::outcome:: > "$RUNNER_TEMP/clouddrive/outcome.log" 2>&1 \
@@ -2225,7 +2237,7 @@ jobs:
             no_link_or_name_is_returned_stored_or_written_with_sending_on_over_the_bus \
             the_service_process_asks_no_program_that_is_not_genuine_over_the_bus > "$RUNNER_TEMP/clouddrive/share-send.log" 2>&1 \
             && grep -q '^test result: ok. 19 passed' "$RUNNER_TEMP/clouddrive/share-send.log"; then
-            cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/confirm.log" "$RUNNER_TEMP/clouddrive/outcome.log" "$RUNNER_TEMP/clouddrive/share-read.log" "$RUNNER_TEMP/clouddrive/share-send.log"
+            cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/requests.log" "$RUNNER_TEMP/clouddrive/confirm.log" "$RUNNER_TEMP/clouddrive/outcome.log" "$RUNNER_TEMP/clouddrive/share-read.log" "$RUNNER_TEMP/clouddrive/share-send.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2261,9 +2273,10 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-HELD pass ListHeld lists the held files after a sync, AcceptLocalFiles uploads them and keeps both versions of a differing one, and a refused call uploads nothing' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CLOSED-UNSYNCED pass Removing an account or switching its Files off in a stand-in for Online Accounts signals how many files of its folder are not known to be on the server, or that this cannot be told, deletes nothing, and says nothing when a drive closes for another reason' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WATCH pass A file saved or moved into a drive folder, also in a new subfolder, is uploaded to the mock remote long before the timer, but not while paused or backing off, and what a sync writes itself starts no further sync' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SYNC-REQUESTS pass A sync asks the remote for the revision of no file that is as it was listed or last synced, whether it is online-only, web-only or downloaded, a save after a long sync is uploaded within seconds and not after twenty times its duration, a sync of the files that changed lists nothing and refuses the clashes that a full sync does, and a save of a held file lists it as held at once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
-            cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/confirm.log" || true
+            cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/requests.log" "$RUNNER_TEMP/clouddrive/confirm.log" || true
             exit 1
           fi
       # The catalogue of a drive, and a content folder apart from the public
@@ -6251,6 +6264,10 @@ jobs:
             gate: V-SETTINGS-UPDATES
           - report: settings-sharing
             gate: V-SETTINGS-SHARING
+          - report: settings-online-accounts
+            gate: V-SETTINGS-ONLINE-ACCOUNTS
+          - report: settings-bluetooth
+            gate: V-SETTINGS-BLUETOOTH
     steps:
       # marlin-vm can fail before it uploads its artifact; the report step
       # then says that the result file is missing.

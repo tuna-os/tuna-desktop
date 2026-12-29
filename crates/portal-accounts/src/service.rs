@@ -81,6 +81,31 @@ impl<B: Backend> Accounts<B> {
             .map_err(to_fdo)
     }
 
+    #[zbus(name = "AddAppKey")]
+    async fn add_app_key(
+        &self,
+        p2panda_key: String,
+        signature: String,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<bool> {
+        let caller = caller_of(conn, &header).await?;
+        self.portal
+            .add_app_key(&caller, &p2panda_key, &signature)
+            .await
+            .map_err(to_fdo)
+    }
+
+    #[zbus(name = "RemoveAppKey")]
+    async fn remove_app_key(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        let caller = caller_of(conn, &header).await?;
+        self.portal.remove_app_key(&caller).await.map_err(to_fdo)
+    }
+
     #[zbus(name = "SignIn")]
     async fn sign_in(
         &self,

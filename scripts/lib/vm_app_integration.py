@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
+V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
 V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
@@ -963,6 +963,51 @@ def window_screenshot_problems(answer, picture, size):
     points = [(size[0] * quarter // 4, size[1] // 2) for quarter in (1, 3)]
     return [problem for point, colour in zip(points, SHOT_HALVES)
             if (problem := colour_problem(image, point, colour))]
+
+
+def pointer_screenshot_problems(on_answer, on_picture, off_answer, off_picture, area, pointer, scale, right_point):
+    """Selection-mode Show Pointer pictures: both have the scaled area's size,
+    `off` matches `SHOT_HALVES[0]` across the pointer box, `on` differs from
+    `off` inside that box, and both match `SHOT_HALVES[1]` at `right_point`."""
+    size = [round(value * scale) for value in area[2:]]
+    problems = []
+    for label, answer, picture in (("on", on_answer, on_picture), ("off", off_answer, off_picture)):
+        if answer["response"] != 0 or not answer.get("uri"):
+            problems.append(f"{label}: Capture answered {answer['response']} with URI {answer.get('uri')}")
+        elif not picture or picture["size"] != size or not picture.get("rgb"):
+            problems.append(f"{label}: the picture is {picture and picture['size']}, the selected area {size}")
+    if problems:
+        return problems
+    on_image = decoded_picture(on_picture)
+    off_image = decoded_picture(off_picture)
+    width, height, _ = off_image
+    px = round((pointer[0] - area[0]) * scale)
+    py = round((pointer[1] - area[1]) * scale)
+    radius = max(16, round(24 * scale))
+    x0, x1 = max(0, px - radius), min(width, px + radius + 1)
+    y0, y1 = max(0, py - radius), min(height, py + radius + 1)
+    box_mismatch = None
+    differs = False
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            off_rgb = ppm_pixel(*off_image, x, y)
+            if box_mismatch is None and any(abs(a - b) > SAME_TOLERANCE for a, b in zip(off_rgb, SHOT_HALVES[0])):
+                box_mismatch = f"off: pointer box pixel {(x, y)} is {off_rgb}, expected {SHOT_HALVES[0]}"
+            on_rgb = ppm_pixel(*on_image, x, y)
+            if not differs and any(abs(a - b) > SAME_TOLERANCE for a, b in zip(on_rgb, off_rgb)):
+                differs = True
+            if box_mismatch is not None and differs:
+                break
+        if box_mismatch is not None and differs:
+            break
+    if box_mismatch is not None:
+        problems.append(box_mismatch)
+    if not differs:
+        problems.append(f"on: no pointer pixel differed from off in box [{x0}:{x1}, {y0}:{y1}] around {(px, py)}")
+    for label, image in (("on", on_image), ("off", off_image)):
+        if problem := colour_problem(image, right_point, SHOT_HALVES[1]):
+            problems.append(f"{label}: {problem}")
+    return problems
 
 
 def screenshot_selectors(nodes, scene):
@@ -3144,6 +3189,76 @@ class Lane:
             except (RuntimeError, OSError) as error:
                 failures.append(str(error))
             self.save("capture-screenshot-multi.json", evidence)
+        return failures
+
+    # ---- V-CAPTURE-SCREENSHOT-POINTER -----------------------------------
+    def run_capture_screenshot_pointer(self):
+        """Interactive Selection mode with Show Pointer toggled on then back
+        off via P: the frozen pointer appears only while Show Pointer is on."""
+        failures = []
+        evidence = {}
+        shared = {"key": secrets.token_hex(8), "clients": [], "locked": False, "window": False}
+        try:
+            rect = evidence["target"] = self.shot_window_start("target", shared)["rect"]
+            stage = stage_extents(self.app("app-scene"))
+            scale = self.screenshot_scale()
+            want = evidence["area"] = [rect[0], rect[1] + 40, rect[2] - 20, rect[3] - 80]
+            if not (want[0] >= 0 and want[1] >= 0 and want[0] + want[2] + 60 < stage[0]
+                    and want[1] + want[3] + 60 < stage[1]):
+                failures.append(f"the window at {rect} leaves no room for the area {want} on {stage}")
+            pointer = evidence["pointer"] = (rect[0] + rect[2] // 4, rect[1] + rect[3] // 2)
+            captures = {}
+            if not failures:
+                for label, want_pointer in (("on", True), ("off", False)):
+                    self.tablet_move(*pointer, stage)
+                    time.sleep(0.5)
+                    detail = evidence[label] = {}
+                    key = self.screenshot_open(shared, detail)
+                    self.screenshot_mode("s", "Selection")
+
+                    def pointer_toggle():
+                        return next((n for n in self.screenshot_nodes() if n.get("name") == "Show Pointer"), None)
+
+                    toggle = wait_for(pointer_toggle, 10, f"{label}: the Show Pointer toggle never appeared")
+                    if want_pointer:
+                        if toggle.get("checked"):
+                            failures.append(f'{label}: "Show Pointer" started checked')
+                            break
+                        self.qmp.keys("p")
+                        wait_for(lambda: (node := pointer_toggle()) and node.get("checked"), 10,
+                                 f'{label}: "Show Pointer" did not turn on after pressing p')
+                    else:
+                        if not toggle.get("checked"):
+                            failures.append(f'{label}: "Show Pointer" did not stay checked before toggling off')
+                            break
+                        self.qmp.keys("p")
+                        wait_for(lambda: (node := pointer_toggle()) and not node.get("checked"), 10,
+                                 f'{label}: "Show Pointer" did not turn off after pressing p')
+                    initial = detail["initial"] = wait_for(self.screenshot_selection, 20, "the UI showed no selection")
+                    if initial != want:
+                        self.screenshot_drag(*drag_corners(want, initial), stage)
+                        wait_for(lambda: self.screenshot_selection() == want, 20, f"the drag never selected {want}")
+                    self.tablet_move(want[0] + want[2] + 60, want[1] + want[3] + 60, stage)
+                    time.sleep(0.2)
+                    captures[label] = self.screenshot_captured(shared, key, detail)
+                    if left := self.pick_color_left():
+                        failures.extend(f"{label}: {problem}" for problem in left)
+            if not failures and len(captures) == 2:
+                right_point = (round((rect[0] + rect[2] * 3 // 4 - want[0]) * scale),
+                               round((rect[1] + rect[3] // 2 - want[1]) * scale))
+                failures.extend(pointer_screenshot_problems(
+                    *captures["on"], *captures["off"], want, pointer, scale, right_point))
+        except (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError) as error:
+            failures.append(str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}")
+        finally:
+            if failures:
+                try:
+                    self.frame("capture-screenshot-pointer-failure.png")
+                except (RuntimeError, OSError) as failed:
+                    evidence["frame_error"] = str(failed)
+            evidence["cleanup"] = cleanup = self.screenshot_cleanup(shared)
+            failures.extend(cleanup)
+            self.save("capture-screenshot-pointer.json", evidence)
         return failures
 
     # ---- V-CAPTURE-PICK-COLOR -------------------------------------------
@@ -5795,7 +5910,7 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
-         "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI",
+         "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI", "V-CAPTURE-SCREENSHOT-POINTER",
          "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
@@ -6037,6 +6152,13 @@ def run(qmp, connect, out, record, display_bus):
                "selector on its own output with the focused primary window checked first; real Right and Left arrows "
                "move the check across outputs and Return captures the second output's window at its 125% pixel size "
                "with both its colours (app-integration/capture-screenshot-multi.json)")
+        screenshot_pointer = lane.run_capture_screenshot_pointer()
+        record("V-CAPTURE-SCREENSHOT-POINTER", not screenshot_pointer,
+               "; ".join(screenshot_pointer)[:900] if screenshot_pointer else
+               "in Selection mode across a two-colour window with the pointer over its solid left half before the UI "
+               "opens, Show Pointer starts unchecked, P toggles it on then off on a second pass, the captured PNGs "
+               "match the left half at the pointer box only when off and match the right half away from the pointer "
+               "in both (app-integration/capture-screenshot-pointer.json)")
         pick_color = lane.run_capture_pick_color()
         record("V-CAPTURE-PICK-COLOR", not pick_color,
                "; ".join(pick_color)[:900] if pick_color else

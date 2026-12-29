@@ -1113,7 +1113,7 @@ OVERLAY-PLANES-API-PATCH.diff (#3503).
 In addition to those 56 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 55 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 56 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):

@@ -191,6 +191,7 @@ class Run(unittest.TestCase):
                     run_capture_cast_pixels=lambda lane: ['frame: failed'],
                     run_capture_screenshot=lambda lane: ['escape: failed'],
                     run_capture_screenshot_multi=lambda lane: ['right: failed'],
+                    run_capture_screenshot_pointer=lambda lane: ['pointer: failed'],
                     run_capture_pick_color=lambda lane: ['pick: failed'],
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
                     run_shortcuts=lambda lane: [],
@@ -210,12 +211,13 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-25], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-24], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-23], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-22], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
-        self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
-        self.assertEqual(recorded[-20], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
+        self.assertEqual(recorded[-26], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-25], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-24], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-23], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
+        self.assertEqual(recorded[-20], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
         self.assertEqual(recorded[-19], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
         self.assertEqual(recorded[-18], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
         self.assertEqual(recorded[-17][0:2], ('V-GLOBAL-SHORTCUTS', True))
@@ -5139,6 +5141,132 @@ class CaptureScreenshotMulti(unittest.TestCase):
         self.assertEqual(guest.clients, {})
         self.assertFalse(guest.second_plugged)
         self.assertEqual(guest.head_ops[-1], (1, 0, 0))
+
+
+class ScreenshotPointerGuest(ScreenshotGuest):
+    """Selection-mode Show Pointer guest: starts unchecked (unless faulted),
+    toggles with P, and draws the frozen pointer when on."""
+
+    def __init__(self, fault=None):
+        super().__init__(fault)
+        if fault == 'starts in window':
+            self.mode = 'Window'
+        self.show_pointer = fault == 'initial-checked'
+        self.opened_pointer = (0, 0)
+        self.left = []
+        self.keys_seen = []
+
+    def captured(self):
+        if self.mode == 'Selection':
+            x, y, w, h = self.selection
+            if self.fault == 'wrong size':
+                w, h = self.OUTPUT
+                x = y = 0
+            if self.fault == 'wrong pixels':
+                return paint(w, h, lambda i, j: (9, 9, 9) if i >= 180 else self.screen(x + i, y + j))
+            draw_pointer = self.show_pointer
+            if self.fault == 'missing pointer':
+                draw_pointer = False
+            elif self.fault == 'extra pointer':
+                draw_pointer = True
+            px = self.opened_pointer[0] - x
+            py = self.opened_pointer[1] - y
+
+            def pixel(i, j):
+                if draw_pointer and px <= i < px + 12 and py <= j < py + 12:
+                    return (255, 255, 255)
+                return self.screen(x + i, y + j)
+
+            return paint(w, h, pixel)
+        return super().captured()
+
+    def keys(self, *codes):
+        self.keys_seen.extend(codes)
+        if not self.mapped:
+            return
+        (key,) = codes
+        if key == 'p':
+            if self.fault in ('ignored-p', 'ignores escape'):
+                return
+            if self.fault == 'ignored-p-off' and self.show_pointer:
+                return
+            self.show_pointer = not self.show_pointer
+            return
+        if key == 'ret' and self.fault == 'leftover output file':
+            self.left = ['output-0-pointer.png']
+        super().keys(*codes)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screenshot-request-start':
+            resp = super().run(action, *args, timeout=timeout)
+            self.opened_pointer = self.pointer
+            return resp
+        if action == 'app-screenshot-request-tree':
+            tree = super().run(action, *args, timeout=timeout)
+            tree['nodes'].append({'name': 'Show Pointer', 'checked': self.show_pointer})
+            return tree
+        if action == 'app-screenshot-request-outputs':
+            return {'names': list(self.left)}
+        return super().run(action, *args, timeout=timeout)
+
+
+class CaptureScreenshotPointer(unittest.TestCase):
+    """V-CAPTURE-SCREENSHOT-POINTER: interactive Selection Show Pointer toggle."""
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = ScreenshotPointerGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_screenshot_pointer()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-screenshot-pointer.json').read_text())
+        return failures, evidence, guest
+
+    def assert_clean(self, guest):
+        self.assertEqual((guest.clients, guest.locked, guest.mapped), ({}, False, False))
+        self.assertEqual(guest.files, {'Screenshot From old.png'})
+        self.assertEqual(guest.windows, {})
+
+    def test_show_pointer_on_and_off_captures_match_expected_pixels(self):
+        for fault in (None, 'starts in window'):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                self.assertEqual(failures, [])
+                self.assertEqual(evidence['cleanup'], [])
+                self.assertEqual(evidence['on']['picture']['size'], [340, 160])
+                self.assertEqual(evidence['off']['picture']['size'], [340, 160])
+                self.assertFalse(guest.show_pointer)
+                self.assertEqual(guest.keys_seen.count('p'), 2)
+                self.assertEqual(guest.frames, [])
+                self.assert_clean(guest)
+
+    def test_broken_pointer_contracts_fail_and_clean_up(self):
+        for fault, message in (
+                ('initial-checked', 'started checked'),
+                ('ignored-p', 'did not turn on'),
+                ('ignored-p-off', 'did not turn off'),
+                ('missing pointer', 'no pointer pixel differed from off'),
+                ('extra pointer', 'pointer box pixel'),
+                ('wrong pixels', 'the window has'),
+                ('wrong size', 'the selected area'),
+                ('leftover output file', 'left behind')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                self.assertTrue(failures)
+                self.assertIn(message, '; '.join(failures))
+                self.assertIn('capture-screenshot-pointer-failure.png', guest.frames)
+                self.assertEqual(evidence['cleanup'], [])
+                self.assert_clean(guest)
+
+    def test_cleanup_on_failure_reports_leftover_ui_and_still_cleans_up(self):
+        failures, evidence, guest = self.play('ignores escape')
+        self.assertTrue(failures)
+        self.assertIn('never closed on Escape', '; '.join(evidence['cleanup']))
+        self.assertIn('never closed on Escape', '; '.join(failures))
+        self.assertIn('capture-screenshot-pointer-failure.png', guest.frames)
+        self.assertEqual(guest.windows, {})
+        self.assertEqual(guest.clients, {})
 
 
 class ColorPickGuest(ScreenshotGuest):
