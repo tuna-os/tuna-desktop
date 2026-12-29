@@ -58,9 +58,9 @@ stays() {
     for i in {1..8}; do "$@" >/dev/null 2>&1 || fail "$what"; sleep 0.25; done
     echo "ok: $what"
 }
-shows() { local all; all=$(agent snapshot) && grep -qF -- "$1" <<<"$all"; }
-hides() { local all; all=$(agent snapshot) && ! grep -qF -- "$1" <<<"$all"; }
-state() { agent status | grep -qF "\"$1\": $2"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
+state() { local all; all=$(agent status) && grep -qF "\"$1\": $2" <<<"$all"; }
 unlocked() { state locked false; }
 # What the compositor itself says: locked, and not to be unlocked.
 kept() {
@@ -106,7 +106,7 @@ begin() {
 }
 extend=org.freedesktop.Malcontent.SessionLimits.Extend
 
-installed() { gsettings list-schemas | grep -x "$1" >/dev/null; }
+installed() { grep -qx "$1" <<<"$(gsettings list-schemas)"; }
 installed org.gnome.desktop.screen-time-limits && installed org.gnome.desktop.break-reminders ||
     cp "$root/tests/settings/gnome51-wellbeing.gschema.xml" "$work/share/glib-2.0/schemas"
 installed org.gnome.desktop.bedtime ||

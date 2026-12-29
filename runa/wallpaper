@@ -36,7 +36,7 @@ check() {
 # The commands write all they have to say before they are searched, or `pipefail` sees them fail.
 has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
 shows() { has "$1" agent snapshot; }
-hides() { ! shows "$1"; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 asked() { [ "$(tail -n 1 "$dir/settings" 2>/dev/null)" = "$1" ]; }
 # is EXPRESSION: of `s`, what the compositor says of itself, and `blur(NAME)`, whether what is behind
 # a surface of that name is blurred.
@@ -92,5 +92,5 @@ check "its size shows while it is resized" is 's["resize_popup"] and blur("tuna-
 agent click 1000,560 >/dev/null
 check "and no longer" is 'not s["resize_popup"] and not blur("tuna-resize-popup")'
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

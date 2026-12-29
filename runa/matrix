@@ -40,7 +40,7 @@ has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
 shows() { has "$1" agent snapshot; }
 # All of a long text, which a snapshot cuts.
 says() { has "$1" "$python" "$root/runa/words" "$name"; }
-hides() { ! shows "$1"; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 heard() { grep -qxF -- "$1" "$dir/identity.txt"; }
 call() { agent run gdbus call --session --dest "$1" --object-path "$2" --method "$3" "${@:4}"; }
 owned() { has true call org.freedesktop.DBus /org/freedesktop/DBus \
@@ -88,7 +88,8 @@ hides "$title" || fail "an impostor gets no question"
 echo "ok: an impostor gets no question and no call"
 check "and Open says that the account can't be read" shows "Check Your Matrix Account"
 pkill -f "impostor.txt"
-gone() { ! owned org.tunaos.Identity1; }
+gone() { has false call org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus.NameHasOwner org.tunaos.Identity1; }
 check "it is gone" gone
 
 agent run "$dir/bin/tuna-identityd" "$stubs" identity "$dir/identity.txt" "$dir/key" \

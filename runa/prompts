@@ -73,10 +73,10 @@ check() {
     for i in $(seq "${tries:-50}"); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { ! shows "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 heard() { grep -qE -- "$2" "$work/$1.log"; }
-locked() { agent status | grep -qF "\"locked\": $1"; }
+locked() { local all; all=$(agent status) && grep -qF "\"locked\": $1" <<<"$all"; }
 answer() { agent type "$1" >/dev/null; agent key Return >/dev/null; }
 unlock() {
     agent type "$opens" >/dev/null
@@ -148,7 +148,7 @@ begin() {
 asks() {
     local tree
     tree=$(agent snapshot) && grep -qF "${1:-Change the time zone}" <<<"$tree" &&
-        grep -F 'password text "Password"' <<<"$tree" | grep -qvF '[disabled]'
+        tree=$(grep -F 'password text "Password"' <<<"$tree") && grep -qvF '[disabled]' <<<"$tree"
 }
 # right: a new password, which polkit's helper takes from now on.
 right() { fresh; echo "$password" >"$work/expected"; }
@@ -387,10 +387,10 @@ through() {
     agent run timeout 5 gdbus call --session --dest "$1" --object-path /org/gtk/MountOperationHandler \
         --method org.freedesktop.DBus.Introspectable.Introspect 2>/dev/null
 }
-asks_there() { through org.gtk.MountOperationHandler | grep -q AskPassword; }
+asks_there() { local all; all=$(through org.gtk.MountOperationHandler) && grep -q AskPassword <<<"$all"; }
 check "mounts have a name to ask at" asks_there
 for other in org.gnome.Shell org.gnome.ScreenSaver com.canonical.Unity; do
-    ! through "$other" | grep -q AskPassword || fail "$other doesn't ask for passwords"
+    ! grep -q AskPassword <<<"$(through "$other")" || fail "$other doesn't ask for passwords"
 done
 echo "ok: the shell's other names don't ask for passwords"
 drive='"op", "Authentication Required\nThe passphrase of “STICK”", "", "", ""'
@@ -439,12 +439,11 @@ check "the mount gets all of it" unlocks "$password" 2 485 true
 ask Close '[]'
 check "that question is over" hides "STICK"
 clean "after a VeraCrypt volume"
-has_not() { ! shows "$1"; }
 ask AskPassword "[$drive, 41]"
 check "a volume can use keyfiles" shows 'check box "Uses Keyfiles"'
 agent click "check box:Uses Keyfiles" >/dev/null
 check "which are for another program" shows "to unlock a volume that uses keyfiles"
-has_not 'button "Unlock"' || fail "there is nothing to unlock here"
+hides 'button "Unlock"' || fail "there is nothing to unlock here"
 agent key Escape >/dev/null
 check "so that one ends" replied '1 {}'
 # Questions.
@@ -513,7 +512,7 @@ consent() {
     touch "$work/$1.request"
     check "$1 wants the shortcuts" shows "to inhibit shortcuts?"
 }
-focused() { agent status | grep -qF "\"$1\""; }
+focused() { local all; all=$(agent status) && grep -qF "\"$1\"" <<<"$all"; }
 consent consent-deny
 agent key Escape >/dev/null
 check "Escape ends the question" hides "to inhibit shortcuts?"

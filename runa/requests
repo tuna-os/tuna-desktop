@@ -34,7 +34,7 @@ check() {
 # The commands write all they have to say before they are searched, or `pipefail` sees them fail.
 has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
 shows() { has "$1" agent snapshot; }
-hides() { ! shows "$1"; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 # ask METHOD: as the portal's front does for an app. Its answer goes to a file of that name.
 ask() {
     rm -f "$dir/$1"
@@ -99,7 +99,7 @@ check "and closes it" hides 'Pick a color'
 ask Screenshot "{'interactive': <true>}" &
 check "an app that asks for a picture gets the tool" shows 'button "Capture"'
 shows '"Record Screen" [ref=' || fail "it has its parts"
-agent snapshot | grep -q '"Record Screen".*disabled' || fail "it doesn't record for an app"
+grep -q '"Record Screen".*disabled' <<<"$(agent snapshot)" || fail "it doesn't record for an app"
 echo "ok: which doesn't record for it"
 agent key Escape >/dev/null
 check "closed, it gives none" told Screenshot 'uint32 [12]'
@@ -116,7 +116,7 @@ agent run gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/g
     --method org.gnome.ScreenSaver.Lock >/dev/null
 check "a lock answers that there is none" told PickColor 'uint32 [12]'
 check "and is all there is to see" hides 'Pick a color'
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"
 
 # What Tiling Shell took over and never put back, which a shell that starts sees to.
