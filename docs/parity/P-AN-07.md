@@ -42,6 +42,9 @@
 - cargo:a_dragged_preview_is_not_clipped_during_the_app_grid_swap
 - cargo:app_grid_swap_keeps_clipped_windows_in_place_on_their_cards
 - cargo:search_fades_match_the_gnome_51_capture
+- cargo:the_snap_back_icon_opacity_matches_the_gnome_51_capture
+- cargo:the_snap_back_icon_opacity_is_cleared
+- cargo:a_drop_onto_nothing_publishes_the_preview_opacity_through_the_snap_back
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
 - cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:swipe_release_projects_velocity_like_gnome
@@ -284,7 +287,10 @@ In the same capture, the drop-target preview under the pointer stays unhovered w
 The reverting preview's app icon fades with it: GNOME's icon is a child of the preview, so it takes the same 0 to 255 over the 750 ms.
 The compositor publishes the reverting preview's opacity (`OverviewMotion::revert_opacity`) as the named feature `overview_preview_opacities` on each revert frame and clears it when the revert ends, and `PreviewChrome` sets it on that preview's icon; a shell or compositor without the feature draws the icon opaque.
 `runtime::overview_revert_publish_tests::a_drag_revert_publishes_the_preview_opacity_gnome_51_drew` holds the published values to the capture (0, 77, 141, 191, 226, 247, 254 at 749 ms, none from 750 ms), and G-OV-DRAG-REVERT-HOVER reads the GTK icon's opacity at the start, at 749 ms and after 750 ms (the `preview-icon` trace).
-Not compared: pixels. The icon during `drag_snap_back` (a drop onto nothing) is drawn opaque once released; it is not compared with the capture here.
+A drop onto nothing fades the icon the same way: it takes its preview's opacity through the 250 ms `EASE_OUT_QUAD` snap-back, GNOME's 100, 155, 199, 216, 230, 248, 255 of 255 in the `overview-drag` capture, published through the same feature (`OverviewMotion::snap_back_opacity`).
+`the_snap_back_icon_opacity_matches_the_gnome_51_capture` holds the published opacity to those values within one byte level and to what the scene draws, `the_snap_back_icon_opacity_is_cleared` covers a new drag, another drop, a revert, a closing overview, Reduced Motion and animations off (neither of which glides the preview, so neither fades the icon), `runtime::overview_revert_publish_tests::a_drop_onto_nothing_publishes_the_preview_opacity_through_the_snap_back` covers the published values and preview list, and G-DASH-DRAG-FADE reads the GTK icon's opacity at the drop, 125 ms in and after the glide (the `preview-icon` trace).
+Still different from GNOME: Tuna's icon appears at the preview's resting slot instead of travelling with the preview, and no icon is drawn on a preview while it is held.
+Not compared: pixels.
 The dash's item and label transitions are compared too (below); paired GNOME 51 captures of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
 

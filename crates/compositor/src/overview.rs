@@ -1874,6 +1874,10 @@ pub struct OverviewMotion {
     hover_left: bool,
     drag_shrink: Tween,
     dragging: bool,
+    /// The dragged preview's window, as of the last step.
+    held: Option<u64>,
+    /// The window whose preview glides home from a drop onto nothing.
+    snap_back: Option<u64>,
     revert: Option<(u64, Tween)>,
 }
 
@@ -1901,6 +1905,8 @@ impl Default for OverviewMotion {
             hover_left: false,
             drag_shrink: Tween::settled(0.0),
             dragging: false,
+            held: None,
+            snap_back: None,
             revert: None,
         }
     }
@@ -2055,6 +2061,7 @@ impl OverviewMotion {
         self.search = Tween::settled(self.search.to);
         self.morph = None;
         self.revert = None;
+        self.snap_back = None;
         self.drag_shrink = Tween::settled(self.drag_shrink.to);
         for (_, t) in &mut self.hover {
             *t = Tween::settled(t.to);
@@ -2308,6 +2315,8 @@ impl OverviewMotion {
     pub fn drag_begin(&mut self, motion: MotionPolicy) {
         // An earlier drop's revert ends with the new drag.
         self.revert = None;
+        self.snap_back = None;
+        self.held = None;
         self.dragging = true;
         self.drag_shrink = Tween::settled(0.0);
         self.drag_shrink.retarget(
@@ -2324,6 +2333,7 @@ impl OverviewMotion {
         self.drag_released();
         if motion.allows_motion() {
             self.pending = Some(MorphCause::SnapBack);
+            self.snap_back = self.held;
         }
     }
 
@@ -2346,10 +2356,32 @@ impl OverviewMotion {
     }
 
     /// The reverting preview and its opacity, of 255, as GNOME draws it
-    /// and the app icon on it; `None` once the revert is over.
+    /// and the app icon on it; `None` once the revert is over. A drop onto
+    /// nothing fades the icon too ([`OverviewMotion::snap_back_opacity`]).
     pub fn revert_opacity(&self) -> Option<(u64, u8)> {
         let (id, tween) = self.revert.as_ref().filter(|(_, t)| !t.done())?;
         Some((*id, (tween.value() * 255.0).floor() as u8))
+    }
+
+    /// The preview gliding home from a drop onto nothing and its drawn
+    /// opacity, of 255, which GNOME's app icon on it shares; `None` once
+    /// it is opaque or nothing glides.
+    pub fn snap_back_opacity(&self) -> Option<(u64, u8)> {
+        let id = self.snap_back?;
+        let scene = self.last_scene.as_ref()?;
+        // Before the glide's first frame, the last scene is the drag's.
+        let held = self.pending == Some(MorphCause::SnapBack);
+        let preview = scene
+            .previews
+            .iter()
+            .rfind(|p| p.id == id && (held || !in_thumbnail(scene, p)))?;
+        let alpha = (f64::from(preview.alpha) * 255.0).floor() as u8;
+        (alpha < u8::MAX).then_some((id, alpha))
+    }
+
+    /// The preview drawn less than opaque after a drag, for its app icon.
+    pub fn preview_opacity(&self) -> Option<(u64, u8)> {
+        self.revert_opacity().or_else(|| self.snap_back_opacity())
     }
 
     /// Whether GNOME's window drag is on, which dims the dash: a preview
@@ -2364,6 +2396,7 @@ impl OverviewMotion {
         // The drag is over, and so is any earlier drop's revert: only
         // `drag_revert` starts one, after this.
         self.revert = None;
+        self.snap_back = None;
         self.dragging = false;
         self.drag_shrink = Tween::settled(0.0);
     }
@@ -2534,6 +2567,12 @@ impl OverviewMotion {
         // Kept while a morph begun beside it still blends from its frames.
         if self.morph.is_none() && self.strip.as_ref().is_some_and(|(_, t)| t.done()) {
             self.strip = None;
+        }
+        if let Some((id, _)) = drag {
+            self.held = Some(id);
+        }
+        if self.morph.is_none() || !cues.open {
+            self.snap_back = None;
         }
         self.last_scene = Some(self.settled_scene(base, drag, pointer));
     }
@@ -8567,6 +8606,103 @@ mod tests {
         motion.drag_revert(1, FULL);
         motion.reset_scene();
         assert!(!motion.window_drag(false));
+    }
+
+    /// The app icon is a child of GNOME's preview, so on a drop onto
+    /// nothing it takes the preview's opacity through the snap-back
+    /// (`overview-drag`, the values of `the_window_drag_matches_the_gnome_51_capture`).
+    #[test]
+    fn the_snap_back_icon_opacity_matches_the_gnome_51_capture() {
+        const TIMES: [f64; 8] = [0.0, 50.0, 100.0, 125.0, 150.0, 200.0, 250.0, 300.0];
+        const OPACITY: [u8; 8] = [100, 155, 199, 216, 230, 248, 255, 255];
+        let windows = [win(1, 0, 320, 182, 640, 420)];
+        let base = layout(output(), 32, &[0], 0, &windows);
+        let start = center_of(&base, 1);
+        let away = Point::from((20.0, 700.0));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, start);
+        motion.drag_begin(FULL);
+        motion.step_scene(
+            DRAG_SCALE_MS,
+            &base,
+            cues(false, false),
+            Some((1, start)),
+            away,
+        );
+        assert_eq!(motion.snap_back_opacity(), None, "a held preview");
+        motion.drag_snap_back(FULL);
+        // Published by the tick before the first frame of the glide.
+        assert_eq!(motion.snap_back_opacity(), Some((1, 100)));
+        let mut at = 0.0;
+        for (t, gnome) in TIMES.into_iter().zip(OPACITY) {
+            motion.step_scene(t - at, &base, cues(false, false), None, away);
+            at = t;
+            let ours = motion.snap_back_opacity();
+            if t < SNAP_BACK_MS {
+                let (id, alpha) = ours.unwrap_or_else(|| panic!("{t} ms: none"));
+                assert_eq!(id, 1, "{t} ms");
+                assert!(alpha.abs_diff(gnome) <= 1, "{t} ms: {alpha}, GNOME {gnome}");
+                let scene = motion.scene(&base, None, away, output(), 32, &windows);
+                let drawn = scene.previews.iter().find(|p| p.id == 1).unwrap().alpha;
+                assert_eq!(alpha, (f64::from(drawn) * 255.0).floor() as u8, "{t} ms");
+            } else {
+                assert_eq!(ours, None, "{t} ms");
+            }
+        }
+    }
+
+    /// Everything that ends the snap-back, or runs none, leaves no icon
+    /// faded.
+    #[test]
+    fn the_snap_back_icon_opacity_is_cleared() {
+        let windows = [win(1, 0, 320, 182, 640, 420)];
+        let base = layout(output(), 32, &[0], 0, &windows);
+        let start = center_of(&base, 1);
+        let held = Some((1, start));
+        let away = Point::from((20.0, 700.0));
+        let dropped = |policy: MotionPolicy| {
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &base, cues(false, false), None, start);
+            motion.drag_begin(policy);
+            motion.step_scene(DRAG_SCALE_MS, &base, cues(false, false), held, away);
+            motion.drag_snap_back(policy);
+            motion
+        };
+        let gliding = || {
+            let mut motion = dropped(FULL);
+            motion.step_scene(0.0, &base, cues(false, false), None, away);
+            motion.step_scene(100.0, &base, cues(false, false), None, away);
+            assert!(motion.snap_back_opacity().is_some());
+            motion
+        };
+        let mut motion = gliding();
+        motion.drag_begin(FULL);
+        assert_eq!(motion.snap_back_opacity(), None, "a new drag");
+        let mut motion = gliding();
+        motion.drag_released();
+        assert_eq!(motion.snap_back_opacity(), None, "another drop");
+        let mut motion = gliding();
+        motion.drag_revert(1, FULL);
+        assert_eq!(motion.snap_back_opacity(), None, "a revert");
+        let mut motion = gliding();
+        let closing = OverviewCues {
+            open: false,
+            ..cues(false, false)
+        };
+        motion.step_scene(1.0, &base, closing, None, away);
+        assert_eq!(motion.snap_back_opacity(), None, "the overview closes");
+        let mut motion = gliding();
+        motion.reset_scene();
+        assert_eq!(motion.snap_back_opacity(), None, "the overview closed");
+        let mut motion = gliding();
+        motion.snap(true);
+        assert_eq!(motion.snap_back_opacity(), None, "motion turned off");
+        // Neither policy glides the preview, so neither fades the icon.
+        for policy in [FADE_ONLY, OFF] {
+            assert_eq!(dropped(policy).snap_back_opacity(), None, "{policy:?}");
+        }
     }
 
     #[test]

@@ -2459,8 +2459,13 @@ scrot "$ARTIFACTS/dash-drag-dimmed.png" >/dev/null
 dash_dim_px="$(px "$ARTIFACTS/dash-drag-dimmed.png" "$dash_rect_x" "$dash_rect_y")"
 [ "$dash_dim_px" != "$dash_before_px" ] ||
     { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the dash pixels did not dim on screen ($dash_before_px -> $dash_dim_px)"; }
+drag_zeta_id="$(jq -r '[.windows[] | select(.app_id == "tuna-test-zeta")][0].id' "$CSTATE")"
 drag_mark="$(log_mark)"
+# A drop onto nothing: the app icon takes its gliding preview's opacity,
+# GNOME's 100/255 to 255 over 250 ms ease-out-quad (`overview-drag`, #499).
 xdotool mouseup 1
+log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=0.3922" ||
+    { real_clock; fail G-DASH-DRAG-FADE "the snapping-back preview's icon did not start at 100/255"; }
 log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=full clock=manual" ||
     { real_clock; fail G-DASH-DRAG-FADE "releasing the drag did not start the 125 ms restore"; }
 dash_after 62
@@ -2469,9 +2474,13 @@ log_wait "$drag_mark" "dash drag-fade frame opacity=0.6245" ||
 dash_after 63
 log_wait "$drag_mark" "dash drag-fade settle opacity=1.0000" ||
     { real_clock; fail G-DASH-DRAG-FADE "125 ms into restore, the dash did not return to full opacity"; }
+log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=0.8471" ||
+    { real_clock; fail G-DASH-DRAG-FADE "125 ms into the snap-back, the preview's icon was not at 216/255"; }
 # Wait out the compositor's 250 ms snap-back on the frozen clock so the
 # preview sits back in its resting rect for the policy checks.
 dash_after 250
+log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=1.0000" ||
+    { real_clock; fail G-DASH-DRAG-FADE "after the snap-back the preview's icon was not opaque"; }
 # A drop that changes nothing (onto the thumbnail of the window's own
 # workspace) reverts: the preview fades back in over 750 ms and GNOME ends
 # the window drag, so restores the dash, only when that fade completes
@@ -2586,7 +2595,7 @@ dash_close "$zeta_pid"
 xdotool key Escape
 cstate '.overview_open | not' "drag-fade overview closed" ||
     fail G-DASH-DRAG-FADE "the overview would not close"
-pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 over 125 ms ease-out-quad and restores it ease-in-quad on the proof clock ($dash_before_px -> $dash_dim_px); a drop that changes nothing keeps it dimmed until the 750 ms revert completes, then restores it; Reduced Motion keeps the fade, animations off is instant"
+pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 over 125 ms ease-out-quad and restores it ease-in-quad on the proof clock ($dash_before_px -> $dash_dim_px); a preview dropped on nothing fades its app icon from 100/255 with the 250 ms snap-back; a drop that changes nothing keeps it dimmed until the 750 ms revert completes, then restores it; Reduced Motion keeps the fade, animations off is instant"
 
 # GNOME 51's post-revert preview hover (`drag-revert`, 750-950 ms): while a
 # 750 ms revert runs, preview hover and chrome overlays stay suppressed; after
