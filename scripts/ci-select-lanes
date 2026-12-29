@@ -23,8 +23,9 @@ passed: ci.yml's nightly step) and a dispatch still report them.
 push runs every lane but the merge queue's gtk-shell-smoke, whose gates
 its full gtk-shell job proves -- batched (#2062): ci.yml passes
 --push-battery light when a full push battery already ran in the last
-3 hours, and a light push runs the merge queue's fast battery (check
-plus gtk-shell-smoke) instead. schedule and workflow_dispatch always
+3 hours (repository variable CI_PUSH_BATTERY_WINDOW_HOURS), and a light
+push runs the merge queue's fast battery (check plus gtk-shell-smoke)
+instead. schedule and workflow_dispatch always
 run every lane but the smoke, except a dispatch with ci.yml's core_apps_only
 input (--core-apps-only): it measures the native Core consumer alone. It
 selects arch-package and marlin-vm, the lane the consumer's jobs key on;
@@ -1480,7 +1481,7 @@ def select(event, run_number, size, changed, wf_lanes=None, push_battery="full")
         return list(MERGE_QUEUE), "merge_group: the merge queue's fast battery; every lane runs on main"
     if event == "push" and push_battery == "light":
         return list(MERGE_QUEUE), ("push (light, batched #2062): a full push battery ran "
-                                    "in the last 3h; fast battery only")
+                                    "within the batching window; fast battery only")
     if event != "pull_request":
         return [lane for lane in LANES if lane not in MERGE_QUEUE], f"{event}: every lane"
     chosen, reasons, code = set(), [], []
