@@ -2721,21 +2721,30 @@ class BluetoothGuest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        self.saved, self.vhci = root / "saved.json", root / "vhci"
+        self.saved, self.vhci, self.modules = root / "saved.json", root / "vhci", root / "module"
+        self.modules.mkdir()
+        self.vhci.touch()  # kmod's static node is there before the module is
         self.ran, self.closed = [], []
         self.adapter, self.running, self.service, self.blocked = False, False, "inactive", False
-        self.no_module = self.no_adapter = self.never_exposed = False
+        self.no_module = self.no_adapter = self.never_exposed = self.no_hwsim = False
+        self.failing = ()  # command prefixes that exit 1 and change nothing
         self.clock = 0.0
 
         def command(*cmd, timeout=10):
             self.ran.append(cmd)
-            if cmd[0] == "modprobe" and cmd[1] == "hci_vhci":
-                if self.no_module:
-                    return 1, "modprobe: FATAL: Module hci_vhci not found"
-                self.vhci.touch()
+            if any(cmd[:len(prefix)] == prefix for prefix in self.failing):
+                return 1, f"{cmd[0]}: refused"
+            if cmd[0] == "modprobe" and cmd[1] == "-r":
+                (self.modules / cmd[2]).rmdir()
             elif cmd[0] == "modprobe":
-                self.vhci.unlink()
+                if (self.no_module and cmd[1] == "hci_vhci") or (self.no_hwsim and cmd[1] == "mac80211_hwsim"):
+                    return 1, f"modprobe: FATAL: Module {cmd[1]} not found"
+                (self.modules / cmd[1]).mkdir()
+            elif cmd[:2] == ("systemctl", "show"):
+                return 0, "loaded" if self.running else "not-found"
             elif cmd[0] == "systemd-run":
+                if not (self.modules / "hci_vhci").is_dir():
+                    (self.modules / "hci_vhci").mkdir()  # opening the node loads it
                 self.running = True
                 self.adapter = not self.no_adapter
             elif cmd[:2] == ("systemctl", "is-active"):
@@ -2746,20 +2755,22 @@ class BluetoothGuest(unittest.TestCase):
                 self.service = "inactive"
             elif cmd[:2] == ("systemctl", "stop"):
                 self.running = self.adapter = False
-            elif cmd[0] == "rfkill":
+            elif cmd[:3] == ("rfkill", "unblock", "bluetooth"):
                 self.blocked = False
             return 0, ""
 
         def reading():
             exposed = self.adapter and not self.never_exposed
             return {"adapters": {"/org/bluez/hci0": True} if exposed else {},
-                    "rfkill": [{"name": "hci0", "soft": self.blocked, "hard": False}] if self.adapter else []}
+                    "rfkill": [{"name": "hci0", "soft": self.blocked, "hard": False}] if self.adapter else [],
+                    "wlan": [{"name": "phy0", "soft": False, "hard": False}]
+                    if (self.modules / "mac80211_hwsim").is_dir() else []}
 
         def advance(seconds):
             self.clock += seconds
 
         patches = {
-            "VHCI": self.vhci, "bluetooth_saved": lambda key: self.saved, "bt_command": command,
+            "VHCI": self.vhci, "SYS_MODULE": self.modules, "bluetooth_saved": lambda key: self.saved, "bt_command": command,
             "bt_adapters": lambda: ["hci0"] if self.adapter else [], "bluetooth_reading": reading,
             "journal_lines": lambda since, *match, **_: [f"journal of {match[0]}"],
             "managed_objects_of_bluez": lambda: {"owned": True},
@@ -2785,20 +2796,45 @@ class BluetoothGuest(unittest.TestCase):
         released = self.guest.bluetooth("release", "k")
         self.assertEqual(released, {"released": True, "adapters_left": [], "errors": []})
         self.assertEqual((self.running, self.adapter, self.blocked, self.service), (False, False, False, "inactive"))
-        self.assertFalse(self.vhci.exists(), "the module we loaded is unloaded")
+        self.assertEqual(self.loaded(), [], "the modules we loaded are unloaded")
         self.assertFalse(self.saved.exists())
         self.assertEqual(self.closed, ["k"])
 
-    def test_release_keeps_a_service_and_module_that_were_there_before(self):
-        self.vhci.touch()
+    def loaded(self):
+        return sorted(path.name for path in self.modules.iterdir())
+
+    def test_a_second_unblocked_rfkill_switch_keeps_airplane_mode_off(self):
+        started = self.guest.bluetooth("start", "k")
+        self.assertEqual(started["reading"]["wlan"], [{"name": "phy0", "soft": False, "hard": False}])
+        self.assertIn(("modprobe", "mac80211_hwsim", "radios=1"), self.ran)
+        self.assertIn(("rfkill", "unblock", "wlan"), self.ran)
+
+    def test_release_keeps_a_service_and_modules_that_were_there_before(self):
+        for name in ("hci_vhci", "mac80211_hwsim"):
+            (self.modules / name).mkdir()
         self.service = "active"
         self.guest.bluetooth("start", "k")
-        self.guest.bluetooth("release", "k")
+        self.assertEqual(self.guest.bluetooth("release", "k")["errors"], [])
         self.assertEqual(self.service, "active")
-        self.assertTrue(self.vhci.exists())
+        self.assertEqual(self.loaded(), ["hci_vhci", "mac80211_hwsim"])
+
+    def test_every_failed_cleanup_command_is_reported_and_can_be_retried(self):
+        for prefix in (("rfkill", "unblock", "bluetooth"), ("systemctl", "stop", "tuna-vm-btvhci-k.service"),
+                       ("systemctl", "stop", "bluetooth.service"), ("modprobe", "-r", "hci_vhci"),
+                       ("modprobe", "-r", "mac80211_hwsim")):
+            with self.subTest(prefix):
+                self.assertIs(self.guest.bluetooth("start", "k")["ok"], True)
+                self.failing = (prefix,)
+                released = self.guest.bluetooth("release", "k")
+                self.assertTrue(any(f"{prefix[0]}: refused" in error for error in released["errors"]), released)
+                self.assertTrue(self.saved.exists(), "gates-stop can try again")
+                self.failing = ()
+                self.assertEqual(self.guest.bluetooth("release", "k")["errors"], [])
+                self.assertEqual((self.loaded(), self.saved.exists()), ([], False))
 
     def test_a_missing_adapter_is_reported_with_its_logs_and_still_released(self):
-        for flag, message in (("no_module", "/dev/vhci"), ("no_adapter", "no hci adapter appeared"),
+        for flag, message in (("no_module", "hci_vhci did not load"),
+                              ("no_hwsim", "mac80211_hwsim did not load"), ("no_adapter", "no hci adapter appeared"),
                               ("never_exposed", "BlueZ never exposed a powered adapter")):
             with self.subTest(flag):
                 setattr(self, flag, True)
@@ -2810,7 +2846,9 @@ class BluetoothGuest(unittest.TestCase):
                 self.assertTrue(logs["emulator"])
                 if flag == "no_module":
                     self.assertIn("not found", logs["modprobe"])
-                self.assertEqual(self.guest.bluetooth("release", "k")["adapters_left"], [])
+                released = self.guest.bluetooth("release", "k")
+                self.assertEqual((released["adapters_left"], released["errors"]), ([], []))
+                self.assertEqual(self.loaded(), [])
                 self.assertFalse(self.running)
                 setattr(self, flag, False)
 
@@ -2823,9 +2861,39 @@ class BluetoothGuest(unittest.TestCase):
 
     def test_the_other_actions(self):
         self.assertEqual(self.guest.bluetooth("settings", "k"), {"panel": ("bluetooth",)})
-        self.assertEqual(self.guest.bluetooth("read", "k"), {"adapters": {}, "rfkill": []})
+        self.assertEqual(self.guest.bluetooth("read", "k"), {"adapters": {}, "rfkill": [], "wlan": []})
         with self.assertRaises(ValueError):
             self.guest.bluetooth("other", "k")
+
+    def stop_key(self):
+        """gates-stop with every other fixture stubbed; returns what ran."""
+        retired = []
+        others = {"clock_step": lambda *_: None, "fixtures": lambda key: {}, "tray": lambda *_: {"stopped": []},
+                  "notify": lambda *_: {"stopped": []}, "portal_dir": lambda key: self.modules / "none",
+                  "sound_release": lambda key: {"errors": []}, "search": lambda *_: [],
+                  "apps": lambda *_: {"removed": []}, "wallpaper": lambda *_: retired.append("wallpaper"),
+                  "settings_log": lambda key: self.modules / "none", "scene": lambda: {"windows": []}}
+        with mock.patch.multiple(self.guest, **others):
+            try:
+                return self.guest.stop("k")
+            finally:
+                self.assertEqual(retired, ["wallpaper"], "the other fixtures are retired first")
+
+    def test_gates_stop_removes_the_adapter_of_a_gate_that_died(self):
+        self.guest.bluetooth("start", "k")
+        self.assertIs(self.stop_key()["confirmed"], True)
+        self.assertEqual((self.adapter, self.loaded(), self.saved.exists()), (False, [], False))
+
+    def test_gates_stop_fails_when_bluetooth_is_left_behind(self):
+        for prefix, message in ((("systemctl", "stop", "tuna-vm-btvhci-k.service"), "hci0"),
+                                (("modprobe", "-r", "mac80211_hwsim"), "modprobe: refused")):
+            with self.subTest(prefix):
+                self.failing = ()
+                self.guest.bluetooth("release", "k")
+                self.guest.bluetooth("start", "k")
+                self.failing = (prefix,)
+                with self.assertRaisesRegex(RuntimeError, f"Bluetooth not released.*{message}"):
+                    self.stop_key()
 
 
 if __name__ == "__main__":

@@ -100,8 +100,10 @@ checking the same user-visible claim on the real Marlin session:
                                  /dev/vhci (no physical radio), real clicks on
                                  stock Settings' Bluetooth switch turn BlueZ's
                                  Adapter1 Powered, the rfkill soft block and
-                                 the shell's Bluetooth tile off and on again;
-                                 the adapter is removed with the gate
+                                 the shell's Bluetooth tile off and on again
+                                 (mac80211_hwsim is a second rfkill switch, so
+                                 off is not Airplane Mode); what the gate
+                                 loaded is removed with it
   V-SETTINGS-NETWORK  P-ST-10    real clicks on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
@@ -238,8 +240,10 @@ GOA_SERVICE, GOA_PATH, GOA_ACCOUNT_IFACE = (
     "org.gnome.OnlineAccounts", "/org/gnome/OnlineAccounts", "org.gnome.OnlineAccounts.Account"
 )
 BLUEZ_SERVICE, BLUEZ_PATH = "org.bluez", "/"
-# Settings' pages for no adapter and for one that is off.
-BLUETOOTH_EMPTY_PAGES = ("No Bluetooth Found", "Bluetooth Turned Off")
+# Settings' pages that disable the panel's Enable switch.
+BLUETOOTH_AIRPLANE_PAGES = ("Airplane Mode is On", "Hardware Airplane Mode is On")
+# Settings' pages without a working adapter that is on.
+BLUETOOTH_EMPTY_PAGES = ("No Bluetooth Found", "Bluetooth Turned Off", *BLUETOOTH_AIRPLANE_PAGES)
 SETTINGS_SIDEBAR = frozenset((
     "Network", "Bluetooth", "Displays", "Sound", "Power", "Multitasking", "Appearance", "Notifications",
     "Search", "Online Accounts", "Keyboard", "Printers", "Accessibility", "System"))
@@ -2433,7 +2437,7 @@ class ShellGates(Gates):
         return self.guest("gates-online-accounts", action, self.key, timeout=60)
 
     def bluetooth(self, action):
-        return self.guest("gates-bluetooth", action, self.key, timeout=60)
+        return self.guest("gates-bluetooth", action, self.key, timeout=120)  # several waits in turn
 
     @staticmethod
     def managed_objects_problems(bus, expected_bus, service, unexpected_iface, label):
@@ -2505,9 +2509,13 @@ class ShellGates(Gates):
 
     def settings_bluetooth(self):
         def release(evidence):
-            evidence["released"] = self.bluetooth("release")
-            if evidence["released"]["adapters_left"]:
-                raise GateError(f"the emulated adapter was not removed: {evidence['released']}")
+            released = evidence["released"] = self.bluetooth("release")
+            problems = [f"the emulated adapter was not removed: {released}"] if released["adapters_left"] else []
+            if released["errors"]:
+                problems.append(f"cleanup failed: {'; '.join(released['errors'])}")
+            if problems:  # raised from a `finally`: name the gate's own failure too
+                earlier = [evidence["failure"]] if "failure" in evidence else []
+                raise GateError("; ".join(earlier + problems))
         return self.panel_gate("settings-bluetooth", self.bluetooth_toggled, release)
 
     def bluetooth_when(self, powered, timeout=15):
@@ -2530,11 +2538,15 @@ class ShellGates(Gates):
 
     def bluetooth_panel(self, evidence, name, on):
         """Settle Settings on the adapter's content, its switch `on` or off, and
-        record the tree it showed: the control names no run has recorded yet."""
+        record the tree it showed: the control names no run has recorded yet.
+        A page that disables the switch fails here, before the next click."""
+        def pages_shown(nodes, pages):
+            return [page for page in pages if has(nodes, page, toplevel=SETTINGS_FRAME)]
+
         def adapter_shown(nodes):
             switch = named_node([n for n in nodes if n.get("toplevel") == SETTINGS_FRAME], "switch", "Enable")
-            return (switch is not None and switch["checked"] is on
-                    and not (on and any(has(nodes, page, toplevel=SETTINGS_FRAME) for page in BLUETOOTH_EMPTY_PAGES)))
+            refused = BLUETOOTH_EMPTY_PAGES if on else ("No Bluetooth Found", *BLUETOOTH_AIRPLANE_PAGES)
+            return switch is not None and switch["checked"] is on and not pages_shown(nodes, refused)
         nodes, problem = self.settled_or_current_settings_tree(
             adapter_shown, f"Settings' Bluetooth panel never showed the adapter's switch {'on' if on else 'off'}")
         evidence.setdefault("tree", {})[name] = [
@@ -2543,6 +2555,9 @@ class ShellGates(Gates):
             for n in nodes if n.get("name")
         ][:60]
         if problem:
+            airplane = pages_shown(nodes, BLUETOOTH_AIRPLANE_PAGES)
+            if airplane:
+                problem = f"Settings showed {airplane[0]!r}, which disables the Enable switch"
             raise GateError(problem)
 
     def shell_bluetooth(self, want, frame=None):

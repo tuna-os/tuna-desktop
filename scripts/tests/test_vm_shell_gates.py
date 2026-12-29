@@ -904,16 +904,22 @@ class World:
             self.close_settings()
             self.bt_releases += 1
             left = ["hci0"] if "bt-not-released" in self.quirks else []
+            errors = ["modprobe -r mac80211_hwsim exited 1"] if "bt-cleanup-error" in self.quirks else []
             self.bt_adapter = False
-            return {"released": True, "adapters_left": left, "errors": []}
+            return {"released": True, "adapters_left": left, "errors": errors}
         assert sub == "read", sub
         return {"adapters": {"/org/bluez/hci0": self.bt_on or "bt-powered-stuck" in self.quirks},
                 "rfkill": [{"name": "hci0", "soft": not self.bt_on and "bt-rfkill-open" not in self.quirks,
                             "hard": False}]}
 
+    def bt_airplane(self):
+        """gsd-rfkill: with no other switch unblocked, Bluetooth off is Airplane
+        Mode, and Settings then makes its Enable switch insensitive."""
+        return "bt-only-rfkill" in self.quirks and self.bt_adapter and not self.bt_on
+
     def click_bt_switch(self):
         self.bt_clicks += 1
-        if "bt-switch-dead" not in self.quirks:
+        if "bt-switch-dead" not in self.quirks and not self.bt_airplane():
             self.bt_on = not self.bt_on
 
     def click_formats(self):
@@ -1176,7 +1182,10 @@ class World:
                 rows.append({**node("switch", "Enable", 15, BT_SWITCH_EXTENTS), "checked": on})
             else:
                 rows.append({**node("switch", "Power", 15, BT_SWITCH_EXTENTS), "checked": on})
-            if not on:
+            if self.bt_airplane():
+                rows.append(node("label", "Airplane Mode is On", 20))
+                rows.append(node("button", "Turn Off Airplane Mode", 20))
+            elif not on:
                 rows.append(node("label", "Bluetooth Turned Off" if shown else "No Bluetooth Found", 20))
         return [{**n, "toplevel": "Settings"} for n in rows]
 
@@ -3147,12 +3156,14 @@ class EndToEnd(unittest.TestCase):
                 ("bt-rfkill-open", "rfkill"),
                 ("bt-no-tile", "showed no Bluetooth tile"),
                 ("bt-shell-stale", "Bluetooth tile did not turn off"),
-                ("bt-not-released", "adapter was not removed")):
+                ("bt-only-rfkill", "'Airplane Mode is On'"),
+                ("bt-not-released", "adapter was not removed"),
+                ("bt-cleanup-error", "modprobe -r mac80211_hwsim exited 1")):
             with self.subTest(quirk):
                 world, result, evidence, dumps = self.settings_outcome("settings-bluetooth", quirk)
                 self.assertIs(result["passed"], False)
                 self.assertIn(message, result["detail"])
-                if quirk != "bt-not-released":
+                if quirk not in ("bt-not-released", "bt-cleanup-error"):
                     self.assertIn(message, evidence["failure"])
                     self.assertIn("settings-bluetooth-tree.json", dumps)
                 self.assertEqual(world.bt_releases, 1)
@@ -3160,8 +3171,15 @@ class EndToEnd(unittest.TestCase):
                 if quirk in ("bt-no-vhci", "bt-no-adapter"):
                     self.assertEqual(evidence["start"]["diagnostics"]["kernel"], ["hci"])
                     self.assertEqual(world.bt_clicks, 0)
+                if quirk == "bt-only-rfkill":
+                    self.assertEqual(world.bt_clicks, 1, "the dead switch is not clicked")
                 if quirk == "bt-switch-renamed":
                     self.assertIn("switch 'Power' checked", evidence["tree"]["open"])
+
+    def test_settings_bluetooth_keeps_the_first_failure_when_cleanup_fails_too(self):
+        _, result, _, _ = self.settings_outcome("settings-bluetooth", "bt-switch-dead", "bt-cleanup-error")
+        self.assertIn("Powered stayed [True]", result["detail"])
+        self.assertIn("modprobe -r mac80211_hwsim exited 1", result["detail"])
 
     def test_settled_settings_tree_requires_predicate_and_two_matching_reads(self):
         gate = shell.ShellGates(mock.Mock(), mock.Mock(), ".", lambda *_a, **_k: None, lambda *_a: b"")
