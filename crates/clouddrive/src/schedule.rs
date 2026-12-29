@@ -12,7 +12,8 @@ use crate::tree::RelPath;
 
 /// A sync reads and hashes every file of the drive, so the delay is this many
 /// times what the last one took: at most a twentieth of the time is spent on
-/// it.
+/// it. A sync of the files that the watch named is not such a sync, and does
+/// not wait for it: see [`Schedule::quiet_after`].
 const REST: u32 = 20;
 
 /// How long a drive waits after a sync has ended before it starts the next.
@@ -49,14 +50,26 @@ impl Schedule {
         delay.min(self.longest)
     }
 
-    /// How long after a sync the file watch may not start the next: the time
-    /// in proportion to what the sync took, or all of the `delay` if
-    /// something `failed`.
+    /// How long after a sync the file watch may not start a sync of the whole
+    /// drive: the time in proportion to what the sync took, or all of the
+    /// `delay` if something `failed`.
     pub(crate) fn rest(&self, delay: Duration, took: Duration, failed: bool) -> Duration {
         if failed {
             delay
         } else {
             took.saturating_mul(REST).min(delay)
+        }
+    }
+
+    /// How long after a sync the file watch may not start one of the files it
+    /// named, which costs only those files: none, unless something `failed`,
+    /// when it is all of the `delay`, so that a change does not make a drive
+    /// that cannot be reached try again at once.
+    pub(crate) fn quiet_after(&self, delay: Duration, failed: bool) -> Duration {
+        if failed {
+            delay
+        } else {
+            Duration::ZERO
         }
     }
 }
@@ -297,6 +310,13 @@ mod tests {
             60 * MINUTE
         );
         assert_eq!(schedule.rest(10 * MINUTE, second, true), 10 * MINUTE);
+    }
+
+    #[test]
+    fn the_watch_may_sync_the_files_it_named_at_once_unless_the_last_sync_failed() {
+        let schedule = Schedule::default();
+        assert_eq!(schedule.quiet_after(60 * MINUTE, false), Duration::ZERO);
+        assert_eq!(schedule.quiet_after(10 * MINUTE, true), 10 * MINUTE);
     }
 
     #[test]
