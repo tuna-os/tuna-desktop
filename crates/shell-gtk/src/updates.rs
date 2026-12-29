@@ -17,7 +17,10 @@
 //!   installation (user and system), apps and runtimes counted apart;
 //! - `image`: on an image-based system (`/run/ostree-booted`), `bootc
 //!   status --json`, else `rpm-ostree status --json`: a staged deployment
-//!   (restart to finish) or a cached update the system found.
+//!   (restart to finish) or a cached update the system found. On composefs
+//!   there is no `/run/ostree-booted` and `bootc status` needs root, so the
+//!   system publishes that JSON as `/run/tuna-update/bootc-status.json`
+//!   (Ohio's update service does).
 //!
 //! Checks run off the main thread: the first a minute after start, then
 //! every `check-interval` minutes, again soon after a Flatpak transaction
@@ -176,7 +179,7 @@ impl Source {
     pub fn present(self, ostree_booted: &Path) -> bool {
         match self {
             Source::Flatpak => true,
-            Source::Image => ostree_booted.exists(),
+            Source::Image => ostree_booted.exists() || published(ostree_booted).exists(),
         }
     }
 
@@ -190,6 +193,10 @@ impl Source {
                 let image = run(&["bootc", "status", "--json"])
                     .and_then(|out| parse_bootc(&out))
                     .or_else(|| {
+                        let file = published(Path::new("/run/ostree-booted"));
+                        parse_bootc(&std::fs::read_to_string(file).ok()?)
+                    })
+                    .or_else(|| {
                         run(&["rpm-ostree", "status", "--json"])
                             .and_then(|out| parse_rpm_ostree(&out))
                     })
@@ -201,6 +208,12 @@ impl Source {
             }
         }
     }
+}
+
+/// Where a privileged service leaves `bootc status --json`, beside
+/// `ostree_booted` in `/run`.
+fn published(ostree_booted: &Path) -> PathBuf {
+    ostree_booted.with_file_name("tuna-update/bootc-status.json")
 }
 
 /// `argv`'s stdout when it exits 0.
@@ -317,6 +330,17 @@ mod tests {
                 image: Image::Available
             }
         );
+    }
+
+    #[test]
+    fn a_published_bootc_status_is_enough_for_the_image_source() {
+        let dir = std::env::temp_dir().join(format!("tuna-published-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tuna-update")).unwrap();
+        let booted = dir.join("ostree-booted");
+        assert!(!Source::Image.present(&booted));
+        std::fs::write(published(&booted), "{}").unwrap();
+        assert!(Source::Image.present(&booted));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
