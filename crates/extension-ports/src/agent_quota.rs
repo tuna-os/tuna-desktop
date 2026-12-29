@@ -610,8 +610,14 @@ fn unix_now() -> i64 {
 
 /// Without a target nothing is due, so only the settings are looked at again.
 fn wait_for_events(target_is_set: bool, until_poll: Duration) -> Duration {
-    let until_poll = if target_is_set { until_poll } else { SETTINGS_CHECK };
-    SETTINGS_CHECK.min(until_poll).max(Duration::from_millis(100))
+    let until_poll = if target_is_set {
+        until_poll
+    } else {
+        SETTINGS_CHECK
+    };
+    SETTINGS_CHECK
+        .min(until_poll)
+        .max(Duration::from_millis(100))
 }
 
 /// The poller: reads the settings, fetches, publishes, all off the
@@ -654,7 +660,10 @@ fn worker(sender: Sender, rx: mpsc::Receiver<Event>, mut config: impl FnMut() ->
             }
             shown = request;
         }
-        let wait = wait_for_events(target_is_set, next_poll.saturating_duration_since(Instant::now()));
+        let wait = wait_for_events(
+            target_is_set,
+            next_poll.saturating_duration_since(Instant::now()),
+        );
         match rx.recv_timeout(wait) {
             Ok(Event::MenuItem { item, .. }) if item == REFRESH => next_poll = Instant::now(),
             Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
