@@ -587,7 +587,8 @@ class Failures(unittest.TestCase):
             'if gone "$pid"; then found=gone; else found=alive; fi\nkill "$pid"; pass G-X "$found"')
         self.assertEqual((status, assertions), (0, "G-X pass alive\n"), err)
 
-    def mouse_review(self, gamma=None, activities=None, panel_rect=None):
+    def mouse_review(self, gamma=None, activities=None, panel_rect=None, speaks_when=("true",),
+                     shell_child="777", showing=True, gsettings_set=0, reads_back="false"):
         """Run G-ORCA-SPEECH-MOUSE-REVIEW with scripted CSTATE, a11y dump and Orca."""
         start = self.PROOF.index("# ---- G-ORCA-SPEECH-MOUSE-REVIEW")
         block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
@@ -602,7 +603,7 @@ class Failures(unittest.TestCase):
         })
         tree_doc = json.dumps([
             {"role": "frame", "name": "Top Bar", "showing": True, "bounds": [0, 0, 1280, 32]},
-            {"role": "toggle button", "name": "Activities", "showing": True, "bounds": [4, 2, 60, 28]},
+            {"role": "toggle button", "name": "Activities", "showing": showing, "bounds": [4, 2, 60, 28]},
         ])
         setup = (
             'ROOT="$ARTIFACTS/root"\n'
@@ -615,15 +616,18 @@ class Failures(unittest.TestCase):
             f'open(sys.argv[2], "w", encoding="utf-8").write({tree_doc!r})\n'
             'PYDUMP\n'
             'COMPOSITOR_PID=555; WID=999\n'
-            'pgrep() { echo 777; }\n'
+            f'pgrep() {{ echo {shell_child}; }}\n'
             'gsettings() {\n'
             '  echo "gsettings:$*" >>"$ARTIFACTS/actions.log"\n'
+            f'  [ "$1" != get ] || {{ echo {reads_back}; return 0; }}\n'
+            f'  [ {gsettings_set} = 0 ] || return 1\n'
             '  [ "$1" = set ] && [ "$2" = "org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/" ] && '
             '[ "$3" = enabled ] && echo "$4" >"$ARTIFACTS/mr-enabled"\n'
             '}\n'
             'xdotool() {\n'
             '  echo "xdotool:$*" >>"$ARTIFACTS/actions.log"\n'
-            '  [ "$(cat "$ARTIFACTS/mr-enabled" 2>/dev/null || true)" = true ] || return 0\n'
+            '  state="$(cat "$ARTIFACTS/mr-enabled" 2>/dev/null || echo unset)"\n'
+            f'  case " {" ".join(speaks_when)} " in *" $state "*) ;; *) return 0 ;; esac\n'
             f'  if [ "$4" = 640 ] && [ "$5" = 416 ]; then printf "%s\\n" {" ".join(map(repr, gamma_lines))} >>"$SPOKEN"; fi\n'
             f'  if [ "$4" = {panel[0] + 34} ] && [ "$5" = {panel[1] + 16} ]; then printf "%s\\n" {" ".join(map(repr, act_lines))} >>"$SPOKEN"; fi\n'
             '}\n'
@@ -643,15 +647,42 @@ class Failures(unittest.TestCase):
         self.assertEqual((status, assertions.splitlines()), (
             0,
             ["G-ORCA-SPEECH-MOUSE-REVIEW pass mouse review read Gamma ('Gamma button', 'button.') "
-             "and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator"],
+             "and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator, "
+             "and the same moves with mouse review off spoke neither"],
         ), err)
+        park = "xdotool:mousemove --window 999 10 400"
+        moves = ["xdotool:mousemove --window 999 640 416", "xdotool:mousemove --window 999 134 36"]
+        setting = "org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled"
+        # The same moves with mouse review off, before and after, are the controls.
         self.assertEqual(actions, [
-            "xdotool:mousemove --window 999 10 400",
-            "gsettings:set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled true",
-            "xdotool:mousemove --window 999 640 416",
-            "xdotool:mousemove --window 999 134 36",
-            "gsettings:set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled false",
+            park, *moves, park,
+            f"gsettings:set {setting} true", *moves,
+            f"gsettings:set {setting} false", f"gsettings:get {setting}",
+            park, *moves,
         ])
+        for mark in ("mouse-off-before", "mouse-off-after"):
+            self.assertIn(f"=== {mark}\n", self.spoken)
+
+    def test_the_mouse_review_gate_fails_if_a_target_is_spoken_with_mouse_review_off(self):
+        for speaks_when, step in ((("unset", "true"), "before"), (("true", "false"), "after")):
+            with self.subTest(step=step):
+                status, _, assertions, _ = self.mouse_review(speaks_when=speaks_when)
+                self.assertEqual(status, 1)
+                self.assertTrue(assertions.startswith(
+                    f"G-ORCA-SPEECH-MOUSE-REVIEW fail Orca spoke with mouse review off {step}"), assertions)
+                self.assertEqual(len(assertions.splitlines()), 1)
+
+    def test_the_mouse_review_gate_names_what_is_missing(self):
+        for kwargs, reason in (
+                ({"shell_child": ""}, "no tuna-shell-gtk child"),
+                ({"showing": False}, "Activities has no showing bounds"),
+                ({"gsettings_set": 1}, "failed to enable Orca mouse review"),
+                ({"reads_back": "true"}, "mouse review still reads 'true'")):
+            with self.subTest(kwargs):
+                status, _, assertions, _ = self.mouse_review(**kwargs)
+                self.assertEqual(status, 1)
+                self.assertTrue(assertions.startswith("G-ORCA-SPEECH-MOUSE-REVIEW fail "), assertions)
+                self.assertIn(reason, assertions)
 
     def test_the_mouse_review_gate_requires_each_spoken_line(self):
         for kwargs, missing in (

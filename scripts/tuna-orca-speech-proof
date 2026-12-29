@@ -83,7 +83,8 @@
 #   G-ORCA-SPEECH-MOUSE-REVIEW with Orca mouse review enabled, moving the
 #                         pointer onto Gamma's button and onto the separate
 #                         tuna-shell-gtk top bar's Activities button speaks
-#                         each target
+#                         each target; the same moves with mouse review off,
+#                         before and after, speak neither
 # The top bar, search, window previews, app grid tiles, quick settings,
 # Alt+Tab and notification gates were compared with a recorded GNOME 51 Orca
 # session (gnome-shell 51.2, Orca 51.2, gnome-orca-reference run
@@ -1034,6 +1035,20 @@ activities_xy="$(jq -er --argjson px "$panel_x" --argjson py "$panel_y" \
 read -r activities_x activities_y <<EOF_ACTIVITIES
 $activities_xy
 EOF_ACTIVITIES
+# mouse_silent WHEN: the negative control. The same two moves with mouse
+# review off speak neither target, so the speech below is mouse review's.
+mouse_silent() {
+    xdotool mousemove --window "$WID" 10 400
+    sleep 1
+    mark "mouse-off-$1"
+    xdotool mousemove --window "$WID" "$gamma_x" "$gamma_y"
+    sleep 3
+    xdotool mousemove --window "$WID" "$activities_x" "$activities_y"
+    sleep 3
+    "$PY" "$LIB" never "$SPOKEN" "mouse-off-$1" "Gamma button" "Activities" 2>"$ARTIFACTS/mouse-silent.txt" ||
+        fail G-ORCA-SPEECH-MOUSE-REVIEW "Orca spoke with mouse review off $1 the gate: $(tr '\n' ' ' <"$ARTIFACTS/mouse-silent.txt")"
+}
+mouse_silent before
 xdotool mousemove --window "$WID" 10 400
 sleep 0.5
 gsettings set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled true ||
@@ -1048,8 +1063,12 @@ xdotool mousemove --window "$WID" "$activities_x" "$activities_y"
 said G-ORCA-SPEECH-MOUSE-REVIEW mouse-activities "Activities" "toggle button not pressed."
 gsettings set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled false ||
     fail G-ORCA-SPEECH-MOUSE-REVIEW "failed to reset Orca mouse review"
+mouse_review_enabled="$(gsettings get org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled || true)"
+[ "$mouse_review_enabled" = false ] ||
+    fail G-ORCA-SPEECH-MOUSE-REVIEW "mouse review still reads '$mouse_review_enabled' after the reset"
 sleep 1
-pass G-ORCA-SPEECH-MOUSE-REVIEW "mouse review read Gamma ('Gamma button', 'button.') and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator"
+mouse_silent after
+pass G-ORCA-SPEECH-MOUSE-REVIEW "mouse review read Gamma ('Gamma button', 'button.') and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator, and the same moves with mouse review off spoke neither"
 
 # ---- G-ORCA-SPEECH-TOGGLE (off)
 step toggle-off super+alt+s
