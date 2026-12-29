@@ -586,8 +586,8 @@ successful runs, and how often it failed. `report.json` has it for every event.
 The script only reads the API. By default it
 compares the 7 days on each side of 2026-12-22T05:22:51Z, when uploads of
 already-compressed files stopped being compressed again
-([#2103](https://github.com/tuna-os/tuna-desktop/issues/2103)). Until the
-second window ends (2026-12-29T05:22:51Z) the report is labelled `PARTIAL`.
+([#2103](https://github.com/tuna-os/tuna-desktop/issues/2103)). The second
+window ended 2026-12-29T05:22:51Z; the result is recorded below.
 
 [`ci-evidence-measure.yml`](../.github/workflows/ci-evidence-measure.yml) runs
 it on demand, from the default branch only. The report goes to the run summary
@@ -645,6 +645,78 @@ cancelled share of runs fell (24.9% → 16.5%); on pull requests it fell on both
 counts. The windows also differ in other changes, so this is not attributed to
 #2509 alone.
 
+Measured 2026-12-29 for [#2102](https://github.com/tuna-os/tuna-desktop/issues/2102),
+the two jobs that polled for `check`, from `ci-evidence-measure` run 52529931811
+(split 2026-12-22T08:25:36Z, the
+[#2239](https://github.com/tuna-os/tuna-desktop/pull/2239) merge; 7-day
+windows, not partial; 200 of 1343 runs sampled before and 200 of 4510 after,
+for `pull_request` 110 of 763 and 112 of 2263). Job figures are estimates
+(`est.`) or lower bounds (`≥`) from the sample; failure and cancel counts cover
+every run. Before → after:
+
+| Measure | Overall | `pull_request` |
+| --- | --- | --- |
+| Job-minutes per day | 33,320.6 est. → 40,173.9 est. (+20.6%) | 25,477.6 est. → 21,257.8 est. (-16.6%) |
+| Job-minutes per run (mean) | 173.7 → 62.4 (-64.1%) | 233.7 → 65.8 (-71.9%) |
+| Jobs per run (mean) | 17.5 → 11.2 | 24.1 → 13.6 |
+| Peak concurrent job slots | ≥ 38 → ≥ 24 | ≥ 38 → ≥ 24 |
+| Queue wait p50 / p90, min | 0.1 / 19.0 → 0.1 / 7.3 | 0.1 / 20.9 → 0.1 / 8.2 |
+| Wall critical path, median / p90, min | 38.6 / 101.2 → 14.8 / 54.0 | 48.9 / 102.7 → 15.6 / 54.2 |
+| Failure rate (of decided runs) | 48.6% (506 of 1041) → 21.4% (776 of 3628) | 64.5% (376 of 583) → 21.7% (431 of 1982) |
+| Cancelled runs | 299 → 882 (of 1343 and 4510 runs) | 177 → 281 (of 763 and 2263 runs) |
+
+Successful job durations over all events, median / p90 min (n is the runs
+timed):
+
+| Job | Before | After |
+| --- | --- | --- |
+| `check` | 16.0 / 19.4 (155) | 12.3 / 14.7 (165) |
+| `desktop-proofs` | 20.9 / 26.5 (77) | 5.3 / 23.2 (9) |
+| `grid-cancel-comparison` | no such job | 9.6 / 16.0 (5) |
+| `gtk-shell` | 4.5 / 92.2 (40) | 9.0 / 9.0 (1) |
+
+Job-minutes per day rose overall because there were more than three times as
+many runs; per run they fell. The `gtk-shell` figure after the split is a
+single successful run, so it says little: `gtk-shell` failed 42 of 82 decided
+executions before and 6 of 7 after. The windows also span other CI
+changes, so none of these differences is attributed to #2239 alone.
+
+Measured 2026-12-29, from `ci-evidence-measure` run 52529004180 (split
+2026-12-22T05:22:51Z, the #2103 compression change; 7-day windows, 200 of 1259
+runs sampled before and 200 of 4563 after, so job figures are estimates or lower
+bounds as marked; failure and cancel counts cover every run). Before → after:
+
+| Measure | Overall | `pull_request` |
+| --- | --- | --- |
+| Job-minutes per run (mean) | 174.1 → 80.4 (-53.8%) | 236.4 → 69.6 (-70.6%) |
+| Job-minutes per day (est.) | 31,318.6 → 52,391.9 (+67.3%) | 24,008.1 → 22,838.1 (-4.9%) |
+| Jobs per run (mean) | 16.9 → 11.8 | 23.4 → 13.6 |
+| Failure rate (of decided runs) | 48.4% → 22.0% | 62.3% → 23.0% |
+| Cancelled runs | 264 → 903 (of 1259 and 4563 runs) | 157 → 294 (of 711 and 2298 runs) |
+| Queue wait p50 / p90, min | 0.1 / 24.4 → 0.1 / 11.2 | 0.1 / 27.4 → 0.2 / 14.4 |
+| Wall time median / p90, min | 38.0 / 108.2 → 15.6 / 54.6 | 52.5 / 108.2 → 16.9 / 53.5 |
+| Peak concurrent jobs (lower bound) | ≥ 38 → ≥ 40 | ≥ 38 → ≥ 22 |
+| Upload wall time per run, median / p90, s | 57.0 / 173.0 → 6.0 / 101.0 (median -89.5%) | 107.0 / 141.0 → 7.0 / 64.0 (median -93.5%) |
+| Upload wall time, hosted runners, s | 57.0 / 161.0 → 6.0 / 101.0 | 107.0 / 141.0 → 7.0 / 64.0 |
+| Upload wall time, self-hosted runners, s | 249.0 / 249.0 (1 run) → no uploading runs | no uploading runs in either window |
+
+Other CI changes, such as #2236, #2311 and #2509, landed in the after window, so
+these figures are not from `compression-level: 0` alone. Events other than
+`pull_request`, `merge_group` and `push` got slower to upload (median 311.0 →
+405.0 s, 3 and 11 uploading runs sampled).
+
+The slowest upload steps of the after window, slowest single upload (median of
+that step) in seconds, with the before window's in parentheses:
+
+- `gtk-shell-shard (5)`: 113 (before 85), median 1.0 (2.0).
+- `native-core-apps-image`: 58 (34), median 14.5 (10.0).
+- `gtk-shell`: 37 (117), median 13.5 (2.0), over 32 uploads (386).
+- `marlin-vm`, "Retain the qualified native product data": 36 (20), one upload
+  (two).
+- `drm-smoke`: 29 (28), median 21.0 (21.0).
+- `gtk-shell-shard (1)`: 28 (25), median 2.0 (2.0).
+- `visual-capture / build`: 26 (25), median 26.0 (22.5).
+
 `GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
 here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).
 Figures from a sample are marked as estimates or lower bounds.
@@ -658,8 +730,16 @@ What is uploaded today:
   the `gtk-shell` evidence into the `gtk-shell-binaries` upload.
 - Push, schedule, dispatch and failed runs still upload the bulk evidence.
 
-Whether those remaining uploads need stripping, or a move to ORAS, is decided
-from the measured upload times.
+`ci-prepare-artifacts` also cuts each `nested.log` over 64 MiB to its last
+64 MiB.
+
+Decision for part (b) of #2103, from run 52529004180 above: no ORAS push and no
+further stripping of push, schedule, dispatch or failure evidence is needed now.
+The overall median upload wall time fell 89.5% (57.0 s to 6.0 s, p90 173.0 s to
+101.0 s), the pull-request median 93.5% (107.0 s to 7.0 s, p90 141.0 s to
+64.0 s), and no self-hosted run in the after sample uploaded anything. Revisit
+only if self-hosted runs show an upload bottleneck when `CI_RUNNERS=karnataka`
+is enabled.
 
 ## Security model
 
@@ -1254,7 +1334,10 @@ on every push. The repository variable `CI_PROOF_LANES_AT` moves them:
 | `main` | `check` + `gtk-shell-smoke` | `check` + `gtk-shell-smoke` | every lane |
 
 A push to `main` runs every lane at most once in 3 hours; the nightly covers the
-rest.
+rest. The repository variable `CI_PUSH_BATTERY_WINDOW_HOURS` changes that
+window: a whole number of hours up to 999, where `0` runs every lane on every
+push. Unset, or any other value, means 3. Delete the variable to return to the
+default; no workflow change is needed.
 
 Drafts and lower pull requests in a stack run `check` alone in both modes.
 
@@ -1277,7 +1360,7 @@ return to per-push proof lanes; no workflow change is needed.
 `main` is in use since 2026-12-22. No ruleset requires `proof-lanes`, so in the
 merge group a red lane did not stop a merge, but each group held about 30 jobs
 on the shared runners. What it costs: a broken lane shows on `main` up to 3
-hours later, and the run covers several merges. If `proof-lanes` becomes a
+hours (the window above) later, and the run covers several merges. If `proof-lanes` becomes a
 required check, set the variable back to `merge_group` first.
 
 Turn it on with `gh variable set CI_PROOF_LANES_AT --body main` (or

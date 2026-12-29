@@ -386,8 +386,9 @@ format. Architecture decisions are recorded there, not in other documents.
   `DrmCompositor`. Accepted for the first slice; the commit is not built.
 - [0030](adr/0030-remote-assistance-control.md) — remote help control: a
   second consent, then keys and pointer through the RemoteDesktop portal.
-  Accepted on the maintainer's behalf, not an independent audit; only step 1
-  (the control and input messages in `crates/assisted`) is built.
+  Accepted on the maintainer's behalf, not an independent audit; steps 1 and
+  2a (the messages and the control consent) are built, and no input is
+  delivered.
 - [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
   shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 
