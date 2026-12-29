@@ -91,6 +91,8 @@ STATE_EMBLEMS = {
 }
 # The files that are kept to have their emblems refreshed.
 MAX_TRACKED = 10_000
+# The GetState calls made at once; each may read and hash a whole file.
+MAX_QUERIES = 4
 
 # Fixed texts without markup characters: a server may read a body as markup.
 MESSAGES = {
@@ -409,6 +411,7 @@ class CloudDrive:
         self.owner = None
         self.roots = ()
         self.folders = ()  # (name, root) of each, for the menu
+        self.listed = False  # whether the roots are those of this service
         self.locations = ()  # the GVfs URI of each drive's account
         self.subscriptions = ()
         self.emblems = None  # told of changed folders and states
@@ -466,7 +469,10 @@ class CloudDrive:
             before = self.roots
             self.folders = tuple((name, root) for name, root in folders)
             self.roots = tuple(root for _name, root in folders)
+            self.listed = True
             self.folders_changed(before)
+            if self.emblems is not None:
+                self.emblems.prune()
 
         self.call("ListFolders", None, "(a(ss))", LIST_TIMEOUT, listed)
 
@@ -481,14 +487,15 @@ class CloudDrive:
         before = self.roots
         self.subscriptions, self.owner = (), None
         self.roots, self.folders, self.locations = (), (), ()
+        self.listed = False
         self.folders_changed(before)
 
     def vanished(self, _connection, _name):
         self.forget()
 
-    def call(self, method, params, reply, timeout, done, cancellable=None):
+    def call(self, method, params, reply, timeout, done):
         self.connection.call(NAME, PATH, INTERFACE, method, params, GLib.VariantType(reply),
-                             Gio.DBusCallFlags.NO_AUTO_START, timeout, cancellable, done)
+                             Gio.DBusCallFlags.NO_AUTO_START, timeout, None, done)
 
     def use_address(self, path, use, summary, method="GetWebUrl"):
         """Ask method for the web address of path, a local path or a location's
@@ -616,73 +623,94 @@ CLOUD = CloudDrive()
 # --- emblems ----------------------------------------------------------------
 
 
-class Query:
-    """One GetState that is waited for."""
-
-    def __init__(self):
-        self.cancellable = Gio.Cancellable()
-        self.cancelled = False
-
-    def cancel(self):
-        self.cancelled = True
-        self.cancellable.cancel()
-
-
 class Emblems:
-    """The emblems of the local files that Files has shown."""
+    """The emblems of the local files that Files has shown.
+
+    Files is not made to wait: an emblem is added when its answer is in. So
+    nothing cancels a query for us, and only the newest one of a path counts.
+    """
 
     def __init__(self, cloud):
         self.cloud = cloud
         self.tracked = OrderedDict()  # path: Nautilus.FileInfo, the latest last
+        self.waiting = OrderedDict()  # path: Nautilus.FileInfo, not yet asked
+        self.asked = {}  # path: (token, Nautilus.FileInfo) of the call that counts
+        self.calls = 0  # GetState calls not yet answered, outdated ones too
         cloud.emblems = self
 
-    def query(self, file_info, done):
-        """Ask for the state of file_info and add its emblem. Returns None if
-        there is nothing to wait for, else a Query, and calls done() when the
-        answer is in, unless it was cancelled. Failures are silent: a file that
-        the drive does not know is one."""
+    def update(self, file_info):
+        """Add the emblem of file_info, now or later. Failures are silent: a
+        file that the drive does not know is one."""
         path = cloud_path(file_info)
         if path is None:
-            return None
-        # Also outside the folders: they may not be listed yet.
-        self.tracked[path] = file_info
-        self.tracked.move_to_end(path)
-        while len(self.tracked) > MAX_TRACKED:
-            self.tracked.popitem(last=False)
-        cloud, owner = self.cloud, self.cloud.owner
-        if not any(is_below(root, path) for root in cloud.roots) or not is_local_file(path):
-            return None
+            return
+        self.drop(path)
+        inside = any(is_below(root, path) for root in self.cloud.roots)
+        # Before the folders are listed, any file may turn out to be in one.
+        if inside or not self.cloud.listed:
+            self.tracked[path] = file_info
+            self.tracked.move_to_end(path)
+            while len(self.tracked) > MAX_TRACKED:
+                self.tracked.popitem(last=False)
+        if inside and is_local_file(path):
+            self.waiting[path] = file_info
+            self.ask()
+
+    def drop(self, path):
+        """Forget the query for path. Returns its Nautilus.FileInfo, or None."""
+        waiting = self.waiting.pop(path, None)
+        asked = self.asked.pop(path, None)
+        return asked[1] if asked is not None else waiting
+
+    def ask(self):
+        """Start waiting queries, at most MAX_QUERIES at a time. The newest
+        first: it is the most likely to be on screen."""
+        while self.waiting and self.calls < MAX_QUERIES:
+            self.get_state(*self.waiting.popitem())
+
+    def get_state(self, path, file_info):
+        token, owner = object(), self.cloud.owner
 
         def answered(connection, result):
-            if query.cancelled:
-                return
-            try:
-                state, = connection.call_finish(result).unpack()
-                if cloud.owner == owner and state in STATE_EMBLEMS:
-                    file_info.add_emblem(STATE_EMBLEMS[state])
-            except Exception:  # no emblem
-                pass
-            done()
+            self.calls -= 1
+            if self.asked.get(path, (None,))[0] is token:
+                del self.asked[path]
+                try:
+                    state, = connection.call_finish(result).unpack()
+                    # A renamed file keeps its Nautilus.FileInfo.
+                    if (self.cloud.owner == owner and state in STATE_EMBLEMS
+                            and cloud_path(file_info) == path):
+                        file_info.add_emblem(STATE_EMBLEMS[state])
+                except Exception:  # no emblem
+                    pass
+            self.ask()
 
         try:
-            query = Query()
-            cloud.call("GetState", GLib.Variant("(s)", (path,)), "(s)", STATE_TIMEOUT,
-                       answered, query.cancellable)
-        except Exception:
-            return None
-        return query
+            self.cloud.call("GetState", GLib.Variant("(s)", (path,)), "(s)", STATE_TIMEOUT,
+                            answered)
+        except Exception:  # no emblem
+            return
+        self.calls += 1
+        self.asked[path] = token, file_info
 
     def changed(self, path):
         """Have Files ask again about path."""
-        file_info = self.tracked.get(path)
+        file_info = self.drop(path)
+        file_info = self.tracked.get(path, file_info)
         if file_info is not None:
             file_info.invalidate_extension_info()
 
     def refresh(self, roots):
         """Have Files ask again about the files below roots."""
-        for path in list(self.tracked):
+        for path in {*self.tracked, *self.waiting, *self.asked}:
             if any(is_below(root, path) for root in roots):
                 self.changed(path)
+
+    def prune(self):
+        """The folders are listed: stop keeping the files outside them."""
+        for path in list(self.tracked):
+            if not any(is_below(root, path) for root in self.cloud.roots):
+                del self.tracked[path]
 
 
 EMBLEMS = Emblems(CLOUD)
@@ -1025,29 +1053,16 @@ if Nautilus is not None:
 
         def __init__(self):
             super().__init__()
-            self.queries = {}  # handle: Query
             try:
                 CLOUD.watch()
             except Exception:  # no emblems, but Files still works
                 print("tuna-clouddrive: cannot watch the session bus", file=sys.stderr)
 
-        def update_file_info_full(self, provider, handle, closure, file):
-            def done():
-                self.queries.pop(handle, None)
-                Nautilus.InfoProvider.update_complete_invoke(
-                    closure, provider, handle, Nautilus.OperationResult.COMPLETE)
-
+        def update_file_info(self, file):
+            # Always COMPLETE: nautilus-python cannot set the handle that
+            # Nautilus needs for an update that completes later.
             try:
-                query = EMBLEMS.query(file, done)
+                EMBLEMS.update(file)
             except Exception:  # never break the file list
                 print("tuna-clouddrive: cannot add an emblem", file=sys.stderr)
-                query = None
-            if query is None:
-                return Nautilus.OperationResult.COMPLETE
-            self.queries[handle] = query
-            return Nautilus.OperationResult.IN_PROGRESS
-
-        def cancel_update(self, _provider, handle):
-            query = self.queries.pop(handle, None)
-            if query is not None:
-                query.cancel()
+            return Nautilus.OperationResult.COMPLETE

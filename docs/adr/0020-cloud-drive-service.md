@@ -626,10 +626,15 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
 **Files emblems (slice 4).** The same plugin adds a `Nautilus.InfoProvider` that
 shows the sync state of each file (`G-CLOUDDRIVE-FILES-EMBLEMS`).
 
+- It tells Files at once that it is done, and adds the emblem when the answer
+  arrives: nautilus-python cannot set the handle that Nautilus needs for an
+  update that completes later.
 - It asks `GetState`, without blocking and for at most 10 seconds, only about a
-  local regular file strictly below a root from `ListFolders`. Anything else is
-  complete at once with no call: other paths, folders, symlinks and addresses
-  that are not `file:`.
+  local regular file strictly below a root from `ListFolders`. Other paths,
+  folders, symlinks and addresses that are not `file:` get no call.
+- At most four calls run at once; the other files wait, the newest first. Only
+  the answer to the newest query for a file counts, so a late one adds no
+  emblem.
 - `synced` is `object-select-symbolic`, `syncing` `view-refresh-symbolic`,
   `online-only` `weather-overcast-symbolic`, `web-only` `web-browser-symbolic`
   and `error` `dialog-warning-symbolic`. A file that the drive does not know,
@@ -641,9 +646,11 @@ shows the sync state of each file (`G-CLOUDDRIVE-FILES-EMBLEMS`).
   `StatusChanged`; an account change that leaves the status as it was is
   noticed at the next one.
 - Limits: only the last 10,000 files that Files asked about are refreshed.
-  `GetState` reads and hashes a downloaded file, and Files waits for one answer
-  before it asks about the next, so emblems in a large folder appear slowly. A
-  file on a drive's GVfs location has none. This has **not been tried inside a
+  Once the folders are listed, files outside them are not kept, so those already
+  shown when a new folder appears get an emblem only when Files asks again.
+  `GetState` reads and hashes a downloaded file, so emblems in a large folder
+  appear slowly, and Files cannot cancel the queries of a folder that it has
+  left. A file on a drive's GVfs location has none. This has **not been tried inside a
   running Nautilus**, so how the emblems look and refresh there is unconfirmed.
 
 **Version history (#1979).** `ListVersions` lists the earlier versions of a file,

@@ -60,11 +60,14 @@ class LocalFile:
 
 
 def emblems_of(plugin, info):
-    info.emblems, info.stale = [], False
-    done = []
-    if plugin.EMBLEMS.query(info, lambda: done.append(True)) is not None:
-        wait_until(lambda: done)
-    return list(info.emblems)
+    """Asks as Files does: again, when the answer came with a change."""
+    for _attempt in range(10):
+        info.emblems, info.stale = [], False
+        plugin.EMBLEMS.update(info)
+        wait_until(lambda: not plugin.EMBLEMS.calls)
+        if not info.stale:
+            return list(info.emblems)
+    sys.exit("files_emblems.py: the state does not settle")
 
 
 def main():
@@ -81,16 +84,10 @@ def main():
         connection.call_finish(result)
         finished.append(True)
 
+    info.stale = False
     plugin.CLOUD.call("Pin", GLib.Variant("(s)", (pin,)), "()", DEADLINE * 1000, pinned)
     wait_until(lambda: finished and info.stale)
-    after = []
-
-    def settled():
-        after[:] = emblems_of(plugin, info)
-        return not info.stale
-
-    wait_until(settled)
-    print(json.dumps({"before": before, "after": after}))
+    print(json.dumps({"before": before, "after": emblems_of(plugin, info)}))
 
 
 if __name__ == "__main__":
