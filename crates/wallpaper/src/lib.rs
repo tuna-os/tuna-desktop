@@ -295,6 +295,9 @@ fn decode_jxl(bytes: &[u8]) -> Option<(image::DynamicImage, [u32; 2])> {
     jxl.request_color_encoding(jxl_oxide::EnumColourEncoding::srgb(
         jxl_oxide::RenderingIntent::Relative,
     ));
+    if let Some(converted) = jxl.render_frame_rgb8(0).ok()? {
+        return fit_retained(dynamic_image_from_rgb8(converted)?);
+    }
     let render = jxl.render_frame(0).ok()?;
     let mut stream = render.stream();
     let (w, h, c) = (stream.width(), stream.height(), stream.channels());
@@ -316,6 +319,18 @@ fn decode_jxl(bytes: &[u8]) -> Option<(image::DynamicImage, [u32; 2])> {
         _ => None,
     }?;
     fit_retained(image)
+}
+
+fn dynamic_image_from_rgb8(image: jxl_oxide::Rgb8Image) -> Option<image::DynamicImage> {
+    let (w, h) = (
+        u32::try_from(image.width).ok()?,
+        u32::try_from(image.height).ok()?,
+    );
+    match image.channels {
+        3 => image::RgbImage::from_raw(w, h, image.pixels).map(image::DynamicImage::ImageRgb8),
+        4 => image::RgbaImage::from_raw(w, h, image.pixels).map(image::DynamicImage::ImageRgba8),
+        _ => None,
+    }
 }
 
 /// JPEG XL signatures: the bare codestream, or the ISO BMFF container.
