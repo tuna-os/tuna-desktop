@@ -71,3 +71,27 @@ else
     cat "$art/daemon.log" >&2
     exit 1
 fi
+
+# ListVoices, against the real Spiel speaker: a stub `spiel` on PATH stands in for libspiel's.
+kill "$daemon" && wait "$daemon" 2>/dev/null || true
+mkdir -p "$art/bin"
+cat > "$art/bin/spiel" <<'STUB'
+#!/bin/sh
+echo 'NAME                      LANGUAGES  IDENTIFIER PROVIDER'
+echo 'English (America)         en-us      gmw/en-US  org.espeak.Speech.Provider'
+STUB
+chmod +x "$art/bin/spiel"
+env -u TUNA_READ_ALOUD_RECORD PATH="$art/bin:$PATH" "$TUNA_READ_ALOUD_BINARY" daemon > "$art/voices.log" 2>&1 &
+daemon=$!
+gdbus wait --session --timeout 10 org.tuna.ReadAloud
+voices=$(gdbus call --session --dest org.tuna.ReadAloud --object-path /org/tuna/ReadAloud \
+    --method org.tuna.ReadAloud.ListVoices)
+echo "--- voices: $voices"
+if [ "$voices" = "([('org.espeak.Speech.Provider', 'gmw/en-US', 'English (America)')],)" ]; then
+    echo "G-READ-ALOUD-LIST-VOICES pass org.tuna.ReadAloud ListVoices returns each installed Spiel voice's provider, identifier and name over the session bus" >> "$art/assertions.txt"
+    echo "G-READ-ALOUD-LIST-VOICES pass"
+else
+    echo "read-aloud-proof list-voices FAIL" >&2
+    cat "$art/voices.log" >&2
+    exit 1
+fi

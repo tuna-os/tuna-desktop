@@ -55,6 +55,7 @@ pub fn arguments(utterance: &Utterance, provider: Option<&str>) -> Vec<String> {
 }
 
 impl SpielSpeaker {
+    /// Lists the installed voices; there may be none.
     pub async fn connect() -> Result<SpielSpeaker, String> {
         let listing = gio::Subprocess::newv(
             &[PROGRAM.as_ref(), "--list-voices".as_ref()],
@@ -66,12 +67,8 @@ impl SpielSpeaker {
         .map_err(|e| e.to_string())?
         .0
         .unwrap_or_default();
-        let voices = parse_voices(&listing);
-        if voices.is_empty() {
-            return Err("no Spiel voices are installed".into());
-        }
         Ok(SpielSpeaker {
-            voices,
+            voices: parse_voices(&listing),
             current: RefCell::new(None),
             generation: Rc::default(),
             finished: Rc::default(),
@@ -88,6 +85,10 @@ impl SpielSpeaker {
 impl Speaker for SpielSpeaker {
     fn voices(&self) -> Vec<Voice> {
         self.voices.clone()
+    }
+
+    fn can_speak(&self) -> bool {
+        !self.voices.is_empty()
     }
 
     fn speak(&self, utterance: &Utterance) {
