@@ -10,9 +10,14 @@ session's `tuna-shell-gtk` for the same user; `runa-tuna` is not supervised by
 default and is not restarted automatically), and reports when a logout/re-login
 is required for compositor changes.
 
+Cargo builds into, and binaries are installed from, TUNA_TARGET_DIR, else
+CARGO_TARGET_DIR, else the directory `cargo metadata` reports, else `target`.
+If that is one directory for both workspaces, `runa` uses its `runa` subdirectory.
+
 Default components (when none are specified): compositor, shell-gtk, schemas.
 """
 import argparse
+import json
 import os
 import pwd
 import shlex
@@ -110,7 +115,38 @@ def run_step(cmd: list[str], dry_run: bool, check: bool = True) -> int:
     return proc.returncode
 
 
-def build_components(selected: list[str], root: Path, release: bool, dry_run: bool) -> None:
+def cargo_target_dir(workspace: Path) -> Path:
+    """Return the Cargo target directory for the workspace at `workspace`."""
+    for var in ("TUNA_TARGET_DIR", "CARGO_TARGET_DIR"):
+        value = os.environ.get(var, "")
+        if value:
+            return Path(value)
+    cmd = ["cargo", "metadata", "--format-version", "1", "--no-deps", "--manifest-path", str(workspace / "Cargo.toml")]
+    try:
+        probe = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if probe.returncode == 0:
+            return Path(json.loads(probe.stdout)["target_directory"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return workspace / "target"
+
+
+def resolve_target_dirs(selected: list[str], root: Path) -> tuple[Path, Path]:
+    """Return the (root workspace, runa workspace) target directories."""
+    root_dir, runa_dir = root / "target", root / "runa" / "target"
+    if "runa-tuna" in selected:
+        root_dir = cargo_target_dir(root)
+        runa_dir = cargo_target_dir(root / "runa")
+        if runa_dir == root_dir:
+            runa_dir = root_dir / "runa"
+    elif "compositor" in selected or "shell-gtk" in selected:
+        root_dir = cargo_target_dir(root)
+    return root_dir, runa_dir
+
+
+def build_components(
+    selected: list[str], root: Path, release: bool, dry_run: bool, root_target: Path, runa_target: Path
+) -> None:
     """Build requested Cargo packages."""
     profile_flags = ["--release"] if release else []
     workspace_pkgs = []
@@ -120,13 +156,30 @@ def build_components(selected: list[str], root: Path, release: bool, dry_run: bo
         workspace_pkgs.extend(["-p", "tuna-shell-gtk"])
     if workspace_pkgs:
         run_step(
-            ["cargo", "build", *profile_flags, "--manifest-path", str(root / "Cargo.toml"), *workspace_pkgs],
+            [
+                "cargo",
+                "build",
+                *profile_flags,
+                "--manifest-path",
+                str(root / "Cargo.toml"),
+                "--target-dir",
+                str(root_target),
+                *workspace_pkgs,
+            ],
             dry_run,
         )
     if "runa-tuna" in selected:
         try:
             run_step(
-                ["cargo", "build", *profile_flags, "--manifest-path", str(root / "runa" / "Cargo.toml")],
+                [
+                    "cargo",
+                    "build",
+                    *profile_flags,
+                    "--manifest-path",
+                    str(root / "runa" / "Cargo.toml"),
+                    "--target-dir",
+                    str(runa_target),
+                ],
                 dry_run,
             )
         except HotPatchError:
@@ -145,10 +198,20 @@ def ensure_usr_writable(usr_dir: Path, use_sudo: bool, dry_run: bool) -> None:
         print(f"[skip] {usr_dir} is already writable; skipping bootc usr-overlay")
 
 
-def install_components(selected: list[str], root: Path, usr_dir: Path, release: bool, use_sudo: bool, dry_run: bool) -> None:
+def install_components(
+    selected: list[str],
+    root: Path,
+    usr_dir: Path,
+    release: bool,
+    use_sudo: bool,
+    dry_run: bool,
+    root_target: Path | None = None,
+    runa_target: Path | None = None,
+) -> None:
     """Install selected binaries and GSettings schemas under usr_dir."""
     profile = "release" if release else "debug"
-    target_dir = root / "target" / profile
+    target_dir = (root_target or root / "target") / profile
+    runa_dir = (runa_target or root / "runa" / "target") / profile
     usr_bin = usr_dir / "bin"
     usr_schemas = usr_dir / "share" / "glib-2.0" / "schemas"
 
@@ -172,7 +235,7 @@ def install_components(selected: list[str], root: Path, usr_dir: Path, release: 
                 [
                     "install",
                     "-Dm0755",
-                    str(root / "runa" / "target" / profile / "runa-tuna"),
+                    str(runa_dir / "runa-tuna"),
                     str(usr_bin / "runa-tuna"),
                 ],
                 use_sudo,
@@ -245,7 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--release",
         action="store_true",
-        help="build and install release binaries (target/release) instead of debug",
+        help="build and install release binaries instead of debug",
     )
     parser.add_argument(
         "--no-build",
@@ -277,10 +340,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         selected = parse_components(args.components, args.component)
         use_sudo = not args.no_sudo and os.geteuid() != 0
+        root_target, runa_target = resolve_target_dirs(selected, ROOT)
         if not args.no_build:
-            build_components(selected, ROOT, args.release, args.dry_run)
+            build_components(selected, ROOT, args.release, args.dry_run, root_target, runa_target)
         ensure_usr_writable(args.usr_dir, use_sudo, args.dry_run)
-        install_components(selected, ROOT, args.usr_dir, args.release, use_sudo, args.dry_run)
+        install_components(
+            selected, ROOT, args.usr_dir, args.release, use_sudo, args.dry_run, root_target, runa_target
+        )
         if not args.no_restart:
             user = current_user()
             if "shell-gtk" in selected:
