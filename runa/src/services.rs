@@ -9,7 +9,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use glib::Variant;
@@ -43,6 +43,7 @@ const NM_PATH: &str = "/org/freedesktop/NetworkManager";
 const NM_DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const NM_WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const NM_AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
+const NM_AP_PREFIX: &str = "/org/freedesktop/NetworkManager/AccessPoint/";
 const NM_ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 const NM_CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const BLUEZ: &str = "org.bluez";
@@ -64,6 +65,7 @@ const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
 /// Signals come in bursts; one read answers all of them.
 const SETTLE: Duration = Duration::from_millis(120);
 const TIMEOUT_MS: i32 = 2000;
+const WIFI_MENU_WINDOW: Duration = Duration::from_secs(60);
 
 /// What a surface asks of a service.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,7 +97,7 @@ pub enum Ask {
     Settings(&'static str),
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Network {
     wifi: Option<Wifi>,
     wired: Vec<WiredDevice>,
@@ -104,12 +106,14 @@ struct Network {
     connectivity: u32,
 }
 
+#[derive(PartialEq)]
 struct Wifi {
     device: String,
     enabled: bool,
     networks: Vec<WifiNetwork>,
 }
 
+#[derive(PartialEq)]
 struct Bluetooth {
     adapter: String,
     powered: bool,
@@ -153,6 +157,8 @@ pub struct Services {
     brightness: Slide,
     /// The microphone, camera and sound switches of Settings. Set once this exists.
     privacy: OnceCell<Rc<Enforcer>>,
+    /// Until when the Wi-Fi menu may be showing, and so needs every access point.
+    wifi_menu_until: Cell<Option<Instant>>,
 }
 
 #[derive(Default)]
@@ -183,6 +189,7 @@ impl Services {
             microphone: Slide::default(),
             brightness: Slide::default(),
             privacy: OnceCell::new(),
+            wifi_menu_until: Cell::new(None),
         });
         services.privacy.get_or_init(|| {
             let s = Rc::downgrade(&services);
@@ -201,10 +208,16 @@ impl Services {
                 Err(e) => return eprintln!("runa-tuna: no system bus: {e}"),
             };
             *s.bus.borrow_mut() = Some(bus.clone());
-            watch(&bus, &[NM, wwan::MM], {
-                let s = s.clone();
-                move |bus| read_network(s.clone(), bus)
-            });
+            let quiet = s.clone();
+            watch_matching(
+                &bus,
+                &[NM, wwan::MM],
+                move |path, member| quiet.network_signal_matters(path, member),
+                {
+                    let s = s.clone();
+                    move |bus| read_network(s.clone(), bus)
+                },
+            );
             watch(&bus, &[BLUEZ], {
                 let s = s.clone();
                 move |bus| read_bluetooth(s.clone(), bus)
@@ -224,6 +237,33 @@ impl Services {
             });
         }
         services
+    }
+
+    fn wifi_menu_may_show(&self) -> bool {
+        self.wifi_menu_until
+            .get()
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Scans of access points are noise unless the menu lists them. The active one sets the icon.
+    fn network_signal_matters(&self, path: &str, member: &str) -> bool {
+        if self.wifi_menu_may_show() {
+            return true;
+        }
+        if matches!(member, "AccessPointAdded" | "AccessPointRemoved") {
+            return false;
+        }
+        if !path.starts_with(NM_AP_PREFIX) {
+            return true;
+        }
+        let state = self.state.borrow();
+        let active = state
+            .network
+            .wifi
+            .iter()
+            .flat_map(|w| &w.networks)
+            .find(|n| n.active);
+        active.is_some_and(|n| n.ap == path)
     }
 
     /// The backlight has no signal: it is read when quick settings open.
@@ -480,6 +520,8 @@ impl Services {
         match ask {
             Ask::Wifi(on) => set(bus, NM, NM_PATH, NM, "WirelessEnabled", on),
             Ask::WifiScan => {
+                self.wifi_menu_until
+                    .set(Some(Instant::now() + WIFI_MENU_WINDOW));
                 if let Some(w) = state.network.wifi.as_ref().filter(|w| w.enabled) {
                     let none: HashMap<String, Variant> = HashMap::new();
                     send(bus, NM, &w.device, NM_WIRELESS, "RequestScan", (none,));
@@ -811,16 +853,28 @@ fn power_mode(profile: &str) -> Quick {
 
 // The buses.
 
-/// Runs `read` now, and again after any signal of these services and when
-/// they come or go.
+/// Runs `read` now, and again after any signal of these services and when they come or go.
 pub fn watch<F: Future<Output = ()> + 'static>(
     bus: &gio::DBusConnection,
     names: &[&str],
     read: impl Fn(gio::DBusConnection) -> F + 'static,
 ) {
+    watch_matching(bus, names, |_, _| true, read);
+}
+
+/// Like [`watch`], but only for the signals that `matters` (given its
+/// object path and member), and when they come or go.
+pub fn watch_matching<F: Future<Output = ()> + 'static>(
+    bus: &gio::DBusConnection,
+    names: &[&str],
+    matters: impl Fn(&str, &str) -> bool + 'static,
+    read: impl Fn(gio::DBusConnection) -> F + 'static,
+) {
+    let matters = Rc::new(matters);
     let (send, signals) = async_channel::bounded::<()>(1);
     for name in names {
         let (any, owner) = (send.clone(), send.clone());
+        let matters = matters.clone();
         let none = gio::DBusSignalFlags::NONE;
         // Watched for as long as the shell runs.
         std::mem::forget(bus.subscribe_to_signal(
@@ -830,8 +884,10 @@ pub fn watch<F: Future<Output = ()> + 'static>(
             None,
             None,
             none,
-            move |_| {
-                let _ = any.try_send(());
+            move |signal| {
+                if matters(signal.object_path, signal.signal_name) {
+                    let _ = any.try_send(());
+                }
             },
         ));
         std::mem::forget(bus.subscribe_to_signal(
@@ -968,12 +1024,23 @@ fn path(p: &str) -> ObjectPath {
 // NetworkManager.
 
 async fn read_network(s: Rc<Services>, bus: gio::DBusConnection) {
-    let network = network(&bus).await.unwrap_or_default();
-    s.state.borrow_mut().network = network;
-    (s.changed)();
+    let network = network(&bus, s.wifi_menu_may_show())
+        .await
+        .unwrap_or_default();
+    if replace_if_different(&mut s.state.borrow_mut().network, network) {
+        (s.changed)();
+    }
 }
 
-async fn network(bus: &gio::DBusConnection) -> Option<Network> {
+fn replace_if_different<T: PartialEq>(old: &mut T, new: T) -> bool {
+    let different = *old != new;
+    if different {
+        *old = new;
+    }
+    different
+}
+
+async fn network(bus: &gio::DBusConnection, every_access_point: bool) -> Option<Network> {
     let nm = Props::of(bus, NM, NM_PATH, NM).await?;
     let primary = nm.path("PrimaryConnection");
     let devices = call(bus, NM, NM_PATH, NM, "GetDevices", None).await?;
@@ -998,7 +1065,7 @@ async fn network(bus: &gio::DBusConnection) -> Option<Network> {
                 network.wifi = Some(Wifi {
                     device: path.to_owned(),
                     enabled: nm.get("WirelessEnabled").unwrap_or(false),
-                    networks: wifi_networks(bus, path, &device).await,
+                    networks: wifi_networks(bus, path, &device, every_access_point).await,
                 });
             }
             Some(wwan::NM_DEVICE_MODEM) => {
@@ -1057,12 +1124,23 @@ async fn settings_section(bus: &gio::DBusConnection, path: &str, name: &str) -> 
     Props::dict(&section.child_value(1))
 }
 
-async fn wifi_networks(bus: &gio::DBusConnection, path: &str, device: &Props) -> Vec<WifiNetwork> {
+async fn wifi_networks(
+    bus: &gio::DBusConnection,
+    path: &str,
+    device: &Props,
+    every_access_point: bool,
+) -> Vec<WifiNetwork> {
     let Some(wireless) = Props::of(bus, NM, path, NM_WIRELESS).await else {
         return Vec::new();
     };
+    let active = wireless.path("ActiveAccessPoint");
+    let listed = if every_access_point {
+        wireless.paths("AccessPoints")
+    } else {
+        active.iter().cloned().collect()
+    };
     let mut points = Vec::new();
-    for path in wireless.paths("AccessPoints") {
+    for path in listed {
         if let Some(ap) = Props::of(bus, NM, &path, NM_AP).await {
             points.push(AccessPoint {
                 path,
@@ -1076,14 +1154,18 @@ async fn wifi_networks(bus: &gio::DBusConnection, path: &str, device: &Props) ->
         }
     }
     let mut known = Vec::new();
-    for path in device.paths("AvailableConnections") {
+    let saved = if every_access_point {
+        device.paths("AvailableConnections")
+    } else {
+        Vec::new()
+    };
+    for path in saved {
         if let Some(wifi) = settings_section(bus, &path, "802-11-wireless").await
             && let Some(ssid) = wifi.get("ssid")
         {
             known.push((ssid, path));
         }
     }
-    let active = wireless.path("ActiveAccessPoint");
     logic::wifi_networks(&points, active.as_deref(), &known)
 }
 
@@ -1127,8 +1209,10 @@ fn wired_do(bus: &gio::DBusConnection, device: &str, action: &WiredAction) {
 async fn read_bluetooth(s: Rc<Services>, bus: gio::DBusConnection) {
     let (iface, method) = ("org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
     let objects = call(&bus, BLUEZ, "/", iface, method, None).await;
-    s.state.borrow_mut().bluetooth = objects.as_ref().and_then(bluetooth_state);
-    (s.changed)();
+    let bluetooth = objects.as_ref().and_then(bluetooth_state);
+    if replace_if_different(&mut s.state.borrow_mut().bluetooth, bluetooth) {
+        (s.changed)();
+    }
 }
 
 fn bluetooth_state(reply: &Variant) -> Option<Bluetooth> {
@@ -1425,6 +1509,14 @@ fn stepped(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_equal_reading_replaces_nothing() {
+        let mut state = vec![1, 2];
+        assert!(!replace_if_different(&mut state, vec![1, 2]));
+        assert!(replace_if_different(&mut state, vec![1, 3]));
+        assert_eq!(state, [1, 3]);
+    }
 
     #[test]
     fn volume_keys_step_and_mute() {
