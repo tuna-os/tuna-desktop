@@ -55,7 +55,7 @@ In both, two machines never share a session. The epic principle "tokens are not 
 ### The flow
 
 1. On the new computer, in Initial Setup: **Replace my old computer**. It is offered only for a new, empty account, so nothing is merged or overwritten.
-2. Pair the two computers ([pairing spec](20261228200001-new-device-pairing-and-bootstrap.md)): the phone scans both screens, or a code is typed. Type the check code. The [Bluetooth proximity check](#proximity-check) then runs with nothing to press.
+2. Pair the two computers ([pairing spec](20261228200001-new-device-pairing-and-bootstrap.md)): the phone scans both screens, or a code is typed. Type the check code. The [proximity check](#proximity-check) then runs: with Bluetooth there is nothing to press.
 3. The old computer checks what it can before asking: disk space, power, app versions on the new one not older, same user name (app data can hold absolute paths).
 4. **One confirmation, on the old computer**, then the password or fingerprint:
 
@@ -130,18 +130,54 @@ After a successful Replace (released, installed and signed in on the new compute
 
 ### Proximity check
 
-Replace needs the two computers to show they are within Bluetooth range. Over the paired channel the old computer sends a fresh random value; the new one broadcasts, over Bluetooth Low Energy, a code made from that value and the pairing's session key; the old one must hear it, above a signal strength still to be measured. It runs before the confirmation and again before the commit (state 3). A failure before the commit moves nothing. If Bluetooth is off, Tuna asks to turn it on for the transfer and restores the setting afterwards.
+Replace needs evidence that the two computers are near each other. Three kinds count, in this order:
 
-**What it helps against:** a computer that looks local on the network but is far away: a large or bridged Wi-Fi network, or a layer-2 tunnel that passes the direct-link test.
+| Order | Evidence | Used when | The data goes over |
+|---|---|---|---|
+| 1 | Bluetooth Low Energy | Both computers have it | Any directly connected link |
+| 2 | A direct Wi-Fi link: one computer's temporary hotspot, the other joined to it | Either has no usable Bluetooth | That hotspot only |
+| 3 | An Ethernet cable directly between them | Neither of the above works | That cable only |
 
-**What it does not defend against:**
+**Being on the same Wi-Fi or wired network is not evidence, and neither is an encrypted tunnel**, whether through a router, a relay or a tailnet. [iroh](https://github.com/n0-computer/iroh) provides the encrypted tunnel, authenticated with the keys from the pairing: it proves **who** is at the other end, not **where**. p2panda is only the layer for the device group and plays no part in this check or in the move.
 
-- An attacker within radio range, which can be the next room or floor, including the coaching caller with a machine in the office.
-- Relaying: someone with equipment near both places can forward the broadcast. There is no distance measurement, and signal strength can be faked with a stronger transmitter.
+The check is never skipped. It runs before the confirmation and again before the commit (state 3); a failure before the commit moves nothing. A computer that can do none of the three cannot use Replace; use Add.
+
+**If both have Bluetooth and the check fails, Tuna does not fall back to Wi-Fi**, which reaches further. It asks to move the computers closer, or for a cable. If Bluetooth is only switched off, Tuna asks to turn it on and restores the setting afterwards.
+
+#### Bluetooth
+
+Over the paired channel the old computer sends a fresh random value; the new one broadcasts a code made from that value and the pairing's session key; the old one must hear it, above a signal strength still to be measured.
+
+#### Direct Wi-Fi
+
+**A hotspot, not Wi-Fi Direct.** NetworkManager can make an [access point](https://networkmanager.dev/docs/api/latest/settings-802-11-wireless.html) with a password we choose. For Wi-Fi Direct its [settings](https://networkmanager.dev/docs/api/latest/settings-wifi-p2p.html) only name a peer to connect to and a WPS method: we found no way there to set up the waiting side or to use a key from the pairing. Doing that would mean driving [`wpa_supplicant`](https://w1.fi/cgit/hostap/plain/wpa_supplicant/README-P2P) behind NetworkManager. Wi-Fi Direct is not used in the first version.
+
+- The new computer raises the hotspot and the old one joins it. If the new one's card cannot, the roles swap.
+- **The joiner knows it is the right one** because network name and password are both derived from the pairing secret. Each side computes them; neither is sent or typed. An access point that does not know the password cannot complete the WPA handshake, and iroh then still requires the paired computer's key. WPA3 (SAE) where both sides support it, else WPA2 with the same long random password.
+- Link-local addresses only, with no internet sharing and no default route. The transfer socket is bound to that interface, and no other path or relay is accepted.
+- The pairing may have used a shared network, or the phone's introduction. That path is dropped for the check and the data.
+
+**The old computer's network.** Joining usually drops its current Wi-Fi, so it is offline, tailnet included, until the transfer ends. A wired connection may stay up but carries none of the transfer. The temporary profile never autoconnects and is removed, and the earlier connection restored, on success, cancel, failure or the next boot. The old computer reconnects after the release, then runs `tailscale logout`.
+
+**Remote help.** Replace does not start while a remote assistance or remote desktop session is active, and none can be started during it: a remote helper must not be able to press the confirmation. Tuna cannot reliably detect third-party screen-sharing tools. Switching network would also cut such a session off.
+
+#### Cable
+
+Accept only that link. It is at least as strong a sign of presence as radio, though software cannot reliably tell a direct cable from a switch.
+
+#### What this does not defend against
+
+- An attacker within radio range. **Wi-Fi reaches further than Bluetooth**, often through several walls or from outside the building, so evidence 2 is weaker than evidence 1.
+- **A relay or rogue access point working for the new computer.** If the new computer is the attacker's, they know the password. A device of theirs near the victim can offer the same hotspot and forward everything over the internet, and the old computer cannot tell. A Bluetooth broadcast can be forwarded the same way. There is no distance measurement, and signal strength can be faked with a stronger transmitter.
+- **A computer that falsely says it has no Bluetooth**, to get the Wi-Fi check. The old computer's screen says which evidence is being used and why.
 - Ownership. It shows a computer is near, never that it is yours.
 - A compromised old computer.
 
-**No Bluetooth, or the check fails:** the check is never skipped. Tuna asks for an **Ethernet cable directly between the two computers** and sends the transfer over it, accepting only that link. Plugging a cable in is at least as strong a sign of presence, though software cannot reliably tell a direct cable from a switch. A computer with neither Bluetooth nor a way to take a cable cannot use Replace; use Add (open question 6).
+A rogue access point run by someone who does **not** know the pairing secret cannot impersonate either computer; it can block or jam.
+
+#### Hardware support, all unverified
+
+Access point mode per card and driver on our target laptops; WPA3 in that mode; 5 GHz, which [regulatory rules](https://wireless.docs.kernel.org/en/latest/en/developers/regulatory.html) may forbid for a hotspot, leaving slower 2.4 GHz; NetworkManager with the `iwd` backend; a link-local-only hotspot and its firewall rules; transfer speed for a large move; and Bluetooth advertising and scanning on the same cards while Wi-Fi is busy.
 
 ### Tricking someone into moving everything
 
@@ -149,7 +185,8 @@ This is the worst outcome in the epic: one approval hands every account to the a
 
 - Replace starts only from **the old computer's own screen and session**. No QR, link, message or phone action starts it.
 - Peers only on a directly connected link: no relay, routed or tunnel (including tailnet) address.
-- The [proximity check](#proximity-check), or a direct cable.
+- The [proximity check](#proximity-check).
+- No start during a remote assistance session.
 - Check code, then the single confirmation naming the new computer, saying what leaves, and asking for password or fingerprint. The default button is Cancel.
 - With a phone paired, it shows the same warning and notifies what was moved and to what.
 
@@ -287,7 +324,7 @@ Replace:
 - [ ] **One confirmation**
   Everything movable is selected; one screen lists what moves, what needs a sign-in and what stays, and one unlock approves it.
 - [ ] **Proximity**
-  Nothing moves unless the Bluetooth check passes or the transfer runs over a direct cable.
+  Nothing moves without Bluetooth, direct Wi-Fi or direct cable evidence, in that order. A shared network or a tunnel never counts.
 - [ ] **Wipe only after verification**
 - [ ] **Local wipe, never revocation of a moved session**
 - [ ] **Old Tailscale node removed**
@@ -328,7 +365,11 @@ Add:
 - [ ] **No early use**
   A test server sees no request with a moved token before the release.
 - [ ] **Proximity on real hardware**
-  With Bluetooth out of range, off or absent, nothing moves without a direct cable; in range, the move needs no extra step.
+  In range, the move needs no extra step. With Bluetooth failing on two computers that have it, nothing moves without a cable. With Bluetooth absent, the data goes only over the direct hotspot or a cable. Two computers on one router with neither are refused.
+- [ ] **Hotspot identity and cleanup**
+  An access point with the same name and a wrong password gets nothing. After success, cancel, failure and power loss the profile is gone and the earlier network is back.
+- [ ] **Remote help**
+  Replace refuses to start during a remote assistance session.
 - [ ] **New node**
   The new computer is a new tailnet node and the old node key is expired.
 - [ ] **Erase**
@@ -367,7 +408,7 @@ Add:
 1. Threat model for both modes, with the security review (part of the epic's ADR). Gate for moving any secret.
 2. The item list and finished list: accounts as server and address, then "Sign in" with prefill.
 3. **Replace spike:** move a keyring, a browser profile, a Secret portal app and Mandelbrot between two VMs, to test what survives.
-4. **Replace:** handover session, staging, verification, wipe and release, with the cut tests.
+4. **Replace:** handover session, proximity evidence, staging, verification, wipe and release, with the cut tests. Test hotspot mode on target hardware first.
 5. Add: Nextcloud approval (Login Flow v2 URL from Online Accounts).
 6. Add: rehearse Matrix QR sign-in against Spindle and Synapse with MAS; file what fails.
 7. Add: device grant and MSC4108 new-device side for Online Accounts and `tuna-identityd`, after the device-key ADR.
@@ -390,5 +431,5 @@ Add:
 3. **The check code.** MSC4108 requires the person to type it. Does the pairing's own code justify anything less? Default: no.
 4. **A camera-less new computer with an old computer as Matrix granter.** Does the pairing channel cover it in all directions?
 5. **Plain passwords in Add.** Allow an opt-in copy? Default: retype.
-6. **Computers that can do neither Bluetooth nor a cable.** As written they cannot use Replace. The alternative, a long waiting period with a warning, keeps them in but protects less.
+6. **A new computer can claim to have no Bluetooth** and be checked by Wi-Fi, which reaches further. This spec allows it, so that machines without Bluetooth work. The strict alternative is Bluetooth or cable only.
 7. **Managed accounts and tenant policy** may refuse a moved or new device. Do we only report it?

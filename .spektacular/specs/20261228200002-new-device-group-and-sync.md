@@ -9,7 +9,7 @@ document_status: draft
 
 Part of epic [#3569](https://github.com/tuna-os/tuna-desktop/issues/3569). This spec covers the **device identity and sync layer**: what happens after a new device has been paired. iroh and the QR code make the first connection. From then on the person's devices form a **device group** on p2panda. The group records which devices are the person's, removes lost ones, and keeps the setup list (accounts, apps, settings, Wi-Fi) in step.
 
-The owner decided on 2026-12-28 on two modes. **Replace this machine** moves login sessions to the new computer and wipes them from the old one. **Add a device** copies no sessions: each device gets its own logins. Both are defined in the [sign-ins spec](20261228200003-new-device-sign-ins.md). **The group never carries or syncs a login**: Replace moves them once, over the pairing's direct channel, without depending on p2panda.
+The owner decided on 2026-12-28 on two modes. **Replace this machine** moves login sessions to the new computer and wipes them from the old one. **Add a device** copies no sessions: each device gets its own logins. Both are defined in the [sign-ins spec](20261228200003-new-device-sign-ins.md). **The group never carries or syncs a login**: Replace moves them once, over the pairing's direct iroh tunnel, without depending on p2panda. p2panda is the layer for the device group; iroh is the encrypted tunnel underneath. Neither shows that two computers are near each other: see the [proximity check](20261228200003-new-device-sign-ins.md#proximity-check).
 
 Pairing, network bring-up, tailnet enrolment and the per-service sign-in screens are other parts of the epic. This spec defines only what they can rely on from the group.
 

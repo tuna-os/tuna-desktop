@@ -134,7 +134,11 @@ the password or share it from Android Settings.
 | **New device raises a temporary setup AP**; its QR also carries SSID and passphrase; the phone joins ([`WifiNetworkSpecifier`](https://developer.android.com/reference/android/net/wifi/WifiNetworkSpecifier)) and sends the Wi-Fi details | A card that does AP mode (per model, *unverified*) | **Recommended** for no-camera, no-network; second slice |
 | Phone's [local-only hotspot](https://developer.android.com/develop/connectivity/wifi/localonlyhotspot) | A channel to tell the new device its credentials, which it does not have. No internet either | No |
 
-The setup AP has a useful side effect: whoever joins is in radio range. Wi-Fi strings
+The setup AP has a useful side effect: whoever joins is in radio range, though Wi-Fi
+range is wide and a relay can stretch it. Replace uses a hotspot between the two
+computers as [proximity evidence](20261228200003-new-device-sign-ins.md#proximity-check)
+when Bluetooth is missing, with its name and password derived from the pairing secret
+rather than shown in a QR. Wi-Fi strings
 follow the [`WIFI:` URI, WPA3 spec §7](https://www.wi-fi.org/system/files/WPA3%20Specification%20v4.0.pdf),
 which percent-encodes where the older de-facto format uses backslashes; read both.
 
@@ -234,9 +238,10 @@ Platform facts the app must meet:
   operation. In Add, fresh sign-ins and new keys; Replace moves them, per the owner's
   decision.
 - Replace accepts peers only on a directly connected link, never a tunnel or routed
-  address. It also needs the Bluetooth
-  [proximity check](20261228200003-new-device-sign-ins.md#proximity-check), or a direct
-  cable.
+  address. It also needs
+  [proximity evidence](20261228200003-new-device-sign-ins.md#proximity-check): Bluetooth,
+  else a direct Wi-Fi hotspot between the two computers, else a direct cable. A shared
+  network or an encrypted tunnel does not count.
 - The app stores no tailnet, Matrix, Nextcloud or Google credential.
 - No new cryptographic primitive. CPace crates stay pinned as ADR 0023 has them.
 - The QR is read only by the app's or desktop's own scanner; no deep link or intent
@@ -327,7 +332,7 @@ Platform facts the app must meet:
 1. Replace moves far more data than a setup list. Is Wi-Fi fast enough, or should the
    screen suggest a cable? *(not measured)*
 2. Is a 4-to-6 digit typed check code acceptable friction, or is "these match" enough?
-3. Replace has a BLE proximity check. Should Add have it too, against a phisher on the
+3. Replace has a proximity check. Should Add have it too, against a phisher on the
    same network?
 4. Does AP mode, and switching back, work on the laptops Tuna targets?
 5. Networks that isolate clients (guest, hotel): is the setup AP the answer, or is a
