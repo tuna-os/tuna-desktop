@@ -695,9 +695,19 @@ impl Prompts {
         self.shortcuts.sync(request);
     }
 
-    /// The question to show.
+    /// The question to show. The Matrix set up is not one: see [`setup`](Self::setup).
     pub fn first(&self) -> Option<Prompt> {
-        self.board.prompts.borrow().first().map(|(_, p)| p.clone())
+        let prompts = self.board.prompts.borrow();
+        let urgent = prompts.iter().find(|(s, _)| *s != Source::Matrix);
+        urgent.map(|(_, p)| p.clone())
+    }
+
+    /// The Matrix set up's question, which shows only when there is no other question or dialog:
+    /// nothing waits for it, and it may need the keyring that another question unlocks.
+    pub fn setup(&self) -> Option<Prompt> {
+        let prompts = self.board.prompts.borrow();
+        let found = prompts.iter().find(|(s, _)| *s == Source::Matrix);
+        found.map(|(_, p)| p.clone())
     }
 
     /// The question to show on the lock screen: only a parent's approval of more screen time.
@@ -1142,5 +1152,14 @@ pub(crate) mod tests {
         assert_eq!(network_title("Work VPN"), "Work VPN");
         assert_eq!(keyring_cancel("_Abort"), "_Abort");
         assert_eq!(keyring_cancel("Cancel"), "Cancel");
+    }
+
+    #[test]
+    fn every_other_question_goes_before_the_matrix_set_up() {
+        let (p, _) = prompts();
+        matrix_setup::Board::put(&MatrixView(p.board.clone()), Prompt::default());
+        assert!(p.first().is_none() && p.setup().is_some());
+        polkit(&p);
+        assert_ne!(p.first().unwrap().id, p.setup().unwrap().id);
     }
 }

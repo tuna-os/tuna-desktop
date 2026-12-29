@@ -166,9 +166,12 @@ the choice to publish the identity key. `org.tuna.Shell.MatrixSetup1.Open` (the 
 |---|---|
 | 1. The recovery key goes only to `org.tunaos.Identity1`, over D-Bus, and only when the owner of that name runs the installed, root-owned `tuna-identityd` | `runa/matrix` |
 | 2. It is typed into a masked field that is emptied when it is sent, and is in no `Session`, `Cmd`, log, file or accessibility tree | `runa/matrix` |
-| 3. Publishing is off until Publish is pressed; Enter and Escape don't publish, and the dialog says that publishing links the key to the Matrix ID | `matrix_setup.rs`'s tests, `runa/matrix` |
+| 3. Publishing is off until Publish is pressed; Enter and Escape don't publish, and the dialog says that publishing links the identity key and the apps' keys to the Matrix ID, which shows which apps are used | `matrix_setup.rs`'s tests, `runa/matrix` |
 | 4. Every step can be skipped, and then it does not come back by itself for that account (`$XDG_STATE_HOME/tuna/runa-matrix-setup`) | `matrix_setup.rs`'s tests |
-| 5. A wrong recovery key can be tried again | `matrix_setup.rs`'s tests, `runa/matrix` |
+| 5. A wrong recovery key can be tried again, also when the check was skipped meanwhile. What is being saved can't be refused | `matrix_setup.rs`'s tests, `runa/matrix` |
+| 6. A question goes when another account is bound, and the account is read again before `SetPublished` | `matrix_setup.rs`'s tests, `runa/matrix` |
+| 7. Every other question and dialog shows before it | `prompts.rs`'s tests |
+| 8. An account that isn't verified is never dismissed for good, unless its recovery key is skipped | `matrix_setup.rs`'s tests |
 
 As with other answers, GLib's D-Bus message holds a copy that is not wiped, and a program of the
 same user that may watch the bus can read it.

@@ -38,6 +38,8 @@ check() {
 }
 has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
 shows() { has "$1" agent snapshot; }
+# All of a long text, which a snapshot cuts.
+says() { has "$1" "$python" "$root/runa/words" "$name"; }
 hides() { ! shows "$1"; }
 heard() { grep -qxF -- "$1" "$dir/identity.txt"; }
 call() { agent run gdbus call --session --dest "$1" --object-path "$2" --method "$3" "${@:4}"; }
@@ -84,6 +86,7 @@ sleep 2
 hides "$title" || fail "an impostor gets no question"
 ! grep -qv '^ready$' "$dir/impostor.txt" || fail "the impostor is not called"
 echo "ok: an impostor gets no question and no call"
+check "and Open says that the account can't be read" shows "Check Your Matrix Account"
 pkill -f "impostor.txt"
 gone() { ! owned org.tunaos.Identity1; }
 check "it is gone" gone
@@ -106,7 +109,8 @@ clean "while it is typed"
 agent key Return >/dev/null
 check "the right key goes on to publishing" shows "$publish"
 check "the service got that one" heard "UseRecoveryKey right"
-check "which says what publishing does" shows "publicly links the key to @ada:example.org"
+check "which says what publishing does" says "linked to @ada:example.org"
+check "and that apps' keys go along" says "which apps you use"
 clean "after it was accepted"
 picture publish
 agent key Return >/dev/null
@@ -124,6 +128,22 @@ check "a published key can be withdrawn" shows "Stop Publishing"
 picture published
 agent click "button:Stop Publishing" >/dev/null
 check "which the service is told" heard "SetPublished False"
+
+# Another account is bound while a question is up, without a word of it.
+switch() { call org.tunaos.Identity1 /org/tunaos/Identity1 org.tuna.Proof.Switch.Switch "$@" >/dev/null; }
+open
+check "asked again" shows "$publish"
+before=$(grep -c SetPublished "$dir/identity.txt")
+switch "@bob:example.org" false
+agent click button:Publish >/dev/null
+check "the other account is asked about instead" says "recovery key for @bob:example.org"
+[ "$(grep -c SetPublished "$dir/identity.txt")" = "$before" ] || fail "nothing is published for it"
+echo "ok: nothing is published for it"
+# And with a word of it.
+switch "@cara:example.org" true
+check "a question follows the account" says "recovery key for @cara:example.org"
+agent key Escape >/dev/null
+agent key Escape >/dev/null
 
 # Not set up again, and skipped: it stays away until it is asked for.
 skipped() { grep -qxF "@ada:example.org" "$TUNA_AGENT_HOME"/"$name"/home/.local/state/tuna/runa-matrix-setup; }

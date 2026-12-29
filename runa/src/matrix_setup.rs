@@ -6,8 +6,12 @@
 //! account, and again when `org.tuna.Shell.MatrixSetup1.Open` asks for it. It is drawn by
 //! [`crate::prompt`], so the recovery key is typed into a masked field that is emptied when it is
 //! sent. It goes to the installed, root-owned `tuna-identityd` and nowhere else.
+//!
+//! It is the least urgent question there is: every other dialog shows before it. What is on the
+//! screen is about one account, and goes when `tuna-identityd` is bound to another.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
@@ -63,16 +67,28 @@ pub enum Read {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Screen {
     NoAccount,
+    /// The account can't be read.
+    Unavailable,
     Key(Account),
     Publish(Account),
     Published(Account),
+}
+
+impl Screen {
+    /// The account it is about.
+    fn user_id(&self) -> Option<&str> {
+        match self {
+            Self::NoAccount | Self::Unavailable => None,
+            Self::Key(a) | Self::Publish(a) | Self::Published(a) => Some(&a.user_id),
+        }
+    }
 }
 
 /// What to show for what is there. `asked` is that the person opened it.
 pub fn screen_for(read: &Read, asked: bool, dismissed: impl Fn(&str) -> bool) -> Option<Screen> {
     match read {
         Read::NoAccount => asked.then_some(Screen::NoAccount),
-        Read::Unknown => None,
+        Read::Unknown => asked.then_some(Screen::Unavailable),
         Read::Account(a) if !a.set_up => {
             (asked || !dismissed(&a.user_id)).then(|| Screen::Key(a.clone()))
         }
@@ -109,6 +125,13 @@ pub fn account_from(reply: &glib::Variant) -> Read {
         published,
         has_key: true,
     })
+}
+
+/// Whose backed-up key `tuna-identityd`'s `RestoreNeeded` is about: the bound account, which it
+/// names at the start of the message, if that is one of `accounts`.
+pub fn restore_user(message: &str, accounts: &[String]) -> Option<String> {
+    let (user_id, _) = message.split_once("'s p2panda identity")?;
+    accounts.iter().find(|a| *a == user_id).cloned()
 }
 
 /// Why `UseRecoveryKey` failed, in words for the person. `name` is the D-Bus error's.
@@ -159,7 +182,7 @@ fn prompt(screen: &Screen) -> Prompt {
             title: tr("Publish Your Identity Key?"),
             body: fill(
                 later(
-                    "Publishing adds your key to your public Matrix profile. It publicly links the key to %s: anyone can see that it is yours.",
+                    "Publishing adds your identity key, and the keys of apps you allowed to add one, to your public Matrix profile. Anyone can see that they are linked to %s, and which apps you use.",
                 ),
                 &[&a.user_id],
             ),
@@ -171,11 +194,21 @@ fn prompt(screen: &Screen) -> Prompt {
         Screen::Published(a) => Prompt {
             title: tr("Matrix Is Set Up"),
             body: fill(
-                later("Your identity key is publicly linked to %s on your Matrix profile."),
+                later(
+                    "Your identity key, and the keys of apps you allowed to add one, are publicly linked to %s. Anyone can see which apps those are.",
+                ),
                 &[&a.user_id],
             ),
             choosing: true,
             choices: choices(Some("Stop Publishing"), "Close"),
+            cancel: tr("Close"),
+            ..prompt
+        },
+        Screen::Unavailable => Prompt {
+            title: tr("Can’t Check Your Matrix Account"),
+            body: tr("Sign in to it again in Settings, under Online Accounts, or try again later."),
+            choosing: true,
+            choices: choices(None, "Close"),
             cancel: tr("Close"),
             ..prompt
         },
@@ -196,6 +229,13 @@ pub trait Board {
     fn put(&self, prompt: Prompt);
     fn edit(&self, change: &dyn Fn(&mut Prompt));
     fn close(&self);
+}
+
+/// While the recovery key is being tried.
+fn checking(prompt: &mut Prompt) {
+    prompt.open = false;
+    prompt.error = Some(String::new());
+    prompt.info = Some(tr("Checking…"));
 }
 
 /// The accounts whose set up was skipped or finished: it does not come back by itself for them.
@@ -240,7 +280,11 @@ pub struct Setup {
     /// Another one for every screen and request, so that a late reply changes nothing.
     serial: Cell<u64>,
     busy: Cell<bool>,
+    /// The check was skipped: nothing shows unless it fails.
+    hidden: Cell<bool>,
     dismissed: Dismissed,
+    /// Accounts left for now but not set up: offered again at the next login.
+    later: RefCell<HashSet<String>>,
 }
 
 impl Setup {
@@ -251,13 +295,16 @@ impl Setup {
             screen: RefCell::default(),
             serial: Cell::new(0),
             busy: Cell::new(false),
+            hidden: Cell::new(false),
             dismissed,
+            later: RefCell::default(),
         })
     }
 
     fn show(&self, screen: Option<Screen>) {
         self.serial.set(self.serial.get() + 1);
         self.busy.set(false);
+        self.hidden.set(false);
         match &screen {
             Some(screen) => self.board.put(prompt(screen)),
             None if self.screen.borrow().is_some() => self.board.close(),
@@ -270,34 +317,85 @@ impl Setup {
         self.screen.borrow().clone()
     }
 
+    fn offer(&self, read: &Read, asked: bool) -> Option<Screen> {
+        let left = |user: &str| self.dismissed.contains(user) || self.later.borrow().contains(user);
+        screen_for(read, asked, left)
+    }
+
+    /// The person is done with this account's questions, for good only once it is set up.
+    fn leave(&self, account: &Account) {
+        match account.set_up {
+            true => self.dismissed.add(&account.user_id),
+            false => {
+                self.later.borrow_mut().insert(account.user_id.clone());
+            }
+        }
+    }
+
     /// What `tuna-identityd` says now. `asked` is that the person opened it.
     pub fn read(&self, read: &Read, asked: bool) {
-        let dismissed = |user: &str| self.dismissed.contains(user);
+        // Nothing said or typed for one account may stay for another.
+        let gone = self.screen().is_some_and(|screen| {
+            screen.user_id().is_some_and(|shown| match read {
+                Read::NoAccount => true,
+                Read::Account(a) => a.user_id != shown,
+                Read::Unknown => false,
+            })
+        });
+        if gone {
+            self.show(None);
+        }
         match self.screen() {
-            None => self.show(screen_for(read, asked, dismissed)),
-            Some(_) if asked => self.show(screen_for(read, asked, dismissed)),
-            // Nothing is taken away from the person but what no longer is so.
-            Some(Screen::Key(shown)) if !self.busy.get() => match read {
-                Read::NoAccount => self.show(None),
-                Read::Account(a) if a.user_id != shown.user_id || a.set_up => self.show(None),
-                _ => {}
-            },
-            Some(_) if *read == Read::NoAccount => self.show(None),
-            Some(_) => {}
+            None => self.show(self.offer(read, asked)),
+            Some(Screen::Key(_)) if self.busy.get() => {
+                if asked && self.hidden.replace(false) {
+                    if let Some(screen) = self.screen() {
+                        self.board.put(prompt(&screen));
+                        self.board.edit(&checking);
+                    }
+                }
+            }
+            // What is being saved stays until it has been.
+            Some(_) if self.busy.get() => {}
+            Some(_) if asked => self.show(self.offer(read, asked)),
+            Some(Screen::Key(_)) => {
+                if matches!(read, Read::Account(a) if a.set_up) {
+                    self.show(None);
+                }
+            }
+            Some(Screen::Publish(shown) | Screen::Published(shown)) => {
+                if let Read::Account(a) = read {
+                    if a.published != shown.published {
+                        self.show(self.offer(read, true));
+                    }
+                }
+            }
+            Some(Screen::NoAccount | Screen::Unavailable) => {
+                if matches!(read, Read::Account(_)) {
+                    self.show(self.offer(read, true));
+                }
+            }
         }
     }
 
     /// "Skip", "Not Now", "Close" and Escape.
     pub fn refuse(&self) {
         match self.screen() {
+            // The check goes on, and says so if it fails.
+            Some(Screen::Key(_)) if self.busy.get() => {
+                self.hidden.set(true);
+                self.board.close();
+            }
+            // What was sent can't be taken back, so there is no pretending to.
+            Some(_) if self.busy.get() => {}
             Some(Screen::Key(a)) => {
                 self.dismissed.add(&a.user_id);
                 // The key can still be published.
-                let publish = a.has_key && !a.published && !self.busy.get();
+                let publish = a.has_key && !a.published;
                 self.show(publish.then_some(Screen::Publish(a)));
             }
             Some(Screen::Publish(a) | Screen::Published(a)) => {
-                self.dismissed.add(&a.user_id);
+                self.leave(&a);
                 self.show(None);
             }
             _ => self.show(None),
@@ -316,15 +414,14 @@ impl Setup {
         let Some(Screen::Key(account)) = self.screen() else {
             return;
         };
-        if self.busy.replace(true) || key.is_empty() {
+        if self.busy.get() || key.is_empty() {
             return;
         }
+        self.busy.set(true);
         let key = Zeroizing::new(key.into_string());
         self.board.edit(&|p| {
-            p.open = false;
             p.clears += 1;
-            p.error = Some(String::new());
-            p.info = Some(tr("Checking…"));
+            checking(p);
         });
         let (me, serial) = (self.clone(), self.serial.get());
         glib::spawn_future_local(async move {
@@ -337,14 +434,19 @@ impl Setup {
             if me.serial.get() != serial {
                 return;
             }
-            me.recovered(account, result.map(|_| ()), read);
+            let result = result.map(|_| ()).map_err(|(name, _)| name);
+            me.recovered(account, result, read);
         });
     }
 
     fn recovered(&self, mut account: Account, result: Result<(), String>, read: Read) {
         self.busy.set(false);
+        let hidden = self.hidden.replace(false);
         if let Err(name) = result {
             let why = tr(recovery_error(&name));
+            if let Some(screen) = self.screen().filter(|_| hidden) {
+                self.board.put(prompt(&screen));
+            }
             return self.board.edit(&|p| {
                 p.open = true;
                 p.info = None;
@@ -352,16 +454,19 @@ impl Setup {
                 p.wiggles += 1;
             });
         }
-        self.dismissed.add(&account.user_id);
-        account.has_key = true;
         let verified = match read {
-            Read::Account(now) => {
+            Read::Account(now) if now.user_id == account.user_id => {
                 account = now;
                 Some(account.set_up)
             }
-            _ => None,
+            Read::Unknown => None,
+            _ => return self.show(None),
         };
-        if account.published {
+        account.has_key = true;
+        account.set_up = verified == Some(true);
+        // Its own signal must not bring the question straight back.
+        self.leave(&account);
+        if hidden || account.published && account.set_up {
             return self.show(None);
         }
         let done = match verified {
@@ -371,7 +476,10 @@ impl Setup {
             }
             None => tr("Your recovery key was accepted."),
         };
-        self.show(Some(Screen::Publish(account)));
+        self.show(Some(match account.published {
+            true => Screen::Published(account),
+            false => Screen::Publish(account),
+        }));
         self.board.edit(&|p| p.info = Some(done.clone()));
     }
 
@@ -380,27 +488,45 @@ impl Setup {
             return;
         }
         self.board.edit(&|p| {
+            p.choices.clear();
             p.error = None;
             p.info = Some(tr("Saving…"));
         });
         let (me, serial) = (self.clone(), self.serial.get());
         glib::spawn_future_local(async move {
+            // `SetPublished` acts on whichever account is bound now, so ask again.
+            let read = me.status().await;
+            if me.serial.get() != serial {
+                return;
+            }
+            match &read {
+                Read::Account(a) if a.user_id == account.user_id => {}
+                Read::Unknown => return me.not_saved(),
+                _ => {
+                    me.show(None);
+                    return me.read(&read, false);
+                }
+            }
             let params = (publish,).to_variant();
             let result = me.call("SetPublished", Some(params), TIMEOUT).await;
             if me.serial.get() != serial {
                 return;
             }
-            me.busy.set(false);
             match result {
                 Ok(_) => {
-                    me.dismissed.add(&account.user_id);
+                    me.leave(&account);
                     me.show(None);
                 }
-                Err(_) => me.board.edit(&|p| {
-                    p.info = None;
-                    p.error = Some(tr("That didn’t work. Check your connection and try again."));
-                }),
+                Err(_) => me.not_saved(),
             }
+        });
+    }
+
+    /// Shows the question again, with its buttons.
+    fn not_saved(&self) {
+        self.show(self.screen());
+        self.board.edit(&|p| {
+            p.error = Some(tr("That didn’t work. Check your connection and try again."));
         });
     }
 
@@ -447,17 +573,18 @@ impl Setup {
         tuna_shell_host::share_prompt::runs_installed("tuna-identityd", pid, pidfd).then_some(owner)
     }
 
-    /// A call to the genuine service. The error is its D-Bus name, and nothing else of it.
+    /// A call to the genuine service. The error is its D-Bus name and message.
     async fn call(
         &self,
         method: &str,
         params: Option<glib::Variant>,
         timeout: i32,
-    ) -> Result<glib::Variant, String> {
-        let bus = self.bus.borrow().clone().ok_or_else(String::new)?;
+    ) -> Result<glib::Variant, (String, String)> {
+        let none = || (String::new(), String::new());
+        let bus = self.bus.borrow().clone().ok_or_else(none)?;
         let service = Self::identity(&bus).await.ok_or_else(|| {
             eprintln!("runa-tuna: {IDENTITY} is not the installed tuna-identityd; nothing is sent");
-            String::new()
+            none()
         })?;
         bus.call_future(
             Some(&service),
@@ -470,10 +597,10 @@ impl Setup {
             timeout,
         )
         .await
-        .map_err(|e| {
-            gio::DBusError::remote_error(&e)
-                .map(|name| name.to_string())
-                .unwrap_or_default()
+        .map_err(|mut e| {
+            let name = gio::DBusError::remote_error(&e).map(|name| name.to_string());
+            gio::DBusError::strip_remote_error(&mut e);
+            (name.unwrap_or_default(), e.message().to_owned())
         })
     }
 
@@ -511,12 +638,12 @@ impl Setup {
         }
         match self.call("WhoAmI", None, TIMEOUT).await {
             Ok(reply) => account_from(&reply),
-            Err(name) => match name.strip_prefix(ERROR) {
+            Err((name, message)) => match name.strip_prefix(ERROR) {
                 Some("NoAccount") => Read::NoAccount,
                 Some("RestoreNeeded") => {
                     let ids = self.call("ListAccounts", None, TIMEOUT).await.ok();
                     let ids = ids.and_then(|r| r.get::<(Vec<String>,)>());
-                    match ids.and_then(|(ids,)| ids.into_iter().next()) {
+                    match ids.and_then(|(ids,)| restore_user(&message, &ids)) {
                         Some(user_id) => Read::Account(Account {
                             user_id,
                             set_up: false,
@@ -535,10 +662,6 @@ impl Setup {
         let me = self.clone();
         glib::spawn_future_local(async move {
             let read = me.status().await;
-            // Asked for, something shows even if nothing is known.
-            if asked && read == Read::Unknown {
-                eprintln!("runa-tuna: the Matrix set up can't read the account");
-            }
             me.read(&read, asked);
         });
     }
@@ -655,6 +778,10 @@ mod tests {
         let never = |_: &str| false;
         assert_eq!(screen_for(&Read::NoAccount, false, never), None);
         assert_eq!(screen_for(&Read::Unknown, false, never), None);
+        assert_eq!(
+            screen_for(&Read::Unknown, true, never),
+            Some(Screen::Unavailable)
+        );
         assert_eq!(screen_for(&read(true), false, never), None);
         let key = Some(Screen::Key(account(false, false)));
         assert_eq!(screen_for(&read(false), false, never), key);
@@ -687,11 +814,13 @@ mod tests {
         assert_eq!(publish.title, "Publish Your Identity Key?");
         // Publishing is never what Enter does.
         assert_eq!(publish.choices[0], (LEAVE, "Not Now".into()));
-        assert!(
-            publish
-                .body
-                .contains("publicly links the key to @ada:example.org")
-        );
+        for said in [
+            "keys of apps",
+            "linked to @ada:example.org",
+            "which apps you use",
+        ] {
+            assert!(publish.body.contains(said), "{}", publish.body);
+        }
         setup.refuse();
         assert_eq!(fake.title(), None);
         let again = Setup::new(fake.clone(), Dismissed(Some(file)));
@@ -745,5 +874,92 @@ mod tests {
         assert_eq!(account_from(&reply(false, true)), read(false));
         assert_eq!(account_from(&reply(true, true)), read(true));
         assert_eq!(account_from(&reply(false, false)), Read::Unknown);
+    }
+
+    fn other(set_up: bool) -> Read {
+        Read::Account(Account {
+            user_id: "@bob:example.org".into(),
+            ..account(set_up, false)
+        })
+    }
+
+    #[test]
+    fn a_question_about_one_account_does_not_stay_for_another() {
+        for (set_up, published) in [(true, false), (true, true)] {
+            let fake = Fake::default();
+            let setup = Setup::new(fake.clone(), Dismissed(None));
+            setup.read(&Read::Account(account(set_up, published)), true);
+            setup.read(&other(true), false);
+            assert_eq!(fake.title(), None);
+            setup.read(&Read::Account(account(set_up, published)), true);
+            setup.read(&other(false), false);
+            let prompt = fake.0.borrow().clone().unwrap();
+            assert!(prompt.body.contains("@bob:example.org"));
+        }
+    }
+
+    #[test]
+    fn skipping_a_check_still_says_that_it_failed() {
+        let fake = Fake::default();
+        let setup = Setup::new(fake.clone(), Dismissed(None));
+        setup.read(&read(false), false);
+        setup.busy.set(true);
+        setup.refuse();
+        assert_eq!(fake.title(), None);
+        setup.read(&read(false), false);
+        assert_eq!(fake.title(), None, "a signal brings nothing back");
+        setup.read(&read(false), true);
+        assert!(fake.title().is_some(), "Open does, still checking");
+        assert!(!fake.0.borrow().as_ref().unwrap().open);
+        setup.refuse();
+        let name = format!("{ERROR}BadRecoveryKey");
+        setup.recovered(account(false, false), Err(name), read(false));
+        let prompt = fake.0.borrow().clone().unwrap();
+        assert!(prompt.open && prompt.error.unwrap().contains("didn’t work"));
+        // And a skipped check that succeeds asks nothing more.
+        setup.busy.set(true);
+        setup.refuse();
+        setup.recovered(account(false, false), Ok(()), read(true));
+        assert_eq!(fake.title(), None);
+    }
+
+    #[test]
+    fn saving_cannot_be_refused() {
+        let fake = Fake::default();
+        let setup = Setup::new(fake.clone(), Dismissed(None));
+        setup.read(&read(true), true);
+        setup.busy.set(true);
+        setup.refuse();
+        assert!(fake.title().is_some());
+    }
+
+    #[test]
+    fn a_device_that_is_not_verified_is_asked_about_again_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dismissed");
+        let fake = Fake::default();
+        let setup = Setup::new(fake.clone(), Dismissed(Some(file.clone())));
+        setup.read(&read(false), false);
+        setup.recovered(account(false, false), Ok(()), read(false));
+        let prompt = fake.0.borrow().clone().unwrap();
+        assert!(prompt.info.unwrap().contains("isn’t verified"));
+        setup.refuse();
+        setup.read(&read(false), false);
+        assert_eq!(fake.title(), None, "not again now");
+        let next = Setup::new(fake.clone(), Dismissed(Some(file)));
+        next.read(&read(false), false);
+        assert!(fake.title().is_some());
+    }
+
+    #[test]
+    fn restore_needed_is_about_the_account_the_service_names() {
+        let accounts = ["@ada:example.org".to_owned(), "@bob:example.org".to_owned()];
+        let message = "@bob:example.org's p2panda identity is backed up in secret storage";
+        assert_eq!(
+            restore_user(message, &accounts).as_deref(),
+            Some("@bob:example.org")
+        );
+        assert_eq!(restore_user("something else", &accounts), None);
+        assert_eq!(restore_user(message, &accounts[..1]), None);
     }
 }

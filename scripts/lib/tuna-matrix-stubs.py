@@ -4,7 +4,8 @@
 Usage: tuna-matrix-stubs.py goa|identity LOG [KEY_FILE]
 
 `goa` is Online Accounts, without an account until org.tuna.Proof.Fixture.Add
-on its object. `identity` is org.tunaos.Identity1: it takes the recovery key
+on its object. `identity`'s Switch(user, signal) binds another account, not set
+up, and says so with Changed only if asked to. `identity` is org.tunaos.Identity1: it takes the recovery key
 in KEY_FILE and no other, and logs what was called, never a key.
 """
 import sys
@@ -16,6 +17,9 @@ bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 USER = "@ada:example.org"
 state = {"account": False, "set_up": False, "published": False}
 
+SWITCH = """<node><interface name="org.tuna.Proof.Switch">
+  <method name="Switch"><arg type="s" direction="in"/><arg type="b" direction="in"/></method>
+</interface></node>"""
 FIXTURE = """<node><interface name="org.tuna.Proof.Fixture"><method name="Add"/></interface></node>"""
 GOA_PATH = "/org/gnome/OnlineAccounts"
 MATRIX = "org.gnome.OnlineAccounts.Matrix"
@@ -49,6 +53,15 @@ def goa(_bus, _sender, _path, _interface, method, _parameters, invocation):
 
 
 def identity(_bus, _sender, path, interface, method, parameters, invocation):
+    global USER
+    if method == "Switch":
+        USER, signal = parameters.unpack()
+        state.update(set_up=False, published=False)
+        invocation.return_value(None)
+        if signal:
+            bus.emit_signal(None, "/org/tunaos/Identity1", "org.tunaos.Identity1", "Changed",
+                            GLib.Variant("(as)", ([USER],)))
+        return
     if method == "WhoAmI":
         print(method, file=log)
         flags = {"cross-signed": state["set_up"], "backed-up": state["set_up"],
@@ -89,4 +102,5 @@ if role == "goa":
     serve("org.gnome.OnlineAccounts", GOA_PATH, MANAGER, goa)
 else:
     serve("org.tunaos.Identity1", "/org/tunaos/Identity1", IDENTITY, identity)
+    serve(None, "/org/tunaos/Identity1", SWITCH, identity)
 GLib.MainLoop().run()

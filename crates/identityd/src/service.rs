@@ -1477,6 +1477,24 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::keystore::memory::MemoryStore;
+
+    /// Runa reads the bound account from the start of this message (`restore_user` in
+    /// `runa/src/matrix_setup.rs`).
+    #[test]
+    fn restore_needed_starts_with_the_bound_account() {
+        let account = MatrixAccount {
+            path: zbus::OwnedObjectPath::try_from("/a").unwrap(),
+            user_id: "@ada:example.org".into(),
+            homeserver_url: String::new(),
+            device_id: "D".into(),
+            account_management_url: String::new(),
+        };
+        let error = Snapshot::RestoreNeeded(account).bound().unwrap_err();
+        let Error::RestoreNeeded(message) = error else {
+            panic!("{error:?}");
+        };
+        assert!(message.starts_with("@ada:example.org's p2panda identity"));
+    }
     use crate::matrix::memory::MemoryHomeserver;
 
     pub(crate) const ACCOUNT: &str = "/org/gnome/OnlineAccounts/Accounts/account_1733390000_0";
