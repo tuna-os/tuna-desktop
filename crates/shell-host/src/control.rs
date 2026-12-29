@@ -39,6 +39,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities;
 use tuna_shell_control::{
     features, framing, ActivationToken, CommandKind, CommandStatus, ErrorKind, Feature, Message,
     OutputInfo, PadOsd, PadOsdEvent, PadOsdLabels, PadOsdTarget, PeerFeatures, SwitcherAction,
@@ -405,6 +406,7 @@ pub struct ControlClient {
     environment: Vec<(String, String)>,
     /// Overview previews and the hovered one, from the compositor.
     overview_previews: (Vec<tuna_shell_control::PreviewInfo>, Option<u64>),
+    overview_preview_opacities: Vec<(u64, u8)>,
     connection_generation: u64,
     /// The minor the compositor's compatible `Hello` offered on this
     /// connection; `None` until it arrives.
@@ -472,6 +474,7 @@ impl ControlClient {
             pointer_output: None,
             environment: Vec::new(),
             overview_previews: (Vec::new(), None),
+            overview_preview_opacities: Vec::new(),
             connection_generation: 0,
             peer_minor: None,
             peer_features: None,
@@ -577,6 +580,12 @@ impl ControlClient {
     /// The overview's window previews and the hovered one.
     pub fn overview_previews(&self) -> (&[tuna_shell_control::PreviewInfo], Option<u64>) {
         (&self.overview_previews.0, self.overview_previews.1)
+    }
+
+    /// The previews drawn less than opaque, as `(window id, of 255)`; empty
+    /// with a compositor that does not send `overview_preview_opacities`.
+    pub fn overview_preview_opacities(&self) -> &[(u64, u8)] {
+        &self.overview_preview_opacities
     }
 
     /// Output inventory from the latest `Outputs` message (empty
@@ -1875,7 +1884,16 @@ impl ControlClient {
                 self.peer_features = Some(PeerFeatures::new(names));
                 Ok(Handled::Features)
             }
-            Message::Feature { name, body } => Ok(Handled::Feature { name, body }),
+            Message::Feature { name, body } => {
+                if name == OverviewPreviewOpacities::NAME {
+                    // An undecodable one leaves the previews opaque.
+                    self.overview_preview_opacities =
+                        features::decode::<OverviewPreviewOpacities>(&body)
+                            .map(|value| value.previews)
+                            .unwrap_or_default();
+                }
+                Ok(Handled::Feature { name, body })
+            }
             Message::KeyboardAidToggled { aid, enabled } => {
                 Ok(Handled::KeyboardAidToggled { aid, enabled })
             }
@@ -2099,6 +2117,7 @@ impl ControlClient {
         self.connection_generation = self.connection_generation.wrapping_add(1);
         self.peer_minor = None;
         self.peer_features = None;
+        self.overview_preview_opacities.clear();
         self.features_sent = false;
         self.closed = false;
         self.auth_needs_snapshot = true;
@@ -2893,6 +2912,27 @@ mod tests {
         );
         assert_eq!(client.poll().expect("hide"), Handled::HideInputPanel);
         assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn overview_preview_opacities_are_held_until_a_new_connection() {
+        use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities as O;
+        let (mut client, mut peer) = handshook();
+        assert_eq!(client.overview_preview_opacities(), []);
+        for previews in [vec![(3, 77)], vec![]] {
+            let value = O {
+                previews: previews.clone(),
+            };
+            server_write(
+                &mut peer,
+                &Message::Feature {
+                    name: O::NAME.into(),
+                    body: features::encode(&value).unwrap(),
+                },
+            );
+            assert!(matches!(client.poll().unwrap(), Handled::Feature { .. }));
+            assert_eq!(client.overview_preview_opacities(), previews);
+        }
     }
 
     #[test]

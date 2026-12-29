@@ -7088,7 +7088,8 @@ fn build(app: &adw::Application) {
                             icon,
                         })
                     };
-                    chrome.update(previews, hovered, &lookup);
+                    let opacities = control.overview_preview_opacities();
+                    chrome.update(previews, hovered, opacities, &lookup);
                 }
             })
         };

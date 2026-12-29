@@ -288,6 +288,14 @@ fn trace_overlay(window: u64, shown: bool, what: std::fmt::Arguments) {
     crate::grid_animation::trace("preview-overlay", record);
 }
 
+/// The opacity of `window`'s app icon: the preview's, opaque unless listed.
+fn icon_opacity(opacities: &[(u64, u8)], window: u64) -> f64 {
+    opacities
+        .iter()
+        .find(|(id, _)| *id == window)
+        .map_or(1.0, |(_, alpha)| f64::from(*alpha) / 255.0)
+}
+
 /// What one preview shows: its window's title and app icon.
 pub struct PreviewWindow {
     pub title: String,
@@ -392,6 +400,11 @@ pub struct PreviewChrome {
     window: gtk::ApplicationWindow,
     fixed: gtk::Fixed,
     shown: RefCell<(Vec<PreviewInfo>, Option<u64>)>,
+    /// The previews drawn less than opaque, as `(window id, of 255)`.
+    opacities: RefCell<Vec<(u64, u8)>>,
+    /// Each drawn app icon, weakly, and the opacity last traced for it.
+    icons: RefCell<Vec<(u64, glib::WeakRef<gtk::Image>)>>,
+    traced_icons: RefCell<HashMap<u64, f64>>,
     /// Each shown preview's title and icon, looked up at the last update.
     windows: RefCell<HashMap<u64, PreviewWindow>>,
     /// The fades of the captions and close buttons now drawn.
@@ -449,6 +462,9 @@ impl PreviewChrome {
             window,
             fixed,
             shown: RefCell::new((Vec::new(), None)),
+            opacities: RefCell::default(),
+            icons: RefCell::default(),
+            traced_icons: RefCell::default(),
             windows: RefCell::default(),
             fades: RefCell::default(),
             overlays: RefCell::default(),
@@ -512,16 +528,26 @@ impl PreviewChrome {
     }
 
     /// Show `previews` (empty hides the overlay); `windows` gives each
-    /// preview's title and icon by window id.
+    /// preview's title and icon by window id, `opacities` the icons drawn
+    /// less than opaque.
     pub fn update(
         self: &Rc<Self>,
         previews: &[PreviewInfo],
         hovered: Option<u64>,
+        opacities: &[(u64, u8)],
         windows: &dyn Fn(u64) -> Option<PreviewWindow>,
     ) {
+        let faded = *self.opacities.borrow() != opacities;
+        if faded {
+            *self.opacities.borrow_mut() = opacities.to_vec();
+        }
         {
             let shown = self.shown.borrow();
             if shown.0 == previews && shown.1 == hovered {
+                // A fade alone keeps the drawn widgets.
+                if faded {
+                    self.fade_icons();
+                }
                 return;
             }
         }
@@ -531,6 +557,23 @@ impl PreviewChrome {
             .filter_map(|p| Some((p.window, windows(p.window)?)))
             .collect();
         self.render();
+    }
+
+    /// Set each drawn app icon's opacity, tracing the changes.
+    fn fade_icons(&self) {
+        let opacities = self.opacities.borrow();
+        let mut traced = self.traced_icons.borrow_mut();
+        for (window, icon) in self.icons.borrow().iter() {
+            let Some(icon) = icon.upgrade() else {
+                continue;
+            };
+            icon.set_opacity(icon_opacity(&opacities, *window));
+            let now = icon.opacity();
+            if traced.insert(*window, now).unwrap_or(1.0) != now {
+                let record = format_args!("window={window} opacity={now:.4}");
+                crate::grid_animation::trace("preview-icon", record);
+            }
+        }
     }
 
     /// The previews keyboard navigation can focus, in the picker's order.
@@ -638,6 +681,7 @@ impl PreviewChrome {
         }
         let windows = self.windows.borrow();
         self.overlays.borrow_mut().clear();
+        self.icons.borrow_mut().clear();
         self.travellers.borrow_mut().clear();
         if let Some(targets) = keynav.as_mut() {
             targets.retain(|(id, target)| {
@@ -742,6 +786,7 @@ impl PreviewChrome {
             let icon = gtk::Image::from_gicon(&info.icon);
             icon.set_pixel_size(ICON_SIZE);
             icon.add_css_class("window-icon");
+            self.icons.borrow_mut().push((p.window, icon.downgrade()));
             follow(
                 icon.upcast_ref(),
                 Part::Icon,
@@ -810,6 +855,7 @@ impl PreviewChrome {
                 .borrow_mut()
                 .push((p.window, overlay.map(|widget| widget.downgrade())));
         }
+        self.fade_icons();
         self.tick_fades();
         drop((windows, keynav));
         // A transparent full-output buffer still shades every pixel on
@@ -966,10 +1012,19 @@ impl PreviewChrome {
 #[cfg(test)]
 mod tests {
     use super::{
-        chrome_bounds, overlay_opacity, preview_step, Direction, HoverTravel, Offsets,
-        OverlayFades, PreviewStep,
+        chrome_bounds, icon_opacity, overlay_opacity, preview_step, Direction, HoverTravel,
+        Offsets, OverlayFades, PreviewStep,
     };
     use tuna_shell_control::{MotionLevel, MotionPolicy, PreviewInfo};
+
+    #[test]
+    fn a_reverting_previews_icon_takes_its_opacity_and_every_other_is_opaque() {
+        let opacities = [(2, 0), (3, 77)];
+        assert_eq!(icon_opacity(&opacities, 2), 0.0);
+        assert_eq!(icon_opacity(&opacities, 3), 77.0 / 255.0);
+        assert_eq!(icon_opacity(&opacities, 1), 1.0);
+        assert_eq!(icon_opacity(&[], 2), 1.0);
+    }
 
     #[test]
     fn bounds_include_shadow_bleed_without_rounding_widget_positions() {
