@@ -184,8 +184,8 @@ The pair was captured on 2026-12-26 in run
 (#3331). It confirms the fixes for the lock-screen box width, the critical fill,
 the banner header and the banner actions; smaller differences remained.
 [The P-NT-03 entry](parity/P-NT-03.md) records the latest pair and which of its
-differences are accepted; the lock screen's clock and wallpaper differences stay
-open under P-LK-01.
+differences are accepted; the lock screen's clock, date, prompt and wallpaper
+differences stay open under P-LK-01.
 
 ### Keyring dialog (P-SY-19)
 
