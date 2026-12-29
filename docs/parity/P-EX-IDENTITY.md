@@ -16,6 +16,8 @@
 - proof:G-IDENTITY-LIVE-VERIFY
 - proof:G-IDENTITY-LIVE-RESTORE
 - cargo:the_daemon_signs_the_binding_with_the_p2panda_and_device_keys
+- cargo:who_am_i_carries_the_matrix_profile_name_and_avatar
+- cargo:who_am_i_has_empty_profile_fields_when_the_profile_is_unset
 - cargo:a_peers_daemon_refuses_a_binding_tampered_with_on_the_server
 - cargo:the_chosen_account_is_bound_and_survives_a_restart
 - cargo:identity1_binds_one_key_to_the_goa_matrix_account_and_follows_it
@@ -30,6 +32,7 @@
 **Evidence:**
 
 `crates/identityd/tests/contract.rs` runs the built `tuna-identityd` on a private bus and calls it over D-Bus.
+The same contract tests show `WhoAmI` returning the account's Matrix `displayname` and `avatar_url` as `display-name` and `avatar`, and both empty when the profile is unset.
 The app-key test runs the service library in the test process with a policy that admits it as the portal; no run has the installed portal add a key to the installed daemon.
 Stand-ins replace Online Accounts, the Secret Service and the homeserver there.
 `scripts/tuna-identity-live-proof` runs `crates/identityd/src/live_tests.rs` against a real Synapse on loopback, with two accounts and three machines: a peer's key is unverified, then verified, then gone once the profile field is tampered with, and a second machine restores the key from 4S.
