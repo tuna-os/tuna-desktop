@@ -1727,6 +1727,20 @@ fn unlock_outcome(authenticated: bool, denied: bool) -> (bool, bool) {
     (authenticated, authenticated && !denied)
 }
 
+/// Whether the overview is open, settled, and showing the window picker so
+/// preview chrome can be published to the shell (#499).
+fn overview_preview_base_ready(
+    control: &ControlHub,
+    overview_motion: &crate::overview::OverviewMotion,
+    overview_search: bool,
+    overview_app_grid: bool,
+) -> bool {
+    control.overview_open()
+        && overview_motion.progress() >= 1.0
+        && !overview_search
+        && !overview_app_grid
+}
+
 /// Publish overview preview geometry, hovered window, and window-drag
 /// state into `control` (#499).
 fn publish_overview_previews_into(
@@ -1767,6 +1781,16 @@ fn publish_overview_previews_into(
     control.set_overview_window_drag(
         control.overview_open() && overview_motion.window_drag(dragged.is_some()),
     );
+}
+
+/// Whether a 750 ms drag revert finished during the just-completed render
+/// step so `Runtime::tick` must republish previews and state before flushing
+/// (#499).
+fn revert_just_ended(
+    was_reverting: bool,
+    overview_motion: &crate::overview::OverviewMotion,
+) -> bool {
+    was_reverting && !overview_motion.reverting()
 }
 
 /// A presented nested frame: its repaint region, cost, and cursor surface.
@@ -8011,11 +8035,13 @@ impl Runtime {
     fn publish_overview_previews(&mut self) {
         // The resting geometry, so the chrome moves once per change
         // rather than every frame of a hover or layout tween.
-        let base = (self.control.overview_open()
-            && self.overview_motion.progress() >= 1.0
-            && !self.overview_search
-            && !self.overview_app_grid)
-            .then(|| self.overview_base());
+        let base = overview_preview_base_ready(
+            &self.control,
+            &self.overview_motion,
+            self.overview_search,
+            self.overview_app_grid,
+        )
+        .then(|| self.overview_base());
         let dragged = self.overview_dragged();
         let pointer = self.manager.pointer_pos();
         publish_overview_previews_into(
@@ -9708,7 +9734,7 @@ impl Runtime {
             // Rendering steps `overview_motion`: once a 750 ms drag revert
             // lands, publish the restored window-drag state and re-enabled
             // hover to the shell before flushing this tick (#499).
-            if overview_was_reverting && !self.overview_motion.reverting() {
+            if revert_just_ended(overview_was_reverting, &self.overview_motion) {
                 self.publish_overview_previews();
                 self.publish_state();
             }
@@ -17512,7 +17538,7 @@ mod cursor_constraint_sync_tests {
 
 #[cfg(test)]
 mod overview_revert_publish_tests {
-    use super::publish_overview_previews_into;
+    use super::{overview_preview_base_ready, publish_overview_previews_into, revert_just_ended};
     use crate::control::ControlHub;
     use crate::overview::{
         layout, OverviewCues, OverviewMotion, OverviewWindow, DRAG_SCALE_MS, REVERT_MS,
@@ -17645,6 +17671,7 @@ mod overview_revert_publish_tests {
                 motion: policy,
             };
             let mut motion = OverviewMotion::default();
+            motion.step_progress(0.0, true, policy);
             motion.step_progress(250.0, true, policy);
             motion.step_scene(0.0, &base, cues, None, start);
             motion.drag_begin(policy);
@@ -17653,20 +17680,22 @@ mod overview_revert_publish_tests {
             motion.step_scene(0.0, &base, cues, None, over_two);
 
             // Tick at 749 ms: pre-render publish + render step + post-render check + flush.
-            publish_overview_previews_into(&mut hub, &motion, Some(base.clone()), None, over_two);
+            let ready = overview_preview_base_ready(&hub, &motion, false, false);
+            assert!(ready);
+            assert!(!overview_preview_base_ready(&hub, &motion, true, false));
+            assert!(!overview_preview_base_ready(&hub, &motion, false, true));
+            publish_overview_previews_into(
+                &mut hub,
+                &motion,
+                ready.then(|| base.clone()),
+                None,
+                over_two,
+            );
             let was_reverting = motion.reverting();
             assert!(was_reverting);
             motion.step_scene(REVERT_MS - 1.0, &base, cues, None, over_two);
             assert!(motion.reverting());
-            if was_reverting && !motion.reverting() {
-                publish_overview_previews_into(
-                    &mut hub,
-                    &motion,
-                    Some(base.clone()),
-                    None,
-                    over_two,
-                );
-            }
+            assert!(!revert_just_ended(was_reverting, &motion));
             hub.flush(&model);
             let at_749 = drain_msgs(&mut client);
             assert_eq!(hub.overview_previews().1, None);
@@ -17680,21 +17709,28 @@ mod overview_revert_publish_tests {
             // Tick at 750 ms: pre-render still sees `reverting() == true`, then
             // `step_scene` ends the revert and the post-render republish pushes
             // `hovered = Some(2)` and `OverviewWindowDrag(false)` on this same tick.
-            publish_overview_previews_into(&mut hub, &motion, Some(base.clone()), None, over_two);
+            let ready = overview_preview_base_ready(&hub, &motion, false, false);
+            publish_overview_previews_into(
+                &mut hub,
+                &motion,
+                ready.then(|| base.clone()),
+                None,
+                over_two,
+            );
             assert_eq!(hub.overview_previews().1, None);
             let was_reverting = motion.reverting();
             assert!(was_reverting);
             motion.step_scene(1.0, &base, cues, None, over_two);
             assert!(!motion.reverting());
-            if was_reverting && !motion.reverting() {
-                publish_overview_previews_into(
-                    &mut hub,
-                    &motion,
-                    Some(base.clone()),
-                    None,
-                    over_two,
-                );
-            }
+            assert!(revert_just_ended(was_reverting, &motion));
+            let ready = overview_preview_base_ready(&hub, &motion, false, false);
+            publish_overview_previews_into(
+                &mut hub,
+                &motion,
+                ready.then(|| base.clone()),
+                None,
+                over_two,
+            );
             hub.flush(&model);
             let at_750 = drain_msgs(&mut client);
             assert_eq!(hub.overview_previews().1, Some(2));
@@ -17714,10 +17750,13 @@ mod overview_revert_publish_tests {
                     .any(|m| matches!(m, Message::OverviewWindowDrag { dragging: false })),
                 "750 ms tick must flush OverviewWindowDrag(false), got {at_750:?}"
             );
-            if !policy.allows_motion() {
-                assert!(!motion.animating());
-            }
+
+            // A subsequent settled tick does not trigger post-revert republishing.
+            let was_reverting = motion.reverting();
+            assert!(!was_reverting);
+            assert!(!revert_just_ended(was_reverting, &motion));
             hub.set_overview(false);
+            assert!(!overview_preview_base_ready(&hub, &motion, false, false));
             publish_overview_previews_into(&mut hub, &motion, None, None, over_two);
             hub.flush(&model);
             let _ = drain_msgs(&mut client);

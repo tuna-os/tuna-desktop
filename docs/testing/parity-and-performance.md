@@ -277,9 +277,11 @@ for the 750 ms revert and the post-revert 750–950 ms hover scale return, while
 `crates/shell-gtk/src/preview_chrome.rs` (`the_hover_overlay_matches_the_gnome_51_capture`,
 `the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew`) covers the
 200 ms `EASE_OUT_QUAD` caption/close-button fade and chrome travel once hover
-enables at 750 ms, and `G-OV-DRAG-REVERT-HOVER` verifies the end-to-end
-749/750 ms handoff on the frozen proof clock. The capture values are written into
-the tests; no reference file is committed.
+enables at 750 ms,
+`runtime::overview_revert_publish_tests::revert_end_republishes_hovered_preview_and_clears_window_drag_on_the_same_tick`
+verifies the same-tick compositor flush at 750 ms, and `G-OV-DRAG-REVERT-HOVER`
+verifies the live 749/750 ms suppression and return on the frozen proof clock.
+The capture values are written into the tests; no reference file is committed.
 Still open: paired GNOME 51 panel captures (`docs/parity/P-AN-07.md`).
 
 `scripts/tuna-gnome-reference --overview-dash`
