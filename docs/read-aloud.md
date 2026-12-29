@@ -27,8 +27,9 @@ shell and Runa. It has no network access
   window's first, else the whole text of the focused accessible. Wayland gives
   the primary selection only to the focused client, so it is not read. Reading a window walks the
   active window's accessibles, bounded at 3000 nodes and 2.5 s, off the main loop.
-- Speech: libspiel, loaded at run time, so the service starts without it and
-  quits with a message when it is missing. Each sentence is one utterance, so
+- Speech: libspiel's `spiel` tool, one process per sentence (stop kills it,
+  pause stops it), so the service links no C library; it quits with a message
+  when no Spiel voice is installed. Each sentence is one utterance, so
   skip, pause and the controller work on sentence boundaries.
 - Voice: `provider` and `voice` when set, else the voice Settings >
   Accessibility > Speech chose for every Spiel client (`org.monotonous.libspiel

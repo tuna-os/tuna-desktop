@@ -8,7 +8,7 @@ description = "Tuna Desktop's Read Aloud: speaks the selection, the focused wind
 [features]
 default = ["daemon"]
 # The speaking service; the shells ask for the client without it.
-daemon = ["dep:libloading", "dep:zbus", "dep:serde"]
+daemon = ["dep:rustix", "dep:zbus", "dep:serde"]
 
 [[bin]]
 name = "tuna-read-aloud"
@@ -18,6 +18,6 @@ required-features = ["daemon"]
 [dependencies]
 gio.workspace = true
 glib.workspace = true
-libloading = { version = "0.9", optional = true }
+rustix = { workspace = true, optional = true }
 zbus = { workspace = true, optional = true }
 serde = { version = "1", optional = true }

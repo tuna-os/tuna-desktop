@@ -12,9 +12,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$artifacts"
 export TUNA_READ_ALOUD_BINARY=$binary TUNA_READ_ALOUD_ARTIFACTS=$artifacts TUNA_ROOT=$root
 
-# shellcheck disable=SC2016
-exec dbus-run-session -- bash -c '
-set -euo pipefail
+if [ -z "${TUNA_READ_ALOUD_PROOF_BUS:-}" ]; then
+    TUNA_READ_ALOUD_PROOF_BUS=1 exec dbus-run-session -- "$0" "$@"
+fi
+
 cd "$TUNA_ROOT"
 art=$TUNA_READ_ALOUD_ARTIFACTS
 schemas=$art/schemas
@@ -29,7 +30,7 @@ export TUNA_READ_ALOUD_RECORD=$art/utterances.tsv
 Xvfb :77 -screen 0 800x600x24 &
 xvfb=$!
 export DISPLAY=:77
-trap "kill $xvfb ${daemon:-} ${app:-} 2>/dev/null || true" EXIT
+trap 'kill "$xvfb" "${daemon:-}" "${app:-}" 2>/dev/null || true' EXIT
 sleep 1
 /usr/libexec/at-spi-bus-launcher --launch-immediately &
 sleep 1
@@ -70,4 +71,3 @@ else
     cat "$art/daemon.log" >&2
     exit 1
 fi
-'
