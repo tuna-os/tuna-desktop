@@ -1103,6 +1103,7 @@ OWNED = [
     # G-ASSIST-CONSENT's driver (#1825); its run script is under
     # tests/portal-reference.
     ("scripts/lib/tuna-assist-consent-proof.py", ["portal-security"]),
+    ("scripts/lib/tuna-assist-consent-proof-tests.py", ["portal-security"]),
     # V-GTK3-PORTAL: a GTK3 app's FileChooser journey through the portal.
     ("scripts/lib/tuna-gtk3-portal-*", ["portal-security"]),
     ("scripts/lib/tuna_gtk3_portal_evidence.py", ["portal-security"]),

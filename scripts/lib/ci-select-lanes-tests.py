@@ -1254,6 +1254,7 @@ class Selection(unittest.TestCase):
         for path in ("crates/assisted/src/portal.rs",
                      "crates/assisted/examples/assist-net-proof-side.rs",
                      "scripts/lib/tuna-assist-consent-proof.py",
+                     "scripts/lib/tuna-assist-consent-proof-tests.py",
                      "tests/portal-reference/assist-consent-run.sh"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
