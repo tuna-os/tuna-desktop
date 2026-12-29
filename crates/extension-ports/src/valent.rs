@@ -651,17 +651,21 @@ pub fn run_with_fallback(
 /// Start Valent (`org.freedesktop.Application.Activate`), D-Bus
 /// activating it.
 pub fn start(bus: &gio::DBusConnection, app: &App) -> Result<(), glib::Error> {
-    let args = (glib::VariantDict::new(None).end(),).to_variant();
     call(
         bus,
         app,
         app.object_path,
         "org.freedesktop.Application",
         "Activate",
-        Some(args),
+        Some(start_args()),
         gio::DBusCallFlags::NONE,
     )
     .map(|_| ())
+}
+
+/// `(a{sv})`. A tuple's `to_variant` would box the dictionary as `v`.
+fn start_args() -> glib::Variant {
+    glib::Variant::tuple_from_iter([glib::VariantDict::new(None).end()])
 }
 
 /// An application action (`quit`, `window`, `share-dialog`, ...).
