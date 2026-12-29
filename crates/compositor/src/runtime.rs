@@ -1290,6 +1290,9 @@ pub struct Runtime {
     idle_streak: u32,
     hold_report: crate::hold_report::HoldReport,
     input_since_tick: bool,
+    host_event_since_tick: bool,
+    input_sources: Vec<calloop::RegistrationToken>,
+    input_alone: bool,
     full_tick_at: Option<Instant>,
     full_tick_owed: bool,
     /// The DRM device's page-flip events, on a loop of their own so that a
@@ -1760,6 +1763,7 @@ impl Runtime {
         let choice = session.backend.resolve(has_host_display());
         #[cfg(feature = "drm")]
         let mut flips = None;
+        let mut input_sources = Vec::new();
         let backend = match choice {
             #[cfg(feature = "drm")]
             BackendChoice::Drm => {
@@ -1814,7 +1818,7 @@ impl Runtime {
                         })
                         .map_err(|e| RuntimeError::Loop(e.to_string()))?;
                 }
-                handle
+                let input_source = handle
                     .insert_source(sources.input, |event, _, rt: &mut Runtime| {
                         // A VT switch revokes the evdev fds before libseat's
                         // PauseSession reaches us; libinput answers by
@@ -1914,6 +1918,7 @@ impl Runtime {
                         rt.sync_drm_pointer();
                     })
                     .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+                input_sources.push(input_source);
                 Some(Backend::Drm(Box::new(drm)))
             }
             _ => None,
@@ -1972,12 +1977,13 @@ impl Runtime {
                     // Retain it so missing runtime libraries/display errors
                     // can be distinguished from candidate render failures.
                     .map_err(|e| RuntimeError::Backend(format!("{e:?}")))?;
-                event_loop
+                let winit_source = event_loop
                     .handle()
                     .insert_source(winit_loop, |event, _, runtime: &mut Runtime| {
                         runtime.on_winit_event(event);
                     })
                     .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+                input_sources.push(winit_source);
                 Backend::Winit(Box::new(backend))
             }
         };
@@ -2495,6 +2501,9 @@ impl Runtime {
             idle_streak: 0,
             hold_report: Default::default(),
             input_since_tick: false,
+            host_event_since_tick: false,
+            input_sources,
+            input_alone: false,
             full_tick_at: None,
             full_tick_owed: false,
             #[cfg(feature = "drm")]
@@ -2782,6 +2791,7 @@ impl Runtime {
                 // frame paints complete.
                 self.winit_tracker = None;
                 self.winit_signature = None;
+                self.host_event_since_tick = true;
             }
             WinitEvent::CloseRequested => self.exit = true,
             WinitEvent::Input(event) => {
@@ -2803,7 +2813,7 @@ impl Runtime {
                     self.on_backend_input(input);
                 }
             }
-            WinitEvent::Redraw | WinitEvent::Focus(_) => {}
+            WinitEvent::Redraw | WinitEvent::Focus(_) => self.host_event_since_tick = true,
         }
     }
 
@@ -8396,6 +8406,13 @@ impl Runtime {
     }
 
     fn first_motion_term(&self, now: Instant, clock: Duration) -> Option<&'static str> {
+        if now.saturating_duration_since(self.active_at) < ACTIVITY_LINGER {
+            return Some("active_linger");
+        }
+        self.first_animation_term(clock)
+    }
+
+    fn first_animation_term(&self, clock: Duration) -> Option<&'static str> {
         macro_rules! first_true {
             ($($name:literal => $cond:expr),+ $(,)?) => {
                 $(if $cond {
@@ -8404,7 +8421,6 @@ impl Runtime {
             };
         }
         first_true! {
-            "active_linger" => now.saturating_duration_since(self.active_at) < ACTIVITY_LINGER,
             "overview_motion" => self.overview_motion.animating(),
             "workspace_slide" => self.manager.workspace_slide().running(),
             "strip" => self.manager.strip_animating(),
@@ -8727,12 +8743,21 @@ impl Runtime {
     }
 
     fn input_only_since_recent_full_tick(&mut self) -> bool {
-        let input = std::mem::take(&mut self.input_since_tick) && !self.animation_clock.is_manual();
-        input_tick_suffices(
-            input,
-            self.full_tick_at.map(|at| at.elapsed()),
-            self.motion_wake() == Some(Duration::ZERO),
-        )
+        let dispatch = DispatchKind {
+            input: std::mem::take(&mut self.input_since_tick),
+            input_alone: std::mem::take(&mut self.input_alone)
+                && !std::mem::take(&mut self.host_event_since_tick)
+                && self.loop_timers == 0,
+        };
+        let held = FullTickHolds {
+            manual_clock: self.animation_clock.is_manual(),
+            motion_due: self.motion_wake() == Some(Duration::ZERO),
+            animating: self
+                .first_animation_term(self.animation_clock.now())
+                .is_some(),
+            control_pending: self.control.first_owed(self.manager.model()).is_some(),
+        };
+        input_tick_suffices(dispatch, held, self.full_tick_at.map(|at| at.elapsed()))
     }
 
     /// Input faster than the frame rate: what it sent to clients goes out
@@ -9819,6 +9844,29 @@ impl Runtime {
 
     #[cfg(not(feature = "drm"))]
     fn dispatch_flips(&mut self) {}
+
+    /// Whether, of everything the main loop watches, only input sources
+    /// have events ready: the tick after them may then defer to the frame.
+    fn input_alone(&self, events: &EventLoop<'static, Runtime>) -> bool {
+        if self.input_sources.is_empty() {
+            return false;
+        }
+        let handle = events.handle();
+        let disabled = self
+            .input_sources
+            .iter()
+            .take_while(|token| handle.disable(token).is_ok())
+            .count();
+        let others = (disabled == self.input_sources.len())
+            .then(|| crate::wake::ready_within(events, Some(Duration::ZERO)));
+        for token in &self.input_sources[..disabled] {
+            if let Err(error) = handle.enable(token) {
+                eprintln!("tuna-compositor: input source unwatched: {error}");
+                return false;
+            }
+        }
+        matches!(others, Some(Ok(false)))
+    }
 
     #[cfg(not(feature = "drm"))]
     fn flips_alone(&self, _events: &EventLoop<'static, Runtime>) -> bool {
@@ -16388,9 +16436,17 @@ fn run_loop(
                 // Interrupted: wait in the dispatch itself, as ever.
                 Err(_) => (false, false, next.after),
             }
+        } else if runtime.loop_timers == 0 {
+            let timeout = (next.after != FOREVER).then_some(next.after);
+            match crate::wake::ready_within(&event_loop, timeout) {
+                Ok(_) => (false, false, Duration::ZERO),
+                Err(_) => (false, false, next.after),
+            }
         } else {
             (false, false, next.after)
         };
+        runtime.input_alone =
+            !quiet && !flips && wait == Duration::ZERO && runtime.input_alone(&event_loop);
         let dispatched = if quiet {
             Ok(())
         } else if flips {
@@ -16457,10 +16513,38 @@ fn run_loop(
     }
 }
 
-/// Whether a tick after input may only flush it to the clients: a full
-/// tick ran less than a frame ago, and no coalesced motion is due.
-fn input_tick_suffices(input: bool, since_full_tick: Option<Duration>, motion_due: bool) -> bool {
-    input && !motion_due && since_full_tick.is_some_and(|since| since < FRAME_BUDGET)
+#[derive(Clone, Copy, Default)]
+struct DispatchKind {
+    input: bool,
+    input_alone: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FullTickHolds {
+    manual_clock: bool,
+    motion_due: bool,
+    animating: bool,
+    control_pending: bool,
+}
+
+/// Whether a tick after input may only flush it to the clients: only
+/// input sources fired, a full tick ran less than a frame ago, and nothing
+/// the full tick serves is waiting.
+fn input_tick_suffices(
+    dispatch: DispatchKind,
+    held: FullTickHolds,
+    since_full_tick: Option<Duration>,
+) -> bool {
+    let FullTickHolds {
+        manual_clock,
+        motion_due,
+        animating,
+        control_pending,
+    } = held;
+    dispatch.input
+        && dispatch.input_alone
+        && !(manual_clock || motion_due || animating || control_pending)
+        && since_full_tick.is_some_and(|since| since < FRAME_BUDGET)
 }
 
 /// Input-event timestamp in the backend event base, for the session-lock
@@ -17547,31 +17631,71 @@ mod cursor_constraint_sync_tests {
 
 #[cfg(test)]
 mod input_tick_tests {
-    use super::{input_tick_suffices, FRAME_BUDGET};
+    use super::{input_tick_suffices, DispatchKind, FullTickHolds, FRAME_BUDGET};
     use std::time::Duration;
 
+    const PURE_INPUT: DispatchKind = DispatchKind {
+        input: true,
+        input_alone: true,
+    };
+    const RECENT: Option<Duration> = Some(Duration::from_millis(1));
+
     #[test]
-    fn input_within_a_frame_of_a_full_tick_only_flushes() {
+    fn pure_input_within_a_frame_of_a_full_tick_only_flushes() {
         assert!(input_tick_suffices(
-            true,
-            Some(Duration::from_millis(1)),
-            false
+            PURE_INPUT,
+            FullTickHolds::default(),
+            RECENT
         ));
     }
 
     #[test]
-    fn anything_else_runs_the_full_tick() {
+    fn a_commit_or_control_request_beside_fast_input_is_never_deferred() {
+        let other_source = DispatchKind {
+            input: true,
+            input_alone: false,
+        };
         assert!(!input_tick_suffices(
-            false,
-            Some(Duration::from_millis(1)),
-            false
+            other_source,
+            FullTickHolds::default(),
+            RECENT
         ));
-        assert!(!input_tick_suffices(true, None, false));
-        assert!(!input_tick_suffices(true, Some(FRAME_BUDGET), false));
-        assert!(!input_tick_suffices(
-            true,
-            Some(Duration::from_millis(1)),
-            true
-        ));
+        let control = FullTickHolds {
+            control_pending: true,
+            ..Default::default()
+        };
+        assert!(!input_tick_suffices(PURE_INPUT, control, RECENT));
+    }
+
+    #[test]
+    fn animation_due_motion_or_a_manual_clock_runs_the_full_tick() {
+        for held in [
+            FullTickHolds {
+                animating: true,
+                ..Default::default()
+            },
+            FullTickHolds {
+                motion_due: true,
+                ..Default::default()
+            },
+            FullTickHolds {
+                manual_clock: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(!input_tick_suffices(PURE_INPUT, held, RECENT));
+        }
+    }
+
+    #[test]
+    fn deferral_never_exceeds_one_frame() {
+        let held = FullTickHolds::default();
+        assert!(!input_tick_suffices(PURE_INPUT, held, Some(FRAME_BUDGET)));
+        assert!(!input_tick_suffices(PURE_INPUT, held, None));
+        let no_input = DispatchKind {
+            input: false,
+            input_alone: true,
+        };
+        assert!(!input_tick_suffices(no_input, held, RECENT));
     }
 }
