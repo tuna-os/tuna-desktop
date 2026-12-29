@@ -2144,6 +2144,7 @@ mod tests {
             host.clone(),
             parent.clone(),
             selection.clone(),
+            crate::search_status::SearchStatus::new(&gtk::Box::default(), &parent),
             Rc::new(|| {}),
         );
         let asked = |serial, query: &str| {
@@ -2384,6 +2385,7 @@ mod tests {
             host.clone(),
             parent.clone(),
             selection.clone(),
+            crate::search_status::SearchStatus::new(&gtk::Box::default(), &parent),
             Rc::new(move || count.set(count.get() + 1)),
         );
         for typed in ["t", "ts", "ts ", "secret", "my ts lap"] {
