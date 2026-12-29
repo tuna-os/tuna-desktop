@@ -5,7 +5,7 @@ use tuna_shell_control::PadOsdEvent;
 
 use super::*;
 use crate::audio_selection_service::Device;
-use crate::capture::{self, Frozen, Shot};
+use crate::capture::{self, CopyShot, Frozen, Shot, Sources};
 use crate::dialogs::Warning;
 use crate::indicators::{Place, Status};
 use crate::input::Request;
@@ -18,7 +18,7 @@ use crate::screenshot_screens::ShotOutput;
 use crate::screenshot_selection::Rect;
 use crate::session::Stuck;
 use crate::tray::{TrayAsk, TrayItem, TrayRow};
-use crate::{device_dialog, monitors, tray_view};
+use crate::{device_dialog, monitors, tray_view, webcam_bubble};
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect { x, y, w, h }
@@ -161,7 +161,12 @@ fn recorder(record: bool) -> Surface<Tool> {
 #[test]
 fn the_tool_records_an_area_or_a_monitor_but_no_window() {
     let mut tool = recorder(false);
-    let area = [Cmd::Shot(Shot::Record((480, 300, 320, 200), false, false))];
+    let area = [Cmd::Shot(Shot::Record(
+        (480, 300, 320, 200),
+        false,
+        false,
+        false,
+    ))];
     tool.click("take-window");
     press(&mut tool, text("v"), plain());
     assert!(tool.runtime.state.records());
@@ -173,7 +178,7 @@ fn the_tool_records_an_area_or_a_monitor_but_no_window() {
     tool.click("take-screen");
     press(&mut tool, Key::Right, plain());
     tool.click("show-pointer");
-    let second = Shot::Record((1280, 0, 1280, 800), true, false);
+    let second = Shot::Record((1280, 0, 1280, 800), true, false, false);
     assert_eq!(tool.click("capture"), [Cmd::Shot(second)]);
     tool.click("photo");
     assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1, true))]);
@@ -193,18 +198,175 @@ fn a_recording_takes_the_microphone_only_when_asked() {
     let area = (480, 300, 320, 200);
     assert_eq!(
         tool.click("capture"),
-        [Cmd::Shot(Shot::Record(area, false, false))]
+        [Cmd::Shot(Shot::Record(area, false, false, false))]
     );
     tool.click("record-microphone");
     assert_eq!(
         tool.click("capture"),
-        [Cmd::Shot(Shot::Record(area, false, true))]
+        [Cmd::Shot(Shot::Record(area, false, true, false))]
     );
     press(&mut tool, text("m"), plain());
     assert_eq!(
         tool.click("capture"),
-        [Cmd::Shot(Shot::Record(area, false, false))]
+        [Cmd::Shot(Shot::Record(area, false, false, false))]
     );
+}
+
+#[test]
+fn a_recording_shows_the_webcam_only_when_asked() {
+    let mut tool = recorder(false);
+    let picture_panel = tool.drawn("screenshot-panel").unwrap();
+    let area_btn = tool.drawn("take-area").unwrap();
+    assert_eq!(picture_panel[2], 329.0);
+    assert_eq!(area_btn[0], picture_panel[0] + 18.0);
+    assert!(
+        tool.drawn("show-webcam").is_none(),
+        "a picture has no webcam"
+    );
+    press(&mut tool, text("b"), plain());
+    press(&mut tool, text("v"), plain());
+    let capture = tool.drawn("capture").unwrap();
+    let webcam = tool.drawn("show-webcam").unwrap();
+    let mic = tool.drawn("record-microphone").unwrap();
+    let pointer = tool.drawn("show-pointer").unwrap();
+    assert!(
+        capture[0] + capture[2] <= webcam[0]
+            && webcam[0] + webcam[2] <= mic[0]
+            && mic[0] + mic[2] <= pointer[0],
+        "{capture:?} {webcam:?} {mic:?} {pointer:?}"
+    );
+    let area = (480, 300, 320, 200);
+    assert_eq!(
+        tool.click("capture"),
+        [Cmd::Shot(Shot::Record(area, false, false, false))]
+    );
+    tool.click("show-webcam");
+    assert!(
+        tool.drawn("sources-card").is_some() && tool.read().contains("Automatic"),
+        "the sources card shows the camera chooser when Show Webcam is on"
+    );
+    let card = tool.drawn("sources-card").unwrap();
+    let panel = tool.drawn("screenshot-panel").unwrap();
+    assert_eq!(panel[2], 348.0);
+    assert!(card[1] + card[3] <= panel[1] - 26.0, "{card:?} {panel:?}");
+    assert_eq!(
+        tool.click("capture"),
+        [Cmd::Shot(Shot::Record(area, false, false, true))]
+    );
+    press(&mut tool, text("b"), plain());
+    assert!(
+        tool.drawn("sources-card").is_none(),
+        "the sources card hides when both toggles are off"
+    );
+    assert_eq!(
+        tool.click("capture"),
+        [Cmd::Shot(Shot::Record(area, false, false, false))]
+    );
+}
+
+#[test]
+fn the_sources_card_picks_camera_and_microphone() {
+    let mut s = session();
+    s.shot.open = Some(Same::new(frozen()));
+    s.shot.records = true;
+    s.shot.record = true;
+    s.shot.sources = Sources {
+        cameras: vec![("USB Camera".into(), "USB Camera".into())],
+        microphones: vec![("alsa_input.usb".into(), "USB Mic".into())],
+        camera: "Unplugged Camera".into(),
+        microphone: "alsa_input.usb".into(),
+        listed: true,
+    };
+    let mut tool = closed();
+    open(&mut tool, s);
+    assert!(tool.drawn("sources-card").is_none());
+
+    tool.click("show-webcam");
+    let card = tool.drawn("sources-card").unwrap();
+    assert_eq!(card[3], 60.0);
+    assert!(tool.drawn("choose-camera").is_some());
+    assert!(tool.drawn("choose-microphone").is_none());
+    assert!(tool.read().contains("Camera: Automatic"));
+
+    tool.click("record-microphone");
+    let card = tool.drawn("sources-card").unwrap();
+    assert_eq!(card[3], 108.0);
+    assert!(tool.drawn("choose-camera").is_some());
+    assert!(tool.drawn("choose-microphone").is_some());
+    assert!(tool.read().contains("Microphone: USB Mic"));
+
+    tool.click("choose-camera");
+    assert!(tool.drawn("sources-menu").is_some());
+    assert!(tool.drawn("camera-choice-0").is_some());
+    assert!(tool.drawn("camera-choice-1").is_some());
+    // Escape dismisses the dropdown without closing the screenshot tool.
+    assert_eq!(press(&mut tool, Key::Escape, plain()), []);
+    assert!(tool.drawn("sources-menu").is_none());
+    assert!(tool.drawn("screenshot-panel").is_some());
+
+    tool.click("choose-camera");
+    assert_eq!(
+        tool.click("camera-choice-1"),
+        [Cmd::Shot(Shot::Camera("USB Camera".into()))]
+    );
+    assert!(tool.drawn("sources-menu").is_none());
+    assert!(tool.read().contains("Camera: USB Camera"));
+
+    tool.click("choose-microphone");
+    assert_eq!(
+        tool.click("microphone-choice-0"),
+        [Cmd::Shot(Shot::Microphone(String::new()))]
+    );
+    assert!(tool.read().contains("Microphone: Default Microphone"));
+
+    tool.click("photo");
+    assert!(tool.drawn("sources-card").is_none());
+    tool.click("record");
+    assert!(tool.drawn("sources-card").is_some());
+}
+
+#[test]
+fn more_sources_than_fit_are_reached_by_scrolling() {
+    let many: Vec<(String, String)> = (1..=10)
+        .map(|i| (format!("source-{i}"), format!("Source {i}")))
+        .collect();
+    let mut s = session();
+    s.shot.open = Some(Same::new(frozen()));
+    s.shot.records = true;
+    s.shot.record = true;
+    s.shot.sources = Sources {
+        cameras: many.clone(),
+        microphones: many,
+        listed: true,
+        ..Default::default()
+    };
+    let mut tool = closed();
+    open(&mut tool, s);
+    tool.click("show-webcam");
+    tool.click("record-microphone");
+    for source in ["camera", "microphone"] {
+        tool.click(&format!("choose-{source}"));
+        let menu = tool.drawn("sources-menu").unwrap();
+        let last = format!("{source}-choice-10");
+        let inside = |r: [f32; 4]| r[1] >= menu[1] && r[1] + r[3] <= menu[1] + menu[3];
+        assert!(menu[3] <= 240.0, "{menu:?}");
+        let before = tool.drawn(&last).unwrap();
+        assert!(!inside(before), "{before:?} {menu:?}");
+        let mut wheel = rune::WheelEvent::default();
+        (wheel.x, wheel.y) = (menu[0] + menu[2] / 2.0, menu[1] + menu[3] / 2.0);
+        (wheel.dy, wheel.precise) = (-1000.0, true);
+        wheel.phase = rune::GesturePhase::Moved;
+        tool.runtime.wheel_event(wheel);
+        tool.settle();
+        let after = tool.drawn(&last).unwrap();
+        assert!(inside(after), "{after:?} {menu:?}");
+        let value = "source-10".to_owned();
+        let saved = match source {
+            "camera" => Shot::Camera(value),
+            _ => Shot::Microphone(value),
+        };
+        assert_eq!(tool.click(&last), [Cmd::Shot(saved)]);
+    }
 }
 
 #[test]
@@ -643,13 +805,138 @@ fn a_screenshot_is_copied_once_the_keyboard_is_there() {
     let mut s = session();
     let image = rune::ClipboardImage::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
     s.shot.busy = true;
-    s.shot.copy = (1, Some(Same::new(image)));
+    s.shot.copy = (1, Some(CopyShot::Image(Same::new(image))));
     tool.runtime.update(move |t, tx| {
         t.set(Arc::new(s), tx);
         assert!(!tx.has_pending_copy());
         t.focus(true, tx);
         assert!(tx.has_pending_copy());
     });
+}
+
+#[test]
+fn a_finished_recording_is_copied_to_the_clipboard() {
+    let board = rune::clipboard::memory();
+    let mut tool = closed();
+    tool.runtime.use_clipboard(&board);
+    let dir = tempfile::tempdir().unwrap();
+    // As TEMPLATE names them.
+    let path = dir.path().join("Screencast From 2026-12-29 10-00-00.webm");
+    std::fs::write(&path, b"webm").unwrap();
+    let mut s = session();
+    s.shot.busy = true;
+    s.shot.copy = (1, Some(CopyShot::File(path.clone())));
+    tool.runtime.update(move |t, tx| {
+        t.set(Arc::new(s), tx);
+        t.focus(true, tx);
+    });
+    tool.settle();
+    assert_eq!(tool.commands(), [Cmd::Shot(Shot::Copied)]);
+    assert_eq!(
+        board.available_formats(),
+        ["text/uri-list", "x-special/gnome-copied-files"]
+    );
+    let uri = format!("file://{}", path.display()).replace(' ', "%20");
+    assert_eq!(
+        board.read_format("text/uri-list").as_deref(),
+        Some(format!("{uri}\r\n").as_bytes())
+    );
+    assert_eq!(
+        board.read_format("x-special/gnome-copied-files").as_deref(),
+        Some(format!("copy\n{uri}").as_bytes())
+    );
+}
+
+#[test]
+fn a_copy_that_never_got_the_keyboard_is_given_up() {
+    let board = rune::clipboard::memory();
+    let mut tool = closed();
+    tool.runtime.use_clipboard(&board);
+    let mut held = session();
+    held.shot.busy = true;
+    held.shot.copy = (1, Some(CopyShot::File("/tmp/old.webm".into())));
+    // The tool gives up on the keyboard, and is opened much later.
+    let mut given_up = held.clone();
+    given_up.shot.busy = false;
+    let mut later = given_up.clone();
+    later.shot.open = Some(Same::new(frozen()));
+    tool.runtime.update(move |t, tx| {
+        t.set(Arc::new(held), tx);
+        t.set(Arc::new(given_up), tx);
+        t.set(Arc::new(later), tx);
+        t.focus(true, tx);
+        assert!(!tx.has_pending_copy(), "the old recording is left alone");
+    });
+}
+
+#[test]
+fn the_saved_devices_stand_until_the_sources_are_listed() {
+    let mut s = session();
+    s.shot.open = Some(Same::new(frozen()));
+    (s.shot.records, s.shot.record) = (true, true);
+    s.shot.sources = Sources {
+        camera: "USB Camera".into(),
+        microphone: "alsa_input.usb".into(),
+        ..Default::default()
+    };
+    let choices = s.shot.sources.microphone_choices();
+    assert_eq!(
+        Sources::chosen(&choices, "alsa_input.usb").0,
+        "alsa_input.usb"
+    );
+    let mut tool = closed();
+    open(&mut tool, s.clone());
+    tool.click("show-webcam");
+    tool.click("record-microphone");
+    let read = tool.read();
+    assert!(read.contains("Camera: USB Camera"), "{read}");
+    assert!(read.contains("Microphone: alsa_input.usb"), "{read}");
+
+    // Listed, and neither is plugged in.
+    s.shot.sources.listed = true;
+    tool.runtime.update(move |t, tx| _ = t.set(Arc::new(s), tx));
+    tool.settle();
+    let read = tool.read();
+    assert!(read.contains("Camera: Automatic"), "{read}");
+    assert!(read.contains("Microphone: Default Microphone"), "{read}");
+}
+
+#[test]
+fn the_webcam_bubble_appears_drags_and_disappears() {
+    let mut bubble = Surface::new(
+        |_, _| webcam_bubble::Bubble::new(),
+        webcam_bubble::view,
+        (1280.0, 800.0),
+        session(),
+    );
+    assert!(bubble.drawn("webcam-bubble").is_none());
+    let next = webcam_bubble::SessionWebcam {
+        id: 1,
+        device: String::new(),
+        area: (0, 0, 1280, 800),
+        monitor_name: Some("DP-1".into()),
+        monitor_origin: (0, 0),
+        monitor_size: (1280, 800),
+    };
+    bubble.runtime.update(move |b, _| b.set(Some(&next)));
+    bubble.settle();
+    assert_eq!(
+        bubble.drawn("webcam-bubble"),
+        Some([1016.0, 536.0, 240.0, 240.0])
+    );
+    bubble.runtime.update(|b, _| {
+        b.drag_step(rune::Phase::Down, (0.0, 0.0));
+        b.drag_step(rune::Phase::Move, (-116.0, -36.0));
+        b.drag_step(rune::Phase::Up, (-116.0, -36.0));
+    });
+    bubble.settle();
+    assert_eq!(
+        bubble.drawn("webcam-bubble"),
+        Some([900.0, 500.0, 240.0, 240.0])
+    );
+    bubble.runtime.update(|b, _| b.set(None));
+    bubble.settle();
+    assert!(bubble.drawn("webcam-bubble").is_none());
 }
 
 #[test]

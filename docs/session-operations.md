@@ -299,6 +299,11 @@ shell supervised by default (`TUNA_SHELL_BIN` or `--shell-bin` selects
 `runa-tuna`, and sessions pointed at `runa/target/...` will not pick up
 `/usr/bin/runa-tuna`).
 
+It builds into, and installs from, `TUNA_TARGET_DIR`, else `CARGO_TARGET_DIR`,
+else the directory `cargo metadata` reports (which honours `build.target-dir`),
+else each workspace's own `target` directory. When both workspaces would share one
+directory, `runa-tuna` is built in its `runa/` subdirectory.
+
 ## Lock screen
 
 The session locks after five minutes without input, on Super+L, on

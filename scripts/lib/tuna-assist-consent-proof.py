@@ -1,6 +1,7 @@
 #!/usr/bin/python3
-"""G-ASSIST-CONSENT and G-ASSIST-VIEW (ADR 0028 steps 3 and 4b-ii, #1825): an
-allowed attended-help session against the installed GNOME portal.
+"""G-ASSIST-CONSENT, G-ASSIST-VIEW and G-ASSIST-CONTROL-CONSENT (ADR 0028 steps
+3 and 4b-ii, ADR 0030 step 2b, #1825): an allowed attended-help session, and the
+helper's control of it, against the installed GNOME portal and the compositor.
 
 The host is the candidate's tuna-assisted on the desktop's session bus. The
 helper is a second one on a bus of its own. Both are driven through the built
@@ -8,7 +9,9 @@ helper is a second one on a bus of its own. Both are driven through the built
 org.tunaos.Identity1. They find each other over mDNS on the stage's veth pair.
 In the cases that grant the screen, the helper is the driver itself, which
 decodes the frames it is sent; only Cancel uses the helper's service. The
-pointer is kept moving so that the screen keeps changing.
+pointer is kept moving so that the screen keeps changing. A grant is a session
+object of the compositor's Mutter interfaces. No input is sent: control is only
+asked for, granted and taken back.
 
 Usage: tuna-assist-consent-proof.py OUT TUNA_ASSISTED DRIVER
 """
@@ -23,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+from xml.etree import ElementTree
 
 # Each of these is to remove the node within this long.
 WITHDRAWN = 2.0
@@ -35,6 +39,10 @@ LAN = ("10.232.0.2", "24")
 MONITOR = ("1280", "800")
 MAGENTA = ("255", "0", "255")
 LIB = Path(__file__).resolve().parent
+# The service refuses, without a prompt, a request made within 10 s of the last
+# answer to one.
+COOLDOWN = 11.0
+REMOTE_DESKTOP = "org.freedesktop.portal.RemoteDesktop"
 
 
 def check(truth, what):
@@ -64,6 +72,24 @@ def screen_calls(log, interface="org.freedesktop.portal.ScreenCast"):
         r"^method call .*?interface=" + re.escape(interface) + r"; member=(\w+)",
         log, re.MULTILINE)
     return calls
+
+
+def stream_geometry(log):
+    """The (position, size) of each ScreenCast stream that a Request.Response
+    in dbus-monitor's output carried. One it does not say is None."""
+    found = []
+    for message in re.split(r"^(?=signal |method |error )", log, flags=re.MULTILINE):
+        if "member=Response" not in message or 'string "streams"' not in message:
+            continue
+
+        def pair(key):
+            match = re.search(
+                r'string "' + key + r'"\s+variant\s+struct \{\s+int32 (-?\d+)\s+int32 (-?\d+)',
+                message)
+            return match and (int(match[1]), int(match[2]))
+
+        found.append((pair("position"), pair("size")))
+    return found
 
 
 def app_ids(log):
@@ -125,6 +151,8 @@ class Pair:
         self.proof, self.processes = proof, []
         self.moving = threading.Event()
         self.mover = None
+        # When the host's last answer to a control request was given.
+        self.answered = 0.0
         sides = []
         services = [("host", proof.host_env), ("helper", proof.helper_env)]
         for name, env in services[:1 if viewer else 2]:
@@ -187,6 +215,9 @@ class Pair:
 
 
 class Proof:
+    # How often the screen was granted.
+    screen_grants = 0
+
     def __init__(self, out, assisted, driver):
         self.out, self.assisted, self.driver = out, assisted, driver
         spec = importlib.util.spec_from_file_location(
@@ -206,7 +237,9 @@ class Proof:
         monitor = subprocess.Popen(
             ["stdbuf", "-oL", "dbus-monitor", "--session",
              "type='method_call',interface='org.freedesktop.portal.ScreenCast'",
-             "type='method_call',interface='org.freedesktop.impl.portal.ScreenCast'"],
+             "type='method_call',interface='org.freedesktop.impl.portal.ScreenCast'",
+             f"type='method_call',interface='{REMOTE_DESKTOP}'",
+             "type='signal',interface='org.freedesktop.portal.Request',member='Response'"],
             stdout=calls)
         self.monitor = monitor
         # It prints its own NameAcquired once it is monitoring.
@@ -219,6 +252,22 @@ class Proof:
 
     def calls(self):
         return screen_calls(self.calls_path.read_text())
+
+    def remote_calls(self):
+        return screen_calls(self.calls_path.read_text(), REMOTE_DESKTOP)
+
+    def grants(self, kind):
+        """The compositor's sessions of KIND, ScreenCast or RemoteDesktop."""
+        result = subprocess.run(
+            ["gdbus", "introspect", "--session", "--dest", f"org.gnome.Mutter.{kind}",
+             "--object-path", f"/org/gnome/Mutter/{kind}/Session", "--xml"],
+            env=self.host_env, capture_output=True, text=True, timeout=5)
+        if result.returncode:
+            # With no session, there is no object to describe.
+            if "org.freedesktop.DBus.Error.UnknownObject" in result.stderr:
+                return set()
+            raise RuntimeError(f"cannot list the {kind} grants: {result.stderr.strip()}")
+        return {node.get("name") for node in ElementTree.fromstring(result.stdout).findall("node")}
 
     def nodes(self):
         raw = subprocess.check_output(["pw-dump", "--no-colors"], timeout=5)
@@ -240,19 +289,24 @@ class Proof:
             time.sleep(2)
             check(pair.frames() == (False, 0, -0.001),
                   f"{label}: no frame and no viewing before the grant")
+        self.consent(label, decision, "--kind", "screencast")
+        check(self.calls()[len(before):][:1] == ["CreateSession"],
+              f"{label}: Allow asked the portal")
+
+    def consent(self, label, decision, *options):
+        """Answers the portal's dialog."""
         with (self.out / f"journey-consent-{label}.log").open("w") as log:
             subprocess.run(
                 [sys.executable, str(LIB / "tuna-portal-consent.py"),
-                 str(self.out / f"a11y-{label}.json"), decision, "--kind", "screencast"],
+                 str(self.out / f"a11y-{label}.json"), decision, *options],
                 check=True, stdout=log, stderr=log, timeout=60)
-        check(self.calls()[len(before):][:1] == ["CreateSession"],
-              f"{label}: Allow asked the portal")
 
     def granted(self, label):
         pair = Pair(self, viewer=True)
         self.allow(pair, "grant", label)
         until(self.nodes, f"{label}: the screen cast node")
         check(pair.host.call("state")[0] == "paired", f"{label}: the screen is granted")
+        self.screen_grants += 1
         pair.move()
         until(lambda: pair.frames()[0] and pair.frames()[1], f"{label}: a frame")
 
@@ -299,13 +353,90 @@ class Proof:
             return report + ", the picture could not be saved: " + " ".join(why)
         return report + ", kept as " + name
 
-    def withdraws(self, label, act, pair):
+    def ask_control(self, pair, label):
+        """The helper asks for control, which alone opens nothing."""
+        time.sleep(max(0, pair.answered + COOLDOWN - time.monotonic()))
+        calls = self.remote_calls()
+        pair.helper.call("request-control")
+        check(pair.host.call("changed") == ["host", "requested"],
+              f"{label}: the host is asked for control")
+        time.sleep(1)
+        check(self.remote_calls() == calls and not self.grants("RemoteDesktop"),
+              f"{label}: no RemoteDesktop portal call and no grant before AnswerControl")
+
+    def answer_control(self, pair, label, decision):
+        """The host allows control, and DECISION answers the portal's dialog."""
+        before = len(self.remote_calls())
+        pair.host.call("answer", "allow")
+        self.consent(label + "-input", decision, "remote")
+        answer = "refused" if decision == "cancel" else "granted"
+        check(pair.host.call("changed") == ["host", answer], f"{label}: control is {answer}")
+        pair.answered = time.monotonic()
+        check(self.remote_calls()[before:][:1] == ["CreateSession"],
+              f"{label}: AnswerControl asked the RemoteDesktop portal")
+        self.helper_told(pair, label, answer)
+
+    def helper_told(self, pair, label, what):
+        until(lambda: pair.helper.call("control")[-1:] == [what],
+              f"{label}: the helper to be told control is {what}", 5)
+        check(True, f"{label}: the helper is told control is {what}")
+
+    def grant_control(self, pair, label):
+        screens = self.grants("ScreenCast")
+        check(screens, f"{label}: the compositor has the ScreenCast grant")
+        self.ask_control(pair, label)
+        self.answer_control(pair, label, "grant")
+        check(len(self.grants("RemoteDesktop")) == 1 and self.grants("ScreenCast") == screens
+              and self.nodes(),
+              f"{label}: a RemoteDesktop grant exists beside the ScreenCast grant")
+
+    def view_only(self, pair, label, screens):
+        """Control's grant goes, and the view stays."""
+        began = time.monotonic()
+        until(lambda: not self.grants("RemoteDesktop"), f"{label}: the control grant to go",
+              WITHDRAWN + 3)
+        print(f"measured: {label}: the RemoteDesktop grant was gone in "
+              f"{time.monotonic() - began:.2f} s", flush=True)
+        count = pair.frames()[1]
+        until(lambda: pair.frames()[1] > count, f"{label}: frames go on")
+        check(self.grants("ScreenCast") == screens and self.nodes()
+              and pair.host.call("state")[0] == "paired",
+              f"{label}: only the RemoteDesktop grant is removed, and frames keep arriving")
+
+    def control(self):
+        """Refused at the dialog, then stopped by each side."""
+        pair = self.granted("control")
+        screens = self.grants("ScreenCast")
+        self.ask_control(pair, "control-cancel")
+        self.answer_control(pair, "control-cancel", "cancel")
+        self.view_only(pair, "control-cancel", screens)
+        for side in ("host", "helper"):
+            label = f"stop-by-{side}"
+            self.grant_control(pair, label)
+            began = time.monotonic()
+            getattr(pair, side).call("stop-control")
+            until(lambda: not self.grants("RemoteDesktop"), f"{label}: the control grant to go",
+                  WITHDRAWN + 3)
+            check(time.monotonic() - began <= WITHDRAWN,
+                  f"{label}: StopControl removes the grant within two seconds")
+            check(pair.host.call("changed") == ["host", "ended"], f"{label}: control ended")
+            self.helper_told(pair, label, "ended")
+            self.view_only(pair, label, screens)
+        pair.stop()
+
+    def withdraws(self, label, act, pair, control=False):
         began = time.monotonic()
         act()
-        until(lambda: not self.nodes(), f"{label}: the node to go", WITHDRAWN + 3)
+        what = "the node and both grants" if control else "the node"
+
+        def gone():
+            return not self.nodes() and not (
+                control and (self.grants("ScreenCast") or self.grants("RemoteDesktop")))
+
+        until(gone, f"{label}: {what} to go", WITHDRAWN + 3)
         elapsed = time.monotonic() - began
-        print(f"measured: {label} removed the node in {elapsed:.2f} s", flush=True)
-        check(elapsed <= WITHDRAWN, f"{label} removes the node within two seconds")
+        print(f"measured: {label} removed {what} in {elapsed:.2f} s", flush=True)
+        check(elapsed <= WITHDRAWN, f"{label} removes {what} within two seconds")
         time.sleep(max(0, began + WITHDRAWN + 1 - time.monotonic()))
         _, _, age = pair.frames()
         last = time.monotonic() - age - began
@@ -321,7 +452,15 @@ class Proof:
         check(not self.nodes(), "Cancel gives no node")
         pair.stop()
 
-    def indicator(self):
+    def session(self, label, control):
+        """A granted session, with control of it if CONTROL."""
+        if not control:
+            return self.granted(label)
+        pair = self.granted(label + "-control")
+        self.grant_control(pair, label + "-control")
+        return pair
+
+    def indicator(self, control=False):
         import gi
         gi.require_version("Atspi", "2.0")
         from gi.repository import Atspi
@@ -340,32 +479,33 @@ class Proof:
                 pass
             return None
 
-        pair = self.granted("indicator")
+        pair = self.session("indicator", control)
         button = until(lambda: find(Atspi.get_desktop(0)), "the Stop Screen Sharing button")
         self.withdraws("Stop Screen Sharing", lambda: button.get_action_iface().do_action(0),
-                       pair)
+                       pair, control)
         check(pair.host.call("ended") == ["host", "portal"],
               "Stop Screen Sharing ends the session")
         pair.stop()
 
-    def end(self):
-        pair = self.granted("end")
-        self.withdraws("End", lambda: pair.host.call("end"), pair)
+    def end(self, control=False):
+        pair = self.session("end", control)
+        self.withdraws("End", lambda: pair.host.call("end"), pair, control)
         check(pair.host.call("ended") == ["host", "ended"], "End ends the session")
         pair.stop()
 
-    def caller_loss(self):
-        pair = self.granted("caller-loss")
-        self.withdraws("caller loss", pair.host.stop, pair)
+    def caller_loss(self, control=False):
+        pair = self.session("caller-loss", control)
+        self.withdraws("caller loss", pair.host.stop, pair, control)
         pair.stop()
 
-    def killed(self):
-        pair = self.granted("killed-service")
-        self.withdraws("a killed service", pair.host_service.stop, pair)
+    def killed(self, control=False):
+        pair = self.session("killed-service", control)
+        self.withdraws("a killed service", pair.host_service.stop, pair, control)
         pair.stop()
 
     def lock(self):
-        pair = self.granted("lock")
+        # With control: the screen cannot be unlocked for a second lock case.
+        pair = self.session("lock", True)
         # Not waited for: it answers only once the lock screen is shown, which
         # is after the compositor has locked.
         calls = []
@@ -373,7 +513,7 @@ class Proof:
             ["gdbus", "call", "--session", "--dest", "org.gnome.ScreenSaver",
              "--object-path", "/org/gnome/ScreenSaver",
              "--method", "org.gnome.ScreenSaver.SetActive", "true"],
-            stdout=subprocess.DEVNULL)), pair)
+            stdout=subprocess.DEVNULL)), pair, True)
         check(calls[0].wait(timeout=20) == 0, "the screen locked")
         who, why = pair.host.call("ended")
         check(who == "host" and why in ("portal", "locked"), "a lock ends the session: " + why)
@@ -383,18 +523,31 @@ class Proof:
         try:
             self.quiet([], "no portal call and no node before any session")
             for case in (self.cancel, self.indicator, self.end, self.caller_loss,
-                         self.killed, self.lock):
+                         self.killed):
                 case()
-            before = self.calls()
+            check(not self.remote_calls(), "viewing alone asks the RemoteDesktop portal nothing")
+            self.control()
+            for case in (self.indicator, self.end, self.caller_loss, self.killed):
+                case(control=True)
+            self.lock()
+            before, remote = self.calls(), self.remote_calls()
             self.quiet(before, "nothing is asked after the lock")
+            check(self.remote_calls() == remote, "nor for control")
             log = self.calls_path.read_text()
             (self.out / "app-ids.json").write_text(json.dumps(app_ids(log)) + "\n")
             print("measured: app ids the backend was given: " + json.dumps(app_ids(log)))
-            # Cancel grants nothing; the other five cases are granted. The
+            geometry = stream_geometry(log)
+            (self.out / "stream-geometry.json").write_text(json.dumps(geometry) + "\n")
+            print("measured: ScreenCast streams (position, size): " + json.dumps(geometry))
+            monitor = ((0, 0), tuple(int(side) for side in MONITOR))
+            check(geometry == [monitor] * self.screen_grants,
+                  "each ScreenCast Start reply carries the stream's position and size")
+            # Cancel grants nothing; the other cases are granted. The
             # frontend's call and its own to the backend are not both counted:
             # the backend has no such method.
             opened = screen_calls(log).count("OpenPipeWireRemote")
-            check(opened == 5, f"the PipeWire remote is opened once per grant: {opened}")
+            check(opened == self.screen_grants == 10,
+                  f"the PipeWire remote is opened once per grant: {opened}")
         finally:
             self.monitor.kill()
             self.monitor.wait()
@@ -415,7 +568,15 @@ def main():
         "tuna-assisted sends its paired helper no frame before the grant; after it, a frame "
         "decoded with vp8dec has the size of the monitor and shows the window on it; after "
         "Stop Screen Sharing, End, the caller leaving, a killed service and a lock, no frame "
-        "arrives more than two seconds later\n")
+        "arrives more than two seconds later\n"
+        "G-ASSIST-CONTROL-CONSENT pass Through the installed GNOME 51 portal, the packaged "
+        "tuna-assisted makes no RemoteDesktop portal call and the compositor has no "
+        "RemoteDesktop session before AnswerControl(true); an accepted dialog gives one beside "
+        "the ScreenCast session and the helper is told; a cancelled dialog refuses control; "
+        "StopControl from either side removes only the RemoteDesktop session and frames keep "
+        "arriving; Stop Screen Sharing, End, the caller leaving, a killed service and a lock "
+        "each remove both within two seconds; the ScreenCast Start reply carries the stream's "
+        "position and size. No input is sent\n")
 
 
 if __name__ == "__main__":

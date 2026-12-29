@@ -20,6 +20,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::bus_proxy::BusProxy;
+use crate::limits::HEARTBEAT_SECONDS;
 use crate::manifest::Manifest;
 use crate::sandbox::{self, Status};
 use crate::API_VERSION;
@@ -27,7 +28,10 @@ use crate::API_VERSION;
 /// Restarts allowed inside [`WINDOW`] before the extension is turned
 /// off for the session.
 pub const MAX_RESTARTS: usize = 3;
-pub const WINDOW: Duration = Duration::from_secs(60);
+/// A hang takes up to two heartbeats to show, so the window holds
+/// `MAX_RESTARTS + 1` of those: an extension that always hangs is turned
+/// off instead of being restarted for ever.
+pub const WINDOW: Duration = Duration::from_secs((MAX_RESTARTS as u64 + 1) * 2 * HEARTBEAT_SECONDS);
 /// Delay before the n-th restart in the window (ADR 0012: 1, 2, 4 s).
 pub const BACKOFF: [Duration; MAX_RESTARTS] = [
     Duration::from_secs(1),

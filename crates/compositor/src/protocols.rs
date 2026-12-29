@@ -460,18 +460,50 @@ fn is_dmabuf_fd(fd: std::os::fd::BorrowedFd<'_>) -> bool {
     rustix::fs::fstatfs(fd).is_ok_and(|stat| stat.f_type == 0x444d_4142)
 }
 
-/// A check that every plane is a dma-buf, then imports the buffer as an EGL
-/// image on `renderer`'s display and drops the image again. Mesa's software
-/// EGL also imports a regular file, so EGL alone does not refuse one. It
-/// needs no current context, so it can answer while the request is
-/// dispatched, before any later reply.
+/// A check that every plane is a dma-buf, then [`renderer_buffer_check`].
+/// Mesa's software EGL also imports a regular file, so EGL alone does not
+/// refuse one.
 pub fn renderer_import_check(
-    renderer: &smithay::backend::renderer::gles::GlesRenderer,
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+) -> DmabufImportCheck {
+    let importable = renderer_buffer_check(renderer);
+    Box::new(move |dmabuf| dmabuf.handles().all(is_dmabuf_fd) && importable(dmabuf))
+}
+
+/// Whether the CPU can read each plane's whole buffer through a shared mapping.
+fn is_cpu_readable(dmabuf: &Dmabuf) -> bool {
+    use smithay::backend::allocator::dmabuf::DmabufMappingMode;
+    dmabuf.handles().all(|fd| {
+        let Ok(fd) = fd.try_clone_to_owned() else {
+            return false;
+        };
+        // Mapped from offset 0: `map_plane` maps from the plane's offset, which
+        // need not be page-aligned and may lie beyond the buffer.
+        let mut whole = Dmabuf::builder_from_buffer(dmabuf, dmabuf.flags());
+        whole.add_plane(fd, 0, 0, 0);
+        whole
+            .build()
+            .is_some_and(|whole| whole.map_plane(0, DmabufMappingMode::READ).is_ok())
+    })
+}
+
+/// Imports the buffer as an EGL image on `renderer`'s display and drops the
+/// image again. It needs no current context, so it can answer while the
+/// request is dispatched, before any later reply.
+///
+/// Software GL draws through a CPU mapping, and Mesa imports a buffer it
+/// cannot map (a GPU's without CPU access) only to crash when drawing it
+/// (#3634), so there the buffer must map too.
+pub fn renderer_buffer_check(
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
 ) -> DmabufImportCheck {
     use smithay::backend::egl::ffi;
+    let software = crate::runtime::gl_renderer_name(renderer)
+        .as_deref()
+        .is_some_and(tuna_shell_control::gl::is_software_renderer);
     let display = renderer.egl_context().display().clone();
     Box::new(move |dmabuf| {
-        if !dmabuf.handles().all(is_dmabuf_fd) {
+        if software && !is_cpu_readable(dmabuf) {
             return false;
         }
         match display.create_image_from_dmabuf(dmabuf) {
