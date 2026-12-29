@@ -53,6 +53,8 @@ struct State {
     device_keys: HashMap<String, HashMap<String, Value>>,
     /// user ID -> the MSC4133 field [`PROFILE_FIELD`].
     profiles: HashMap<String, Value>,
+    /// user ID -> the public profile (displayname, avatar_url).
+    matrix_profiles: HashMap<String, Value>,
     /// `/keys/query` field (`master_keys`, …) -> user ID -> cross-signing key.
     cross_signing: HashMap<&'static str, HashMap<String, Value>>,
     uploads: usize,
@@ -233,6 +235,14 @@ fn route(
                 .collect();
             (200, json!({"joined": joined}))
         }
+        ("GET", ["profile", user]) => (
+            200,
+            state
+                .matrix_profiles
+                .get(*user)
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+        ),
         ("GET", ["profile", user, field]) if *field == PROFILE_FIELD => {
             match state.profiles.get(*user) {
                 Some(value) => (200, json!({ *field: value })),
@@ -606,9 +616,15 @@ fn flag(answer: &HashMap<String, OwnedVariant>, key: &str) -> bool {
 #[test]
 fn the_daemon_signs_the_binding_with_the_p2panda_and_device_keys() {
     let homeserver = Homeserver::start();
+    homeserver.state.lock().unwrap().matrix_profiles.insert(
+        ALICE.into(),
+        json!({"displayname": "Alice Example", "avatar_url": "mxc://example.org/avatar"}),
+    );
     let mut machine = Machine::start(&homeserver, ALICE, ALICE_DEVICE);
     let answer = machine.who_am_i();
     assert!(flag(&answer, "device-signed"));
+    assert_eq!(text(&answer, "display-name"), "Alice Example");
+    assert_eq!(text(&answer, "avatar"), "mxc://example.org/avatar");
     let binding: Value = serde_json::from_str(&text(&answer, "binding")).unwrap();
     assert_eq!(binding["user_id"], ALICE);
     assert_eq!(binding["device_id"], ALICE_DEVICE);
@@ -651,6 +667,28 @@ fn the_daemon_signs_the_binding_with_the_p2panda_and_device_keys() {
         2,
         "one p2panda identity and one device account are stored"
     );
+}
+
+#[test]
+fn who_am_i_carries_the_matrix_profile_name_and_avatar() {
+    let homeserver = Homeserver::start();
+    homeserver.state.lock().unwrap().matrix_profiles.insert(
+        ALICE.into(),
+        json!({"displayname": "Alice Example", "avatar_url": "mxc://example.org/avatar"}),
+    );
+    let machine = Machine::start(&homeserver, ALICE, ALICE_DEVICE);
+    let answer = machine.who_am_i();
+    assert_eq!(text(&answer, "display-name"), "Alice Example");
+    assert_eq!(text(&answer, "avatar"), "mxc://example.org/avatar");
+}
+
+#[test]
+fn who_am_i_has_empty_profile_fields_when_the_profile_is_unset() {
+    let homeserver = Homeserver::start();
+    let machine = Machine::start(&homeserver, ALICE, ALICE_DEVICE);
+    let answer = machine.who_am_i();
+    assert_eq!(text(&answer, "display-name"), "");
+    assert_eq!(text(&answer, "avatar"), "");
 }
 
 struct Signer(SigningKey);
