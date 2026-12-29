@@ -15,7 +15,9 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tuna_dictation::config::Config;
+use tuna_dictation::control;
 use tuna_dictation::endpoint::{self, Endpoint};
+use tuna_dictation::feedback;
 use tuna_dictation::recorder::Recording;
 use tuna_dictation::state::{Action, Event, Machine, State};
 use tuna_dictation::transcription::Request;
@@ -125,6 +127,9 @@ fn debug(message: impl std::fmt::Display) {
 /// One `org.freedesktop.IBus.Engine` object.
 struct Engine {
     bus: gio::DBusConnection,
+    session: Option<gio::DBusConnection>,
+    restore: Option<String>,
+    focused: bool,
     path: String,
     machine: Machine,
     registrations: Vec<gio::RegistrationId>,
@@ -135,6 +140,17 @@ struct Engine {
 }
 
 type Shared = Rc<RefCell<Engine>>;
+
+thread_local! {
+    static CURRENT: RefCell<std::rc::Weak<RefCell<Engine>>> = RefCell::new(std::rc::Weak::new());
+}
+
+const IBUS_FAKE_CLIENT: &str = "fake";
+const RESTORE_DELAY: Duration = Duration::from_millis(150);
+
+fn make_current(engine: &Shared) {
+    CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(engine));
+}
 
 impl Engine {
     fn emit(&self, signal: &str, args: glib::Variant) {
@@ -154,6 +170,17 @@ impl Engine {
             "UpdatePreeditText",
             (tuna_ibus::text_variant(text), cursor, visible, 0u32).to_variant(),
         );
+    }
+
+    fn announce(&self, preedit: tuna_dictation::state::Preedit) {
+        use tuna_dictation::state::Preedit;
+        if let Some(session) = &self.session {
+            feedback::osd(session, preedit.text());
+        }
+        feedback::cue(match preedit {
+            Preedit::Listening => feedback::START_CUE,
+            Preedit::Transcribing => feedback::STOP_CUE,
+        });
     }
 
     fn aux(&self, text: &str, visible: bool) {
@@ -189,6 +216,28 @@ impl Engine {
 
 /// Feed `event` and everything it leads to through the state machine.
 fn dispatch(engine: &Shared, event: Event) {
+    let switched_away = event == Event::Disable;
+    run_events(engine, event);
+    if switched_away {
+        engine.borrow_mut().restore = None;
+    } else if engine.borrow().machine.state() == State::Idle {
+        restore_input_source(engine);
+    }
+}
+
+/// Dictation started from another input source hands it back when done.
+/// The commit goes out first; the engine switch follows it.
+fn restore_input_source(engine: &Shared) {
+    let Some(previous) = engine.borrow_mut().restore.take() else {
+        return;
+    };
+    let bus = engine.borrow().bus.clone();
+    glib::timeout_add_local_once(RESTORE_DELAY, move || {
+        control::restore_engine(&bus, &previous)
+    });
+}
+
+fn run_events(engine: &Shared, event: Event) {
     let mut queue = VecDeque::from([event]);
     while let Some(event) = queue.pop_front() {
         debug(format!(
@@ -216,7 +265,11 @@ fn perform(engine: &Shared, action: Action) -> Option<Event> {
                 drop(gio::spawn_blocking(move || recording.discard()));
             }
         }
-        Action::Preedit(preedit) => engine.borrow().preedit(preedit.text(), true),
+        Action::Preedit(preedit) => {
+            let this = engine.borrow();
+            this.preedit(preedit.text(), true);
+            this.announce(preedit);
+        }
         Action::HidePreedit => engine.borrow().preedit("", false),
         Action::Commit(text) => engine
             .borrow()
@@ -362,9 +415,22 @@ fn engine_call(engine: &Shared, method: &str, params: &glib::Variant) -> Option<
                 _ => {}
             }
         }
-        "FocusIn" | "FocusInId" | "Enable" => engine.borrow().register_properties(),
-        "FocusOut" | "FocusOutId" => dispatch(engine, Event::FocusOut),
-        "Disable" => dispatch(engine, Event::Disable),
+        "FocusIn" | "FocusInId" | "Enable" => {
+            make_current(engine);
+            if method != "Enable" {
+                let client = params.get::<(String, String)>().map(|(_, client)| client);
+                engine.borrow_mut().focused = client.as_deref() != Some(IBUS_FAKE_CLIENT);
+            }
+            engine.borrow().register_properties();
+        }
+        "FocusOut" | "FocusOutId" => {
+            engine.borrow_mut().focused = false;
+            dispatch(engine, Event::FocusOut);
+        }
+        "Disable" => {
+            engine.borrow_mut().focused = false;
+            dispatch(engine, Event::Disable);
+        }
         // The client dropped the preedit; show where dictation is again.
         "Reset" => {
             let this = engine.borrow();
@@ -377,11 +443,18 @@ fn engine_call(engine: &Shared, method: &str, params: &glib::Variant) -> Option<
     None
 }
 
-fn create_engine(bus: &gio::DBusConnection, id: u32) -> Result<String, glib::Error> {
+fn create_engine(
+    bus: &gio::DBusConnection,
+    session: Option<gio::DBusConnection>,
+    id: u32,
+) -> Result<String, glib::Error> {
     let path = format!("/org/freedesktop/IBus/Engine/TunaDictation/{id}");
     let node = gio::DBusNodeInfo::for_xml(ENGINE_XML)?;
     let engine: Shared = Rc::new(RefCell::new(Engine {
         bus: bus.clone(),
+        session,
+        restore: None,
+        focused: false,
         path: path.clone(),
         machine: Machine::default(),
         registrations: vec![],
@@ -398,9 +471,10 @@ fn create_engine(bus: &gio::DBusConnection, id: u32) -> Result<String, glib::Err
             let reply = engine_call(&handler, method, &params);
             invocation.return_value(reply.as_ref());
         })
-        // FocusId and ActiveSurroundingText: no FocusInId/FocusOutId and no
-        // surrounding text wanted.
-        .property(|_, _, _, _, _| false.to_variant())
+        // FocusId on: FocusInId names the client, so IBus's own fake context
+        // (ibusimpl.c, client "fake", focused whenever no field is) is told
+        // apart from a text field. No surrounding text is wanted.
+        .property(|_, _, _, _, name| (name == "FocusId").to_variant())
         .set_property(|_, _, _, _, _, _| true)
         .build()?;
     let iface = node.lookup_interface(SERVICE_IFACE).expect("service XML");
@@ -415,6 +489,7 @@ fn create_engine(bus: &gio::DBusConnection, id: u32) -> Result<String, glib::Err
         })
         .build()?;
     engine.borrow_mut().registrations = vec![engine_id, service_id];
+    make_current(&engine);
     // The registrations hold the engine (through the method handler) until
     // Destroy unregisters them.
     Ok(path)
@@ -433,6 +508,79 @@ fn destroy(engine: &Shared) {
     debug(format!("destroyed {}", engine.borrow().path));
 }
 
+const FIELD_GRACE: Duration = Duration::from_millis(500);
+const FIELD_POLL: Duration = Duration::from_millis(50);
+
+fn focused_engine() -> Option<Shared> {
+    CURRENT
+        .with(|current| current.borrow().upgrade())
+        .filter(|engine| engine.borrow().focused)
+}
+
+/// IBus makes an engine only for a focused context, so no engine with focus
+/// within the grace period means there is no text field to type into.
+fn toggle_from_shell(restore: String, invocation: gio::DBusMethodInvocation) {
+    let started = Instant::now();
+    let mut invocation = Some(invocation);
+    glib::timeout_add_local(FIELD_POLL, move || {
+        if let Some(engine) = focused_engine() {
+            if !restore.is_empty() && engine.borrow().restore.is_none() {
+                engine.borrow_mut().restore = Some(restore.clone());
+            }
+            dispatch(&engine, Event::Toggle);
+            if let Some(invocation) = invocation.take() {
+                invocation.return_value(None);
+            }
+        } else if started.elapsed() >= FIELD_GRACE {
+            if let Some(invocation) = invocation.take() {
+                invocation.return_error(gio::DBusError::Failed, "no text field has focus");
+            }
+        } else {
+            return glib::ControlFlow::Continue;
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+/// `org.tuna.Dictation` on the session bus: how the shells' dictation key
+/// reaches the engine IBus is running. Without it the engine still works
+/// as an input source.
+fn register_session_service() -> Option<gio::DBusConnection> {
+    let session = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .map_err(|e| eprintln!("tuna-dictation-engine: no session bus: {e}"))
+        .ok()?;
+    let node = gio::DBusNodeInfo::for_xml(control::SESSION_XML).ok()?;
+    let iface = node.lookup_interface(control::SESSION_IFACE)?;
+    let registered = session
+        .register_object(control::SESSION_PATH, &iface)
+        .method_call(
+            |_, _, _, _, _, params, invocation| match params.get::<(String,)>() {
+                Some((restore,)) => toggle_from_shell(restore, invocation),
+                None => invocation.return_error(
+                    gio::DBusError::InvalidArgs,
+                    "Toggle takes the engine to restore",
+                ),
+            },
+        )
+        .build();
+    std::mem::forget(registered);
+    session
+        .call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "RequestName",
+            Some(&(control::SESSION_NAME, 0u32).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+            gio::Cancellable::NONE,
+        )
+        .map_err(|e| eprintln!("tuna-dictation-engine: {}: {e}", control::SESSION_NAME))
+        .ok()?;
+    Some(session)
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let address = tuna_ibus::address().ok_or("no IBus bus (is ibus-daemon running?)")?;
     let bus = gio::DBusConnection::for_address_sync(
@@ -449,6 +597,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .lookup_interface("org.freedesktop.IBus.Factory")
         .expect("factory XML");
     let next_id = std::cell::Cell::new(0u32);
+    let session = register_session_service();
     let _factory = bus
         .register_object(FACTORY_PATH, &iface)
         .method_call(move |bus, _, _, _, method, params, invocation| {
@@ -456,7 +605,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             match (method, name) {
                 ("CreateEngine", Some(name)) if name == wire::ENGINE_NAME => {
                     next_id.set(next_id.get() + 1);
-                    match create_engine(&bus, next_id.get()) {
+                    match create_engine(&bus, session.clone(), next_id.get()) {
                         Ok(path) => {
                             let path = glib::variant::ObjectPath::try_from(path)
                                 .expect("engine paths are object paths");
@@ -497,6 +646,13 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("tuna-dictation-engine {}", release_version());
+        return;
+    }
+    if args.iter().any(|a| a == "--toggle") {
+        if let Err(e) = control::run_toggle() {
+            eprintln!("tuna-dictation-engine: {e}");
+            std::process::exit(1);
+        }
         return;
     }
     if let Err(e) = run() {
