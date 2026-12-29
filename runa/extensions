@@ -50,8 +50,8 @@ check() {
 }
 # Closes what is open: a menu inside of another first.
 escape() { local i; for i in 1 2; do agent key Escape >/dev/null; sleep 0.3; done; }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { local all; all=$(agent snapshot) && ! grep -qF -- "$1" <<<"$all"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 logged() { grep -qx -- "$1" "$dir/$2"; }
 list() {
     agent run "$python" -c '
@@ -342,5 +342,7 @@ check "until the user starts it" field org.tuna.extensions.Ticker state running
 enable "[]"
 check "all of them can be switched off" hides "Peer Good"
 
-agent logs --problems | grep -v SIGKILL | grep -iq 'panic' && fail "a clean log"
+problems=$(agent logs --problems) || fail "the log can be read"
+problems=$(grep -v SIGKILL <<<"$problems" || true)
+[[ ${problems,,} != *panic* ]] || fail "a clean log"
 echo "ok: nothing panicked"

@@ -37,8 +37,8 @@ check() {
     for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { ! shows "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 set_key() { agent run gsettings set "$@" >/dev/null; }
 is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
 # has EXPRESSION: of `s`, what the compositor says of itself.
@@ -50,7 +50,7 @@ sys.exit(not eval(sys.argv[2]))' "$state" "$1"
 # never WHAT EXPRESSION: not in the next second either.
 never() {
     local i
-    for i in 1 2 3 4 5; do ! has "$2" || fail "$1"; sleep 0.2; done
+    for i in 1 2 3 4 5; do has "not ($2)" || fail "$1"; sleep 0.2; done
     echo "ok: $1"
 }
 
@@ -248,6 +248,7 @@ check "pressing that asks the app to show itself" marked shown
 check "and it may come to the front" has "$focused"
 
 # The restart above is the only end of the shell that it logs.
-problems=$(agent logs --problems | grep -v 'no crashes\|ShellExited { code: Some(75) }' || true)
+problems=$(agent logs --problems) || fail "the log can be read"
+problems=$(grep -v 'no crashes\|ShellExited { code: Some(75) }' <<<"$problems" || true)
 [ -z "$problems" ] || fail "a clean log: $problems"
 echo "ok: nothing crashed"
