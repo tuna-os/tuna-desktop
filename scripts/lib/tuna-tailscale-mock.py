@@ -23,6 +23,9 @@ lists its files as [{"Name", "Size"}], GET /localapi/v0/files/<name>
 sends one (chunked, as tailscaled streams it) and DELETE removes it.
 Names arrive percent-encoded.
 
+GET /localapi/v0/watch-ipn-bus stays open, as tailscaled's IPN bus, and
+sends a notification line each time the state above changes.
+
 Usage: tuna-tailscale-mock.py SOCKET DIR
 """
 
@@ -53,7 +56,37 @@ def write_shares(value):
         json.dump(value or None, f)
 
 
+def state():
+    """What the bus watches: each state file, and the inbox's listing."""
+    seen = []
+    for name in ("status.json", "prefs.json", "profiles.json", "profile", "shares.json", "inbox"):
+        try:
+            stat = os.stat(os.path.join(DIR, name))
+        except FileNotFoundError:
+            continue
+        seen.append((name, stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    return seen
+
+
 class Handler(socketserver.StreamRequestHandler):
+    def watch(self):
+        seen = state()
+        line = b'{"Version": "mock"}\n'
+        try:
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            while True:
+                if line:
+                    self.wfile.write(f"{len(line):x}\r\n".encode("latin-1") + line + b"\r\n")
+                    self.wfile.flush()
+                time.sleep(0.25)
+                now = state()
+                line = b'{"Prefs": {}, "FilesWaiting": {}}\n' if now != seen else b""
+                seen = now
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
     def handle(self):
         line = self.rfile.readline().decode("latin-1")
         parts = line.split()
@@ -71,6 +104,9 @@ class Handler(socketserver.StreamRequestHandler):
         body = self.rfile.read(length) if length else b""
         with open(os.path.join(DIR, "requests.log"), "a", encoding="utf-8") as f:
             f.write(f"{time.monotonic():.1f} {method} {path}\n")
+        if method == "GET" and path.partition("?")[0] == "/localapi/v0/watch-ipn-bus":
+            self.watch()
+            return
         status, reply = 404, ""
         if method == "GET" and path == "/localapi/v0/status":
             status, reply = 200, read("status.json")

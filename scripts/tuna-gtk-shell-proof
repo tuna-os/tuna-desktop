@@ -5637,7 +5637,7 @@ tailscale_gate() {
     mkdir -p "$TS_ICONS"
     cp -a "$ROOT/share/tuna/extensions/icons/." "$TS_ICONS/"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Tailscale']"
-    # Wait (polls come every 5 s) until `$1` (showing|hidden) holds for `$2`.
+    # Wait (the stand-in's IPN bus prompts a poll) until `$1` (showing|hidden) holds for `$2`.
     ts_wait() {
         for _ in $(seq 1 40); do
             "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 >/dev/null 2>&1

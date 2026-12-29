@@ -24,8 +24,9 @@ use tuna_extension::Capability;
 use tuna_extension_ports::valent::{self, App, Device};
 
 const ID: &str = "org.tuna.extensions.Valent";
-/// Re-check without signals too: an installation is not signalled.
-const RECHECK: Duration = Duration::from_secs(10);
+/// A rare re-check without signals: an installation that adds no D-Bus
+/// service (only a desktop file or icon) is not signalled.
+const RECHECK: Duration = Duration::from_secs(300);
 
 /// The XDG data dirs, plus the Flatpak export dirs (where Valent's
 /// Flatpak puts its icon and desktop file).
@@ -112,6 +113,18 @@ fn main() -> io::Result<()> {
             move |_| mark.set(true),
         ));
     }
+
+    // An installation or removal that adds or drops a D-Bus service.
+    let mark = dirty.clone();
+    _signals.push(bus.subscribe_to_signal(
+        Some("org.freedesktop.DBus"),
+        Some("org.freedesktop.DBus"),
+        Some("ActivatableServicesChanged"),
+        Some("/org/freedesktop/DBus"),
+        None,
+        gio::DBusSignalFlags::NONE,
+        move |_| mark.set(true),
+    ));
 
     let settings = tuna_extension_ports::settings(valent::SCHEMA);
     // Before the first read: a change must end the sleep below.

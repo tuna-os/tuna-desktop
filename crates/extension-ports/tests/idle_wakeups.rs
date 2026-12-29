@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use tuna_extension::protocol::{write_frame, Event, FrameReader};
-use tuna_extension::API_VERSION;
+use tuna_extension::{Capability, API_VERSION};
 
 /// Killed however the test ends.
 struct Running(Child);
@@ -37,7 +37,11 @@ fn switches(pid: u32) -> u64 {
 }
 
 /// Wakeups of `command` over four idle seconds after it was welcomed.
-fn idle_wakeups(mut command: Command) -> u64 {
+fn idle_wakeups(command: Command) -> u64 {
+    idle_wakeups_granted(command, vec![])
+}
+
+fn idle_wakeups_granted(mut command: Command, granted: Vec<Capability>) -> u64 {
     let (shell, port) = UnixStream::pair().unwrap();
     command.stdin(Stdio::from(OwnedFd::from(port)));
     let mut child = Running(command.spawn().unwrap());
@@ -50,7 +54,7 @@ fn idle_wakeups(mut command: Command) -> u64 {
     frames.read_frame(&mut &shell).unwrap().expect("no hello");
     let welcome = Event::Welcome {
         api: API_VERSION,
-        granted: vec![],
+        granted,
         features: vec![],
     };
     write_frame(&mut &shell, &welcome).unwrap();
@@ -63,17 +67,18 @@ fn idle_wakeups(mut command: Command) -> u64 {
     woke
 }
 
-/// Tailscale's own poll is every 5 s; its loop adds nothing between.
+/// Without a daemon only the backed-off reconnect wakes it; Taildrop is
+/// granted, so its thread counts too.
 #[test]
-fn tailscale_sleeps_between_polls() {
+fn tailscale_sleeps_without_a_daemon() {
     let home = tempfile::tempdir().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_tuna-ext-tailscale"));
     command
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path().join(".config"))
         .env("TUNA_TAILSCALE_SOCKET", home.path().join("no-daemon.sock"));
-    let woke = idle_wakeups(command);
-    assert!(woke <= 8, "woke {woke} times in 4 s idle");
+    let woke = idle_wakeups_granted(command, vec![Capability::SendNotification]);
+    assert!(woke <= 2, "woke {woke} times in 4 s idle");
 }
 
 /// Command Menu republishes on a settings change, with no poll.
@@ -88,7 +93,7 @@ fn command_menu_sleeps_until_a_setting_changes() {
     assert!(woke <= 1, "woke {woke} times in 4 s idle");
 }
 
-/// Valent's tile changes by D-Bus signal, re-checked every 10 s.
+/// Valent's tile changes by D-Bus signal, re-checked every 5 minutes.
 #[test]
 fn valent_sleeps_until_a_signal() {
     let daemon = Command::new("dbus-daemon")
@@ -111,5 +116,18 @@ fn valent_sleeps_until_a_signal() {
         .env("GSETTINGS_BACKEND", "memory")
         .env("DBUS_SESSION_BUS_ADDRESS", address.trim());
     let woke = idle_wakeups(command);
-    assert!(woke <= 4, "woke {woke} times in 4 s idle");
+    assert!(woke <= 2, "woke {woke} times in 4 s idle");
+}
+
+/// Power Status waits for the shell and its setting; days passing are a
+/// coarse timer's.
+#[test]
+fn power_status_sleeps_until_told() {
+    let home = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tuna-ext-power-status"));
+    command
+        .env("HOME", home.path())
+        .env("GSETTINGS_BACKEND", "memory");
+    let woke = idle_wakeups(command);
+    assert!(woke <= 1, "woke {woke} times in 4 s idle");
 }

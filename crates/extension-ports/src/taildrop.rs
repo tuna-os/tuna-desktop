@@ -7,7 +7,7 @@
 //! `.part` file, which is linked to a free name (`name (1).ext`) without
 //! overwriting anything, and only then `DELETE`d from the inbox. A file
 //! that fails midway leaves nothing behind and stays in the inbox for the
-//! next poll. tailscaled itself accepts Taildrop only from the user's own
+//! next check. tailscaled itself accepts Taildrop only from the user's own
 //! devices.
 
 use std::fs::{self, File, OpenOptions};
@@ -147,7 +147,7 @@ pub fn receive(socket: &Path, dir: &Path, name: &str) -> io::Result<String> {
     let saved = place(dir, &part, name).inspect_err(|_| {
         let _ = fs::remove_file(&part);
     })?;
-    // Saved: now the inbox may drop it. If this fails the next poll saves
+    // Saved: now the inbox may drop it. If this fails the next check saves
     // a second copy under a new name, which is better than losing one.
     let gone = http::unix(socket, &request("DELETE", &path))?;
     if !gone.ok() {
@@ -179,7 +179,19 @@ pub fn downloads_dir() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads")))
 }
 
-/// Poll the inbox every `every` until `stop`'s other end is dropped,
+/// What wakes the inbox thread before its next safety check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wake {
+    /// The daemon has news.
+    Check,
+    Stop,
+}
+
+/// How long a burst of news is gathered before the inbox is read.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Check the inbox on each [`Wake::Check`], and every `every` without one,
+/// until [`Wake::Stop`] or every sender is dropped,
 /// saving what waits and calling `saved` with each non-empty batch: the
 /// names saved and the folder they are in ([`notice`] words it). It runs
 /// apart from the extension's loop, so a long transfer never delays the
@@ -187,12 +199,22 @@ pub fn downloads_dir() -> Option<PathBuf> {
 pub fn watch(
     socket: PathBuf,
     every: std::time::Duration,
-    stop: std::sync::mpsc::Receiver<()>,
+    wake: std::sync::mpsc::Receiver<Wake>,
     saved: impl Fn(&[String], &Path) + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        use std::sync::mpsc::RecvTimeoutError::Timeout;
-        while stop.recv_timeout(every) == Err(Timeout) {
+        use std::sync::mpsc::RecvTimeoutError;
+        loop {
+            match wake.recv_timeout(every) {
+                Ok(Wake::Check) => {
+                    std::thread::sleep(SETTLE);
+                    if wake.try_iter().any(|w| w == Wake::Stop) {
+                        return;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+            }
             if !socket.exists() {
                 continue;
             }

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -775,6 +776,104 @@ fn a_wedged_daemon_does_not_stop_the_heartbeat() {
         "{:?}",
         sent.elapsed()
     );
+    write_frame(&mut out, &Event::Shutdown).unwrap();
+}
+
+/// A tailscaled with an IPN bus: each connection to `watch-ipn-bus` is
+/// held open and sent the lines written to the returned channel; status
+/// and prefs answer the fixtures, `WantRunning` following `running`.
+fn bus_localapi(path: &Path, running: Arc<AtomicBool>) -> std::sync::mpsc::Sender<&'static str> {
+    let listener = UnixListener::bind(path).unwrap();
+    let (lines, rx) = std::sync::mpsc::channel::<&'static str>();
+    let rx = Arc::new(Mutex::new(rx));
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let (running, rx) = (running.clone(), rx.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                if head.starts_with("GET /localapi/v0/watch-ipn-bus?") {
+                    let _ =
+                        conn.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+                    let rx = rx.lock().unwrap();
+                    for line in rx.iter() {
+                        let chunk = format!("{:x}\r\n{line}\n\r\n", line.len() + 1);
+                        if conn.write_all(chunk.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                    return;
+                }
+                let reply = if head.starts_with("GET /localapi/v0/status ") {
+                    STATUS.to_string()
+                } else if head.starts_with("GET /localapi/v0/prefs ") {
+                    let mut prefs: Value = serde_json::from_str(PREFS).unwrap();
+                    prefs["WantRunning"] = json!(running.load(Ordering::SeqCst));
+                    prefs.to_string()
+                } else {
+                    String::new()
+                };
+                let _ = conn.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                );
+            });
+        }
+    });
+    lines
+}
+
+/// A change the daemon announces on its bus shows at once, long before
+/// the safety poll.
+#[test]
+fn a_bus_notification_republishes_before_the_safety_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("tailscaled.sock");
+    let running = Arc::new(AtomicBool::new(true));
+    let bus = bus_localapi(&socket, running.clone());
+    let api = LocalApi { socket };
+    let desktop = Desktop {
+        bookmarks: files::Bookmarks {
+            path: dir.path().join("bookmarks"),
+        },
+        public_dir: None,
+        open_folders: false,
+    };
+    let (shell, ext_end) = UnixStream::pair().unwrap();
+    std::thread::spawn(move || {
+        let ext = Extension::over(ext_end, ID).unwrap();
+        let _ = run(ext, &api, "user", &desktop);
+    });
+    let mut s = Session::new(&manifest(), &BTreeSet::new(), Instant::now());
+    let mut frames = FrameReader::new();
+    shell
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let frame = frames.read_frame(&mut &shell).unwrap().unwrap();
+    let Ok(Outcome::Welcome(welcome)) = s.handle_frame(&frame, Instant::now()) else {
+        panic!("no hello")
+    };
+    let mut out = shell.try_clone().unwrap();
+    write_frame(&mut out, &welcome).unwrap();
+    let mut next = |s: &mut Session| {
+        let frame = frames
+            .read_frame(&mut &shell)
+            .expect("nothing was published")
+            .unwrap();
+        s.handle_frame(&frame, Instant::now()).unwrap()
+    };
+    assert_eq!(next(&mut s), Outcome::Upsert("toggle".into()));
+    assert_eq!(next(&mut s), Outcome::Upsert(LOGO_KEY.into()));
+    // Past the polls the connection itself asked for.
+    std::thread::sleep(Duration::from_millis(1500));
+    running.store(false, Ordering::SeqCst);
+    bus.send(r#"{"Prefs":{}}"#).unwrap();
+    assert_eq!(next(&mut s), Outcome::Upsert("toggle".into()));
+    assert_eq!(next(&mut s), Outcome::Removed(LOGO_KEY.into()));
     write_frame(&mut out, &Event::Shutdown).unwrap();
 }
 
