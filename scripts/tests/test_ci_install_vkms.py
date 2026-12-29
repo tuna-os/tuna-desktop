@@ -61,7 +61,7 @@ elif name == "apt-get":
     if args[-1] == os.environ.get("PROVIDER"):
         present.touch()
 elif name == "modprobe":
-    assert args == ["vkms"], args
+    assert args == ["vkms", "enable_overlay=1"], args
     if os.environ.get("MODPROBE_FAIL") == "1":
         print("modprobe: simulated kernel rejection", file=sys.stderr)
         raise SystemExit(1)
