@@ -9689,9 +9689,14 @@ impl Runtime {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
             let motion = self.in_motion(Instant::now(), self.animation_clock.now());
-            self.render_unless_nothing_changed(
-                woken || arrived || motion || self.overlay.visible != overlay_shown,
-            )?;
+            let must_draw = woken || arrived || motion || self.overlay.visible != overlay_shown;
+            let comparable = self.quiet_frame_comparable(must_draw);
+            let sources = self.damage_sources();
+            if !(comparable && self.quiet_frame.can_skip(Instant::now(), sources)) {
+                let frames = self.stats.frames;
+                self.render()?;
+                self.note_quiet_frame(comparable, sources, frames);
+            }
             // The state file says how this frame drew each blur, and the
             // loop may idle now.
             if std::mem::take(&mut self.blur_sources.changed) {
@@ -10520,24 +10525,22 @@ impl Runtime {
         }
     }
 
-    fn render_unless_nothing_changed(&mut self, must_draw: bool) -> Result<(), RuntimeError> {
-        let comparable = !must_draw
-            && !self.animation_clock.is_manual()
-            && !self.frame_owed
-            && !self.timing_waiting;
-        let sources = self.damage_sources();
-        if comparable && self.quiet_frame.can_skip(Instant::now(), sources) {
-            return Ok(());
-        }
-        let frames = self.stats.frames;
-        self.render()?;
-        let drew_nothing = comparable && self.stats.frames == frames && !self.frame_owed;
+    fn quiet_frame_comparable(&self, must_draw: bool) -> bool {
+        !must_draw && !self.animation_clock.is_manual() && !self.frame_owed && !self.timing_waiting
+    }
+
+    fn note_quiet_frame(
+        &mut self,
+        comparable: bool,
+        sources: crate::quiet_frame::DamageSources,
+        frames_before: u64,
+    ) {
+        let drew_nothing = comparable && self.stats.frames == frames_before && !self.frame_owed;
         if drew_nothing {
             self.quiet_frame.drew_nothing(Instant::now(), sources);
         } else {
             self.quiet_frame.drew_something();
         }
-        Ok(())
     }
 
     fn render(&mut self) -> Result<(), RuntimeError> {
