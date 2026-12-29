@@ -6875,6 +6875,8 @@ def main():
                     hw_cursor_failures = hw_cursor_problems(agent, out, label="autotz", require_flag=True)
                 if not a.published and a.profile == "suite-search":
                     hw_cursor_failures = hw_cursor_problems(agent, out, label="suite-search", require_flag=True)
+                if not a.published and a.profile == "smartcard-unlock":
+                    hw_cursor_failures = hw_cursor_problems(agent, out, label="smartcard-unlock", require_flag=True)
                 if not a.published and a.profile == "core-apps":
                     hw_cursor_failures = hw_cursor_problems(agent, out, label=f"core-apps-{a.core_leg}", require_flag=True)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
