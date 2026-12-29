@@ -92,6 +92,9 @@
 #              the compositor's buffers by its pitch, for 60 frames and
 #              more; out of fullscreen the compositor's buffer is back
 #              (#1045)
+#   D-OVERLAY-PLANES-STATE TUNA_COMPOSITOR_STATE omits overlay_planes by
+#              default and reports the per-output overlay_planes schema
+#              when TUNA_OVERLAY_PLANES=1 (#3503, ADR 0031)
 #   D-SCANOUT-COST scripts/lib/drm_frame_cost.py samples what the compositor
 #              spends per client frame while that client is scanned out
 #              directly, and in a session that differs only in having no
@@ -535,6 +538,11 @@ until [ -s "$CSTATE" ] && jq -e '(.layers | any(.namespace == "tuna-panel")) and
     sleep 0.2
 done
 pass D-SHELL "shell connected (pid $(jq .shell.pid "$CSTATE"))"
+
+# KMS overlay planes (#3503, ADR 0031), off by default: TUNA_COMPOSITOR_STATE
+# omits overlay_planes unless TUNA_OVERLAY_PLANES=1.
+jq -e 'has("overlay_planes") | not' "$CSTATE" >/dev/null ||
+    fail D-OVERLAY-PLANES-STATE "overlay_planes was reported without TUNA_OVERLAY_PLANES=1: $(jq -c .overlay_planes "$CSTATE")"
 
 # Explicit sync (P-SY-09): the renderer on vkms has no timeline syncobjs,
 # so, as Mutter, the compositor creates no wp_linux_drm_syncobj_manager_v1
@@ -1684,7 +1692,7 @@ LOG="$PLANE_LOG"
 env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-plane" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
-    TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=1 TUNA_TEARING_CONTROL=1 TUNA_VRR=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
+    TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=1 TUNA_OVERLAY_PLANES=1 TUNA_TEARING_CONTROL=1 TUNA_VRR=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-plane \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$PLANE_LOG" 2>&1 &
 COMP_PID=$!
@@ -1850,6 +1858,9 @@ wait_pitch() {
 }
 state '.direct_scanout | length == 1 and (.[0].in_use | not) and .[0].frames == 0' 5 ||
     fail D-DIRECT-SCANOUT "the desktop is not composited: $(jq -c .direct_scanout "$CSTATE")"
+state '.overlay_planes | length == 1 and (.[0] | (.output | type == "string") and (.planes | type == "array") and (.in_use | type == "boolean") and (.placements | type == "array") and (.frames | type == "number") and (.composited_frames | type == "number") and ((.frames + .composited_frames) > 0) and (.composited | type == "array"))' 5 ||
+    fail D-OVERLAY-PLANES-STATE "TUNA_OVERLAY_PLANES=1 did not report the expected overlay_planes schema: $(jq -c .overlay_planes "$CSTATE")"
+pass D-OVERLAY-PLANES-STATE "TUNA_COMPOSITOR_STATE omits overlay_planes by default and reports the per-output overlay_planes schema with TUNA_OVERLAY_PLANES=1"
 composited_pitch="$(primary_pitch)"
 SCANOUT_LOG="$ARTIFACTS/direct-scanout-client.log"
 env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-plane \

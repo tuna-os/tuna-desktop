@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU, as is the cursor plane (#1045; the tool for both, D-SCANOUT-COST and D-CURSOR-COST, is proven on vkms only, and the [GPU run](../testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu) remains), KMS overlay planes for non-fullscreen clients (`TUNA_OVERLAY_PLANES=1`, #3503, [ADR 0031](../adr/0031-kms-overlay-planes.md)) are only the assignment so far: it is built and unit-tested, nothing commits an overlay plane yet, and nothing is measured on vkms or a GPU, so the row does not cover them; async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: Chromium and Firefox tab detach proven nested only, not on native hardware. Hardware-only and not needed for v1 ([maintainer, #364](https://github.com/tuna-os/tuna-desktop/issues/364#issuecomment-8060770958)): explicit sync on a physical GPU, direct scanout (#1045), async page flips (#2660), leasing a real headset and multiple GPUs
+**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU, as is the cursor plane (#1045; the tool for both, D-SCANOUT-COST and D-CURSOR-COST, is proven on vkms only, and the [GPU run](../testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu) remains), KMS overlay planes for non-fullscreen clients (`TUNA_OVERLAY_PLANES=1`, #3503, [ADR 0031](../adr/0031-kms-overlay-planes.md)) commit placed overlay planes alongside the primary plane and report `overlay_planes` in `TUNA_COMPOSITOR_STATE` (`D-OVERLAY-PLANES-STATE` verifies state-file omission and schema on vkms), while vkms overlay-plane placement/readback and GPU/performance measurement remain pending, so the row does not cover them; async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: Chromium and Firefox tab detach proven nested only, not on native hardware. Hardware-only and not needed for v1 ([maintainer, #364](https://github.com/tuna-os/tuna-desktop/issues/364#issuecomment-8060770958)): explicit sync on a physical GPU, direct scanout (#1045), async page flips (#2660), leasing a real headset and multiple GPUs
 
 **Tests:**
 
@@ -16,6 +16,16 @@
 - cargo:what_passes_alone_but_not_with_the_placements_before_is_composited
 - cargo:an_element_reaching_outside_the_output_stays_composited
 - cargo:a_nearer_element_on_a_lower_plane_leaves_the_farther_one_composited
+- proof:D-OVERLAY-PLANES-STATE
+- cargo:overlay_planes_snapshot_reports_placements_counts_and_composited_reasons
+- cargo:overlay_planes_commit_failure_records_refusal_and_falls_back
+- cargo:overlay_planes_caches_fb_and_verdict_across_steady_frames_and_invalidates_on_change
+- cargo:overlay_planes_refuses_failed_import_per_format_not_per_plane
+- cargo:overlay_planes_deferred_commit_failure_recovers_queued_plan
+- cargo:frame_cost_mark_shown_keeps_overlay_windows_visible_and_unculled
+- cargo:scene_skip_placed_updates_real_scene_including_stills_blur_snapshots_and_bell
+- cargo:runtime_overlay_wiring_skips_placed_marks_shown_and_recovers_on_commit_error
+- cargo:deferred_frame_submitted_error_recovers_overlays_and_marks_frame_owed
 - cargo:a_regular_file_fails_the_real_renderer_import_check
 - cargo:gtk3_v1_exports_import_through_either_version_and_revoke
 - cargo:wl_fixes_destroys_a_registry_and_its_announcements_stop
