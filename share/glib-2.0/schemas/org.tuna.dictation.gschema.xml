@@ -7,7 +7,7 @@
     <key name="enabled" type="b">
       <default>false</default>
       <summary>Dictation key</summary>
-      <description>When on, the dictation key (org.tuna.shell.keybindings dictate, F9 and XF86Dictate by default) starts and stops dictation in any text field without switching input source. When off, the key is not taken from applications.</description>
+      <description>When on, Runa's dictation key (org.tuna.shell.keybindings dictate, F9 and XF86Dictate by default) starts and stops dictation in any text field without switching input source. When off, the key is not taken from applications.</description>
     </key>
     <key name="endpoint" type="s">
       <default>'http://127.0.0.1:8000/v1'</default>
