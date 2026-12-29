@@ -311,6 +311,20 @@ impl FrameCost {
         Self::new(&drawn, owners, &[], output)
     }
 
+    /// Record windows shown outside the primary composite (e.g. on KMS overlay
+    /// planes) so they are not marked hidden or suspended.
+    #[cfg(any(feature = "drm", test))]
+    pub(crate) fn mark_shown(&mut self, owners: impl IntoIterator<Item = u64>) {
+        for id in owners {
+            if let Err(pos) = self.drawn_windows.binary_search(&id) {
+                self.drawn_windows.insert(pos, id);
+            }
+            if let Ok(pos) = self.culled_windows.binary_search(&id) {
+                self.culled_windows.remove(pos);
+            }
+        }
+    }
+
     /// What the frame drew besides its scene elements' owners: whether
     /// the session was locked, whether the output's lock surface was
     /// among the drawn roots and how many other roots there were.
@@ -641,5 +655,18 @@ mod tests {
         assert!(!occlusion
             .visit(rect(0, 0, 601, 300), std::iter::empty())
             .is_empty());
+    }
+
+    #[test]
+    fn frame_cost_mark_shown_keeps_overlay_windows_visible_and_unculled() {
+        let mut cost = FrameCost {
+            drawn_windows: vec![3],
+            culled_windows: vec![7, 9],
+            ..FrameCost::default()
+        };
+        cost.mark_shown([7, 3, 12]);
+        assert_eq!(cost.drawn_windows, vec![3, 7, 12]);
+        assert_eq!(cost.culled_windows, vec![9]);
+        assert_eq!(shown_windows(&[3, 7, 9, 12], &[cost]), vec![3, 7, 12]);
     }
 }

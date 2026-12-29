@@ -542,6 +542,8 @@ jobs:
       - run: python3 scripts/tests/test_tuna_redraws.py
       # tuna-package-sleep's parsing, deltas and comparison, on fixture files.
       - run: python3 scripts/tests/test_package_sleep.py
+      # tuna-hot-patch's component selection, dry-run, overlay and restart logic.
+      - run: python3 scripts/tests/test_tuna_hot_patch.py
       # `dash -n` on every `sh` script and every file one sources: one that only
       # bash can parse stops a lane midway (dash is /bin/sh here). It also
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
@@ -6183,6 +6185,8 @@ jobs:
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
       # V-WORKSPACES-SETTINGS: GNOME Settings' Multitasking page worked by keys,
       # V-MULTITASKING-SETTINGS-APPS-EDGES: its App Switching and Window Resize,
+      # V-SETTINGS-APPS: GNOME Settings' Apps page listing native and Flatpak
+      # apps and toggling Run in Background and Notifications in PermissionStore,
       # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
       # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
       # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);

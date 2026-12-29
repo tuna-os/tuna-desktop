@@ -76,6 +76,7 @@ runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past th
 runa/lock-options target/debug runa/target/debug/runa-tuna # smart cards, fingerprints, web login: each way to unlock
 runa/lock-parts target/debug runa/target/debug/runa-tuna  # notifications, menus and keyboard of the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
+runa/consent target/debug runa/target/debug/runa-tuna     # the Accounts portal's question; needs root or sudo
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
 runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches

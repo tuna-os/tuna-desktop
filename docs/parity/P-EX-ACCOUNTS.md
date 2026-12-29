@@ -14,6 +14,7 @@
 - proof:G-ACCOUNTS-SIGNIN
 - proof:G-ACCOUNTS-APP-KEY
 - proof:G-ACCOUNTS-NO-TOKEN
+- proof:G-ACCOUNTS-SHELL-SPOOF
 - proof:G-ACCOUNTS-FLATPAK-CONSENT
 - proof:G-ACCOUNTS-FLATPAK-DENY
 - proof:G-ACCOUNTS-FLATPAK-REVOKE
@@ -31,4 +32,8 @@ Its test app runs under bubblewrap with a `/.flatpak-info`, not as an installed 
 Stand-ins replace the consent dialog, `org.tunaos.Identity1` and the browser launcher (`OpenURI`), so no real dialog or browser is exercised there.
 `scripts/tuna-accounts-flatpak-proof` runs the built portal in a nested session with an installed Flatpak whose only permission is `--talk-name=org.tunaos.portal.Accounts`.
 It answers the real xdg-desktop-portal-gtk dialog with the pointer, and Chromium opens the app's authorization request on a sign-in page the proof serves; only `org.tunaos.Identity1` is a stand-in.
+Under Runa the question is asked in the shell's own dialog: `org.freedesktop.impl.portal.Access` under `org.tuna.Shell.Access`, so no portal routing changes.
+The portal asks it only when the compositor names that connection as its shell's and both run installed, root-owned programs (`crates/portal-accounts/src/shell.rs`); else the GTK backend is asked, as before.
+The shell takes questions only from the owner of `org.tunaos.portal.Accounts`, never while locked, and Enter denies and Escape refuses without remembering.
+`runa/consent` runs this in a headless session with stand-ins for the compositor's attestation and `org.tunaos.Identity1` (`runa-gpu.yml`).
 [Design](../design/accounts-collab-office.md#3-the-accounts-portal-as-a-prototype)

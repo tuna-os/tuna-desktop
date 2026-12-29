@@ -21,7 +21,8 @@ fn release_version() -> &'static str {
 async fn serve() -> zbus::Result<()> {
     let conn = zbus::Connection::session().await?;
     // The backend calls from the connection that owns the name: identityd
-    // admits AddAppKey only from it.
+    // admits AddAppKey only from it, and the shell takes consent questions
+    // only from it.
     conn.object_server()
         .at(OBJECT_PATH, Accounts::new(HostBackend::on(conn.clone())))
         .await?;
