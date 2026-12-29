@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""tuna-hot-patch — build and hot-patch local Tuna Desktop components into /usr.
+
+Builds selected components (`compositor`, `shell-gtk`, `runa-tuna`, `schemas`),
+unlocks `/usr` with `bootc usr-overlay` when `/usr` is read-only, installs the
+updated binaries and GSettings schemas, compiles `/usr/share/glib-2.0/schemas`,
+restarts only the current user's supervised `tuna-shell-gtk` shell (spending
+one of the compositor's five shell restarts and also killing any nested
+session's `tuna-shell-gtk` for the same user; `runa-tuna` is not supervised by
+default and is not restarted automatically), and reports when a logout/re-login
+is required for compositor changes.
+
+Default components (when none are specified): compositor, shell-gtk, schemas.
+"""
+import argparse
+import os
+import pwd
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+COMPONENTS = ("compositor", "shell-gtk", "runa-tuna", "schemas")
+DEFAULT_COMPONENTS = ("compositor", "shell-gtk", "schemas")
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class HotPatchError(RuntimeError):
+    """Raised when a build, overlay, install, or reload step fails."""
+
+    def __init__(self, message: str, returncode: int = 1) -> None:
+        super().__init__(message)
+        self.returncode = returncode
+
+
+def parse_components(positional: list[str], flagged: list[str]) -> list[str]:
+    """Parse, validate, and deduplicate component names preserving order."""
+    raw: list[str] = []
+    for item in [*flagged, *positional]:
+        for part in item.split(","):
+            name = part.strip()
+            if name:
+                raw.append(name)
+    if not raw:
+        return list(DEFAULT_COMPONENTS)
+    selected: list[str] = []
+    for name in raw:
+        if name not in COMPONENTS:
+            valid = ", ".join(COMPONENTS)
+            raise HotPatchError(f"unknown component '{name}' (expected one of: {valid})", returncode=2)
+        if name not in selected:
+            selected.append(name)
+    return selected
+
+
+def current_user() -> str:
+    """Return the non-root session user when available, else the effective user."""
+    sudo_user = os.environ.get("SUDO_USER", "").strip()
+    if os.geteuid() == 0 and sudo_user:
+        return sudo_user
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        user = os.environ.get("USER", "").strip()
+        if user:
+            return user
+        raise HotPatchError("cannot determine current user name for shell restart")
+
+
+def is_usr_read_only(usr_dir: Path) -> bool:
+    """Return True when usr_dir is mounted read-only."""
+    if shutil.which("findmnt"):
+        probe = subprocess.run(
+            ["findmnt", "-n", "-o", "OPTIONS", "--target", str(usr_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode == 0 and probe.stdout.strip():
+            options = [opt.strip() for opt in probe.stdout.strip().splitlines()[0].split(",")]
+            if "ro" in options:
+                return True
+            if "rw" in options:
+                return False
+    try:
+        return bool(os.statvfs(usr_dir).f_flag & os.ST_RDONLY)
+    except OSError:
+        return False
+
+
+def privileged_cmd(cmd: list[str], use_sudo: bool) -> list[str]:
+    """Prefix cmd with sudo when elevation is enabled."""
+    return ["sudo", *cmd] if use_sudo else list(cmd)
+
+
+def run_step(cmd: list[str], dry_run: bool, check: bool = True) -> int:
+    """Run cmd (or print it in dry-run mode) and return its exit code."""
+    rendered = shlex.join(cmd)
+    if dry_run:
+        print(f"[dry-run] {rendered}")
+        return 0
+    print(f"+ {rendered}", flush=True)
+    try:
+        proc = subprocess.run(cmd, check=False)
+    except FileNotFoundError:
+        raise HotPatchError(f"command not found on PATH: {cmd[0]}") from None
+    if check and proc.returncode != 0:
+        raise HotPatchError(f"command failed (exit {proc.returncode}): {rendered}", returncode=proc.returncode)
+    return proc.returncode
+
+
+def build_components(selected: list[str], root: Path, release: bool, dry_run: bool) -> None:
+    """Build requested Cargo packages."""
+    profile_flags = ["--release"] if release else []
+    workspace_pkgs = []
+    if "compositor" in selected:
+        workspace_pkgs.extend(["-p", "tuna-compositor"])
+    if "shell-gtk" in selected:
+        workspace_pkgs.extend(["-p", "tuna-shell-gtk"])
+    if workspace_pkgs:
+        run_step(
+            ["cargo", "build", *profile_flags, "--manifest-path", str(root / "Cargo.toml"), *workspace_pkgs],
+            dry_run,
+        )
+    if "runa-tuna" in selected:
+        try:
+            run_step(
+                ["cargo", "build", *profile_flags, "--manifest-path", str(root / "runa" / "Cargo.toml")],
+                dry_run,
+            )
+        except HotPatchError:
+            if not (root / "runa" / ".deps" / "rune").exists():
+                print("tuna-hot-patch: hint: run `runa/setup` first to fetch Rune dependencies", file=sys.stderr)
+            raise
+
+
+def ensure_usr_writable(usr_dir: Path, use_sudo: bool, dry_run: bool) -> None:
+    """Run `bootc usr-overlay` if usr_dir is read-only."""
+    if is_usr_read_only(usr_dir):
+        if not dry_run and not shutil.which("bootc"):
+            raise HotPatchError(f"{usr_dir} is read-only and 'bootc' was not found on PATH")
+        run_step(privileged_cmd(["bootc", "usr-overlay"], use_sudo), dry_run)
+    else:
+        print(f"[skip] {usr_dir} is already writable; skipping bootc usr-overlay")
+
+
+def install_components(selected: list[str], root: Path, usr_dir: Path, release: bool, use_sudo: bool, dry_run: bool) -> None:
+    """Install selected binaries and GSettings schemas under usr_dir."""
+    profile = "release" if release else "debug"
+    target_dir = root / "target" / profile
+    usr_bin = usr_dir / "bin"
+    usr_schemas = usr_dir / "share" / "glib-2.0" / "schemas"
+
+    if "compositor" in selected:
+        for binary in ("tuna-compositor", "tuna-session"):
+            run_step(
+                privileged_cmd(["install", "-Dm0755", str(target_dir / binary), str(usr_bin / binary)], use_sudo),
+                dry_run,
+            )
+
+    if "shell-gtk" in selected:
+        for binary in ("tuna-shell-gtk", "tuna-extensions"):
+            run_step(
+                privileged_cmd(["install", "-Dm0755", str(target_dir / binary), str(usr_bin / binary)], use_sudo),
+                dry_run,
+            )
+
+    if "runa-tuna" in selected:
+        run_step(
+            privileged_cmd(
+                [
+                    "install",
+                    "-Dm0755",
+                    str(root / "runa" / "target" / profile / "runa-tuna"),
+                    str(usr_bin / "runa-tuna"),
+                ],
+                use_sudo,
+            ),
+            dry_run,
+        )
+
+    if "schemas" in selected:
+        schema_src_dir = root / "share" / "glib-2.0" / "schemas"
+        schema_files = sorted(schema_src_dir.glob("*.gschema.xml"))
+        if not schema_files:
+            raise HotPatchError(f"no *.gschema.xml files found in {schema_src_dir}")
+        for schema_file in schema_files:
+            run_step(
+                privileged_cmd(
+                    ["install", "-Dm0644", str(schema_file), str(usr_schemas / schema_file.name)],
+                    use_sudo,
+                ),
+                dry_run,
+            )
+        run_step(privileged_cmd(["glib-compile-schemas", str(usr_schemas)], use_sudo), dry_run)
+
+
+def restart_shell_process(process_name: str, user: str, dry_run: bool) -> None:
+    """Kill the current user's supervised shell process so the compositor relaunches it."""
+    rc = run_step(["pkill", "-u", user, "-x", process_name], dry_run, check=False)
+    if dry_run:
+        print(
+            f"tuna-hot-patch: note: restarting {process_name} spends one of the compositor's "
+            f"five shell restarts and also kills any nested session's {process_name} for user {user}."
+        )
+        return
+    if rc == 0:
+        print(
+            f"tuna-hot-patch: restarted {process_name} for user {user} "
+            f"(spends one of the compositor's five shell restarts and also kills any nested session's {process_name} for this user)."
+        )
+    elif rc == 1:
+        print(f"tuna-hot-patch: no running {process_name} process for user {user}")
+    else:
+        raise HotPatchError(f"pkill failed for {process_name} (exit {rc})", returncode=rc)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="tuna-hot-patch",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "components",
+        nargs="*",
+        metavar="COMPONENT",
+        help="components to patch: compositor, shell-gtk, runa-tuna, schemas (default: compositor shell-gtk schemas)",
+    )
+    parser.add_argument(
+        "-c",
+        "--component",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="component to patch (repeatable or comma-separated)",
+    )
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="print every step without building, modifying /usr, or restarting processes",
+    )
+    parser.add_argument(
+        "--release",
+        action="store_true",
+        help="build and install release binaries (target/release) instead of debug",
+    )
+    parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="skip cargo build and install already-built binaries",
+    )
+    parser.add_argument(
+        "--no-restart",
+        action="store_true",
+        help="do not restart the running shell process after installing",
+    )
+    parser.add_argument(
+        "--no-sudo",
+        action="store_true",
+        help="run bootc, install, and glib-compile-schemas without sudo",
+    )
+    parser.add_argument(
+        "--usr-dir",
+        type=Path,
+        default=Path("/usr"),
+        help="target usr directory (default: /usr)",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        selected = parse_components(args.components, args.component)
+        use_sudo = not args.no_sudo and os.geteuid() != 0
+        if not args.no_build:
+            build_components(selected, ROOT, args.release, args.dry_run)
+        ensure_usr_writable(args.usr_dir, use_sudo, args.dry_run)
+        install_components(selected, ROOT, args.usr_dir, args.release, use_sudo, args.dry_run)
+        if not args.no_restart:
+            user = current_user()
+            if "shell-gtk" in selected:
+                restart_shell_process("tuna-shell-gtk", user, args.dry_run)
+            if "runa-tuna" in selected:
+                print(
+                    "tuna-hot-patch: runa-tuna is not supervised by default (the compositor only "
+                    "supervises tuna-shell-gtk unless started with TUNA_SHELL_BIN or --shell-bin), "
+                    "so it was not killed automatically. If your session was started with "
+                    "TUNA_SHELL_BIN=runa-tuna (or /usr/bin/runa-tuna), run "
+                    f"`pkill -u {user} -x runa-tuna` to restart it; sessions pointed at "
+                    "runa/target/... will not pick up /usr/bin/runa-tuna."
+                )
+        if "compositor" in selected:
+            print(
+                "tuna-hot-patch: tuna-compositor was replaced; live re-exec is not supported yet, "
+                "so a logout/re-login is required for the running session to use the new compositor."
+            )
+    except HotPatchError as err:
+        print(f"tuna-hot-patch: {err}", file=sys.stderr)
+        return err.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
