@@ -1490,7 +1490,7 @@ fn unfolded(m: &MenuState, key: &str, menu: &QuickMenu, accent: Option<Color>) -
             rows = rows.child(shell::quick_separator());
         }
         let label = r.described.as_deref().unwrap_or(&r.label);
-        let mut line = shell::quick_row(&format!("{key}-{i}"), label);
+        let mut line = shell::quick_row(&row_key(key, i, r.cmd.as_ref()), label);
         if !r.icon.is_empty() {
             line = line.child(shell::network_icon(&r.icon, r.locked));
         }
@@ -1524,6 +1524,20 @@ fn unfolded(m: &MenuState, key: &str, menu: &QuickMenu, accent: Option<Color>) -
     // GNOME marks only the power mode's.
     let on = on && key == "power-mode";
     shell::quick_menu(&menu.title, &menu.icon, on, accent, rows)
+}
+
+/// A row's key, which is also its accessible ID. Those of the power menu say what they do: which of
+/// them a computer has differs, so a place in the list names no row.
+fn row_key(menu: &str, at: usize, cmd: Option<&Cmd>) -> String {
+    let does = match cmd {
+        Some(Cmd::Power(PowerAction::Suspend)) => "suspend",
+        Some(Cmd::Power(PowerAction::Restart)) => "restart",
+        Some(Cmd::Power(PowerAction::PowerOff)) => "power-off",
+        Some(Cmd::Power(PowerAction::LogOut)) => "log-out",
+        Some(Cmd::SwitchUser) => "switch-user",
+        _ => return format!("{menu}-{at}"),
+    };
+    format!("{menu}-{does}")
 }
 
 fn slide_view(key: &str, slide: &QuickSlide, accent: Option<Color>) -> El {

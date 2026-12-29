@@ -244,7 +244,9 @@ pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     shell::focus_ring(cx);
     let rows = switches(&m.session).map(|(i, label, a)| {
         let on = a.on();
-        let row = shell::window_menu_row(&format!("access-{i}"), &label, a.can_change(), on)
+        // By GNOME's English name, so that the key, and with it the accessible ID, says which.
+        let key = format!("access-{}", SWITCHES[i].0.to_lowercase().replace(' ', "-"));
+        let row = shell::window_menu_row(&key, &label, a.can_change(), on)
             .role("menuitemcheckbox")
             .checked(on)
             .on_press(move |m: &mut MenuState| m.cmds.send(Cmd::FlipAccess(i)));
