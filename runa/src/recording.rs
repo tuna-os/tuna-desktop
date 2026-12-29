@@ -82,6 +82,11 @@ impl Recording {
         screencast_recorder::serve(self.recorder.clone());
     }
 
+    /// Records this microphone too from the next recording on, empty for the default one.
+    pub fn set_microphone(&self, source: Option<String>) {
+        self.recorder.set_microphone(source);
+    }
+
     /// How long it has gone on, 0 while it waits for its button. `None` when nothing is recorded.
     pub fn seconds(&self) -> Option<u64> {
         let on = self.recorder.in_progress() || self.waiting.borrow().is_some();

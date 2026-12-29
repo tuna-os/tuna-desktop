@@ -1317,6 +1317,35 @@
         free in GNOME 51 and in Bluefin's and Dakota's own bindings.
       </description>
     </key>
+    <key name="speak-selection" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;v']</default>
+      <summary>Speak the selection</summary>
+      <description>
+        Read Aloud: speak the selected text, or the focused text when
+        nothing is selected; pressing it again stops. Super+Alt+V is free in
+        GNOME 51. Does nothing while org.tuna.speech shortcuts-enabled is
+        off or Orca is running.
+      </description>
+    </key>
+    <key name="read-window" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;w']</default>
+      <summary>Read the window aloud</summary>
+      <description>
+        Read Aloud: speak the text of the active window; pressing it again
+        stops. Super+Alt+W is free in GNOME 51.
+      </description>
+    </key>
+    <key name="dictate" type="as">
+      <default>['F9', 'XF86Dictate']</default>
+      <summary>Dictate into the focused text field</summary>
+      <description>
+        Start dictation in the focused text field; pressing it again types
+        what was said, and Escape cancels. Taken from applications only
+        while org.tuna.dictation enabled is on. Several GNOME apps bind
+        plain F9 (Files and Evolution show or hide the sidebar), so change
+        it here if you use those with dictation on.
+      </description>
+    </key>
     <key name="open-agent" type="as">
       <default>[]</default>
       <summary>Open the default coding agent</summary>
@@ -1930,6 +1959,16 @@
         off, so GNOME 51 reopens no apps.
       </description>
     </key>
+    <key name="restore-windows" type="b">
+      <default>false</default>
+      <summary>Bring windows back after logout and reboot</summary>
+      <description>
+        Reopen the apps that were open and put their windows where they
+        were, also for apps with no session support of their own. Needs
+        org.gnome.desktop.session save-restore. What a window showed is
+        for its app to restore.
+      </description>
+    </key>
   </schema>
   <!-- Colour-vision filters (#1643): a Tuna extension beyond GNOME 51,
        which has none (gnome-shell#6569, gnome-control-center#2416 are
@@ -1977,6 +2016,30 @@
         screenshot opens the screenshot UI, and gets the picture only if
         the user captures one, as in GNOME Shell 51. Off: such requests
         fail without showing anything.
+      </description>
+    </key>
+    <key name="webcam-device" type="s">
+      <default>''</default>
+      <summary>Camera shown while recording the screen</summary>
+      <description>
+        The camera's name. Empty, or not plugged in: a plugged-in camera,
+        else the built-in one.
+      </description>
+    </key>
+    <key name="microphone-device" type="s">
+      <default>''</default>
+      <summary>Microphone recorded with the screen</summary>
+      <description>
+        The audio source's name. Empty, or not there: the default source.
+      </description>
+    </key>
+    <key name="recording-indicator" type="b">
+      <default>true</default>
+      <summary>Show the recording timer in the top bar</summary>
+      <description>
+        The red timer and stop button shown while the screen is recorded,
+        which also appear in the recording. Off: the recording is stopped
+        with the screen recording shortcut.
       </description>
     </key>
   </schema>

@@ -706,6 +706,8 @@ OWNED = [
     # reach Orca only in orca-speech's G-GREETER-ORCA. An OWNED match
     # replaces the code rule, so code keeps CORE.
     ("crates/greeter/*", [*CORE, "orca-speech"]),
+    ("crates/read-aloud/*", [*CORE, "orca-speech"]),
+    ("scripts/tuna-read-aloud-proof", ["orca-speech"]),
     ("crates/compositor/src/login_services.rs", [*CORE, "orca-speech"]),
     # The login screen's org.gnome.ScreenSaver (G-GREETER-SERVICES in the
     # greeter proof, gtk-shell and journey): only marlin-vm's real GDM

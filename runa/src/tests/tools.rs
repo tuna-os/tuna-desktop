@@ -161,7 +161,7 @@ fn recorder(record: bool) -> Surface<Tool> {
 #[test]
 fn the_tool_records_an_area_or_a_monitor_but_no_window() {
     let mut tool = recorder(false);
-    let area = [Cmd::Shot(Shot::Record((480, 300, 320, 200), false))];
+    let area = [Cmd::Shot(Shot::Record((480, 300, 320, 200), false, false))];
     tool.click("take-window");
     press(&mut tool, text("v"), plain());
     assert!(tool.runtime.state.records());
@@ -173,12 +173,38 @@ fn the_tool_records_an_area_or_a_monitor_but_no_window() {
     tool.click("take-screen");
     press(&mut tool, Key::Right, plain());
     tool.click("show-pointer");
-    let second = Shot::Record((1280, 0, 1280, 800), true);
+    let second = Shot::Record((1280, 0, 1280, 800), true, false);
     assert_eq!(tool.click("capture"), [Cmd::Shot(second)]);
     tool.click("photo");
     assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1, true))]);
     tool.click("record");
     assert!(tool.runtime.state.records());
+}
+
+#[test]
+fn a_recording_takes_the_microphone_only_when_asked() {
+    let mut tool = recorder(false);
+    assert!(
+        tool.drawn("record-microphone").is_none(),
+        "a picture has no sound"
+    );
+    press(&mut tool, text("m"), plain());
+    press(&mut tool, text("v"), plain());
+    let area = (480, 300, 320, 200);
+    assert_eq!(
+        tool.click("capture"),
+        [Cmd::Shot(Shot::Record(area, false, false))]
+    );
+    tool.click("record-microphone");
+    assert_eq!(
+        tool.click("capture"),
+        [Cmd::Shot(Shot::Record(area, false, true))]
+    );
+    press(&mut tool, text("m"), plain());
+    assert_eq!(
+        tool.click("capture"),
+        [Cmd::Shot(Shot::Record(area, false, false))]
+    );
 }
 
 #[test]

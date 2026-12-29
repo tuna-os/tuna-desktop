@@ -2026,6 +2026,7 @@ dependencies = [
  "tuna-magnifier",
  "tuna-osk",
  "tuna-output",
+ "tuna-read-aloud",
  "tuna-settings",
  "tuna-shell-agents",
  "tuna-shell-control",
@@ -3338,6 +3339,14 @@ name = "tuna-output"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "tuna-read-aloud"
+version = "0.1.0"
+dependencies = [
+ "gio 0.22.11",
+ "glib 0.22.11",
 ]
 
 [[package]]

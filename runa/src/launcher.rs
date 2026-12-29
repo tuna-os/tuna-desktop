@@ -16,9 +16,11 @@ use crate::app_menu::{self, Anchor, Command, Facts, Menu};
 use crate::folders::{self, FolderWatch};
 use crate::live_apps::LiveApps;
 use crate::logic;
+use crate::providers;
 use crate::removal::Removal;
 use crate::results::{Finder, Program, Section};
 use crate::session::{Same, Session, match_app};
+use crate::speech_search::{self, SpeechSearch};
 use crate::store::{is_flatpak, open_store_page, store_app, store_pages_enabled};
 use crate::switcheroo::Switcheroo;
 
@@ -231,6 +233,7 @@ pub struct Launcher {
     /// How many apps the pages were made for.
     shape: (usize, usize),
     finder: Finder,
+    speech: SpeechSearch,
     /// Whether GNOME Software can show an app's page.
     software: Cell<bool>,
     pub removal: Removal,
@@ -269,6 +272,7 @@ impl Launcher {
         Self {
             removal: Removal::new(changed.clone()),
             finder: Finder::new(apps.clone(), changed),
+            speech: SpeechSearch::default(),
             apps,
             favorites,
             folders,
@@ -314,7 +318,7 @@ impl Launcher {
         let shape = shape(session.screen, crate::grid::room(session.screen));
         let view = &mut session.launcher;
         view.pins = self.favorites.writable();
-        view.results = self.finder.found();
+        view.results = self.speech.with(self.finder.found());
         view.leaving = self.removal.leaving();
         // What was over the overview goes with it.
         if !session.overview {
@@ -396,10 +400,15 @@ impl Launcher {
             Do::Into(app, Item::Folder(folder)) => folders::add_app(&folder.id, &desktop_id(&app)),
             Do::Into(app, Item::App(other)) => self.make_folder(&app, &other, &ids(view)),
             Do::Out(folder, app) => folders::remove_app(&folder, &desktop_id(&app)),
-            Do::Find(text) => self.finder.find(&text),
+            Do::Find(text) => {
+                self.speech.find(&providers::terms(&text));
+                self.finder.find(&text)
+            }
             Do::Result(program, id) => {
-                if let Program::App(program) = program {
-                    self.finder.open(program, &id);
+                match program {
+                    Program::App(program) => self.finder.open(program, &id),
+                    Program::Speech => speech_search::activate(&id),
+                    Program::Extension(_) => {}
                 }
                 return true;
             }
