@@ -154,6 +154,24 @@ Runa serves the standard `org.freedesktop.impl.portal.Access` under its own name
 The title and text are the portal's, so another question needs no change here. The buttons are
 always Deny and Allow. Under the text is the app's icon, name and id.
 
+## Finishing a Matrix account's set up
+
+`runa/src/matrix_setup.rs` shows when Online Accounts has a Matrix account that
+`org.tunaos.Identity1` does not report as cross-signed and backed up: first the recovery key, then
+the choice to publish the identity key. `org.tuna.Shell.MatrixSetup1.Open` (the app "Matrix Setup",
+`runa/data/org.tunaos.MatrixSetup.desktop`) opens it again. Runa only.
+
+| | Checked by |
+|---|---|
+| 1. The recovery key goes only to `org.tunaos.Identity1`, over D-Bus, and only when the owner of that name runs the installed, root-owned `tuna-identityd` | `runa/matrix` |
+| 2. It is typed into a masked field that is emptied when it is sent, and is in no `Session`, `Cmd`, log, file or accessibility tree | `runa/matrix` |
+| 3. Publishing is off until Publish is pressed; Enter and Escape don't publish, and the dialog says that publishing links the key to the Matrix ID | `matrix_setup.rs`'s tests, `runa/matrix` |
+| 4. Every step can be skipped, and then it does not come back by itself for that account (`$XDG_STATE_HOME/tuna/runa-matrix-setup`) | `matrix_setup.rs`'s tests |
+| 5. A wrong recovery key can be tried again | `matrix_setup.rs`'s tests, `runa/matrix` |
+
+As with other answers, GLib's D-Bus message holds a copy that is not wiped, and a program of the
+same user that may watch the bus can read it.
+
 ## Input methods
 
 While a password is asked for, in a question here, on the lock screen or in an app's password field,

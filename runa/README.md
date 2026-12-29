@@ -42,6 +42,10 @@ An image whose only session is Runa installs [`data/tuna.desktop`](data/tuna.des
 place of the GTK shell's file of that name: the session keeps its id, so accounts, GDM's
 `FallbackSession` and automatic logins that name `tuna` go on working.
 
+To have the Matrix set up in the app grid, install
+[`data/org.tunaos.MatrixSetup.desktop`](data/org.tunaos.MatrixSetup.desktop) in
+`/usr/share/applications`.
+
 Without a display, use [`tuna-agent`](../docs/agent-testing.md). It takes a folder with the two
 programs, where Runa goes by the GTK shell's name:
 
@@ -77,6 +81,7 @@ runa/lock-options target/debug runa/target/debug/runa-tuna # smart cards, finger
 runa/lock-parts target/debug runa/target/debug/runa-tuna  # notifications, menus and keyboard of the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/consent target/debug runa/target/debug/runa-tuna     # the Accounts portal's question; needs root or sudo
+runa/matrix target/debug runa/target/debug/runa-tuna      # finishing a Matrix account's set up; needs root or sudo
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
 runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches

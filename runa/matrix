@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Finishing the set up of a Matrix account, in a headless session with stand-ins for Online
+# Accounts and tuna-identityd.
+#
+# Usage: runa/matrix BIN_DIR RUNA_BINARY [SHOTS_DIR]
+#
+# Runa sends the recovery key only to a tuna-identityd of root's beside it, so this needs root or
+# sudo, and a bus that reports ProcessFD (dbus-daemon 1.15.8). With SHOTS_DIR it keeps pictures of
+# the dialogs, light and dark.
+set -euo pipefail
+[ $# = 2 ] || [ $# = 3 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+stubs=$root/scripts/lib/tuna-matrix-stubs.py
+shots=${3:+$(mkdir -p "$3" && realpath "$3")}
+dir=$(mktemp -d)
+chmod 755 "$dir"
+mkdir "$dir/bin"
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+install_root() {
+    set -- install -o root -g root -m 755 "$(readlink -f "$1")" "$2"
+    [ "$(id -u)" = 0 ] || set -- sudo -n "$@"
+    "$@"
+}
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+install_root "$2" "$dir/bin/tuna-shell-gtk"
+install_root "$(command -v "$python")" "$dir/bin/tuna-identityd"
+
+name=runa-matrix-$$
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+trap 'agent stop >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; tail -n 30 "$dir"/*.log "$dir"/*.txt >&2; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 75); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
+shows() { has "$1" agent snapshot; }
+hides() { ! shows "$1"; }
+heard() { grep -qxF -- "$1" "$dir/identity.txt"; }
+call() { agent run gdbus call --session --dest "$1" --object-path "$2" --method "$3" "${@:4}"; }
+owned() { has true call org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus.NameHasOwner "$1"; }
+open() { call org.tuna.Shell.MatrixSetup /org/tuna/Shell/MatrixSetup \
+    org.tuna.Shell.MatrixSetup1.Open >/dev/null; }
+key="EsT$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+echo "$key" >"$dir/key"
+# picture NAME: in both styles, once what is in it has stopped moving.
+picture() {
+    [ -n "$shots" ] || return 0
+    local scheme
+    for scheme in prefer-light prefer-dark; do
+        agent run gsettings set org.gnome.desktop.interface color-scheme "$scheme"
+        sleep 2
+        agent screenshot "$shots/matrix-$1-${scheme#prefer-}.png" >/dev/null
+    done
+}
+# clean WHEN: the recovery key is in no log, file of the session or accessibility tree.
+clean() {
+    ! grep -rqaF -- "$key" "$TUNA_AGENT_HOME/$name" "$dir"/*.log "$dir"/*.txt ||
+        fail "the recovery key is in a file $1"
+    local tree
+    tree=$("$python" "$root/runa/words" "$name") || fail "the accessibility tree can't be read"
+    [[ $tree != *"$key"* ]] || fail "the recovery key is in the accessibility tree $1"
+    echo "ok: the recovery key is in no file and not in the accessibility tree $1"
+}
+export TUNA_AGENT_HOME=$dir/agent
+title='Finish Setting Up Matrix'
+publish='Publish Your Identity Key?'
+
+agent start --bin-dir "$dir/bin" >/dev/null
+check "the shell offers the set up" owned org.tuna.Shell.MatrixSetup
+agent run "$python" "$stubs" goa "$dir/goa.txt" >"$dir/goa.log" 2>&1 &
+check "there is Online Accounts" owned org.gnome.OnlineAccounts
+
+# A program that only takes the service's name is told nothing and shows nothing.
+agent run "$python" "$stubs" identity "$dir/impostor.txt" "$dir/key" >"$dir/impostor.log" 2>&1 &
+check "an impostor takes the name" owned org.tunaos.Identity1
+call org.gnome.OnlineAccounts /org/gnome/OnlineAccounts org.tuna.Proof.Fixture.Add >/dev/null
+open
+sleep 2
+hides "$title" || fail "an impostor gets no question"
+! grep -qv '^ready$' "$dir/impostor.txt" || fail "the impostor is not called"
+echo "ok: an impostor gets no question and no call"
+pkill -f "impostor.txt"
+gone() { ! owned org.tunaos.Identity1; }
+check "it is gone" gone
+
+agent run "$dir/bin/tuna-identityd" "$stubs" identity "$dir/identity.txt" "$dir/key" \
+    >"$dir/identity.log" 2>&1 &
+check "there is the identity service" owned org.tunaos.Identity1
+call org.gnome.OnlineAccounts /org/gnome/OnlineAccounts org.tuna.Proof.Fixture.Add >/dev/null
+check "an account that is not set up is asked about" shows "$title"
+check "with a masked field" shows 'password text "Recovery Key"'
+picture key
+agent type "wrong-$key" >/dev/null
+agent key Return >/dev/null
+check "a wrong key can be tried again" shows "didn’t work"
+check "the service got it" heard "UseRecoveryKey wrong"
+clean "after a wrong one"
+picture wrong
+agent type "$key" >/dev/null
+clean "while it is typed"
+agent key Return >/dev/null
+check "the right key goes on to publishing" shows "$publish"
+check "the service got that one" heard "UseRecoveryKey right"
+check "which says what publishing does" shows "publicly links the key to @ada:example.org"
+clean "after it was accepted"
+picture publish
+agent key Return >/dev/null
+check "Enter keeps it private" hides "$publish"
+! grep -q SetPublished "$dir/identity.txt" || fail "nothing is published"
+echo "ok: nothing is published"
+
+open
+check "it can be opened again" shows "$publish"
+agent click button:Publish >/dev/null
+check "Publish publishes" heard "SetPublished True"
+check "and closes" hides "$publish"
+open
+check "a published key can be withdrawn" shows "Stop Publishing"
+picture published
+agent click "button:Stop Publishing" >/dev/null
+check "which the service is told" heard "SetPublished False"
+
+# Not set up again, and skipped: it stays away until it is asked for.
+skipped() { grep -qxF "@ada:example.org" "$TUNA_AGENT_HOME"/"$name"/home/.local/state/tuna/runa-matrix-setup; }
+check "a finished set up is remembered" skipped
