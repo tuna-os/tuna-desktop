@@ -2688,6 +2688,17 @@ def settings_apps_store(action, *args):
     raise ValueError("unknown settings-apps store request")
 
 
+def settings_apps_background():
+    """One RequestBackground call from inside SETTINGS_APPS_APP's Flatpak
+    sandbox, and the portal's answer as the client printed it."""
+    ran = as_user("flatpak", "run", "--command=tuna-vm-shortcuts-client", SETTINGS_APPS_APP, "--background",
+                  check=False, timeout=40)
+    lines = ran.stdout.strip().splitlines()
+    if not lines:
+        raise RuntimeError(f"the sandboxed background caller said nothing: {ran.stderr.strip()[-500:]}")
+    return json.loads(lines[-1])
+
+
 # ---- V-CLOUDDRIVE-MOUNT ----------------------------------------------------
 
 CLOUDDRIVE_SERVICE = "tuna-clouddrive.service"
@@ -3764,6 +3775,8 @@ def main():
         result = consent_permissions("user-consent-permissions")
     elif action == "app-settings-apps-store":
         result = settings_apps_store(*sys.argv[2:])
+    elif action == "app-settings-apps-background":
+        result = settings_apps_background()
     elif action.startswith("app-client-"):
         result = held_client(action.removeprefix("app-client-"), *sys.argv[2:])
     elif action.startswith("app-media-"):

@@ -150,9 +150,17 @@ The compositor applies the login screen's restrictions: no lock, overview,
 Super, hot corner or shell gestures. It also refuses a `ToggleOverview` from
 its client. It supervises `tuna-greeter` with `TUNA_GREETER_MODE=initial-setup`,
 and the greeter then draws only the panel of GNOME Shell's `initial-setup`
-mode (`crates/greeter/src/initial_setup.rs`). The greeter does not talk to
-GDM in this mode. A full shell would give the privileged user a launcher and
+mode (`crates/greeter/src/initial_setup.rs`). A full shell would give the privileged user a launcher and
 a terminal, which GNOME's mode does not give.
+
+gnome-initial-setup does the login itself: it opens a GDM channel when it
+starts, and "Start Using" verifies the new account's password there and
+calls `StartSessionWhenReady`. The panel opens no channel. It does call
+`RegisterSession` and `RegisterDisplay` when it maps, as GNOME Shell does in
+every mode. Without the registration, GDM 51 marks the initial-setup display
+failed when it reaps it ("Session never registered") and starts a login
+screen over the new user's session, which asks for the password again
+(#3586).
 
 The panel follows gnome-initial-setup 51.1's
 [`data/initial-setup.json`](https://gitlab.gnome.org/GNOME/gnome-initial-setup/-/blob/51.1/data/initial-setup.json).
@@ -686,7 +694,11 @@ installed, and no drop-in is installed at GDM's `/etc/systemd/user` path.
 --initial-setup --screen-reader` and the real `tuna-greeter` nested in the
 same way, with a GTK 4 window as gnome-initial-setup. G-INITIAL-SETUP
 checks that `tuna-greeter` is the only client and that Super, the hot corner
-and Super+L do nothing. G-INITIAL-SETUP-PANEL checks the panel's position,
+and Super+L do nothing. The proof runs `scripts/lib/tuna-gdm-mock.py
+--manager-only` on a private system bus, and G-INITIAL-SETUP-LOGIN requires
+exactly one `RegisterSession`, one `RegisterDisplay` and no other GDM manager
+call. It does not exercise gnome-initial-setup's real login hand-off under
+GDM. G-INITIAL-SETUP-PANEL checks the panel's position,
 the maximized window below it, its three buttons in GNOME's order, and the
 indicator's visibility rule. G-INITIAL-SETUP-A11Y toggles each effect through
 AT-SPI and presses Super+Alt+S with the window focused.
@@ -777,7 +789,7 @@ Super+Alt+S then stops it and starts it again.
 | Multi-step (2FA after the password, Back at step 2 soft-resets) | yes | yes | G-GREETER-MULTISTEP; cargo: `a_second_query_after_the_password_is_the_next_step` |
 | Accessibility menu (bottom right, GNOME's ten toggles in order) and their effects: Orca, OSK, Zoom, Large Text, High Contrast, Visual Alerts, keyboard aids | yes | yes | G-GREETER-A11Y-MENU, G-GREETER-ORCA, G-GREETER-OSK, G-GREETER-LARGE-TEXT; cargo: `a11y::tests::*` (Screen Reader → `SetScreenReader`), `control::tests::*` (the control socket's frames and dial errors), `chrome::tests::*` (the prompt keyboard's focus and layout) |
 | Super+Alt+S (gsd-media-keys' `screenreader`) | yes | yes (a compositor grab the greeter asks for) | G-INITIAL-SETUP-A11Y, G-INITIAL-SETUP-ORCA (the same code in initial-setup mode); cargo: `the_screen_reader_key_grabs_super_alt_s_in_every_mode`, `a_grabbed_accelerator_reaches_its_handler` |
-| GNOME Initial Setup's session: the `initial-setup` mode's panel (accessibility, keyboard, quick settings), no launcher | yes | yes, with the session on-screen keyboard | G-INITIAL-SETUP, G-INITIAL-SETUP-PANEL, G-INITIAL-SETUP-A11Y, G-INITIAL-SETUP-NO-LAUNCH, G-INITIAL-SETUP-OSK, G-INITIAL-SETUP-ORCA; cargo: `initial_setup::tests::*`, `the_on_screen_keyboard_hears_the_compositor_and_types_through_it`, `session::tests::*`, `initial_setup_supervises_the_greeter_as_a_panel_it_can_lose`, `a_session_without_an_overview_refuses_to_open_one` |
+| GNOME Initial Setup's session: the `initial-setup` mode's panel (accessibility, keyboard, quick settings), no launcher | yes | yes, with the session on-screen keyboard | G-INITIAL-SETUP, G-INITIAL-SETUP-LOGIN, G-INITIAL-SETUP-PANEL, G-INITIAL-SETUP-A11Y, G-INITIAL-SETUP-NO-LAUNCH, G-INITIAL-SETUP-OSK, G-INITIAL-SETUP-ORCA; cargo: `initial_setup::tests::*`, `the_on_screen_keyboard_hears_the_compositor_and_types_through_it`, `session::tests::*`, `initial_setup_supervises_the_greeter_as_a_panel_it_can_lose`, `a_session_without_an_overview_refuses_to_open_one` |
 | Input sources before login (indicator, switching) | yes (localed) | yes (greeter user's sources, else localed's) | G-GREETER-INPUT-SOURCE; cargo: `input::tests::*`, `the_keyboard_follows_the_current_input_source` |
 | Quick settings: battery, network, Suspend/Restart…/Power Off…, end-session dialog | yes | yes (hardware only; primary connection only; no volume) | G-GREETER-POWER; cargo: `power::tests::*` (`disable-restart-buttons`, `TUNA_SESSION_KIND`), `quick::tests::*` |
 | Only the `gdm` mode's services | yes | yes | G-GREETER-SERVICES (every served and refused name); cargo: `login_services::tests::*` |

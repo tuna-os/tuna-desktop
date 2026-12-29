@@ -675,6 +675,7 @@ gtk-shell	inhibit-portal/assertions.txt	G-INHIBIT-PORTAL-HOLD
 gtk-shell	inhibit-portal/assertions.txt	G-SHELL-CAIRO
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-A11Y
+gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-LOGIN
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
