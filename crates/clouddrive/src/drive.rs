@@ -303,6 +303,9 @@ struct Listing {
     partial: bool,
     /// The folders, and the files with bytes, with what is known of them.
     catalogued: BTreeMap<RelPath, Listed>,
+    /// The revision of each file with bytes, as the listing gave it, so that a
+    /// sync need not ask for each one again.
+    revisions: BTreeMap<RelPath, Revision>,
     /// Names that are not safe to use as local ones.
     rejected: Vec<String>,
 }
@@ -1004,7 +1007,10 @@ impl Drive {
                 let clash = listing.clash(&path).filter(|_| self.would_upload(&path));
                 let result = match clash {
                     Some(text) => Err(io::Error::other(text).into()),
-                    None => self.sync_item(&path, false, sink),
+                    None => {
+                        let listed = listing.revisions.get(&path);
+                        self.sync_item_within(&path, false, sink, &|| true, listed)
+                    }
                 };
                 match result {
                     // Deleted on both sides.
@@ -1026,6 +1032,54 @@ impl Drive {
                 self.note_held(&report, &scan.files);
             }
             report.rejected = listing.rejected;
+            Ok(report)
+        })
+    }
+
+    /// Uploads the local changes among the files at `paths`, and syncs nothing
+    /// else: it does not list the remote or scan the folder, so it costs a
+    /// request or two for each file that changed, however many files the drive
+    /// has. Paths that are not files, are not changed or are of a
+    /// [held](Self::local_files_held) file are left out; the next
+    /// [`sync`](Self::sync) deals with them.
+    ///
+    /// While [paused](Self::set_paused) it only says so in its report.
+    pub fn sync_changed<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a str>,
+        sink: Sink,
+    ) -> Result<SyncReport, DriveError> {
+        let mut store = lock(&self.operation);
+        self.saving(&mut store, || {
+            let mut report = SyncReport::default();
+            let mut untold = false;
+            for path in paths.into_iter().filter_map(RelPath::new) {
+                if self.paused() {
+                    report.paused = true;
+                    break;
+                }
+                if !self.would_upload(&path) || self.holds(&path) {
+                    continue;
+                }
+                let result = if lock(&self.remote_folders).contains(&path) {
+                    let text = "the storage service has a folder of this name";
+                    Err(io::Error::other(text).into())
+                } else {
+                    self.sync_item(&path, false, sink)
+                };
+                match result {
+                    Ok(()) | Err(DriveError::NotFound | DriveError::Held) => {}
+                    Err(error) => {
+                        untold |= !matches!(error, DriveError::Engine(EngineError::Offline))
+                            && !self.reported_error(&path);
+                        report.failed.push((path.as_str().to_owned(), error));
+                    }
+                }
+            }
+            // Only a full sync can tell that an earlier failure is over.
+            if untold {
+                self.untold_failure.store(true, Ordering::Relaxed);
+            }
             Ok(report)
         })
     }
@@ -1321,7 +1375,7 @@ impl Drive {
             admitted.set(admitted.get() || admit());
             admitted.get()
         };
-        self.sync_item_within(path, true, sink, &once)?;
+        self.sync_item_within(path, true, sink, &once, None)?;
         self.tree.read(path)?.ok_or(DriveError::NotFound)
     }
 
@@ -1475,10 +1529,11 @@ impl Drive {
                         {
                             let mut records = lock(&self.records);
                             let record = records.entry(path.clone()).or_default();
-                            record.remote = Some(revision);
+                            record.remote = Some(revision.clone());
                             record.web_only = false;
                         }
                         self.report(&path, sink);
+                        listing.revisions.insert(path.clone(), revision);
                         listing.files.insert(path);
                     }
                 }
@@ -1519,20 +1574,25 @@ impl Drive {
     /// Brings one file in step and reports its state. `fetch` downloads a
     /// placeholder even if it is not pinned.
     fn sync_item(&self, path: &RelPath, fetch: bool, sink: Sink) -> Result<(), DriveError> {
-        self.sync_item_within(path, fetch, sink, &|| true)
+        self.sync_item_within(path, fetch, sink, &|| true, None)
     }
 
     /// `admit` is asked before the download of a file that is not there.
+    /// `listed` is the revision that the last listing gave, if there is one:
+    /// the first attempt does not ask for it again when nothing changed.
     fn sync_item_within(
         &self,
         path: &RelPath,
         fetch: bool,
         sink: Sink,
         admit: &dyn Fn() -> bool,
+        listed: Option<&Revision>,
     ) -> Result<(), DriveError> {
         let mut result = Err(EngineError::RevisionMismatch.into());
-        for _ in 0..ATTEMPTS {
-            result = self.sync_once(path, fetch, sink, admit);
+        for attempt in 0..ATTEMPTS {
+            // Later attempts follow a change, so they ask.
+            let listed = listed.filter(|_| attempt == 0);
+            result = self.sync_once(path, fetch, sink, admit, listed);
             // The remote changed since it was asked: look again.
             if !matches!(
                 result,
@@ -1578,8 +1638,15 @@ impl Drive {
         fetch: bool,
         sink: Sink,
         admit: &dyn Fn() -> bool,
+        listed: Option<&Revision>,
     ) -> Result<(), DriveError> {
         let mut local = self.tree.digest(path)?;
+        if let Some(listed) = listed.filter(|listed| self.is_unchanged(path, local, listed)) {
+            // Both sides are as at the last sync, which is all the request
+            // would have found out.
+            self.agree(path, None, Some(listed.clone()));
+            return Ok(());
+        }
         let remote = self.remote_revision(path)?;
         if let Some(content) = local.filter(|local| self.is_stand_in_content(path, local)) {
             // A stand-in is not the user's: nothing to upload or to keep.
@@ -1651,6 +1718,14 @@ impl Drive {
             // not the base as a conflict copy.
             (Some(_), Some(_)) => self.download(path, base.map(|(_, digest)| digest), sink),
         }
+    }
+
+    /// Whether the local content at `path` and the remote revision `listed` are
+    /// both those of the last sync.
+    fn is_unchanged(&self, path: &RelPath, local: Option<Digest>, listed: &Revision) -> bool {
+        let records = lock(&self.records);
+        let base = records.get(path).and_then(|record| record.base.as_ref());
+        base.is_some_and(|base| base.revision == *listed && local == Some(base.digest))
     }
 
     /// Records a held file as synced if the remote has the same content.

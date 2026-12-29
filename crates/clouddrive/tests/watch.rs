@@ -107,6 +107,23 @@ fn a_saved_file_is_uploaded_long_before_the_timer() {
     session.wait_for_upload("a.txt", "three");
 }
 
+/// A sync that takes long used to keep the watch from starting the next for
+/// twenty times as long, while the status said that all was up to date.
+#[test]
+fn a_save_after_a_long_sync_is_uploaded_within_seconds() {
+    let session = Session::start(&[]);
+    session.remote.set_list_delay(Duration::from_millis(400));
+    let _syncing = session.start_syncing(WATCHED);
+    let started = Instant::now();
+    session.write("a.txt", "one");
+    session.wait_for_upload("a.txt", "one");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 #[test]
 fn files_in_new_and_moved_in_folders_are_uploaded() {
     let session = Session::start(&[]);

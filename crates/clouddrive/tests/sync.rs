@@ -203,6 +203,76 @@ fn a_local_change_is_uploaded() {
 }
 
 #[test]
+fn a_sync_of_an_unchanged_tree_asks_for_no_revision_of_any_file() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "two"), ("sub/c.txt", "three")]);
+    for path in ["a.txt", "b.txt", "sub/c.txt"] {
+        f.pin(path).unwrap();
+    }
+    f.sync();
+    let before = f.remote.revisions();
+    f.sync();
+    f.sync();
+    assert_eq!(f.remote.revisions(), before, "one request per file");
+    for path in ["a.txt", "b.txt", "sub/c.txt"] {
+        assert_eq!(f.state(path), ItemState::Synced);
+    }
+    // Only the file that changed is asked about.
+    f.write("b.txt", "mine");
+    f.remote.write("sub/c.txt", "theirs");
+    f.sync();
+    assert_eq!(f.remote.revisions() - before, 2);
+    assert_eq!(f.remote.read("b.txt").unwrap(), "mine");
+    assert_eq!(f.read("sub/c.txt"), "theirs");
+}
+
+#[test]
+fn sync_changed_uploads_only_the_files_named_and_lists_nothing() {
+    let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "two")]);
+    f.pin("a.txt").unwrap();
+    f.pin("b.txt").unwrap();
+    f.write("a.txt", "mine");
+    f.write("b.txt", "also mine");
+    f.write("new.txt", "new");
+    let listings = f.remote.listings();
+    let report = f
+        .drive
+        .sync_changed(["a.txt", "new.txt", "missing.txt"], &|event| {
+            f.record(event)
+        })
+        .unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(f.remote.listings(), listings);
+    assert_eq!(f.remote.read("a.txt").unwrap(), "mine");
+    assert_eq!(f.remote.read("new.txt").unwrap(), "new");
+    assert_eq!(f.remote.read("b.txt").unwrap(), "two");
+    assert_eq!(f.state("a.txt"), ItemState::Synced);
+    assert_eq!(f.state("new.txt"), ItemState::Synced);
+    assert_eq!(f.state("b.txt"), ItemState::Syncing);
+    // The next full sync still finds the one that was not named.
+    f.sync();
+    assert_eq!(f.remote.read("b.txt").unwrap(), "also mine");
+}
+
+#[test]
+fn sync_changed_reports_a_failure_and_does_nothing_while_paused() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    f.pin("a.txt").unwrap();
+    f.write("a.txt", "mine");
+    f.drive.set_paused(true);
+    let report = f.drive.sync_changed(["a.txt"], &|_| {}).unwrap();
+    assert!(report.paused);
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    f.drive.set_paused(false);
+    f.remote.set_offline(true);
+    let report = f.drive.sync_changed(["a.txt"], &|_| {}).unwrap();
+    assert_eq!(report.failed.len(), 1);
+    f.remote.set_offline(false);
+    let report = f.drive.sync_changed(["a.txt"], &|_| {}).unwrap();
+    assert!(report.failed.is_empty());
+    assert_eq!(f.remote.read("a.txt").unwrap(), "mine");
+}
+
+#[test]
 fn free_up_space_drops_only_synced_content() {
     let f = Fixture::new(&[("a.txt", "one")]);
     f.pin("a.txt").unwrap();
