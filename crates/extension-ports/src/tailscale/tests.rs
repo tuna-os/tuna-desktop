@@ -717,8 +717,8 @@ fn loop_publishes_patches_and_republishes() {
 }
 
 /// A wedged tailscaled (it accepts and never answers) must not cost the
-/// heartbeat: the shell counts an unanswered ping as a hang, and three in
-/// a minute turn the extension off. The daemon is talked to on a thread
+/// heartbeat: the shell counts an unanswered ping as a hang, and repeated
+/// hangs turn the extension off. The daemon is talked to on a thread
 /// of its own, so the ping is answered at once.
 #[test]
 fn a_wedged_daemon_does_not_stop_the_heartbeat() {

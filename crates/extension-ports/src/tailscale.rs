@@ -955,8 +955,8 @@ enum Message {
 /// they change and act on input. Everything that talks to tailscaled
 /// (the poll every [`POLL`], PATCHes, shares, opening folders) runs on a
 /// thread of its own, so a slow or wedged daemon never holds up the
-/// shell's heartbeat (a missed ping counts as a hang, and three in a
-/// minute turn the extension off). Whatever way the loop ends, the
+/// shell's heartbeat (a missed ping counts as a hang, and repeated hangs
+/// turn the extension off). Whatever way the loop ends, the
 /// bookmark goes.
 pub fn run(ext: Extension, api: &LocalApi, user: &str, desktop: &Desktop) -> io::Result<()> {
     use std::sync::{mpsc, Arc, Mutex};

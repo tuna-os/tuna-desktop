@@ -2345,6 +2345,13 @@ impl OverviewMotion {
         self.revert.as_ref().is_some_and(|(_, t)| !t.done())
     }
 
+    /// The reverting preview and its opacity, of 255, as GNOME draws it
+    /// and the app icon on it; `None` once the revert is over.
+    pub fn revert_opacity(&self) -> Option<(u64, u8)> {
+        let (id, tween) = self.revert.as_ref().filter(|(_, t)| !t.done())?;
+        Some((*id, (tween.value() * 255.0).floor() as u8))
+    }
+
     /// Whether GNOME's window drag is on, which dims the dash: a preview
     /// is held (`dragged`), or a drop that changed nothing is still
     /// fading back in. Every other drop ends it at once.

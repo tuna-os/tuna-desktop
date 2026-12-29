@@ -23,6 +23,9 @@ pub(crate) struct HdrBuffer {
     program: GlesTexProgram,
     uniforms: Vec<Uniform<'static>>,
     size: Size<i32, Physical>,
+    /// Where standard-range white goes in the output, for a panel whose
+    /// backlight HDR mode ignores ([`crate::hdr_brightness`]).
+    pub(crate) sdr_gain: Option<f32>,
 }
 
 impl HdrBuffer {
@@ -68,6 +71,7 @@ impl HdrBuffer {
             program,
             uniforms,
             size,
+            sdr_gain: None,
         })
     }
 
@@ -131,6 +135,11 @@ impl HdrBuffer {
         let source = Rectangle::<f64, Buffer>::from_size(
             (f64::from(self.size.w), f64::from(self.size.h)).into(),
         );
+        let mut uniforms = uniforms.to_vec();
+        if let Some(gain) = self.sdr_gain {
+            uniforms.retain(|uniform| uniform.name != "sdr_gain");
+            uniforms.push(Uniform::new("sdr_gain", gain));
+        }
         frame.render_texture_from_to(
             &self.texture,
             source,
@@ -140,7 +149,7 @@ impl HdrBuffer {
             Transform::Normal,
             1.0,
             Some(&self.program),
-            uniforms,
+            &uniforms,
         )
     }
 }
@@ -234,6 +243,51 @@ mod tests {
         let packed = u32::from_ne_bytes(bytes[..4].try_into().unwrap());
         [packed & 1023, (packed >> 10) & 1023, (packed >> 20) & 1023]
             .map(|value| value as f32 / 1023.0)
+    }
+
+    #[test]
+    fn brightness_dims_standard_white_and_keeps_the_brightest_highlights() {
+        let Some(mut ctx) = setup_hdr_test() else {
+            return;
+        };
+        let linear = ColorState::params(color_state::Params::named(
+            color_state::Colorspace::Srgb,
+            color_state::TransferFunction::Linear,
+        ));
+        let output = ColorState::params(color_state::hdr_output_params());
+        let to_output = color_state::transform(&linear, &output).unwrap();
+        // What a neutral of `level` in the blended scene reaches the panel as.
+        let mut shown = |level: f32, gain: Option<f32>| {
+            {
+                let mut target = ctx.renderer.bind(&mut ctx.hdr.texture).unwrap();
+                let mut frame = ctx
+                    .renderer
+                    .render(&mut target, (3, 1).into(), Transform::Normal)
+                    .unwrap();
+                frame
+                    .clear(
+                        Color32F::new(level, level, level, 1.0),
+                        &[Rectangle::from_size((3, 1).into())],
+                    )
+                    .unwrap();
+                frame.finish().unwrap().wait().unwrap();
+            }
+            ctx.hdr.sdr_gain = gain;
+            read_pq_pixel(&mut ctx.renderer, &ctx.hdr, &mut ctx.encoded, None)[0]
+        };
+        let encoded = |light: f32| to_output.apply([light, light, light, 1.0])[0];
+        let near = |a: f32, b: f32| (a - b).abs() <= 4.0 / 1023.0;
+
+        let white = shown(1.0, None);
+        assert!(near(white, encoded(1.0)), "{white}");
+        let dimmed = shown(1.0, Some(0.25));
+        assert!(near(dimmed, encoded(0.25)), "{dimmed}");
+        // 4.9 times white, the highlight that is left as it was.
+        let level = 4.9f32.powf(1.0 / 2.2);
+        let (full, kept) = (shown(level, None), shown(level, Some(0.25)));
+        assert!(near(full, kept), "full={full} kept={kept}");
+        // And nothing stays dimmed once the gain is off again.
+        assert!(near(shown(1.0, None), white));
     }
 
     #[test]

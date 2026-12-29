@@ -378,6 +378,9 @@ format. Architecture decisions are recorded there, not in other documents.
   serialisation, `tuna-session` socket holding, and no live replacement
   (adopted). Declined for now (#3516), ruled on the maintainer's behalf; no
   code changes.
+- [0034](adr/0034-shell-access-backend.md) — the shell as the
+  `impl.portal.Access` backend for all permissions, so the question follows
+  Dark Style. Proposed; needs the owner's decision.
 - [0031](adr/0031-kms-overlay-planes.md) — KMS overlay planes for
   non-fullscreen clients extend the `GbmBufferedSurface` path, not
   `DrmCompositor`. Accepted for the first slice; the commit is not built.
