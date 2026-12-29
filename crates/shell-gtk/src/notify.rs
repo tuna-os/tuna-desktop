@@ -1052,6 +1052,19 @@ pub fn announcement(source: &str, summary: &str, body: &str) -> String {
     text
 }
 
+fn read_aloud_text(source: &str, summary: &str, body: &str) -> String {
+    [source, summary, body]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(". ")
+}
+
+fn reads_notifications_aloud() -> bool {
+    tuna_read_aloud::settings::open()
+        .is_some_and(|s| s.boolean(tuna_read_aloud::settings::READ_NOTIFICATIONS))
+}
+
 /// messageList.js's Message key bindings: BackSpace and Delete, without
 /// modifiers, close the focused message.
 pub fn closes_message(key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
@@ -2427,10 +2440,12 @@ impl NotifyUi {
             let step = tray_step(self.tray.get(), self.showing.get(), &queue);
             let card = match step {
                 TrayStep::Show(id) => center.banners().into_iter().find(|n| n.id == id).map(|n| {
-                    let spoken = announcement(&source_of(n).0, n.summary(), &n.body_text());
+                    let source = source_of(n).0;
+                    let spoken = announcement(&source, n.summary(), &n.body_text());
+                    let read_aloud = read_aloud_text(&source, n.summary(), &n.body_text());
                     let expanded =
                         center.banner_opens_expanded(id) || self.banner_expanded.get() == Some(id);
-                    (self.banner_card(n, expanded), spoken)
+                    (self.banner_card(n, expanded), spoken, read_aloud)
                 }),
                 _ => None,
             };
@@ -2446,7 +2461,7 @@ impl NotifyUi {
             (step, card, sound)
         };
         match (step, card) {
-            (TrayStep::Show(id), Some((card, spoken))) => {
+            (TrayStep::Show(id), Some((card, spoken, read_aloud))) => {
                 while let Some(child) = self.banner_box.first_child() {
                     self.banner_box.remove(&child);
                 }
@@ -2471,6 +2486,9 @@ impl NotifyUi {
                 self.enter_banner(again);
                 if !again {
                     crate::accessibility::announce(&self.banner_window, &spoken);
+                    if reads_notifications_aloud() {
+                        tuna_read_aloud::client::speak(&read_aloud);
+                    }
                 }
                 if let Some(sound) = sound {
                     crate::sound_feedback::notification(&sound);
@@ -3581,6 +3599,18 @@ mod group_tests {
     }
 
     #[test]
+    fn read_aloud_text_joins_the_non_empty_parts_with_full_stops() {
+        assert_eq!(
+            read_aloud_text("Mail", "New message", "Hi"),
+            "Mail. New message. Hi"
+        );
+        assert_eq!(
+            read_aloud_text("Mail", "New message", ""),
+            "Mail. New message"
+        );
+    }
+
+    #[test]
     fn banner_announcement_is_role_then_source_title_and_body() {
         assert_eq!(
             announcement("Tuna Proof", "Build finished", "All tests passed"),
@@ -3676,6 +3706,43 @@ mod group_tests {
             .and_then(|rest| rest.split('}').next())
             .expect("a rule for the banner header's time");
         assert_eq!(rule.trim(), "margin-top: 2px;");
+    }
+
+    /// GNOME 51's `.message-content` sits 6 px inside the left edge of
+    /// `.message-box` and 12 px inside its right edge (396,83,481 inside
+    /// 390,77,499), leaving 481 px rather than 487 px so a collapsed
+    /// banner's body breaks where GNOME's does (P-NT-03). The actual-GTK
+    /// CARD-EXPAND proof measures the laid-out collapsed body width.
+    #[test]
+    fn a_banners_content_matches_gnomes_481_px_width() {
+        let css = include_str!("style.css");
+        let rule = css
+            .split(".message.banner .message-content {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("a rule for the banner's content width");
+        assert_eq!(rule.trim(), "padding-right: 12px;");
+    }
+
+    /// GNOME 51's banner shadow, measured in the paired capture's frames
+    /// (P-NT-03, state 26, 26b, 26c): it falls off over 8 px at the sides
+    /// and 10 px below the card (RGB blue 255 against 205 at the card's
+    /// edge, to bare wallpaper), where Tuna's `0 2px 4px 2px` fell off over
+    /// 4 px at the sides and 7 below. A surface clips its shadow, so the
+    /// banner's margin leaves the room: the sides and bottom hold the whole
+    /// falloff, and the top 4 px sit under the bar as GNOME's do.
+    #[test]
+    fn a_banners_shadow_falls_off_like_gnomes() {
+        let css = include_str!("style.css");
+        let rule = css
+            .split(".message.banner {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the banner's first rule");
+        assert_eq!(
+            rule.split_whitespace().collect::<Vec<_>>().join(" "),
+            "margin: 4px 10px 12px; box-shadow: 0 2px 6px 4px rgba(0, 0, 0, 0.2);"
+        );
     }
 
     #[test]
@@ -5106,12 +5173,13 @@ mod gtk_action_lifecycle_tests {
         prove_banner_header_and_actions(&ui, &center);
         window.close();
         ui.banner_window.close();
-        println!("CARD-EXPAND pass actual GTK banners draw the expand button only under the pointer, put the time on the app name's baseline and span the card with their actions; message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
+        println!("CARD-EXPAND pass actual GTK banners draw the expand button only under the pointer, put the time on the app name's baseline, size their collapsed body to GNOME's 481 px width, leave their shadow 10 px at the sides and 12 below the card, and span the card with their actions; message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
     }
 
     /// GNOME 51's banner (P-NT-03's capture): no expand button while the
-    /// pointer is not on it, and its actions share the card's width, 31px
-    /// high and 11px in from its edges (491x31 at 1280x800).
+    /// pointer is not on it, collapsed body laid out at GNOME's 481 px
+    /// width inside the 513 px card, and its actions share the card's
+    /// width, 31px high and 11px in from its edges (491x31 at 1280x800).
     fn prove_banner_header_and_actions(ui: &Rc<NotifyUi>, center: &Arc<Mutex<NotificationCenter>>) {
         let style = gtk::CssProvider::new();
         style.load_from_string(include_str!("style.css"));
@@ -5123,6 +5191,43 @@ mod gtk_action_lifecycle_tests {
         // An open list would settle the banners as seen (`settle_listed`).
         ui.pane.set_visible(false);
         ui.set_banner_blocked(false);
+        // Collapsed normal banner: body sits at GNOME's 481 px content
+        // width (499 - 6 - 12) inside the 513 px card, single-line and
+        // end-ellipsized.
+        settle(ui);
+        let collapsed_id = center
+            .lock()
+            .unwrap()
+            .deliver(tuna_shell_host::notifications::Incoming {
+                actions: vec![NotificationAction {
+                    id: "reply".into(),
+                    label: "Reply".into(),
+                }],
+                ..sent(
+                    "mail normal summary",
+                    "mail normal body: a long message that does not fit on the one line a collapsed banner gives it, so the expanded banner shows more of it",
+                    Urgency::Normal,
+                )
+            });
+        ui.refresh();
+        settle(ui);
+        assert_eq!(ui.showing.get(), Some(collapsed_id));
+        run_for(400);
+        let collapsed_banner = ui.banner_box.first_child().expect("a collapsed banner");
+        assert!(!collapsed_banner.has_css_class("expanded"));
+        let collapsed_body = body_label(&collapsed_banner);
+        assert_eq!(collapsed_body.lines(), 1);
+        assert_eq!(collapsed_body.ellipsize(), gtk::pango::EllipsizeMode::End);
+        assert!(collapsed_body.layout().is_ellipsized());
+        assert_eq!(collapsed_banner.width(), 513);
+        assert_eq!(collapsed_body.width(), 481);
+        // The card's margins leave its shadow room (`a_banners_shadow_falls_off_like_gnomes`):
+        // 10 px a side, 4 px above and 12 below, with the card still
+        // 4 px under the bar and centred.
+        assert_eq!(ui.banner_box.width() - collapsed_banner.width(), 20);
+        assert_eq!(ui.banner_box.height() - collapsed_banner.height(), 16);
+        ui.remove(&[collapsed_id]);
+        settle(ui);
         // The first two fit in equal shares. The long labels do not: those
         // buttons take what they need and the card stays as wide.
         let mut width = None;

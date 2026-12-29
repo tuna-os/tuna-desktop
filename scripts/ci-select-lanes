@@ -153,6 +153,7 @@ VM_PRIMARY = [
     {"profile": "lifecycle", "artifact": "marlin-vm"},
     {"profile": "integration", "artifact": "marlin-vm-integration"},
     {"profile": "autotz", "artifact": "marlin-vm-autotz"},
+    {"profile": "smartcard-unlock", "artifact": "marlin-vm-smartcard"},
     {"profile": "colour", "artifact": "native-colour"},
     {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
 ]
@@ -253,6 +254,8 @@ CODE_OWNED = [
     # Direct scanout (#1045): only D-DIRECT-SCANOUT and
     # D-SCANOUT-TRANCHE on vkms read it back.
     ("crates/compositor/src/drm/direct_scanout.rs", ["drm-smoke"]),
+    # KMS overlay planes (#3503, ADR 0031): D-OVERLAY-PLANES-STATE on vkms.
+    ("crates/compositor/src/drm/overlay_planes.rs", ["drm-smoke"]),
     # Tearing control (#2660): D-TEARING-CONTROL.
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
     ("crates/compositor/src/tearing_control.rs", ["drm-smoke"]),
@@ -321,8 +324,9 @@ CODE_OWNED = [
     # The strip a swipe drags: its right-to-left layout and the
     # secondary monitor's rule are proven only by the two-output leg
     # (D-SWIPE-MULTI, D-SWIPE-RTL).
-    # Its scroll-mode timing is G-SCROLL-ANIMATIONS, and its axis there
-    # G-SCROLL-VERTICAL-SLIDE in gtk-shell.
+    # Its scroll-mode timing is G-SCROLL-ANIMATIONS, and its axis and spring
+    # swipe release there G-SCROLL-VERTICAL-SLIDE and G-SCROLL-SWIPE-SPRING
+    # in gtk-shell.
     ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs", "gtk-shell"]),
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
@@ -500,6 +504,8 @@ OWNED = [
     # overview: G-EXTENSION-SEARCH.
     ("crates/extension/src/broker.rs", ["gtk-shell"]),
     ("crates/shell-gtk/src/extension_search.rs", ["gtk-shell"]),
+    # "No results." in the overview's search: G-SEARCH-NO-RESULTS.
+    ("crates/shell-gtk/src/search_status.rs", ["gtk-shell"]),
     # The dbus-talk filter and the sandbox it is part of: gtk-shell runs
     # their process tests (#1903).
     ("crates/extension/src/bus_proxy.rs", ["gtk-shell"]),
@@ -705,6 +711,8 @@ OWNED = [
     # reach Orca only in orca-speech's G-GREETER-ORCA. An OWNED match
     # replaces the code rule, so code keeps CORE.
     ("crates/greeter/*", [*CORE, "orca-speech"]),
+    ("crates/read-aloud/*", [*CORE, "orca-speech"]),
+    ("scripts/tuna-read-aloud-proof", ["orca-speech"]),
     ("crates/compositor/src/login_services.rs", [*CORE, "orca-speech"]),
     # The login screen's org.gnome.ScreenSaver (G-GREETER-SERVICES in the
     # greeter proof, gtk-shell and journey): only marlin-vm's real GDM
@@ -1095,6 +1103,7 @@ OWNED = [
     # G-ASSIST-CONSENT's driver (#1825); its run script is under
     # tests/portal-reference.
     ("scripts/lib/tuna-assist-consent-proof.py", ["portal-security"]),
+    ("scripts/lib/tuna-assist-consent-proof-tests.py", ["portal-security"]),
     # V-GTK3-PORTAL: a GTK3 app's FileChooser journey through the portal.
     ("scripts/lib/tuna-gtk3-portal-*", ["portal-security"]),
     ("scripts/lib/tuna_gtk3_portal_evidence.py", ["portal-security"]),
@@ -1163,6 +1172,7 @@ OWNED = [
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_smartcard_unlock.py", ["marlin-vm"]),
     ("scripts/lib/marlin_smartcard_image.py", ["marlin-vm"]),
     ("scripts/check-marlin-smartcard-image", ["marlin-vm"]),
     ("scripts/tuna-marlin-smartcard-image-proof", ["marlin-vm"]),
@@ -1285,6 +1295,8 @@ NO_LANE = [
     "scripts/himachal-bench.sh",
     # A read-only probe run by hand on hardware; the check job tests it.
     "scripts/tuna-package-sleep",
+    # Developer-only host hot-patch helper; check-scripts runs its tests.
+    "scripts/tuna-hot-patch",
     "scripts/lib/bench_*.py",
     # The GNOME 51 container runner and the overview motion sampler it
     # runs: by hand on a host with podman and KVM (P-AN-07, #1748).

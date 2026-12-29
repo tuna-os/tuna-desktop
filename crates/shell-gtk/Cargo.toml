@@ -50,6 +50,7 @@ svgtypes = "0.16"
 zeroize = "1"
 # The values of the share prompter's requests (share_prompter.rs).
 zbus.workspace = true
+tuna-read-aloud = { path = "../read-aloud", default-features = false }
 tuna-shell-host = { path = "../shell-host", version = "0.1.0" }
 tuna-ibus = { path = "../ibus", version = "0.1.0" }
 tuna-ipp = { path = "../ipp", version = "0.1.0" }

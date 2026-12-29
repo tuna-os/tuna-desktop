@@ -67,7 +67,7 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | polkit | – | 3.1 | 5.0 |
 | polkit-wrong | – | 3.7 | 5.0 |
 | keyring | – | 3.9 | 5.0 |
-| app-menu | – | 5.1 | 7.1 |
+| app-menu | – | 2.6 | 3.0 |
 | app-grid-page | 0.9 | 0.9 | 1.7 |
 | search-provider | – | 3.2 | 4.7 |
 | folder | – | 0.2 | 0.8 |
@@ -78,9 +78,8 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | battery-pill | – | 1.5 | 2.5 |
 | days-beside-week-numbers | – | 1.1 | 1.9 |
 | own-quick-settings | – | 2.7 | 4.0 |
-| quick-settings-editor | – | 6.3 | 8.7 |
 | clipboard | – | 4.2 | 6.0 |
-| store-pages | – | 2.7 | 4.0 |
+| store-pages | – | 3.3 | 3.7 |
 | uninstall | – | 5.2 | 7.3 |
 | screen-time-limit | – | 3.8 | 5.4 |
 | screen-time-gray | – | 0.2 | 0.8 |
@@ -143,14 +142,14 @@ Measured in CI run 51709523915, % of visibly different pixels:
 | dash | 0.0 | input-switcher | 2.0 | dock-floating | 0.1 |
 | search-results | 1.2 | on-screen-keyboard | 0.5 | days-beside-week-numbers | 2.9 |
 | app-grid | 1.9 | polkit | 2.2 | own-quick-settings | 2.1 |
-| desktop-windows | 0.0 | polkit-wrong | 2.6 | quick-settings-editor | 5.4 |
+| desktop-windows | 0.0 | polkit-wrong | 2.6 | | |
 | switcher | 1.8 | keyring | 4.9 | window-ready | 2.9 |
-| overview-windows | 0.1 | app-menu | 5.1 | network-login | 2.4 |
-| overview-hover | 0.1 | app-grid-page | 0.9 | drive | 2.7 |
+| overview-windows | 0.1 | app-menu | 2.6 | network-login | 2.3 |
+| overview-hover | 0.1 | app-grid-page | 0.9 | drive | 2.9 |
 | workspace-popup | 0.2 | search-provider | 2.9 | welcome | 3.4 |
 | osd-volume | 0.0 | folder | 0.2 | font | 4.1 |
 | osd-label | 3.3 | tray-icon | 2.3 | clipboard | 6.0 |
-| osd-overdrive | 0.0 | tray-menu | 11.1 | store-pages | 2.5 |
+| osd-overdrive | 0.0 | tray-menu | 11.1 | store-pages | 3.3 |
 | osd-label-level | 2.5 | screenshot-area | 0.1 | uninstall | 4.5 |
 | monitor-label | 0.1 | screenshot-window | 0.0 | screen-time-limit | 3.8 |
 | banner | 4.1 | screenshot-record | 0.3 | screen-time-gray | 0.2 |
@@ -163,6 +162,63 @@ Measured in CI run 51709523915, % of visibly different pixels:
 
 Not compared: blur, which needs a newer GTK than the comparison was made with, light style, high contrast, hovering and pressing (other than previews),
 and anything in motion.
+
+## The widest gaps left
+
+tray-menu (11.1 %) is the GTK popover lighting its first row after a click; Runa does not. drive, network-login, store-pages and app-menu differ only in GTK 4.22's whole-pixel letters and a faint shadow edge.
+
+## Scan 2, 2026-12-29
+
+These numbers are from main at `895f17093`, in CI run 52440530121. strip-in-bar after the arrow is
+with #3613 (run 52451007985). On main, strip-in-bar was the only element over its limit: the rows
+of scroll mode sat 21 px right of the GTK shell's.
+tour-offer and tour-step are from after the tour's card moved up half a pixel (#3619), in a local
+Ubuntu 26.04 container that gave main the same numbers as that run, give or take 0.1.
+
+| Element | Scale 1 | Scale 2 | Element | Scale 1 | Scale 2 | Element | Scale 1 | Scale 2 |
+|---|---|---|---|---|---|---|---|---|
+| app-grid | 3.3 | 3.0 | input-switcher | 3.0 | 2.0 | screen-time-gray | 0.3 | 0.2 |
+| app-grid-page | 1.1 | 0.9 | keyring | 5.7 | 4.9 | screen-time-limit | 4.1 | 3.9 |
+| app-menu | 2.6 | 2.6 | lock | 0.2 | 0.1 | screenshot-area | 0.4 | 0.4 |
+| audio-device | 4.2 | 3.3 | lock-question | 0.4 | 0.2 | screenshot-record | 0.4 | 0.4 |
+| banner | 4.4 | 4.1 | log-out | 2.6 | 1.9 | screenshot-window | 0.3 | 0.3 |
+| banner-open | 1.8 | 1.7 | menu-with-displays | 1.1 | 1.3 | search-entry | 2.2 | 2.0 |
+| battery-gauge | 1.8 | 1.0 | message-group | 2.1 | 1.9 | search-provider | 3.2 | 3.0 |
+| battery-pill | 1.8 | 1.3 | message-in-menu | 5.7 | 5.3 | search-results | 1.6 | 1.2 |
+| break | 5.4 | 5.3 | message-stack | 2.5 | 2.4 | sticky-keys | 5.2 | 4.0 |
+| calendar-menu | 1.1 | 1.4 | monitor-label | 0.0 | 0.1 | store-pages | 3.3 | 2.5 |
+| click-type | 0.3 | 0.3 | month | 1.5 | 2.7 | strip-in-bar | 15.1 → 2.2 | 13.7 → 1.7 |
+| click-type-menu | 5.2 | 3.5 | network-login | 2.4 | 2.4 | strip-map | 0.1 | 0.1 |
+| clipboard | 6.9 | 6.0 | no-notifications | 0.9 | 0.8 | switcher | 2.6 | 1.8 |
+| dash | 0.2 | 0.0 | on-screen-keyboard | 0.8 | 0.5 | system-button | 0.2 | 0.3 |
+| dash-marks | 1.5 | 1.1 | osd-label | 4.4 | 3.3 | top-bar | 2.0 | 1.8 |
+| days-beside-week-numbers | 1.6 | 2.9 | osd-label-level | 3.8 | 2.5 | tour-offer | 7.0 | 6.1 |
+| desktop-windows | 0.1 | 0.1 | osd-overdrive | 0.0 | 0.0 | tour-step | 7.9 | 6.9 |
+| dock | 0.4 | 0.1 | osd-volume | 0.0 | 0.0 | tray-icon | 2.7 | 2.3 |
+| dock-extended | 0.3 | 0.0 | overview | 0.1 | 0.1 | tray-menu | 11.1 | 11.1 |
+| dock-floating | 0.1 | 0.1 | overview-hover | 0.2 | 0.2 | uninstall | 5.1 | 4.5 |
+| drive | 3.0 | 2.8 | overview-windows | 0.2 | 0.1 | welcome | 3.0 | 2.4 |
+| events-and-clocks | 2.7 | 2.8 | own-quick-settings | 2.1 | 1.6 | window-menu | 0.5 | 0.4 |
+| extension-mark | 0.0 | 0.0 | parts | 1.0 | 0.7 | window-ready | 3.2 | 3.0 |
+| extension-menu | 5.0 | 4.9 | parts-in-the-overview | 1.2 | 0.8 | window-switcher | 0.0 | 0.0 |
+| extension-search | 4.6 | 4.0 | player | 2.8 | 2.6 | windows-of-an-app | 1.2 | 0.8 |
+| extension-toggle | 4.8 | 2.4 | polkit | 3.0 | 2.2 | workspace-popup | 0.4 | 0.2 |
+| folder | 0.5 | 0.5 | polkit-wrong | 3.7 | 2.6 | workspaces-in-a-column | 0.4 | 0.2 |
+| font | 4.4 | 4.1 | quick-settings-off | 3.8 | 2.5 |  | |  |
+| input-source | 2.3 | 1.5 | run-a-command | 1.2 | 1.1 |  | |  |
+
+Four looks aren't in the comparison. They were measured once in nested sessions at 1280×800 with
+Mesa's software Vulkan, from whole frames, at the same threshold:
+
+- **High Contrast**: overview 0.1, dash 0.0, search entry 3.0, quick settings 4.9, lock screen 1.6,
+  tour offer 18.4. In quick settings, the GTK shell shows Settings when no settings app is
+  installed, and GNOME and Runa don't. On the lock screen, the GTK shell draws the clock 10 px
+  lower, in another font. Runa's tour offer starts 6 px lower, ends 4 px higher, and wraps its
+  text differently, as it does without High Contrast (`tour-offer` above).
+  The on-screen keyboard didn't come up in either nested session, so it wasn't measured.
+- **Banner header**: the app's name and "Just now" share one baseline in both shells (`banner`
+  above). The shadow still differs ([#3616](https://github.com/tuna-os/tuna-desktop/issues/3616)).
+- **The lock screen's media row** animates, and motion isn't compared. It wasn't checked.
 
 ## Improving an element
 

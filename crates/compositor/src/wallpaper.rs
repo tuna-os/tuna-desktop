@@ -1105,6 +1105,7 @@ type PlacementCache = std::sync::Mutex<
 struct BackgroundCaches {
     images: ImageCache,
     placed: PlacementCache,
+    persistent_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1236,7 +1237,13 @@ impl Wallpaper {
 
     /// Empty wallpaper (solid clear until a drop file appears).
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            image_cache: std::sync::Arc::new(BackgroundCaches {
+                persistent_root: crate::placed_cache::root(),
+                ..Default::default()
+            }),
+            ..Self::default()
+        }
     }
 
     /// Mutter's `invalidate_monitor_backgrounds` on `monitors-changed`:
@@ -2573,6 +2580,12 @@ fn read_identity(expected: &FileIdentity, limit: u64) -> Option<Vec<u8>> {
         && <[u8; 32]>::from(Sha256::digest(&bytes)) == expected.sha256)
         .then_some(bytes)
 }
+enum Keyframe {
+    Placed(std::sync::Arc<tuna_wallpaper::background::PlacedImage>),
+    Unreadable,
+    TooLargeToCache,
+}
+
 fn load_animation_wallpaper(
     uri: &str,
     identity: Option<FileIdentity>,
@@ -2588,108 +2601,132 @@ fn load_animation_wallpaper(
                 .iter()
                 .all(|(path, id)| FileIdentity::for_path(path) == *id)
     };
-    let decode = |path: &PathBuf| -> Option<std::sync::Arc<tuna_wallpaper::background::Picture>> {
-        let identity = references.iter().find(|(p, _)| p == path)?.1.as_ref()?;
-        if let Some(found) = caches
-            .images
-            .lock()
-            .ok()?
-            .iter()
-            .find(|(key, _)| key == identity)
-            .map(|(_, image)| image.clone())
-        {
-            return Some(found);
-        }
-        let image = std::sync::Arc::new(tuna_wallpaper::decode_picture(&read_identity(
-            identity,
-            MAX_SOURCE_BYTES,
-        )?)?);
-        let mut slots = caches.images.lock().ok()?;
-        let mut bytes = slots
-            .iter()
-            .map(|(_, image)| image.pixels.as_raw().len())
-            .sum::<usize>();
-        if image.pixels.as_raw().len() <= 64 * 1024 * 1024 {
-            while !slots.is_empty()
-                && (slots.len() >= MAX_WALLPAPER_SLOTS
-                    || bytes + image.pixels.as_raw().len() > 64 * 1024 * 1024)
+    let decode =
+        |path: &PathBuf| -> Option<(std::sync::Arc<tuna_wallpaper::background::Picture>, bool)> {
+            let identity = references.iter().find(|(p, _)| p == path)?.1.as_ref()?;
+            if let Some(found) = caches
+                .images
+                .lock()
+                .ok()?
+                .iter()
+                .find(|(key, _)| key == identity)
+                .map(|(_, image)| image.clone())
             {
-                bytes -= slots.remove(0).1.pixels.as_raw().len();
+                return Some((found, false));
             }
-            slots.push((identity.clone(), image.clone()));
-        }
-        Some(image)
-    };
-    let from = decode(&sample.from);
-    let to = sample.to.as_ref().and_then(decode);
-    for (path, picture) in [(Some(&sample.from), &from), (sample.to.as_ref(), &to)] {
-        if let (Some(path), None) = (path, picture) {
-            // Otherwise only the background colour shows, logged "decoded".
-            eprintln!(
-                "tuna-compositor: wallpaper picture {} unreadable; showing the background colour",
-                path.display()
-            );
-        }
-    }
+            let bytes = read_identity(identity, MAX_SOURCE_BYTES)?;
+            let raster = tuna_wallpaper::is_raster(&bytes);
+            let image = std::sync::Arc::new(tuna_wallpaper::decode_picture(&bytes)?);
+            let mut slots = caches.images.lock().ok()?;
+            let mut bytes = slots
+                .iter()
+                .map(|(_, image)| image.pixels.as_raw().len())
+                .sum::<usize>();
+            if image.pixels.as_raw().len() <= 64 * 1024 * 1024 {
+                while !slots.is_empty()
+                    && (slots.len() >= MAX_WALLPAPER_SLOTS
+                        || bytes + image.pixels.as_raw().len() > 64 * 1024 * 1024)
+                {
+                    bytes -= slots.remove(0).1.pixels.as_raw().len();
+                }
+                slots.push((identity.clone(), image.clone()));
+            }
+            Some((image, raster))
+        };
     let progress = if sample.to.is_some() {
         sample.progress
     } else {
         0.0
     };
-    let placed = |path: &PathBuf, image: Option<&tuna_wallpaper::background::Picture>| {
-        let image = image?;
-        let identity = references.iter().find(|(p, _)| p == path)?.1.clone()?;
-        let key = (identity, settings.placement, geometry);
-        if let Some(found) = caches
-            .placed
-            .lock()
-            .ok()?
+    let keyframe = |path: &PathBuf| -> Keyframe {
+        let Some(source) = references
             .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, image)| image.clone())
-        {
-            return Some(found);
+            .find(|(p, _)| p == path)
+            .and_then(|(_, id)| id.clone())
+        else {
+            return Keyframe::Unreadable;
+        };
+        let key = (source, settings.placement, geometry);
+        if let Some(found) = caches.placed.lock().ok().and_then(|slots| {
+            slots
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, image)| image.clone())
+        }) {
+            return Keyframe::Placed(found);
         }
-        let image = std::sync::Arc::new(tuna_wallpaper::background::place(
-            image,
-            settings.placement,
-            geometry,
-        )?);
-        let mut slots = caches.placed.lock().ok()?;
-        let mut bytes = slots.iter().map(|(_, image)| image.bytes()).sum::<usize>();
-        while !slots.is_empty()
-            && (bytes + image.bytes() > 64 * 1024 * 1024 || slots.len() >= MAX_WALLPAPER_SLOTS)
-        {
-            bytes -= slots.remove(0).1.bytes();
+        let stored = caches
+            .persistent_root
+            .as_deref()
+            .map(|root| crate::placed_cache::path(root, &key.0, settings.placement, geometry));
+        let mut raster = false;
+        let decodable = std::cell::Cell::new(true);
+        let image = stored
+            .as_deref()
+            .and_then(|file| crate::placed_cache::load(file, geometry))
+            .or_else(|| {
+                let Some((picture, was_raster)) = decode(path) else {
+                    decodable.set(false);
+                    eprintln!(
+                        "tuna-compositor: wallpaper picture {} unreadable; showing the background colour",
+                        path.display()
+                    );
+                    return None;
+                };
+                raster = was_raster;
+                tuna_wallpaper::background::place(&picture, settings.placement, geometry)
+            });
+        let Some(image) = image else {
+            return if decodable.get() {
+                Keyframe::TooLargeToCache
+            } else {
+                Keyframe::Unreadable
+            };
+        };
+        if let Some(file) = stored.filter(|_| raster) {
+            crate::placed_cache::store(&file, &image);
         }
-        slots.push((key, image.clone()));
-        Some(image)
+        let image = std::sync::Arc::new(image);
+        if let Ok(mut slots) = caches.placed.lock() {
+            let mut bytes = slots.iter().map(|(_, image)| image.bytes()).sum::<usize>();
+            while !slots.is_empty()
+                && (bytes + image.bytes() > 64 * 1024 * 1024 || slots.len() >= MAX_WALLPAPER_SLOTS)
+            {
+                bytes -= slots.remove(0).1.bytes();
+            }
+            slots.push((key, image.clone()));
+        }
+        Keyframe::Placed(image)
     };
-    let placed_from = placed(&sample.from, from.as_deref());
-    let placed_to = sample
-        .to
-        .as_ref()
-        .and_then(|path| placed(path, to.as_deref()));
-    let pixels =
-        if (from.is_none() || placed_from.is_some()) && (to.is_none() || placed_to.is_some()) {
-            tuna_wallpaper::background::render_placed_blend(
-                placed_from.as_deref(),
-                placed_to.as_deref(),
-                progress,
-                settings,
-                geometry,
-            )
-        } else {
-            // An output larger than the placement-cache byte budget still renders
-            // faithfully on its bounded worker, without keeping large float planes.
-            tuna_wallpaper::background::render_blend(
-                from.as_deref(),
-                to.as_deref(),
-                progress,
-                settings,
-                geometry,
-            )
-        }?;
+    let from = keyframe(&sample.from);
+    let to = sample.to.as_ref().map(keyframe);
+    let ready = |frame: &Keyframe| match frame {
+        Keyframe::Placed(image) => Some(Some(image.clone())),
+        Keyframe::Unreadable => Some(None),
+        Keyframe::TooLargeToCache => None,
+    };
+    let pixels = if let (Some(placed_from), Some(placed_to)) =
+        (ready(&from), to.as_ref().map_or(Some(None), ready))
+    {
+        tuna_wallpaper::background::render_placed_blend(
+            placed_from.as_deref(),
+            placed_to.as_deref(),
+            progress,
+            settings,
+            geometry,
+        )
+    } else {
+        // An output larger than the placement-cache byte budget still renders
+        // faithfully on its bounded worker, without keeping large float planes.
+        let picture = |path: Option<&PathBuf>| path.and_then(decode).map(|(picture, _)| picture);
+        tuna_wallpaper::background::render_blend(
+            picture(Some(&sample.from)).as_deref(),
+            picture(sample.to.as_ref()).as_deref(),
+            progress,
+            settings,
+            geometry,
+        )
+    }?;
     unchanged().then_some(pixels)
 }
 
@@ -5281,6 +5318,60 @@ mod tests {
             &caches,
         )
         .is_some());
+    }
+
+    #[test]
+    fn animated_keyframes_persist_so_a_later_session_skips_the_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let picture = dir.path().join("day.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 20, 20, 255]))
+            .save(&picture)
+            .unwrap();
+        let xml = dir.path().join("timeline.xml");
+        std::fs::write(
+            &xml,
+            format!(
+                "<background><static><duration>4</duration><file>{}</file></static></background>",
+                picture.display()
+            ),
+        )
+        .unwrap();
+        let uri = format!("file://{}", xml.display());
+        let observed = SourceObservation::observe(&uri);
+        let sample = observed
+            .timeline
+            .as_ref()
+            .unwrap()
+            .sample(100.0, [8, 8])
+            .unwrap();
+        let render = |caches: &BackgroundCaches| {
+            load_animation_wallpaper(
+                &uri,
+                observed.identity.clone(),
+                sample.clone(),
+                observed.references.clone(),
+                PictureSettings::default(),
+                test_geometry(),
+                caches,
+            )
+            .unwrap()
+        };
+        let persistent = || BackgroundCaches {
+            persistent_root: Some(cache.clone()),
+            ..Default::default()
+        };
+        let first = render(&persistent());
+        let stored: Vec<_> = std::fs::read_dir(&cache).unwrap().flatten().collect();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(render(&persistent()), first);
+
+        std::fs::write(stored[0].path(), vec![0u8; 8 * 8 * 4]).unwrap();
+        let from_disk = render(&persistent());
+        assert_ne!(
+            from_disk, first,
+            "the second session read the cache file, not the picture"
+        );
     }
 
     #[test]

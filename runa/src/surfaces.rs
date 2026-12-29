@@ -39,6 +39,7 @@ use crate::panel::{self, Panel};
 use crate::parts;
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
+use crate::read_aloud;
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck, Swipe};
 use crate::share_prompt::{self, ShareUi};
 use crate::sheet::{self, Sheet};
@@ -47,7 +48,7 @@ use crate::switcher;
 use crate::words::{trs, trs_or};
 use crate::{
     device_dialog, direction, layout_guide, monitors, motion, pie, practice, screenshot,
-    strip as columns, welcome, zoom,
+    strip as columns, webcam_bubble, welcome, zoom,
 };
 
 /// Over how many windows that don't answer it can say so at once.
@@ -635,6 +636,26 @@ pub fn run() {
         app.overlay(floating(OSD_NAMESPACE, popups::osd_view), popup()),
         shell::FADE,
     );
+    let read_aloud = Moving::new(
+        app.overlay(
+            layer(
+                read_aloud::NAMESPACE,
+                read_aloud::size(),
+                ScreenEdge::Bottom,
+                read_aloud::view,
+            )
+            .margin(popups::OSD_MARGIN)
+            .options(OverlayOptions {
+                keys: KeyPolicy::OnDemand,
+                ..regions()
+            })
+            .on_key(read_aloud::key)
+            .wayland_layer(WaylandLayer::Overlay)
+            .exclusive_zone(ExclusiveZone::Ignore),
+            popup(),
+        ),
+        shell::FADE,
+    );
     let workspace = Moving::new(
         app.overlay(
             floating(WORKSPACE_POPUP_NAMESPACE, popups::workspace_view),
@@ -788,6 +809,27 @@ pub fn run() {
         .collect();
     let handles: Vec<_> = shot_others.iter().map(|o| o.handle.clone()).collect();
     screenshot::join(&shot.handle, &handles);
+    let webcam = Shown::new(
+        app.overlay(
+            layer(
+                webcam_bubble::NAMESPACE,
+                (1280.0, 800.0),
+                ScreenEdge::Top,
+                webcam_bubble::view,
+            )
+            .wayland_layer(WaylandLayer::Overlay)
+            .exclusive_zone(ExclusiveZone::Ignore)
+            .options(OverlayOptions {
+                keys: KeyPolicy::None,
+                ..regions()
+            }),
+            webcam_bubble::Bubble::new(),
+        ),
+    );
+    let webcam_handle = webcam.handle.clone();
+    webcam
+        .handle
+        .update(move |b: &mut webcam_bubble::Bubble, _| b.bind(webcam_handle));
     let chooses = |mut spec: OverlaySpec<Chooser>| {
         // Rune has a method for this on windows only.
         spec.runtime.on_mods = Some(|c, mods, _| c.hold(input_views::held(mods)));
@@ -864,6 +906,7 @@ pub fn run() {
     a11y::name(&banner.handle, "Notifications");
     a11y::name(&osd.handle, "On-Screen Display");
     a11y::name(&workspace.handle, "Workspace");
+    a11y::name(&read_aloud.handle, "Read Aloud");
     a11y::name(&map.handle, "Strip Minimap");
     a11y::name(&tour.handle, "Tour");
     a11y::name(&dialog.handle, "Dialog");
@@ -879,6 +922,7 @@ pub fn run() {
     for other in &shot_others {
         a11y::name(&other.handle, trs_or("Screen Capture", "Screenshot"));
     }
+    a11y::name(&webcam.handle, "Webcam");
     a11y::name(&monitors.handle, trs_or("Switch monitor", "Switch Monitor"));
     a11y::name(&parts.handle, "Switch System Controls");
     a11y::name(&devices.handle, trs("Select Audio Device"));
@@ -1276,6 +1320,7 @@ pub fn run() {
         }
         for (popup, on) in [
             (&osd, s.osd.is_some()),
+            (&read_aloud, s.read_aloud.is_some()),
             (&workspace, on && s.workspace_popup.is_some()),
         ] {
             // The last content stays while a surface goes away.
@@ -1424,6 +1469,21 @@ pub fn run() {
         if shot.set(on && (frozen.is_some() || s.shot.busy)) {
             shot.handle.request_keys();
         }
+        let shown_webcam = s.webcam.as_ref().filter(|_| on).cloned();
+        if let Some(ref w) = shown_webcam {
+            let name = w.monitor_name.as_deref();
+            webcam.handle.set_display(display(name, displays()));
+            cover(
+                &webcam.handle,
+                (w.monitor_size.0 as f32, w.monitor_size.1 as f32),
+            );
+        }
+        webcam
+            .handle
+            .update(move |b: &mut webcam_bubble::Bubble, _| {
+                b.set(shown_webcam.as_ref());
+            });
+        webcam.set(on && s.webcam.is_some());
         for (surface, on, height) in [
             (&monitors, on && s.monitors.is_some(), monitors::height()),
             (&parts, on && s.parts.is_some(), parts::height()),

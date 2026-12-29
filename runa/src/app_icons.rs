@@ -15,12 +15,12 @@ const GENERIC: &str = "application-x-executable";
 pub fn find(
     name: &str,
     load: impl Fn(&str) -> Option<Pixels>,
-    data_dirs: &[PathBuf],
+    sizes: &HicolorSizes,
 ) -> Option<Pixels> {
     let seen = |name: &str| load(name).filter(|p| p.rgba().chunks(4).any(|pixel| pixel[3] > 0));
     let themed = |name: &str| {
         seen(name).or_else(|| {
-            let pngs = hicolor_pngs(name, data_dirs);
+            let pngs = sizes.pngs(name);
             pngs.iter().find_map(|file| seen(file.to_str()?))
         })
     };
@@ -31,35 +31,43 @@ pub fn find(
     own.or_else(|| themed(GENERIC))
 }
 
-/// The PNGs of the icon `name` in the hicolor theme, the largest first.
-fn hicolor_pngs(name: &str, data_dirs: &[PathBuf]) -> Vec<PathBuf> {
-    // Some desktop files name the file rather than the icon.
-    let plain = [".png", ".svg", ".xpm"]
-        .iter()
-        .find_map(|e| name.strip_suffix(e));
-    let file = format!("apps/{}.png", plain.unwrap_or(name));
-    let mut found = Vec::new();
-    for data in data_dirs {
-        let Ok(sizes) = std::fs::read_dir(data.join("icons/hicolor")) else {
-            continue;
-        };
-        for size in sizes.flatten() {
-            // `48x48`, or `48x48@2` with twice the pixels.
-            let folder = size.file_name();
-            let Some((side, rest)) = folder.to_str().and_then(|f| f.split_once('x')) else {
+/// The size folders of the hicolor theme in each data directory, listed once.
+pub struct HicolorSizes(Vec<(u32, PathBuf)>);
+
+impl HicolorSizes {
+    pub fn scan(data_dirs: &[PathBuf]) -> Self {
+        let mut folders = Vec::new();
+        for data in data_dirs {
+            let Ok(sizes) = std::fs::read_dir(data.join("icons/hicolor")) else {
                 continue;
             };
-            let scale = rest.split_once('@').map_or("1", |(_, scale)| scale);
-            let (Ok(side), Ok(scale)) = (side.parse::<u32>(), scale.parse::<u32>()) else {
-                continue;
-            };
-            let png = size.path().join(&file);
-            if png.is_file() {
-                found.push((side.saturating_mul(scale), png));
+            for size in sizes.flatten() {
+                let folder = size.file_name();
+                let Some((side, rest)) = folder.to_str().and_then(|f| f.split_once('x')) else {
+                    continue;
+                };
+                let scale = rest.split_once('@').map_or("1", |(_, scale)| scale);
+                let (Ok(side), Ok(scale)) = (side.parse::<u32>(), scale.parse::<u32>()) else {
+                    continue;
+                };
+                folders.push((side.saturating_mul(scale), size.path()));
             }
         }
+        Self(folders)
     }
-    // Stable: of two of a size, the one in the earlier data directory.
-    found.sort_by_key(|(pixels, _)| Reverse(*pixels));
-    found.into_iter().map(|(_, png)| png).collect()
+
+    fn pngs(&self, name: &str) -> Vec<PathBuf> {
+        let plain = [".png", ".svg", ".xpm"]
+            .iter()
+            .find_map(|e| name.strip_suffix(e));
+        let file = format!("apps/{}.png", plain.unwrap_or(name));
+        let mut found: Vec<_> = self
+            .0
+            .iter()
+            .map(|(pixels, folder)| (*pixels, folder.join(&file)))
+            .filter(|(_, png)| png.is_file())
+            .collect();
+        found.sort_by_key(|(pixels, _)| Reverse(*pixels));
+        found.into_iter().map(|(_, png)| png).collect()
+    }
 }

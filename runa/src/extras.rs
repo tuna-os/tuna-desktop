@@ -3,6 +3,7 @@
 //! drives, updates and printers. What each means is the GTK shell's own code.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -25,7 +26,7 @@ use crate::services::{Ask, Props, set, watch};
 use crate::session::{Cmd, Quick, QuickMenu, QuickRow, QuickSlide, Slides};
 use crate::updates::{self, Source, Summary};
 use crate::words::{tr, trs};
-use crate::{store, strip_focus_mode, strip_position};
+use crate::{store, strip_choices, strip_focus_mode, strip_position};
 
 /// How often printers are asked for while quick settings are open.
 const PRINTERS: Duration = Duration::from_secs(5);
@@ -49,6 +50,9 @@ pub enum Extra {
     /// Asks about the files held in this one.
     CloudReview(PathBuf),
     Store,
+    ReadNotifications(bool),
+    /// Faster, or slower.
+    ReadingSpeed(bool),
 }
 
 /// Shows a notification: its title and its text.
@@ -66,6 +70,7 @@ pub struct Extras {
     layout: Option<gio::Settings>,
     strip: Option<gio::Settings>,
     caffeine: Option<Caffeine>,
+    speech: Option<gio::Settings>,
     pub cloud: Rc<CloudDrives>,
     updates: Option<Updates>,
     printers: Printers,
@@ -112,6 +117,7 @@ impl Extras {
             [
                 strip_position::KEY_POSITION,
                 strip_focus_mode::KEY_FOCUS_MODE,
+                strip_choices::KEY_SHOW,
             ]
             .iter()
             .all(|key| crate::core::has(s, key))
@@ -139,11 +145,17 @@ impl Extras {
             layout: layout_mode::settings(),
             strip: strip.filter(has),
             caffeine,
+            speech: tuna_read_aloud::settings::open(),
             cloud,
             updates,
             printers: Printers::default(),
         });
-        for s in extras.layout.iter().chain(&extras.strip) {
+        for s in extras
+            .layout
+            .iter()
+            .chain(&extras.strip)
+            .chain(&extras.speech)
+        {
             let changed = extras.changed.clone();
             s.connect_changed(None, move |_, _| changed());
         }
@@ -445,6 +457,17 @@ impl Extras {
                     false => self.caffeinated(),
                 }
             }
+            Extra::ReadNotifications(on) => {
+                let key = tuna_read_aloud::settings::READ_NOTIFICATIONS;
+                self.speech.iter().for_each(|s| _ = s.set_boolean(key, on));
+            }
+            Extra::ReadingSpeed(faster) => {
+                let key = tuna_read_aloud::settings::RATE;
+                if let Some(s) = &self.speech {
+                    let rate = tuna_read_aloud::settings::stepped_rate(s.double(key), faster);
+                    let _ = s.set_double(key, rate);
+                }
+            }
             Extra::CloudPause => self.cloud.state.clicked(),
             Extra::CloudRead => self.cloud.state.read_folders(),
             Extra::CloudFolder(root) => cloud_state::open_folder(&root),
@@ -482,13 +505,35 @@ impl Extras {
                 awake(&c.core.borrow(), &presets, timer)
             })
         });
+        let reading = self.speech.as_ref().and_then(read_aloud);
         let updates = self.updates.as_ref().and_then(|u| updates(u.waiting.get()));
         let reviews = self.cloud.reviews();
         let cloud = cloud(&self.cloud.state.service.borrow(), &reviews);
-        [keyboard, airplane, layout, caffeine, cloud, updates]
+        [
+            keyboard, airplane, layout, caffeine, cloud, updates, reading,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    pub fn strip_choices(&self) -> BTreeMap<&'static str, String> {
+        let Some(strip) = &self.strip else {
+            return BTreeMap::new();
+        };
+        [&strip_position::CHOICES, &strip_focus_mode::CHOICES]
             .into_iter()
-            .flatten()
+            .map(|choices| (choices.key, strip_choices::current(strip, choices)))
             .collect()
+    }
+
+    pub fn choose_strip(&self, key: &str, nick: &str) {
+        let choices = [&strip_position::CHOICES, &strip_focus_mode::CHOICES]
+            .into_iter()
+            .find(|choices| choices.key == key);
+        if let (Some(strip), Some(choices)) = (&self.strip, choices) {
+            strip_choices::choose(strip, choices, nick);
+        }
     }
 
     pub fn status(&self) -> Vec<Status> {
@@ -672,6 +717,32 @@ fn awake<I: caffeine::Inhibitor>(core: &caffeine::Core<I>, presets: &[i32], time
             ..QuickMenu::default()
         }),
     }
+}
+
+fn read_aloud(speech: &gio::Settings) -> Option<Quick> {
+    use tuna_read_aloud::settings::{QUICK_SETTINGS_TOGGLE, RATE, READ_NOTIFICATIONS};
+    let opted_in = speech.boolean(QUICK_SETTINGS_TOGGLE);
+    let on = speech.boolean(READ_NOTIFICATIONS);
+    let speed = |faster, label: &str| QuickRow {
+        label: label.into(),
+        cmd: Some(extra(Extra::ReadingSpeed(faster))),
+        ..QuickRow::default()
+    };
+    opted_in.then(|| Quick {
+        key: crate::tiles::READ_ALOUD,
+        title: "Read Aloud",
+        subtitle: Some(format!("{:.2}\u{d7}", speech.double(RATE))),
+        icon: "audio-speakers-symbolic".into(),
+        on,
+        cmd: extra(Extra::ReadNotifications(!on)),
+        menu: Some(QuickMenu {
+            icon: "audio-speakers-symbolic".into(),
+            title: "Read Aloud".into(),
+            rows: vec![speed(false, "Slower"), speed(true, "Faster")],
+            settings: Some(("Speech Settings", "universal-access")),
+            ..QuickMenu::default()
+        }),
+    })
 }
 
 fn cloud(service: &Service, reviews: &[Review]) -> Option<Quick> {

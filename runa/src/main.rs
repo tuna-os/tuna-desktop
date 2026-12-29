@@ -82,6 +82,8 @@ mod shared {
     pub mod rfkill;
     pub mod run_completion;
     pub mod screencast_recorder;
+    #[path = "screencast_sources/devices.rs"]
+    pub mod screencast_sources;
     pub mod screensaver;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
@@ -95,11 +97,13 @@ mod shared {
     pub mod shortcuts_overlay;
     pub mod sound_feedback;
     pub mod store;
+    pub mod strip_choices;
     pub mod strip_focus_mode;
     pub mod strip_minimap_layout;
     pub mod strip_position;
     pub mod strip_view;
     pub mod switcheroo;
+    pub mod system_actions;
     pub mod thunderbolt;
     pub mod tray_identity;
     pub mod tray_switch;
@@ -107,11 +111,14 @@ mod shared {
     pub mod updates;
     pub mod user_switch;
     pub mod weather;
+    #[path = "webcam_bubble/camera.rs"]
+    pub mod webcam_camera;
     pub mod welcome_offers;
     pub mod welcome_rules;
     pub mod wellbeing;
     pub mod window_attention;
     pub mod workspace_names;
+    pub mod ws_grid;
     pub mod wwan;
     /// For the shared files' own tests.
     #[cfg(test)]
@@ -129,16 +136,18 @@ use shared::{
     location, lock_curtain_rules, logic, magnifier_sync, malcontent, malcontent_usage,
     monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram, pad_osd_dbus, printers,
     privacy, privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
-    screenshot_screens, screenshot_selection, share_service, shell_callers, shell_dbus,
-    shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
-    strip_minimap_layout, strip_position, strip_view, switcheroo, thunderbolt, tray_identity,
-    tray_switch, uninstall, updates, user_switch, weather, welcome_offers, welcome_rules,
-    wellbeing, window_attention, workspace_names, wwan,
+    removable_media, rfkill, run_completion, screencast_recorder, screencast_sources, screensaver,
+    screenshot_rules, screenshot_screens, screenshot_selection, share_service, shell_callers,
+    shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_choices,
+    strip_focus_mode, strip_minimap_layout, strip_position, strip_view, switcheroo, system_actions,
+    thunderbolt, tray_identity, tray_switch, uninstall, updates, user_switch, weather,
+    webcam_camera, welcome_offers, welcome_rules, wellbeing, window_attention, workspace_names,
+    ws_grid, wwan,
 };
 mod a11y;
 #[cfg(test)]
 mod a11y_tests;
+mod access;
 mod app_icons;
 mod app_menu;
 mod attention;
@@ -173,6 +182,7 @@ mod extras;
 mod font;
 mod gauge;
 mod grid;
+mod ws_rows;
 /// The one function `brightness_service` needs from the GTK shell's `fd_watch.rs`.
 mod fd_watch {
     pub use glib_unix::unix_fd_add_local as add_local;
@@ -207,6 +217,7 @@ mod keyboard_shortcuts;
 mod keynav;
 mod keysyms;
 mod labels;
+mod last_appearance;
 mod launcher;
 mod layout_guide;
 mod light;
@@ -219,6 +230,7 @@ mod lock_options;
 mod lock_swipe;
 #[cfg(test)]
 mod lock_tests;
+mod matrix_setup;
 /// What `screencast_recorder`, and the tests of `user_switch`, ask of the GTK
 /// shell's `lockdown.rs`.
 mod lockdown {
@@ -306,12 +318,14 @@ mod practice;
 mod programs;
 mod prompt;
 mod prompts;
+mod read_aloud;
 mod recording;
 mod removal;
 mod restart;
 mod results;
 mod screen_time;
 mod screenshot;
+mod search_extras;
 mod secret;
 mod sensors;
 mod services;
@@ -321,19 +335,23 @@ mod sharing;
 mod sheet;
 mod shield;
 mod shortcuts;
+mod speech_search;
 mod spot;
 mod strip;
+mod strip_menu;
 mod suggestions;
 mod surfaces;
 mod switch_user;
 mod switcher;
 #[cfg(test)]
 mod tests;
+mod tile_drag;
 mod tiles;
 mod tokens;
 mod tray;
 mod tray_view;
 mod turning;
+mod webcam_bubble;
 mod welcome;
 /// The one function `screencast_recorder` needs from the GTK shell's `wall_clock.rs`.
 mod wall_clock {
@@ -373,6 +391,7 @@ fn main() {
     tuna_shell_agents::set_program(NAME);
     words::start();
     guard::start();
+    last_appearance::start();
     motion::start();
     adw::icon::add(include!(concat!(env!("OUT_DIR"), "/icons.rs")));
     surfaces::run();

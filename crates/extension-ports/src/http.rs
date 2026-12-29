@@ -10,11 +10,12 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Largest response read.
 pub const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 pub const TIMEOUT: Duration = Duration::from_secs(10);
+pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
@@ -71,7 +72,12 @@ pub fn unix(socket: &Path, request: &Request) -> io::Result<Response> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
-    exchange(&mut stream, request)
+    exchange(
+        &mut stream,
+        request,
+        TOTAL_TIMEOUT,
+        UnixStream::set_read_timeout,
+    )
 }
 
 /// Send `request` over TCP to `addr` (a loopback daemon).
@@ -79,7 +85,12 @@ pub fn tcp(addr: SocketAddr, request: &Request) -> io::Result<Response> {
     let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
-    exchange(&mut stream, request)
+    exchange(
+        &mut stream,
+        request,
+        TOTAL_TIMEOUT,
+        TcpStream::set_read_timeout,
+    )
 }
 
 // Streaming bodies, for files too big for [`MAX_RESPONSE`]. Reading
@@ -238,10 +249,42 @@ pub fn open<R: Read>(mut stream: R) -> io::Result<(u16, StreamBody<R>)> {
     ))
 }
 
-fn exchange(stream: &mut (impl Read + Write), request: &Request) -> io::Result<Response> {
+struct ByDeadline<'a, S> {
+    stream: &'a mut S,
+    deadline: Instant,
+    set_read_timeout: fn(&S, Option<Duration>) -> io::Result<()>,
+}
+
+impl<S: Read> Read for ByDeadline<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        (self.set_read_timeout)(self.stream, Some(left.min(TIMEOUT)))?;
+        self.stream.read(buf).map_err(|error| match error.kind() {
+            io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
+            _ => error,
+        })
+    }
+}
+
+fn exchange<S: Read + Write>(
+    stream: &mut S,
+    request: &Request,
+    total: Duration,
+    set_read_timeout: fn(&S, Option<Duration>) -> io::Result<()>,
+) -> io::Result<Response> {
+    let deadline = Instant::now() + total;
     stream.write_all(&request.encode())?;
     let mut raw = Vec::new();
-    stream.take(MAX_RESPONSE as u64 + 1).read_to_end(&mut raw)?;
+    ByDeadline {
+        stream,
+        deadline,
+        set_read_timeout,
+    }
+    .take(MAX_RESPONSE as u64 + 1)
+    .read_to_end(&mut raw)?;
     if raw.len() > MAX_RESPONSE {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -377,5 +420,34 @@ mod tests {
         let sent = server.join().unwrap();
         assert!(sent.starts_with("PATCH /localapi/v0/prefs HTTP/1.1\r\n"));
         assert!(sent.contains("Content-Length: 20"));
+    }
+
+    #[test]
+    fn a_trickling_answer_ends_at_the_overall_deadline() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let trickle = std::thread::spawn(move || {
+            for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 400\r\n\r\n"
+                .iter()
+                .cycle()
+                .take(100)
+            {
+                if server.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let started = Instant::now();
+        let error = exchange(
+            &mut client,
+            &Request::default(),
+            Duration::from_millis(300),
+            UnixStream::set_read_timeout,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(client);
+        trickle.join().unwrap();
     }
 }

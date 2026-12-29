@@ -1,0 +1,23 @@
+[package]
+name = "tuna-read-aloud"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Tuna Desktop's Read Aloud: speaks the selection, the focused window or a notification through Spiel, for people who do not run a screen reader"
+
+[features]
+default = ["daemon"]
+# The speaking service; the shells ask for the client without it.
+daemon = ["dep:rustix", "dep:zbus", "dep:serde"]
+
+[[bin]]
+name = "tuna-read-aloud"
+path = "src/main.rs"
+required-features = ["daemon"]
+
+[dependencies]
+gio.workspace = true
+glib.workspace = true
+rustix = { workspace = true, optional = true }
+zbus = { workspace = true, optional = true }
+serde = { version = "1", optional = true }

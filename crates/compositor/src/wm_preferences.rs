@@ -117,6 +117,8 @@ const KEY_MOSAIC_OVERFLOW: &str = "overflow";
 /// Tuna Desktop's launcher placement rules (`share/glib-2.0/schemas`, #1686).
 pub(crate) const LAUNCHER_SCHEMA: &str = "org.tuna.shell.launcher";
 const KEY_LAUNCHER_APP_IDS: &str = "app-ids";
+/// The apps whose windows the compositor rounds (`org.tuna.shell.wm`, #3511).
+const KEY_ROUND_CORNER_APP_IDS: &str = "round-corner-app-ids";
 /// Tuna Desktop's bump at the first and last workspace (#1726).
 pub(crate) const WORKSPACES_SCHEMA: &str = "org.tuna.shell.workspaces";
 const KEY_EDGE_FEEDBACK: &str = "edge-feedback";
@@ -171,6 +173,9 @@ pub(crate) struct RawWmPreferences {
     pub(crate) mosaic_overflow: Option<String>,
     /// `org.tuna.shell.launcher app-ids`; `None` when not installed.
     pub(crate) launcher_app_ids: Option<Vec<String>>,
+    /// `org.tuna.shell.wm round-corner-app-ids`; `None` when the schema
+    /// lacks it.
+    pub(crate) round_corner_app_ids: Option<Vec<String>>,
     /// `org.tuna.shell.workspaces edge-feedback`; `None` when not installed.
     pub(crate) edge_feedback: Option<bool>,
     /// `workspace-names`; `None` when the schema lacks it.
@@ -881,6 +886,8 @@ struct GioReader {
     mosaic: Option<gio::Settings>,
     /// `org.tuna.shell.launcher`, when installed with `app-ids`.
     launcher: Option<gio::Settings>,
+    /// `org.tuna.shell.wm`, when installed with `round-corner-app-ids`.
+    corners: Option<gio::Settings>,
     /// `org.tuna.shell.workspaces`, when installed with `edge-feedback`.
     workspaces: Option<gio::Settings>,
     /// `org.tuna.shell.scratch`, when installed with `overlay-windows`.
@@ -930,6 +937,11 @@ impl GioReader {
             None,
             shared.clone(),
         );
+        reader.add_corners_schema(
+            source.lookup(LAYOUT_SCHEMA, true).as_ref(),
+            None,
+            shared.clone(),
+        );
         reader.add_workspaces_schema(
             source.lookup(WORKSPACES_SCHEMA, true).as_ref(),
             None,
@@ -968,6 +980,21 @@ impl GioReader {
             .filter(|schema| schema_matches(schema, &[(KEY_EDGE_FEEDBACK, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
         if let Some(settings) = &self.workspaces {
+            self.handlers
+                .push((settings.clone(), watch(settings, shared)));
+        }
+    }
+    /// Watch the optional rounded-corner app list too.
+    fn add_corners_schema(
+        &mut self,
+        wm: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.corners = wm
+            .filter(|schema| schema_matches(schema, &[(KEY_ROUND_CORNER_APP_IDS, "as")]))
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        if let Some(settings) = &self.corners {
             self.handlers
                 .push((settings.clone(), watch(settings, shared)));
         }
@@ -1295,6 +1322,7 @@ impl GioReader {
             a11y: None,
             mosaic: None,
             launcher: None,
+            corners: None,
             workspaces: None,
             scratch: None,
             handlers,
@@ -1387,6 +1415,11 @@ impl NativeReader for GioReader {
                 launcher
                     .set_strv(KEY_LAUNCHER_APP_IDS, ["org.tunaos.compass"])
                     .expect("set the launcher app-ids fixture");
+            }
+            if let Some(corners) = &self.corners {
+                corners
+                    .set_strv(KEY_ROUND_CORNER_APP_IDS, ["org.example.Rounded"])
+                    .expect("set the round-corner-app-ids fixture");
             }
         }
         if let Some(mosaic) = &self.mosaic {
@@ -1789,6 +1822,15 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
+        let round_corner_app_ids = match &self.corners {
+            Some(corners) => Some(
+                corners
+                    .value(KEY_ROUND_CORNER_APP_IDS)
+                    .get::<Vec<String>>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
         let edge_feedback = match &self.workspaces {
             Some(workspaces) => Some(
                 workspaces
@@ -1826,6 +1868,7 @@ impl NativeReader for GioReader {
             layout,
             mosaic_overflow,
             launcher_app_ids,
+            round_corner_app_ids,
             edge_feedback,
             workspace_names,
             scratch_overlay_windows,
@@ -1969,6 +2012,9 @@ mod tests {
     const LAUNCHER_XML: &str = "<schema id='org.tuna.shell.launcher' path='/tuna/launcher-proof/'>\
         <key name='app-ids' type='as'><default>[]</default></key>\
         </schema>";
+    const CORNERS_XML: &str = "<schema id='org.tuna.shell.wm' path='/tuna/corners-proof/'>\
+        <key name='round-corner-app-ids' type='as'><default>['zen']</default></key>\
+        </schema>";
     const STRIP_XML: &str = "<enum id='org.tuna.shell.OpenWindowPosition'>\
         <value nick='right' value='0'/><value nick='left' value='1'/>\
         </enum><enum id='org.tuna.shell.CenterFocusedColumn'>\
@@ -2057,6 +2103,8 @@ mod tests {
                 reader.add_mosaic_schema(mosaic.as_ref(), Some(&backend), shared.clone());
                 let launcher = schemas.lookup(LAUNCHER_SCHEMA, false);
                 reader.add_launcher_schema(launcher.as_ref(), Some(&backend), shared.clone());
+                let corners = schemas.lookup(LAYOUT_SCHEMA, false);
+                reader.add_corners_schema(corners.as_ref(), Some(&backend), shared.clone());
                 let workspaces = schemas.lookup(WORKSPACES_SCHEMA, false);
                 reader.add_workspaces_schema(workspaces.as_ref(), Some(&backend), shared);
                 Ok(Box::new(reader))
@@ -2335,7 +2383,7 @@ mod tests {
             (KEY_STRIP_SWIPE_SENSITIVITY, "2.0"),
             (KEY_STRIP_SWIPE_FRICTION, "4.0"),
             (KEY_ANIMATION_TIME, "0.1"),
-            (KEY_WORKSPACE_SWITCH_ANIMATION, "'spring'"),
+            (KEY_WORKSPACE_SWITCH_ANIMATION, "'off'"),
             (KEY_VIEW_MOVEMENT_ANIMATION, "'off'"),
             (KEY_WINDOW_MOVEMENT_ANIMATION, "'off'"),
             (KEY_WINDOW_RESIZE_ANIMATION, "'off'"),
@@ -2346,6 +2394,7 @@ mod tests {
         ];
         // Keys only the GTK shell reads; its `workspace_names` tests cover them.
         const SHELL_ONLY: &[&str] = &[
+            "show-bar-indicators",
             "workspace-backgrounds",
             "workspace-colors",
             "workspace-directories",
@@ -2927,6 +2976,64 @@ mod tests {
             Some(vec!["org.tunaos.compass".to_owned()])
         );
         retire(&reader);
+    }
+
+    #[test]
+    fn round_corner_app_ids_default_and_update_live() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{CORNERS_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(first.round_corner_app_ids, Some(vec!["zen".to_owned()]));
+        let source = glib::idle_source_new(
+            Some("tuna-wm-preferences-corners-watch"),
+            glib::Priority::DEFAULT,
+            || {
+                LOCAL.with(|local| {
+                    local
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .native
+                        .as_ref()
+                        .unwrap()
+                        .change();
+                });
+                glib::ControlFlow::Break
+            },
+        );
+        source.attach(Some(&reader.shared.context));
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(
+            changed.round_corner_app_ids,
+            Some(vec!["org.example.Rounded".to_owned()])
+        );
+        retire(&reader);
+    }
+
+    #[test]
+    fn ship_schema_rounds_zen_browser_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        compile(dir.path(), xml);
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = schemas.lookup(LAYOUT_SCHEMA, false).unwrap();
+        assert!(schema_matches(&schema, &[(KEY_ROUND_CORNER_APP_IDS, "as")]));
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        assert_eq!(
+            settings.strv(KEY_ROUND_CORNER_APP_IDS)[..],
+            ["zen", "zen-browser", "app.zen_browser.zen"]
+        );
+        settings
+            .set_strv(KEY_ROUND_CORNER_APP_IDS, [] as [&str; 0])
+            .unwrap();
+        assert!(settings.strv(KEY_ROUND_CORNER_APP_IDS).is_empty());
     }
 
     #[test]

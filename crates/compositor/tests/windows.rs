@@ -1703,6 +1703,8 @@ fn release(manager: &mut WindowManager, comp: &mut TestCompositor, keycode: u32)
 
 /// Evdev `a`: a bare key proving delivery by who records it.
 const KEY_A: u32 = 30;
+const KEY_TAB: u32 = 15;
+const KEY_ENTER: u32 = 28;
 
 /// Real socket consumers establish positive delivery and the negative control:
 /// the lock owner receives physical input while the original app does not.
@@ -3688,6 +3690,59 @@ fn a_window_gets_the_keyboard_once_the_welcome_dialog_goes() {
     f.manager.reconcile(&mut f.comp.state);
     tap(&mut f, &mut dialog);
     assert_eq!(f.client_a.keys, typed);
+}
+
+/// A window that maps while the modal welcome dialog is up (Initial Setup, the
+/// first app of a session) must not take the keyboard from it (#3584): Tab,
+/// Enter and Escape stay the dialog's, with or without the overview open.
+#[test]
+fn a_window_mapping_over_the_welcome_dialog_leaves_it_the_keyboard() {
+    for overview in [false, true] {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.set_overview_open(overview);
+        let mut dialog = shell_layer(
+            &mut f.comp,
+            WELCOME_NAMESPACE,
+            KeyboardInteractivity::Exclusive,
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        // A third window opens behind the dialog.
+        let opened = open_app(&mut f, Some("org.example.InitialSetup"), false);
+        f.manager.reconcile(&mut f.comp.state);
+        // Escape, Tab and Enter, as the dialog's and the window's clients
+        // see them.
+        for keycode in [ESCAPE_KEYCODE, KEY_TAB, KEY_ENTER] {
+            f.client_a.keys.clear();
+            dialog.2.keys.clear();
+            press(&mut f.manager, &mut f.comp, keycode);
+            release(&mut f.manager, &mut f.comp, keycode);
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+            sync_client(&mut f.comp, &dialog.0, &mut dialog.1, &mut dialog.2);
+            assert_eq!(
+                dialog.2.keys,
+                vec![(keycode, true), (keycode, false)],
+                "key {keycode}, overview: {overview}"
+            );
+            assert!(
+                f.client_a.keys.is_empty(),
+                "key {keycode} leaked to a window, overview: {overview}"
+            );
+        }
+
+        // Once the dialog goes, the window that mapped over it is focused.
+        dialog.4.destroy();
+        dialog.3.destroy();
+        sync_client(&mut f.comp, &dialog.0, &mut dialog.1, &mut dialog.2);
+        f.manager.set_overview_open(false);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.model().focused(), Some(opened.id));
+        f.client_a.keys.clear();
+        press(&mut f.manager, &mut f.comp, KEY_A);
+        release(&mut f.manager, &mut f.comp, KEY_A);
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        assert_eq!(f.client_a.keys, [(KEY_A, true), (KEY_A, false)]);
+    }
 }
 
 /// GNOME's app folder dialog takes Escape and the overview stays: the folder
@@ -6132,6 +6187,66 @@ fn panel_wheel_steps_focus_the_neighbouring_column() {
     assert_eq!(f.manager.model().focused(), Some(b));
 }
 
+/// The top bar's position indicator as a scrollbar: a drag moves the view
+/// with the pointer and leaves focus alone, a release settles on a column
+/// and focuses one shown there, Cancel gives the view back, and a jump to
+/// either end focuses the column there.
+#[test]
+fn the_position_indicator_scrolls_the_strip_like_a_scrollbar() {
+    use tuna_shell_control::features::strip_scroll::StripScroll as S;
+    use tuna_shell_control::STRIP_VIEW_SCALE;
+    let mut f = three_windows();
+    let (a, c) = (f.id_a, f.id_c);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.set_motion_allowed(false);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Grab));
+    assert!(f
+        .manager
+        .strip_scroll(&mut f.comp.state, S::Drag { start: 250 }));
+    let halfway = f.manager.strip_offset();
+    assert!(halfway > 0.0 && halfway < 632.0, "{halfway}");
+    assert_eq!(f.manager.strip_view(), halfway, "the view follows at once");
+    assert_eq!(f.manager.model().focused(), Some(a));
+
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Cancel));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Grab));
+    assert!(f.manager.strip_scroll(
+        &mut f.comp.state,
+        S::Drag {
+            start: STRIP_VIEW_SCALE
+        }
+    ));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Release));
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+
+    assert!(f
+        .manager
+        .strip_scroll(&mut f.comp.state, S::Jump { start: 0 }));
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert!(f.manager.strip_scroll(
+        &mut f.comp.state,
+        S::Jump {
+            start: STRIP_VIEW_SCALE
+        }
+    ));
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert!(f
+        .manager
+        .strip_scroll(&mut f.comp.state, S::Jump { start: 0 }));
+    assert_eq!(f.manager.model().focused(), Some(a));
+
+    f.manager.set_overview_open(true);
+    assert!(!f.manager.strip_scroll(&mut f.comp.state, S::Grab));
+}
+
 /// Super+wheel down/up focuses the workspace below/above, at most once
 /// per niri's 150 ms cooldown.
 #[test]
@@ -6928,6 +7043,43 @@ fn strip_terminal_frame_is_exact_without_another_input_or_tick() {
     // No extra input, fake tick, or unrelated wake completes this observation.
     assert!(!f.manager.strip_animating());
     assert_eq!(f.manager.strip_view(), f.manager.strip_offset());
+}
+
+#[test]
+fn paperwm_selection_slides_with_its_workspace() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    for _ in 0..400 {
+        f.manager.step_strip_view(0.016);
+    }
+    let focused = f.manager.model().focused().unwrap();
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, focused, 1));
+    let t0 = std::time::Duration::from_secs(10);
+    let on = tuna_shell_control::MotionPolicy::default();
+    let observe = |f: &mut ThreeFixture, at| {
+        let active = f.manager.model().active_workspace();
+        let workspaces = f.manager.model().workspaces().to_vec();
+        f.manager
+            .workspace_slide_mut()
+            .observe(active, &workspaces, STACK, on, false, at);
+    };
+    observe(&mut f, t0);
+    assert!(f.manager.switch_to_workspace(&mut f.comp.state, 1));
+    observe(&mut f, t0);
+    for _ in 0..400 {
+        f.manager.step_strip_view(0.016);
+    }
+    assert!(f
+        .manager
+        .workspace_slide_mut()
+        .step(t0 + std::time::Duration::from_millis(100)));
+    assert_ne!(f.manager.slide_offset(focused).y, 0);
+    assert_eq!(
+        f.manager.selection_rect(),
+        f.manager
+            .render_geometry(focused)
+            .map(|rect| { Rectangle::new(rect.loc + f.manager.slide_offset(focused), rect.size) })
+    );
 }
 
 #[test]
@@ -12740,7 +12892,8 @@ fn super_f_toggles_full_width_and_super_c_centers_like_niri() {
     assert_eq!((a.size.w, c.size.w), (616, 616));
     assert!(f.manager.is_maximized(f.id_b));
     sync_three(&mut f);
-    assert!(has_state(f.client_b.configure_states.last().unwrap(), 1));
+    assert!(!has_state(f.client_b.configure_states.last().unwrap(), 1));
+    assert!(!has_state(f.client_b.configure_states.last().unwrap(), 2));
     assert!(!f.client_b.keys.contains(&(F_KEYCODE, true)));
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
     assert_eq!(f.manager.geometry(f.id_b).unwrap().size.w, 616);
@@ -12751,6 +12904,8 @@ fn super_f_toggles_full_width_and_super_c_centers_like_niri() {
     // A client maximize and Super+F share the same full-width state.
     assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
     assert!(f.manager.is_maximized(f.id_b));
+    sync_three(&mut f);
+    assert!(has_state(f.client_b.configure_states.last().unwrap(), 1));
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
     assert_eq!(f.manager.geometry(f.id_b).unwrap().size.w, 616);
     assert!(!f.manager.is_maximized(f.id_b));
@@ -17082,6 +17237,9 @@ fn scroll_mode_switches_slide_windows_vertically_and_other_layouts_sideways() {
     f.manager.set_motion_allowed(false);
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     f.manager.reconcile(&mut f.comp.state);
+    // Timed like the floating switches, to sample the same positions.
+    f.manager
+        .set_animation_settings(tuna_compositor::animation_settings::AnimationSettings::gnome());
     switch(&mut f, now, 1);
     let offset = f.manager.slide_offset(a);
     assert_eq!(offset, (0, along(880.0)).into());
@@ -18399,17 +18557,15 @@ mod client_resize {
         assert_eq!(f.manager.window_layout(big), Some(WindowLayout::Strip));
         assert_eq!(size(&f, big), (1248, 736));
         assert_eq!(client.configure_sizes.last(), Some(&(1248, 736)));
-        assert_eq!(told(&client), (true, false));
+        assert_eq!(told(&client), (false, false), "niri: a full-width column");
         let (_conn_d, _queue_d, client_d, other) = open_app(&mut f, "delta", "org.tuna.Other");
         assert_eq!(size(&f, other).0, 616, "no rule matches: the default");
         assert_eq!(told(&client_d), (false, false));
         let (_conn_e, _queue_e, _client_e, plain) = open_app(&mut f, "eps", "org.tuna.Plain");
         assert_eq!(size(&f, plain).0, 1248);
 
-        // The client's own unmaximize gives the width under it.
-        client.toplevel.as_ref().unwrap().unset_maximized();
-        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
-        f.manager.reconcile(&mut f.comp.state);
+        // Unmaximizing gives the width under it.
+        assert!(f.manager.set_maximized(&mut f.comp.state, big, false));
         sync_client(&mut f.comp, &conn, &mut queue, &mut client);
         assert_eq!(size(&f, big).0, 932, "the width its other rule sets");
         assert_eq!(told(&client), (false, false));
@@ -18448,7 +18604,7 @@ mod client_resize {
             let layout = f.manager.window_layout(id);
             assert_eq!(layout, Some(WindowLayout::Strip), "{title}");
             assert_eq!(size(&f, id), (back, 736), "{title}");
-            assert_eq!(told(&client), (back == 1248, false), "{title}");
+            assert_eq!(told(&client), (false, false), "{title}");
         }
     }
 
@@ -18515,7 +18671,7 @@ mod client_resize {
         });
         let big = id_of(&f, "gamma");
         assert_eq!(size(&f, big), (1248, 736));
-        assert_eq!(told(&client), (true, false));
+        assert_eq!(told(&client), (false, false));
         let (_conn_d, _queue_d, client_d) = open_late(&mut f, |toplevel| {
             toplevel.set_title("delta".to_owned());
             toplevel.set_app_id("org.tuna.Film".to_owned());
@@ -25340,11 +25496,19 @@ fn strip_animation_settings_time_workspace_switches_in_scroll_mode_only() {
         switch(&mut f, MotionPolicy::new(MotionLevel::Full, 2.0)),
         slide(200.0)
     );
-    // Defaults are unchanged; `animation-time` alone retimes them.
+    // The default is niri's spring (#3540); `easing` is GNOME's slide,
+    // which `animation-time` retimes.
     f.manager.set_animation_settings(Default::default());
+    let (motion, duration) = switch(&mut f, full);
+    assert_eq!(motion, "slide");
+    assert!((300.0..450.0).contains(&duration), "{duration} ms");
+    let gnome = animation_settings(|keys| keys.workspace_switch = "easing".into());
+    f.manager.set_animation_settings(gnome);
     assert_eq!(switch(&mut f, full), slide(250.0));
-    f.manager
-        .set_animation_settings(animation_settings(|keys| keys.time = 0.4));
+    f.manager.set_animation_settings(animation_settings(|keys| {
+        keys.workspace_switch = "easing".into();
+        keys.time = 0.4;
+    }));
     assert_eq!(switch(&mut f, full), slide(400.0));
 
     // niri's spring settles in its own time. Reduced Motion crossfades
@@ -25361,6 +25525,11 @@ fn strip_animation_settings_time_workspace_switches_in_scroll_mode_only() {
     let instant = animation_settings(|keys| keys.workspace_switch = "off".into());
     f.manager.set_animation_settings(instant);
     assert_eq!(switch(&mut f, full).1, 0.0);
+
+    // Back in the floating layout the default stays GNOME's too.
+    f.manager.set_animation_settings(Default::default());
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(switch(&mut f, full), slide(250.0));
 }
 
 #[test]

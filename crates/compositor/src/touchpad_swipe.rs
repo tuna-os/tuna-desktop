@@ -87,6 +87,9 @@ pub enum ScrollModeSwipe {
     Workspaces,
     /// GNOME's tracker for the axis.
     Gnome,
+    /// A sideways swipe that moves nothing: scroll mode has no horizontal
+    /// workspaces, as in niri.
+    Ignored,
 }
 
 impl ScrollModeSwipe {
@@ -134,17 +137,24 @@ pub struct SwipeMapping {
 
 impl SwipeMapping {
     /// Whose gesture a swipe of `fingers` along `orientation` is. niri's
-    /// mapping needs scroll mode and `touchpad-swipe 'niri'`. The window
-    /// picker takes only its workspace swipe, since its workspaces are a
-    /// column there (#2004), and the app grid none.
+    /// mapping needs scroll mode and `touchpad-swipe 'niri'`. Workspaces
+    /// are a column, so no sideways swipe switches them: only the strip's
+    /// finger count moves the view, on the desktop. The window picker takes
+    /// only its vertical workspace swipe (#2004), and the app grid none.
     pub fn choose(&self, orientation: Orientation, fingers: u32) -> ScrollModeSwipe {
         if !(self.scroll_mode && self.niri) {
             return ScrollModeSwipe::Gnome;
         }
         let swipe = ScrollModeSwipe::of(orientation, fingers, self.strip, self.workspace);
-        match (self.place, swipe) {
-            (SwipePlace::Desktop, swipe) => swipe,
-            (SwipePlace::WindowPicker, ScrollModeSwipe::Workspaces) => swipe,
+        match (self.place, orientation, swipe) {
+            (_, Orientation::Horizontal, ScrollModeSwipe::Strip)
+                if self.place == SwipePlace::Desktop =>
+            {
+                swipe
+            }
+            (_, Orientation::Horizontal, _) => ScrollModeSwipe::Ignored,
+            (SwipePlace::Desktop, _, swipe) => swipe,
+            (SwipePlace::WindowPicker, _, ScrollModeSwipe::Workspaces) => swipe,
             _ => ScrollModeSwipe::Gnome,
         }
     }
@@ -349,8 +359,8 @@ mod tests {
     }
 
     #[test]
-    fn the_window_picker_takes_only_the_vertical_workspace_swipe() {
-        use ScrollModeSwipe::{Gnome, Strip, Workspaces};
+    fn scroll_mode_has_no_sideways_workspace_swipe() {
+        use ScrollModeSwipe::{Gnome, Ignored, Strip, Workspaces};
         let fingers = |nick| StripSwipeFingers::from_nick(nick);
         let base = SwipeMapping {
             scroll_mode: true,
@@ -362,15 +372,24 @@ mod tests {
         let of =
             |mapping: SwipeMapping, orientation| [3, 4, 5].map(|n| mapping.choose(orientation, n));
         const NONE: [ScrollModeSwipe; 3] = [Gnome; 3];
+        const IGNORED: [ScrollModeSwipe; 3] = [Ignored; 3];
         for (nick, strip, vertical) in [
-            ("three", [Strip, Gnome, Gnome], [Workspaces, Gnome, Gnome]),
-            ("four", [Gnome, Strip, Gnome], [Gnome, Workspaces, Gnome]),
-            ("disabled", NONE, NONE),
+            (
+                "three",
+                [Strip, Ignored, Ignored],
+                [Workspaces, Gnome, Gnome],
+            ),
+            (
+                "four",
+                [Ignored, Strip, Ignored],
+                [Gnome, Workspaces, Gnome],
+            ),
+            ("disabled", IGNORED, NONE),
         ] {
             for (place, sideways, vertical) in [
                 (SwipePlace::Desktop, strip, vertical),
-                (SwipePlace::WindowPicker, NONE, vertical),
-                (SwipePlace::AppGrid, NONE, NONE),
+                (SwipePlace::WindowPicker, IGNORED, vertical),
+                (SwipePlace::AppGrid, IGNORED, NONE),
             ] {
                 let niri = SwipeMapping {
                     place,

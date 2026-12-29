@@ -248,7 +248,7 @@ polled every 5 s as Ohio's patch does. The menu has:
 - **Mullvad**: a submenu of countries, each a submenu of cities, as
   Tailscale's own apps list them. A city is one row (its current server,
   else its highest-priority online one), so hundreds of servers fit.
-- **Devices** (upstream's "Nodes"): each device with its address;
+- **Devices** (upstream's "Nodes"): online devices first, each with its address;
   choosing one copies it (`set-clipboard`). Upstream copies on a long
   press.
 - The Accept Routes / Accept DNS / Allow LAN Access / Shields Up / SSH
@@ -302,6 +302,9 @@ brings the tailnet's files to the desktop
   are never touched, and the file is replaced atomically.
   Nautilus's Network view finds machines over mDNS, which does not cross
   Tailscale; this bookmark is the tailnet's equivalent.
+  tailscaled alone decides which machines the folder lists, so a listed
+  machine may show nothing or
+  [fail to open](troubleshooting.md#tailnet-files).
 - **Share Public Folder.** With `drive:share`, a check row shares the
   user's Public folder (`XDG_PUBLICSHARE_DIR`, GNOME's File Sharing
   folder) as the Taildrive share `public` (`PUT` / `DELETE
@@ -490,8 +493,8 @@ Done: `tuna-ext-command-menu`, manifest
 `crates/extension-ports/src/command_menu.rs`. The upstream v16 schema
 ships in `share/tuna/extensions/schemas/`, so Dakota's
 `04-bluefin-custom-command-menu` defaults and users' own entries apply
-unchanged. The extension checks the settings every 2 s and rebuilds the
-menu when they change.
+unchanged. The extension watches the settings and rebuilds the menu when
+they change; it does not poll.
 
 The menu is built from `command1`…`command99` in `command-order`, with
 the extension's label grammar:
@@ -515,7 +518,7 @@ The menu goes where the upstream extension's `enable()` adds it with
   is first in the bar, ahead of Activities, on Dakota and on Ohio.
 - 2: the right box at the position, counting the bar's own items there.
 
-Changing either key moves the menu within the 2 s poll. Presses on a menu
+Changing either key moves the menu at once. Presses on a menu
 ahead of Activities are the menu's: the shell reports where it drew
 Activities (control `SetActivitiesBounds`) and only that span toggles the
 overview (G-PANEL-EXT-PLACEMENT).

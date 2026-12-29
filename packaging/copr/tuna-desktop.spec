@@ -98,16 +98,16 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app
+    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 # The coding-agent MCP server's skill (#1914, docs/agent-tools.md); no
@@ -128,6 +128,9 @@ install -Dpm0644 share/dbus-1/services/org.tunaos.Assist1.service %{buildroot}%{
 install -Dpm0644 share/applications/org.tunaos.AssistApp.desktop %{buildroot}%{_datadir}/applications/org.tunaos.AssistApp.desktop
 # The cloud drive service (#1977, ADR 0020): nothing enables or starts it.
 install -Dpm0644 share/systemd/user/tuna-clouddrive.service %{buildroot}%{_userunitdir}/tuna-clouddrive.service
+install -Dpm0644 share/systemd/user/tuna-read-aloud.service %{buildroot}%{_userunitdir}/tuna-read-aloud.service
+install -Dpm0644 share/dbus-1/services/org.tuna.ReadAloud.service %{buildroot}%{_datadir}/dbus-1/services/org.tuna.ReadAloud.service
+install -Dpm0644 share/glib-2.0/schemas/org.tuna.speech.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml
 install -Dpm0644 share/systemd/user/tuna-crash-agent.service %{buildroot}%{_userunitdir}/tuna-crash-agent.service
 install -Dpm0644 share/systemd/user/tuna-portal-accounts.service %{buildroot}%{_userunitdir}/tuna-portal-accounts.service
 install -Dpm0644 share/systemd/user/tuna-initial-setup.service %{buildroot}%{_userunitdir}/tuna-initial-setup.service
@@ -221,14 +224,17 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_datadir}/applications/org.tunaos.AssistApp.desktop
 %{_userunitdir}/tuna-clouddrive.service
 %{_userunitdir}/tuna-crash-agent.service
+%{_userunitdir}/tuna-read-aloud.service
 %{_userunitdir}/tuna-portal-accounts.service
 %{_datadir}/dbus-1/services/org.tunaos.Identity1.service
+%{_datadir}/dbus-1/services/org.tuna.ReadAloud.service
 %{_datadir}/dbus-1/services/org.tunaos.portal.Accounts.service
 %{_datadir}/tuna-desktop/
 %{_datadir}/xdg-desktop-portal/portals/tuna.portal
 %{_datadir}/xdg-desktop-portal/tuna-portals.conf
 %{_datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml
 %{_datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml
+%{_datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml
 %{_datadir}/ibus/component/tuna-dictation.xml
 %{_libexecdir}/tuna-dictation-engine
 %{_libexecdir}/tuna-geoclue-agent-policy

@@ -121,6 +121,48 @@ impl PlacedImage {
     pub fn bytes(&self) -> usize {
         self.pixels.len() * std::mem::size_of::<[f64; 4]>()
     }
+    pub fn to_rgba8(&self) -> Vec<u8> {
+        self.pixels
+            .iter()
+            .flat_map(|[r, g, b, alpha]| {
+                let straight = |value: &f64| {
+                    if *alpha > 0.0 {
+                        (value / alpha).round().clamp(0.0, 255.0) as u8
+                    } else {
+                        0
+                    }
+                };
+                [
+                    straight(r),
+                    straight(g),
+                    straight(b),
+                    (alpha * 255.0).round() as u8,
+                ]
+            })
+            .collect()
+    }
+    pub fn from_rgba8(physical: [u32; 2], rgba: &[u8]) -> Option<Self> {
+        let count = (physical[0] as usize).checked_mul(physical[1] as usize)?;
+        (count.checked_mul(4)? == rgba.len() && count.checked_mul(32)? <= 64 * 1024 * 1024).then(
+            || Self {
+                physical,
+                pixels: rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|px| {
+                        let alpha = f64::from(px[3]) / 255.0;
+                        [
+                            f64::from(px[0]) * alpha,
+                            f64::from(px[1]) * alpha,
+                            f64::from(px[2]) * alpha,
+                            alpha,
+                        ]
+                    })
+                    .collect(),
+            },
+        )
+    }
 }
 pub fn place(image: &Picture, placement: Placement, g: Geometry) -> Option<PlacedImage> {
     // Validate BEFORE any multiplication: huge invalid u32

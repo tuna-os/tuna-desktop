@@ -232,19 +232,24 @@ fn toggles_of_extensions_can_be_hidden_and_moved() {
     s.tiles.editable = true;
     let mut menu = open_menu(panel::system_menu, s);
     assert!(menu.runtime.find(&format!("extension-{n}")).is_some());
-    menu.click(crate::tiles::EDIT);
+    let tile = format!("extension-{n}");
+    menu.runtime.update(|_, tx| tx.focus(tile, true));
+    menu.runtime.key(rune::edit::KeyEvent {
+        key: rune::edit::Key::ContextMenu,
+        mods: Default::default(),
+    });
     menu.settle();
-    let id = "extension:a:vpn";
-    let row = format!("show-{id}");
-    menu.runtime.update(|_, tx| tx.scroll_into_view(row));
-    menu.settle();
-    let hides = [Cmd::HideTile(id.into(), true)];
-    assert_eq!(menu.click(&format!("show-{id}")), hides);
-    menu.runtime
-        .update(|_, tx| tx.scroll_into_view(crate::tiles::EDIT));
-    menu.settle();
-    menu.click(crate::tiles::EDIT);
+    let mut hidden = s_tiles();
+    hidden.hidden = vec!["extension:a:vpn".into()];
+    assert_eq!(menu.click("hide-tile"), [Cmd::ArrangeTiles(hidden)]);
     assert!(menu.runtime.find(&format!("extension-{n}")).is_none());
+}
+
+fn s_tiles() -> crate::tiles::Tiles {
+    crate::tiles::Tiles {
+        editable: true,
+        ..Default::default()
+    }
 }
 
 fn quick_settings(badge: Option<Badge>, battery: Option<Battery>) -> Surface<MenuState> {

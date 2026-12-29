@@ -28,7 +28,7 @@ use smithay::{
             surface::{WaylandSurfaceRenderElement, WaylandSurfaceTexture},
             Element, Id, Kind, RenderElement, UnderlyingStorage,
         },
-        gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture},
+        gles::{GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture},
         utils::{CommitCounter, DamageSet, OpaqueRegions},
         Bind, Color32F, Frame, Offscreen, Renderer, Texture,
     },
@@ -70,6 +70,18 @@ impl Placement {
     }
 }
 
+/// The corners a window's surface is clipped to although its client drew
+/// them square (#3511): the radius in logical pixels and the clip programs
+/// that draw it, as [`crate::overview_card`] clips a card.
+#[derive(Debug, Clone)]
+pub struct Corner {
+    pub radius: f32,
+    /// The clip over Smithay's texture shader.
+    pub plain: GlesTexProgram,
+    /// The clip over the modal-dim shader, for a dimmed parent.
+    pub dim: Option<GlesTexProgram>,
+}
+
 /// One surface of a window drawn scaled (see [`Placement`]).
 #[derive(Debug)]
 pub struct ScaledSurface {
@@ -82,6 +94,8 @@ pub struct ScaledSurface {
     clip: Option<Rectangle<i32, Physical>>,
     /// Its window's modal-dim multiplier, applied by the scene's draw.
     brightness: f32,
+    /// The corners the scene's draw clips round.
+    corner: Option<Corner>,
 }
 
 impl ScaledSurface {
@@ -93,7 +107,22 @@ impl ScaledSurface {
             mipmap: None,
             clip: None,
             brightness: 1.0,
+            corner: None,
         }
+    }
+
+    /// Draw this surface with its corners clipped round (see [`Corner`]).
+    /// The radius follows the placement's scale, so a window that opens,
+    /// minimizes or restores keeps its corners in proportion.
+    pub fn round(&mut self, mut corner: Corner) {
+        let scale = self.placement.scale;
+        corner.radius *= scale.x.min(scale.y) as f32;
+        self.corner = (corner.radius > 0.0).then_some(corner);
+    }
+
+    /// The corners the scene's draw clips round, if any.
+    pub fn corner(&self) -> Option<&Corner> {
+        self.corner.as_ref()
     }
 
     /// Draw this surface dimmed: GNOME clones the window actor, its
@@ -214,6 +243,16 @@ impl ScaledSurface {
         !self.cut()
             && self.placement.scale == Scale::from(1.0)
             && self.placement.origin == self.placement.anchor.to_f64()
+    }
+
+    /// The whole quad's pixels, before any clip takes part of it off: what
+    /// the corner clip rounds, since the shader maps the buffer's texture
+    /// coordinates (not the cut part's) onto it.
+    pub fn quad(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        if self.unscaled() {
+            return self.element.geometry(scale);
+        }
+        covered(self.exact(scale))
     }
 
     /// The pixels this draw shades: the scaled quad's, inside the clip.
@@ -347,17 +386,39 @@ impl Element for ScaledSurface {
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         let regions = self.element.opaque_regions(scale);
-        if self.unscaled() {
+        let regions: OpaqueRegions<i32, Physical> = if self.unscaled() {
+            regions
+        } else {
+            let geometry = self.geometry(scale);
+            let area = Rectangle::from_size(geometry.size);
+            regions
+                .into_iter()
+                .filter_map(|rect| {
+                    let mut moved = self.carry(scale, rect);
+                    moved.loc -= geometry.loc.to_f64();
+                    moved.to_i32_round().intersection(area)
+                })
+                .collect()
+        };
+        let Some(corner) = &self.corner else {
             return regions;
-        }
-        let geometry = self.geometry(scale);
-        let area = Rectangle::from_size(geometry.size);
+        };
+        // The clipped corners show what is behind them.
+        // The cross is the whole quad's, placed where the clip leaves it:
+        // an edge the clip cut is not a corner.
+        let (quad, geometry) = (self.quad(scale), self.geometry(scale));
+        let cross = crate::overview_card::opaque_cross(
+            quad.size.w,
+            quad.size.h,
+            corner.radius * scale.x as f32,
+        );
+        let off = quad.loc - geometry.loc;
         regions
             .into_iter()
-            .filter_map(|rect| {
-                let mut moved = self.carry(scale, rect);
-                moved.loc -= geometry.loc.to_f64();
-                moved.to_i32_round().intersection(area)
+            .flat_map(|rect| {
+                cross
+                    .iter()
+                    .filter_map(move |c| rect.intersection(Rectangle::new(c.loc + off, c.size)))
             })
             .collect()
     }
@@ -406,7 +467,7 @@ impl RenderElement<GlesRenderer> for ScaledSurface {
 
     fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
         // A mipmapped or clipped draw is not the whole client buffer on a plane.
-        if self.mipmap.is_some() || self.cut() {
+        if self.mipmap.is_some() || self.cut() || self.corner.is_some() {
             return None;
         }
         self.element.underlying_storage(renderer)

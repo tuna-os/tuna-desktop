@@ -1,21 +1,19 @@
-//! The dialog that welcomes the user once, with the tour, online accounts and an AI agent, as far as
-//! they are there. Choosing one sets the dialog aside: it comes back as an ordinary window, so that
-//! what opens can be over it. When it is due and what it offers is the GTK shell's ([`rules`],
-//! [`offers`]).
+//! The dialog that welcomes the user once, with the tour where it can run. The tour takes the dialog
+//! away and it comes back as an ordinary window. When it is due and what it offers is the GTK
+//! shell's ([`rules`], [`offers`]). Online accounts and AI agent setup are GNOME Initial Setup's.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::icon::symbolic;
 use adw::shell;
-use gio::prelude::*;
 use rune::*;
 
 use crate::dialogs;
 use crate::popups::Popup;
 use crate::session::{Cmd, Cmds, Same};
 use crate::shell_dbus::SHELL_VERSION;
-use crate::welcome_offers::{self as offers, DESCRIPTION, Late, Offer, PENDING_KEY};
+use crate::welcome_offers::{self as offers, DESCRIPTION, Offer};
 use crate::welcome_rules::{self as rules, IMAGE_SIZE};
 use crate::words::{later, tr};
 
@@ -50,8 +48,6 @@ impl Welcome {
 fn key(offer: Offer) -> &'static str {
     match offer {
         Offer::Tour => "tour",
-        Offer::Accounts => "accounts",
-        Offer::Agent => "agent",
     }
 }
 
@@ -67,39 +63,22 @@ pub struct Greeter {
     logo: Option<Same<Pixels>>,
     /// The tour can run.
     tour: bool,
-    changed: Rc<dyn Fn()>,
     shown: RefCell<Option<Shown>>,
     last: Cell<u64>,
-    /// Only the agent, which came late, is left to offer.
-    late: Cell<bool>,
     /// The tour has the screen.
     touring: Cell<bool>,
-    /// No agent is chosen.
-    unchosen: Rc<Cell<bool>>,
-    /// Told of that for as long as they are kept.
-    _agent: Option<gio::Settings>,
 }
 
 impl Greeter {
-    /// Calls `ready` later if there is, or may still be, something to show. `changed` runs when
-    /// that is something else.
-    pub fn start(
-        settings: &gio::Settings,
-        tour: bool,
-        changed: Rc<dyn Fn()>,
-        ready: impl FnOnce(Rc<Self>) + 'static,
-    ) {
+    /// Calls `ready` later if there is, or may still be, something to show.
+    pub fn start(settings: &gio::Settings, tour: bool, ready: impl FnOnce(Rc<Self>) + 'static) {
         if !rules::allowed(settings) {
             return;
         }
-        let due = rules::wanted(settings);
-        if due {
-            offers::await_listed_agent(tour);
-            rules::shown(settings, SHELL_VERSION);
-        }
-        if !due && !pending() {
+        if !rules::wanted(settings) {
             return;
         }
+        rules::shown(settings, SHELL_VERSION);
         glib::spawn_future_local(async move {
             let release = rules::os_release();
             let picture = |name: String| async move {
@@ -112,98 +91,29 @@ impl Greeter {
                 None => None,
             };
             let title = rules::title(&rules::os_name(&release, SHELL_VERSION));
-            let greeter = Self::new(title, logo, tour, offers::agent_settings(), changed);
-            if due {
-                greeter.present(true);
-            }
-            greeter.follow_pending();
+            let greeter = Self::new(title, logo, tour);
+            greeter.present(true);
             ready(greeter);
         });
     }
 
-    fn new(
-        title: String,
-        logo: Option<Pixels>,
-        tour: bool,
-        agent: Option<gio::Settings>,
-        changed: Rc<dyn Fn()>,
-    ) -> Rc<Self> {
-        let unchosen = Rc::new(Cell::new(false));
-        if let Some(settings) = &agent {
-            let (unchosen, changed) = (unchosen.clone(), changed.clone());
-            offers::follow_default_agent(settings, move |none| {
-                unchosen.set(none);
-                changed();
-            });
-        }
+    fn new(title: String, logo: Option<Pixels>, tour: bool) -> Rc<Self> {
         Rc::new(Self {
             title,
             logo: logo.map(Same::new),
             tour,
-            changed,
             shown: RefCell::default(),
             last: Cell::default(),
-            late: Cell::default(),
             touring: Cell::default(),
-            unchosen,
-            _agent: agent,
         })
-    }
-
-    /// Looks for the agents' app for as long as its offer waits, also in later sessions.
-    fn follow_pending(self: &Rc<Self>) {
-        if !pending() {
-            return;
-        }
-        let this = self.clone();
-        glib::timeout_add_seconds_local(offers::PENDING_POLL_SECONDS, move || {
-            // The dialog comes back after the tour.
-            if this.touring.get() {
-                return glib::ControlFlow::Continue;
-            }
-            let Some(settings) = offers::pending_settings() else {
-                return glib::ControlFlow::Break;
-            };
-            match offers::with_presence(this.tour, |p| offers::settle(&settings, p)) {
-                Late::Wait => return glib::ControlFlow::Continue,
-                Late::Done => {}
-                Late::Offer => this.offer_late(),
-            }
-            glib::ControlFlow::Break
-        });
-    }
-
-    /// The agents' app is there: offers it in the dialog, or in a window of its own.
-    fn offer_late(&self) {
-        let open = match &mut *self.shown.borrow_mut() {
-            Some(shown) => {
-                shown.offers.retain(|o| *o != Offer::Agent);
-                shown.offers.push(Offer::Agent);
-                true
-            }
-            None => false,
-        };
-        if !open {
-            self.late.set(true);
-            self.present(false);
-        }
-        (self.changed)();
     }
 
     /// What there is to offer is looked up each time.
     fn present(&self, modal: bool) {
-        let offers = offers::session_offers(self.tour);
-        // This is the one time that it is offered.
-        if let Some(settings) = offers::pending_settings().filter(|_| pending())
-            && offers.contains(&Offer::Agent)
-        {
-            offers::set_pending(&settings, false);
-        }
-        self.show(modal, offers);
+        self.show(modal, offers::session_offers(self.tour));
     }
 
-    fn show(&self, modal: bool, mut offers: Vec<Offer>) {
-        offers.retain(|o| !self.late.get() || *o == Offer::Agent);
+    fn show(&self, modal: bool, offers: Vec<Offer>) {
         // The first has to have something to offer. The next stays until the user closes it.
         if modal && offers.is_empty() {
             return;
@@ -216,12 +126,11 @@ impl Greeter {
     pub fn view(&self) -> Option<Welcome> {
         let shown = self.shown.borrow();
         let shown = shown.as_ref()?;
-        let may = |o: &Offer| *o != Offer::Agent || self.unchosen.get();
         Some(Welcome {
             id: shown.id,
             title: self.title.clone(),
             logo: self.logo.clone().filter(|_| shown.modal),
-            offers: shown.offers.iter().copied().filter(may).collect(),
+            offers: shown.offers.clone(),
             modal: shown.modal,
         })
     }
@@ -233,15 +142,10 @@ impl Greeter {
         {
             return None;
         }
-        let shown = self.shown.borrow_mut().take_if(|s| s.id == id)?;
-        match offer {
+        self.shown.borrow_mut().take_if(|s| s.id == id)?;
+        if offer == Some(Offer::Tour) {
             // It practises on an empty workspace, which the window must not take.
-            Some(Offer::Tour) => self.touring.set(true),
-            Some(_) if shown.modal => self.present(false),
-            Some(_) => {
-                self.shown.replace(Some(shown));
-            }
-            None => {}
+            self.touring.set(true);
         }
         offer
     }
@@ -252,10 +156,6 @@ impl Greeter {
             self.present(false);
         }
     }
-}
-
-fn pending() -> bool {
-    offers::pending_settings().is_some_and(|s| s.boolean(PENDING_KEY))
 }
 
 /// Where the dialog is shown.
@@ -420,10 +320,7 @@ fn window(welcome: Welcome, cmds: Cmds) -> (u64, WindowHandle, AppHandle<Aside>)
 mod tests {
     use super::*;
     use crate::session::Session;
-    use crate::test_settings::SettingsFixture;
     use crate::tests::Surface;
-
-    const SCHEMA: &str = include_str!("../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
 
     fn welcome(modal: bool, offers: &[Offer]) -> Welcome {
         Welcome {
@@ -435,7 +332,7 @@ mod tests {
         }
     }
 
-    const ALL: [Offer; 3] = [Offer::Tour, Offer::Accounts, Offer::Agent];
+    const ALL: [Offer; 1] = [Offer::Tour];
 
     fn dialog(offers: &[Offer]) -> Surface<Popup> {
         let welcome = welcome(true, offers);
@@ -463,25 +360,20 @@ mod tests {
     }
 
     #[test]
-    fn it_reads_as_a_dialog_with_what_there_is_to_offer() {
+    fn it_reads_as_a_dialog_with_the_tour_and_nothing_else() {
         let read = dialog(&ALL).read();
         for part in ["Welcome to Tuna OS", DESCRIPTION, "Skip", "Take Tour"] {
             assert!(read.contains(part), "{part} is missing from {read}");
         }
-        assert!(read.contains("Connect Your Accounts") && read.contains("Set Up an AI Agent"));
-        let read = dialog(&[Offer::Accounts]).read();
-        assert!(!read.contains("Take Tour") && !read.contains("AI Agent"));
+        assert!(!read.contains("Accounts") && !read.contains("AI Agent"));
     }
 
     #[test]
-    fn enter_takes_the_first_offer_and_escape_skips() {
-        let tour = chosen(Some(Offer::Tour));
-        assert_eq!(dialog(&ALL).press(Key::Enter), tour);
-        let accounts = chosen(Some(Offer::Accounts));
-        assert_eq!(dialog(&ALL[1..]).press(Key::Enter), accounts);
+    fn enter_takes_the_tour_and_escape_skips() {
+        assert_eq!(dialog(&ALL).press(Key::Enter), chosen(Some(Offer::Tour)));
         assert_eq!(dialog(&ALL).press(Key::Escape), chosen(None));
         assert_eq!(dialog(&ALL).click("skip"), chosen(None));
-        assert_eq!(dialog(&ALL).click("agent"), chosen(Some(Offer::Agent)));
+        assert_eq!(dialog(&[]).press(Key::Enter), chosen(None));
     }
 
     #[test]
@@ -504,13 +396,12 @@ mod tests {
             assert!(closes(a, &key(Key::Escape), tx) && !closes(a, &key(Key::Enter), tx));
         });
         assert_eq!(ui.commands(), chosen(None));
-        assert_eq!(ui.click("accounts"), chosen(Some(Offer::Accounts)));
+        assert_eq!(ui.click("tour"), chosen(Some(Offer::Tour)));
         assert_eq!(ui.click("close"), chosen(None));
     }
 
-    fn greeter(fixture: &SettingsFixture) -> Rc<Greeter> {
-        let agent = fixture.settings("org.tuna.shell");
-        Greeter::new("Welcome".into(), None, true, Some(agent), Rc::new(|| {}))
+    fn greeter() -> Rc<Greeter> {
+        Greeter::new("Welcome".into(), None, true)
     }
 
     fn now(g: &Greeter) -> Option<(u64, bool, Vec<Offer>)> {
@@ -518,56 +409,20 @@ mod tests {
     }
 
     #[test]
-    fn choosing_sets_it_aside_and_an_old_answer_does_nothing() {
+    fn the_tour_takes_the_dialog_away_and_it_comes_back_as_a_window() {
         let _one = crate::test_dispatch_guard();
-        let g = greeter(&SettingsFixture::new(SCHEMA));
+        let g = greeter();
         g.show(true, ALL.to_vec());
         assert_eq!(now(&g), Some((1, true, ALL.to_vec())));
-        assert_eq!(g.choose(1, Some(Offer::Accounts)), Some(Offer::Accounts));
+        assert_eq!(g.choose(1, Some(Offer::Tour)), Some(Offer::Tour));
+        assert_eq!(now(&g), None);
+        // A second press on the dialog that is going away.
+        assert_eq!(g.choose(1, Some(Offer::Tour)), None);
+        g.tour_over();
         let (id, modal, _) = now(&g).expect("a window");
         assert_eq!((id, modal), (2, false));
-        // A second press on the dialog that is going away.
-        assert_eq!(g.choose(1, Some(Offer::Accounts)), None);
-        assert_eq!(g.choose(1, None), None);
-        assert!(g.view().is_some());
-        // The tour needs the screen, and gives it back.
-        g.show(false, ALL.to_vec());
-        assert_eq!(g.choose(3, Some(Offer::Tour)), Some(Offer::Tour));
-        assert_eq!(now(&g), None);
-        g.tour_over();
-        let (id, modal, _) = now(&g).expect("a window");
-        assert_eq!((id, modal), (4, false));
-        // Closed for good.
-        assert_eq!(g.choose(4, None), None);
+        assert_eq!(g.choose(2, None), None);
         g.tour_over();
         assert_eq!(now(&g), None);
-    }
-
-    #[test]
-    fn the_agent_is_offered_while_none_is_chosen_also_when_it_comes_late() {
-        let _one = crate::test_dispatch_guard();
-        let context = glib::MainContext::default();
-        let _owner = context.acquire().unwrap();
-        let g = greeter(&SettingsFixture::new(SCHEMA));
-        let choose = |agent: &str| {
-            let settings = g._agent.as_ref().unwrap();
-            settings.set_string(tuna_agent::KEY, agent).unwrap();
-            while context.iteration(false) {}
-        };
-        // It comes into the dialog that is still open.
-        g.show(true, vec![Offer::Tour]);
-        g.offer_late();
-        assert_eq!(now(&g), Some((1, true, vec![Offer::Tour, Offer::Agent])));
-        choose("claude");
-        assert_eq!(now(&g), Some((1, true, vec![Offer::Tour])));
-        // A press from before that chooses nothing any more.
-        assert_eq!(g.choose(1, Some(Offer::Agent)), None);
-        choose("");
-        // Without a dialog, a window has it alone.
-        assert_eq!(g.choose(1, None), None);
-        assert_eq!(now(&g), None);
-        g.late.set(true);
-        g.show(false, ALL.to_vec());
-        assert_eq!(now(&g), Some((2, false, vec![Offer::Agent])));
     }
 }

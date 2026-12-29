@@ -36,6 +36,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities;
 
 use tuna_shell_control::{
     decode_frame, encode_frame, features, framing, ActivationToken, CommandKind, CommandStatus,
@@ -3104,6 +3105,7 @@ pub struct ControlHub {
     /// every live session that lists the feature holds.
     feature_states: std::collections::BTreeMap<&'static str, FeatureBody>,
     feature_states_sent: std::collections::BTreeMap<&'static str, FeatureBody>,
+    preview_opacities: OverviewPreviewOpacities,
     /// What acts on each feature command, shared with the sessions.
     feature_handlers: FeatureHandlers,
     /// Peer admission rule (#30); the runtime narrows it to the
@@ -3200,6 +3202,7 @@ impl ControlHub {
             sandboxes_sent: Default::default(),
             feature_states: Default::default(),
             feature_states_sent: Default::default(),
+            preview_opacities: Default::default(),
             feature_handlers: Default::default(),
             resize_popup: None,
             resize_popup_sent: None,
@@ -3392,33 +3395,48 @@ impl ControlHub {
         if self.sessions.iter().any(Session::has_buffered_frame) {
             return Some(std::time::Duration::ZERO);
         }
-        let owed = self.overview.get() != self.overview_sent
-            || self.environment != self.environment_sent
-            || self.previews != self.previews_sent
-            || self.outputs != self.outputs_sent
-            || !self.switcher_queue.is_empty()
-            || !self.dock_pressure_queue.is_empty()
-            || self.osk_sent != Some(self.osk)
-            || self.osk_shift != self.osk_shift_sent
-            || self.touch_mode_sent != Some(self.touch_mode)
-            || self.panel_near_sent != Some(self.panel_near)
-            || self.strip_view_sent != self.strip_view
-            || self.sandboxes_sent != *self.visible_sandboxes()
-            || self.resize_popup_sent != self.resize_popup
-            || self.strip_minimap_sent != self.strip_minimap
-            || self.window_drag_sent != self.window_drag
-            || self.attention != self.attention_sent
-            || self.docks != self.docks_sent
-            || self.lock_shown_sent != Some(self.lock_shown)
-            || !self.clipboard_sent
-            || !self.clipboard_reveals.is_empty()
-            || self.remote_access != self.remote_access_sent
-            || self.monitor_switch_sent != Some(self.monitor_switch)
-            || !self.accelerator_queue.is_empty()
-            || !self.menu_queue.is_empty()
-            || self.feature_states != self.feature_states_sent
-            || self.sessions.iter().any(|s| s.owes_deltas(model));
-        (owed || self.pending_count() > 0).then_some(RETRY)
+        self.first_owed(model).is_some().then_some(RETRY)
+    }
+
+    /// The first broadcast still owed, or a pending connection.
+    pub fn first_owed(&self, model: &StateModel) -> Option<&'static str> {
+        macro_rules! first_true {
+            ($($name:literal => $cond:expr),+ $(,)?) => {
+                $(if $cond {
+                    return Some($name);
+                })+
+            };
+        }
+        first_true! {
+            "overview" => self.overview.get() != self.overview_sent,
+            "environment" => self.environment != self.environment_sent,
+            "previews" => self.previews != self.previews_sent,
+            "outputs" => self.outputs != self.outputs_sent,
+            "switcher_queue" => !self.switcher_queue.is_empty(),
+            "dock_pressure_queue" => !self.dock_pressure_queue.is_empty(),
+            "osk" => self.osk_sent != Some(self.osk),
+            "osk_shift" => self.osk_shift != self.osk_shift_sent,
+            "touch_mode" => self.touch_mode_sent != Some(self.touch_mode),
+            "panel_near" => self.panel_near_sent != Some(self.panel_near),
+            "strip_view" => self.strip_view_sent != self.strip_view,
+            "sandboxes" => self.sandboxes_sent != *self.visible_sandboxes(),
+            "resize_popup" => self.resize_popup_sent != self.resize_popup,
+            "strip_minimap" => self.strip_minimap_sent != self.strip_minimap,
+            "window_drag" => self.window_drag_sent != self.window_drag,
+            "attention" => self.attention != self.attention_sent,
+            "docks" => self.docks != self.docks_sent,
+            "lock_shown" => self.lock_shown_sent != Some(self.lock_shown),
+            "clipboard" => !self.clipboard_sent,
+            "clipboard_reveals" => !self.clipboard_reveals.is_empty(),
+            "remote_access" => self.remote_access != self.remote_access_sent,
+            "monitor_switch" => self.monitor_switch_sent != Some(self.monitor_switch),
+            "accelerator_queue" => !self.accelerator_queue.is_empty(),
+            "menu_queue" => !self.menu_queue.is_empty(),
+            "feature_states" => self.feature_states != self.feature_states_sent,
+            "session_deltas" => self.sessions.iter().any(|s| s.owes_deltas(model)),
+            "pending_connections" => self.pending_count() > 0,
+        }
+        None
     }
 
     /// When the windows' activation tokens are due for reissue
@@ -3859,6 +3877,22 @@ impl ControlHub {
         self.feature_states
             .insert(F::NAME, features::encode(value)?);
         Ok(())
+    }
+
+    /// The dimmed overview preview, if any, as the shell's state
+    /// (`overview_preview_opacities`): encoded only when it changes.
+    pub fn set_overview_preview_opacity(&mut self, dimmed: Option<(u64, u8)>) {
+        let value = OverviewPreviewOpacities {
+            previews: dimmed.into_iter().collect(),
+        };
+        if value != self.preview_opacities && self.set_feature_state(&value).is_ok() {
+            self.preview_opacities = value;
+        }
+    }
+
+    /// What [`ControlHub::set_overview_preview_opacity`] last held.
+    pub fn overview_preview_opacities(&self) -> &OverviewPreviewOpacities {
+        &self.preview_opacities
     }
 
     /// Send a named feature's payload once, to each shell that lists `F`
@@ -4890,6 +4924,24 @@ mod readiness_tests {
                 "closed original socket must retire interest without a duplicate"
             );
         }
+    }
+
+    #[test]
+    fn unsent_broadcast_names_its_field_and_holds_the_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut hub = ControlHub::bind(
+            dir.path().join("control.sock"),
+            std::rc::Rc::new(TokenStore::new()),
+            crate::SEAT_NAME,
+        )
+        .unwrap();
+        let model = StateModel::new();
+        assert_eq!(hub.first_owed(&model), None);
+        assert_eq!(hub.next_poll(&model), None);
+        hub.touch_mode = !hub.touch_mode;
+        assert_eq!(hub.first_owed(&model), Some("touch_mode"));
+        assert_eq!(hub.next_poll(&model), Some(RETRY));
     }
 
     #[test]

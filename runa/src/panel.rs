@@ -20,6 +20,7 @@ use crate::displays;
 use crate::dots::Dots;
 use crate::ext::{self, Slot};
 use crate::gauge;
+use crate::indicators::{Place, Status};
 use crate::input_menu;
 use crate::logic;
 use crate::motion::Leaving;
@@ -35,7 +36,10 @@ use crate::session::{
 use crate::tiles::Tile;
 use crate::tray::TrayAsk;
 use crate::words::{later, ptr, tr, tr_or, trs};
-use crate::{ext_view, extras, input_aid_rules, kbd_backlight, strip, tiles, tray_view};
+use crate::{
+    ext_view, extras, input_aid_rules, kbd_backlight, strip, strip_focus_mode, strip_menu,
+    strip_position, tile_drag, tiles, tray_view,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
@@ -45,6 +49,8 @@ pub enum Menu {
     Access,
     Click,
     Clipboard,
+    NewWindows,
+    FocusedColumn,
     /// Of this program in the tray.
     Tray(u64),
     /// Of this item of an extension.
@@ -58,13 +64,14 @@ pub struct Panel {
     /// The bar itself, to ask for the keyboard. `None` in tests.
     pub bar: Option<OverlayHandle<Panel>>,
     open: Option<(Menu, PopupId)>,
-    dots: Dots,
+    pub dots: Dots,
+    pub rows_held: Option<crate::ws_grid::Drag>,
     /// The menu gets smaller, which its surface does last.
     shrinking: Leaving,
     /// The menu open in quick settings, by the key of its button.
     unfolded: Option<String>,
-    /// Quick settings show their editor.
-    editing: bool,
+    /// A toggle of quick settings is being dragged, and the tray of hidden ones is in view.
+    dragging: bool,
     /// The day whose events the date menu shows, instead of today.
     day: Option<Date>,
     size: (f32, f32),
@@ -74,6 +81,8 @@ pub struct Panel {
     system_at: [f32; 4],
     access_at: [f32; 4],
     click_at: [f32; 4],
+    new_windows_at: [f32; 4],
+    focused_column_at: [f32; 4],
     clipboard_at: Option<[f32; 4]>,
     clipboard_shape: clipboard_menu::Shape,
     tray_at: BTreeMap<u64, [f32; 4]>,
@@ -98,9 +107,10 @@ impl Panel {
             bar: None,
             open: None,
             dots: Dots::default(),
+            rows_held: None,
             shrinking: Leaving::default(),
             unfolded: None,
-            editing: false,
+            dragging: false,
             day: None,
             size: (0.0, 0.0),
             clock_at: [0.0; 4],
@@ -108,6 +118,8 @@ impl Panel {
             system_at: [0.0; 4],
             access_at: [0.0; 4],
             click_at: [0.0; 4],
+            new_windows_at: [0.0; 4],
+            focused_column_at: [0.0; 4],
             clipboard_at: None,
             clipboard_shape: Default::default(),
             tray_at: BTreeMap::new(),
@@ -158,7 +170,6 @@ impl Panel {
         self.swipe(&session, tx);
         let close = session.overview && !self.session.overview;
         self.session = session.clone();
-        self.editing &= self.session.tiles.editable;
         let gone = self.is_open(Menu::Input) && self.session.input.current().is_none();
         if close || gone || self.session.locked {
             self.close();
@@ -176,6 +187,11 @@ impl Panel {
         }
         if self.session.click.is_none() && self.is_open(Menu::Click) {
             self.close();
+        }
+        for (menu, place) in STRIP_MENUS {
+            if self.is_open(menu) && !self.session.status.iter().any(|s| s.place == place) {
+                self.close();
+            }
         }
         let tray = &self.session.tray;
         self.tray_at
@@ -217,9 +233,6 @@ impl Panel {
         }
         let same = self.unfolded.as_deref() == Some(key);
         self.unfolded = (!same).then(|| key.to_owned());
-        if key == tiles::EDIT {
-            (self.editing, self.unfolded) = (!self.editing, None);
-        }
         if !same {
             match below(&self.session, key) {
                 Some(Below::Own(menu)) => menu.opening.into_iter().for_each(|c| self.cmds.send(c)),
@@ -230,10 +243,9 @@ impl Panel {
             }
         }
         if let Some((_, id)) = self.open {
-            let now = (self.editing, self.unfolded.clone());
-            self.host.update_popup_state(id, |m: &mut MenuState| {
-                (m.editing, m.unfolded) = now;
-            });
+            let now = self.unfolded.clone();
+            self.host
+                .update_popup_state(id, |m: &mut MenuState| m.unfolded = now);
             self.resize(tx);
         }
     }
@@ -279,7 +291,12 @@ impl Panel {
             true => self.session.screen.0 - at[0] - at[2],
             false => at[0],
         };
-        let end = lead + at[2] + PANEL_MARGIN;
+        // The rows of scroll mode in it are theirs, not the overview's, as in the GTK shell.
+        let width = match self.session.strip.stacked {
+            true => ACTIVITIES_PX + crate::ws_grid::GUTTER as f32,
+            false => at[2],
+        };
+        let end = lead + width + PANEL_MARGIN;
         let start = if first { 0.0 } else { lead - PANEL_MARGIN };
         let span = (start.max(0.0).round(), end.max(0.0).round());
         let span = (span.0 as u32, (span.1 - span.0).max(0.0) as u32);
@@ -298,11 +315,19 @@ impl Panel {
                     &self.session,
                     self.unfolded.as_deref(),
                     &self.ext.open,
-                    self.editing,
+                    self.dragging,
                 ),
             ),
             Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
             Menu::Click => (self.click_at, click_type::size()),
+            Menu::NewWindows => (
+                self.new_windows_at,
+                strip_menu::size(&strip_position::CHOICES),
+            ),
+            Menu::FocusedColumn => (
+                self.focused_column_at,
+                strip_menu::size(&strip_focus_mode::CHOICES),
+            ),
             Menu::Clipboard => {
                 // The button may only come with the menu, to the left of quick settings.
                 let [x, y, _, h] = self.system_at;
@@ -471,12 +496,14 @@ impl Panel {
             Menu::System => (QUICK, system_menu),
             Menu::Access => (*ACCESS, a11y::menu),
             Menu::Click => (*CLICK, click_type::view),
+            Menu::NewWindows => (strip_position::CHOICES.title, strip_menu::position_view),
+            Menu::FocusedColumn => (strip_focus_mode::CHOICES.title, strip_menu::focus_mode_view),
             Menu::Clipboard => ("Clipboard", clipboard_menu::view),
             Menu::Input => (*KEYBOARD, input_menu::view),
             Menu::Tray(_) => ("Tray Icon Menu", tray_view::view),
             Menu::Extension(_) => ("Extension Menu", ext_view::menu),
         };
-        (self.unfolded, self.day, self.editing) = (None, None, false);
+        (self.unfolded, self.day, self.dragging) = (None, None, false);
         self.clipboard_shape = Default::default();
         let keyboard = keyboard || self.held;
         let (at, size) = self.room(menu);
@@ -512,7 +539,7 @@ impl Panel {
             open_notices: HashSet::new(),
             heights: HashMap::new(),
             unfolded: None,
-            editing: false,
+            edit: Default::default(),
             tray,
             ext,
             clip: Default::default(),
@@ -552,6 +579,10 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
         match action.id() {
             OPEN_APP => panel.cmds.send(Cmd::OpenApp(payload.into())),
             UNFOLD => panel.unfold(payload, tx),
+            TILE_DRAG => {
+                panel.dragging = payload == "1";
+                panel.resize(tx);
+            }
             DAY => {
                 panel.day = payload.parse().ok();
                 panel.fit();
@@ -642,7 +673,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     if s.locked {
         return el();
     }
-    let activities = bar_button("activities", &tr("Activities"), 12.0, s.overview)
+    let activities = bar_button("activities", &tr("Activities"), ACTIVITIES_PX, s.overview)
         .checked(s.overview)
         .on_layout(Panel::activities_moved)
         .on_wheel(|_: &mut Panel, _, _| true)
@@ -650,7 +681,10 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             p.leave(tx);
             p.cmds.send(Cmd::ToggleOverview);
         })
-        .child(p.dots.view(s.workspaces.len()))
+        .child(match s.strip.stacked {
+            true => el().size(crate::ws_grid::GUTTER as f32, 8.0).a11y_hidden(),
+            false => p.dots.view(s.workspaces.len()),
+        })
         .child(
             // The compositor opens and closes the overview itself when a pointer or finger comes
             // down here, so what such a press does as it ends mustn't do it again.
@@ -661,6 +695,11 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
                 .focusable(false)
                 .a11y_hidden()
                 .on_press(|p: &mut Panel, tx: &mut Tx| _ = p.leave(tx)),
+        )
+        .children(
+            s.strip
+                .stacked
+                .then(|| crate::ws_rows::view(p, p.dots.at(), p.dots.motion())),
         );
 
     let open = p.is_open(Menu::Date);
@@ -699,7 +738,31 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     .expanded(open)
     .on_layout(|p: &mut Panel, at| p.system_at = at)
     .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::System, false, tx));
-    system = system.children(s.status.iter().map(|status| {
+    let (strip_status, system_status): (Vec<_>, Vec<_>) = s
+        .status
+        .iter()
+        .partition(|status| matches!(status.place, Place::NewWindows | Place::FocusedColumn));
+    let strip_button = |status: &Status, menu: Menu, at: fn(&mut Panel, [f32; 4])| {
+        let open = p.is_open(menu);
+        bar_button(strip_menu::key(menu), &status.label, 9.0, open)
+            .role("menu")
+            .expanded(open)
+            .on_layout(at)
+            .on_press(move |p: &mut Panel, tx: &mut Tx| p.toggle(menu, false, tx))
+            .child(shell::panel_icon(&status.icon))
+    };
+    let strip_buttons: Vec<El> = strip_status
+        .iter()
+        .map(|status| match status.place {
+            Place::NewWindows => {
+                strip_button(status, Menu::NewWindows, |p, at| p.new_windows_at = at)
+            }
+            _ => strip_button(status, Menu::FocusedColumn, |p, at| {
+                p.focused_column_at = at
+            }),
+        })
+        .collect();
+    system = system.children(system_status.iter().map(|status| {
         let icon = match ext_view::tint(status.tone, hex(s.accent)) {
             _ if status.alert => shell::panel_alert(&status.icon),
             Some(tint) => shell::panel_tinted(&status.icon, tint),
@@ -715,7 +778,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     if let Some(b) = battery.filter(|b| b.in_bar) {
         system = system.child(shell::panel_text(b.title.clone()));
     }
-    let said = s.status.iter().map(|status| status.label.as_str());
+    let said = system_status.iter().map(|status| status.label.as_str());
     let said: Vec<&str> = said.chain(battery.map(|b| b.summary.as_str())).collect();
     if !said.is_empty() {
         system = system.description(said.join(", "));
@@ -781,7 +844,10 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         ("accessibility", access.into_iter().collect()),
         ("input-source", input.into_iter().collect()),
         ("clipboard", clipboard_menu::button(p).into_iter().collect()),
-        ("system", vec![system]),
+        (
+            "system",
+            strip_buttons.into_iter().chain([system]).collect(),
+        ),
     ]);
     let slots = ext::arranged(PARTS, EXTENSIONS, &s.extensions.items);
     let [left, center, right] = slots.map(|slots| {
@@ -822,6 +888,11 @@ const PARTS: [&[&str]; 3] = [
 /// Where the buttons of extensions are that say no place.
 const EXTENSIONS: &str = "extensions";
 
+const STRIP_MENUS: [(Menu, Place); 2] = [
+    (Menu::NewWindows, Place::NewWindows),
+    (Menu::FocusedColumn, Place::FocusedColumn),
+];
+
 /// What a menu draws from.
 pub struct MenuState {
     pub session: Arc<Session>,
@@ -837,8 +908,8 @@ pub struct MenuState {
     pub heights: HashMap<u64, f32>,
     /// The part of quick settings that is open.
     pub unfolded: Option<String>,
-    /// The editor of quick settings is in the place of the toggles.
-    pub editing: bool,
+    /// What dragging and the menus of the toggles of quick settings have.
+    pub edit: tile_drag::Editing,
     /// The program in the tray whose menu this is.
     pub tray: Option<u64>,
     pub ext: ext_view::Rows,
@@ -870,7 +941,9 @@ impl MenuState {
     fn set(&mut self, session: Arc<Session>) {
         self.session = session;
         self.clip.follow(&self.session.clipboard);
-        self.editing &= self.session.tiles.editable;
+        if !self.session.tiles.editable {
+            self.edit = Default::default();
+        }
         notices::still_open(&self.session, &mut self.open_groups);
         notices::still_there(&self.session, &mut self.open_notices, &mut self.heights);
     }
@@ -931,9 +1004,6 @@ impl MenuState {
         let key = key.to_owned();
         match &self.sender {
             Some(sender) => e.on_press(sender.on_press_with(UNFOLD, key)),
-            None if key == tiles::EDIT => e.on_press(|m: &mut MenuState| {
-                (m.editing, m.unfolded) = (!m.editing, None);
-            }),
             None => e.on_press(move |m: &mut MenuState| m.unfold(&key)),
         }
     }
@@ -965,9 +1035,12 @@ impl MenuState {
 
 /// Beside a button of the top bar, and part of it in GNOME.
 const PANEL_MARGIN: f32 = 3.0;
+const ACTIVITIES_PX: f32 = 12.0;
 const OPEN_APP: &str = "open-app";
 /// A day of the calendar was picked.
 const DAY: &str = "day";
+/// A toggle of quick settings was picked up ("1") or let go.
+pub const TILE_DRAG: &str = "tile-drag";
 const UNFOLD: &str = "unfold";
 /// The buttons of quick settings that open a menu and aren't toggles.
 pub const POWER_MENU: &str = "power";
@@ -976,8 +1049,8 @@ const INPUT_MENU: &str = "sound-input";
 /// GTK's time for the second click of a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
-/// The toggles to show: those this desktop supports and the user didn't hide.
-fn toggles(s: &Session) -> Vec<Tile> {
+/// The toggles this desktop supports.
+pub fn available(s: &Session) -> Vec<Tile> {
     let t = s.toggles;
     let own = |key, title, icon: &str, on: Option<bool>, set: fn(bool) -> Cmd| {
         on.map(|on| Quick {
@@ -1018,7 +1091,12 @@ fn toggles(s: &Session) -> Vec<Tile> {
     all.extend(s.more.iter().cloned());
     let all = all.into_iter().map(|q| Tile::Own(Box::new(q)));
     let others = s.extensions.toggles().cloned().map(Tile::Extension);
-    tiles::arranged(all.chain(others).collect(), &s.tiles)
+    all.chain(others).collect()
+}
+
+/// The toggles to show: those this desktop supports and the user didn't hide.
+pub fn toggles(s: &Session) -> Vec<Tile> {
+    tiles::arranged(available(s), &s.tiles)
 }
 
 /// The settings app that is installed.
@@ -1110,22 +1188,19 @@ fn sliders(s: &Session) -> usize {
         .count()
 }
 
-fn system_size(
+pub(crate) fn system_size(
     s: &Session,
     unfolded: Option<&str>,
     open: &ext_view::Open,
-    editing: bool,
+    dragging: bool,
 ) -> (f32, f32) {
     let rows = toggles(s).len().div_ceil(2) as f32;
     let (width, height) = shell::quick_toggle_size();
     let gap = shell::QUICK_GAP;
-    let mut width = 2.0 * width + gap;
-    let mut content = shell::ROUND_BUTTON;
-    if editing {
-        width = width.max(shell::quick_editor_width());
-        content += tiles::height(s) + gap;
-    } else {
-        content += rows * (height + gap);
+    let width = 2.0 * width + gap;
+    let mut content = shell::ROUND_BUTTON + rows * (height + gap);
+    if let Some(tray) = tile_drag::tray_height(s, dragging) {
+        content += tray + gap;
     }
     content += sliders(s) as f32 * (shell::QUICK_SLIDER + gap);
     match unfolded.and_then(|key| below(s, key)) {
@@ -1206,22 +1281,22 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         );
         content = menu_under(content.child(dim(line)), &[BRIGHTNESS_MENU]);
     }
-    let shown = match m.editing {
-        true => Vec::new(),
-        false => toggles(s),
-    };
+    let shown = tile_drag::previewed(m);
     for pair in shown.chunks(2) {
-        let cells = pair.iter().map(|tile| match tile {
-            Tile::Own(q) => toggle(m, q, accent),
-            Tile::Extension(item) => ext_view::toggle(m, item, accent),
+        let cells = pair.iter().map(|tile| {
+            let view = match tile {
+                Tile::Own(q) => toggle(m, q, accent),
+                Tile::Extension(item) => ext_view::toggle(m, item, accent),
+            };
+            tile_drag::grab(m, tile, view)
         });
         let line = row().gap(shell::QUICK_GAP).children(cells);
         let keys: Vec<_> = pair.iter().map(Tile::key).collect();
         let keys: Vec<&str> = keys.iter().map(|k| &**k).collect();
         content = menu_under(content.child(dim(line)), &keys);
     }
-    if m.editing {
-        content = content.child(dim(tiles::editor(s)));
+    if let Some(tray) = tile_drag::tray(m) {
+        content = content.child(dim(tray));
     }
     let content = content.grow(1.0).min_h(0.0).directional_focus();
     // Its toggles are as wide as they are.
@@ -1231,7 +1306,7 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         None => shell::quick_settings_menu(36.0, shell::QUICK_PADDING, content),
     };
     // Its surface has room for all of it already, or still.
-    let height = system_size(s, open, &m.ext.open, m.editing).1;
+    let height = system_size(s, open, &m.ext.open, m.edit.dragging()).1;
     let motion = shell::submenu_height(menu.is_some());
     // On a low screen it has less, and what is in it scrolls.
     let card = el()
@@ -1240,7 +1315,15 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         .min_h(0.0)
         .animated_height(height, motion)
         .child(card);
-    m.unfolding(card)
+    let surface = m.unfolding(card);
+    let surface = match tile_drag::carried(m, accent) {
+        Some(copy) => surface.child(copy),
+        None => surface,
+    };
+    match tile_drag::menu(m, cx.window_size()) {
+        Some(menu) => surface.child(menu),
+        None => surface,
+    }
 }
 
 /// Adds the button of a slider's menu, when it has one.
@@ -1253,6 +1336,16 @@ fn beside(line: El, m: &MenuState, key: &'static str, label: &str, menu: bool) -
     line.child(m.unfolds(button, key))
 }
 
+/// Lets a long battery label cut itself short instead of pushing the buttons out of the menu.
+fn shrinking(pill: El) -> El {
+    let radius = shell::ROUND_BUTTON / 2.0;
+    row()
+        .min_w(0.0)
+        .shrink_by(1.0)
+        .clip_rounded(radius)
+        .child(pill.min_w(0.0).shrink_by(1.0))
+}
+
 /// The battery and what doesn't fit a toggle.
 fn first_row(m: &MenuState) -> El {
     let s = &*m.session;
@@ -1263,10 +1356,11 @@ fn first_row(m: &MenuState) -> El {
     if let Some(b) = &s.battery {
         let label = format!("Battery {}", b.title);
         let pill = gauge::pill(b, &label, color(mark.as_ref()));
-        first = first.child(match &mark {
+        let pill = match &mark {
             Some(mark) => mark.on_pill(pill),
             None => pill,
-        });
+        };
+        first = first.child(shrinking(pill));
         first = first.child(el().grow(1.0));
     }
     let take = shell::round_button(
@@ -1279,9 +1373,6 @@ fn first_row(m: &MenuState) -> El {
         let button =
             shell::round_button("settings", &tr("Settings"), "org.gnome.Settings-symbolic");
         first = first.child(m.opens(button, app));
-    }
-    if s.tiles.editable {
-        first = first.child(tiles::button(m));
     }
     if s.battery.is_none() {
         first = first.child(el().grow(1.0));
@@ -1313,7 +1404,7 @@ fn first_row(m: &MenuState) -> El {
     first
 }
 
-fn toggle(m: &MenuState, q: &Quick, accent: Option<Color>) -> El {
+pub fn toggle(m: &MenuState, q: &Quick, accent: Option<Color>) -> El {
     let look = shell::QuickToggle {
         key: q.key,
         title: q.title,
@@ -1595,3 +1686,7 @@ fn calendar(m: &MenuState) -> El {
         .child(page.mt(11.0).mx(5.0))
         .child(cards)
 }
+
+#[cfg(test)]
+#[path = "top_row_tests.rs"]
+mod top_row_tests;

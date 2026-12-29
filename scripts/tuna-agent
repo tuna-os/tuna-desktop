@@ -18,6 +18,7 @@ docs/agent-testing.md is the guide.
 import argparse
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -31,7 +32,10 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from tuna_agent import AgentError, Desktop, Session  # noqa: E402
-from tuna_agent.session import serve  # noqa: E402
+from tuna_agent import remote  # noqa: E402
+from tuna_agent.desktop import SURFACES  # noqa: E402
+from tuna_agent.fixture import KINDS as FIXTURES  # noqa: E402
+from tuna_agent.session import SHELLS, serve  # noqa: E402
 
 
 def size(text):
@@ -50,6 +54,8 @@ def parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--name", default=os.environ.get("TUNA_AGENT_SESSION", "default"),
                         help="session name (default: $TUNA_AGENT_SESSION or 'default')")
+    common.add_argument("--host", metavar="USER@HOST",
+                        help="run on this machine over ssh (default: $TUNA_AGENT_HOST, else here)")
     aim = argparse.ArgumentParser(add_help=False)
     aim.add_argument("--app", help="only look in applications whose name contains this")
     aim.add_argument("--timeout", type=float, default=10, help="seconds to wait for the target")
@@ -64,8 +70,12 @@ def parser():
         p.add_argument("--scale", type=float, default=1.0)
         p.add_argument("--bin-dir", help="directory with tuna-compositor and tuna-shell-gtk")
         p.add_argument("--welcome", action="store_true", help="show the first-login welcome dialog")
+        p.add_argument("--shell", choices=SHELLS, default="gtk",
+                       help="gtk: tuna-shell-gtk; runa: runa-tuna (default: gtk)")
+        p.add_argument("--shell-bin", help=argparse.SUPPRESS)
     add("stop", "stop a session and everything in it")
-    add("list", "list running sessions")
+    add("list", "list running sessions with shell, size and uptime")
+    add("env", "the variables that attach another tool to the session, as export lines")
     add("status", "session, focus and windows as JSON")
     p = add("run", "run a command inside the session, e.g. run gsettings set ...")
     p.add_argument("argv", nargs=argparse.REMAINDER)
@@ -73,8 +83,36 @@ def parser():
     p.add_argument("--no-wait", action="store_true")
     p.add_argument("argv", nargs=argparse.REMAINDER)
     p = add("snapshot", "the UI tree as text, with refs")
-    p.add_argument("--app")
+    p.add_argument("--app", help="only applications whose name contains this")
     p.add_argument("--all", action="store_true", help="keep unnamed containers")
+    p.add_argument("--depth", type=int, help="show nodes down to this depth only (windows are 1)")
+    p.add_argument("--json", action="store_true", help="structured output")
+    p.add_argument("--diff", action="store_true", help="only what changed since the last snapshot")
+    p = add("state", "the compositor's view: windows, workspaces, layers, focus, open surfaces")
+    p.add_argument("--json", action="store_true")
+    p = add("settings", "GSettings that differ from their defaults")
+    p.add_argument("schema", nargs="?", help="only this schema")
+    p.add_argument("--all", action="store_true", help="include values at their defaults")
+    p = add("dbus", "watch the session bus")
+    p.add_argument("action", choices=("watch",))
+    p.add_argument("filter", nargs="?", help="a match rule (interface=...) or text a message holds")
+    p.add_argument("--for", dest="seconds", type=float, default=5, help="seconds to watch")
+    p = add("expect", "assert on a target; fails with a snapshot excerpt", aim)
+    p.add_argument("target")
+    p.add_argument("--state", help="e.g. checked, focused, expanded; prefix ! for not")
+    p.add_argument("--text", help="the text it must contain")
+    p = add("trace", "record every action with a screenshot and UI changes, and a replay page")
+    p.add_argument("action", choices=("start", "stop"))
+    p.add_argument("path", nargs="?", help="folder for start")
+    p = add("fixture", "seed a bad condition: notifications, windows, accounts, apps, cpu, network")
+    p.add_argument("kind", choices=FIXTURES)
+    p.add_argument("value", nargs="?", help="a count; for cpu a percent or off; for network "
+                   "slow, drop, offline or reset")
+    p.add_argument("--latency", type=float, help="network: ms added to every chunk")
+    p.add_argument("--rate", type=float, help="network: KiB/s")
+    p = add("open-surface", "open a shell surface by its shortcut or button")
+    p.add_argument("surface", choices=tuple(SURFACES))
+    add("close-surface", "close whatever overview, menu or grid is open")
     p = add("click", "click a ref, [role:]name or x,y", aim)
     p.add_argument("target")
     p.add_argument("--button", choices=("left", "middle", "right"), default="left")
@@ -103,23 +141,70 @@ def parser():
     p.add_argument("--lines", type=int, default=60)
     p.add_argument("--problems", action="store_true", help="only crashes, panics and criticals")
     p.add_argument("--source", choices=("session", "apps", "keeper"), default="session")
+    p.add_argument("--since", metavar="DURATION", help="lines written in the last 30s, 5m, 1h "
+                   "(to the action that ended before then)")
+    p.add_argument("--follow", nargs="?", type=float, const=3600, metavar="SECS",
+                   help="keep printing new lines (default: until interrupted)")
     add("mcp", "serve these actions over MCP on stdin/stdout")
     return top
 
 
-def run(a):
+def export_lines(session):
+    return "\n".join(f"export {key}={shlex.quote(value)}"
+                     for key, value in {**session.attach_env(),
+                                        "TUNA_AGENT_SESSION": session.record["name"]}.items())
+
+
+def describe_state(state):
+    focus = state["focus"]
+    lines = [f"shell {state['shell']}, {state['screen'][0]}x{state['screen'][1]}, workspace "
+             f"{state['active_workspace']} of {len(state['workspaces'])}, focus: "
+             f"{focus['app_id'] or 'none'}",
+             "open: " + (", ".join(state["open_surfaces"]) or "nothing")]
+    lines += [f"window {w['id']} {w['app_id']} {w['rect']} workspace {w['workspace']}"
+              + (" focused" if w["focused"] else "") + (" minimized" if w["minimized"] else "")
+              for w in state["windows"]]
+    lines += [f"layer {l['namespace']} {l['rect']}" for l in state["layers"]]
+    return "\n".join(lines)
+
+
+def uptime(seconds):
+    minutes, second = divmod(int(seconds), 60)
+    hours, minute = divmod(minutes, 60)
+    return f"{hours}h{minute:02}m" if hours else f"{minute}m{second:02}s"
+
+
+def run_remote(a, argv):
+    host = remote.host_from(a.host)
+    if a.command == "mcp":
+        return remote.serve_mcp(host, argv)
+    if a.command == "screenshot":
+        print(remote.screenshot(host, argv, a.path, a.path))
+        return 0
+    return remote.forward(host, argv).returncode
+
+
+def run(a, argv=None):
+    if a.command != "_serve" and remote.host_from(a.host):
+        return run_remote(a, sys.argv[1:] if argv is None else argv)
     if a.command == "_serve":
-        return serve(a.name, a.size, a.scale, a.bin_dir, a.welcome)
+        return serve(a.name, a.size, a.scale, a.bin_dir, a.welcome, a.shell, a.shell_bin)
     if a.command == "mcp":
         from tuna_agent.mcp import main
         return main(a.name)
     if a.command == "start":
-        session = Session.start(a.name, a.size, a.bin_dir, a.scale, welcome=a.welcome)
-        print(f"session {a.name} is ready: {a.size[0]}x{a.size[1]}, files in {session.dir}")
+        session = Session.start(a.name, a.size, a.bin_dir, a.scale, welcome=a.welcome,
+                                shell=a.shell)
+        print(f"session {a.name} ({a.shell}) is ready: {a.size[0]}x{a.size[1]}, "
+              f"files in {session.dir}\nattach other tools with:\n{export_lines(session)}")
         return 0
     if a.command == "list":
         for session in Session.names():
-            print(f"{session.record['name']}\t{session.size[0]}x{session.size[1]}\t{session.dir}")
+            print(f"{session.record['name']}\t{session.shell}\t{session.size[0]}x{session.size[1]}"
+                  f"\t{uptime(session.uptime())}\t{session.dir}")
+        return 0
+    if a.command == "env":
+        print(export_lines(Session.attach(a.name)))
         return 0
     desktop = Desktop.attach(a.name)
     if a.command == "stop":
@@ -144,7 +229,25 @@ def run(a):
             except FileNotFoundError:
                 raise AgentError(f"{argv[0]} is not installed") from None
     elif a.command == "snapshot":
-        print(desktop.snapshot(a.app, a.all))
+        print(desktop.snapshot(a.app, a.all, a.depth, a.json, a.diff))
+    elif a.command == "state":
+        state = desktop.compositor_state()
+        print(json.dumps(state, indent=1) if a.json else describe_state(state))
+    elif a.command == "settings":
+        print(desktop.settings(a.schema, a.all))
+    elif a.command == "dbus":
+        for message in desktop.dbus_watch(a.seconds, a.filter):
+            print(message, flush=True)
+    elif a.command == "expect":
+        print(desktop.expect(a.target, a.state, a.text, a.app, a.timeout))
+    elif a.command == "trace":
+        print(desktop.trace(a.action, a.path))
+    elif a.command == "fixture":
+        print(desktop.fixture(a.kind, a.value, a.latency, a.rate))
+    elif a.command == "open-surface":
+        print(desktop.open_surface(a.surface))
+    elif a.command == "close-surface":
+        print(desktop.close_surface())
     elif a.command == "click":
         print(desktop.click(a.target, a.button, 2 if a.double else 1, a.app, a.pointer, a.timeout))
     elif a.command == "hover":
@@ -164,7 +267,11 @@ def run(a):
     elif a.command == "screenshot":
         print(desktop.screenshot(a.path, a.target, a.app))
     elif a.command == "logs":
-        print(desktop.logs(a.lines, a.problems, a.source))
+        if a.follow:
+            for line in desktop.follow_logs(a.lines, a.source, a.since, a.follow):
+                print(line, flush=True)
+        else:
+            print(desktop.logs(a.lines, a.problems, a.source, a.since))
     return 0
 
 

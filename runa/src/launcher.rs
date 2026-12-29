@@ -4,7 +4,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gio::prelude::*;
@@ -17,9 +16,11 @@ use crate::app_menu::{self, Anchor, Command, Facts, Menu};
 use crate::folders::{self, FolderWatch};
 use crate::live_apps::LiveApps;
 use crate::logic;
+use crate::providers;
 use crate::removal::Removal;
 use crate::results::{Finder, Program, Section};
 use crate::session::{Same, Session, match_app};
+use crate::speech_search::{self, SpeechSearch};
 use crate::store::{is_flatpak, open_store_page, store_app, store_pages_enabled};
 use crate::switcheroo::Switcheroo;
 
@@ -165,22 +166,13 @@ pub fn resolver(
 }
 
 /// Every app's `StartupWMClass`. When two have the same, the one of that name gets it.
-pub fn read_classes(entries: &[AppEntry], dirs: &[PathBuf]) -> HashMap<String, String> {
+pub fn read_classes(entries: &[AppEntry]) -> HashMap<String, String> {
     let mut classes = HashMap::new();
     for entry in entries {
-        let file = desktop_id(&entry.app_id);
-        let Some(path) = dirs.iter().map(|d| d.join(&file)).find(|p| p.is_file()) else {
-            continue;
-        };
-        let keys = glib::KeyFile::new();
-        if keys.load_from_file(path, glib::KeyFileFlags::NONE).is_err() {
-            continue;
-        }
-        if let Ok(class) = keys.string("Desktop Entry", "StartupWMClass")
-            && !class.is_empty()
-            && (class == entry.app_id || !classes.contains_key(class.as_str()))
+        if let Some(class) = &entry.startup_wm_class
+            && (*class == entry.app_id || !classes.contains_key(class))
         {
-            classes.insert(class.to_string(), entry.app_id.clone());
+            classes.insert(class.clone(), entry.app_id.clone());
         }
     }
     classes
@@ -241,6 +233,7 @@ pub struct Launcher {
     /// How many apps the pages were made for.
     shape: (usize, usize),
     finder: Finder,
+    speech: SpeechSearch,
     /// Whether GNOME Software can show an app's page.
     software: Cell<bool>,
     pub removal: Removal,
@@ -279,6 +272,7 @@ impl Launcher {
         Self {
             removal: Removal::new(changed.clone()),
             finder: Finder::new(apps.clone(), changed),
+            speech: SpeechSearch::default(),
             apps,
             favorites,
             folders,
@@ -324,7 +318,7 @@ impl Launcher {
         let shape = shape(session.screen, crate::grid::room(session.screen));
         let view = &mut session.launcher;
         view.pins = self.favorites.writable();
-        view.results = self.finder.found();
+        view.results = self.speech.with(self.finder.found());
         view.leaving = self.removal.leaving();
         // What was over the overview goes with it.
         if !session.overview {
@@ -406,10 +400,15 @@ impl Launcher {
             Do::Into(app, Item::Folder(folder)) => folders::add_app(&folder.id, &desktop_id(&app)),
             Do::Into(app, Item::App(other)) => self.make_folder(&app, &other, &ids(view)),
             Do::Out(folder, app) => folders::remove_app(&folder, &desktop_id(&app)),
-            Do::Find(text) => self.finder.find(&text),
+            Do::Find(text) => {
+                self.speech.find(&providers::terms(&text));
+                self.finder.find(&text)
+            }
             Do::Result(program, id) => {
-                if let Program::App(program) = program {
-                    self.finder.open(program, &id);
+                match program {
+                    Program::App(program) => self.finder.open(program, &id),
+                    Program::Speech => speech_search::activate(&id),
+                    Program::Extension(_) => {}
                 }
                 return true;
             }
@@ -687,19 +686,19 @@ pub mod tests {
 
     #[test]
     fn windows_are_found_by_their_class() {
-        let dir = tempfile::tempdir().unwrap();
-        let write = |id: &str, class: &str| {
-            let text = format!("[Desktop Entry]\nType=Application\nName={id}\nExec=true\n{class}");
-            std::fs::write(dir.path().join(format!("{id}.desktop")), text).unwrap();
+        let with_class = |id: &str, class: Option<&str>| AppEntry {
+            startup_wm_class: class.map(str::to_owned),
+            ..entry(id, id)
         };
-        write("code", "StartupWMClass=Code\n");
-        write("code-url-handler", "StartupWMClass=Code\n");
-        write("plain", "");
-        write("own", "StartupWMClass=shared\n");
-        write("shared", "StartupWMClass=shared\n");
         let ids = ["code", "code-url-handler", "own", "plain", "shared"];
-        let entries = ids.map(|id| entry(id, id));
-        let classes = read_classes(&entries, &[dir.path().to_owned()]);
+        let entries = [
+            with_class("code", Some("Code")),
+            with_class("code-url-handler", Some("Code")),
+            with_class("own", Some("shared")),
+            with_class("plain", None),
+            with_class("shared", Some("shared")),
+        ];
+        let classes = read_classes(&entries);
         let find = |name| app_of(&classes, name, &ids);
         assert_eq!(find("Code"), Some("code"));
         assert_eq!(find("shared"), Some("shared"));

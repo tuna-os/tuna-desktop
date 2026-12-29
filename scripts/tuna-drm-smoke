@@ -92,6 +92,13 @@
 #              the compositor's buffers by its pitch, for 60 frames and
 #              more; out of fullscreen the compositor's buffer is back
 #              (#1045)
+#   D-OVERLAY-PLANES-STATE TUNA_COMPOSITOR_STATE omits overlay_planes by
+#              default and reports the per-output overlay_planes schema
+#              when TUNA_OVERLAY_PLANES=1 (#3503, ADR 0031)
+#   D-OVERLAY-PLANES with that flag a kernel overlay plane (debugfs) reads a
+#              windowed client's own dmabuf while the primary plane keeps the
+#              compositor's buffer; without that client no overlay plane
+#              reads anything (#3503)
 #   D-SCANOUT-COST scripts/lib/drm_frame_cost.py samples what the compositor
 #              spends per client frame while that client is scanned out
 #              directly, and in a session that differs only in having no
@@ -385,7 +392,8 @@ assert all(a["presented_ns"] < b["presented_ns"] and a["sequence"] < b["sequence
 PY
 }
 
-sudo modprobe vkms
+# Overlay planes for D-OVERLAY-PLANES; only TUNA_OVERLAY_PLANES=1 uses them.
+sudo modprobe vkms enable_overlay=1
 CARD=""
 for dev in /sys/class/drm/card*; do
     case "$(readlink -f "$dev/device" 2>/dev/null)" in
@@ -535,6 +543,11 @@ until [ -s "$CSTATE" ] && jq -e '(.layers | any(.namespace == "tuna-panel")) and
     sleep 0.2
 done
 pass D-SHELL "shell connected (pid $(jq .shell.pid "$CSTATE"))"
+
+# KMS overlay planes (#3503, ADR 0031), off by default: TUNA_COMPOSITOR_STATE
+# omits overlay_planes unless TUNA_OVERLAY_PLANES=1.
+jq -e 'has("overlay_planes") | not' "$CSTATE" >/dev/null ||
+    fail D-OVERLAY-PLANES-STATE "overlay_planes was reported without TUNA_OVERLAY_PLANES=1: $(jq -c .overlay_planes "$CSTATE")"
 
 # Explicit sync (P-SY-09): the renderer on vkms has no timeline syncobjs,
 # so, as Mutter, the compositor creates no wp_linux_drm_syncobj_manager_v1
@@ -1684,7 +1697,7 @@ LOG="$PLANE_LOG"
 env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-plane" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
-    TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=1 TUNA_TEARING_CONTROL=1 TUNA_VRR=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
+    TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=1 TUNA_OVERLAY_PLANES=1 TUNA_TEARING_CONTROL=1 TUNA_VRR=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-plane \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$PLANE_LOG" 2>&1 &
 COMP_PID=$!
@@ -1850,6 +1863,9 @@ wait_pitch() {
 }
 state '.direct_scanout | length == 1 and (.[0].in_use | not) and .[0].frames == 0' 5 ||
     fail D-DIRECT-SCANOUT "the desktop is not composited: $(jq -c .direct_scanout "$CSTATE")"
+state '.overlay_planes | length == 1 and (.[0] | (.output | type == "string") and (.planes | type == "array") and (.in_use | type == "boolean") and (.placements | type == "array") and (.frames | type == "number") and (.composited_frames | type == "number") and ((.frames + .composited_frames) > 0) and (.composited | type == "array"))' 5 ||
+    fail D-OVERLAY-PLANES-STATE "TUNA_OVERLAY_PLANES=1 did not report the expected overlay_planes schema: $(jq -c .overlay_planes "$CSTATE")"
+pass D-OVERLAY-PLANES-STATE "TUNA_COMPOSITOR_STATE omits overlay_planes by default and reports the per-output overlay_planes schema with TUNA_OVERLAY_PLANES=1"
 composited_pitch="$(primary_pitch)"
 SCANOUT_LOG="$ARTIFACTS/direct-scanout-client.log"
 env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-plane \
@@ -1972,6 +1988,49 @@ grep -q '^TEARING absent$' "$SCANOUT_LOG" ||
 state '.direct_scanout[0] | .frames >= 60 and .async_frames == 0 and .async_refused == 0' 5 ||
     fail D-TEARING-CONTROL "a frame was flipped async: $(jq -c .direct_scanout "$CSTATE")"
 pass D-TEARING-CONTROL "with TUNA_TEARING_CONTROL=1 the kernel reports no async page flips on vkms, the global is absent and all $direct_frames direct frames were normal flips; the tearing path needs a physical GPU"
+
+# KMS overlay planes (#3503, ADR 0031), in the same session: a window that
+# does not fill the output. The kernel is the witness, by pitch as above.
+# overlay_fbs: the overlay planes with a framebuffer, as JSON.
+overlay_fbs() {
+    sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/overlay-planes-kernel.txt" >/dev/null &&
+        sudo python3 "$ROOT/scripts/lib/drm_primary_plane.py" --overlay "$CARD" "$ARTIFACTS/overlay-planes-kernel.txt" |
+        jq -c '[.[] | select(.crtc != null and .fb != 0)]'
+}
+overlay_why() {
+    printf '%s; kernel: %s; client: %s' "$(jq -c .overlay_planes "$CSTATE")" "$(overlay_fbs)" \
+        "$(tail -n 3 "$OVERLAY_LOG")"
+}
+OVERLAY_LOG="$ARTIFACTS/overlay-planes-client.log"
+: >"$OVERLAY_LOG"
+state '.overlay_planes[0] | (.planes | length > 0) and (.in_use | not)' 10 ||
+    fail D-OVERLAY-PLANES "no idle overlay planes without the client: $(overlay_why)"
+[ "$(overlay_fbs)" = '[]' ] ||
+    fail D-OVERLAY-PLANES "an overlay plane reads a buffer without the client: $(overlay_why)"
+overlay_before="$(jq '.overlay_planes[0].frames' "$CSTATE")"
+env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-plane \
+    "$ROOT/target/debug/examples/tuna-scanout-client" "$CARD" windowed >"$OVERLAY_LOG" 2>&1 7>&- &
+CLIENT_PID=$!
+state ".overlay_planes[0] | .in_use and .frames >= $((overlay_before + 60))" 20 ||
+    fail D-OVERLAY-PLANES "the windowed client is composited: $(overlay_why)"
+overlay_pitch="$(sed -n 's/^PITCH //p' "$OVERLAY_LOG")"
+overlay_fbs | jq -e --argjson pitch "${overlay_pitch:-0}" 'any(.[]; .pitch == $pitch and .size == [400, 300])' >/dev/null ||
+    fail D-OVERLAY-PLANES "no overlay plane reads the client's 400x300 buffer of pitch $overlay_pitch: $(overlay_why)"
+[ "$(primary_pitch)" = "$composited_pitch" ] ||
+    fail D-OVERLAY-PLANES "the primary plane left the compositor's buffer: $(primary_pitch), not $composited_pitch"
+cp "$CSTATE" "$ARTIFACTS/overlay-planes.json"
+kill "$CLIENT_PID"
+wait "$CLIENT_PID" 2>/dev/null || true
+CLIENT_PID=""
+end=$(($(date +%s) + 10))
+until [ "$(overlay_fbs)" = '[]' ]; do
+    [ "$(date +%s)" -le "$end" ] ||
+        fail D-OVERLAY-PLANES "the client is gone but an overlay plane still reads a buffer: $(overlay_why)"
+    sleep 0.1
+done
+state '.overlay_planes[0].in_use | not' 5 ||
+    fail D-OVERLAY-PLANES "the client is gone but the compositor reports a plane in use: $(overlay_why)"
+pass D-OVERLAY-PLANES "a kernel overlay plane read a windowed client's own 400x300 buffers (pitch $overlay_pitch) for 60 frames and more beside the compositor's primary buffer, and none read anything before or after it"
 
 # Constraints (#1931, ADR 0015), last in this session, which ends locked:
 # D-CURSOR-STALL's stall and motion, where the input thread may not move the

@@ -44,14 +44,14 @@ on-screen-keyboard	33-on-screen-keyboard	0,534,1280,266	=	1.5
 polkit	25-polkit	380,190,520,420	=	5.0
 polkit-wrong	26-polkit-wrong	380,190,520,420	=	5.0
 keyring	27-keyring	380,190,520,420	=	6.2
-app-menu	34-dash-menu	0,560,1280,240	=	7.1
+app-menu	34-dash-menu	0,560,1280,240	=	3.0
 app-grid-page	35-app-grid-page	0,240,1280,440	=	1.7
 search-provider	36-search-provider	300,34,680,220	=	4.7
 folder	37-folder	0,32,1280,768	=	0.8
 # 28-location isn't scored: GNOME centres a question and shares the row between its buttons, as Runa does and the GTK shell doesn't.
 # 31-input-menu isn't scored: the GTK shell's rows are lower than GNOME's and its last two are bold buttons.
 tray-icon	38-tray	1180,0,100,32	=	5.0
-tray-menu	39-tray-menu	1000,32,280,240	=	12.0
+tray-menu	39-tray-menu	1000,32,280,240	=	11.5
 screenshot-area	40-screenshot-area	0,0,1280,800	=	1.0
 screenshot-window	41-screenshot-window	0,0,1280,800	=	1.0
 screenshot-record	65-record	0,0,1280,800	=	1.0
@@ -73,17 +73,16 @@ dock-floating	62-dock-floating	0,0,1280,800	=	0.6
 # The numbers themselves aren't scored: the GTK shell writes them as plain text, and Runa as GNOME does.
 days-beside-week-numbers	50-week-numbers	735,165,268,240	744,165,268,240	1.9
 own-quick-settings	51-own-quick-settings	860,32,420,140	=	4.0
-quick-settings-editor	52-quick-settings-editor	870,104,400,400	=	8.7
 window-ready	80-window-ready	370,32,540,115	=	4.0
-network-login	81-sign-in	370,32,540,115	=	3.0
-drive	82-drive	370,32,540,115	=	3.5
+network-login	81-sign-in	370,32,540,115	=	2.7
+drive	82-drive	370,32,540,115	=	3.3
 # Without the logo: GTK 4.22 enlarges it from 32 pixels.
 welcome	83-welcome	380,385,520,325	=	4.7
 font	84-font	0,0,1280,600	=	7.0
 # GTK 4.22 gives every line of text whole pixels in height too: an entry is 2 pixels higher.
 clipboard	90-clipboard	881,38,394,400	=	7.4
 # Without the first entry: GTK 4.22 lights it up as well as the one under the pointer.
-store-pages	91-store-pages	350,602,250,98	=	4.0
+store-pages	91-store-pages	350,602,250,98	=	3.7
 uninstall	92-uninstall	460,230,360,340	=	7.3
 # What wellbeing says. In the second one the compositor takes the colour out of everything.
 screen-time-limit	85-screen-time-limit	370,32,540,115	=	5.4
@@ -99,6 +98,6 @@ extension-menu	96-extension-menu	10,203,210,115	10,208,210,115	5.5
 # The scrolling layout. Only the letters differ, which GTK 4.22 gives whole pixels, and what is moved by them.
 strip-in-bar	102-strip	60,0,160,32	=	3.0
 strip-map	103-strip-map	340,36,600,140	=	0.6
-tour-offer	100-tour-offer	0,300,330,230	=	8.5
-tour-step	101-tour-step	0,300,330,230	=	9.3
+tour-offer	100-tour-offer	0,300,330,230	=	7.5
+tour-step	101-tour-step	0,300,330,230	=	8.4
 workspaces-in-a-column	104-workspaces-in-a-column	590,600,100,150	=	0.9

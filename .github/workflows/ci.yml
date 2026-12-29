@@ -542,6 +542,8 @@ jobs:
       - run: python3 scripts/tests/test_tuna_redraws.py
       # tuna-package-sleep's parsing, deltas and comparison, on fixture files.
       - run: python3 scripts/tests/test_package_sleep.py
+      # tuna-hot-patch's component selection, dry-run, overlay and restart logic.
+      - run: python3 scripts/tests/test_tuna_hot_patch.py
       # `dash -n` on every `sh` script and every file one sources: one that only
       # bash can parse stops a lane midway (dash is /bin/sh here). It also
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
@@ -641,6 +643,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_notify_settings.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
+      - run: python3 scripts/tests/test_vm_lock_smartcard_unlock.py
       # The probe for a published marlin digest that carries tunaOS's smart-card login (#3123);
       # the marlin-vm lane runs scripts/tuna-marlin-smartcard-image-proof, the gate the ledger cites.
       - run: python3 scripts/tests/test_marlin_smartcard_image.py
@@ -1847,12 +1850,15 @@ jobs:
           if cargo test --locked -p tuna-identityd --test contract -- --exact \
             the_daemon_signs_the_binding_with_the_p2panda_and_device_keys \
             a_peers_daemon_refuses_a_binding_tampered_with_on_the_server \
-            the_chosen_account_is_bound_and_survives_a_restart > "$RUNNER_TEMP/identity/test.log" 2>&1 \
-            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/identity/test.log"; then
+            the_chosen_account_is_bound_and_survives_a_restart \
+            an_apps_key_is_published_resolved_and_removed \
+            the_built_daemon_refuses_an_app_key_from_another_executable > "$RUNNER_TEMP/identity/test.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/identity/test.log"; then
             cat "$RUNNER_TEMP/identity/test.log"
             printf '%s\n' 'G-IDENTITY-DEVICE-SIGNED pass WhoAmI returns a binding signed by the p2panda key and by the published Matrix device key, and the same one after a restart' > "$RUNNER_TEMP/identity/assertions.txt"
             printf '%s\n' 'G-IDENTITY-TAMPER pass A peer reads a published binding as unverified, and gets no key once it is tampered with on the homeserver' >> "$RUNNER_TEMP/identity/assertions.txt"
             printf '%s\n' 'G-IDENTITY-ACCOUNT pass With two Matrix accounts, SetAccount binds the chosen one to the same p2panda key, a restart keeps it, and an unknown ID is refused' >> "$RUNNER_TEMP/identity/assertions.txt"
+            printf '%s\n' 'G-IDENTITY-APP-KEY pass With a test policy admitting the caller as the portal, an app key signed for the bound user and app is published, resolved by a peer and removed; a key signed for another user or app, a caller that is not the installed portal, and a profile with an app key added or dropped are refused, and ResolveIdentityKey does not accept an app key' >> "$RUNNER_TEMP/identity/assertions.txt"
           else
             cat "$RUNNER_TEMP/identity/test.log"
             exit 1
@@ -2071,6 +2077,31 @@ jobs:
           name: corner-tiling
           path: ${{ runner.temp }}/corner-tiling/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      - name: Verify rounded corners of listed apps
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+          # Without surfaceless EGL the drawing tests must fail, not skip.
+          TUNA_REQUIRE_ROUND_CORNER_GL: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/round-corners"
+          if cargo test --locked -p tuna-compositor --lib -- \
+            a_listed_apps only_floating_and_strip_windows_are_rounded \
+            round_corner_app_ids_default_and_update_live \
+            ship_schema_rounds_zen_browser_by_default > "$RUNNER_TEMP/round-corners/test.log" 2>&1 \
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/round-corners/test.log"; then
+            cat "$RUNNER_TEMP/round-corners/test.log"
+            printf '%s\n' 'G-ROUND-CORNERS pass A window of an app on round-corner-app-ids (Zen Browser by default) is drawn with clipped round corners at rest, under a tint or modal dim, at a fractional scale, and while it opens, minimizes, restores and changes size, and on a strip window the output cuts; tiled, maximized, fullscreen and unlisted windows stay square' > "$RUNNER_TEMP/round-corners/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/round-corners/test.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: round-corners
+          path: ${{ runner.temp }}/round-corners/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Mosaic (experiment) per output (#2036): the nested session has one
       # output, so real Wayland clients on synthetic outputs prove it. So
       # does the least recently used window shrinking first (#2037).
@@ -2164,9 +2195,18 @@ jobs:
             after_a_yes_the_request_stays_unfinished_and_counts_as_confirmed_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
             && grep -q '^test result: ok. 50 passed' "$RUNNER_TEMP/clouddrive/test.log" \
             && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
-            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
+            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
             && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/schedule.log" \
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/schedule.log" \
+            && cargo test --locked -p tuna-clouddrive --test sync -- --exact \
+            a_sync_of_an_unchanged_tree_asks_for_no_revision_of_any_file \
+            a_sync_of_online_only_files_asks_for_no_revision_of_any_file \
+            a_sync_of_web_only_files_asks_for_no_revision_of_any_file \
+            sync_changed_uploads_only_the_files_named_and_lists_nothing \
+            sync_changed_refuses_the_clashes_that_sync_refuses \
+            sync_changed_leaves_held_files_and_says_that_a_sync_must_deal_with_them \
+            sync_changed_reports_a_failure_and_does_nothing_while_paused > "$RUNNER_TEMP/clouddrive/requests.log" 2>&1 \
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/requests.log" \
             && cargo test --locked -p tuna-clouddrive --lib service::confirm:: > "$RUNNER_TEMP/clouddrive/confirm.log" 2>&1 \
             && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
             && cargo test --locked -p tuna-clouddrive --lib drive::outcome:: > "$RUNNER_TEMP/clouddrive/outcome.log" 2>&1 \
@@ -2197,7 +2237,7 @@ jobs:
             no_link_or_name_is_returned_stored_or_written_with_sending_on_over_the_bus \
             the_service_process_asks_no_program_that_is_not_genuine_over_the_bus > "$RUNNER_TEMP/clouddrive/share-send.log" 2>&1 \
             && grep -q '^test result: ok. 19 passed' "$RUNNER_TEMP/clouddrive/share-send.log"; then
-            cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/confirm.log" "$RUNNER_TEMP/clouddrive/outcome.log" "$RUNNER_TEMP/clouddrive/share-read.log" "$RUNNER_TEMP/clouddrive/share-send.log"
+            cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/requests.log" "$RUNNER_TEMP/clouddrive/confirm.log" "$RUNNER_TEMP/clouddrive/outcome.log" "$RUNNER_TEMP/clouddrive/share-read.log" "$RUNNER_TEMP/clouddrive/share-send.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2233,9 +2273,10 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-HELD pass ListHeld lists the held files after a sync, AcceptLocalFiles uploads them and keeps both versions of a differing one, and a refused call uploads nothing' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CLOSED-UNSYNCED pass Removing an account or switching its Files off in a stand-in for Online Accounts signals how many files of its folder are not known to be on the server, or that this cannot be told, deletes nothing, and says nothing when a drive closes for another reason' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WATCH pass A file saved or moved into a drive folder, also in a new subfolder, is uploaded to the mock remote long before the timer, but not while paused or backing off, and what a sync writes itself starts no further sync' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SYNC-REQUESTS pass A sync asks the remote for the revision of no file that is as it was listed or last synced, whether it is online-only, web-only or downloaded, a save after a long sync is uploaded within seconds and not after twenty times its duration, a sync of the files that changed lists nothing and refuses the clashes that a full sync does, and a save of a held file lists it as held at once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
-            cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/confirm.log" || true
+            cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/requests.log" "$RUNNER_TEMP/clouddrive/confirm.log" || true
             exit 1
           fi
       # The catalogue of a drive, and a content folder apart from the public
@@ -2624,6 +2665,73 @@ jobs:
             printf '%s\n' 'G-ASSIST-FRAMES pass Over loopback, frames given as bytes cross a session from host to helper intact, up to 4 MiB; an over-long one is refused from its length and ends the session; a receiver or link that stalls holds up the source instead of growing a queue, and control messages still pass; after each tried ending the stream is not drained and the helper gives out no frame; the host accepts no unidirectional stream; none is opened before the path check has passed. No screen content is read or encoded' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/frames*.log
+            exit 1
+          fi
+      # The control and input messages of that session (#1825, ADR 0030 step
+      # 1), on loopback: a library, not wired into the service, that reaches
+      # no compositor.
+      - name: Verify the attended-help control wire
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            session::tests::the_input_bounds_and_tables_are_the_adrs \
+            session::tests::an_input_message_is_encoded_within_sixteen_bytes_and_decodes_to_itself \
+            session::tests::control_messages_are_accepted_in_their_places \
+            session::tests::a_duplicate_or_wrong_direction_control_message_ends_it \
+            session::tests::the_helper_follows_the_hosts_answers_in_the_same_order \
+            session::tests::a_refusal_and_a_silent_wait_leave_the_view \
+            session::tests::no_input_stream_opens_without_a_grant_and_one_opened_after_the_end_ends_it \
+            session::tests::a_second_input_stream_in_one_grant_ends_the_session \
+            session::tests::a_second_input_stream_beside_the_first_ends_the_session \
+            session::tests::replacing_the_sink_releases_what_the_old_one_holds \
+            session::tests::a_malformed_or_over_long_input_message_ends_the_session \
+            session::tests::input_is_passed_and_a_code_outside_the_tables_is_dropped_and_counted \
+            session::tests::two_hundred_messages_a_second_are_delivered_and_the_excess_dropped \
+            session::tests::a_two_second_overrun_ends_control_and_not_the_view \
+            session::tests::no_more_than_sixty_four_keys_are_held \
+            session::tests::every_ending_of_control_releases_what_is_held \
+            session::tests::every_ending_of_the_session_releases_what_is_held \
+            session::tests::control_ending_resets_the_input_stream_and_discards_what_is_in_flight \
+            session::tests::a_helper_sends_input_to_a_host_over_the_session \
+            session::tests::more_than_twenty_messages_in_a_second_end_it \
+            input::tests::rate_limiter_prunes_the_one_second_window_and_resets_overrun > "$RUNNER_TEMP/assist/control-wire.log" 2>&1 \
+            && grep -q '^test result: ok. 21 passed' "$RUNNER_TEMP/assist/control-wire.log"; then
+            cat "$RUNNER_TEMP/assist/control-wire.log"
+            printf '%s\n' 'G-ASSIST-CONTROL-WIRE pass Over loopback, control-request and control-stop are accepted in their places and a duplicate, a wrong-direction or an unanswered message ends the session; the host takes no input stream before a grant, raises the limit by one at each, accepts one stream for each grant and ends the session for a second one, also beside the first after a grant, an end and a grant, and resets it at control-ended; an input stream opened while control is off ends the session; key, button, motion and scroll are at most 16 bytes, a code outside the tables (no power or media keys) is dropped and counted and a malformed message ends the session; 200 messages in a one-second sliding window are delivered and the excess dropped (with window pruning and the one-second overrun reset verified on Limiter::admit), a 2 second overrun ends control and not the view, and at most 64 keys are held; every ending of control or of the session releases what is held, to a sink, and so does replacing the sink; a refusal and a wait leave the view; the 20 a second cap on the control stream still ends the session. Nothing reaches a portal, libei or a compositor' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP"/assist/control-wire.log
+            exit 1
+          fi
+      # org.tunaos.Assist1 control consent and separate RemoteDesktop portal
+      # session (#1825, ADR 0030 step 2a), on a private bus with a stand-in
+      # portal: no libei/reis input or app UI yet.
+      - name: Verify the attended-help control service
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            portal::tests::remote_desktop_requires_reported_keyboard_and_pointer \
+            service::tests::control_state_machines_enforce_valid_transitions \
+            service::tests::control::only_the_session_owners_may_request_answer_and_stop_control \
+            service::tests::control::no_remote_desktop_portal_call_before_allow_and_only_devices_asked \
+            service::tests::control::control_request_before_viewing_is_refused_without_prompt_and_keeps_view \
+            service::tests::control::answer_control_false_refuses_and_keeps_view \
+            service::tests::control::control_answer_timeout_refuses_and_keeps_view \
+            service::tests::control::control_cooldown_refuses_without_prompt_until_it_passes \
+            service::tests::control::portal_refusal_on_control_sends_refused_and_keeps_view \
+            service::tests::control::stop_control_and_portal_close_end_only_remote_desktop_and_keep_view \
+            service::tests::control::control_overrun_ends_only_remote_desktop_and_keeps_view \
+            service::tests::control::every_full_session_ending_closes_both_portal_sessions > "$RUNNER_TEMP/assist/control-service.log" 2>&1 \
+            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/assist/control-service.log"; then
+            cat "$RUNNER_TEMP/assist/control-service.log"
+            printf '%s\n' 'G-ASSIST-CONTROL-SERVICE pass On a private bus with a stand-in portal and loopback, only the session owners may call RequestControl, AnswerControl and StopControl; no RemoteDesktop portal call is made before AnswerControl(true) and only CreateSession, SelectDevices(types=3, persist_mode=0) and Start are called on a separate bus connection (no SelectSources, clipboard, Notify* or ConnectToEIS); control requests before viewing, AnswerControl(false), the 60 s answer timeout, the 10 s post-answer cooldown and portal refusals all send control-refused while keeping the ScreenCast view; StopControl, helper control-stop, ControlOverrun and RemoteDesktop Session.Closed close only the RemoteDesktop session and send control-ended while keeping ScreenCast intact and allowing re-request after cooldown; full session endings close both portal sessions. No libei/reis input or app UI is wired' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/control-service.log"
             exit 1
           fi
       # The encoder of those frames (#1825, ADR 0028 step 4b-i), on test
@@ -4384,6 +4492,7 @@ jobs:
               ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_window::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
               ('text-scale', 'TUNA_REQUIRE_TEXT_SCALE=1', 'a11y_text_tests::actual_gtk_dialog_and_menu_text_follows_the_text_scale', 'TEXT-SCALE pass ', 'actual GTK shell dialogs (end-session, Run a Command, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, held files, remove folder, welcome), layout tour cards, quick settings, date menu, clipboard history and shortcuts overlay under a private 1920x1080 X11 screen, at text scale 1, 1.5 and 1 again (#351); the Run a Command dialog of the running shell is proven by G-A11Y-TEXT-SIZE'),
               ('qs-bounds', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn', 'QS-BOUNDS pass ', 'actual GTK quick-settings popover, its toggle menus and style sheet under private X11 (#3312): each button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
+              ('qs-top-row', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_top_row_fits_the_panel', 'QS-TOP-ROW pass ', 'actual GTK quick-settings popover and style sheet under private X11: the top row stays within the toggle grid at text scale 1 and 1.5 and with a long battery title; the running panel is shown by G-QS-EDIT screenshots'),
               ('dialog-bounds', 'TUNA_REQUIRE_DIALOG_BOUNDS=1', 'a11y_text_tests::actual_gtk_dialog_controls_are_reported_where_they_are_drawn', 'DIALOG-BOUNDS pass ', 'actual GTK shell modal dialogs and style sheet under a private 1920x1080 X11 screen (#3312): each button, entry and check button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('menu-bounds', 'TUNA_REQUIRE_MENU_BOUNDS=1', 'a11y_text_tests::actual_gtk_menu_controls_are_reported_where_they_are_drawn', 'MENU-BOUNDS pass ', 'actual GTK date menu, clipboard history, layout tour cards, shortcuts overlay, notification banner, tray, dwell, app and window menus, lock screen and parental shield, screenshot UI, dock previews, switchers, dash, app grid, folder dialog, input method candidates, on-screen keyboard and style sheets under a private 1920x1080 X11 screen (#3312): each button, entry, search entry, list row and message card\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('scrollbars', 'TUNA_REQUIRE_SCROLLBARS=1', 'a11y_text_tests::actual_gtk_scrollbars_follow_overlay_scrolling', 'SCROLLBARS pass ', 'actual GTK shell menus, the shortcuts card and the mount processes, end-session, held files and remove folder lists under a private 1920x1080 X11 screen with gtk-overlay-scrolling set directly (#351); no scrollbar of the running shell is captured'),
@@ -4661,6 +4770,13 @@ jobs:
           apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'
           $apt install -y --no-install-recommends xdg-dbus-proxy x11-utils x11-apps scrot ffmpeg libpam-wrapper gnome-settings-daemon-common
           scripts/tuna-gtk-shell-proof --share-prompt-isolation-only --artifacts orca-speech-artifacts/share-prompt-isolation
+      - name: Prove Read Aloud speaks the selection
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          shellcheck -x scripts/tuna-read-aloud-proof
+          cargo build --locked -p tuna-read-aloud
+          scripts/tuna-read-aloud-proof target/debug/tuna-read-aloud orca-speech-artifacts/read-aloud
       - if: always()
         run: scripts/ci-prepare-artifacts orca-speech-artifacts
       - uses: actions/upload-artifact@v7.0.2
@@ -5744,6 +5860,25 @@ jobs:
             -t localhost/marlin-tuna-vm:ci .
           printf '%s\n' sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
+      - name: Install host smartcard NSS tools and libcacard
+        if: matrix.profile == 'smartcard-unlock'
+        run: scripts/ci-apt-get install -y --no-install-recommends libnss3-tools libcacard0 openssl
+      - name: Build the smart-card unlock VM fixture on pinned marlin:tuna-testing
+        if: matrix.profile == 'smartcard-unlock'
+        run: |
+          shopt -s nullglob
+          packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
+          test "${#packages[@]}" -eq 1
+          cp "${packages[0]}" ./tuna.pkg.tar.zst
+          sudo podman build --platform linux/amd64 -f packaging/marlin/vm-lane/Containerfile.smartcard \
+            --build-arg TUNA_PKG=tuna.pkg.tar.zst \
+            --build-arg "TUNA_PKG_SHA256=$(sha256sum tuna.pkg.tar.zst | cut -d' ' -f1)" \
+            -t localhost/marlin-tuna-vm:ci .
+          sudo podman build -f packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor \
+            -t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci .
+          sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci
+          printf '%s\n' sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd > /mnt/vm/base-digest
+          sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
         id: build-fixture
         if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
@@ -5768,6 +5903,16 @@ jobs:
             sudo podman build -f packaging/marlin/vm-lane/Containerfile.lifecycle \
               -t localhost/marlin-tuna-vm-lifecycle:ci .
             sudo podman tag localhost/marlin-tuna-vm-lifecycle:ci localhost/marlin-tuna-vm:ci
+          fi
+          if [[ "$MATRIX_PROFILE" == autotz ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.autotz \
+              -t localhost/marlin-tuna-vm-autotz:ci .
+            sudo podman tag localhost/marlin-tuna-vm-autotz:ci localhost/marlin-tuna-vm:ci
+          fi
+          if [[ "$MATRIX_PROFILE" == suite-search ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.suite-search \
+              -t localhost/marlin-tuna-vm-suite-search:ci .
+            sudo podman tag localhost/marlin-tuna-vm-suite-search:ci localhost/marlin-tuna-vm:ci
           fi
           if [[ "$MATRIX_PROFILE" == colour ]]; then
             sudo podman build -f packaging/marlin/vm-lane/Containerfile.colour \
@@ -5966,6 +6111,15 @@ jobs:
           --meta "base_image=ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)"
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
+      - name: Prove smart-card lock-screen unlock with real sssd and emulated card
+        if: matrix.profile == 'smartcard-unlock'
+        run: >-
+          scripts/tuna-vm-lane --profile smartcard-unlock --require-kvm --boots 1
+          --disk /mnt/vm/disk.raw --out vm-lane-artifacts
+          --meta "base_image=ghcr.io/tuna-os/marlin@$(cat /mnt/vm/base-digest)"
+          --meta "test_image_id=$(cat /mnt/vm/image-id)"
+          --meta "tuna_package=$(basename arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)"
+          --meta "commit=$GITHUB_SHA"
       - name: Observe the actual paired native switcher member
         if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         env:
@@ -6039,6 +6193,8 @@ jobs:
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
       # V-WORKSPACES-SETTINGS: GNOME Settings' Multitasking page worked by keys,
       # V-MULTITASKING-SETTINGS-APPS-EDGES: its App Switching and Window Resize,
+      # V-SETTINGS-APPS: GNOME Settings' Apps page listing native and Flatpak
+      # apps and toggling Run in Background and Notifications in PermissionStore,
       # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
       # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
       # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);
@@ -6141,6 +6297,14 @@ jobs:
         include:
           - report: settings-printer-add
             gate: V-SETTINGS-PRINTER-ADD
+          - report: settings-updates
+            gate: V-SETTINGS-UPDATES
+          - report: settings-sharing
+            gate: V-SETTINGS-SHARING
+          - report: settings-online-accounts
+            gate: V-SETTINGS-ONLINE-ACCOUNTS
+          - report: settings-bluetooth
+            gate: V-SETTINGS-BLUETOOTH
     steps:
       # marlin-vm can fail before it uploads its artifact; the report step
       # then says that the result file is missing.
@@ -6584,6 +6748,10 @@ jobs:
           path: ledger-in/corner-tiling
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: round-corners
+          path: ledger-in/round-corners
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: mosaic-outputs
           path: ledger-in/mosaic-outputs
       - uses: actions/download-artifact@v8.0.2
@@ -6672,6 +6840,10 @@ jobs:
           path: ledger-in/marlin-vm-autotz
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: marlin-vm-smartcard
+          path: ledger-in/marlin-vm-smartcard
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: native-explicit-sync
           path: ledger-in/native-explicit-sync
       - uses: actions/download-artifact@v8.0.2
@@ -6720,6 +6892,7 @@ jobs:
             --assertions ledger-in/installed/controls/assertions.txt \
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
             --assertions ledger-in/corner-tiling/assertions.txt \
+            --assertions ledger-in/round-corners/assertions.txt \
             --assertions ledger-in/mosaic-outputs/assertions.txt \
             --assertions ledger-in/clouddrive/assertions.txt \
             --assertions ledger-in/clouddrive-mount/assertions.txt \
@@ -6796,6 +6969,7 @@ jobs:
             --assertions ledger-in/gtk-shell/keyring-dialog-entries/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-bounds/assertions.txt \
+            --assertions ledger-in/gtk-shell/qs-top-row/assertions.txt \
             --assertions ledger-in/gtk-shell/dialog-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/menu-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/greeter-bounds/assertions.txt \
@@ -6810,6 +6984,7 @@ jobs:
             --assertions ledger-in/orca-speech/assertions.txt \
             --assertions ledger-in/orca-speech/greeter/assertions.txt \
             --assertions ledger-in/orca-speech/initial-setup/assertions.txt \
+            --assertions ledger-in/orca-speech/read-aloud/assertions.txt \
             --assertions ledger-in/orca-speech/share-prompt-isolation/assertions.txt \
             --assertions ledger-in/drm-smoke/assertions.txt \
             --assertions ledger-in/hotplug/assertions.txt \
@@ -6825,6 +7000,7 @@ jobs:
             --assertions ledger-in/native-colour/colour/native-colour-capture/assertions.txt \
             --assertions ledger-in/marlin-vm-integration/app-integration/assertions.txt \
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
+            --assertions ledger-in/marlin-vm-smartcard/assertions.txt \
             --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \

@@ -32,7 +32,6 @@
 #   (Tuna's Super+? keyboard shortcuts overlay, live bindings) only.
 #   --welcome-only runs panel readiness, G-WELCOME-DIALOG, G-WELCOME-ONCE,
 #   G-WELCOME-TOUR, G-TUNA-TOUR, G-WELCOME-OFFERS, G-WELCOME-NO-TOUR,
-#   G-WELCOME-LATE-AGENT,
 #   G-SHELL-RESTART-IN-PLACE and G-SHELL-STABLE only (#1196, #3057).
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
 #   route gates (G-PANEL-MENU-KEYS, G-CTRL-ALT-TAB, G-APP-GRID-HOME-END,
@@ -50,6 +49,8 @@
 #   G-DATEMENU-OVER-OVERVIEW and G-SHELL-STABLE only.
 #   --qs-dim-only runs panel readiness, G-QS-DIM-ALL (an open toggle menu
 #   dims every quick-settings toggle) and G-SHELL-STABLE only.
+#   --qs-edit-only runs panel readiness, G-QS-EDIT (quick settings edited
+#   by dragging) and G-SHELL-STABLE only.
 #   --wallpaper-only runs panel readiness, G-WALLPAPER-GNOME-XML (Bluefin's
 #   GNOME XML slideshows and large JPEG XL/SVG/PNG/JPEG/WebP wallpapers paint),
 #   G-WALLPAPER-COLORS (the background colours and shading paint) and
@@ -217,9 +218,9 @@
 #   G-QS-DIM-ALL an open toggle menu dims every quick-settings toggle,
 #               the Printers tile included (quickSettings.js _setDimmed)
 #   G-QS-OPEN   clicking the system indicators opens quick settings
-#   G-QS-EDIT   the opt-in Quick Settings editor (#1645) is absent by
-#               default; it hides, restores and reorders toggles, and the
-#               grid follows the saved layout
+#   G-QS-EDIT   opt-in Quick Settings editing (#1645) is off by default
+#               with no Edit button; on, a dragged toggle reorders the grid,
+#               the hidden tray hides it and gives it back, Escape cancels
 #   G-QS-EDIT-RESTART the saved order and hidden toggle survive a shell
 #               restart (source builds only: the installed run keeps its
 #               original shell)
@@ -279,6 +280,12 @@
 #                  128/255 over 125 ms ease-out-quad and restores it
 #                  ease-in-quad (frozen proof clock; Reduced Motion
 #                  keeps fade, off is instant)
+#   G-OV-DRAG-REVERT-HOVER hovering another preview during a 750 ms drag
+#                  revert suppresses hover through 749 ms and restores
+#                  the hovered preview after the 750 ms revert completes
+#                  with its 200 ms overlay fade and chrome travel
+#                  (cstate-polled on the frozen proof clock; Full and
+#                  Reduced Motion)
 #   G-PANEL-TRANSITION the top panel fades between #000000 and
 #                  transparent over 250 ms ease-out-quad on overview
 #                  open/close (frozen proof clock, pixel-checked; Reduced
@@ -967,6 +974,10 @@
 #   G-EDGE-RESISTANCE a header drag holds at the screen edge for 32 px,
 #               a keyboard move (Alt+F7) stops on it, and Shift snaps a
 #               drag flush to an edge (#1192, P-WM-12)
+#   G-SEARCH-NO-RESULTS a query that finds nothing says No results.; a
+#                      result or a cleared query takes it away
+#   G-SYSTEM-ACTIONS-SEARCH typing screenshot in the overview lists Take a
+#                    Screenshot; Return on it opens the screenshot UI
 #   G-TILE-PREVIEW dragging a window to the left edge shows GNOME's tile
 #               preview over the left half; dragging back drops it
 #   G-ACCENT-COLOR accent-color recolours the held tile preview live, and
@@ -1117,6 +1128,8 @@
 #                    Window Layout menu through all 5 steps (#2015)
 #   G-SCROLL-TOUR-POINTER the pointer alone takes the Scrolling tour from
 #                    the Window Layout menu through all 12 steps (#2015)
+#   G-TOUR-SEARCH typing scrolling tour in the overview lists that tour; Return
+#                    starts it
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
@@ -1141,6 +1154,10 @@
 #   G-SCROLL-WS-VERTICAL Ctrl+Alt+Down and Up switch workspace in scroll
 #                    mode only, with the switcher popup a column, and a
 #                    layout switch re-arranges an open overview (#2004)
+#   G-SCROLL-OVERVIEW-ORDER in scroll mode's open overview the previews
+#                    keep the strip's left-to-right order, and a wheel
+#                    steps the workspace column one workspace without
+#                    moving a window (#3513)
 #   G-SCROLL-OVERVIEW-SWIPE in scroll mode's open overview a three-finger
 #                    up or down swipe moves the workspace column with the
 #                    fingers; four fingers down close the overview (#2004)
@@ -1159,6 +1176,10 @@
 #                    vertical switches workspaces, sliding vertically
 #                    300 units each (#1669); four fingers still open the
 #                    overview (#1648)
+#   G-SCROLL-SWIPE-SPRING vertical workspace swipe releases on the
+#                    workspace-switch-animation spring from finger
+#                    velocity and keeps GNOME's release under easing
+#                    (#3540)
 #   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
 #                    sideways swipes, or none, live (#2028); the other
 #                    sideways swipes, the default's four-finger one among
@@ -1263,6 +1284,7 @@ SHORTCUTS_OVERLAY_ONLY=0
 X11_FRAMES_ONLY=0
 DATEMENU_ONLY=0
 QS_DIM_ONLY=0
+QS_EDIT_ONLY=0
 WALLPAPER_ONLY=0
 SEARCH_LEAK_ONLY=0
 SEARCH_KEYNAV_ONLY=0
@@ -1338,6 +1360,7 @@ while [ $# -gt 0 ]; do
         --wallpaper-only) WALLPAPER_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --datemenu-only) DATEMENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --qs-dim-only) QS_DIM_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --qs-edit-only) QS_EDIT_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --search-leak-only) SEARCH_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --search-keynav-only) SEARCH_KEYNAV_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1612,6 +1635,7 @@ CD_STUB_PID=""
 INHIBITOR_PID=""
 SCROLL_PROBE_PID=""
 SIZES_PIDS=""
+SCROLL_ORDER_PIDS=""
 SET_FONTS_PID=""
 HOT_CORNER_PID=""
 OCCLUSION_PIDS=""
@@ -1650,6 +1674,7 @@ cleanup() {
     fi
     if [ -n "$SCROLL_PROBE_PID" ]; then kill "$SCROLL_PROBE_PID" 2>/dev/null || true; fi
     for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
+    for order_pid in $SCROLL_ORDER_PIDS; do kill "$order_pid" 2>/dev/null || true; done
     if [ -n "$SET_FONTS_PID" ]; then kill "$SET_FONTS_PID" 2>/dev/null || true; fi
     if [ -n "$HOT_CORNER_PID" ]; then kill "$HOT_CORNER_PID" 2>/dev/null || true; fi
     if [ -n "$A11Y_INPUT_PID" ]; then kill "$A11Y_INPUT_PID" 2>/dev/null || true; fi
@@ -2062,6 +2087,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-resize-border-proof.sh"
 . "$ROOT/scripts/lib/tuna-datemenu-proof.sh"
 . "$ROOT/scripts/lib/tuna-qs-dim-proof.sh"
+. "$ROOT/scripts/lib/tuna-qs-edit-proof.sh"
 . "$ROOT/scripts/lib/tuna-search-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-search-keynav-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
@@ -2535,8 +2561,8 @@ tuna_gsettings_reset org.gnome.desktop.calendar show-weekdate
 tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-enabled false
 # GNOME's welcome dialog (#1196) opens on a fresh session; every other
 # slice starts as if it had been shown, and --welcome-only starts fresh
-# with everything it offers (#3057) installed, as stubs that record their
-# launch: gnome-tour, Settings, Agents, omp and flatpak.
+# with what Initial Setup offers instead (#3057) installed, as stubs that
+# record their launch: gnome-tour, Settings, Agents, omp and flatpak.
 if [ "$WELCOME_ONLY" = 1 ]; then
     tour_share="$ARTIFACTS/tour-share"
     mkdir -p "$tour_share/applications"
@@ -2572,20 +2598,11 @@ DESKTOP
 case "$stub \$*" in flatpak\ *org.tunaos.Agents* | gnome-control-center\ * | omp\ *) ;; *) exit 0 ;; esac
 echo "\$*" >>"$ARTIFACTS/$stub-launched"
 STUB
-        # Settings opens a real window, for the click that has to reach it.
-        if [ "$stub" = gnome-control-center ]; then
-            cat >>"$tour_share/bin/$stub" <<STUB
-echo \$\$ >"$ARTIFACTS/settings-window.pid"
-TUNA_TEST_APP_ID=tuna-welcome-settings TUNA_TEST_CLICK_LOG="$ARTIFACTS/settings-clicks" \\
-    exec "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Settings Stub"
-STUB
-        fi
         chmod +x "$tour_share/bin/$stub"
     done
     PATH="$tour_share/bin:$PATH"
     export PATH
     tuna_gsettings_reset org.tuna.shell default-agent
-    tuna_gsettings_reset org.tuna.shell agent-offer-pending
     XDG_DATA_DIRS="$tour_share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export XDG_DATA_DIRS
     tuna_gsettings_reset org.gnome.shell welcome-dialog-last-shown-version
@@ -6456,6 +6473,20 @@ if [ "$QS_DIM_ONLY" = 1 ]; then
     # The startup cover must be gone before frames are read.
     sleep 3
     qs_dim_all_gate
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$QS_EDIT_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "quick settings desktop ready" ||
+        fail G-QS-EDIT "desktop never became ready"
+    sleep 3
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    cstate '[.layers[].popups[]?] | length == 1' "quick settings open" ||
+        fail G-QS-EDIT "the system indicators opened no menu"
+    sleep 1
+    qs_editor_proof
+    xdotool key Escape
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

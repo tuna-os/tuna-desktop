@@ -2738,14 +2738,14 @@ position_bar_shows() {
     cstate ".strip_view_position | .columns >= 2 and ($2)" "strip position at its $1" ||
         fail G-SCROLL-POSITION "the reported strip position is not at its $1: $(jq -c .strip_view_position "$CSTATE")"
     snapshot_state "$CSTATE" "$ARTIFACTS/scroll-position-$1.json"
-    position_name="$(jq -r '.strip_view_position | def percent: (. + 5) / 10 | floor;
-        "Column \(.focused + 1) of \(.columns), showing \(.start | percent)–\(.end | percent)% of the strip"' "$ARTIFACTS/scroll-position-$1.json")"
+    position_pattern="$(jq -r '.strip_view_position | "^Workspace [0-9]+ of [0-9]+, column \(.focused + 1) of \(.columns)$"' "$ARTIFACTS/scroll-position-$1.json")"
     a11y_until "$ARTIFACTS/a11y-scroll-position-$1.json" \
-        "any(.[]; .showing and .name == \"$position_name\" and .bounds[2] > 0)" ||
-        fail G-SCROLL-POSITION "the top bar does not show \"$position_name\""
+        "any(.[]; .showing and (.name | test(\"$position_pattern\")) and .bounds[2] > 0)" ||
+        fail G-SCROLL-POSITION "the top bar does not show a workspace indicator matching $position_pattern"
+    # The first workspace's row: the rows are centred in the indicator.
     read -r position_left position_right position_y <<EOF
-$(jq -r --arg name "$position_name" '[.[] | select(.showing and .name == $name)][0].bounds |
-    "\(.[0] + 4 | floor) \(.[0] + .[2] - 5 | floor) \(.[1] + .[3] / 2 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
+$(jq -r --arg re "$position_pattern" '[.[] | select(.showing and (.name | test($re)))][0].bounds |
+    "\(.[0] + 4 | floor) \(.[0] + .[2] - 5 | floor) \(.[1] + .[3] / 2 - 3 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
 EOF
     position_png="$ARTIFACTS/24l-scroll-position-$1.png"
     scrot -o "$position_png" >/dev/null
@@ -2790,7 +2790,7 @@ full_column_from_end() {
 }
 full_column_from_end ||
     fail G-SCROLL-POSITION "focus did not return to column $full_column"
-pass G-SCROLL-POSITION "the top bar's position bar names the focused column and the visible range of a multi-column strip, draws the part in view, and follows both from one end to the other"
+pass G-SCROLL-POSITION "the top bar's workspace indicator names the workspace and the focused column of a multi-column strip, draws the part in view in its row, and follows both from one end to the other"
 # The wheel over the top bar (#2010, PaperWM): down focuses a column to the
 # right and up one to the left, with no key held. As in G-SCROLL-WHEEL one
 # nested click may be several detents, so this checks the direction in strip
@@ -2820,6 +2820,43 @@ for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
 full_column_from_end ||
     fail G-SCROLL-PANEL-WHEEL "focus did not return to column $full_column"
 pass G-SCROLL-PANEL-WHEEL "a wheel over the top bar focuses a column to the right (down, $swipe_first to $panel_wheel_right) and one to the left (up), and the view follows"
+# The workspace indicator is a scrollbar for the strip: dragging its thumb
+# moves the view with the pointer and leaves focus alone, letting go settles on
+# a column and focuses one shown there, and Escape during a drag gives the view
+# back. The thumb is in the first row, at the strip's start.
+for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+position_bar_shows start '.focused == 0 and .start == 0 and .end < 1000'
+thumb_x="$(jq -r --argjson left "$position_left" '.strip_view_position | $left - 4 + ((.start + .end) / 2000 * 40 | floor)' "$ARTIFACTS/scroll-position-start.json")"
+scrollbar_drag() {
+    xdotool mousemove --window "$WID" "$thumb_x" "$position_y"
+    sleep 0.3
+    xdotool mousedown 1
+    sleep 0.3
+    for step in 4 8 12 16; do
+        xdotool mousemove --window "$WID" $((thumb_x + step)) "$position_y"
+        sleep 0.15
+    done
+}
+scrollbar_drag
+cstate ".strip_offset > 0 and .focused == 0 and .strip_view == .strip_offset" "the view follows the dragged thumb" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "dragging the thumb did not move the view with the pointer: $(jq -c '[.focused, .strip_offset, .strip_view]' "$CSTATE")"
+xdotool key Escape
+sleep 0.5
+xdotool mouseup 1
+cstate ".strip_offset == 0 and .focused == 0" "escape gives the view back" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "Escape during the drag did not give the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+scrollbar_drag
+xdotool mouseup 1
+cstate ".focused != 0 and .strip_offset > 0 and (.strip_view == .strip_offset)" "letting go settles on a column" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "letting go of the thumb did not focus a column: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+strip_whole "scrollbar-focused column whole" || fail G-SCROLL-STRIP-SCROLLBAR "the column the thumb settled on is not whole"
+xdotool mousemove --window "$WID" $((position_left + 1)) "$position_y"
+sleep 0.2
+xdotool click 1
+cstate ".focused == 0 and .strip_offset == 0" "a click on the track jumps there" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "a click on the track's start did not bring the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH - 10)) 400
+pass G-SCROLL-STRIP-SCROLLBAR "dragging the workspace indicator's thumb scrolls the view with the pointer, Escape gives it back, letting go focuses the column it settles on, and a click on the track jumps there"
 # PaperWM's minimap (#2010): while Super is held in a strip navigation a pill
 # under the top bar shows the strip's columns. A failure lets Super go first.
 minimap_fail() {
@@ -2899,6 +2936,8 @@ strip_swipe begin 0 0 41000
 strip_swipe update 0 -150 41010
 cstate ".workspace_slide.in_flight | .following and .axis == \"vertical\" and .target_dx == 0 and .target_dy != 0 and $swipe_half_way" "three fingers half way up" ||
     fail G-SCROLL-SWIPE "150 units up did not hold the vertical slide half way: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+cstate '.focus_indicator == "paperwm" and .selection_rect[1] < .focused_rect[1] - 100 and .selection_rect[0] == .focused_rect[0]' "selection slides with its workspace" ||
+    fail G-SCROLL-SWIPE "the PaperWM selection stayed behind the sliding workspace: $(jq -c '{selection_rect, focused_rect}' "$CSTATE")"
 strip_swipe update 0 -90 41020
 strip_swipe end 0 0 41600
 cstate ".active_workspace != $swipe_ws and .session_mode == \"scroll\" and (.overview_open | not)" "three fingers up" ||
@@ -2919,12 +2958,48 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
     fail G-SCROLL-SWIPE "a four-finger up swipe did not open the overview in scroll mode"
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
-pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically, 300 units each; four fingers open the overview"
+pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically, 300 units each, the selection sliding with its workspace; four fingers open the overview"
+# Vertical workspace swipe release on workspace-switch-animation (#3540):
+# with 'spring', the release runs on the spring at the finger velocity
+# rather than GNOME's 100-400 ms ease; 'easing' keeps GNOME's release.
+cstate ".focused == $full_column and .workspace_slide.in_flight == null" "ready for vertical swipe spring check" ||
+    fail G-SCROLL-SWIPE-SPRING "session did not settle before checking vertical swipe spring"
+# The default is a spring too: pass through 'off' so the wait below sees the
+# stiffness-500 value and not the default.
+tuna_gsettings_set org.tuna.shell.strip workspace-switch-animation 'off'
+cstate '.workspace_slide.switch_animation == "off"' "compositor applied off switch animation" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation off"
+tuna_gsettings_set org.tuna.shell.strip workspace-switch-animation 'spring damping-ratio=1.0 stiffness=500 epsilon=0.0001'
+cstate '.workspace_slide.switch_animation == "spring"' "compositor applied spring switch animation" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation spring"
+spring_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
+strip_swipe begin 0 0 43700
+strip_swipe update 0 -150 43710
+strip_swipe update 0 -90 43730
+strip_swipe end 0 0 43730
+cstate ".active_workspace != $swipe_ws and .workspace_slide.in_flight == null and .workspace_slide.history != $spring_history" "vertical swipe spring settled" ||
+    fail G-SCROLL-SWIPE-SPRING "the vertical swipe did not settle under spring: $(jq -c '.workspace_slide' "$CSTATE")"
+jq -e ".workspace_slide.history[-1] | .gesture and .motion == \"slide\" and .to != $swipe_ws and .velocity == 12 and .duration_ms == 516" "$CSTATE" >/dev/null ||
+    fail G-SCROLL-SWIPE-SPRING "vertical swipe under spring did not release with spring settle time 516 ms (got $(jq -c '.workspace_slide.history[-1]' "$CSTATE"))"
+tuna_gsettings_set org.tuna.shell.strip workspace-switch-animation 'easing'
+cstate '.workspace_slide.switch_animation == "easing"' "compositor applied easing switch animation" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation easing"
+easing_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
+strip_swipe begin 0 0 43800
+strip_swipe update 0 150 43810
+strip_swipe update 0 90 43830
+strip_swipe end 0 0 43830
+cstate ".active_workspace == $swipe_ws and .workspace_slide.in_flight == null and .workspace_slide.history != $easing_history" "vertical swipe easing settled" ||
+    fail G-SCROLL-SWIPE-SPRING "the vertical swipe did not settle back under easing: $(jq -c '.workspace_slide' "$CSTATE")"
+jq -e ".workspace_slide.history[-1] | .gesture and .motion == \"slide\" and .to == $swipe_ws and .velocity == -12 and .duration_ms == 100" "$CSTATE" >/dev/null ||
+    fail G-SCROLL-SWIPE-SPRING "vertical swipe under easing did not keep GNOME's 100 ms release (got $(jq -c '.workspace_slide.history[-1]' "$CSTATE"))"
+tuna_gsettings_reset org.tuna.shell.strip workspace-switch-animation
+cstate '.workspace_slide.switch_animation == "spring"' "the default switch animation is a spring" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "workspace-switch-animation does not default to a spring"
+pass G-SCROLL-SWIPE-SPRING "vertical three-finger swipe releases on the workspace-switch-animation spring from finger velocity (516 ms at stiffness 500), keeps GNOME's 100 ms release under easing, and the key defaults to a spring"
 # strip-swipe-fingers (#2028): the sideways swipe that scrolls the strip.
-# With any other count, or 'disabled', GNOME's workspace tracker takes the
-# swipe and the strip stays where it is. That swipe slides sideways, GNOME's
-# 400 units a workspace: 200 hold it half way. Brought back under half way,
-# held still and lifted, it returns to the same workspace.
+# With any other count, or 'disabled', the swipe moves nothing: workspaces
+# are stacked vertically in scroll mode, so no sideways swipe slides them.
 strip_fingers_start() {
     tuna_gsettings_set org.tuna.shell.strip strip-swipe-fingers "$1"
     cstate ".strip_swipe_fingers == $2" "strip-swipe-fingers $1" 10 ||
@@ -2937,8 +3012,8 @@ strip_fingers_start() {
 strip_fingers_still() {
     strip_swipe begin 0 0 "$3" "$2"
     strip_swipe update -200 0 "$(($3 + 10))"
-    cstate ".workspace_slide.in_flight | .following and .axis == \"horizontal\" and .target_dx != 0 and .target_dy == 0 and $swipe_half_way" "$2 fingers half way with $1" ||
-        fail G-SCROLL-SWIPE-FINGERS "200 units sideways with $2 fingers did not hold a sideways slide half way with strip-swipe-fingers $1: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+    cstate ".workspace_slide.in_flight == null" "$2 fingers slide no workspace with $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "200 units sideways with $2 fingers slid workspaces with strip-swipe-fingers $1: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
     cstate ".touchpad_swipe.active and .touchpad_swipe.fingers == $2 and .touchpad_swipe.orientation == \"horizontal\" and (.strip_swipe | not) and .strip_offset == 0 and .strip_view == 0" "$2 fingers leave the strip with $1" ||
         fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe scrolled the strip with strip-swipe-fingers $1"
     strip_swipe update 50 0 "$(($3 + 20))"
@@ -2962,7 +3037,7 @@ strip_fingers_still disabled 4 47000
 tuna_gsettings_reset org.tuna.shell.strip strip-swipe-fingers
 cstate '.strip_swipe_fingers == 3' "strip-swipe-fingers default" 10 ||
     fail G-SCROLL-SWIPE-FINGERS "the compositor did not follow the strip-swipe-fingers reset"
-# By default a four-finger sideways swipe is the workspace swipe.
+# By default a four-finger sideways swipe moves nothing, as in niri.
 strip_fingers_still default 4 47300
 strip_swipe begin 0 0 48000
 strip_swipe update -150 0 48010
@@ -2971,7 +3046,7 @@ strip_swipe end 0 0 48020
 cstate "(.strip_swipe | not) and .focused == $full_column and .strip_offset > 0" "default flick" ||
     fail G-SCROLL-SWIPE-FINGERS "three fingers did not scroll the strip after strip-swipe-fingers was reset"
 strip_whole "column whole after the finger settings" || fail G-SCROLL-SWIPE-FINGERS "the swipe-focused column is not whole"
-pass G-SCROLL-SWIPE-FINGERS "strip-swipe-fingers four scrolls the strip with four fingers and not three, disabled with neither, live; the default is three; the other sideways swipes slide sideways, 400 units a workspace"
+pass G-SCROLL-SWIPE-FINGERS "strip-swipe-fingers four scrolls the strip with four fingers and not three, disabled with neither, live; the default is three; the other sideways swipes move nothing"
 # strip-swipe-sensitivity and strip-swipe-friction (#2028). The first
 # column takes the full width meanwhile, so it alone is whole at the
 # strip's start, and the strip is long enough for the longest held swipe.
@@ -3489,6 +3564,89 @@ restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the new workspace (now $(column_order))"
 pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, Super+Shift+Alt+Right moves one window, and once bound focus-workspace-previous toggles between two workspaces, a numbered move-column-to-workspace takes the focused column there and move-column-to-new-workspace-below gives it a new one"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
+# The overview of scroll mode keeps the strip's order: its previews read
+# left to right, top to bottom, as the columns do, and a wheel over the
+# empty card steps the workspace column one workspace without moving a
+# window (#3513).
+cstate '.active_workspace != null and (.overview_open | not) and .session_mode == "scroll"' "scroll overview order start" ||
+    fail G-SCROLL-OVERVIEW-ORDER "the overview was open before the order check"
+scroll_order_ws="$(jq .active_workspace "$CSTATE")"
+scroll_order_next=$((scroll_order_ws + 1))
+scroll_order_count="$(jq '.windows | length' "$CSTATE")"
+scroll_order_cols_before="$(column_order)"
+# Open two temporary columns so the spread must wrap into at least two
+# rows, and move the newest one to the front so strip order differs from
+# window-id order.
+SCROLL_ORDER_PIDS=""
+for order_n in 1 2; do
+    WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_APP_ID="tuna-test-overview-order-$order_n" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Overview Order $order_n" '#2ec27e' >"$ARTIFACTS/scroll-overview-order-$order_n.log" 2>&1 &
+    SCROLL_ORDER_PIDS="$SCROLL_ORDER_PIDS $!"
+    cstate "(.windows | length) == $((scroll_order_count + order_n)) and .focused_app_id == \"tuna-test-overview-order-$order_n\"" "overview order column $order_n" ||
+        fail G-SCROLL-OVERVIEW-ORDER "column $order_n for the overview order check did not map"
+done
+order_moved="$(jq .focused "$CSTATE")"
+xdotool key super+ctrl+Home
+cstate ".focused == $order_moved and ${COLUMN_ORDER}[0] == $order_moved and (.strip_animating | not)" "overview order column moved first" ||
+    fail G-SCROLL-OVERVIEW-ORDER "Super+Ctrl+Home did not move column $order_moved to the first place"
+# The strip's order on the active workspace, and the previews' reading
+# order (rows by their bottom edge, which GNOME's spread aligns across
+# two or more rows).
+scroll_order_strip='[.windows[] | select(.workspace == '"$scroll_order_ws"')] | sort_by(.rect[0], .rect[1]) | map(.id)'
+scroll_order_rows='.previews | map({id, b: (.rect[1] + .rect[3]), x: .rect[0]}) | sort_by(.b)
+    | reduce .[] as $p ([]; if length > 0 and ($p.b - .[-1][-1].b) <= 2 then .[-1] += [$p] else . + [[$p]] end)'
+scroll_order_previews="$scroll_order_rows | map(sort_by(.x)) | flatten | map(.id)"
+scroll_order_windows='[.windows[] | [.id, .workspace, .rect]] | sort'
+scroll_order_settled='(.overview_motion.scroll | . == null or ((.held | not) and .position == .to))'
+xdotool mousemove --window "$WID" $((WIDTH - 10)) 400
+xdotool key Super_L
+cstate ".overview_open and .overview_progress == 1 and .session_mode == \"scroll\" and .active_workspace == $scroll_order_ws and
+    (.previews | length) >= 2 and $scroll_order_settled and .overview_motion.morph == null" "scroll overview order" ||
+    fail G-SCROLL-OVERVIEW-ORDER "the scroll-mode overview did not open with two or more previews"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order.json"
+jq -e "($scroll_order_rows | length) >= 2" "$ARTIFACTS/scroll-overview-order.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the spread did not wrap into two or more preview rows: $(jq -c "$scroll_order_rows" "$ARTIFACTS/scroll-overview-order.json")"
+jq -e "($scroll_order_strip) != ($scroll_order_strip | sort)" "$ARTIFACTS/scroll-overview-order.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the strip order already matched window-id order: $(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json")"
+[ "$(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order.json")" = "$(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json")" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "the previews do not follow the strip's order: strip $(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json"), previews $(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order.json")"
+scroll_order_before="$(jq -c "$scroll_order_windows" "$ARTIFACTS/scroll-overview-order.json")"
+# A point on the active card that no preview covers.
+scroll_order_point="$(jq -r '(.workspace_cards[] | select(.active) | .rect) as $c | .previews as $p
+    | [range(0; 9) as $i | range(0; 9) as $j | [($c[0] + 8 + ($c[2] - 16) * $i / 8 | floor), ($c[1] + 8 + ($c[3] - 16) * $j / 8 | floor)]]
+    | map(select(. as $pt | $p | all(.rect as $r | ($pt[0] >= $r[0] and $pt[0] < $r[0] + $r[2] and $pt[1] >= $r[1] and $pt[1] < $r[1] + $r[3]) | not)))
+    | (.[0] // empty) | "\(.[0]) \(.[1])"' "$ARTIFACTS/scroll-overview-order.json")"
+[ -n "$scroll_order_point" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "no empty spot on the active card to scroll over"
+scroll_order_x=${scroll_order_point%% *}
+scroll_order_y=${scroll_order_point##* }
+xdotool mousemove --window "$WID" "$scroll_order_x" "$scroll_order_y"
+sleep 0.3
+xdotool click 5
+cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_next and
+    $scroll_order_settled and .overview_motion.morph == null and
+    ($scroll_order_windows) == $scroll_order_before" "scroll overview wheel down" ||
+    fail G-SCROLL-OVERVIEW-ORDER "a wheel step down did not move the column one workspace and leave the windows alone: $(jq -c "{active_workspace, scroll: .overview_motion.scroll, morph: .overview_motion.morph}" "$CSTATE")"
+# Clear WheelSteps::COOLDOWN_MS (150 ms) and any duplicate X11 detent before stepping back up.
+sleep 0.5
+xdotool click 4
+cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_ws and
+    $scroll_order_settled and .overview_motion.morph == null and
+    ($scroll_order_windows) == $scroll_order_before" "scroll overview wheel up" ||
+    fail G-SCROLL-OVERVIEW-ORDER "a wheel step up did not return the column to the workspace and leave the windows alone: $(jq -c "{active_workspace, scroll: .overview_motion.scroll, morph: .overview_motion.morph}" "$CSTATE")"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order-after.json"
+jq -e "($scroll_order_rows | length) >= 2" "$ARTIFACTS/scroll-overview-order-after.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the spread no longer had two or more preview rows after the wheel steps: $(jq -c "$scroll_order_rows" "$ARTIFACTS/scroll-overview-order-after.json")"
+[ "$(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order-after.json")" = "$(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order-after.json")" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "the previews lost the strip's order after the wheel steps: strip $(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order-after.json"), previews $(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order-after.json")"
+xdotool key Escape
+cstate '.overview_open == false' "scroll overview order closed" ||
+    fail G-SCROLL-OVERVIEW-ORDER "the overview did not close after the order check"
+for order_pid in $SCROLL_ORDER_PIDS; do kill "$order_pid" 2>/dev/null || true; done
+SCROLL_ORDER_PIDS=""
+cstate "(.windows | length) == $scroll_order_count and .active_workspace == $scroll_order_ws and .focused != null and
+    $COLUMN_ORDER == $scroll_order_cols_before and (.strip_animating | not)" "overview order columns closed" ||
+    fail G-SCROLL-OVERVIEW-ORDER "closing the gate's columns did not restore $scroll_order_cols_before"
+pass G-SCROLL-OVERVIEW-ORDER "in scroll mode's overview the previews keep the strip's left-to-right order, and a wheel step moves the workspace column one workspace down or up without moving any window"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
 sleep 1
@@ -3832,6 +3990,21 @@ tour_start
 tour_step 1 "Open a window"
 xdotool key super+shift+t
 tour_gone "Super+Shift+T" "$tour_count"
+xdotool key Super_L
+cstate '.overview_open' "overview for the tour search" ||
+    fail G-TOUR-SEARCH "the overview did not open"
+xdotool type --delay 40 "scrolling tour"
+a11y_until "$ARTIFACTS/a11y-tour-search.json" \
+    'any(.[]; .showing and .name == "Scrolling Tour") and all(.[]; (.showing and .name == "Mosaic Tour") | not)' ||
+    fail G-TOUR-SEARCH "typing scrolling tour in the overview did not list the Scrolling Tour alone"
+scrot -o "$ARTIFACTS/24o-tour-search.png" >/dev/null
+xdotool key Return
+tour_started "the overview search"
+tour_step 1 "Open a window"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "Skip the Scrolling Tour" ||
+    fail G-TOUR-SEARCH "could not press Skip"
+tour_gone "Skip after the overview search" "$tour_count"
+pass G-TOUR-SEARCH "typing scrolling tour in the overview lists the Scrolling Tour, and Return on it turns Scrolling on and shows the tour's card; Skip puts the layout back"
 # From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
 # search entry round to the footer's button.
 tour_from_overlay() {
@@ -6539,6 +6712,33 @@ newest="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' -ne
 dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$newest")"
 [ "$dims" = "$WIDTH,$HEIGHT" ] || fail G-SCREENSHOT-UI "the Screen capture is $dims, not $WIDTH,$HEIGHT"
 pass G-SCREENSHOT-UI "Print opens GNOME's screenshot UI; Screen and Capture save the whole screen"
+
+xdotool key Super_L
+cstate '.overview_open' "overview for the system actions search" ||
+    fail G-SYSTEM-ACTIONS-SEARCH "the overview did not open"
+# A query nothing answers, app, action or provider, says so; clearing it
+# takes the message away.
+xdotool type --delay 40 "zzzz"
+a11y_until "$ARTIFACTS/a11y-no-results.json" 'any(.[]; .showing and .name == "No results.")' ||
+    fail G-SEARCH-NO-RESULTS "a query that finds nothing did not say No results."
+scrot -o "$ARTIFACTS/24p-search-no-results.png" >/dev/null
+xdotool key ctrl+a BackSpace
+a11y_until "$ARTIFACTS/a11y-no-results-cleared.json" 'all(.[]; (.showing and .name == "No results.") | not)' ||
+    fail G-SEARCH-NO-RESULTS "clearing the query left No results. on screen"
+xdotool type --delay 40 "screenshot"
+a11y_until "$ARTIFACTS/a11y-system-actions.json" 'any(.[]; .showing and .name == "Take a Screenshot")' ||
+    fail G-SYSTEM-ACTIONS-SEARCH "typing screenshot in the overview did not list Take a Screenshot"
+scrot -o "$ARTIFACTS/24p-system-actions-search.png" >/dev/null
+showing "$ARTIFACTS/a11y-system-actions.json" "No results." &&
+    fail G-SEARCH-NO-RESULTS "No results. shows beside a result"
+pass G-SEARCH-NO-RESULTS "a query that finds nothing says No results.; a result or a cleared query takes it away"
+xdotool key Return
+cstate 'any(.layers[]; .namespace == "tuna-screenshot-ui") and (.overview_open | not)' "the screenshot UI from the search" 15 ||
+    fail G-SYSTEM-ACTIONS-SEARCH "Return on Take a Screenshot did not close the overview and open the screenshot UI"
+xdotool key Escape
+cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI closed after the search" 5 ||
+    fail G-SYSTEM-ACTIONS-SEARCH "Escape did not close the screenshot UI"
+pass G-SYSTEM-ACTIONS-SEARCH "typing screenshot in the overview lists Take a Screenshot, and Return on it closes the overview and opens the screenshot UI"
 
 screenshot_keys_proof
 keyboard_screenshot_proof

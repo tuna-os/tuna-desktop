@@ -517,11 +517,20 @@ def shell_tree(base):
                                      timeout=40))
 
 
-def settings(base, action, key):
-    """Stock GNOME Settings on its Multitasking page for V-WORKSPACES-SETTINGS:
-    open it, read its AT-SPI tree, close it. The lane's keys do the rest."""
+SETTINGS_PANELS = ("multitasking", "applications")
+
+
+def settings(base, action, key, panel=None):
+    """Stock GNOME Settings on `panel` (defaulting to Multitasking for
+    V-WORKSPACES-SETTINGS): open it, read its AT-SPI tree, close it. The
+    lane's keys do the rest."""
     if action == "open":
-        return base.start_settings(key, "multitasking")
+        panel = "multitasking" if panel is None else panel
+        if panel not in SETTINGS_PANELS:
+            raise ValueError("unknown Settings panel")
+        return base.start_settings(key, panel)
+    if panel is not None:
+        raise ValueError("unknown Settings action")
     if action == "tree":
         return json.loads(base.call_user(sys.executable, base.SELF, "--a11y-dump-all", str(base.settings_pid()),
                                          timeout=40))
@@ -776,7 +785,9 @@ def main():
     elif action == "wm-shell-tree":
         result = shell_tree(base)
     elif action == "wm-settings":
-        result = settings(base, args[0], nonce(args[1]))
+        if len(args) not in (2, 3):
+            raise ValueError("unknown Settings action")
+        result = settings(base, args[0], nonce(args[1]), *args[2:])
     elif action == "wm-keybindings":
         result = keybindings(base, *args)
     elif action == "wm-attach-modal":

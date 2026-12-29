@@ -82,6 +82,8 @@ WORKFLOWS = {
     ],
     "runa": ["runa/**", "crates/**", "Cargo.lock", "rust-toolchain.toml",
              "scripts/lib/runa-parity-tests.py",
+             "scripts/lib/tuna-consent-stubs.py",
+             "scripts/lib/tuna-matrix-stubs.py",
              ".github/workflows/runa-gpu.yml"],
 }
 

@@ -8,54 +8,28 @@
 //! the installer is what belongs on screen there.
 //!
 //! GNOME offers only its tour, and nothing without `org.gnome.Tour.desktop`.
-//! Tuna offers what is present (#3057): its own hands-on tour in place of
-//! GNOME's (`layout_tour`), online accounts, and AI agent setup. Opening one
-//! sets the dialog aside as an ordinary window, so what opens is usable over
-//! it and the others stay reachable until it is closed (Skip, Escape). The
-//! tour takes the dialog off screen and it returns afterwards. It
-//! handles no credentials and chooses no agent, and drops the agent offer
-//! once one is chosen.
-//!
-//! Ohio's first boot installs Agents over the network, maybe after the first
-//! login (#3101). While Flatpak's preinstall lists it and it is absent, the
-//! offer is pending, and made once when the app appears: in the dialog if it
-//! is still open, else in an ordinary window. One the person removed never
-//! appears, so is never offered.
+//! Tuna offers its own hands-on tour in place of GNOME's (`layout_tour`),
+//! with or without gnome-tour. Online accounts and AI agent setup are GNOME
+//! Initial Setup's pages (#3057): the welcome handles no credentials and
+//! chooses no agent. The tour takes the dialog off screen and it returns
+//! afterwards.
 //!
 //! `welcome_rules.rs` says when the dialog is due and names the system, and
 //! `welcome_offers.rs` what it offers.
 
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gio::prelude::*;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::i18n::tr;
-use crate::welcome_offers::{
-    agent_settings, await_listed_agent, follow_default_agent, pending_settings, session_offers,
-    set_pending, settle, with_presence, Late, Offer, DESCRIPTION, PENDING_KEY,
-    PENDING_POLL_SECONDS,
-};
+use crate::welcome_offers::{session_offers, Offer, DESCRIPTION};
 use crate::welcome_rules::{allowed, logo, os_name, os_release, shown, title, wanted, IMAGE_SIZE};
 
 /// The layer surface the dialog is, or `None` for an ordinary window.
 fn placement(modal: bool) -> Option<(Layer, KeyboardMode)> {
     modal.then_some((Layer::Overlay, KeyboardMode::Exclusive))
-}
-
-/// Show `button` while no agent is chosen, for as long as `window` is.
-fn offer_while_unchosen(window: &gtk::Window, button: &gtk::Button) {
-    let Some(settings) = agent_settings() else {
-        return;
-    };
-    let button = button.clone();
-    follow_default_agent(&settings, move |show| button.set_visible(show));
-    window.connect_destroy(move |_| {
-        let _watched = &settings;
-    });
 }
 
 /// Starts the tour, and calls its argument once the tour is over.
@@ -90,41 +64,15 @@ pub fn handle_startup(
             hide_overview,
             tour,
         },
-        late: Cell::new(false),
-        touring: Cell::new(false),
-        awaiting: RefCell::default(),
     });
     if wanted(settings) {
-        let tour = dialog.actions.tour.is_some();
-        await_listed_agent(tour);
         // Open first, as GNOME does: the key is written whether or not the
         // dialog could open.
-        if !session_offers(tour).is_empty() {
+        if !session_offers(dialog.actions.tour.is_some()).is_empty() {
             dialog.clone().present(true);
         }
         shown(settings, shell_version);
     }
-    follow_pending(dialog);
-}
-
-/// Look for Agents for as long as its offer is pending, across logins.
-fn follow_pending(dialog: Rc<WelcomeDialog>) {
-    let Some(settings) = pending_settings().filter(|s| s.boolean(PENDING_KEY)) else {
-        return;
-    };
-    glib::timeout_add_seconds_local(PENDING_POLL_SECONDS, move || {
-        // The tour has the screen; the dialog returns after it.
-        if dialog.touring.get() {
-            return glib::ControlFlow::Continue;
-        }
-        let tour = dialog.actions.tour.is_some();
-        match with_presence(tour, |present| settle(&settings, present)) {
-            Late::Wait => return glib::ControlFlow::Continue,
-            Late::Done => {}
-            Late::Offer => dialog.clone().offer_late(),
-        }
-        glib::ControlFlow::Break
-    });
 }
 
 /// The dialog's widget name, by which [`is_up`] finds it.
@@ -143,41 +91,19 @@ struct WelcomeDialog {
     app: gtk::Application,
     title: String,
     actions: Actions,
-    /// Only the late agent offer is left to make.
-    late: Cell<bool>,
-    /// The tour is running.
-    touring: Cell<bool>,
-    /// The open window and its hidden button for a pending agent offer.
-    awaiting: RefCell<Option<(glib::WeakRef<gtk::Window>, gtk::Button)>>,
 }
 
 impl WelcomeDialog {
-    /// Agents has arrived: reveal the offer in the open window, else open
-    /// one for it alone.
-    fn offer_late(self: Rc<Self>) {
-        let awaiting = self.awaiting.take();
-        let open = awaiting.and_then(|(window, button)| Some((window.upgrade()?, button)));
-        match open.filter(|(window, _)| window.is_visible()) {
-            Some((window, button)) => offer_while_unchosen(&window, &button),
-            None => {
-                self.late.set(true);
-                self.present(false);
-            }
-        }
-    }
-
     /// Show the dialog: `modal` over everything, else set aside as an
     /// ordinary window. A layer surface cannot become one, so setting the
     /// dialog aside is a new window.
     fn present(self: Rc<Self>, modal: bool) {
-        // Read on each presentation: what is present, and whether an agent
-        // is still to be chosen, can change while the dialog is away.
         let offers = session_offers(self.actions.tour.is_some());
         self.show(modal, offers);
     }
 
     /// [`Self::present`] with what this session offers.
-    fn show(self: Rc<Self>, modal: bool, mut offers: Vec<Offer>) {
+    fn show(self: Rc<Self>, modal: bool, offers: Vec<Offer>) {
         let window = gtk::Window::new();
         window.set_application(Some(&self.app));
         window.set_title(Some("Welcome"));
@@ -234,54 +160,20 @@ impl WelcomeDialog {
             button
         };
         let mut first = None;
-        offers.retain(|offer| !self.late.get() || *offer == Offer::Agent);
-        // A pending offer has its button from the start, hidden until then.
-        let pending = pending_settings().filter(|s| s.boolean(PENDING_KEY));
-        if let Some(settings) = &pending {
-            if offers.contains(&Offer::Agent) {
-                set_pending(settings, false);
-            } else {
-                offers.push(Offer::Agent);
-            }
-        }
         for offer in offers {
             let offered = button(&tr(offer.label()));
-            if offer == Offer::Agent {
-                if pending.as_ref().is_some_and(|s| s.boolean(PENDING_KEY)) {
-                    offered.set_visible(false);
-                    self.awaiting
-                        .replace(Some((window.downgrade(), offered.clone())));
-                } else {
-                    offer_while_unchosen(&window, &offered);
-                }
-            }
             let (dialog, window) = (self.clone(), window.clone());
             offered.connect_clicked(move |_| {
                 (dialog.actions.hide_overview)();
-                if offer == Offer::Tour {
-                    // The tour practises on an empty workspace: the dialog
-                    // leaves it free and comes back after.
-                    window.destroy();
-                    if let Some(start) = &dialog.actions.tour {
-                        let dialog = dialog.clone();
-                        dialog.touring.set(true);
-                        start(Box::new(move || {
-                            dialog.touring.set(false);
-                            dialog.present(false);
-                        }));
-                    }
-                    return;
+                // The tour practises on an empty workspace: the dialog
+                // leaves it free and comes back after.
+                window.destroy();
+                if let Some(start) = &dialog.actions.tour {
+                    let dialog = dialog.clone();
+                    start(Box::new(move || dialog.present(false)));
                 }
-                // Aside first, so that what opens comes up over it.
-                if modal {
-                    dialog.clone().present(false);
-                    window.destroy();
-                }
-                offer.open();
             });
-            if offered.is_visible() {
-                first.get_or_insert(offered);
-            }
+            first.get_or_insert(offered);
         }
         let skip = button(&tr("Skip"));
         card.append(&content);
@@ -321,11 +213,8 @@ pub fn preview(app: &gtk::Application, os_name: &str) {
             hide_overview: Rc::new(|| {}),
             tour: None,
         },
-        late: Cell::new(false),
-        touring: Cell::new(false),
-        awaiting: RefCell::default(),
     });
-    dialog.show(true, vec![Offer::Tour, Offer::Accounts, Offer::Agent]);
+    dialog.show(true, vec![Offer::Tour]);
 }
 
 /// The OS logo `os-release` names, when the icon theme has it.

@@ -30,6 +30,9 @@ Never post account credentials or API keys in issues or pull requests.
   over the wire.
 - Changes to the lock screen, capture, portals, D-Bus caller checks or
   extensions start from [docs/security-model.md](docs/security-model.md).
+- The GTK shell (`crates/shell-gtk`) is deprecated and takes fixes only; new
+  shell features go to Runa (`runa/`,
+  [ADR 0027](docs/adr/0027-rune-shell.md)).
 - AI agents, and anyone using one, read [AGENTS.md](AGENTS.md) first.
 
 ## Every feature ships with tests

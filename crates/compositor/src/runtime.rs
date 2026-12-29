@@ -175,10 +175,13 @@ impl FlipLoop {
         events
             .handle()
             .insert_source(source, |event, metadata, rt: &mut Runtime| {
-                let flip = match &mut rt.backend {
-                    Backend::Drm(drm) => drm.on_drm_event(event, metadata),
-                    Backend::Winit(_) => None,
+                let (flip, owed) = match &mut rt.backend {
+                    Backend::Drm(drm) => (drm.on_drm_event(event, metadata), drm.take_frame_owed()),
+                    Backend::Winit(_) => (None, false),
                 };
+                if owed {
+                    rt.frame_owed = true;
+                }
                 match flip {
                     Some(flip) => rt.page_flipped(flip),
                     // An error or an unknown CRTC: let a full render look.
@@ -1136,12 +1139,6 @@ mod remote_touch_slot_tests {
     }
 }
 
-struct PendingScreenshotReply {
-    deadline: Duration,
-    reply: std::sync::mpsc::Sender<Option<std::path::PathBuf>>,
-    saved: Option<std::path::PathBuf>,
-}
-
 enum UnlockEvent {
     Pending,
     Finished(bool),
@@ -1200,6 +1197,11 @@ pub struct Runtime {
     lock_effects_asked: std::rc::Rc<
         std::cell::Cell<Option<tuna_shell_control::features::lock_effects::LockEffects>>,
     >,
+    /// The `strip_scroll` features the shell sent, until the next tick
+    /// applies them in order.
+    strip_scrolls: std::rc::Rc<
+        std::cell::RefCell<Vec<tuna_shell_control::features::strip_scroll::StripScroll>>,
+    >,
     blur_sources: BlurSources,
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
     /// blurred behind the overview, or `None` for GNOME's flat backdrop.
@@ -1256,7 +1258,7 @@ pub struct Runtime {
     /// keyboard's popups, the login screen's), drawn over the layer they
     /// hang off.
     menu_close: crate::menu_close::MenuClose,
-    screenshot_replies: Vec<PendingScreenshotReply>,
+    screenshot_replies: Vec<crate::screenshot::PendingReply>,
     /// Worker threads (idle watches, Orca, wallpaper, Night Light, IME,
     /// X11 icons, PAM, logind) ping the loop through this (#503).
     wake: crate::wake::Wake,
@@ -1283,6 +1285,13 @@ pub struct Runtime {
     /// Consecutive idle ticks: ticks after a wait that nothing ended
     /// (see [`idle_fallback`]).
     idle_streak: u32,
+    hold_report: crate::hold_report::HoldReport,
+    input_since_tick: bool,
+    host_event_since_tick: bool,
+    input_sources: Vec<calloop::RegistrationToken>,
+    input_alone: bool,
+    full_tick_at: Option<Instant>,
+    full_tick_owed: bool,
     /// The DRM device's page-flip events, on a loop of their own so that a
     /// wake that brought nothing else is served without a full tick
     /// ([`FlipLoop`]).
@@ -1494,6 +1503,9 @@ pub struct Runtime {
     /// Overview search is showing results: the workspace card and
     /// previews hide (GNOME). Reset whenever the overview closes.
     overview_search: bool,
+    /// A scroll over the overview's scroll-mode workspace column, on its
+    /// way to a step. Reset whenever the overview closes.
+    overview_wheel: crate::overview::WheelSteps,
     /// The overview shows the app grid: workspaces become thumbnails
     /// along the top (GNOME's app grid state). Reset on close.
     overview_app_grid: bool,
@@ -1513,6 +1525,7 @@ pub struct Runtime {
     /// means unknown: the next frame paints complete (first frame,
     /// resize, or any global drawing change), like the native path.
     winit_tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
+    winit_beneath: crate::blur_beneath::BeneathDamage,
     /// Signature of the last presented nested frame; unchanged means
     /// no client, cursor, or effect moved, so the tick submits nothing.
     winit_signature: Option<crate::native_repaint::FrameSignature>,
@@ -1717,6 +1730,168 @@ fn unlock_outcome(authenticated: bool, denied: bool) -> (bool, bool) {
     (authenticated, authenticated && !denied)
 }
 
+/// Resting overview layout on the primary output for `state`/`manager`
+/// without borrowing all of `Runtime` (#499).
+fn overview_base_for(
+    state: &State,
+    manager: &WindowManager,
+    input_settings: &tuna_shell_control::InputSettings,
+    overview_motion: &crate::overview::OverviewMotion,
+    overview_app_grid: bool,
+) -> crate::overview::OverviewLayout {
+    let size = state.primary_size();
+    let output = Rectangle::new((0, 0).into(), size);
+    let model = manager.model();
+    let windows = manager.overview_windows();
+    let dynamic = model.fixed_workspace_count().is_none();
+    let rtl = input_settings.right_to_left;
+    let arrangement = crate::overview::Arrangement::of(manager.session_mode(), rtl);
+    let top = crate::windows::WORK_AREA_TOP;
+    let shown = model.workspaces();
+    overview_motion.resting(
+        model.active_workspace(),
+        overview_app_grid,
+        |workspace, app_grid| {
+            if app_grid {
+                // The app grid leaves room for one row of cards, so
+                // scroll mode keeps GNOME's there.
+                crate::overview::app_grid_layout_directed(
+                    output, top, shown, workspace, &windows, dynamic, rtl,
+                )
+            } else {
+                crate::overview::layout_directed(
+                    output,
+                    top,
+                    shown,
+                    workspace,
+                    &windows,
+                    dynamic,
+                    arrangement,
+                )
+            }
+        },
+    )
+}
+
+/// Whether the overview is open, settled, and showing the window picker so
+/// preview chrome can be published to the shell (#499).
+fn overview_preview_base_ready(
+    control: &ControlHub,
+    overview_motion: &crate::overview::OverviewMotion,
+    overview_search: bool,
+    overview_app_grid: bool,
+) -> bool {
+    control.overview_open()
+        && overview_motion.progress() >= 1.0
+        && !overview_search
+        && !overview_app_grid
+}
+
+/// Publish overview preview geometry, hovered window, reverting preview's
+/// opacity and window-drag state into `control` (#499).
+fn publish_overview_previews_into(
+    control: &mut ControlHub,
+    overview_motion: &crate::overview::OverviewMotion,
+    base: Option<crate::overview::OverviewLayout>,
+    dragged: Option<(u64, Point<f64, Logical>)>,
+    pointer: Point<f64, Logical>,
+) {
+    let (previews, hovered) = if let Some(mut scene) = base {
+        match dragged {
+            Some((id, _)) => scene.previews.retain(|p| p.id != id),
+            // The preview the drawn scene hovers keeps its hover
+            // while the pointer is on its close button, and while
+            // its leave delay runs.
+            None => overview_motion.grow_published(&mut scene, pointer),
+        }
+        let list: Vec<tuna_shell_control::PreviewInfo> = scene
+            .previews
+            .iter()
+            .filter(|p| p.active)
+            .map(|p| tuna_shell_control::PreviewInfo {
+                window: p.id,
+                x: p.rect.loc.x,
+                y: p.rect.loc.y,
+                width: p.rect.size.w,
+                height: p.rect.size.h,
+            })
+            .collect();
+        (list, scene.hovered)
+    } else {
+        (Vec::new(), None)
+    };
+    control.set_overview_previews(previews, hovered);
+    control.set_overview_preview_opacity(overview_motion.revert_opacity());
+    // The dash fades while a preview is dragged (GNOME's window-drag),
+    // and, for a drop that changes nothing, until its 750 ms revert
+    // ends: `_onWindowDragEnd` runs when that transition completes.
+    control.set_overview_window_drag(
+        control.overview_open() && overview_motion.window_drag(dragged.is_some()),
+    );
+}
+
+/// Publish overview preview geometry, hovered window, and window-drag
+/// state into `control` when the overview picker is settled and visible
+/// (#499).
+fn publish_overview_previews_when_ready(
+    control: &mut ControlHub,
+    overview_motion: &crate::overview::OverviewMotion,
+    overview_search: bool,
+    overview_app_grid: bool,
+    build_base: impl FnOnce() -> crate::overview::OverviewLayout,
+    dragged: Option<(u64, Point<f64, Logical>)>,
+    pointer: Point<f64, Logical>,
+) {
+    let base =
+        overview_preview_base_ready(control, overview_motion, overview_search, overview_app_grid)
+            .then(build_base);
+    publish_overview_previews_into(control, overview_motion, base, dragged, pointer);
+}
+
+/// Whether a 750 ms drag revert finished during the just-completed render
+/// step, so `Runtime::tick` must publish compositor state (#499).
+fn revert_just_ended(
+    was_reverting: bool,
+    overview_motion: &crate::overview::OverviewMotion,
+) -> bool {
+    was_reverting && !overview_motion.reverting()
+}
+
+/// Which overview surfaces are showing: the search field and the app grid.
+struct OverviewShown {
+    search: bool,
+    app_grid: bool,
+}
+
+/// Post-render revert republish shared between [`Runtime::tick`] and unit
+/// tests: after a render step of a 750 ms drag revert, recompute readiness and
+/// republish overview previews, the fading preview's opacity and window-drag
+/// state into `control`. Returns `true` when the revert ended, so the caller
+/// publishes compositor state (#499).
+fn republish_after_overview_revert_into(
+    was_reverting: bool,
+    control: &mut ControlHub,
+    overview_motion: &crate::overview::OverviewMotion,
+    shown: OverviewShown,
+    build_base: impl FnOnce() -> crate::overview::OverviewLayout,
+    dragged: Option<(u64, Point<f64, Logical>)>,
+    pointer: Point<f64, Logical>,
+) -> bool {
+    if !was_reverting && !overview_motion.reverting() {
+        return false;
+    }
+    publish_overview_previews_when_ready(
+        control,
+        overview_motion,
+        shown.search,
+        shown.app_grid,
+        build_base,
+        dragged,
+        pointer,
+    );
+    revert_just_ended(was_reverting, overview_motion)
+}
+
 /// A presented nested frame: its repaint region, cost, and cursor surface.
 /// `None` means the tick submitted nothing (unchanged signature).
 type PresentedFrame = Option<(
@@ -1747,6 +1922,7 @@ impl Runtime {
         let choice = session.backend.resolve(has_host_display());
         #[cfg(feature = "drm")]
         let mut flips = None;
+        let mut input_sources = Vec::new();
         let backend = match choice {
             #[cfg(feature = "drm")]
             BackendChoice::Drm => {
@@ -1801,7 +1977,7 @@ impl Runtime {
                         })
                         .map_err(|e| RuntimeError::Loop(e.to_string()))?;
                 }
-                handle
+                let input_source = handle
                     .insert_source(sources.input, |event, _, rt: &mut Runtime| {
                         // A VT switch revokes the evdev fds before libseat's
                         // PauseSession reaches us; libinput answers by
@@ -1901,6 +2077,7 @@ impl Runtime {
                         rt.sync_drm_pointer();
                     })
                     .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+                input_sources.push(input_source);
                 Some(Backend::Drm(Box::new(drm)))
             }
             _ => None,
@@ -1959,12 +2136,13 @@ impl Runtime {
                     // Retain it so missing runtime libraries/display errors
                     // can be distinguished from candidate render failures.
                     .map_err(|e| RuntimeError::Backend(format!("{e:?}")))?;
-                event_loop
+                let winit_source = event_loop
                     .handle()
                     .insert_source(winit_loop, |event, _, runtime: &mut Runtime| {
                         runtime.on_winit_event(event);
                     })
                     .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+                input_sources.push(winit_source);
                 Backend::Winit(Box::new(backend))
             }
         };
@@ -2014,6 +2192,17 @@ impl Runtime {
         let asked = lock_effects_asked.clone();
         control.on_feature(move |effects, _locked| {
             asked.set(Some(effects));
+            tuna_shell_control::CommandStatus::Applied
+        });
+        let strip_scrolls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let asked = strip_scrolls.clone();
+        control.on_feature(move |scroll, locked| {
+            if locked {
+                return tuna_shell_control::CommandStatus::Denied {
+                    reason: "the session is locked".into(),
+                };
+            }
+            asked.borrow_mut().push(scroll);
             tuna_shell_control::CommandStatus::Applied
         });
         event_loop
@@ -2120,7 +2309,7 @@ impl Runtime {
                 Backend::Drm(drm) => (
                     drm.renderer().dmabuf_formats().into_iter().collect(),
                     crate::protocols::renderer_main_device(drm.renderer()),
-                    crate::protocols::renderer_import_check(drm.renderer()),
+                    crate::protocols::renderer_import_check(drm.renderer_mut()),
                 ),
             };
             state.set_dmabuf_import_check(import_check);
@@ -2263,29 +2452,83 @@ impl Runtime {
                                 let _ = reply.send(None);
                                 return;
                             }
-                            let saved = if window {
-                                rt.capture_window(&filename)
+                            let job = if window {
+                                rt.render_window_shot(&filename)
                             } else {
-                                rt.capture(&filename)
+                                rt.render_shot(&filename)
                             };
-                            let deadline = (flash && saved.is_some())
+                            let deadline = (flash && job.is_some())
                                 .then(|| rt.start_screenshot_flash(window))
                                 .flatten();
-                            if let Some(deadline) = deadline {
-                                rt.screenshot_replies.push(PendingScreenshotReply {
+                            let Some(job) = job else {
+                                let _ = reply.send(None);
+                                return;
+                            };
+                            let (saved_sender, saved) = std::sync::mpsc::channel();
+                            let (reply_now, reply_at_deadline) = match deadline {
+                                Some(_) => (None, Some(reply)),
+                                None => (Some(reply), None),
+                            };
+                            let path = job.path.clone();
+                            crate::screenshot::save_in_background(
+                                vec![(path, vec![job])],
+                                move |saved| {
+                                    let path = saved
+                                        .into_iter()
+                                        .find_map(|(path, flags)| flags[0].then_some(path));
+                                    if let Some(path) = &path {
+                                        eprintln!(
+                                            "tuna-compositor: screenshot saved to {}",
+                                            path.display()
+                                        );
+                                    }
+                                    match reply_now {
+                                        Some(reply) => {
+                                            let _ = reply.send(path);
+                                        }
+                                        None => {
+                                            let _ = saved_sender.send(path);
+                                        }
+                                    }
+                                },
+                            );
+                            if let (Some(deadline), Some(reply)) = (deadline, reply_at_deadline) {
+                                rt.screenshot_replies.push(crate::screenshot::PendingReply {
                                     deadline,
                                     reply,
                                     saved,
                                 });
-                            } else {
-                                let _ = reply.send(saved);
                             }
                         }
                         calloop::channel::Event::Msg(Request::Windows { directory, reply }) => {
-                            let _ = reply.send(rt.capture_selector_windows(&directory));
+                            let (shots, jobs): (Vec<_>, Vec<_>) =
+                                rt.render_selector_windows(&directory).into_iter().unzip();
+                            let items = shots
+                                .into_iter()
+                                .zip(jobs.into_iter().map(|job| vec![job]))
+                                .collect();
+                            crate::screenshot::save_in_background(items, move |saved| {
+                                let shots = saved
+                                    .into_iter()
+                                    .filter_map(|(shot, flags)| flags[0].then_some(shot))
+                                    .collect();
+                                let _ = reply.send(shots);
+                            });
                         }
                         calloop::channel::Event::Msg(Request::Outputs { directory, reply }) => {
-                            let _ = reply.send(rt.capture_outputs(&directory));
+                            let items = rt.render_outputs(&directory);
+                            crate::screenshot::save_in_background(items, move |saved| {
+                                let shots = saved
+                                    .into_iter()
+                                    .filter_map(|(mut shot, flags)| {
+                                        if shot.pointer_path.is_some() && !flags[1] {
+                                            shot.pointer_path = None;
+                                        }
+                                        flags[0].then_some(shot)
+                                    })
+                                    .collect();
+                                let _ = reply.send(shots);
+                            });
                         }
                         calloop::channel::Event::Msg(Request::Flash { area, reply }) => {
                             let valid = !rt.is_locked()
@@ -2404,6 +2647,7 @@ impl Runtime {
             refraction_lighting_asked,
             refraction_shape_asked,
             lock_effects_asked,
+            strip_scrolls,
             blur_sources: BlurSources::default(),
             overview_blur: None,
             lock_blur: None,
@@ -2468,6 +2712,13 @@ impl Runtime {
             loop_handle,
             loop_timers: 0,
             idle_streak: 0,
+            hold_report: Default::default(),
+            input_since_tick: false,
+            host_event_since_tick: false,
+            input_sources,
+            input_alone: false,
+            full_tick_at: None,
+            full_tick_owed: false,
             #[cfg(feature = "drm")]
             flips,
             flip_changed: false,
@@ -2499,12 +2750,14 @@ impl Runtime {
             #[cfg(feature = "xwayland")]
             x11_frames: crate::x11_frames::X11Frames::new(),
             overview_search: false,
+            overview_wheel: crate::overview::WheelSteps::default(),
             overview_app_grid: false,
             overview_drag: None,
             overview_close_requests: Vec::new(),
             switcher_thumbnails: Vec::new(),
             frame_costs: std::collections::BTreeMap::new(),
             winit_tracker: None,
+            winit_beneath: Default::default(),
             winit_signature: None,
             winit_age: 0,
             hidden_beat: None,
@@ -2751,6 +3004,7 @@ impl Runtime {
                 // frame paints complete.
                 self.winit_tracker = None;
                 self.winit_signature = None;
+                self.host_event_since_tick = true;
             }
             WinitEvent::CloseRequested => self.exit = true,
             WinitEvent::Input(event) => {
@@ -2772,7 +3026,7 @@ impl Runtime {
                     self.on_backend_input(input);
                 }
             }
-            WinitEvent::Redraw | WinitEvent::Focus(_) => {}
+            WinitEvent::Redraw | WinitEvent::Focus(_) => self.host_event_since_tick = true,
         }
     }
 
@@ -3708,6 +3962,9 @@ impl Runtime {
                         }
                     }
                 }
+            }
+            if self.overview_wheel_input(&input) {
+                return;
             }
             if self.types_ahead(&input) {
                 return;
@@ -4793,6 +5050,7 @@ impl Runtime {
             if let Some(outputs) = drm.direct_scanout(self.state.offers_dmabuf_feedback()) {
                 doc["direct_scanout"] = serde_json::json!(outputs);
             }
+            write_overlay_planes_state(&mut doc, drm.overlay_planes());
             if let Some(outputs) = drm.vrr() {
                 doc["vrr"] = serde_json::json!(outputs);
             }
@@ -4805,37 +5063,12 @@ impl Runtime {
     /// picker or the app grid, before any animation, or between them and
     /// between workspaces where a swipe draws it.
     fn overview_base(&self) -> crate::overview::OverviewLayout {
-        let size = self.state.primary_size();
-        let output = Rectangle::new((0, 0).into(), size);
-        let model = self.manager.model();
-        let windows = self.manager.overview_windows();
-        let dynamic = model.fixed_workspace_count().is_none();
-        let rtl = self.input_settings.right_to_left;
-        let arrangement = crate::overview::Arrangement::of(self.manager.session_mode(), rtl);
-        let top = crate::windows::WORK_AREA_TOP;
-        let shown = model.workspaces();
-        self.overview_motion.resting(
-            model.active_workspace(),
+        overview_base_for(
+            &self.state,
+            &self.manager,
+            &self.input_settings,
+            &self.overview_motion,
             self.overview_app_grid,
-            |workspace, app_grid| {
-                if app_grid {
-                    // The app grid leaves room for one row of cards, so
-                    // scroll mode keeps GNOME's there.
-                    crate::overview::app_grid_layout_directed(
-                        output, top, shown, workspace, &windows, dynamic, rtl,
-                    )
-                } else {
-                    crate::overview::layout_directed(
-                        output,
-                        top,
-                        shown,
-                        workspace,
-                        &windows,
-                        dynamic,
-                        arrangement,
-                    )
-                }
-            },
         )
     }
 
@@ -5037,6 +5270,24 @@ impl Runtime {
             }
             self.manager.switch_relative(&mut self.state, 1);
         }
+    }
+
+    /// [`overview_wheel_step`] for the state the runtime holds. Whether the
+    /// scroll was consumed.
+    fn overview_wheel_input(&mut self, input: &ManagerInput) -> bool {
+        let gate = OverviewWheelGate {
+            overview_open: self.control.overview_open(),
+            app_grid: self.overview_app_grid,
+            search: self.overview_search,
+            secondary: self.swipe_over_secondary(),
+        };
+        overview_wheel_step(
+            &mut self.overview_wheel,
+            &mut self.manager,
+            &mut self.state,
+            gate,
+            input,
+        )
     }
 
     /// Whether a key waits for the search entry of an overview that opens
@@ -5472,6 +5723,10 @@ impl Runtime {
                 };
                 return;
             }
+            ScrollModeSwipe::Ignored => {
+                self.swipe_target = SwipeTarget::None;
+                return;
+            }
             ScrollModeSwipe::Gnome => {}
         }
         self.swipe_target = match orientation {
@@ -5676,10 +5931,12 @@ impl Runtime {
             output: (size.w, size.h),
             axis,
         };
+        let settings = self.manager.mode_animation_settings();
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
+        slide.set_switch_animation(settings.workspace_switch, settings.time);
         slide.begin_swipe(active, &workspaces, path, policy, time, now);
     }
 
@@ -5693,10 +5950,10 @@ impl Runtime {
     /// switches now so focus and input never wait for it.
     fn workspace_swipe_end(&mut self, time: u32, cancelled: bool) {
         let now = self.animation_clock.now();
-        let target = self
-            .manager
-            .workspace_slide_mut()
-            .end_swipe(cancelled, time, now);
+        let settings = self.manager.mode_animation_settings();
+        let slide = self.manager.workspace_slide_mut();
+        slide.set_switch_animation(settings.workspace_switch, settings.time);
+        let target = slide.end_swipe(cancelled, time, now);
         if let Some(target) = target {
             // The strip's snap points include GNOME's trailing empty
             // workspace, so the target always exists (#596).
@@ -5744,7 +6001,10 @@ impl Runtime {
     /// Render the primary output's current scene offscreen and save it
     /// as a PNG (`requested` when absolute, else GNOME's default path).
     /// Never while locked: nothing behind the lock may leave the session.
-    pub fn capture(&mut self, requested: &std::path::Path) -> Option<std::path::PathBuf> {
+    pub fn render_shot(
+        &mut self,
+        requested: &std::path::Path,
+    ) -> Option<crate::screenshot::PngJob> {
         if self.is_locked() {
             return None;
         }
@@ -5758,15 +6018,21 @@ impl Runtime {
             Ghosts::Omitted,
             &excluded,
         )?;
-        crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).ok()?;
-        eprintln!("tuna-compositor: screenshot saved to {}", path.display());
-        Some(path)
+        Some(crate::screenshot::PngJob {
+            path,
+            width: w as u32,
+            height: h as u32,
+            rgba,
+        })
     }
 
     /// Save the focused window alone as a PNG (GNOME's
     /// `ScreenshotWindow`): its visible geometry, popups included,
     /// client shadows left out. Never while locked.
-    pub fn capture_window(&mut self, requested: &std::path::Path) -> Option<std::path::PathBuf> {
+    pub fn render_window_shot(
+        &mut self,
+        requested: &std::path::Path,
+    ) -> Option<crate::screenshot::PngJob> {
         if self.is_locked() {
             return None;
         }
@@ -5782,12 +6048,12 @@ impl Runtime {
             smithay::backend::allocator::Fourcc::Abgr8888,
             None,
         )?;
-        crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).ok()?;
-        eprintln!(
-            "tuna-compositor: window screenshot saved to {}",
-            path.display()
-        );
-        Some(path)
+        Some(crate::screenshot::PngJob {
+            path,
+            width: w as u32,
+            height: h as u32,
+            rgba,
+        })
     }
 
     /// GNOME's screenshot window selector (screenshot.js
@@ -5796,10 +6062,10 @@ impl Runtime {
     /// at full size into `directory` and given its slot in its monitor's
     /// selector ([`crate::screenshot::selector_slots`]).
     /// Never while locked.
-    pub fn capture_selector_windows(
+    pub fn render_selector_windows(
         &mut self,
         directory: &std::path::Path,
-    ) -> Vec<crate::screenshot::WindowShot> {
+    ) -> Vec<(crate::screenshot::WindowShot, crate::screenshot::PngJob)> {
         if self.is_locked() || crate::screenshot::private_directory(directory).is_err() {
             return Vec::new();
         }
@@ -5850,10 +6116,13 @@ impl Runtime {
                 continue;
             };
             let path = directory.join(format!("window-{id}.png"));
-            if crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).is_err() {
-                continue;
-            }
-            shots.push(crate::screenshot::WindowShot {
+            let job = crate::screenshot::PngJob {
+                path: path.clone(),
+                width: w as u32,
+                height: h as u32,
+                rgba,
+            };
+            let shot = crate::screenshot::WindowShot {
                 id,
                 title,
                 focused: focused == Some(id),
@@ -5863,7 +6132,8 @@ impl Runtime {
                 height: rect.size.h,
                 output: names[output].clone(),
                 path,
-            });
+            };
+            shots.push((shot, job));
         }
         shots
     }
@@ -5876,10 +6146,13 @@ impl Runtime {
     /// rectangle and whether it is the primary. The output the pointer is
     /// on is also saved with the pointer drawn, for the UI's Show Pointer:
     /// the pointer as it was when the screen froze. Never while locked.
-    pub fn capture_outputs(
+    pub fn render_outputs(
         &mut self,
         directory: &std::path::Path,
-    ) -> Vec<crate::screenshot::OutputShot> {
+    ) -> Vec<(
+        crate::screenshot::OutputShot,
+        Vec<crate::screenshot::PngJob>,
+    )> {
         if self.is_locked() || crate::screenshot::private_directory(directory).is_err() {
             return Vec::new();
         }
@@ -5924,23 +6197,24 @@ impl Runtime {
                     Ghosts::Omitted,
                     &excluded,
                 )?;
-                let path = directory.join(file);
-                if crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).is_err() {
-                    // Nobody is told of a half-written picture.
-                    let _ = std::fs::remove_file(&path);
-                    return None;
-                }
-                Some(path)
+                Some(crate::screenshot::PngJob {
+                    path: directory.join(file),
+                    width: w as u32,
+                    height: h as u32,
+                    rgba,
+                })
             };
             // The pointer apart, as GNOME's stage screenshot keeps it: the
             // UI's Show Pointer picks between the two.
-            let Some(path) = picture(false, format!("output-{index}.png")) else {
+            let Some(job) = picture(false, format!("output-{index}.png")) else {
                 continue;
             };
-            let pointer_path = (pointer_on == Some(index))
+            let pointer_job = (pointer_on == Some(index))
                 .then(|| picture(true, format!("output-{index}-pointer.png")))
                 .flatten();
-            shots.push(crate::screenshot::OutputShot {
+            let path = job.path.clone();
+            let pointer_path = pointer_job.as_ref().map(|job| job.path.clone());
+            let shot = crate::screenshot::OutputShot {
                 primary: primary.as_deref() == Some(name.as_str()),
                 name,
                 x: loc.0,
@@ -5950,7 +6224,8 @@ impl Runtime {
                 scale,
                 path,
                 pointer_path,
-            });
+            };
+            shots.push((shot, std::iter::once(job).chain(pointer_job).collect()));
         }
         shots
     }
@@ -6823,6 +7098,38 @@ impl Runtime {
         }
     }
 
+    fn outputs_can_present(&self) -> bool {
+        let scanout = match &self.backend {
+            Backend::Winit(_) => true,
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => drm.scanout_ready(),
+        };
+        scanout && self.power_save.is_on()
+    }
+
+    fn scene_marks(
+        &mut self,
+        excluded: &std::collections::HashSet<u64>,
+    ) -> crate::cast_gate::SceneMarks {
+        let pointer = self.manager.pointer_pos();
+        let mut excluded: Vec<u64> = excluded.iter().copied().collect();
+        excluded.sort_unstable();
+        let (theme, size) = self.cursor.style();
+        let style = (theme.to_owned(), size);
+        crate::cast_gate::SceneMarks {
+            unpresentable: !self.outputs_can_present(),
+            presented: self.stats.frames,
+            commits: self.state.commit_count,
+            excluded,
+            pointer: Some(crate::cast_gate::PointerMark {
+                at: (pointer.x.to_bits(), pointer.y.to_bits()),
+                shown: self.session_pointer(),
+                style,
+            }),
+            cursor_animating: self.cursor.animating(self.animation_clock.now()),
+        }
+    }
+
     /// Screen-cast work for this tick (#61): start and stop casts the
     /// D-Bus side asked for, and feed every streaming cast a frame.
     fn screencast_tick(&mut self) {
@@ -6852,6 +7159,12 @@ impl Runtime {
                 }
             }
         }
+        let excluded = self.manager.capture_excluded();
+        let marks = if self.casts.is_empty() {
+            Default::default()
+        } else {
+            self.scene_marks(&excluded)
+        };
         let guard = self.cast_outputs.lock().ok();
         let outputs = guard.as_deref().map_or(&[][..], Vec::as_slice);
         // A cast window that closed or a recorded monitor that left the
@@ -6881,18 +7194,19 @@ impl Runtime {
             CastTarget,
             crate::screencast::CaptureFrame,
             CursorMode,
+            crate::cast_gate::SceneMarks,
         )> = self
             .casts
-            .iter()
+            .iter_mut()
             .enumerate()
             .filter_map(|(i, cast)| {
-                cast.wants_frame()
-                    .map(|size| (i, cast.target.clone(), size, cast.cursor_mode))
+                let marks = marks.for_cast(cast.cursor_mode != CursorMode::Hidden);
+                cast.wants_frame(&marks)
+                    .map(|size| (i, cast.target.clone(), size, cast.cursor_mode, marks))
             })
             .collect();
         drop(guard);
-        let excluded = self.manager.capture_excluded();
-        for (index, target, negotiated, cursor_mode) in wanted {
+        for (index, target, negotiated, cursor_mode, marks) in wanted {
             let embed = cursor_mode == CursorMode::Embedded;
             // The pointer for a metadata stream, taken with its frame.
             let metadata = cursor_mode == CursorMode::Metadata;
@@ -6988,7 +7302,7 @@ impl Runtime {
                 continue;
             };
             cast.frameless = false;
-            cast.send_frame(w, h, &bgrx, cursor.as_ref());
+            cast.send_frame(w, h, &bgrx, cursor.as_ref(), &marks);
         }
         #[cfg(feature = "drm")]
         if self.casts.is_empty() {
@@ -7917,48 +8231,26 @@ impl Runtime {
     /// icon, caption and close button (window picker only, not while
     /// search or the app grid covers it).
     fn publish_overview_previews(&mut self) {
-        let (previews, hovered) = if self.control.overview_open()
-            && self.overview_motion.progress() >= 1.0
-            && !self.overview_search
-            && !self.overview_app_grid
-        {
-            // The resting geometry, so the chrome moves once per change
-            // rather than every frame of a hover or layout tween.
-            let mut scene = self.overview_base();
-            match self.overview_dragged() {
-                Some((id, _)) => scene.previews.retain(|p| p.id != id),
-                // The preview the drawn scene hovers keeps its hover
-                // while the pointer is on its close button, and while
-                // its leave delay runs.
-                None => self
-                    .overview_motion
-                    .grow_published(&mut scene, self.manager.pointer_pos()),
-            }
-            let list: Vec<tuna_shell_control::PreviewInfo> = scene
-                .previews
-                .iter()
-                .filter(|p| p.active)
-                .map(|p| tuna_shell_control::PreviewInfo {
-                    window: p.id,
-                    x: p.rect.loc.x,
-                    y: p.rect.loc.y,
-                    width: p.rect.size.w,
-                    height: p.rect.size.h,
-                })
-                .collect();
-            (list, scene.hovered)
-        } else {
-            (Vec::new(), None)
-        };
-        self.control.set_overview_previews(previews, hovered);
-        // The dash fades while a preview is dragged (GNOME's window-drag),
-        // and, for a drop that changes nothing, until its 750 ms revert
-        // ends: `_onWindowDragEnd` runs when that transition completes.
-        self.control.set_overview_window_drag(
-            self.control.overview_open()
-                && self
-                    .overview_motion
-                    .window_drag(self.overview_dragged().is_some()),
+        // The resting geometry, so the chrome moves once per change
+        // rather than every frame of a hover or layout tween.
+        let dragged = self.overview_dragged();
+        let pointer = self.manager.pointer_pos();
+        publish_overview_previews_when_ready(
+            &mut self.control,
+            &self.overview_motion,
+            self.overview_search,
+            self.overview_app_grid,
+            || {
+                overview_base_for(
+                    &self.state,
+                    &self.manager,
+                    &self.input_settings,
+                    &self.overview_motion,
+                    self.overview_app_grid,
+                )
+            },
+            dragged,
+            pointer,
         );
     }
 
@@ -8313,7 +8605,12 @@ impl Runtime {
     /// coalesced motion falling due.
     fn next_wake(&self) -> NextWake {
         let wake = self.producer_wake().no_later_than(self.commit_timer_wake());
-        match self.motion_wake() {
+        match self
+            .motion_wake()
+            .into_iter()
+            .chain(self.owed_full_tick_wake())
+            .min()
+        {
             Some(due) => NextWake {
                 after: wake.after.min(due),
                 idle: false,
@@ -8331,36 +8628,81 @@ impl Runtime {
     /// waking 60 times a second (#1122). The tick that shows or hides it
     /// draws.
     fn in_motion(&self, now: Instant, clock: Duration) -> bool {
-        now.saturating_duration_since(self.active_at) < ACTIVITY_LINGER
-            || self.overview_motion.animating()
-            || self.manager.workspace_slide().running()
-            || self.manager.strip_animating()
-            || self.manager.mosaic_animating()
-            || self.manager.size_changes().in_flight()
-            || self.manager.osk_slide_running()
-            || self.manager.window_lifecycle().running()
-            || self.manager.modal_dim().running()
-            || self.cursor.animating(clock)
-            || self.magnifier.animating(clock)
-            || self.wellbeing_effects.animating(clock)
-            || self.screenshot_flashes.running()
-            || self.menu_close.running()
-            || self.transitions.running()
-            || self.wallpaper.fade_stats().active
-            || !self.screenshot_replies.is_empty()
-            || self.tile_animation.as_ref().is_some_and(|(_, _, start)| {
+        self.first_motion_term(now, clock).is_some()
+    }
+
+    fn first_motion_term(&self, now: Instant, clock: Duration) -> Option<&'static str> {
+        if now.saturating_duration_since(self.active_at) < ACTIVITY_LINGER {
+            return Some("active_linger");
+        }
+        self.first_animation_term(clock)
+    }
+
+    fn first_animation_term(&self, clock: Duration) -> Option<&'static str> {
+        macro_rules! first_true {
+            ($($name:literal => $cond:expr),+ $(,)?) => {
+                $(if $cond {
+                    return Some($name);
+                })+
+            };
+        }
+        first_true! {
+            "overview_motion" => self.overview_motion.animating(),
+            "workspace_slide" => self.manager.workspace_slide().running(),
+            "strip" => self.manager.strip_animating(),
+            "mosaic" => self.manager.mosaic_animating(),
+            "size_changes" => self.manager.size_changes().in_flight(),
+            "osk_slide" => self.manager.osk_slide_running(),
+            "window_lifecycle" => self.manager.window_lifecycle().running(),
+            "modal_dim" => self.manager.modal_dim().running(),
+            "cursor" => self.cursor.animating(clock),
+            "magnifier" => self.magnifier.animating(clock),
+            "wellbeing_effects" => self.wellbeing_effects.animating(clock),
+            "screenshot_flashes" => self.screenshot_flashes.running(),
+            "menu_close" => self.menu_close.running(),
+            "transitions" => self.transitions.running(),
+            "wallpaper_fade" => self.wallpaper.fade_stats().active,
+            "screenshot_replies" => !self.screenshot_replies.is_empty(),
+            "tile_animation" => self.tile_animation.as_ref().is_some_and(|(_, _, start)| {
                 clock.saturating_sub(*start).as_secs_f64()
                     < 0.2 * self.input_settings.motion.slowdown()
-            })
-            || self.state.protocols.bell.visual_active()
-            || self.shell_swipe.active()
-            || !self.casts.is_empty()
+            }),
+            "bell" => self.state.protocols.bell.visual_active(),
+            "shell_swipe" => self.shell_swipe.active(),
+            "casts" => self.casts.iter().any(crate::screencast::Cast::overdue),
             // A running PAM worker publishes its terminal phase before
             // its wake; anything else is collected on the frame pace.
-            || self
+            "unlock_worker" => self
                 .unlock_worker
                 .as_ref()
-                .is_some_and(|worker| worker.phase.load(std::sync::atomic::Ordering::Acquire) != 1)
+                .is_some_and(|worker| worker.phase.load(std::sync::atomic::Ordering::Acquire) != 1),
+        }
+        None
+    }
+
+    fn report_tick_holds(&mut self, idle: bool, arrived: bool) {
+        let held = !idle && !arrived;
+        let hold_due = self
+            .hold_report
+            .due(Instant::now(), held, self.stats.frames);
+        if !hold_due && !crate::grid_trace::enabled() {
+            return;
+        }
+        let motion = self.first_motion_term(Instant::now(), self.animation_clock.now());
+        let owed = self.control.first_owed(self.manager.model());
+        let wake = self.producer_wake();
+        if hold_due {
+            eprintln!(
+                "tuna-compositor: tick held at the frame budget with no frame presented: motion={motion:?} owed={owed:?} wake={wake:?}"
+            );
+        }
+        crate::grid_trace::event(
+            &self.state,
+            "tick_holds",
+            format_args!(
+                "idle={idle} arrived={arrived} motion={motion:?} owed={owed:?} wake={wake:?}"
+            ),
+        );
     }
 
     /// The timed producers' earliest wake.
@@ -8484,6 +8826,8 @@ impl Runtime {
             self.manager.background_menu_deadline(),
             // Window sessions are written 3 s after a change (Mutter).
             self.state.window_sessions().save_deadline(),
+            // The list of windows kept across logins.
+            self.manager.window_memory_deadline(),
             // The lock conversation's shared idle/total deadline.
             self.auth.next_deadline(),
             // A pending launch's startup sequence timing out (#1193).
@@ -8503,6 +8847,10 @@ impl Runtime {
                 .and_then(ExtensionBroker::restart_at),
             // An owed frame held to the display rate (#1542).
             paced,
+            self.casts
+                .iter()
+                .filter_map(crate::screencast::Cast::next_keepalive)
+                .min(),
         ]
         .into_iter()
         .flatten()
@@ -8620,7 +8968,54 @@ impl Runtime {
 
     /// The tick after a dispatch: everything, the frame included.
     fn tick(&mut self) -> Result<bool, RuntimeError> {
+        if self.input_only_since_recent_full_tick() {
+            return self.input_tick();
+        }
         self.run_tick(false)
+    }
+
+    fn input_only_since_recent_full_tick(&mut self) -> bool {
+        let dispatch = DispatchKind {
+            input: std::mem::take(&mut self.input_since_tick),
+            input_alone: std::mem::take(&mut self.input_alone)
+                && !std::mem::take(&mut self.host_event_since_tick)
+                && self.loop_timers == 0,
+        };
+        let held = FullTickHolds {
+            manual_clock: self.animation_clock.is_manual(),
+            motion_due: self.motion_wake() == Some(Duration::ZERO),
+            animating: self
+                .first_animation_term(self.animation_clock.now())
+                .is_some(),
+            control_pending: self.control.first_owed(self.manager.model()).is_some(),
+        };
+        input_tick_suffices(dispatch, held, self.full_tick_at.map(|at| at.elapsed()))
+    }
+
+    /// Input faster than the frame rate: what it sent to clients goes out
+    /// now, and the full tick it may have made due runs within a frame.
+    fn input_tick(&mut self) -> Result<bool, RuntimeError> {
+        if let Some(keyboard) = self.state.seat.get_keyboard() {
+            keyboard.repeat_key_if_due(Instant::now());
+        }
+        let commits = self.state.commit_count;
+        let requests = self
+            .display
+            .dispatch_clients(&mut self.state)
+            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+        if requests > 0 || self.state.commit_count != commits {
+            return self.run_tick(false);
+        }
+        self.full_tick_owed = true;
+        self.display
+            .flush_clients()
+            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+        Ok(!self.exit)
+    }
+
+    fn owed_full_tick_wake(&self) -> Option<Duration> {
+        let at = self.full_tick_at.filter(|_| self.full_tick_owed)?;
+        Some(FRAME_BUDGET.saturating_sub(at.elapsed()))
     }
 
     /// The tick after a wait that no event source and no deadline ended
@@ -8640,7 +9035,7 @@ impl Runtime {
     /// next wait, which ends at once.
     fn flip_tick(&mut self) -> Result<bool, RuntimeError> {
         if std::mem::take(&mut self.flip_changed) {
-            return self.tick();
+            return self.run_tick(false);
         }
         self.display
             .flush_clients()
@@ -8684,6 +9079,9 @@ impl Runtime {
     }
 
     fn run_tick(&mut self, idle: bool) -> Result<bool, RuntimeError> {
+        self.full_tick_at = Some(Instant::now());
+        self.full_tick_owed = false;
+        self.input_since_tick = false;
         // A full tick draws what the page flips it follows changed.
         self.flip_changed = false;
         // The recovery overlay is no motion: the tick that shows or hides
@@ -8774,6 +9172,7 @@ impl Runtime {
             self.active_at = Instant::now();
         }
         self.state.window_sessions_mut().save_if_due(Instant::now());
+        self.manager.keep_windows(&self.state.outputs);
         self.focus_policy_tick();
         self.client_dnd_tick();
         self.alive_checks_tick();
@@ -9033,6 +9432,10 @@ impl Runtime {
                 eprintln!("tuna-compositor: lock blur: {blur:?}");
             }
         }
+        let scrolls = std::mem::take(&mut *self.strip_scrolls.borrow_mut());
+        for scroll in scrolls {
+            self.manager.strip_scroll(&mut self.state, scroll);
+        }
         if let Some(effects) = self.lock_effects_asked.take() {
             if self.wallpaper.set_lock_effects(effects) {
                 // The lock screen may be showing with nothing moving.
@@ -9181,6 +9584,7 @@ impl Runtime {
         if !self.control.overview_open() {
             self.overview_search = false;
             self.overview_app_grid = false;
+            self.overview_wheel.reset();
         }
         // Administrative lockdown (#357): the live key arrives from its
         // settings watch, which wakes the loop when it changes; the shell
@@ -9530,15 +9934,8 @@ impl Runtime {
         // Locking or disabling animations also ends pending feedback promptly.
         let now = self.animation_clock.now();
         let ended = self.is_locked() || !self.input_settings.motion.allows_fades();
-        let mut index = 0;
-        while index < self.screenshot_replies.len() {
-            if ended || now >= self.screenshot_replies[index].deadline {
-                let pending = self.screenshot_replies.swap_remove(index);
-                let _ = pending.reply.send(pending.saved);
-            } else {
-                index += 1;
-            }
-        }
+        self.screenshot_replies
+            .retain_mut(|pending| !pending.settle(now, ended));
         let primary = self.state.primary_size();
         self.manager.reconcile_dynamic_workspaces(
             self.overview_drag.is_some(),
@@ -9581,6 +9978,7 @@ impl Runtime {
             .background_effects
             .set_shell_surfaces(shell);
         self.publish_window_attention();
+        self.report_tick_holds(idle, arrived);
         if !idle
             || arrived
             || self.overlay.visible != overlay_shown
@@ -9588,10 +9986,38 @@ impl Runtime {
         {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
+            let overview_was_reverting = self.overview_motion.reverting();
             self.render()?;
             // The state file says how this frame drew each blur, and the
             // loop may idle now.
             if std::mem::take(&mut self.blur_sources.changed) {
+                self.publish_state();
+            }
+            // Rendering steps `overview_motion`: publish a running drag
+            // revert's opacity, and once it lands the restored window-drag
+            // state and re-enabled hover, before flushing this tick (#499).
+            let dragged = self.overview_dragged();
+            let pointer = self.manager.pointer_pos();
+            if republish_after_overview_revert_into(
+                overview_was_reverting,
+                &mut self.control,
+                &self.overview_motion,
+                OverviewShown {
+                    search: self.overview_search,
+                    app_grid: self.overview_app_grid,
+                },
+                || {
+                    overview_base_for(
+                        &self.state,
+                        &self.manager,
+                        &self.input_settings,
+                        &self.overview_motion,
+                        self.overview_app_grid,
+                    )
+                },
+                dragged,
+                pointer,
+            ) {
                 self.publish_state();
             }
             // Rendering stepped Mosaic's springs: the state file says where
@@ -9672,6 +10098,29 @@ impl Runtime {
 
     #[cfg(not(feature = "drm"))]
     fn dispatch_flips(&mut self) {}
+
+    /// Whether, of everything the main loop watches, only input sources
+    /// have events ready: the tick after them may then defer to the frame.
+    fn input_alone(&self, events: &EventLoop<'static, Runtime>) -> bool {
+        if self.input_sources.is_empty() {
+            return false;
+        }
+        let handle = events.handle();
+        let disabled = self
+            .input_sources
+            .iter()
+            .take_while(|token| handle.disable(token).is_ok())
+            .count();
+        let others = (disabled == self.input_sources.len())
+            .then(|| crate::wake::ready_within(events, Some(Duration::ZERO)));
+        for token in &self.input_sources[..disabled] {
+            if let Err(error) = handle.enable(token) {
+                eprintln!("tuna-compositor: input source unwatched: {error}");
+                return false;
+            }
+        }
+        matches!(others, Some(Ok(false)))
+    }
 
     #[cfg(not(feature = "drm"))]
     fn flips_alone(&self, _events: &EventLoop<'static, Runtime>) -> bool {
@@ -10166,7 +10615,12 @@ impl Runtime {
                         );
                     }
                     self.manager.set_animation_settings(settings);
+                    let mode_settings = self.manager.mode_animation_settings();
+                    self.manager
+                        .workspace_slide_mut()
+                        .set_switch_animation(mode_settings.workspace_switch, mode_settings.time);
                     self.animation_keys = Some(keys);
+                    self.publish_state();
                 }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 let fingers = strip
@@ -10225,6 +10679,11 @@ impl Runtime {
             self.manager
                 .workspace_slide_mut()
                 .set_edge_feedback(raw.edge_feedback.unwrap_or(false));
+            // Apps clipped to rounded corners (`round-corner-app-ids`, #3511);
+            // the shipped Zen Browser default stands without the schema.
+            if let Some(ids) = &raw.round_corner_app_ids {
+                self.manager.set_round_corner_app_ids(ids);
+            }
             // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
             self.manager.set_launcher_app_ids(
                 &mut self.state,
@@ -10310,6 +10769,10 @@ impl Runtime {
                 self.manager.set_mosaic(raw.previous == LayoutMode::Mosaic);
             }
             self.manager.set_layout_mode(&mut self.state, raw.mode);
+            let mode_settings = self.manager.mode_animation_settings();
+            self.manager
+                .workspace_slide_mut()
+                .set_switch_animation(mode_settings.workspace_switch, mode_settings.time);
             self.active_at = now;
             self.publish_state();
         }
@@ -10986,18 +11449,29 @@ impl Runtime {
                                 Transform::Normal,
                             )
                         });
-                        let damage = crate::native_repaint::damage_region(
-                            tracker,
-                            if reset { 0 } else { age },
+                        let frame_age = if reset { 0 } else { age };
+                        let damage =
+                            crate::native_repaint::damage_region(tracker, frame_age, &passes)
+                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        let beneath = elements.beneath_blurs(
+                            &mut self.winit_beneath,
                             &passes,
-                        )
-                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            frame_age,
+                            crate::blur_beneath::Output {
+                                size,
+                                transform: Transform::Normal,
+                                scale: view.scale,
+                            },
+                            renderer,
+                        );
                         // A magnified frame repaints whole: any change
                         // moves under the zoom.
                         let damage = if zoom_plan.is_some() {
+                            elements.retain_blurs(&[]);
                             vec![Rectangle::from_size(size)]
                         } else {
-                            elements.blur_damage(damage, Rectangle::from_size(size))
+                            elements.retain_blurs(&beneath);
+                            elements.blur_damage(damage, Rectangle::from_size(size), &beneath)
                         };
                         self.winit_signature = Some(signature);
                         let zoom_program = zoom_plan
@@ -11248,6 +11722,12 @@ impl Runtime {
                     let size = out.size;
                     let hdr = out.color_mode == crate::display_config::ColorMode::Bt2100;
                     self.zoom_targets.set_hdr(&out.name, hdr);
+                    let sdr_gain = (hdr && crate::orientation::is_builtin_panel(&out.name))
+                        .then(crate::hdr_brightness::current)
+                        .flatten();
+                    if let Some(buffer) = out.hdr_buffer.as_mut() {
+                        buffer.sdr_gain = sdr_gain;
+                    }
                     let colors = if hdr {
                         let buffer = out
                             .hdr_buffer
@@ -11442,71 +11922,52 @@ impl Runtime {
                             cursor.remove_sprite();
                         }
                     }
-                    use crate::native_repaint::{Cover, FrameSignature, Tracked};
+                    use crate::native_repaint::{Cover, FrameSignature};
                     let [cursor_images, cursor_surface] =
                         crate::cursor::tracked(&cursor, view.scale, Rectangle::from_size(logical));
-                    // Windows and layers damage only what shows (#503).
-                    let cover = Cover::new(&elements.elements, view.scale);
                     // Which of `passes` holds the windows and layers.
                     const SCENE_PASS: usize = 2;
-                    // Bottom to top, each pass at the scale it draws with.
-                    let passes = [
-                        Tracked::pass(&paper, 1.0),
-                        Tracked::pass(&previews, view.scale),
-                        // A live blur reads what lies under the windows in
-                        // front of it, so with one in the frame nothing is
-                        // culled (#503's cover only when none does).
-                        if !elements.blurs_live() {
-                            Tracked::covered_pass(&elements.elements, view.scale, &cover)
-                        } else {
-                            Tracked::pass(&elements.elements, view.scale)
-                        },
-                        Tracked::pass(&elements.blur_markers, 1.0),
-                        Tracked::pass(&elements.tile, 1.0),
-                        Tracked::pass(&elements.top, view.scale),
-                        elements
-                            .bell
-                            .iter()
-                            .rev()
-                            .map(|(_, e)| Tracked::new(e, 1.0))
-                            .collect(),
-                        elements
-                            .snapshots
-                            .iter()
-                            .rev()
-                            .map(|(_, e, _)| Tracked::new(e, 1.0))
-                            .collect(),
-                        Tracked::pass(&elements.flashes, 1.0),
-                        Tracked::pass(&elements.effects.textures, 1.0),
-                        Tracked::pass(&elements.effects.solids, 1.0),
-                        cursor_images,
-                        cursor_surface,
-                    ];
-                    let signature = FrameSignature {
-                        size: (size.w, size.h),
-                        location: out.loc,
-                        scale: out.scale,
-                        transform: out.transform,
-                        locked,
-                        background,
-                        blank_alpha,
-                        accent,
-                        decor: decor.clone(),
-                        under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(&previews),
-                        // Night Light gains: a temperature step
-                        // repaints, an unchanged filter sleeps.
-                        effects: self
-                            .night_light
-                            .effect_bits()
-                            .into_iter()
-                            // A calibration session suspends the
-                            // renderer's Night Light on its output alone.
-                            .chain([u32::from(out.tint_fallback)])
-                            .chain(wellbeing.bits())
-                            .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
-                            .collect(),
-                        groups: FrameSignature::groups(&passes, Rectangle::from_size(logical)),
+                    let signature = {
+                        // Windows and layers damage only what shows (#503).
+                        let cover = Cover::new(&elements.elements, view.scale);
+                        // Bottom to top, each pass at the scale it draws with.
+                        let passes = scene_passes(
+                            &paper,
+                            &previews,
+                            &elements,
+                            &cover,
+                            &cursor_images,
+                            &cursor_surface,
+                            view.scale,
+                        );
+                        FrameSignature {
+                            size: (size.w, size.h),
+                            location: out.loc,
+                            scale: out.scale,
+                            transform: out.transform,
+                            locked,
+                            background,
+                            blank_alpha,
+                            accent,
+                            decor: decor.clone(),
+                            under_tile: elements.under_tile(),
+                            dimmed: elements.dimmed(&previews),
+                            // Night Light gains: a temperature step
+                            // repaints, an unchanged filter sleeps.
+                            effects: self
+                                .night_light
+                                .effect_bits()
+                                .into_iter()
+                                // A calibration session suspends the
+                                // renderer's Night Light on its output alone.
+                                .chain([u32::from(out.tint_fallback)])
+                                // A brightness step repaints in HDR mode.
+                                .chain(sdr_gain.map(f32::to_bits))
+                                .chain(wellbeing.bits())
+                                .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
+                                .collect(),
+                            groups: FrameSignature::groups(&passes, Rectangle::from_size(logical)),
+                        }
                     };
                     let presented_cursor = crate::cursor::presented_surface(
                         &cursor,
@@ -11650,6 +12111,9 @@ impl Runtime {
                             direct.queued(true);
                             direct.flipped(wanted, used);
                         }
+                        if let Some(overlays) = &mut out.overlay_planes {
+                            overlays.direct_scanout();
+                        }
                         out.vrr_queued(&mine);
                         out.trace_wake_submission();
                         out.pending = true;
@@ -11695,6 +12159,22 @@ impl Runtime {
                             continue;
                         }
                     };
+                    let overlay_plan = out.overlay_planes_frame(
+                        gbm,
+                        renderer,
+                        zoom_plan.is_some(),
+                        output_tint.is_some(),
+                        &signature,
+                        SCENE_PASS,
+                        &elements.elements,
+                        view.scale,
+                        &colors,
+                        &elements.blur,
+                    );
+                    let placed_owners = apply_overlay_plan(
+                        overlay_plan.as_ref().map_or(&[], |plan| &plan.placed),
+                        &mut elements,
+                    );
                     let reset = out
                         .last_frame
                         .as_ref()
@@ -11715,17 +12195,44 @@ impl Runtime {
                             output_transform,
                         )
                     });
-                    let damage = crate::native_repaint::damage_region(
-                        tracker,
-                        if reset { 0 } else { usize::from(age) },
-                        &passes,
-                    )
-                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                    let frame_age = if reset { 0 } else { usize::from(age) };
+                    let (damage, beneath) = {
+                        let primary_cover = Cover::new(&elements.elements, view.scale);
+                        let primary_passes = scene_passes(
+                            &paper,
+                            &previews,
+                            &elements,
+                            &primary_cover,
+                            &cursor_images,
+                            &cursor_surface,
+                            view.scale,
+                        );
+                        let damage = crate::native_repaint::damage_region(
+                            tracker,
+                            frame_age,
+                            &primary_passes,
+                        )
+                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        let beneath = elements.beneath_blurs(
+                            &mut out.beneath,
+                            &primary_passes,
+                            frame_age,
+                            crate::blur_beneath::Output {
+                                size,
+                                transform: output_transform,
+                                scale: view.scale,
+                            },
+                            renderer,
+                        );
+                        (damage, beneath)
+                    };
                     // A magnified frame repaints whole.
                     let damage = if zoom_plan.is_some() || hdr {
+                        elements.retain_blurs(&[]);
                         vec![Rectangle::from_size(logical)]
                     } else {
-                        elements.blur_damage(damage, Rectangle::from_size(logical))
+                        elements.retain_blurs(&beneath);
+                        elements.blur_damage(damage, Rectangle::from_size(logical), &beneath)
                     };
                     let zoom_program = zoom_plan
                         .as_ref()
@@ -11834,7 +12341,9 @@ impl Runtime {
                                 drew
                             }
                         };
-                        cost = FrameCost::new(&drew, &elements.owners, &damage, size);
+                        let mut frame_cost = FrameCost::new(&drew, &elements.owners, &damage, size);
+                        frame_cost.mark_shown(placed_owners);
+                        cost = frame_cost;
                         self.blur_sources.drew(
                             &out.name,
                             elements.blur_sources(Rectangle::from_size(logical)),
@@ -11862,20 +12371,46 @@ impl Runtime {
                         sync
                     };
                     let queued_flip = take_flip(&out.output);
-                    if let Err(e) = out.surface_mut().queue_buffer(
+                    let (overlays, placed, placed_formats, composited, had_overlays) =
+                        match overlay_plan {
+                            Some(plan) => {
+                                let had = !plan.overlays.is_empty();
+                                (
+                                    plan.overlays,
+                                    plan.placed,
+                                    plan.placed_formats,
+                                    plan.composited,
+                                    had,
+                                )
+                            }
+                            None => (Vec::new(), Vec::new(), Vec::new(), Vec::new(), false),
+                        };
+                    let queue_result = out.surface_mut().queue_buffer_with_overlays(
                         Some(sync),
                         Some(crate::native_repaint::scanout_damage_rotated(
                             &damage,
                             output_transform,
                             (logical.w, logical.h),
                         )),
+                        overlays,
                         queued_flip,
-                    ) {
+                    );
+                    if let Err(ref e) = queue_result {
                         eprintln!("tuna-compositor: drm: queue_buffer {}: {e}", out.name);
                         out.vrr_commit_failed(&e.to_string());
-                        // Never reuse history after an unsubmitted partial update.
-                        out.last_frame = None;
-                        out.damage_tracker = None;
+                    }
+                    if !finish_overlay_queue(
+                        out.overlay_planes.as_mut(),
+                        placed,
+                        placed_formats,
+                        composited,
+                        had_overlays,
+                        &mut out.last_frame,
+                        &mut out.damage_tracker,
+                        &mut owed,
+                        queue_result.as_ref().map(|_| ()),
+                    ) {
+                        let e = queue_result.unwrap_err();
                         let mut probe =
                             crate::gpu_reset::RendererResetProbe::new(renderer, reset_injection);
                         if let Some(status) = reset_monitor
@@ -12677,6 +13212,13 @@ struct Scene {
     /// Old-frame snapshots of size-change transitions (#496), each
     /// drawn in front of `elements[index..]`, in physical pixels.
     snapshots: Vec<(usize, SnapshotElement, f32)>,
+    /// The snapshots (by element id) drawn with their corners clipped round.
+    /// With the size of the whole snapshot, which a clip may cut.
+    snapshot_corners: Vec<(
+        smithay::backend::renderer::element::Id,
+        crate::scaled_surface::Corner,
+        smithay::utils::Size<i32, smithay::utils::Physical>,
+    )>,
     brightness: Vec<f32>,
     dim_program: Option<smithay::backend::renderer::gles::GlesTexProgram>,
     /// The window each of `elements` belongs to (popups included), for
@@ -12684,6 +13226,8 @@ struct Scene {
     owners: Vec<Option<u64>>,
     /// Surfaces with an ext-background-effect blur region, by element.
     blur: Vec<crate::background_blur::Behind>,
+    /// The elements of each blurred window, parallel to `blur`.
+    blur_own: Vec<Vec<smithay::backend::renderer::element::Id>>,
     /// The same for the window clones drawn with this scene, by element:
     /// the overview's previews and `top` (the switcher's thumbnails).
     preview_blur: Vec<crate::background_blur::Behind>,
@@ -12767,6 +13311,7 @@ fn blur_behind(
         still: None,
         marker: surface.marker.clone(),
         commit: surface.commit,
+        retain: None,
     }
 }
 
@@ -12812,10 +13357,12 @@ impl Scene {
             effects: Default::default(),
             bell: Vec::new(),
             snapshots: Vec::new(),
+            snapshot_corners: Vec::new(),
             brightness: vec![1.0; above],
             dim_program: None,
             owners: vec![None; above],
             blur: Vec::new(),
+            blur_own: Vec::new(),
             preview_blur: Vec::new(),
             top_blur: Vec::new(),
             blur_markers: Vec::new(),
@@ -12856,6 +13403,8 @@ impl Scene {
             };
             self.blur_markers.push(mark);
             self.blur.push(behind);
+            self.blur_own
+                .push(surface.tree.iter().chain([element.id()]).cloned().collect());
         }
         self
     }
@@ -12885,6 +13434,7 @@ impl Scene {
     /// Draw no blur: the renderer cannot.
     fn clear_blur(&mut self) {
         self.blur.clear();
+        self.blur_own.clear();
         self.preview_blur.clear();
         self.top_blur.clear();
     }
@@ -12961,18 +13511,64 @@ impl Scene {
             .collect()
     }
 
-    /// The frame's damage with every blur sample area it touches.
+    /// What lies beneath each live window blur, from the frame's `passes`.
+    fn beneath_blurs(
+        &self,
+        beneath: &mut crate::blur_beneath::BeneathDamage,
+        passes: &[Vec<crate::native_repaint::Tracked<'_>>],
+        age: usize,
+        output: crate::blur_beneath::Output,
+        renderer: &GlesRenderer,
+    ) -> Vec<crate::blur_beneath::Beneath> {
+        let watched: Vec<_> = self
+            .blur
+            .iter()
+            .zip(&self.blur_own)
+            .filter(|(blur, _)| blur.still.is_none())
+            .filter(|_| crate::blur_beneath::windows_only(passes))
+            .map(|(blur, own)| crate::blur_beneath::Watched { blur, own })
+            .collect();
+        let without_cursor = &passes[..passes.len() - 2];
+        let now = std::time::Instant::now();
+        beneath.settle(
+            &watched,
+            without_cursor,
+            age,
+            output,
+            now,
+            |marker, epoch| crate::background_blur::holds(renderer.egl_context(), marker, epoch),
+        )
+    }
+
+    /// Keep the blurred results of the windows whose beneath is `beneath`.
+    fn retain_blurs(&mut self, beneath: &[crate::blur_beneath::Beneath]) {
+        for blur in &mut self.blur {
+            blur.retain = beneath
+                .iter()
+                .find(|known| known.marker == blur.marker)
+                .map(|known| known.epoch);
+        }
+    }
+
+    /// The frame's damage with every blur sample area it touches, except
+    /// where only the blurred window itself changed.
     fn blur_damage(
         &self,
         damage: Vec<Rectangle<i32, smithay::utils::Physical>>,
         output: Rectangle<i32, smithay::utils::Physical>,
+        beneath: &[crate::blur_beneath::Beneath],
     ) -> Vec<Rectangle<i32, smithay::utils::Physical>> {
         if !self.blurs_live() {
             return damage;
         }
+        let unchanged = |blur: &&crate::background_blur::Behind| {
+            !beneath
+                .iter()
+                .any(|known| known.unchanged && known.marker == blur.marker)
+        };
         crate::native_repaint::coalesce(crate::background_blur::expand_damage(
             damage,
-            self.all_blurs(),
+            self.all_blurs().filter(unchanged),
             output,
         ))
     }
@@ -13013,6 +13609,247 @@ impl Scene {
             )
             .collect()
     }
+
+    /// Remove `placed` scene elements from the primary-plane composite and
+    /// return their window owner IDs so `FrameCost` still counts them shown.
+    #[cfg(feature = "drm")]
+    fn skip_placed(&mut self, placed: &[usize]) -> Vec<u64> {
+        if placed.is_empty() {
+            return Vec::new();
+        }
+        let map = filter_scene_elements(
+            placed,
+            &mut self.elements,
+            &mut self.owners,
+            &mut self.brightness,
+        );
+        self.above = map.remap(self.above);
+        for blur in &mut self.blur {
+            blur.index = map.remap(blur.index);
+        }
+        for snapshot in &mut self.snapshots {
+            snapshot.0 = map.remap(snapshot.0);
+        }
+        for bell in &mut self.bell {
+            bell.0 = bell.0.filter(|&at| map.is_kept(at)).map(|at| map.remap(at));
+        }
+        self.stills.retain(|(index, _)| map.is_kept(*index));
+        for (index, _) in &mut self.stills {
+            *index = map.remap(*index);
+        }
+        map.owners
+    }
+}
+
+#[cfg(any(feature = "drm", test))]
+struct SlotRemap {
+    owners: Vec<u64>,
+    skip: Vec<bool>,
+    prefix: Vec<usize>,
+}
+
+#[cfg(any(feature = "drm", test))]
+impl SlotRemap {
+    fn is_kept(&self, index: usize) -> bool {
+        !self.skip.get(index).copied().unwrap_or(true)
+    }
+
+    fn remap(&self, index: usize) -> usize {
+        self.prefix[index.min(self.skip.len())]
+    }
+}
+
+#[cfg(any(feature = "drm", test))]
+fn filter_scene_elements<T>(
+    placed: &[usize],
+    elements: &mut Vec<T>,
+    owners: &mut Vec<Option<u64>>,
+    brightness: &mut Vec<f32>,
+) -> SlotRemap {
+    let len = elements.len();
+    let mut skip = vec![false; len];
+    for &index in placed {
+        if let Some(flag) = skip.get_mut(index) {
+            *flag = true;
+        }
+    }
+    let mut prefix = Vec::with_capacity(len + 1);
+    let mut kept = 0usize;
+    for &s in &skip {
+        prefix.push(kept);
+        if !s {
+            kept += 1;
+        }
+    }
+    prefix.push(kept);
+
+    let mut placed_owners = Vec::new();
+    let mut idx = 0usize;
+    elements.retain(|_| {
+        let keep = !skip.get(idx).copied().unwrap_or(false);
+        idx += 1;
+        keep
+    });
+    let mut idx = 0usize;
+    owners.retain(|owner| {
+        let keep = !skip.get(idx).copied().unwrap_or(false);
+        if !keep {
+            if let Some(id) = owner {
+                placed_owners.push(*id);
+            }
+        }
+        idx += 1;
+        keep
+    });
+    let mut idx = 0usize;
+    brightness.retain(|_| {
+        let keep = !skip.get(idx).copied().unwrap_or(false);
+        idx += 1;
+        keep
+    });
+    SlotRemap {
+        owners: placed_owners,
+        skip,
+        prefix,
+    }
+}
+
+#[cfg(feature = "drm")]
+fn apply_overlay_plan(
+    placed: &[crate::drm::overlay_planes::Placement],
+    elements: &mut Scene,
+) -> Vec<u64> {
+    if placed.is_empty() {
+        return Vec::new();
+    }
+    let placed_indices: Vec<usize> = placed.iter().map(|placement| placement.element).collect();
+    elements.skip_placed(&placed_indices)
+}
+
+#[cfg(feature = "drm")]
+#[expect(clippy::too_many_arguments)]
+fn finish_overlay_queue<Fb: AsRef<smithay::reexports::drm::control::framebuffer::Handle>>(
+    overlay_planes: Option<&mut crate::drm::overlay_planes::OverlayPlanes<Fb>>,
+    placed: Vec<crate::drm::overlay_planes::Placement>,
+    placed_formats: Vec<(usize, u32, smithay::backend::allocator::Format)>,
+    composited: Vec<(usize, crate::drm::overlay_planes::Reason)>,
+    had_overlays: bool,
+    last_frame: &mut Option<crate::native_repaint::FrameSignature>,
+    damage_tracker: &mut Option<smithay::backend::renderer::damage::OutputDamageTracker>,
+    owed: &mut bool,
+    result: Result<(), &crate::drm::direct_scanout::SurfaceError>,
+) -> bool {
+    match result {
+        Ok(()) => {
+            if let Some(overlays) = overlay_planes {
+                overlays.queued(placed, placed_formats, composited);
+            }
+            true
+        }
+        Err(error) => {
+            if had_overlays {
+                if let Some(overlays) = overlay_planes {
+                    overlays.commit_failed(&placed_formats, &composited, error);
+                }
+                *owed = true;
+            }
+            *last_frame = None;
+            *damage_tracker = None;
+            false
+        }
+    }
+}
+
+/// Filter `placed` indices out of a scene's element, owner and brightness
+/// lists, remapping `above`, `blur_indices`, `snapshot_indices` and
+/// `bell_targets` to the remaining indices. Returns the owner IDs of the
+/// removed elements.
+#[cfg(test)]
+#[expect(clippy::too_many_arguments)]
+fn filter_scene_slots<T>(
+    placed: &[usize],
+    elements: &mut Vec<T>,
+    owners: &mut Vec<Option<u64>>,
+    brightness: &mut Vec<f32>,
+    above: &mut usize,
+    blur_indices: &mut [usize],
+    snapshot_indices: &mut [usize],
+    bell_targets: &mut [Option<usize>],
+) -> Vec<u64> {
+    if placed.is_empty() {
+        return Vec::new();
+    }
+    let map = filter_scene_elements(placed, elements, owners, brightness);
+    *above = map.remap(*above);
+    for index in blur_indices {
+        *index = map.remap(*index);
+    }
+    for index in snapshot_indices {
+        *index = map.remap(*index);
+    }
+    for target in bell_targets {
+        *target = target.filter(|&at| map.is_kept(at)).map(|at| map.remap(at));
+    }
+    map.owners
+}
+
+/// Write `overlay_planes` into `TUNA_COMPOSITOR_STATE`, omitting the field
+/// when `TUNA_OVERLAY_PLANES` is not `1` (`outputs` is `None`).
+#[cfg(any(feature = "drm", test))]
+fn write_overlay_planes_state(
+    doc: &mut serde_json::Value,
+    outputs: Option<Vec<serde_json::Value>>,
+) {
+    if let Some(outputs) = outputs {
+        doc["overlay_planes"] = serde_json::json!(outputs);
+    }
+}
+
+/// Build the bottom-to-top render passes for `FrameSignature` and
+/// `OutputDamageTracker`.
+#[cfg(feature = "drm")]
+fn scene_passes<'a>(
+    paper: &'a [BackdropElement],
+    previews: &'a [PreviewElement],
+    elements: &'a Scene,
+    cover: &'a crate::native_repaint::Cover,
+    cursor_images: &[crate::native_repaint::Tracked<'a>],
+    cursor_surface: &[crate::native_repaint::Tracked<'a>],
+    scale: f64,
+) -> [Vec<crate::native_repaint::Tracked<'a>>; 13] {
+    use crate::native_repaint::Tracked;
+    [
+        Tracked::pass(paper, 1.0),
+        Tracked::pass(previews, scale),
+        // A live blur reads what lies under the windows in
+        // front of it, so with one in the frame nothing is
+        // culled (#503's cover only when none does).
+        if !elements.blurs_live() {
+            Tracked::covered_pass(&elements.elements, scale, cover)
+        } else {
+            Tracked::pass(&elements.elements, scale)
+        },
+        Tracked::pass(&elements.blur_markers, 1.0),
+        Tracked::pass(&elements.tile, 1.0),
+        Tracked::pass(&elements.top, scale),
+        elements
+            .bell
+            .iter()
+            .rev()
+            .map(|(_, e)| Tracked::new(e, 1.0))
+            .collect(),
+        elements
+            .snapshots
+            .iter()
+            .rev()
+            .map(|(_, e, _)| Tracked::new(e, 1.0))
+            .collect(),
+        Tracked::pass(&elements.flashes, 1.0),
+        Tracked::pass(&elements.effects.textures, 1.0),
+        Tracked::pass(&elements.effects.solids, 1.0),
+        cursor_images.to_vec(),
+        cursor_surface.to_vec(),
+    ]
 }
 
 /// The flash uses premultiplied white, with changing commit metadata so native
@@ -14429,6 +15266,8 @@ fn scene_elements(
         };
     // Size-change snapshots with the bottom-to-top index they sit at.
     let mut snapshots = Vec::new();
+    // The snapshots among them whose corners are clipped round (#3511).
+    let mut snapshot_corners = Vec::new();
     for (id, window, geometry) in manager.render_entries() {
         let clip = slide_clip(manager.window_clip(id), view);
         for ghost in manager
@@ -14509,6 +15348,7 @@ fn scene_elements(
                     r.size.h / f64::from(buffer_size.h),
                 );
                 let placement = lifecycle_placement(view, r.loc, scale);
+                let first = elements.len();
                 for e in surface_tree_bottom_to_top(
                     renderer,
                     &surface,
@@ -14520,6 +15360,14 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
+                round_listed_window(
+                    renderer,
+                    manager,
+                    id,
+                    &window,
+                    buffer_size,
+                    &mut elements[first..],
+                );
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -14546,6 +15394,7 @@ fn scene_elements(
                             .into(),
                         (sx, sy),
                     );
+                    let first = elements.len();
                     for e in surface_tree_bottom_to_top(
                         renderer,
                         &surface,
@@ -14557,10 +15406,31 @@ fn scene_elements(
                             crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                         );
                     }
+                    round_listed_window(
+                        renderer,
+                        manager,
+                        id,
+                        &window,
+                        buffer_size,
+                        &mut elements[first..],
+                    );
                 }
+                // The old frame has the window's square corners too.
+                let corner = rounded_corner(renderer, manager, id, &window, buffer_size);
                 snapshots.extend(
                     crate::size_change::snapshot_element(renderer, snapshot, &frame, view, clip)
                         .map(|element| {
+                            if let (Some(corner), Some(whole)) = (
+                                corner,
+                                crate::size_change::snapshot_destination(&frame, view),
+                            ) {
+                                snapshot_corners.push((
+                                    smithay::backend::renderer::element::Element::id(&element)
+                                        .clone(),
+                                    corner,
+                                    whole.size,
+                                ));
+                            }
                             (elements.len(), element, manager.modal_dim().multiplier(id))
                         }),
                 );
@@ -14584,6 +15454,7 @@ fn scene_elements(
                 );
                 let placement = lifecycle_placement(view, r.loc, scale);
                 let alpha = fade * manager.render_alpha(&window);
+                let first = elements.len();
                 for e in surface_tree_bottom_to_top(
                     renderer,
                     &surface,
@@ -14595,6 +15466,14 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
+                round_listed_window(
+                    renderer,
+                    manager,
+                    id,
+                    &window,
+                    buffer_size,
+                    &mut elements[first..],
+                );
                 close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
@@ -14605,6 +15484,7 @@ fn scene_elements(
                 let r = crate::window_lifecycle::rect(buffer_geometry, frame);
                 let placement = lifecycle_placement(view, r.loc, frame.scale);
                 let alpha = frame.alpha * manager.render_alpha(&window);
+                let first = elements.len();
                 for e in surface_tree_bottom_to_top(
                     renderer,
                     &surface,
@@ -14616,6 +15496,14 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
+                round_listed_window(
+                    renderer,
+                    manager,
+                    id,
+                    &window,
+                    buffer_size,
+                    &mut elements[first..],
+                );
                 close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
@@ -14635,7 +15523,16 @@ fn scene_elements(
             let at = placement.origin.to_i32_round();
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
+            let first = elements.len();
             tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
+            round_listed_window(
+                renderer,
+                manager,
+                id,
+                &window,
+                buffer_size,
+                &mut elements[first..],
+            );
             close_dialog(renderer, &mut elements, id, clip);
             // Popups (#88) right above their window at their anchors, or
             // above the miniatures while there is a stash (`stack_layers`).
@@ -14783,14 +15680,68 @@ fn scene_elements(
         effects: Default::default(),
         bell: Vec::new(),
         snapshots,
+        snapshot_corners,
         owners: crate::layer::front_to_back(owners),
         blur: Vec::new(),
+        blur_own: Vec::new(),
         preview_blur: Vec::new(),
         top_blur: Vec::new(),
         blur_markers: Vec::new(),
         stills: Vec::new(),
     }
     .with_blur(state, view.scale)
+}
+
+/// The corner clip of window `id`'s square-cornered client, when it is on
+/// the round-corner list (#3511), floats or sits on the strip, and its
+/// buffer is its window (no client shadow around it), `buffer_size` being
+/// the size of the buffer. Without the clip shader there is none.
+fn rounded_corner(
+    renderer: &mut GlesRenderer,
+    manager: &crate::windows::WindowManager,
+    id: u64,
+    window: &smithay::desktop::Window,
+    buffer_size: smithay::utils::Size<i32, Logical>,
+) -> Option<crate::scaled_surface::Corner> {
+    let radius = manager.round_corner_radius(id);
+    let surface = window.wl_surface()?;
+    if radius <= 0
+        || crate::popup::window_geometry_loc(&surface) != Point::default()
+        || buffer_size != window.geometry().size
+    {
+        return None;
+    }
+    let plain = crate::overview_card::program(renderer)?;
+    let dim = crate::modal_dim::clip_program(renderer);
+    Some(crate::scaled_surface::Corner {
+        radius: radius as f32,
+        plain,
+        dim,
+    })
+}
+
+/// Clip the corners of window `id`'s surface among `elements`, which draw
+/// it at any placement (steady, opening, restoring, minimizing, resizing):
+/// see [`rounded_corner`].
+fn round_listed_window(
+    renderer: &mut GlesRenderer,
+    manager: &crate::windows::WindowManager,
+    id: u64,
+    window: &smithay::desktop::Window,
+    buffer_size: smithay::utils::Size<i32, Logical>,
+    elements: &mut [PreviewElement],
+) {
+    use smithay::backend::renderer::element::Element;
+    let Some(corner) = rounded_corner(renderer, manager, id, window, buffer_size) else {
+        return;
+    };
+    let Some(surface) = window.wl_surface() else {
+        return;
+    };
+    let id = smithay::backend::renderer::element::Id::from_wayland_resource(&*surface);
+    for element in elements.iter_mut().filter(|e| *e.id() == id) {
+        element.round(corner.clone());
+    }
 }
 
 /// The modal-dim program while a parent is dimmed, for its surfaces, its
@@ -15463,7 +16414,59 @@ fn draw_slots(
                 );
             }
         }
+        let rounded = match *slot {
+            SceneSlot::Element(index) => {
+                use smithay::backend::renderer::element::Element;
+                let element = &scene.elements[index];
+                rounded_draw(
+                    element.corner().filter(|_| !colors.manages(element.id())),
+                    element.quad(scale.into()).size,
+                    scale,
+                    tint,
+                    brightness,
+                )
+            }
+            SceneSlot::Snapshot(k) => {
+                use smithay::backend::renderer::element::Element;
+                let element = &scene.snapshots[k].1;
+                let corner = scene
+                    .snapshot_corners
+                    .iter()
+                    .find(|(id, ..)| id == element.id())
+                    .map(|(_, corner, whole)| (corner, *whole));
+                rounded_draw(
+                    corner.map(|(corner, _)| corner),
+                    corner.map_or_else(|| element.geometry(1.0.into()).size, |(_, whole)| whole),
+                    scale,
+                    tint,
+                    brightness,
+                )
+            }
+            SceneSlot::Bell(_) => None,
+        };
         let result = match *slot {
+            SceneSlot::Element(index) if rounded.is_some() => {
+                let (program, uniforms) = rounded.unwrap();
+                frame.override_default_tex_program(program, uniforms);
+                draw_planned::<GlesRenderer, _>(
+                    frame,
+                    scale,
+                    std::slice::from_ref(&scene.elements[index]),
+                    visible,
+                    opaque,
+                )
+            }
+            SceneSlot::Snapshot(k) if rounded.is_some() => {
+                let (program, uniforms) = rounded.unwrap();
+                frame.override_default_tex_program(program, uniforms);
+                draw_planned::<GlesRenderer, _>(
+                    frame,
+                    1.0,
+                    std::slice::from_ref(&scene.snapshots[k].1),
+                    visible,
+                    opaque,
+                )
+            }
             SceneSlot::Element(index) => crate::color_render::draw_planned(
                 frame,
                 scale,
@@ -15508,6 +16511,39 @@ fn draw_slots(
         result?;
     }
     Ok(())
+}
+
+/// The program and uniforms that draw an element of `size` (physical
+/// pixels) with its corners clipped round to `corner` (#3511), over the
+/// tint or modal dim it takes, at output `scale`. `None` when its corners
+/// are square (`corner` is `None`: no listed app, or a colour-managed
+/// surface, whose program has no clip), or the clip shader for what it
+/// takes did not compile: it is then drawn square.
+fn rounded_draw(
+    corner: Option<&crate::scaled_surface::Corner>,
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    scale: f64,
+    tint: Option<&FrameColor>,
+    brightness: f32,
+) -> Option<(
+    smithay::backend::renderer::gles::GlesTexProgram,
+    Vec<smithay::backend::renderer::gles::Uniform<'static>>,
+)> {
+    let corner = corner?;
+    let clip = crate::overview_card::clip_uniforms(size, corner.radius * scale as f32);
+    let (program, mut uniforms) = match tint {
+        Some(tint) => (tint.clip_program.clone()?, tint.uniforms(brightness)),
+        None if brightness < 1.0 => (
+            corner.dim.clone()?,
+            vec![smithay::backend::renderer::gles::Uniform::new(
+                "brightness",
+                brightness,
+            )],
+        ),
+        None => (corner.plain.clone(), Vec::new()),
+    };
+    uniforms.extend(clip);
+    Some((program, uniforms))
 }
 
 /// Frame callbacks for every client surface. Provisional pacing: always
@@ -15874,6 +16910,18 @@ fn run_loop(
     } else {
         None
     };
+    // Windows are kept and brought back in the session on the hardware alone:
+    // a nested run would overwrite its list.
+    #[cfg(feature = "drm")]
+    let hardware = matches!(runtime.backend, Backend::Drm(_));
+    #[cfg(not(feature = "drm"))]
+    let hardware = false;
+    if (hardware && !session.greeter) || crate::window_memory::forced() {
+        runtime.manager.start_window_memory();
+        if runtime.manager.window_memory_deadline().is_some() {
+            crate::session_manager::reopen_windows(&runtime.socket_name);
+        }
+    }
     #[cfg(feature = "drm")]
     let sleep_monitor = if matches!(runtime.backend, Backend::Drm(_)) {
         // The logind thread wakes the loop so lock-on-suspend and resume
@@ -15939,6 +16987,7 @@ fn run_loop(
         idle: false,
         flips: false,
     };
+    let defers_input = may_defer_input(matches!(runtime.backend, Backend::Winit(_)));
     loop {
         if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
             runtime.shutdown_colord();
@@ -15965,9 +17014,20 @@ fn run_loop(
                 // Interrupted: wait in the dispatch itself, as ever.
                 Err(_) => (false, false, next.after),
             }
+        } else if defers_input && runtime.loop_timers == 0 {
+            let timeout = (next.after != FOREVER).then_some(next.after);
+            match crate::wake::ready_within(&event_loop, timeout) {
+                Ok(_) => (false, false, Duration::ZERO),
+                Err(_) => (false, false, next.after),
+            }
         } else {
             (false, false, next.after)
         };
+        runtime.input_alone = defers_input
+            && !quiet
+            && !flips
+            && wait == Duration::ZERO
+            && runtime.input_alone(&event_loop);
         let dispatched = if quiet {
             Ok(())
         } else if flips {
@@ -16034,6 +17094,48 @@ fn run_loop(
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct DispatchKind {
+    input: bool,
+    input_alone: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FullTickHolds {
+    manual_clock: bool,
+    motion_due: bool,
+    animating: bool,
+    control_pending: bool,
+}
+
+/// Whether the loop may look for input before dispatching, and defer the
+/// full tick after it. Not nested: the winit source holds events its
+/// descriptor does not report, which only the dispatch's `before_sleep`
+/// finds, so a poll ahead of it can sleep past them.
+fn may_defer_input(nested: bool) -> bool {
+    !nested
+}
+
+/// Whether a tick after input may only flush it to the clients: only
+/// input sources fired, a full tick ran less than a frame ago, and nothing
+/// the full tick serves is waiting.
+fn input_tick_suffices(
+    dispatch: DispatchKind,
+    held: FullTickHolds,
+    since_full_tick: Option<Duration>,
+) -> bool {
+    let FullTickHolds {
+        manual_clock,
+        motion_due,
+        animating,
+        control_pending,
+    } = held;
+    dispatch.input
+        && dispatch.input_alone
+        && !(manual_clock || motion_due || animating || control_pending)
+        && since_full_tick.is_some_and(|since| since < FRAME_BUDGET)
+}
+
 /// Input-event timestamp in the backend event base, for the session-lock
 /// idle accumulator. Every [`ManagerInput`] variant carries one; axis
 /// scroll counts as activity like any other event.
@@ -16059,6 +17161,62 @@ fn input_time(input: &ManagerInput) -> u64 {
         | ManagerInput::TouchCancel { time } => u64::from(time),
         ManagerInput::RelativeMotion { utime, .. } => utime / 1000,
     }
+}
+
+/// What the runtime knows of the overview when a scroll arrives
+/// ([`overview_wheel_step`]).
+#[derive(Debug, Clone, Copy)]
+struct OverviewWheelGate {
+    overview_open: bool,
+    /// The overview shows the app grid.
+    app_grid: bool,
+    /// The overview shows search results.
+    search: bool,
+    /// The pointer is over a secondary monitor the workspaces leave alone.
+    secondary: bool,
+}
+
+/// A vertical scroll over the window picker of scroll mode moves its
+/// column of workspaces one at a time, the windows staying where they
+/// are in each card. Not over the dash, a menu or other shell surface
+/// (they scroll themselves), the app grid or the search results.
+/// Whether the scroll was consumed.
+fn overview_wheel_step(
+    wheel: &mut crate::overview::WheelSteps,
+    manager: &mut WindowManager,
+    state: &mut State,
+    gate: OverviewWheelGate,
+    input: &ManagerInput,
+) -> bool {
+    let ManagerInput::Axis {
+        vertical,
+        source,
+        stop,
+        time,
+        ..
+    } = *input
+    else {
+        return false;
+    };
+    if !gate.overview_open
+        || manager.session_mode() != crate::windows::SessionMode::Scroll
+        || gate.app_grid
+        || gate.search
+        || gate.secondary
+    {
+        return false;
+    }
+    let pos = manager.pointer_pos();
+    if crate::layer::topmost_layer_at(state, pos.x as i32, pos.y as i32).is_some()
+        || manager.popup_at(state, pos).is_some()
+    {
+        return false;
+    }
+    let step = wheel.feed(vertical, source, stop.vertical, time);
+    if step != 0 {
+        manager.switch_relative(state, step);
+    }
+    true
 }
 
 #[cfg(test)]
@@ -17057,5 +18215,910 @@ mod cursor_constraint_sync_tests {
         sync_shared(&shared, false, &manager, &comp.state, false);
         assert!(!shared.is_constrained());
         assert!(shared.apply_motion((5.0, 5.0).into()).is_some());
+    }
+}
+
+#[cfg(test)]
+mod overlay_planes_tests {
+    use super::{filter_scene_slots, write_overlay_planes_state};
+
+    #[test]
+    fn scene_skip_placed_filters_elements_remaps_indices_and_returns_owners() {
+        let mut items = vec!["top_layer", "win_a", "win_b", "win_c"];
+        let mut owners = vec![None, Some(10), Some(20), Some(30)];
+        let mut brightness = vec![1.0, 1.0, 1.0, 1.0];
+        let mut above = 2usize;
+        let mut blur_indices = vec![2usize];
+        let mut snapshot_indices = vec![1usize, 3usize];
+        let mut bell_targets = vec![Some(0usize), Some(1usize)];
+
+        let placed_owners = filter_scene_slots(
+            &[1, 3],
+            &mut items,
+            &mut owners,
+            &mut brightness,
+            &mut above,
+            &mut blur_indices,
+            &mut snapshot_indices,
+            &mut bell_targets,
+        );
+
+        assert_eq!(placed_owners, vec![10, 30]);
+        assert_eq!(items, vec!["top_layer", "win_b"]);
+        assert_eq!(owners, vec![None, Some(20)]);
+        assert_eq!(brightness, vec![1.0, 1.0]);
+        assert_eq!(above, 1);
+        assert_eq!(blur_indices, vec![1]);
+        assert_eq!(snapshot_indices, vec![1, 2]);
+        assert_eq!(bell_targets, vec![Some(0), None]);
+    }
+
+    #[test]
+    fn compositor_state_omits_overlay_planes_when_none_and_includes_when_some() {
+        let mut doc = serde_json::json!({});
+        write_overlay_planes_state(&mut doc, None);
+        assert!(doc.get("overlay_planes").is_none());
+
+        let outputs = vec![serde_json::json!({
+            "output": "DP-1",
+            "planes": [10],
+            "in_use": true,
+            "placements": [{"element": 0, "plane": 10}],
+            "frames": 1,
+            "composited_frames": 0,
+            "composited": [],
+        })];
+        write_overlay_planes_state(&mut doc, Some(outputs));
+        assert_eq!(doc["overlay_planes"][0]["output"], "DP-1");
+        assert_eq!(doc["overlay_planes"][0]["in_use"], true);
+        assert_eq!(doc["overlay_planes"][0]["frames"], 1);
+    }
+
+    #[cfg(feature = "drm")]
+    #[test]
+    fn scene_skip_placed_updates_real_scene_including_stills_blur_snapshots_and_bell() {
+        use crate::background_blur::{Behind, EffectParams};
+        use crate::TestCompositor;
+        use smithay::backend::allocator::Fourcc;
+        use smithay::backend::egl::native::EGLSurfacelessDisplay;
+        use smithay::backend::egl::{EGLContext, EGLDisplay};
+        use smithay::backend::renderer::element::memory::{
+            MemoryRenderBuffer, MemoryRenderBufferRenderElement,
+        };
+        use smithay::backend::renderer::element::solid::{
+            SolidColorBuffer, SolidColorRenderElement,
+        };
+        use smithay::backend::renderer::element::surface::{
+            render_elements_from_surface_tree, WaylandSurfaceRenderElement,
+        };
+        use smithay::backend::renderer::element::texture::TextureRenderElement;
+        use smithay::backend::renderer::element::{Element, Id, Kind};
+        use smithay::backend::renderer::gles::GlesRenderer;
+        use smithay::backend::renderer::{Color32F, ImportMem, Renderer};
+        use smithay::utils::{Rectangle, Transform};
+        use std::os::fd::AsFd;
+        use std::os::unix::net::UnixStream;
+        use wayland_client::protocol::{
+            wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor,
+            wl_registry::WlRegistry, wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_surface::WlSurface,
+        };
+        use wayland_client::{Connection, Dispatch, QueueHandle};
+        use wayland_protocols::xdg::shell::client::{
+            xdg_surface::{self, XdgSurface},
+            xdg_toplevel::XdgToplevel,
+            xdg_wm_base::{self, XdgWmBase},
+        };
+
+        #[derive(Default)]
+        struct ShmApp {
+            compositor: Option<WlCompositor>,
+            shm: Option<WlShm>,
+            wm_base: Option<XdgWmBase>,
+            configures: Vec<u32>,
+            synced: bool,
+        }
+
+        impl Dispatch<WlRegistry, ()> for ShmApp {
+            fn event(
+                app: &mut Self,
+                registry: &WlRegistry,
+                event: wayland_client::protocol::wl_registry::Event,
+                _: &(),
+                _: &Connection,
+                qh: &QueueHandle<Self>,
+            ) {
+                if let wayland_client::protocol::wl_registry::Event::Global {
+                    name,
+                    interface,
+                    ..
+                } = event
+                {
+                    match interface.as_str() {
+                        "wl_compositor" => app.compositor = Some(registry.bind(name, 4, qh, ())),
+                        "wl_shm" => app.shm = Some(registry.bind(name, 1, qh, ())),
+                        "xdg_wm_base" => app.wm_base = Some(registry.bind(name, 1, qh, ())),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        impl Dispatch<WlCallback, ()> for ShmApp {
+            fn event(
+                app: &mut Self,
+                _: &WlCallback,
+                _: wayland_client::protocol::wl_callback::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                app.synced = true;
+            }
+        }
+
+        impl Dispatch<XdgWmBase, ()> for ShmApp {
+            fn event(
+                _: &mut Self,
+                base: &XdgWmBase,
+                event: xdg_wm_base::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let xdg_wm_base::Event::Ping { serial } = event {
+                    base.pong(serial);
+                }
+            }
+        }
+
+        impl Dispatch<XdgSurface, ()> for ShmApp {
+            fn event(
+                app: &mut Self,
+                _: &XdgSurface,
+                event: xdg_surface::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let xdg_surface::Event::Configure { serial } = event {
+                    app.configures.push(serial);
+                }
+            }
+        }
+
+        wayland_client::delegate_noop!(ShmApp: ignore WlCompositor);
+        wayland_client::delegate_noop!(ShmApp: ignore WlSurface);
+        wayland_client::delegate_noop!(ShmApp: ignore WlShm);
+        wayland_client::delegate_noop!(ShmApp: ignore WlShmPool);
+        wayland_client::delegate_noop!(ShmApp: ignore WlBuffer);
+        wayland_client::delegate_noop!(ShmApp: ignore XdgToplevel);
+
+        let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.expect("EGL display");
+        let context = EGLContext::new(&display).expect("EGL context");
+        let mut renderer = unsafe { GlesRenderer::new(context) }.expect("GLES renderer");
+
+        let mut comp = TestCompositor::new();
+        let (server, client) = UnixStream::pair().unwrap();
+        comp.add_client(server);
+        let conn = Connection::from_socket(client).unwrap();
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut app = ShmApp::default();
+        let sync = |comp: &mut TestCompositor,
+                    queue: &mut wayland_client::EventQueue<ShmApp>,
+                    app: &mut ShmApp| {
+            app.synced = false;
+            conn.display().sync(&qh, ());
+            while !app.synced {
+                queue.flush().unwrap();
+                comp.pump();
+                if let Some(guard) = queue.prepare_read() {
+                    let _ = guard.read();
+                }
+                queue.dispatch_pending(app).unwrap();
+            }
+        };
+        conn.display().get_registry(&qh, ());
+        sync(&mut comp, &mut queue, &mut app);
+
+        let file = tempfile::tempfile().unwrap();
+        file.set_len((8 * 8 * 4) as u64).unwrap();
+        let pool = app
+            .shm
+            .as_ref()
+            .unwrap()
+            .create_pool(file.as_fd(), 8 * 8 * 4, &qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            8,
+            8,
+            8 * 4,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+            &qh,
+            (),
+        );
+
+        let mut client_surfaces = Vec::new();
+        let mut xdg_surfaces = Vec::new();
+        let mut toplevels = Vec::new();
+        for _ in 0..4 {
+            let s = app.compositor.as_ref().unwrap().create_surface(&qh, ());
+            let xdg = app.wm_base.as_ref().unwrap().get_xdg_surface(&s, &qh, ());
+            let tl = xdg.get_toplevel(&qh, ());
+            s.commit();
+            client_surfaces.push(s);
+            xdg_surfaces.push(xdg);
+            toplevels.push(tl);
+        }
+        sync(&mut comp, &mut queue, &mut app);
+        sync(&mut comp, &mut queue, &mut app);
+        for (xdg, serial) in xdg_surfaces.iter().zip(app.configures.drain(..)) {
+            xdg.ack_configure(serial);
+        }
+        for s in &client_surfaces {
+            s.attach(Some(&buffer), 0, 0);
+            s.damage_buffer(0, 0, 8, 8);
+            s.commit();
+        }
+        sync(&mut comp, &mut queue, &mut app);
+
+        let server_toplevels = comp.state.toplevels();
+        assert_eq!(server_toplevels.len(), 4);
+
+        let mut wayland_elements = Vec::new();
+        for tl in &server_toplevels {
+            let elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                render_elements_from_surface_tree(
+                    &mut renderer,
+                    tl.wl_surface(),
+                    (0, 0),
+                    1.0,
+                    1.0,
+                    Kind::Unspecified,
+                );
+            wayland_elements.extend(elems);
+        }
+        assert_eq!(wayland_elements.len(), 4);
+        let kept_id_0 = wayland_elements[0].id().clone();
+        let kept_id_2 = wayland_elements[2].id().clone();
+
+        let mut scene = super::Scene::flat(wayland_elements);
+        scene.owners = vec![None, Some(10), Some(20), Some(30)];
+        scene.brightness = vec![1.0, 0.9, 0.8, 0.7];
+        scene.above = 3;
+
+        scene.blur.push(Behind {
+            index: 2,
+            rects: vec![Rectangle::new((0, 0).into(), (8, 8).into())],
+            radius: 4.0,
+            alpha: 1.0,
+            brightness: 1.0,
+            effects: EffectParams::default(),
+            look: None,
+            still: None,
+            marker: Id::new(),
+            commit: 1,
+            retain: None,
+        });
+
+        let snap_tex = renderer
+            .import_memory(&[0u8; 4 * 4 * 4], Fourcc::Abgr8888, (4, 4).into(), false)
+            .unwrap();
+        let snap_elem = TextureRenderElement::from_static_texture(
+            Id::new(),
+            renderer.context_id(),
+            (0.0, 0.0),
+            snap_tex,
+            1,
+            Transform::Normal,
+            Some(1.0),
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        );
+        scene.snapshots.push((3, snap_elem, 1.0));
+
+        let bell_buf = SolidColorBuffer::new((4, 4), Color32F::BLACK);
+        scene.bell.push((
+            Some(0),
+            SolidColorRenderElement::from_buffer(&bell_buf, (0, 0), 1.0, 1.0, Kind::Unspecified),
+        ));
+        scene.bell.push((
+            Some(1),
+            SolidColorRenderElement::from_buffer(&bell_buf, (0, 0), 1.0, 1.0, Kind::Unspecified),
+        ));
+
+        let still_buf = MemoryRenderBuffer::from_slice(
+            &[0u8; 4 * 4 * 4],
+            Fourcc::Abgr8888,
+            (4, 4),
+            1,
+            Transform::Normal,
+            None,
+        );
+        let mut mk_still = || {
+            MemoryRenderBufferRenderElement::from_buffer(
+                &mut renderer,
+                (0.0, 0.0),
+                &still_buf,
+                None,
+                None,
+                None,
+                Kind::Unspecified,
+            )
+            .unwrap()
+        };
+        // Still on kept element 2, placed element 1, and stale index 99.
+        scene.stills.push((2, mk_still()));
+        scene.stills.push((1, mk_still()));
+        scene.stills.push((99, mk_still()));
+
+        // Duplicate placed index (1) and out-of-range placed index (99) must not panic.
+        let placed_owners = scene.skip_placed(&[1, 1, 3, 99]);
+        assert_eq!(placed_owners, vec![10, 30]);
+        assert_eq!(scene.elements.len(), 2);
+        assert_eq!(scene.elements[0].id(), &kept_id_0);
+        assert_eq!(scene.elements[1].id(), &kept_id_2);
+        assert_eq!(scene.owners, vec![None, Some(20)]);
+        assert_eq!(scene.brightness, vec![1.0, 0.8]);
+        assert_eq!(scene.above, 2);
+        assert_eq!(scene.blur[0].index, 1);
+        assert_eq!(scene.snapshots[0].0, 2);
+        assert_eq!(scene.bell[0].0, Some(0));
+        assert_eq!(scene.bell[1].0, None);
+        assert_eq!(scene.stills.len(), 1);
+        assert_eq!(scene.stills[0].0, 1);
+    }
+
+    #[cfg(feature = "drm")]
+    #[test]
+    fn runtime_overlay_wiring_skips_placed_marks_shown_and_recovers_on_commit_error() {
+        use super::{apply_overlay_plan, finish_overlay_queue, Scene};
+        use crate::drm::direct_scanout::{Fallback, SurfaceError};
+        use crate::drm::overlay_planes::{OverlayPlanes, Placement, Plane, Reason};
+        use crate::native_repaint::FrameSignature;
+        use crate::occlusion::FrameCost;
+        use smithay::backend::allocator::{Fourcc, Modifier};
+        use smithay::backend::renderer::damage::OutputDamageTracker;
+        use smithay::backend::renderer::Color32F;
+        use smithay::reexports::drm::control::framebuffer;
+        use smithay::utils::Transform;
+
+        #[derive(Debug)]
+        struct FakeFb(framebuffer::Handle);
+        impl AsRef<framebuffer::Handle> for FakeFb {
+            fn as_ref(&self) -> &framebuffer::Handle {
+                &self.0
+            }
+        }
+
+        let argb = smithay::backend::allocator::Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        };
+        let mut overlays: OverlayPlanes<FakeFb> = OverlayPlanes::for_test(
+            "DP-1",
+            vec![Plane {
+                id: 11,
+                formats: [argb].into_iter().collect(),
+            }],
+        );
+        let mut scene = Scene::flat(Vec::new());
+        scene.owners = vec![None, Some(10), Some(20)];
+        scene.brightness = vec![1.0, 1.0, 1.0];
+        scene.above = 3;
+
+        // With no elements in `scene.elements`, `skip_placed` safely ignores out-of-range
+        // indices without panicking; pass the placed owner into `FrameCost::mark_shown`
+        // and verify `finish_overlay_queue` success and error recovery.
+        let placed = vec![Placement {
+            element: 1,
+            plane: 11,
+        }];
+        let placed_formats = vec![(1, 11, argb)];
+        let composited = vec![(2, Reason::NoFreePlane)];
+
+        let mut cost = FrameCost {
+            drawn_windows: vec![20],
+            culled_windows: vec![10],
+            ..FrameCost::default()
+        };
+        let placed_owners = apply_overlay_plan(&placed, &mut scene);
+        assert!(placed_owners.is_empty());
+        cost.mark_shown([10]);
+        assert_eq!(cost.drawn_windows, vec![10, 20]);
+        assert!(cost.culled_windows.is_empty());
+
+        let sig = FrameSignature {
+            effects: Vec::new(),
+            size: (1280, 800),
+            location: (0, 0),
+            scale: 1.0,
+            transform: 0,
+            locked: false,
+            background: Color32F::BLACK,
+            blank_alpha: 0.0,
+            accent: [0.0; 3],
+            decor: Vec::new(),
+            under_tile: 0,
+            dimmed: Vec::new(),
+            groups: Vec::new(),
+        };
+        let mut last_frame = Some(sig.clone());
+        let mut damage_tracker = Some(OutputDamageTracker::new(
+            (1280, 800),
+            1.0,
+            Transform::Normal,
+        ));
+        let mut owed = false;
+
+        // Success path records queued placement in OverlayPlanes snapshot.
+        assert!(finish_overlay_queue(
+            Some(&mut overlays),
+            placed.clone(),
+            placed_formats.clone(),
+            composited.clone(),
+            true,
+            &mut last_frame,
+            &mut damage_tracker,
+            &mut owed,
+            Ok(()),
+        ));
+        assert!(!owed);
+        assert!(last_frame.is_some());
+        assert_eq!(overlays.snapshot()["in_use"], true);
+        assert_eq!(overlays.snapshot()["frames"], 1);
+
+        // Failure path marks owed = true, clears last_frame/damage_tracker, and updates refused/composited.
+        let err = SurfaceError::GbmError(std::io::Error::from_raw_os_error(libc::EINVAL));
+        assert!(!finish_overlay_queue(
+            Some(&mut overlays),
+            placed,
+            placed_formats,
+            composited,
+            true,
+            &mut last_frame,
+            &mut damage_tracker,
+            &mut owed,
+            Err(&err),
+        ));
+        assert!(owed);
+        assert!(last_frame.is_none());
+        assert!(damage_tracker.is_none());
+        assert_eq!(overlays.snapshot()["in_use"], false);
+        assert_eq!(
+            overlays.snapshot()["composited"],
+            serde_json::json!([
+                {"element": 1, "reason": format!("{:?}", Fallback::Refused)},
+                {"element": 2, "reason": "NoFreePlane"},
+            ])
+        );
+    }
+}
+
+#[cfg(test)]
+mod overview_revert_publish_tests {
+    use super::{
+        overview_preview_base_ready, publish_overview_previews_when_ready,
+        republish_after_overview_revert_into, OverviewShown,
+    };
+    use crate::control::ControlHub;
+    use crate::overview::{
+        layout, OverviewCues, OverviewMotion, OverviewWindow, DRAG_SCALE_MS, REVERT_MS,
+    };
+    use crate::state::{StateModel, TokenStore};
+    use smithay::utils::{Point, Rectangle};
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use std::rc::Rc;
+    use std::time::Duration;
+    use tuna_shell_control::motion::MotionLevel;
+    use tuna_shell_control::{decode_frame, encode_frame, Message, MotionPolicy, CURRENT_VERSION};
+
+    fn write_msg(stream: &mut UnixStream, msg: &Message) {
+        stream.write_all(&encode_frame(msg)).unwrap();
+        stream.flush().unwrap();
+    }
+
+    fn read_msg(stream: &mut UnixStream) -> Message {
+        let mut prefix = [0u8; 4];
+        stream.read_exact(&mut prefix).unwrap();
+        let len = u32::from_le_bytes(prefix) as usize;
+        let mut body = vec![0u8; len];
+        stream.read_exact(&mut body).unwrap();
+        let mut frame = prefix.to_vec();
+        frame.extend_from_slice(&body);
+        match decode_frame(&frame).unwrap() {
+            Message::Features { .. } => read_msg(stream),
+            message => message,
+        }
+    }
+
+    fn drain_msgs(stream: &mut UnixStream) -> Vec<Message> {
+        stream.set_nonblocking(true).unwrap();
+        let mut out = Vec::new();
+        loop {
+            let mut prefix = [0u8; 4];
+            match stream.read_exact(&mut prefix) {
+                Ok(()) => {
+                    stream.set_nonblocking(false).unwrap();
+                    let len = u32::from_le_bytes(prefix) as usize;
+                    let mut body = vec![0u8; len];
+                    stream.read_exact(&mut body).unwrap();
+                    let mut frame = prefix.to_vec();
+                    frame.extend_from_slice(&body);
+                    out.push(decode_frame(&frame).unwrap());
+                    stream.set_nonblocking(true).unwrap();
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => panic!("unexpected read error: {e}"),
+            }
+        }
+        stream.set_nonblocking(false).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_drag_revert_publishes_the_preview_opacity_gnome_51_drew() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut hub = ControlHub::bind(
+            dir.path().join("control.sock"),
+            Rc::new(TokenStore::new()),
+            crate::SEAT_NAME,
+        )
+        .unwrap();
+        hub.set_overview(true);
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let geometry = Rectangle::new((0, 100).into(), (560, 420).into());
+        let windows = [OverviewWindow {
+            id: 1,
+            workspace: 0,
+            geometry,
+            origin: (0, 0).into(),
+            drawn: geometry,
+            shown: true,
+            depth: 0,
+        }];
+        let base = layout(output, 32, &[0], 0, &windows);
+        let cues = OverviewCues {
+            open: true,
+            search: false,
+            app_grid: false,
+            motion: MotionPolicy::default(),
+        };
+        let away = Point::from((0.0, 0.0));
+        let mut motion = OverviewMotion::default();
+        motion.snap(true);
+        motion.step_scene(0.0, &base, cues, None, away);
+        motion.drag_revert(1, MotionPolicy::default());
+
+        // GNOME 51.2's `drag-revert` capture (run 52192615687), then settled.
+        let mut at = 0.0;
+        for (ms, gnome) in [
+            (0.0, Some(0)),
+            (125.0, Some(77)),
+            (250.0, Some(141)),
+            (375.0, Some(191)),
+            (500.0, Some(226)),
+            (625.0, Some(247)),
+            (749.0, Some(254)),
+            (750.0, None),
+            (950.0, None),
+        ] {
+            let was_reverting = motion.reverting();
+            motion.step_scene(ms - at, &base, cues, None, away);
+            at = ms;
+            // The post-render republish `Runtime::tick` makes.
+            let ended = republish_after_overview_revert_into(
+                was_reverting,
+                &mut hub,
+                &motion,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
+                || base.clone(),
+                None,
+                away,
+            );
+            assert_eq!(ended, ms == 750.0, "{ms} ms");
+            let expected: Vec<(u64, u8)> = gnome.map(|a| (1, a)).into_iter().collect();
+            assert_eq!(
+                hub.overview_preview_opacities().previews,
+                expected,
+                "{ms} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn republish_after_overview_revert_into_updates_control_hub_and_requests_state_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket_path = dir.path().join("control.sock");
+        let mut model = StateModel::new();
+        let mut hub = ControlHub::bind(
+            socket_path.clone(),
+            Rc::new(TokenStore::new()),
+            crate::SEAT_NAME,
+        )
+        .unwrap();
+
+        let mut client = UnixStream::connect(&socket_path).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write_msg(
+            &mut client,
+            &Message::Hello {
+                version: CURRENT_VERSION,
+            },
+        );
+        for _ in 0..50 {
+            hub.poll(&mut model);
+            if hub.session_count() == 1 {
+                break;
+            }
+        }
+        assert_eq!(hub.session_count(), 1);
+        assert!(matches!(read_msg(&mut client), Message::Hello { .. }));
+        assert!(matches!(read_msg(&mut client), Message::Snapshot { .. }));
+        let _ = drain_msgs(&mut client);
+
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let win = |id, x| {
+            let geometry = Rectangle::new((x, 100).into(), (560, 420).into());
+            OverviewWindow {
+                id,
+                workspace: 0,
+                geometry,
+                origin: (0, 0).into(),
+                drawn: geometry,
+                shown: true,
+                depth: 0,
+            }
+        };
+        let windows = [win(1, 40), win(2, 660)];
+        let base = layout(output, 32, &[0], 0, &windows);
+        let p1 = base.previews[0].rect;
+        let p2 = base.previews[1].rect;
+        let start = Point::from((
+            f64::from(p1.loc.x) + f64::from(p1.size.w) / 2.0,
+            f64::from(p1.loc.y) + f64::from(p1.size.h) / 2.0,
+        ));
+        let over_two = Point::from((
+            f64::from(p2.loc.x) + f64::from(p2.size.w) / 2.0,
+            f64::from(p2.loc.y) + f64::from(p2.size.h) / 2.0,
+        ));
+
+        for policy in [
+            MotionPolicy::new(MotionLevel::Full, 1.0),
+            MotionPolicy::new(MotionLevel::FadeOnly, 1.0),
+        ] {
+            hub.set_overview(true);
+            let cues = OverviewCues {
+                open: true,
+                app_grid: false,
+                search: false,
+                motion: policy,
+            };
+            let mut motion = OverviewMotion::default();
+            motion.step_progress(0.0, true, policy);
+            motion.step_progress(250.0, true, policy);
+            motion.step_scene(0.0, &base, cues, None, start);
+            motion.drag_begin(policy);
+            motion.step_scene(DRAG_SCALE_MS, &base, cues, Some((1, start)), over_two);
+            motion.drag_revert(1, policy);
+            motion.step_scene(0.0, &base, cues, None, over_two);
+
+            // 749 ms: pre-render publish sees reverting(), render step leaves it
+            // reverting, and the post-render helper republishes the previews
+            // and opacity but does not request publish_state.
+            assert!(overview_preview_base_ready(&hub, &motion, false, false));
+            assert!(!overview_preview_base_ready(&hub, &motion, true, false));
+            assert!(!overview_preview_base_ready(&hub, &motion, false, true));
+            publish_overview_previews_when_ready(
+                &mut hub,
+                &motion,
+                false,
+                false,
+                || base.clone(),
+                None,
+                over_two,
+            );
+            let was_reverting = motion.reverting();
+            assert!(was_reverting);
+            motion.step_scene(REVERT_MS - 1.0, &base, cues, None, over_two);
+            assert!(motion.reverting());
+            assert!(!republish_after_overview_revert_into(
+                was_reverting,
+                &mut hub,
+                &motion,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
+                || base.clone(),
+                None,
+                over_two,
+            ));
+            hub.flush(&model);
+            let at_749 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_preview_opacities().previews, [(1, 254)]);
+            assert_eq!(hub.overview_previews().1, None);
+            assert!(at_749
+                .iter()
+                .any(|m| matches!(m, Message::OverviewPreviews { hovered: None, .. })));
+            assert!(at_749
+                .iter()
+                .any(|m| matches!(m, Message::OverviewWindowDrag { dragging: true })));
+
+            // 750 ms: pre-render still sees `reverting() == true`, then
+            // `step_scene` ends the revert and `republish_after_overview_revert_into`
+            // updates `ControlHub` with `hovered: Some(2)` and
+            // `OverviewWindowDrag(false)` and requests `publish_state`.
+            publish_overview_previews_when_ready(
+                &mut hub,
+                &motion,
+                false,
+                false,
+                || base.clone(),
+                None,
+                over_two,
+            );
+            assert_eq!(hub.overview_previews().1, None);
+            let was_reverting = motion.reverting();
+            assert!(was_reverting);
+            motion.step_scene(1.0, &base, cues, None, over_two);
+            assert!(!motion.reverting());
+            assert!(republish_after_overview_revert_into(
+                was_reverting,
+                &mut hub,
+                &motion,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
+                || base.clone(),
+                None,
+                over_two,
+            ));
+            hub.flush(&model);
+            let at_750 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_preview_opacities().previews, []);
+            assert_eq!(hub.overview_previews().1, Some(2));
+            assert!(
+                at_750.iter().any(|m| matches!(
+                    m,
+                    Message::OverviewPreviews {
+                        hovered: Some(2),
+                        ..
+                    }
+                )),
+                "750 ms revert-end republish must flush hovered: Some(2), got {at_750:?}"
+            );
+            assert!(
+                at_750
+                    .iter()
+                    .any(|m| matches!(m, Message::OverviewWindowDrag { dragging: false })),
+                "750 ms revert-end republish must flush OverviewWindowDrag(false), got {at_750:?}"
+            );
+
+            // Subsequent settled step does not republish or request publish_state.
+            let was_reverting = motion.reverting();
+            assert!(!was_reverting);
+            assert!(!republish_after_overview_revert_into(
+                was_reverting,
+                &mut hub,
+                &motion,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
+                || unreachable!("settled step must not rebuild overview base"),
+                None,
+                over_two,
+            ));
+            hub.flush(&model);
+            assert!(drain_msgs(&mut client).is_empty());
+
+            hub.set_overview(false);
+            publish_overview_previews_when_ready(
+                &mut hub,
+                &motion,
+                false,
+                false,
+                || unreachable!("closed overview must not rebuild overview base"),
+                None,
+                over_two,
+            );
+            hub.flush(&model);
+            let _ = drain_msgs(&mut client);
+        }
+    }
+}
+
+#[cfg(test)]
+mod input_tick_tests {
+    use super::{input_tick_suffices, may_defer_input, DispatchKind, FullTickHolds, FRAME_BUDGET};
+    use std::time::Duration;
+
+    const PURE_INPUT: DispatchKind = DispatchKind {
+        input: true,
+        input_alone: true,
+    };
+    const RECENT: Option<Duration> = Some(Duration::from_millis(1));
+
+    #[test]
+    fn pure_input_within_a_frame_of_a_full_tick_only_flushes() {
+        assert!(input_tick_suffices(
+            PURE_INPUT,
+            FullTickHolds::default(),
+            RECENT
+        ));
+    }
+
+    #[test]
+    fn a_commit_or_control_request_beside_fast_input_is_never_deferred() {
+        let other_source = DispatchKind {
+            input: true,
+            input_alone: false,
+        };
+        assert!(!input_tick_suffices(
+            other_source,
+            FullTickHolds::default(),
+            RECENT
+        ));
+        let control = FullTickHolds {
+            control_pending: true,
+            ..Default::default()
+        };
+        assert!(!input_tick_suffices(PURE_INPUT, control, RECENT));
+    }
+
+    #[test]
+    fn animation_due_motion_or_a_manual_clock_runs_the_full_tick() {
+        for held in [
+            FullTickHolds {
+                animating: true,
+                ..Default::default()
+            },
+            FullTickHolds {
+                motion_due: true,
+                ..Default::default()
+            },
+            FullTickHolds {
+                manual_clock: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(!input_tick_suffices(PURE_INPUT, held, RECENT));
+        }
+    }
+
+    #[test]
+    fn a_nested_session_waits_in_the_dispatch_and_never_defers_input() {
+        // Winit buffers events its descriptor does not report; only the
+        // dispatch's `before_sleep` finds them.
+        assert!(!may_defer_input(true));
+        assert!(may_defer_input(false));
+    }
+
+    #[test]
+    fn deferral_never_exceeds_one_frame() {
+        let held = FullTickHolds::default();
+        assert!(!input_tick_suffices(PURE_INPUT, held, Some(FRAME_BUDGET)));
+        assert!(!input_tick_suffices(PURE_INPUT, held, None));
+        let no_input = DispatchKind {
+            input: false,
+            input_alone: true,
+        };
+        assert!(!input_tick_suffices(no_input, held, RECENT));
     }
 }

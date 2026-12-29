@@ -116,7 +116,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `status {topic, value}` | once after `subscribe`, and again when the value changes |
 | `search {serial, terms}` | the user typed the extension's `search-prefix` in the overview and at least one word after it; `terms` are those words, lowercase |
 | `activate-result {id}` | a row of the extension's answer to the current search was chosen |
-| `ping {serial}` | heartbeat, every 5 s |
+| `ping {serial}` | heartbeat, every 30 s |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
 | `shutdown` | the extension is being turned off |
 
@@ -354,9 +354,9 @@ method to start an arbitrary executable.
 | Search results | 5 rows per answer; `id` is a key, `label` and `subtitle` are one line of text (256 bytes) |
 | Search text | a query over 256 bytes is not sent |
 | Hello | within 10 s of launch |
-| Heartbeat | ping every 5 s; an unanswered ping by the next one is a hang |
+| Heartbeat | ping every 30 s; an unanswered ping by the next one is a hang |
 | Outgoing queue | 256 events; a full queue disconnects |
-| Restarts | 3 within 60 s, after 1, 2 and 4 s, then off for the session |
+| Restarts | 3 within 4 minutes, after 1, 2 and 4 s, then off for the session |
 
 A crash, hang, malformed or oversized frame, flood, spoofed id or
 undeclared capability counts as one failure

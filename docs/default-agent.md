@@ -10,6 +10,11 @@ and shortcut) and [#1913](https://github.com/tuna-os/tuna-desktop/issues/1913)
 
 ## Choosing an agent
 
+Tuna's welcome does not offer agent setup. On a fresh install the choice is a
+page of GNOME Initial Setup (Ohio's AI Assistant page, tuna-os/ohio#240);
+skipping it leaves `default-agent` empty, and the desktop never picks an
+agent for you.
+
 ```sh
 gsettings set org.tuna.shell default-agent claude   # turn on
 gsettings reset org.tuna.shell default-agent        # turn off

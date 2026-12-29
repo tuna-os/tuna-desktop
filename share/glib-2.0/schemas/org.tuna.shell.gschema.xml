@@ -117,15 +117,6 @@
         diagnosis. Compass reads the same key on Tuna.
       </description>
     </key>
-    <key name="agent-offer-pending" type="b">
-      <default>false</default>
-      <summary>The welcome's agent offer is still to be made</summary>
-      <description>
-        Set by the welcome dialog when Flatpak's preinstall lists Agents but
-        it is not installed yet; cleared when the offer is made, or once
-        default-agent is set.
-      </description>
-    </key>
   </schema>
   <schema id="org.tuna.shell.wm" path="/org/tuna/shell/wm/">
     <key name="layout-mode" enum="org.tuna.shell.LayoutMode">
@@ -189,8 +180,28 @@
         Off by default to match GNOME Shell 51.
       </description>
     </key>
+    <key name="round-corner-app-ids" type="as">
+      <default>['zen', 'zen-browser', 'app.zen_browser.zen']</default>
+      <summary>Apps whose windows get rounded corners</summary>
+      <description>
+        Application ids (a window's Wayland app id) of apps whose windows
+        draw square corners although the desktop's windows are rounded
+        (Zen Browser). While such a window floats or sits in the scrolling
+        strip, the compositor clips its corners to the 15 px radius of
+        libadwaita windows. Maximized, tiled and fullscreen windows stay
+        square. An empty list turns it off.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
+    <key name="show-bar-indicators" type="b">
+      <default>false</default>
+      <summary>Show the new-window position and focus mode in the top bar</summary>
+      <description>
+        niri shows neither. When on, the scrolling layout adds two top-bar
+        buttons whose menus set open-window-position and center-focused-column.
+      </description>
+    </key>
     <key name="focus-indicator" enum="org.tuna.shell.FocusIndicator">
       <default>'paperwm'</default>
       <summary>How the focused column is marked</summary>
@@ -683,7 +694,7 @@
       </description>
     </key>
     <key name="workspace-switch-animation" type="s">
-      <default>'easing'</default>
+      <default>'spring'</default>
       <summary>Animation of a workspace switch in the scrolling layout</summary>
       <description>
         "off", "easing" or "spring", optionally followed by niri's
@@ -691,10 +702,11 @@
         linear, ease-out-quad, ease-out-expo, or a CSS curve such as
         cubic-bezier(0.25,0.1,0.25,1), without spaces: x1,y1,x2,y2 with
         x from 0 to 1 and y from -10 to 10), or "spring
-        damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default is
-        GNOME's slide; "spring" is niri's. A swipe follows the fingers
-        and settles as in GNOME whatever this says. An invalid value
-        acts as the default.
+        damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default,
+        "spring", is niri's; "easing" is GNOME's slide. A vertical workspace swipe
+        follows the fingers and, with "spring" or "off", releases on
+        this animation from their velocity; "easing" and sideways swipes
+        keep GNOME's release timing. An invalid value acts as the default.
       </description>
     </key>
     <key name="view-movement-animation" type="s">
@@ -1304,6 +1316,35 @@
         the compositor honor, as currently set, with the touch gestures
         and custom shortcuts. Super+? (Super+Shift+/ on a US layout) is
         free in GNOME 51 and in Bluefin's and Dakota's own bindings.
+      </description>
+    </key>
+    <key name="speak-selection" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;v']</default>
+      <summary>Speak the selection</summary>
+      <description>
+        Read Aloud: speak the selected text, or the focused text when
+        nothing is selected; pressing it again stops. Super+Alt+V is free in
+        GNOME 51. Does nothing while org.tuna.speech shortcuts-enabled is
+        off or Orca is running.
+      </description>
+    </key>
+    <key name="read-window" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;w']</default>
+      <summary>Read the window aloud</summary>
+      <description>
+        Read Aloud: speak the text of the active window; pressing it again
+        stops. Super+Alt+W is free in GNOME 51.
+      </description>
+    </key>
+    <key name="dictate" type="as">
+      <default>['F9', 'XF86Dictate']</default>
+      <summary>Dictate into the focused text field</summary>
+      <description>
+        Runa only: start dictation in the focused text field; pressing it again types
+        what was said, and Escape cancels. Taken from applications only
+        while org.tuna.dictation enabled is on. Several GNOME apps bind
+        plain F9 (Files and Evolution show or hide the sidebar), so change
+        it here if you use those with dictation on.
       </description>
     </key>
     <key name="open-agent" type="as">
@@ -1919,6 +1960,16 @@
         off, so GNOME 51 reopens no apps.
       </description>
     </key>
+    <key name="restore-windows" type="b">
+      <default>false</default>
+      <summary>Bring windows back after logout and reboot</summary>
+      <description>
+        Reopen the apps that were open and put their windows where they
+        were, also for apps with no session support of their own. Needs
+        org.gnome.desktop.session save-restore. What a window showed is
+        for its app to restore.
+      </description>
+    </key>
   </schema>
   <!-- Colour-vision filters (#1643): a Tuna extension beyond GNOME 51,
        which has none (gnome-shell#6569, gnome-control-center#2416 are
@@ -1966,6 +2017,30 @@
         screenshot opens the screenshot UI, and gets the picture only if
         the user captures one, as in GNOME Shell 51. Off: such requests
         fail without showing anything.
+      </description>
+    </key>
+    <key name="webcam-device" type="s">
+      <default>''</default>
+      <summary>Camera shown while recording the screen</summary>
+      <description>
+        The camera's name. Empty, or not plugged in: a plugged-in camera,
+        else the built-in one.
+      </description>
+    </key>
+    <key name="microphone-device" type="s">
+      <default>''</default>
+      <summary>Microphone recorded with the screen</summary>
+      <description>
+        The audio source's name. Empty, or not there: the default source.
+      </description>
+    </key>
+    <key name="recording-indicator" type="b">
+      <default>true</default>
+      <summary>Show the recording timer in the top bar</summary>
+      <description>
+        The red timer and stop button shown while the screen is recorded,
+        which also appear in the recording. Off: the recording is stopped
+        with the screen recording shortcut.
       </description>
     </key>
   </schema>
@@ -2331,10 +2406,11 @@
   <schema id="org.tuna.shell.quick-settings" path="/org/tuna/shell/quick-settings/">
     <key name="editable" type="b">
       <default>false</default>
-      <summary>Show the Quick Settings editor</summary>
+      <summary>Edit Quick Settings in place</summary>
       <description>
-        When true, Quick Settings offers an editor for adding, removing and
-        ordering toggles. False keeps GNOME 51's fixed grid.
+        When true, Quick Settings toggles are reordered by dragging them, and
+        hidden or shown again through the tray that opens below them. False
+        keeps GNOME 51's fixed grid.
       </description>
     </key>
     <key name="layout" type="as">

@@ -201,7 +201,7 @@ fn quick_settings(app: &adw::Application) -> Surface {
     let gauge_icon = image();
     gauge_row.append(&gauge_icon);
     let gauge = battery_gauge::Gauge::beside(&gauge_row, &gauge_icon);
-    let (popover, power_saver, tour) = quick_settings_popover(
+    let (popover, power_saver, tour, _) = quick_settings_popover(
         app,
         &shell,
         &notify,
@@ -215,8 +215,8 @@ fn quick_settings(app: &adw::Application) -> Surface {
             dnd: image(),
             airplane: image(),
             caffeine: image(),
-            strip_position: image(),
-            strip_focus_mode: image(),
+            strip_position: gtk::MenuButton::new(),
+            strip_focus_mode: gtk::MenuButton::new(),
             updates: image(),
             volume: image(),
             power_profile: image(),
@@ -922,6 +922,68 @@ fn actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn() {
     close(surface);
     assert!(off.is_empty(), "{}", off.join("\n"));
     println!("QS-BOUNDS pass every button of the quick-settings popover and its toggle menus is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+}
+
+/// Every top-row control (battery, screenshot, settings, lock, power)
+/// lies within the toggle grid's width, as GNOME 51's `SystemItem` row
+/// does, at text scale 1 and 1.5 and with a long battery title.
+#[test]
+fn actual_gtk_quick_settings_top_row_fits_the_panel() {
+    if !admitted("TUNA_REQUIRE_QS_BOUNDS") {
+        return;
+    }
+    let app = app("org.tuna.QsTopRowProof");
+    let surface = quick_settings(&app);
+    let battery = all::<gtk::Button>(&surface.root)
+        .into_iter()
+        .find(|b| b.has_css_class("qs-power-item"))
+        .expect("the battery pill");
+    let row = battery.parent().expect("the top row");
+    let grid = all::<gtk::Grid>(&surface.root)
+        .into_iter()
+        .find(|g| g.has_css_class("qs-grid"))
+        .expect("the toggle grid");
+    let title = all::<gtk::Label>(battery.upcast_ref())
+        .into_iter()
+        .find(|l| l.has_css_class("qs-title"))
+        .expect("the battery title");
+    let mut off = Vec::new();
+    for (scale, text) in [
+        (1.0, "92 %"),
+        (1.5, "92 %"),
+        (1.0, "100 % (2:45 Until Full)"),
+        (1.5, "100 % (2:45 Until Full)"),
+    ] {
+        for with_battery in [true, false] {
+            battery.set_visible(with_battery);
+            title.set_label(text);
+            set_scale(scale);
+            let panel = grid
+                .compute_bounds(&surface.root)
+                .expect("the grid is laid out");
+            let (left, right) = (panel.x(), panel.x() + panel.width());
+            let mut child = row.first_child();
+            while let Some(widget) = child {
+                child = widget.next_sibling();
+                if !widget.is_mapped() || widget.width() == 0 {
+                    continue;
+                }
+                let drawn = widget.compute_bounds(&surface.root).expect("allocated");
+                if drawn.x() < left - 0.5 || drawn.x() + drawn.width() > right + 0.5 {
+                    off.push(format!(
+                        "text {scale}, battery {with_battery} {text:?}: {:?} spans {}..{} outside the panel's {left}..{right}",
+                        widget.css_classes(),
+                        drawn.x(),
+                        drawn.x() + drawn.width()
+                    ));
+                }
+            }
+        }
+    }
+    set_scale(1.0);
+    close(surface);
+    assert!(off.is_empty(), "{}", off.join("\n"));
+    println!("QS-TOP-ROW pass the quick-settings top row (battery, screenshot, settings, lock, power) stays within the panel at text scale 1 and 1.5 and with a long battery title");
 }
 
 #[test]

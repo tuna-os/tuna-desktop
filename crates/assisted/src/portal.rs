@@ -31,6 +31,7 @@ use crate::encoder::EncodeError;
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const SCREEN_CAST: &str = "org.freedesktop.portal.ScreenCast";
+const REMOTE_DESKTOP: &str = "org.freedesktop.portal.RemoteDesktop";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const SESSION: &str = "org.freedesktop.portal.Session";
 
@@ -235,6 +236,7 @@ fn options(token: &str) -> HashMap<&'static str, Variant<'_>> {
 async fn request<B>(
     connection: &Connection,
     opened: &mut Opened,
+    interface: &str,
     method: &str,
     token: &str,
     body: &B,
@@ -248,7 +250,7 @@ where
     let mut responses = proxy.receive_signal("Response").await?;
     opened.request = Some(at);
     connection
-        .call_method(Some(PORTAL), PORTAL_PATH, Some(SCREEN_CAST), method, body)
+        .call_method(Some(PORTAL), PORTAL_PATH, Some(interface), method, body)
         .await?;
     let response = responses.next().await.ok_or(zbus::Error::InvalidReply)?;
     opened.request = None;
@@ -258,6 +260,70 @@ where
     } else {
         Err(zbus::Error::Failure(format!("{method}: response {code}")))
     }
+}
+
+/// Watches `Session.Closed` and `org.freedesktop.portal.Desktop` owner loss on
+/// a portal session's bus connection.
+struct SessionWatch {
+    closed: SignalStream<'static>,
+    owners: NameOwnerChangedStream,
+}
+
+impl SessionWatch {
+    async fn new(connection: &Connection, session: &str) -> zbus::Result<Self> {
+        let proxy: Proxy<'_> = Proxy::new(connection, PORTAL, session.to_owned(), SESSION).await?;
+        let closed = proxy.receive_signal("Closed").await?;
+        let bus = DBusProxy::new(connection).await?;
+        let owners = bus
+            .receive_name_owner_changed_with_args(&[(0, PORTAL)])
+            .await?;
+        Ok(Self { closed, owners })
+    }
+
+    async fn lost(&mut self) {
+        loop {
+            tokio::select! {
+                _ = self.closed.next() => break,
+                change = self.owners.next() => match change {
+                    Some(change) => {
+                        // The portal frontend leaving or being replaced takes
+                        // the session with it. First start does not.
+                        if change.args().map_or(true, |args| args.old_owner().is_some()) {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+}
+
+async fn create_session<'a>(
+    connection: &Connection,
+    opened: &mut Opened,
+    interface: &str,
+    session: &'a str,
+) -> zbus::Result<zbus::ObjectPath<'a>> {
+    opened.session = Some(session.to_owned());
+    let mut create = options("tuna_create");
+    create.insert("session_handle_token", Variant::from("tuna_session"));
+    let results = request(
+        connection,
+        opened,
+        interface,
+        "CreateSession",
+        "tuna_create",
+        &(create,),
+    )
+    .await?;
+    let given = results
+        .get("session_handle")
+        .and_then(|handle| <&str>::try_from(&**handle).ok());
+    if given != Some(session) {
+        return Err(zbus::Error::InvalidReply);
+    }
+    zbus::ObjectPath::try_from(session)
 }
 
 /// The node of the one monitor `Start` granted. Anything else is refused. A
@@ -282,43 +348,9 @@ async fn share(
     granted: oneshot::Sender<Grant>,
 ) -> zbus::Result<()> {
     let session = path(connection, "session", "tuna_session")?;
-    let proxy: Proxy<'_> = Proxy::new(connection, PORTAL, session.clone(), SESSION).await?;
-    let mut closed = proxy.receive_signal("Closed").await?;
-    let bus = DBusProxy::new(connection).await?;
-    let mut owners = bus
-        .receive_name_owner_changed_with_args(&[(0, PORTAL)])
-        .await?;
-    // The portal frontend leaving or being replaced takes the session with
-    // it. Its being started by the first call does not.
-    let lost = async {
-        while let Some(change) = owners.next().await {
-            if change
-                .args()
-                .map_or(true, |args| args.old_owner().is_some())
-            {
-                break;
-            }
-        }
-    };
+    let mut watch = SessionWatch::new(connection, &session).await?;
     let held = async {
-        opened.session = Some(session.clone());
-        let mut create = options("tuna_create");
-        create.insert("session_handle_token", Variant::from("tuna_session"));
-        let results = request(
-            connection,
-            opened,
-            "CreateSession",
-            "tuna_create",
-            &(create,),
-        )
-        .await?;
-        let given = results
-            .get("session_handle")
-            .and_then(|handle| <&str>::try_from(&**handle).ok());
-        if given != Some(session.as_str()) {
-            return Err(zbus::Error::InvalidReply);
-        }
-        let handle = zbus::ObjectPath::try_from(session.as_str())?;
+        let handle = create_session(connection, opened, SCREEN_CAST, &session).await?;
         let mut select = options("tuna_select");
         // One monitor, with the cursor in the picture, and nothing kept: no
         // restore token is given or asked for, so every session asks again.
@@ -329,13 +361,22 @@ async fn share(
         request(
             connection,
             opened,
+            SCREEN_CAST,
             "SelectSources",
             "tuna_select",
             &(&handle, select),
         )
         .await?;
         let start = (&handle, "", options("tuna_start"));
-        let results = request(connection, opened, "Start", "tuna_start", &start).await?;
+        let results = request(
+            connection,
+            opened,
+            SCREEN_CAST,
+            "Start",
+            "tuna_start",
+            &start,
+        )
+        .await?;
         let node = monitor(&results)?;
         // Not a request: its reply is the descriptor.
         let remote = {
@@ -358,8 +399,89 @@ async fn share(
     };
     tokio::select! {
         biased;
-        _ = closed.next() => Ok(()),
-        () = lost => Ok(()),
+        () = watch.lost() => Ok(()),
+        result = held => result,
+    }
+}
+
+/// Separate RemoteDesktop portal session for control without a linked
+/// ScreenCast stream (ADR 0030, step 2a). Runs on its own bus connection, asks
+/// only for keyboard and pointer (`types: 3`, `persist_mode: 0`), sends `granted`
+/// once `Start` succeeds, and sends `ended` if the portal closes it or leaves
+/// the bus after that.
+pub(crate) async fn remote_desktop<C: Future<Output = zbus::Result<Connection>>>(
+    connect: impl Fn() -> C,
+    granted: oneshot::Sender<()>,
+    ended: oneshot::Sender<()>,
+    stop: oneshot::Receiver<()>,
+) {
+    let mut connection = None;
+    let mut opened = Opened::default();
+    let lost = tokio::select! {
+        biased;
+        _ = stop => false,
+        () = async {
+            if let Some(connection) = connected(&connect, &mut connection).await {
+                let _ = remote(&connection, &mut opened, granted).await;
+            }
+        } => true,
+    };
+    if lost {
+        let _ = ended.send(());
+    }
+    if let Some(connection) = connection {
+        close(connection, opened).await;
+    }
+}
+
+/// `Start` must report that both keyboard and pointer were granted.
+fn devices_granted(results: &HashMap<String, OwnedVariant>) -> zbus::Result<()> {
+    let devices = results.get("devices").map(|value| u32::try_from(&**value));
+    match devices {
+        Some(Ok(granted)) if granted & 3 == 3 => Ok(()),
+        _ => Err(zbus::Error::InvalidReply),
+    }
+}
+
+async fn remote(
+    connection: &Connection,
+    opened: &mut Opened,
+    granted: oneshot::Sender<()>,
+) -> zbus::Result<()> {
+    let session = path(connection, "session", "tuna_session")?;
+    let mut watch = SessionWatch::new(connection, &session).await?;
+    let held = async {
+        let handle = create_session(connection, opened, REMOTE_DESKTOP, &session).await?;
+        let mut select = options("tuna_devices");
+        // Keyboard and pointer, and nothing kept: no restore token.
+        select.insert("types", Variant::from(3u32));
+        select.insert("persist_mode", Variant::from(0u32));
+        request(
+            connection,
+            opened,
+            REMOTE_DESKTOP,
+            "SelectDevices",
+            "tuna_devices",
+            &(&handle, select),
+        )
+        .await?;
+        let start = (&handle, "", options("tuna_start"));
+        let results = request(
+            connection,
+            opened,
+            REMOTE_DESKTOP,
+            "Start",
+            "tuna_start",
+            &start,
+        )
+        .await?;
+        devices_granted(&results)?;
+        let _ = granted.send(());
+        pending::<zbus::Result<()>>().await
+    };
+    tokio::select! {
+        biased;
+        () = watch.lost() => Ok(()),
         result = held => result,
     }
 }
@@ -400,6 +522,31 @@ mod tests {
             }
             // Without the PipeWire plugin, the session ends with `no-video`.
             Err(error) => assert!(matches!(error, EncodeError::Unavailable(_)), "{error}"),
+        }
+    }
+
+    #[test]
+    fn remote_desktop_requires_reported_keyboard_and_pointer() {
+        let empty = HashMap::new();
+        assert!(devices_granted(&empty).is_err());
+        let mistyped = HashMap::from([(
+            "devices".to_owned(),
+            OwnedVariant::try_from(Variant::from("3")).unwrap(),
+        )]);
+        assert!(devices_granted(&mistyped).is_err());
+        for ok in [3u32, 7u32] {
+            let results = HashMap::from([(
+                "devices".to_owned(),
+                OwnedVariant::try_from(Variant::from(ok)).unwrap(),
+            )]);
+            assert!(devices_granted(&results).is_ok(), "{ok}");
+        }
+        for bad in [0u32, 1u32, 2u32, 4u32] {
+            let results = HashMap::from([(
+                "devices".to_owned(),
+                OwnedVariant::try_from(Variant::from(bad)).unwrap(),
+            )]);
+            assert!(devices_granted(&results).is_err(), "{bad}");
         }
     }
 }

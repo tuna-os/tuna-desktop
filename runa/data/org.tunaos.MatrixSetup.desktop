@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Matrix Setup
+Comment=Enter your recovery key or choose whether to publish your identity key
+Exec=gdbus call --session --dest org.tuna.Shell.MatrixSetup --object-path /org/tuna/Shell/MatrixSetup --method org.tuna.Shell.MatrixSetup1.Open
+Icon=dialog-password
+Type=Application
+Categories=Settings;
+Keywords=matrix;recovery;key;identity;publish;verify;

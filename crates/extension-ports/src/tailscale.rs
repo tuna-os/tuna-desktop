@@ -431,8 +431,9 @@ pub fn mullvad_rows(status: &Value, current: &str) -> (Vec<MenuItem>, usize) {
     (rows, left_out)
 }
 
-/// The tailnet's own devices by name (upstream's "Nodes"); choosing one
-/// copies its address.
+/// The tailnet's own devices (upstream's "Nodes"), online ones first and
+/// then by name, so that the cap drops offline ones; choosing one copies
+/// its address.
 pub fn device_rows(status: &Value) -> Vec<MenuItem> {
     let mut devices: Vec<(String, &Value)> = peers(status)
         .filter(|p| !is_mullvad(p))
@@ -448,7 +449,7 @@ pub fn device_rows(status: &Value) -> Vec<MenuItem> {
     if devices.is_empty() {
         return Vec::new();
     }
-    devices.sort_by_key(|(name, p)| (name.clone(), text(p, "ID")));
+    devices.sort_by_key(|(name, p)| (!flag(p, "Online"), name.clone(), text(p, "ID")));
     let more = devices.len().saturating_sub(MAX_DEVICES);
     devices.truncate(MAX_DEVICES);
     let mut rows = vec![MenuItem::submenu(DEVICES_ID, "Devices").with_icon("computer-symbolic")];
@@ -954,8 +955,8 @@ enum Message {
 /// they change and act on input. Everything that talks to tailscaled
 /// (the poll every [`POLL`], PATCHes, shares, opening folders) runs on a
 /// thread of its own, so a slow or wedged daemon never holds up the
-/// shell's heartbeat (a missed ping counts as a hang, and three in a
-/// minute turn the extension off). Whatever way the loop ends, the
+/// shell's heartbeat (a missed ping counts as a hang, and repeated hangs
+/// turn the extension off). Whatever way the loop ends, the
 /// bookmark goes.
 pub fn run(ext: Extension, api: &LocalApi, user: &str, desktop: &Desktop) -> io::Result<()> {
     use std::sync::{mpsc, Arc, Mutex};

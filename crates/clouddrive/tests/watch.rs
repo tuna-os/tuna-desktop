@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures_lite::{future, StreamExt};
 use support::bus::{call, connect, Bus};
 use support::{wait_until, MockRemote, ONCE};
 use tuna_clouddrive::drive::Drive;
@@ -37,12 +38,21 @@ impl Session {
     /// A drive whose files are in the folder `content`, apart from its public
     /// root unless that is its name too.
     fn start_in(files: &[(&str, &str)], content: &str) -> Self {
+        Self::start_over(files, content, &[])
+    }
+
+    /// As `start_in`, with `local` files in the folder before the drive opens
+    /// it for the first time, so that it holds them.
+    fn start_over(files: &[(&str, &str)], content: &str, local: &[(&str, &str)]) -> Self {
         let bus = Bus::start();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         std::fs::create_dir(&root).unwrap();
         let content = dir.path().join(content);
         std::fs::create_dir_all(&content).unwrap();
+        for (name, text) in local {
+            std::fs::write(content.join(name), text).unwrap();
+        }
         let remote = MockRemote::with(files);
         let store = dir.path().join("store.json");
         let drive =
@@ -80,8 +90,23 @@ impl Session {
         wait_until(name, || self.remote.read(name).as_deref() == Some(content));
     }
 
+    /// The held files that the service lists, as paths.
+    fn held(&self) -> Vec<String> {
+        let root = self.root();
+        call(&self.client, "ListHeld", &(root.to_str().unwrap(),)).unwrap()
+    }
+
     fn set_paused(&self, paused: bool) {
         call::<_, ()>(&self.client, "SetPaused", &(paused,)).unwrap();
+    }
+
+    fn status(&self) -> (String, u32) {
+        call(&self.client, "GetStatus", &()).unwrap()
+    }
+
+    fn state(&self, name: &str) -> String {
+        let path = self.root().join(name);
+        call(&self.client, "GetState", &(path.to_str().unwrap(),)).unwrap()
     }
 
     /// The listings, of one per sync of a flat drive, after a time in which
@@ -90,6 +115,17 @@ impl Session {
         std::thread::sleep(Duration::from_secs(1));
         self.remote.listings()
     }
+}
+
+/// The StatusChanged signals not read yet. The service sends them before it
+/// answers the call that caused them, so none is still to come.
+fn status_signals(stream: &mut zbus::MessageStream) -> Vec<(String, u32)> {
+    let mut seen = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        seen.push(message.body().deserialize().unwrap());
+    }
+    seen
 }
 
 #[test]
@@ -105,6 +141,69 @@ fn a_saved_file_is_uploaded_long_before_the_timer() {
     std::fs::write(&outside, "three").unwrap();
     std::fs::rename(outside, session.root().join("a.txt")).unwrap();
     session.wait_for_upload("a.txt", "three");
+}
+
+/// A sync that takes long used to keep the watch from starting the next for
+/// twenty times as long, while the status said that all was up to date.
+#[test]
+fn a_save_after_a_long_sync_is_uploaded_within_seconds() {
+    let session = Session::start(&[]);
+    session.remote.set_list_delay(Duration::from_millis(400));
+    let schedule = Schedule {
+        quiet: Duration::from_millis(200),
+        ..WATCHED
+    };
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.tuna.CloudDrive1")
+        .member("StatusChanged")
+        .build()
+        .unwrap();
+    let stream = zbus::MessageStream::for_match_rule(rule, &session.client, None);
+    let mut stream = zbus::block_on(stream).unwrap();
+    let _syncing = session.start_syncing(schedule);
+    wait_until("the first status", || {
+        status_signals(&mut stream)
+            .iter()
+            .any(|status| status.0 == "up-to-date")
+    });
+    let started = Instant::now();
+    session.write("a.txt", "one");
+    wait_until("the save in the status", || {
+        session.status() == ("syncing".to_owned(), 1)
+    });
+    assert_eq!(session.state("a.txt"), "syncing");
+    session.wait_for_upload("a.txt", "one");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    wait_until("the status after the save", || {
+        session.status() == ("up-to-date".to_owned(), 0)
+    });
+    assert_eq!(
+        status_signals(&mut stream),
+        [("syncing".to_owned(), 1), ("up-to-date".to_owned(), 0)]
+    );
+}
+
+/// A save of a file that is held uploads nothing, so only a sync of the drive
+/// can list it.
+#[test]
+fn a_file_saved_while_local_files_are_held_is_listed_as_held_at_once() {
+    let session = Session::start_over(&[], "root", &[("old.txt", "another account's")]);
+    let _syncing = zbus::block_on(service::start_syncing(&session.server, WATCHED)).unwrap();
+    let root = session.root();
+    let path = |name: &str| format!("{}/{name}", root.display());
+    wait_until("the first sync", || session.held() == [path("old.txt")]);
+    let started = Instant::now();
+    session.write("new.txt", "new");
+    wait_until("the new held file", || {
+        session.held() == [path("new.txt"), path("old.txt")]
+    });
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(session.remote.paths().is_empty());
 }
 
 #[test]
@@ -132,6 +231,9 @@ fn a_change_does_not_end_a_pause() {
     session.set_paused(true);
     let before = session.settled_listings();
     session.write("a.txt", "one");
+    wait_until("the paused status with a save", || {
+        session.status() == ("paused".to_owned(), 1)
+    });
     assert_eq!(session.settled_listings(), before);
     session.set_paused(false);
     session.wait_for_upload("a.txt", "one");

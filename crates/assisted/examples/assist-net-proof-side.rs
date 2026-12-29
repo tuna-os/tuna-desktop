@@ -7,11 +7,13 @@
 //!   `tuna-identityd`, so it belongs on the proof's private bus only.
 //! - `client`: calls `org.tunaos.Assist1` for the commands it reads on stdin,
 //!   one a line, over one connection, because an invitation and a search end
-//!   when their caller leaves the bus. `ended` waits for `SessionEnded`.
+//!   when their caller leaves the bus. `ended` waits for `SessionEnded` and
+//!   `changed` for `ControlChanged`.
 //!
 //! - `view ADDRESS PREFIX`: a helper of its own, on the library, listening on
 //!   ADDRESS: it pairs, keeps the session and decodes the host's frames with
-//!   `vp8dec` (ADR 0028, step 4b-ii).
+//!   `vp8dec` (ADR 0028, step 4b-ii). It asks for and stops control, and keeps
+//!   the host's answers (ADR 0030, step 2b). It sends no input.
 //!
 //! Each answers on stdout with one line of tab-separated fields.
 
@@ -27,17 +29,22 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use n0_future::StreamExt;
 use p2panda_core::{SigningKey, VerifyingKey};
+use tokio::sync::{mpsc, oneshot};
 use tuna_assist::{Role, SigningRequest};
 use tuna_assisted::{
-    pair_session, FrameReceiver, IdentitySigner, LanBrowser, Session, SessionEvent, SignError,
-    Subnet, Timing, BUS_NAME, INTERFACE, OBJECT_PATH,
+    pair_session, FrameReceiver, IdentitySigner, LanBrowser, Notice, Session, SessionEvent,
+    SignError, Subnet, Timing, BUS_NAME, INTERFACE, OBJECT_PATH,
 };
 use zbus::{MatchRule, MessageStream, Variant};
 
 /// A Matrix ID that must appear in nothing a side sends.
 const USER_ID: &str = "@tuna-canary-account:canary.invalid";
 
-/// How long `ended` waits for the signal.
+/// What the view's caller has its session send, and where the answer to
+/// whether it was queued goes.
+type Notices = mpsc::UnboundedReceiver<(Notice, oneshot::Sender<bool>)>;
+
+/// How long `ended` and `changed` wait for the signal.
 const ENDED: Duration = Duration::from_secs(30);
 
 struct Identity(SigningKey);
@@ -60,7 +67,7 @@ impl Identity {
         ])
     }
 
-    fn resolve_key(&self, _p2panda_key: String) -> (String, bool) {
+    fn resolve_identity_key(&self, _p2panda_key: String) -> (String, bool) {
         (String::new(), false)
     }
 
@@ -124,9 +131,19 @@ where
         .await
 }
 
+/// The two strings of the next signal of `stream`.
+async fn signal(stream: &mut MessageStream) -> Result<Vec<String>, Box<dyn Error>> {
+    let message = tokio::time::timeout(ENDED, stream.next())
+        .await?
+        .ok_or("the bus closed")??;
+    let (side, what): (String, String) = message.body().deserialize()?;
+    Ok(vec![side, what])
+}
+
 async fn command(
     connection: &zbus::Connection,
     ended: &mut MessageStream,
+    changed: &mut MessageStream,
     words: &[&str],
 ) -> Result<Vec<String>, Box<dyn Error>> {
     Ok(match words {
@@ -165,13 +182,16 @@ async fn command(
             call(connection, "End", &()).await?;
             Vec::new()
         }
-        ["ended"] => {
-            let message = tokio::time::timeout(ENDED, ended.next())
-                .await?
-                .ok_or("the bus closed")??;
-            let (side, reason): (String, String) = message.body().deserialize()?;
-            vec![side, reason]
+        ["ended"] => signal(ended).await?,
+        ["answer", answer @ ("allow" | "refuse")] => {
+            call(connection, "AnswerControl", &(*answer == "allow")).await?;
+            Vec::new()
         }
+        ["stop-control"] => {
+            call(connection, "StopControl", &()).await?;
+            Vec::new()
+        }
+        ["changed"] => signal(changed).await?,
         _ => return Err("unknown command".into()),
     })
 }
@@ -179,18 +199,23 @@ async fn command(
 async fn client() -> Result<(), Box<dyn Error>> {
     let connection = zbus::Connection::session().await?;
     // Before any call, so that no signal is missed.
-    let rule = MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .interface(INTERFACE)
-        .member("SessionEnded")
-        .build()?;
+    let signals = |member: &'static str| {
+        MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface(INTERFACE)
+            .member(member)
+            .build()
+    };
+    let rule = signals("SessionEnded")?;
     let mut ended = MessageStream::for_match_rule(rule, &connection, None).await?;
+    let rule = signals("ControlChanged")?;
+    let mut changed = MessageStream::for_match_rule(rule, &connection, None).await?;
     say(&["ready"])?;
     // Blocking reads are fine: nothing else runs on this connection's behalf.
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         let words: Vec<&str> = line.split_whitespace().collect();
-        match command(&connection, &mut ended, &words).await {
+        match command(&connection, &mut ended, &mut changed, &words).await {
             Ok(fields) => {
                 let mut answer = vec!["ok"];
                 answer.extend(fields.iter().map(String::as_str));
@@ -223,6 +248,8 @@ struct Seen {
     last: Option<Instant>,
     /// The latest picture: width, height and packed RGB rows.
     picture: Option<(usize, usize, Vec<u8>)>,
+    /// What the host said about control, in order.
+    control: Vec<&'static str>,
 }
 
 /// Decodes every frame, in order, and keeps the latest picture.
@@ -263,7 +290,12 @@ fn decoder(seen: Arc<Mutex<Seen>>) -> Result<(gst::Pipeline, gst_app::AppSrc), B
     Ok((pipeline, input))
 }
 
-async fn watch(mut session: Session, mut frames: FrameReceiver, seen: Arc<Mutex<Seen>>) {
+async fn watch(
+    mut session: Session,
+    mut frames: FrameReceiver,
+    seen: Arc<Mutex<Seen>>,
+    mut notices: Notices,
+) {
     let Ok((pipeline, input)) = decoder(seen.clone()) else {
         return;
     };
@@ -280,14 +312,28 @@ async fn watch(mut session: Session, mut frames: FrameReceiver, seen: Arc<Mutex<
     };
     let events = async {
         loop {
-            match session.event().await {
-                SessionEvent::Viewing => {
+            tokio::select! {
+                Some((notice, queued)) = notices.recv() => {
+                    let _ = queued.send(session.send(notice));
+                }
+                event = session.event() => {
+                    let control = match event {
+                        SessionEvent::ControlGranted => "granted",
+                        SessionEvent::ControlRefused => "refused",
+                        SessionEvent::ControlEnded => "ended",
+                        SessionEvent::Ended(_) => return,
+                        SessionEvent::Viewing => {
+                            if let Ok(mut seen) = seen.lock() {
+                                seen.viewing = true;
+                            }
+                            continue;
+                        }
+                        _ => continue,
+                    };
                     if let Ok(mut seen) = seen.lock() {
-                        seen.viewing = true;
+                        seen.control.push(control);
                     }
                 }
-                SessionEvent::Ended(_) => return,
-                SessionEvent::Keyframe => {}
             }
         }
     };
@@ -302,6 +348,7 @@ async fn view_pair(
     label: &str,
     code: &str,
     seen: Arc<Mutex<Seen>>,
+    notices: Notices,
 ) -> Result<(), Box<dyn Error>> {
     let mut browser = LanBrowser::start(vec![Subnet::new(address, prefix)]).await?;
     let found = tokio::time::timeout(ENDED, async {
@@ -323,20 +370,43 @@ async fn view_pair(
     )
     .await?;
     let frames = session.take_frames().ok_or("no frame stream")?;
-    tokio::spawn(watch(session, frames, seen));
+    tokio::spawn(watch(session, frames, seen, notices));
     Ok(())
 }
 
 async fn view(address: IpAddr, prefix: u8) -> Result<(), Box<dyn Error>> {
     let seen: Arc<Mutex<Seen>> = Arc::default();
+    let (notify, notices) = mpsc::unbounded_channel();
+    let mut notices = Some(notices);
     say(&["ready"])?;
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         let words: Vec<&str> = line.split_whitespace().collect();
         let answer: Result<Vec<String>, Box<dyn Error>> = match words.as_slice() {
-            ["pair", label, code] => view_pair(address, prefix, label, code, seen.clone())
-                .await
-                .map(|()| Vec::new()),
+            ["pair", label, code] => match notices.take() {
+                Some(notices) => view_pair(address, prefix, label, code, seen.clone(), notices)
+                    .await
+                    .map(|()| Vec::new()),
+                None => Err("already paired".into()),
+            },
+            [what @ ("request-control" | "stop-control")] => {
+                let notice = if *what == "request-control" {
+                    Notice::ControlRequest
+                } else {
+                    Notice::ControlStop
+                };
+                let (queued, answer) = oneshot::channel();
+                let _ = notify.send((notice, queued));
+                match answer.await {
+                    Ok(true) => Ok(Vec::new()),
+                    _ => Err("not sent".into()),
+                }
+            }
+            // What the host said about control, in order.
+            ["control"] => seen
+                .lock()
+                .map_err(|_| "poisoned".into())
+                .map(|seen| seen.control.iter().map(ToString::to_string).collect()),
             // Whether it was told it is viewing, how many frames arrived,
             // and the age of the last in milliseconds.
             ["frames"] => seen.lock().map_err(|_| "poisoned".into()).map(|seen| {

@@ -116,7 +116,7 @@ pub fn clip_uniforms(size: Size<i32, Physical>, radius: f32) -> [Uniform<'static
 
 /// The parts of a `w` x `h` card rounded to `radius` that stay opaque:
 /// all of it square, else the cross between its corners.
-fn opaque_cross(w: i32, h: i32, radius: f32) -> Vec<Rectangle<i32, Physical>> {
+pub(crate) fn opaque_cross(w: i32, h: i32, radius: f32) -> Vec<Rectangle<i32, Physical>> {
     let whole = Rectangle::from_size((w, h).into());
     if radius <= 0.0 {
         return vec![whole];

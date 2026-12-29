@@ -35,8 +35,8 @@ fn main() -> ExitCode {
     }
     let result = zbus::block_on(async {
         let connection = zbus::Connection::session().await?;
-        // Fixed: nothing at run time widens who may ask for a signature.
-        let callers = tuna_identityd::CallerPolicy::installed();
+        // Fixed: nothing at run time widens who may ask for a signature or add an app key.
+        let callers = tuna_identityd::Callers::installed();
         tuna_identityd::run(connection, callers).await
     });
     match result {

@@ -9,6 +9,8 @@ pub const DEFAULT_MODEL: &str = "whisper-1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    /// Dictation answers the shells' dictation key. Off by default.
+    pub enabled: bool,
     /// The OpenAI-compatible base URL (`…/v1`).
     pub endpoint: String,
     pub model: String,
@@ -21,6 +23,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            enabled: false,
             endpoint: DEFAULT_ENDPOINT.into(),
             model: DEFAULT_MODEL.into(),
             language: String::new(),
@@ -47,6 +50,7 @@ impl Config {
             }
         };
         Self {
+            enabled: schema.has_key("enabled") && settings.boolean("enabled"),
             endpoint: string("endpoint", DEFAULT_ENDPOINT),
             model: string("model", DEFAULT_MODEL),
             language: string("language", ""),
@@ -63,6 +67,7 @@ mod tests {
     fn defaults_are_local_and_never_remote() {
         let config = Config::default();
         assert!(!config.allow_remote);
+        assert!(!config.enabled);
         assert!(crate::endpoint::resolve(&config.endpoint, false).is_ok_and(|e| e.loopback));
     }
 
@@ -76,5 +81,8 @@ mod tests {
         assert!(remote.trim_start().starts_with("type=\"b\""));
         assert!(remote.contains("<default>false</default>"));
         assert!(remote.contains("off this computer"));
+        let enabled = xml.split("name=\"enabled\"").nth(1).unwrap();
+        assert!(enabled.trim_start().starts_with("type=\"b\""));
+        assert!(enabled.contains("<default>false</default>"));
     }
 }

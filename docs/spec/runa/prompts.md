@@ -25,6 +25,7 @@ its own dialog for them, so a fix to a service is made once:
 | `crates/shell-agents/src/location.rs` | The location | The user; the portal's permission store remembers | Yes |
 | `crates/shell-agents/src/shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
 | `crates/shell-gtk/src/share_prompter/service.rs`, `crates/shell-host/src/share_prompt.rs` | Sharing a file of a cloud drive | The user; the cloud drive service shares | Yes |
+| `runa/src/access.rs` | An app's access to the Matrix identity | The user; the Accounts portal remembers | Runa only; elsewhere the GTK portal backend asks |
 
 Runa's part:
 
@@ -137,6 +138,43 @@ can read these queues, and `runa/cloud` stops the shell during the second, click
 
 `runa/cloud` needs a bus that reports `ProcessFD` for this, so it runs in the job with Orca too.
 There is only a stand-in for the service.
+
+## The Accounts portal's question
+
+Runa serves the standard `org.freedesktop.impl.portal.Access` under its own name,
+`org.tuna.Shell.Access`. No portal configuration changes: other permissions stay with their backend.
+
+| | Checked by |
+|---|---|
+| 1. The portal believes only a connection that the genuine compositor names as its shell's and that runs an installed, root-owned shell; else it asks the GTK backend | `G-ACCOUNTS-SHELL-SPOOF`, `runa/consent` |
+| 2. Only the owner of `org.tunaos.portal.Accounts` may ask | `runa/consent` |
+| 3. Enter denies and the portal remembers it. Escape, the lock screen and a text too long to show refuse without remembering | `access.rs`'s tests, `runa/consent` |
+| 4. Allow and Deny count only after a question has been seen for a second. Every answer is followed by a pause, also for a question that comes later | `access.rs`'s tests, `runa/consent` |
+| 5. After Escape an app isn't asked about for 10 s, after three in a row for 10 minutes. One question shows at a time and four at most wait | `access.rs`'s tests, `runa/consent` |
+
+The title and text are the portal's, so another question needs no change here. The buttons are
+always Deny and Allow. Under the text is the app's icon, name and id.
+
+## Finishing a Matrix account's set up
+
+`runa/src/matrix_setup.rs` shows when Online Accounts has a Matrix account that
+`org.tunaos.Identity1` does not report as cross-signed and backed up: first the recovery key, then
+the choice to publish the identity key. `org.tuna.Shell.MatrixSetup1.Open` (the app "Matrix Setup",
+`runa/data/org.tunaos.MatrixSetup.desktop`) opens it again. Runa only.
+
+| | Checked by |
+|---|---|
+| 1. The recovery key goes only to `org.tunaos.Identity1`, over D-Bus, and only when the owner of that name runs the installed, root-owned `tuna-identityd` | `runa/matrix` |
+| 2. It is typed into a masked field that is emptied when it is sent, and is in no `Session`, `Cmd`, log, file or accessibility tree | `runa/matrix` |
+| 3. Publishing is off until Publish is pressed; Enter and Escape don't publish, and the dialog says that publishing links the identity key and the apps' keys to the Matrix ID, which shows which apps are used | `matrix_setup.rs`'s tests, `runa/matrix` |
+| 4. Every step can be skipped, and then it does not come back by itself for that account (`$XDG_STATE_HOME/tuna/runa-matrix-setup`) | `matrix_setup.rs`'s tests |
+| 5. A wrong recovery key can be tried again, also when the check was skipped meanwhile. What is being saved can't be refused | `matrix_setup.rs`'s tests, `runa/matrix` |
+| 6. A question goes when another account is bound. Publishing names the account it asked about (`SetPublishedFor`), and `tuna-identityd` refuses it once another is bound | `matrix_setup.rs`'s tests, `runa/matrix`, `publishing_for_an_account_is_refused_once_another_is_bound` |
+| 7. Every other question and dialog shows before it | `prompts.rs`'s tests |
+| 8. An account that isn't verified is never dismissed for good, unless its recovery key is skipped | `matrix_setup.rs`'s tests |
+
+As with other answers, GLib's D-Bus message holds a copy that is not wiped, and a program of the
+same user that may watch the bus can read it.
 
 ## Input methods
 

@@ -176,9 +176,9 @@ impl Extension {
     }
 
     /// One event, or `Ok(None)` on timeout or after answering a ping, so
-    /// [`Extension::next_event_timeout`] re-arms its read timeout: pings
-    /// come every 5 s, and reading on with the old timeout after each one
-    /// would postpone the deadline for as long as they keep coming.
+    /// [`Extension::next_event_timeout`] re-arms its read timeout: reading
+    /// on with the old timeout after a ping would postpone the deadline,
+    /// for as long as they keep coming when it is longer than theirs.
     fn read_event(&mut self) -> io::Result<Option<Event>> {
         let frame = match self.frames.read_frame(&mut self.reader) {
             Ok(Some(frame)) => frame,
@@ -308,9 +308,8 @@ mod tests {
         shell_thread.join().unwrap();
     }
 
-    /// Pings more often than the timeout do not postpone it: the shell
-    /// pings every 5 s and the Tailscale port polls every 5 s, and its
-    /// polls stopped while pings kept resetting the read.
+    /// Pings more often than the timeout do not postpone it: the
+    /// Tailscale port's polls stopped while pings kept resetting the read.
     #[test]
     fn pings_do_not_postpone_the_timeout() {
         let (shell, ext) = UnixStream::pair().unwrap();

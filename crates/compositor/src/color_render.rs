@@ -246,7 +246,6 @@ impl ColorFrame {
     }
 
     /// Whether the surface drawn as `id` is converted (or refused) here.
-    #[cfg(feature = "drm")]
     pub(crate) fn manages(&self, id: &Id) -> bool {
         self.entries.contains_key(id)
     }
@@ -351,6 +350,9 @@ fn uniforms(
         Uniform::new("encode_power", encode_power),
         Uniform::new("lut", 1i32),
         Uniform::new("lut_size", lut_size),
+        // Set by the final HDR encode alone; a program keeps its uniforms
+        // between draws, so every other draw turns it off again.
+        Uniform::new("sdr_gain", 0.0f32),
     ]
 }
 
@@ -380,6 +382,7 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
         ("nl_gains", UniformType::_3f),
         ("desaturation", UniformType::_1f),
         ("wellbeing_brightness", UniformType::_1f),
+        ("sdr_gain", UniformType::_1f),
     ]
     .map(|(name, kind)| UniformName::new(name, kind))
     .into_iter()
@@ -715,6 +718,7 @@ uniform float brightness;
 uniform vec3 nl_gains;
 uniform float desaturation;
 uniform float wellbeing_brightness;
+uniform float sdr_gain;
 uniform float raw_layout;
 uniform TUNA_SAMPLER_PRECISION sampler2D plane0;
 uniform TUNA_SAMPLER_PRECISION sampler2D plane1;
@@ -878,6 +882,17 @@ void main() {
             c = vec3(curve_channel(c.r, 0), curve_channel(c.g, 1), curve_channel(c.b, 2));
         else if (decode == 5.0)
             c = clamp(sample_3d_lut(c), 0.0, 1.0);
+        // Linear light, standard white at 1.0: scale standard-range colours
+        // and ease the highlights above them back to where they were.
+        if (sdr_gain > 0.0) {
+            float v = max(c.r, max(c.g, c.b));
+            float peak = 4.9;
+            if (v > 0.0 && v < peak) {
+                float to = v <= 1.0 ? v * sdr_gain
+                    : sdr_gain + (v - 1.0) * (peak - sdr_gain) / (peak - 1.0);
+                c *= to / v;
+            }
+        }
         c = color_matrix * c;
         if (encode == 1.0)
             c = gamma_power(c, encode_power);

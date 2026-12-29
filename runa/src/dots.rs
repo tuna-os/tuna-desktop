@@ -84,6 +84,18 @@ impl Dots {
         true
     }
 
+    pub fn active(&self) -> usize {
+        self.active.unwrap_or(0)
+    }
+
+    pub fn at(&self) -> f32 {
+        self.at
+    }
+
+    pub fn motion(&self) -> Curve {
+        self.motion
+    }
+
     pub fn view(&self, count: usize) -> rune::El {
         shell::workspace_dots(count, self.at, self.motion)
     }

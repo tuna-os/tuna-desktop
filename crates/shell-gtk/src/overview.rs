@@ -24,11 +24,21 @@ use crate::live_apps::LiveApps;
 use crate::switcheroo::Switcheroo;
 
 use crate::providers;
+use crate::system_actions::SystemAction;
 
 /// Layer-shell namespace and contract constants shared with the compositor.
 pub use tuna_shell_control::OVERVIEW_NAMESPACE;
 /// App results shown under the search entry (GNOME shows one row).
 pub const MAX_RESULTS: usize = 6;
+
+type StartTour = Rc<dyn Fn(crate::layout_mode::Layout)>;
+
+/// What the shell lets the overview's search do with the system actions.
+pub struct SystemActionsHost {
+    pub available: Rc<dyn Fn(SystemAction) -> bool>,
+    pub orientation_locked: Rc<dyn Fn() -> bool>,
+    pub activate: Rc<dyn Fn(SystemAction)>,
+}
 
 /// What the overview asks the rest of the shell to do.
 pub trait OverviewActions {
@@ -931,6 +941,26 @@ fn app_button(entry: &AppEntry, icon_size: i32, with_label: bool) -> gtk::Button
     button
 }
 
+fn result_tile(name: &str, icon_name: &str, widget_name: &str) -> gtk::Button {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let icon = gtk::Image::from_icon_name(icon_name);
+    icon.set_pixel_size(96);
+    column.append(&icon);
+    let label = gtk::Label::new(Some(name));
+    label.set_max_width_chars(12);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    column.append(&label);
+    let button = gtk::Button::builder().child(&column).build();
+    button.add_css_class("flat");
+    button.add_css_class("overview-app");
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    button.set_tooltip_text(Some(name));
+    fit_tile_label(&button);
+    button.set_size_request(145, 145);
+    button.set_widget_name(widget_name);
+    button
+}
+
 /// Keep a grid tile at GNOME's 113px: its label ellipsizes inside the
 /// 89px icon box instead of widening the tile.
 fn fit_tile_label(button: &gtk::Button) {
@@ -1001,6 +1031,8 @@ pub struct OverviewUi {
     entry: gtk::SearchEntry,
     /// The results and the provider sections, which fade as one.
     results_area: gtk::Box,
+    /// "No results.", under the results.
+    search_status: crate::search_status::SearchStatus,
     results_fade: Rc<crate::search_fade::SearchFade>,
     /// The app grid's fade under search.
     grid_search_fade: Rc<crate::search_fade::SearchFade>,
@@ -1014,6 +1046,8 @@ pub struct OverviewUi {
     _provider_settings: Option<gio::Settings>,
     /// Extensions' results, once their host exists.
     extension_search: RefCell<Option<Rc<crate::extension_search::ExtensionSearch>>>,
+    start_tour: RefCell<Option<StartTour>>,
+    system_actions: RefCell<Option<Rc<SystemActionsHost>>>,
     /// Cancels the in-flight provider search on the next keystroke.
     search_cancel: RefCell<Option<gio::Cancellable>>,
     /// Whether the compositor was last told search is active.
@@ -1233,6 +1267,8 @@ impl OverviewUi {
         results_area.set_visible(false);
         results_area.append(&results);
         results_area.append(&provider_box);
+        let search_status = crate::search_status::SearchStatus::new(&results, &provider_box);
+        results_area.append(search_status.widget());
         column.append(&entry);
         column.append(&results_area);
         search.set_child(Some(&column));
@@ -1369,6 +1405,7 @@ impl OverviewUi {
             search,
             entry,
             results_area,
+            search_status,
             results_fade: crate::search_fade::SearchFade::new("search-results"),
             grid_search_fade: crate::search_fade::SearchFade::new("search-grid"),
             results,
@@ -1376,6 +1413,8 @@ impl OverviewUi {
             remotes,
             _provider_settings: provider_settings,
             extension_search: RefCell::new(None),
+            start_tour: RefCell::new(None),
+            system_actions: RefCell::new(None),
             search_cancel: RefCell::new(None),
             search_active: std::cell::Cell::new(false),
             public_diagnostic: RefCell::new(crate::public_search_diagnostic::Capture::new()),
@@ -2178,7 +2217,8 @@ impl OverviewUi {
                 });
             self.results.append(&button);
         }
-        self.results.set_visible(!hits.is_empty());
+        let tours = self.append_system_action_tiles(query) + self.append_tour_tiles(query);
+        self.results.set_visible(!hits.is_empty() || tours > 0);
         if let Some(diagnostic) = self.public_diagnostic.borrow_mut().as_mut() {
             diagnostic.sample(
                 query,
@@ -2196,6 +2236,54 @@ impl OverviewUi {
         }
     }
 
+    pub fn attach_tours(&self, start: impl Fn(crate::layout_mode::Layout) + 'static) {
+        *self.start_tour.borrow_mut() = Some(Rc::new(start));
+    }
+
+    pub fn attach_system_actions(&self, host: SystemActionsHost) {
+        *self.system_actions.borrow_mut() = Some(Rc::new(host));
+    }
+
+    fn append_system_action_tiles(&self, query: &str) -> usize {
+        let Some(host) = self.system_actions.borrow().clone() else {
+            return 0;
+        };
+        let locked = (host.orientation_locked)();
+        let found = crate::system_actions::matching(query, |action| (host.available)(action));
+        for action in &found {
+            let widget_name = format!("system-action-{action:?}");
+            let button = result_tile(&action.title(locked), action.icon(locked), &widget_name);
+            let (host, actions, action) = (host.clone(), self.actions.clone(), *action);
+            button.connect_clicked(move |_| {
+                actions.close_overview();
+                (host.activate)(action);
+            });
+            self.results.append(&button);
+        }
+        found.len()
+    }
+
+    fn append_tour_tiles(&self, query: &str) -> usize {
+        let Some(start) = self.start_tour.borrow().clone() else {
+            return 0;
+        };
+        let tours = crate::layout_mode::tours_found(query);
+        for layout in &tours {
+            let button = result_tile(
+                layout.tour_name(),
+                layout.icon(),
+                &format!("tour-{}", layout.tour_name()),
+            );
+            let (start, actions, layout) = (start.clone(), self.actions.clone(), *layout);
+            button.connect_clicked(move |_| {
+                actions.close_overview();
+                start(layout);
+            });
+            self.results.append(&button);
+        }
+        tours.len()
+    }
+
     /// List the results of `host`'s extensions beside the providers'.
     pub fn attach_extension_search(&self, host: Rc<crate::extensions::Host>) {
         let actions = self.actions.clone();
@@ -2203,6 +2291,7 @@ impl OverviewUi {
             host,
             self.provider_box.clone(),
             self.selection.clone(),
+            self.search_status.clone(),
             Rc::new(move || actions.close_overview()),
         ));
     }
@@ -2231,15 +2320,25 @@ impl OverviewUi {
             self.provider_box.remove(&child);
         }
         *self.first_remote_hit.borrow_mut() = None;
+        // Shown again by whatever puts a result in it.
+        self.provider_box.set_visible(false);
         // First: the query names the extension it is for.
         self.search_extensions(query);
         let terms = providers::terms(query);
         if terms.is_empty() {
-            self.provider_box.set_visible(false);
+            self.search_status.start(0);
             return;
         }
+        let actions = self.actions.clone();
+        crate::speech_search::append(
+            &self.provider_box,
+            &terms,
+            &self.selection,
+            Rc::new(move || actions.close_overview()),
+        );
         let cancel = gio::Cancellable::new();
         *self.search_cancel.borrow_mut() = Some(cancel.clone());
+        self.search_status.start(self.remotes.borrow().len());
         for remote in self.remotes.borrow().iter() {
             // Sections exist up front so answers keep provider order.
             let section = gtk::Box::new(gtk::Orientation::Horizontal, 18);
@@ -2252,13 +2351,20 @@ impl OverviewUi {
             let actions = self.actions.clone();
             let first = self.first_remote_hit.clone();
             let selection = self.selection.clone();
+            let (status, cancelled) = (self.search_status.clone(), cancel.clone());
             remote.search(terms.clone(), &cancel, move |metas| {
+                // A newer query counts its own answers.
+                if cancelled.is_cancelled() {
+                    return;
+                }
                 if metas.is_empty() {
+                    status.answered();
                     return;
                 }
                 fill_section(&section2, &remote2, app.as_ref(), &metas, &terms2, actions);
                 section2.set_visible(true);
                 box2.set_visible(true);
+                status.answered();
                 selection.refresh();
                 let mut first = first.borrow_mut();
                 if first.is_none() {

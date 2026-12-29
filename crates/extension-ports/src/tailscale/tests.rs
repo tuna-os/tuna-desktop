@@ -449,11 +449,28 @@ fn devices_copy_their_address() {
                 "100.64.0.11",
                 "100.64.0.11"
             ),
-            ("old-router", "network-offline-symbolic", "", ""),
             ("phone", "phone-symbolic", "100.64.0.9", "100.64.0.9"),
+            ("old-router", "network-offline-symbolic", "", ""),
         ]
     );
     accepted(&v.request);
+}
+
+/// The cap drops offline devices before online ones.
+#[test]
+fn online_devices_come_first() {
+    let mut peers = serde_json::Map::new();
+    for n in 0..MAX_DEVICES + 1 {
+        let online = n == MAX_DEVICES;
+        peers.insert(
+            format!("nodekey:{n}"),
+            json!({"ID": format!("n{n}"), "DNSName": format!("d{n:02}.ts.net."), "Online": online}),
+        );
+    }
+    let rows = device_rows(&json!({"Peer": peers}));
+    assert_eq!(rows[1].label, format!("d{MAX_DEVICES:02}"));
+    assert_eq!(rows[2].label, "d00");
+    assert_eq!(rows.last().unwrap().label, "1 more devices");
 }
 
 #[test]
@@ -700,8 +717,8 @@ fn loop_publishes_patches_and_republishes() {
 }
 
 /// A wedged tailscaled (it accepts and never answers) must not cost the
-/// heartbeat: the shell counts an unanswered ping as a hang, and three in
-/// a minute turn the extension off. The daemon is talked to on a thread
+/// heartbeat: the shell counts an unanswered ping as a hang, and repeated
+/// hangs turn the extension off. The daemon is talked to on a thread
 /// of its own, so the ping is answered at once.
 #[test]
 fn a_wedged_daemon_does_not_stop_the_heartbeat() {

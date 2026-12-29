@@ -88,6 +88,10 @@ agent key super+s >/dev/null
 check "quick settings open" shows 'frame "Quick Settings"'
 agent key Escape >/dev/null
 
+check "Scrolling is offered, not started" shows 'Start the Scrolling Tour'
+is_set $wm layout-mode "'windowed'" || fail "Scrolling started before it was taken"
+agent click 'button:Start the Scrolling Tour' >/dev/null
+
 step 'Part 2 of 3: Scrolling, step 1 of 12'
 check "Scrolling is on, with two practice windows elsewhere" \
     has "s['session_mode'] == 'scroll' and len(s['windows']) == 3 and s['active_workspace'] != $here"
@@ -122,6 +126,9 @@ step 'step 12 of 12'
 agent key Escape >/dev/null
 check "the overview closes" has "not s['overview_open']"
 agent key super+shift+t >/dev/null
+
+check "Mosaic is offered, not started" shows 'Start the Mosaic Tour'
+agent click 'button:Start the Mosaic Tour' >/dev/null
 
 step 'Part 3 of 3: Mosaic, step 1 of 5'
 check "Mosaic is on, with the same practice windows" \
@@ -179,6 +186,17 @@ sleep 2
 has "not layer('$tour')" || fail "the tour is offered once"
 echo "ok: the tour is offered once"
 set_key $wm layout-mode windowed
+
+agent click 'toggle button:Activities' >/dev/null
+agent type "scrolling tour" >/dev/null
+check "the overview's search finds the Scrolling Tour" shows 'Scrolling Tour'
+hides 'Mosaic Tour' || fail "the search for scrolling tour lists the Mosaic Tour"
+agent key Return >/dev/null
+step 'Step 1 of'
+check "the tour turned scrolling on" is_set $wm layout-mode "'scrolling'"
+agent click "button:Skip the Scrolling Tour" >/dev/null
+check "Skip puts the layout back" is_set $wm layout-mode "'windowed'"
+check "and the user's windows" as_before
 
 quick_layout "Take the Mosaic Tour"
 step 'Step 1 of 5'

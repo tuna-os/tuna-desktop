@@ -1,15 +1,6 @@
 //! The user's own order of the quick settings toggles, and which of them they hid
 //! (`org.tuna.shell.quick-settings` `layout` and `hidden`).
 
-/// The editor's groups, each under its heading, in order.
-pub const QS_CATEGORIES: [&str; 5] = [
-    "Connectivity",
-    "Device",
-    "Personalization",
-    "Privacy",
-    "Accessibility",
-];
-
 /// Every id in `registered` that isn't hidden: the configured ones in their order, then the rest.
 pub fn quick_settings_order(
     registered: &[String],
@@ -43,45 +34,105 @@ pub fn quick_settings_grid_ids(
     quick_settings_order(registered, layout, hidden)
 }
 
-/// The editor's two reorder buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QsMove {
-    Up,
-    Down,
+    Earlier,
+    Later,
 }
 
-/// The full stored order after moving toggle `id` one place within its
-/// editor group: it trades places with the nearest registered toggle of
-/// its own category, and every other id keeps its position, including
-/// stored ids not registered now (an extension's while it is off). `None`
-/// when `id` is already first or last in its group.
-pub fn quick_settings_move(
-    registered: &[(String, &str)],
-    stored: &[String],
-    id: &str,
-    direction: QsMove,
-) -> Option<Vec<String>> {
-    let category = |id: &str| {
-        registered
-            .iter()
-            .find(|(other, _)| other == id)
-            .map(|(_, category)| *category)
-    };
-    let moved = category(id)?;
+fn stored_order(registered: &[String], stored: &[String]) -> Vec<String> {
     let mut order: Vec<String> = Vec::with_capacity(stored.len() + registered.len());
-    for id in stored.iter().chain(registered.iter().map(|(id, _)| id)) {
+    for id in stored.iter().chain(registered) {
         if !order.contains(id) {
             order.push(id.clone());
         }
     }
-    let index = order.iter().position(|other| other == id)?;
-    let same_group = |other: &usize| category(&order[*other]) == Some(moved);
+    order
+}
+
+fn visible_in(order: &[String], registered: &[String], hidden: &[String]) -> Vec<String> {
+    order
+        .iter()
+        .filter(|id| registered.contains(id) && !hidden.contains(id))
+        .cloned()
+        .collect()
+}
+
+/// The stored order after moving `id` one place among the toggles the grid
+/// shows. Ids not registered now (an extension's while it is off) and hidden
+/// toggles keep their positions. `None` when `id` is not shown or is already
+/// first or last.
+pub fn quick_settings_move(
+    registered: &[String],
+    stored: &[String],
+    hidden: &[String],
+    id: &str,
+    direction: QsMove,
+) -> Option<Vec<String>> {
+    let mut order = stored_order(registered, stored);
+    let shown = visible_in(&order, registered, hidden);
+    let at = shown.iter().position(|other| other == id)?;
     let neighbour = match direction {
-        QsMove::Up => (0..index).rev().find(same_group),
-        QsMove::Down => (index + 1..order.len()).find(same_group),
-    }?;
-    order.swap(index, neighbour);
+        QsMove::Earlier => at.checked_sub(1)?,
+        QsMove::Later => (at + 1 < shown.len()).then_some(at + 1)?,
+    };
+    let position = |id: &str| order.iter().position(|other| other == id);
+    let (a, b) = (position(id)?, position(&shown[neighbour])?);
+    order.swap(a, b);
     Some(order)
+}
+
+/// The stored order after dropping `id` so that `slot` toggles of the grid
+/// come before it (not counting `id` itself). `None` when that is where it is.
+pub fn quick_settings_drop(
+    registered: &[String],
+    stored: &[String],
+    hidden: &[String],
+    id: &str,
+    slot: usize,
+) -> Option<Vec<String>> {
+    let before = stored_order(registered, stored);
+    let mut order = before.clone();
+    order.retain(|other| other != id);
+    let others = visible_in(&order, registered, hidden);
+    let at = match others.get(slot) {
+        Some(next) => order.iter().position(|other| other == next)?,
+        None => others
+            .last()
+            .and_then(|last| order.iter().position(|other| other == last))
+            .map_or(order.len(), |last| last + 1),
+    };
+    order.insert(at, id.to_owned());
+    (order != before).then_some(order)
+}
+
+/// `shown` as the grid draws it while `id` is held: out of its place, and
+/// before the toggle now at `slot` unless it is over the hidden tray.
+pub fn quick_settings_held(
+    shown: Vec<String>,
+    id: &str,
+    slot: usize,
+    over_tray: bool,
+) -> Vec<String> {
+    let mut ids = shown;
+    ids.retain(|other| other != id);
+    if !over_tray {
+        ids.insert(slot.min(ids.len()), id.to_owned());
+    }
+    ids
+}
+
+/// `hidden` with `id` added or removed.
+pub fn quick_settings_hide(hidden: &[String], id: &str, hide: bool) -> Vec<String> {
+    let mut hidden: Vec<String> = hidden
+        .iter()
+        .filter(|other| *other != id)
+        .cloned()
+        .collect();
+    if hide {
+        hidden.push(id.to_owned());
+    }
+    hidden
 }
 
 #[cfg(test)]
@@ -135,60 +186,97 @@ mod tests {
         );
     }
 
-    /// Toggles whose categories interleave, as the shipped ones do.
-    fn interleaved() -> Vec<(String, &'static str)> {
-        [
-            ("wifi", "Connectivity"),
-            ("bluetooth", "Connectivity"),
-            ("printers", "Device"),
-            ("mobile-network", "Connectivity"),
-            ("ext", "Personalization"),
-        ]
-        .map(|(id, category)| (id.to_owned(), category))
-        .to_vec()
+    fn ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| (*id).to_owned()).collect()
     }
 
     #[test]
-    fn a_move_steps_over_other_categories() {
-        let toggles = interleaved();
-        let down = quick_settings_move(&toggles, &[], "bluetooth", QsMove::Down).unwrap();
-        assert_eq!(
-            down,
-            ["wifi", "mobile-network", "printers", "bluetooth", "ext"]
-        );
-        let up = quick_settings_move(&toggles, &down, "bluetooth", QsMove::Up).unwrap();
-        assert_eq!(
-            up,
-            ["wifi", "bluetooth", "printers", "mobile-network", "ext"]
-        );
+    fn a_move_swaps_with_the_next_shown_toggle() {
+        let registered = ids(&["a", "b", "c", "d"]);
+        let hidden = ids(&["b"]);
+        let later = quick_settings_move(&registered, &[], &hidden, "a", QsMove::Later).unwrap();
+        assert_eq!(later, ["c", "b", "a", "d"]);
+        let earlier = quick_settings_move(&registered, &later, &hidden, "a", QsMove::Earlier);
+        assert_eq!(earlier.unwrap(), ["a", "b", "c", "d"]);
     }
 
     #[test]
     fn a_move_keeps_an_absent_toggles_place() {
-        let mut toggles = interleaved();
-        let ext = toggles.pop().unwrap();
-        let stored = ["ext", "wifi", "bluetooth", "printers", "mobile-network"].map(str::to_owned);
-        let saved = quick_settings_move(&toggles, &stored, "bluetooth", QsMove::Up).unwrap();
+        let registered = ids(&["wifi", "bluetooth"]);
+        let stored = ids(&["ext", "wifi", "bluetooth"]);
+        let saved =
+            quick_settings_move(&registered, &stored, &[], "bluetooth", QsMove::Earlier).unwrap();
+        assert_eq!(saved, ["ext", "bluetooth", "wifi"]);
+        let back = ids(&["ext", "wifi", "bluetooth"]);
         assert_eq!(
-            saved,
-            ["ext", "bluetooth", "wifi", "printers", "mobile-network"]
+            quick_settings_order(&back, &saved, &[]),
+            ["ext", "bluetooth", "wifi"]
         );
-        toggles.push(ext);
-        let registered: Vec<_> = toggles.into_iter().map(|(id, _)| id).collect();
-        assert_eq!(quick_settings_order(&registered, &saved, &[]), saved);
     }
 
     #[test]
-    fn a_move_past_the_end_of_a_category_changes_nothing() {
-        let toggles = interleaved();
+    fn a_move_past_either_end_changes_nothing() {
+        let registered = ids(&["a", "b", "c"]);
         for (id, direction) in [
-            ("wifi", QsMove::Up),
-            ("mobile-network", QsMove::Down),
-            ("printers", QsMove::Up),
-            ("printers", QsMove::Down),
-            ("absent", QsMove::Down),
+            ("a", QsMove::Earlier),
+            ("c", QsMove::Later),
+            ("absent", QsMove::Later),
         ] {
-            assert_eq!(quick_settings_move(&toggles, &[], id, direction), None);
+            assert_eq!(
+                quick_settings_move(&registered, &[], &[], id, direction),
+                None
+            );
         }
+        let hidden = ids(&["b"]);
+        assert_eq!(
+            quick_settings_move(&registered, &[], &hidden, "b", QsMove::Later),
+            None
+        );
+    }
+
+    #[test]
+    fn a_drop_puts_the_toggle_before_the_slot() {
+        let registered = ids(&["a", "b", "c", "d"]);
+        let drop = |stored: &[&str], id, slot| {
+            quick_settings_drop(&registered, &ids(stored), &[], id, slot)
+        };
+        assert_eq!(drop(&[], "a", 2).unwrap(), ["b", "c", "a", "d"]);
+        assert_eq!(drop(&[], "d", 0).unwrap(), ["d", "a", "b", "c"]);
+        assert_eq!(drop(&[], "a", 3).unwrap(), ["b", "c", "d", "a"]);
+        assert_eq!(drop(&[], "b", 1), None);
+    }
+
+    #[test]
+    fn a_drop_keeps_hidden_and_absent_toggles_in_place() {
+        let registered = ids(&["a", "b", "c"]);
+        let stored = ids(&["a", "gone", "b", "c"]);
+        let hidden = ids(&["b"]);
+        let dropped = quick_settings_drop(&registered, &stored, &hidden, "a", 1).unwrap();
+        assert_eq!(dropped, ["gone", "b", "c", "a"]);
+        assert_eq!(
+            quick_settings_order(&registered, &dropped, &hidden),
+            ["c", "a"]
+        );
+    }
+
+    #[test]
+    fn a_held_toggle_sits_at_the_slot_or_leaves_over_the_tray() {
+        let shown = ids(&["a", "b", "c"]);
+        assert_eq!(
+            quick_settings_held(shown.clone(), "a", 2, false),
+            ["b", "c", "a"]
+        );
+        assert_eq!(
+            quick_settings_held(shown.clone(), "d", 9, false),
+            ["a", "b", "c", "d"]
+        );
+        assert_eq!(quick_settings_held(shown, "b", 0, true), ["a", "c"]);
+    }
+
+    #[test]
+    fn hiding_adds_once_and_showing_removes() {
+        let hidden = quick_settings_hide(&ids(&["a"]), "b", true);
+        assert_eq!(quick_settings_hide(&hidden, "b", true), ["a", "b"]);
+        assert_eq!(quick_settings_hide(&hidden, "a", false), ["b"]);
     }
 }

@@ -746,6 +746,7 @@ pub fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::R
     let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
     // Capture rendering uses Mutter 51's SDR target, not the monitor's
     // ICC/HDR state. Its transfer function is gamma 2.2, not piecewise
     // sRGB: describe the actual encoding with gAMA/cHRM, never sRGB/iCCP.
@@ -762,6 +763,74 @@ pub fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::R
     writer
         .write_image_data(rgba)
         .map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+pub struct PngJob {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl PngJob {
+    fn save(self) -> bool {
+        let saved = save_png(&self.path, self.width, self.height, &self.rgba).is_ok();
+        if !saved {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        saved
+    }
+}
+
+/// A flashing screenshot's reply, held until the flash ends and the worker
+/// has saved the picture.
+pub struct PendingReply {
+    pub deadline: Duration,
+    pub reply: mpsc::Sender<Option<PathBuf>>,
+    pub saved: mpsc::Receiver<Option<PathBuf>>,
+}
+
+impl PendingReply {
+    /// Sends the reply once the flash is over (or `ended` early) and the
+    /// save has finished; true when it was sent.
+    pub fn settle(&mut self, now: Duration, ended: bool) -> bool {
+        if !ended && now < self.deadline {
+            return false;
+        }
+        match self.saved.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => false,
+            saved => {
+                let _ = self.reply.send(saved.ok().flatten());
+                true
+            }
+        }
+    }
+}
+
+/// Encode every job on worker threads, then hand `done` each item with
+/// whether each of its jobs was saved. Keeps PNG encoding off the event loop.
+pub fn save_in_background<T: Send + 'static>(
+    items: Vec<(T, Vec<PngJob>)>,
+    done: impl FnOnce(Vec<(T, Vec<bool>)>) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let saved = std::thread::scope(|scope| {
+            let workers: Vec<_> = items
+                .into_iter()
+                .map(|(item, jobs)| {
+                    scope.spawn(move || {
+                        let flags = jobs.into_iter().map(PngJob::save).collect();
+                        (item, flags)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .filter_map(|worker| worker.join().ok())
+                .collect()
+        });
+        done(saved);
+    });
 }
 
 #[cfg(test)]
@@ -1391,6 +1460,166 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         event_loop_thread.join().unwrap();
         assert_eq!(*reached.lock().unwrap(), vec![(method, own)]);
+    }
+
+    #[test]
+    fn noisy_picture_round_trips_losslessly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("noise.png");
+        let (width, height) = (64u32, 48u32);
+        let mut state = 0x2545_f491u32;
+        let rgba: Vec<u8> = (0..width * height * 4)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        save_png(&path, width, height, &rgba).unwrap();
+        let mut reader =
+            png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()))
+                .read_info()
+                .unwrap();
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(decoded, rgba);
+    }
+
+    #[test]
+    fn background_save_reports_each_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = |name: &str, parent: &Path| PngJob {
+            path: parent.join(name),
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 255],
+        };
+        let blocker = dir.path().join("file");
+        std::fs::write(&blocker, b"").unwrap();
+        let items = vec![
+            ("good", vec![job("a.png", dir.path())]),
+            ("bad", vec![job("b.png", &blocker)]),
+        ];
+        let (sender, receiver) = mpsc::channel();
+        save_in_background(items, move |saved| sender.send(saved).unwrap());
+        let saved = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(saved, vec![("good", vec![true]), ("bad", vec![false])]);
+        assert!(dir.path().join("a.png").exists());
+    }
+
+    fn pending_reply(
+        deadline_ms: u64,
+    ) -> (
+        PendingReply,
+        mpsc::Sender<Option<PathBuf>>,
+        mpsc::Receiver<Option<PathBuf>>,
+    ) {
+        let (reply, answer) = mpsc::channel();
+        let (finish, saved) = mpsc::channel();
+        let pending = PendingReply {
+            deadline: Duration::from_millis(deadline_ms),
+            reply,
+            saved,
+        };
+        (pending, finish, answer)
+    }
+
+    #[test]
+    fn reply_waits_for_the_flash_deadline_even_when_saved() {
+        let (mut pending, finish, answer) = pending_reply(100);
+        finish.send(Some(PathBuf::from("/a.png"))).unwrap();
+        assert!(!pending.settle(Duration::from_millis(99), false));
+        assert!(answer.try_recv().is_err());
+        assert!(pending.settle(Duration::from_millis(100), false));
+        assert_eq!(answer.try_recv().unwrap(), Some(PathBuf::from("/a.png")));
+    }
+
+    #[test]
+    fn reply_waits_for_the_save_after_the_deadline() {
+        let (mut pending, finish, answer) = pending_reply(100);
+        assert!(!pending.settle(Duration::from_millis(500), false));
+        assert!(answer.try_recv().is_err());
+        finish.send(Some(PathBuf::from("/b.png"))).unwrap();
+        assert!(pending.settle(Duration::from_millis(501), false));
+        assert_eq!(answer.try_recv().unwrap(), Some(PathBuf::from("/b.png")));
+    }
+
+    #[test]
+    fn ending_the_flash_early_still_waits_for_the_save() {
+        let (mut pending, finish, answer) = pending_reply(1_000);
+        assert!(!pending.settle(Duration::ZERO, true));
+        finish.send(Some(PathBuf::from("/c.png"))).unwrap();
+        assert!(pending.settle(Duration::ZERO, true));
+        assert_eq!(answer.try_recv().unwrap(), Some(PathBuf::from("/c.png")));
+    }
+
+    #[test]
+    fn a_worker_that_died_answers_none() {
+        let (mut pending, finish, answer) = pending_reply(0);
+        drop(finish);
+        assert!(pending.settle(Duration::ZERO, false));
+        assert_eq!(answer.try_recv().unwrap(), None);
+    }
+
+    #[test]
+    fn a_failed_save_answers_none() {
+        let (mut pending, finish, answer) = pending_reply(0);
+        finish.send(None).unwrap();
+        assert!(pending.settle(Duration::ZERO, false));
+        assert_eq!(answer.try_recv().unwrap(), None);
+    }
+
+    #[test]
+    fn a_caller_that_hung_up_does_not_stall_or_panic() {
+        let (mut pending, finish, answer) = pending_reply(0);
+        drop(answer);
+        finish.send(Some(PathBuf::from("/d.png"))).unwrap();
+        assert!(pending.settle(Duration::ZERO, false));
+    }
+
+    #[test]
+    fn concurrent_replies_keep_their_own_picture_and_deadline_order() {
+        let (late, finish_late, answer_late) = pending_reply(200);
+        let (early, finish_early, answer_early) = pending_reply(100);
+        let mut replies = vec![late, early];
+        finish_late.send(Some(PathBuf::from("/late.png"))).unwrap();
+        finish_early
+            .send(Some(PathBuf::from("/early.png")))
+            .unwrap();
+        replies.retain_mut(|p| !p.settle(Duration::from_millis(150), false));
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            answer_early.try_recv().unwrap(),
+            Some(PathBuf::from("/early.png"))
+        );
+        assert!(answer_late.try_recv().is_err());
+        replies.retain_mut(|p| !p.settle(Duration::from_millis(250), false));
+        assert!(replies.is_empty());
+        assert_eq!(
+            answer_late.try_recv().unwrap(),
+            Some(PathBuf::from("/late.png"))
+        );
+    }
+
+    #[test]
+    fn background_save_answers_from_the_worker_with_the_saved_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w.png");
+        let job = PngJob {
+            path: path.clone(),
+            width: 1,
+            height: 1,
+            rgba: vec![9, 9, 9, 255],
+        };
+        let (sender, receiver) = mpsc::channel();
+        save_in_background(vec![(path.clone(), vec![job])], move |saved| {
+            let reported = saved
+                .into_iter()
+                .find_map(|(path, flags)| flags[0].then_some(path));
+            sender.send(reported).unwrap();
+        });
+        let reported = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(reported, Some(path.clone()));
+        assert!(path.exists());
     }
 
     #[test]

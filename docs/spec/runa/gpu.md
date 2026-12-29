@@ -88,10 +88,41 @@ Found with software rendering, five openings and closings of the overview:
   `optional/rune-wayland-surface-facts.patch` in rune-adwaita asks once. Runa doesn't use it, as the frames
   that are no longer lost cost CPU time: 972 ms instead of 737.
 
+### Scrolling the date menu
+
+2026-12-28, Radeon 8060S, 60 Hz, release builds at `edec2d8d3`, `runa/menu-frames` with twenty
+messages, some in groups and some with a picture. The wheel turns the list twelve notches down
+and up, 40 ms apart, four times. Three runs of each shell, taken in turn on the same eight cores;
+the frames are the menu's own:
+
+| Shell | Frames | Median | 95th percentile | Late | CPU time of the shell |
+|---|---|---|---|---|---|
+| Runa before | 49 | 40.9–41.5 ms | 97.5–98.1 ms | 96–98 % | 0.59–0.66 s |
+| Runa after | 136 | 17.7–17.8 ms | 68–87 ms | 26–27 % | 0.36–0.39 s |
+| GTK | 195–201 | 16.8–17.1 ms | 51 ms | 36–39 % | 0.89–1.26 s |
+
+Before, the list moved once per notch, 120 points in one frame, and a touchpad's fling stopped
+when the fingers lifted. Three things made it so:
+
+- **A menu had no glide and no momentum.** Rune's popups turn wheel glide off and get no
+  synthesized touchpad momentum, which Rune's windows have on Linux. `rune-popup-scroll.patch` in
+  rune-adwaita gives them both.
+- **Each frame of a scroll ran the menu's view again.** A message's text reports its height from
+  `on_layout`, which a scroll calls every frame. It now changes state only for a new height.
+- **The bar drew with the menu, and the menu then drew every other refresh.** Each event of a popup
+  woke the top bar with an update, which drew the bar again; the bar then waited for its own frame
+  callback before it polled the popup again. The same patch has the wake ask for a poll that is due
+  at once, which draws nothing.
+
+What is still late is mostly the pause between the end of one glide and the next notch. In this
+session in a window GTK, too, misses a third of its refreshes. Its X server has no touchpad, so the
+coasting is checked by the patch's tests only.
+
 ## Running it
 
 ```sh
 runa/gpu GTK_BIN_DIR RUNA_BINARY --out DIR      # release builds; fails without a GPU
+runa/menu-frames BIN_DIR                        # the date menu's frames while its list scrolls
 ```
 
 It needs no monitor: the test session's X server is an Xwayland inside a headless sway. At scale 1

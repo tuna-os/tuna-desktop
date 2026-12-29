@@ -14,6 +14,19 @@ assertions.txt ("<ID> pass|fail <description>"), screenshots and logs:
   G-AGENT-MCP-LIVE  tuna-mcp's set_setting changes the running shell, and
                     the undo it returns puts it back
   G-AGENT-MCP-UI    the tuna-agent MCP server reads and clicks the session
+  G-AGENT-REACH     a second named session is listed with its shell, size and
+                    uptime and prints its attach environment, and --host runs
+                    a command and brings a screenshot back through ssh
+  G-AGENT-STATE     state reports the compositor's windows, layers and open
+                    surfaces; open-surface and close-surface move between them
+                    and a lock screen reports locked
+  G-AGENT-WATCH     snapshot --diff and --depth stay small, settings lists what
+                    differs from the defaults, dbus watch sees a call, and
+                    logs --since returns the recent tail
+  G-AGENT-EXPECT    expect passes on a true state and fails with a snapshot
+                    excerpt; a trace keeps a screenshot and diff per action
+  G-AGENT-FIXTURE   fixtures post notifications, open windows, add launchers
+                    and accounts, and point apps at a dropping proxy
   G-AGENT-CLEAN     nothing crashed or logged a critical, and stopping the
                     session leaves none of its processes
 
@@ -133,6 +146,157 @@ class Proof:
             raise AgentError(f"unexpected answers: {tree[:300]} / {clicked}")
         self.expect("the window to close", lambda: not self.desktop.windows())
 
+    def reach(self):
+        agent = [str(ROOT / "scripts/tuna-agent")]
+        shim = self.artifacts / "bin"
+        shim.mkdir(exist_ok=True)
+        (shim / "ssh").write_text('#!/bin/sh\nfor last; do :; done\neval "$last"\n')
+        (shim / "ssh").chmod(0o755)
+        env = dict(os.environ, PATH=f"{shim}:{os.environ['PATH']}", TUNA_AGENT_REMOTE_ROOT=str(ROOT))
+
+        def tool(*args):
+            done = subprocess.run(agent + list(args), env=env, capture_output=True, text=True,
+                                  timeout=90)
+            if done.returncode:
+                raise AgentError(f"tuna-agent {' '.join(args)}: {done.stderr[-400:]}")
+            return done.stdout
+
+        tool("start", "--name", "pool", "--shell", "gtk", "--size", "800x600",
+             "--bin-dir", self.desktop.session.record["bin_dir"])
+        try:
+            rows = {line.split("\t")[0]: line.split("\t") for line in tool("list").splitlines()}
+            if rows.get("pool", [None] * 3)[1:3] != ["gtk", "800x600"] or "proof" not in rows:
+                raise AgentError(f"list shows {rows}")
+            if "export WAYLAND_DISPLAY=tuna-agent-pool" not in tool("env", "--name", "pool"):
+                raise AgentError("env lacks the session's Wayland display")
+            shot = tool("screenshot", str(self.artifacts / "05-remote.png"),
+                        "--name", "pool", "--host", "proof@localhost").strip()
+            if not Path(shot).read_bytes().startswith(b"\x89PNG"):
+                raise AgentError("the copied screenshot is not a PNG")
+        finally:
+            tool("stop", "--name", "pool")
+
+    def surfaces(self):
+        desktop = self.desktop
+        state = desktop.compositor_state()
+        if not any(l["namespace"] == "tuna-panel" for l in state["layers"]) or state["open_surfaces"]:
+            raise AgentError(f"unexpected state at rest: {state}")
+        for surface, check in (("overview", lambda s: s["overview_open"] and not s["app_grid_open"]),
+                               ("app-grid", lambda s: s["app_grid_open"]),
+                               ("quick-settings", lambda s: "quick-settings" in s["open_surfaces"]),
+                               ("calendar", lambda s: "calendar" in s["open_surfaces"]),
+                               ("notifications", lambda s: "notifications" in s["open_surfaces"])):
+            desktop.open_surface(surface)
+            self.expect(f"{surface} in the state", lambda: check(desktop.compositor_state()))
+            desktop.close_surface()
+            self.expect("everything closed", lambda: not desktop.compositor_state()["open_surfaces"])
+        with Desktop.launch(name="probe", bin_dir=self.desktop.session.record["bin_dir"]) as probe:
+            probe.open_surface("lock")
+            if not probe.compositor_state()["locked"]:
+                raise AgentError("the lock screen did not lock the session")
+            try:
+                probe.close_surface()
+            except AgentError as error:
+                if "locked" not in str(error):
+                    raise
+            else:
+                raise AgentError("close-surface got past the lock screen")
+
+    def watching(self):
+        desktop = self.desktop
+        before = desktop.snapshot()
+        desktop.open_surface("quick-settings")
+        changes = desktop.snapshot(diff=True)
+        desktop.close_surface()
+        if "Dark Style" not in changes or "Activities" in changes:
+            raise AgentError(f"the diff is not a short list of what changed:\n{changes}")
+        structured = json.loads(desktop.snapshot(as_json=True))
+        if not structured["apps"] or len(desktop.snapshot(depth=1).splitlines()) > len(before.splitlines()):
+            raise AgentError("json or depth output is wrong")
+        key = ("org.gnome.desktop.interface", "color-scheme")
+        if "color-scheme" in desktop.settings(key[0]):
+            raise AgentError("a default value was listed as changed")
+        desktop.session.run(["gsettings", "set", *key, "prefer-dark"])
+        listed = desktop.settings(key[0])
+        desktop.session.run(["gsettings", "reset", *key])
+        if "prefer-dark" not in listed:
+            raise AgentError(f"settings lists {listed!r}")
+        caller = subprocess.Popen(["sh", "-c", "sleep 1; gdbus call --session -d org.freedesktop.DBus "
+                                   "-o /org/freedesktop/DBus -m org.freedesktop.DBus.ListNames"],
+                                  env=desktop.session.env, stdout=subprocess.DEVNULL)
+        messages = list(desktop.dbus_watch(4, "ListNames"))
+        caller.wait()
+        if not messages:
+            raise AgentError("dbus watch saw no ListNames call")
+        recent = desktop.logs(since="1m")
+        if len(recent) > len(desktop.logs(lines=100000)):
+            raise AgentError("logs --since returned more than the log")
+
+    def expecting(self):
+        desktop = self.desktop
+        desktop.open_surface("quick-settings")
+        desktop.expect("toggle button:Dark Style", state="!checked", app="shell")
+        try:
+            desktop.expect("toggle button:Dark Style", state="checked", app="shell", timeout=1)
+        except AgentError as error:
+            if "snapshot excerpt" not in str(error) or "Dark Style" not in str(error):
+                raise
+        else:
+            raise AgentError("expect passed on a false state")
+        folder = self.artifacts / "trace"
+        desktop.trace("start", str(folder))
+        desktop.click("toggle button:Dark Style", app="shell", pointer=True)
+        desktop.click("toggle button:Dark Style", app="shell", pointer=True)
+        desktop.trace("stop")
+        desktop.close_surface()
+        steps = (folder / "actions.jsonl").read_text().splitlines()
+        if len(steps) != 3 or not (folder / "index.html").exists() or not (folder / "002.png").exists():
+            raise AgentError(f"the trace has {len(steps)} steps: {sorted(p.name for p in folder.iterdir())}")
+
+    def fixtures(self):
+        desktop = self.desktop
+        desktop.fixture("notifications", "3")
+        desktop.open_surface("notifications")
+        self.expect("seeded notifications listed",
+                    lambda: "Fixture notification 3" in desktop.snapshot(app="shell"))
+        desktop.close_surface()
+        before = len(desktop.windows())
+        desktop.fixture("windows", "3")
+        self.expect("three more windows", lambda: len(desktop.windows()) == before + 3, 20)
+        desktop.fixture("apps", "60")
+        desktop.fixture("accounts", "5")
+        launchers = list((Path(desktop.session.env["XDG_DATA_HOME"]) / "applications").glob("*.desktop"))
+        if len(launchers) != 60:
+            raise AgentError(f"{len(launchers)} launchers")
+        desktop.fixture("network", "drop")
+        proxy = desktop.session.run(["sh", "-c", "echo $HTTP_PROXY"]).stdout.strip()
+        refused = desktop.session.run(["curl", "-sS", "--max-time", "5", "-x", proxy,
+                                       "http://127.0.0.1:9/"])
+        if not proxy.startswith("http://127.0.0.1:") or refused.returncode == 0:
+            raise AgentError(f"the dropping proxy let a request through: {proxy!r} {refused}")
+        desktop.fixture("network", "reset")
+        if desktop.session.run(["sh", "-c", "echo $HTTP_PROXY"]).stdout.strip():
+            raise AgentError("network reset left the proxy variables set")
+    def strip_indicators(self):
+        desktop = self.desktop
+        session = desktop.session
+        strip = "org.tuna.shell.strip"
+        session.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "scrolling"])
+        session.run(["gsettings", "set", strip, "show-bar-indicators", "true"])
+        position = "New windows open to the right"
+        self.expect("the position indicator", lambda: bool(
+            desktop.get_by_role("button", position, app="tuna-shell")))
+        desktop.click(f"button:{position}", app="tuna-shell", pointer=True)
+        desktop.click("Left", app="tuna-shell", pointer=True)
+        self.expect("open-window-position left",
+                    lambda: self.setting(strip, "open-window-position") == "'left'")
+        desktop.screenshot(self.artifacts / "05-strip-position-left.png")
+        desktop.click("Focused column: scroll only as needed", app="tuna-shell",
+                      pointer=True)
+        desktop.click("Centered", app="tuna-shell", pointer=True)
+        self.expect("center-focused-column always",
+                    lambda: self.setting(strip, "center-focused-column") == "'always'")
+
     def clean(self):
         session = self.desktop.session
         problems = self.desktop.logs(problems=True)
@@ -154,6 +318,18 @@ STEPS = (
     ("G-AGENT-APP", Proof.app, "The search entry is filled and read back, and an application's "
      "switch is clicked by name and its setting follows"),
     ("G-AGENT-MCP-UI", Proof.server, "The tuna-agent MCP server reads and clicks the session"),
+    ("G-AGENT-REACH", Proof.reach, "A second named session is listed and attachable, and --host "
+     "brings a screenshot back over ssh"),
+    ("G-AGENT-STATE", Proof.surfaces, "state names the open surfaces, open-surface and close-surface "
+     "move between them, and a lock screen reports locked"),
+    ("G-AGENT-WATCH", Proof.watching, "snapshot --diff and --depth stay short, settings lists "
+     "non-default values, dbus watch sees a call and logs --since answers"),
+    ("G-AGENT-EXPECT", Proof.expecting, "expect fails with a snapshot excerpt and passes on a true "
+     "state, and a trace keeps a step per action"),
+    ("G-AGENT-FIXTURE", Proof.fixtures, "Fixtures seed notifications, windows, launchers, "
+     "accounts and a dropping network"),
+    ("G-STRIP-INDICATORS", Proof.strip_indicators, "The scrolling layout's top-bar indicators open "
+     "menus, and choosing Left and Centered writes open-window-position and center-focused-column"),
     ("G-AGENT-CLEAN", Proof.clean, "No crash or critical was logged and stopping leaves no process"),
 )
 

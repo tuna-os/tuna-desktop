@@ -32,6 +32,11 @@ ACTIVATION = ("DISPLAY", "WAYLAND_DISPLAY", "HOME", "PATH", "XDG_RUNTIME_DIR", "
               "GSETTINGS_SCHEMA_DIR", "AT_SPI_BUS_ADDRESS", "PIPEWIRE_RUNTIME_DIR",
               "LIBGL_ALWAYS_SOFTWARE")
 BINARIES = ("tuna-compositor", "tuna-shell-gtk")
+SHELLS = ("gtk", "runa")
+ATTACH_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+              "AT_SPI_BUS_ADDRESS", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+              "XDG_CACHE_HOME", "GSETTINGS_BACKEND", "GSETTINGS_SCHEMA_DIR", "GDK_BACKEND",
+              "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE")
 
 
 def base_dir():
@@ -42,23 +47,43 @@ def base_dir():
     return Path(state) / "tuna-agent"
 
 
-def find_binaries(bin_dir=None):
-    """The directory holding the compositor and shell: given, built, or installed."""
+def find_binaries(bin_dir=None, shell="gtk"):
+    """The directory holding the compositor (and the GTK shell): given, built, or installed."""
+    required = BINARIES if shell == "gtk" else BINARIES[:1]
     if bin_dir:
         places = [Path(bin_dir)]
     else:
         target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
         built = [p for p in (target / "debug", target / "release")
-                 if all((p / b).exists() for b in BINARIES)]
+                 if all((p / b).exists() for b in required)]
         built.sort(key=lambda p: (p / BINARIES[0]).stat().st_mtime, reverse=True)
         installed = shutil.which(BINARIES[0])
         places = built + ([Path(installed).parent] if installed else [])
     for place in places:
-        if all((place / b).exists() for b in BINARIES):
+        if all((place / b).exists() for b in required):
             return place.resolve()
     raise AgentError(
         "no Tuna binaries found. Build them (just build -p tuna-compositor -p tuna-shell-gtk "
         "-p tuna-shell-host -p tuna-wallpaper-svg -p tuna-x11-frames) or pass --bin-dir DIR")
+
+
+def find_shell(shell, binaries):
+    """The shell executable the compositor starts: tuna-shell-gtk, or runa-tuna for Runa."""
+    if shell not in SHELLS:
+        raise AgentError(f"unknown shell {shell!r}: use one of {', '.join(SHELLS)}")
+    if shell == "gtk":
+        return binaries / "tuna-shell-gtk"
+    runa_target = Path(os.environ.get("RUNA_TARGET_DIR") or ROOT / "runa" / "target")
+    candidates = [binaries / "runa-tuna", runa_target / "debug" / "runa-tuna",
+                  runa_target / "release" / "runa-tuna"]
+    found = [c for c in candidates if c.exists()]
+    on_path = shutil.which("runa-tuna")
+    if not found and on_path:
+        found = [Path(on_path)]
+    if not found:
+        raise AgentError("runa-tuna was not found. Build it (cd runa && cargo build), or put it in "
+                         "--bin-dir, or point RUNA_TARGET_DIR at its cargo target directory")
+    return max(found, key=lambda c: c.stat().st_mtime).resolve()
 
 
 def wait_for(check, seconds, step=0.05):
@@ -94,7 +119,6 @@ class Session:
     def __init__(self, directory, record):
         self.dir = Path(directory)
         self.record = record
-        self.env = dict(record["env"])
         self.size = tuple(record["size"])
 
     # -- finding and starting -------------------------------------------------
@@ -126,7 +150,7 @@ class Session:
 
     @classmethod
     def start(cls, name="default", size=(1280, 800), bin_dir=None, scale=1.0, timeout=60,
-              welcome=False):
+              welcome=False, shell="gtk"):
         directory = cls.directory(name)
         try:
             cls.attach(name)
@@ -138,17 +162,19 @@ class Session:
             if not shutil.which(tool):
                 raise AgentError(f"{tool} is not installed; `just dev-box` builds a container "
                                  "with everything this needs")
-        binaries = find_binaries(bin_dir)
+        binaries = find_binaries(bin_dir, shell)
+        shell_bin = find_shell(shell, binaries)
         # The last run's files go: the state of a session is never mistaken for the next one's.
         if (directory / "session.json").exists() or (directory / "keeper.log").exists():
             shutil.rmtree(directory)
         directory.mkdir(parents=True, exist_ok=True)
         env = {k: v for k, v in os.environ.items() if k not in OUTER}
-        command = [sys.executable, str(LIB / "tuna-proof-session"), "--bus",
+        command = ([sys.executable, str(LIB / "tuna-proof-session"), "--bus",
                    "--label", f"tuna-agent-{name}", "--", sys.executable,
                    str(ROOT / "scripts" / "tuna-agent"), "_serve", "--name", name,
                    "--size", f"{size[0]}x{size[1]}", "--scale", str(scale),
-                   "--bin-dir", str(binaries)] + (["--welcome"] if welcome else [])
+                   "--bin-dir", str(binaries), "--shell", shell, "--shell-bin", str(shell_bin)]
+                   + (["--welcome"] if welcome else []))
         with open(directory / "keeper.log", "wb") as log:
             keeper = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                       stderr=log, start_new_session=True)
@@ -170,6 +196,8 @@ class Session:
         return cls(directory, record)
 
     def stop(self, timeout=25):
+        from .fixture import stop_proxy
+        stop_proxy(self)
         pid = self.record["pid"]
         try:
             os.kill(pid, signal.SIGTERM)
@@ -189,6 +217,21 @@ class Session:
             raise AgentError("the compositor has not published its state yet")
         return doc
 
+    @property
+    def env(self):
+        return {**self.record["env"], **(read_json(self.dir / "fixture-env.json") or {})}
+
+    @property
+    def shell(self):
+        return self.record.get("shell", "gtk")
+
+    def uptime(self):
+        return max(0, time.time() - self.record.get("started", time.time()))
+
+    def attach_env(self):
+        """The variables another tool needs to talk to this session."""
+        return {key: self.env[key] for key in ATTACH_ENV if key in self.env}
+
     def alive(self):
         return process_start(self.record["compositor"]["pid"]) == self.record["compositor"]["start"]
 
@@ -200,8 +243,8 @@ class Session:
     def run(self, argv, timeout=10, **options):
         """Run a helper inside the session and return its result."""
         try:
-            return subprocess.run(argv, env=self.env, capture_output=True, text=True,
-                                  timeout=timeout, **options)
+            options.setdefault("env", self.env)
+            return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **options)
         except FileNotFoundError:
             raise AgentError(f"{argv[0]} is not installed") from None
         except subprocess.TimeoutExpired:
@@ -259,7 +302,7 @@ def accessibility_bus(env, log):
     return found
 
 
-def serve(name, size, scale, bin_dir, welcome):
+def serve(name, size, scale, bin_dir, welcome, shell="gtk", shell_bin=None):
     """Run the session until stopped (inside tuna-proof-session)."""
     os.umask(0o022)
     directory = Session.directory(name)
@@ -325,7 +368,7 @@ def serve(name, size, scale, bin_dir, welcome):
         compositor = subprocess.Popen(
             [str(binaries / "tuna-compositor"), "--backend", "winit", "--socket", socket,
              "--width", str(size[0]), "--height", str(size[1]), "--scale", str(scale),
-             "--shell-bin", str(binaries / "tuna-shell-gtk")], env=env, stdout=log, stderr=log)
+             "--shell-bin", str(shell_bin or binaries / "tuna-shell-gtk")], env=env, stdout=log, stderr=log)
 
         def window():
             if compositor.poll() is not None:
@@ -356,7 +399,8 @@ def serve(name, size, scale, bin_dir, welcome):
             # tuna-proof-session, which ends last, after everything it owns.
             "owner": {"pid": os.getppid(), "start": process_start(os.getppid())},
             "compositor": {"pid": compositor.pid, "start": process_start(compositor.pid)},
-            "xvfb": xvfb.pid, "size": list(size), "scale": scale, "window": host[0],
+            "xvfb": xvfb.pid, "size": list(size), "scale": scale, "window": host[0], "shell": shell,
+            "started": time.time(),
             "host_display": env["DISPLAY"], "bin_dir": str(binaries), "env": apps,
         }
         partial = directory / "session.json.tmp"

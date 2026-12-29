@@ -9,6 +9,8 @@
 //!   secret storage (4S) key descriptions and the backed-up p2panda key;
 //! - `GET`/`PUT`/`DELETE` `/_matrix/client/v3/profile/{userId}/{keyName}`:
 //!   the MSC4133 profile field `org.tunaos.p2panda.keys`;
+//! - `GET` `/_matrix/client/v3/profile/{userId}`: the account's public
+//!   display name and avatar URL;
 //! - `GET /_matrix/client/v3/joined_rooms` and `joined_members`: candidate
 //!   peers when resolving a p2panda key by fingerprint.
 //!
@@ -88,6 +90,13 @@ pub(crate) struct KeyQueryResponse {
     pub user_signing_keys: HashMap<String, Value>,
 }
 
+/// The public profile fields WhoAmI exposes. Empty strings when unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Profile {
+    pub display_name: String,
+    pub avatar_url: String,
+}
+
 /// The client-server API calls, so tests run against memory.
 pub(crate) trait MatrixApi {
     /// Uploads the device's signed `device_keys` (no one-time keys).
@@ -130,6 +139,9 @@ pub(crate) trait MatrixApi {
         user_id: &str,
         field: &str,
     ) -> Result<Option<Value>, ApiError>;
+    /// The user's public display name and avatar URL. Missing fields are
+    /// empty strings.
+    async fn profile(&self, session: &Session, user_id: &str) -> Result<Profile, ApiError>;
     /// Sets an MSC4133 profile field for `session`'s user.
     async fn set_profile_field(
         &self,
@@ -377,6 +389,29 @@ impl MatrixApi for HttpApi {
         }
     }
 
+    async fn profile(&self, session: &Session, user_id: &str) -> Result<Profile, ApiError> {
+        let content = self
+            .call(
+                session,
+                "GET",
+                format!("profile/{}", path_segment(user_id)),
+                None,
+            )
+            .await?;
+        Ok(Profile {
+            display_name: content
+                .get("displayname")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            avatar_url: content
+                .get("avatar_url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        })
+    }
+
     async fn set_profile_field(
         &self,
         session: &Session,
@@ -497,6 +532,8 @@ pub(crate) mod memory {
         pub user_signing_keys: HashMap<String, Value>,
         /// (user ID, event type) -> content.
         pub account_data: HashMap<(String, String), Value>,
+        /// user ID -> public profile (display name and avatar URL).
+        pub profiles: HashMap<String, Profile>,
         /// (user ID, field) -> MSC4133 profile field value.
         pub profile_fields: HashMap<(String, String), Value>,
         /// room ID -> joined user IDs.
@@ -682,6 +719,15 @@ pub(crate) mod memory {
                 .profile_fields
                 .get(&(user_id.to_owned(), field.to_owned()))
                 .cloned())
+        }
+
+        async fn profile(&self, _session: &Session, user_id: &str) -> Result<Profile, ApiError> {
+            Ok(self
+                .reachable()?
+                .profiles
+                .get(user_id)
+                .cloned()
+                .unwrap_or_default())
         }
 
         async fn set_profile_field(

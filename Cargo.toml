@@ -22,6 +22,7 @@ members = [
     "crates/ibus",
     "crates/dictation",
     "crates/osk",
+    "crates/read-aloud",
     "crates/output",
     "crates/portal-accounts",
     "crates/shell-agents",
@@ -112,3 +113,7 @@ opt-level = 3
 reis = { path = "third-party/reis" }
 
 smithay = { path = "third-party/smithay" }
+
+# Pinned until tirr-c/jxl-oxide#548 (render_frame_rgb8) is released.
+jxl-oxide = { git = "https://github.com/hanthor/jxl-oxide", rev = "50092d2" }
+jxl-render = { git = "https://github.com/hanthor/jxl-oxide", rev = "50092d2" }

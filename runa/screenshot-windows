@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Checks that the screenshot tool's Window mode offers every open window, in a headless session.
+#
+# Usage: runa/screenshot-windows GTK_BIN_DIR RUNA_BINARY
+#
+# Three windows, in the scrolling and the windowed layout, then one on a second workspace and one
+# scrolled out of the strip. Takes about a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-shot-windows-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() { agent stop >/dev/null 2>&1 || true; rm -r "$dir"; }
+trap stop EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; agent logs >&2 || true; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+window_buttons() { agent snapshot | grep -c 'button "Shot[A-Z][a-z]*"' || true; }
+offers() { [ "$(window_buttons)" = "$1" ]; }
+wm=org.tuna.shell.wm
+
+agent start --bin-dir "$dir/bin" >/dev/null
+check "the bar has its buttons" shows 'button "Activities"'
+
+open_windows() {
+    for window in "$@"; do
+        agent run "$python" "$root/scripts/lib/tuna-test-window.py" "$window" >/dev/null 2>&1 &
+        check "$window is open" shows "\"$window\""
+    done
+}
+
+offered_by() { # offered_by LAYOUT COUNT
+    agent run gsettings set $wm layout-mode "$1" >/dev/null
+    sleep 1
+    agent key Print >/dev/null
+    check "Print opens the tool in $1" shows 'button "Capture"'
+    agent key w >/dev/null
+    check "$1: Window mode offers $2 windows" offers "$2"
+    agent key Escape >/dev/null
+}
+
+open_windows ShotAlpha ShotBeta ShotGamma
+offered_by scrolling 3
+offered_by windowed 3
+open_windows ShotDelta ShotEpsilon
+offered_by scrolling 5
+agent key super+Page_Down >/dev/null
+open_windows ShotZeta
+offered_by scrolling 1
+echo "ok: all"

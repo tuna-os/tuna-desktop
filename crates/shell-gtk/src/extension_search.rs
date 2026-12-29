@@ -15,12 +15,14 @@ use tuna_extension::protocol::SearchResult;
 
 use crate::extensions::{Host, SearchUpdate, NOTICE_ICON};
 use crate::search_nav::Selection;
+use crate::search_status::SearchStatus;
 
 pub struct ExtensionSearch {
     host: Rc<Host>,
     /// The overview's provider sections, shared with the D-Bus providers.
     parent: gtk::Box,
     selection: Rc<Selection>,
+    status: SearchStatus,
     close_overview: Rc<dyn Fn()>,
     /// The extensions asked for this query, with their sections.
     sections: RefCell<Vec<(String, gtk::Box)>>,
@@ -31,12 +33,14 @@ impl ExtensionSearch {
         host: Rc<Host>,
         parent: gtk::Box,
         selection: Rc<Selection>,
+        status: SearchStatus,
         close_overview: Rc<dyn Fn()>,
     ) -> Rc<Self> {
         let me = Rc::new(Self {
             host,
             parent,
             selection,
+            status,
             close_overview,
             sections: RefCell::new(Vec::new()),
         });
@@ -111,6 +115,7 @@ impl ExtensionSearch {
         section.append(&rows);
         section.set_visible(true);
         self.parent.set_visible(true);
+        self.status.update();
         self.selection.refresh();
     }
 
@@ -121,6 +126,7 @@ impl ExtensionSearch {
         };
         self.sections.borrow_mut().retain(|(id, _)| id != extension);
         self.parent.remove(&section);
+        self.status.update();
         self.selection.refresh();
     }
 }

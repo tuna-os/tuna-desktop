@@ -315,3 +315,8 @@ fn both_builds_share_the_api_but_not_the_name() {
         assert!(valid_icon_name(app.icon));
     }
 }
+
+#[test]
+fn start_passes_the_platform_data_unboxed() {
+    assert_eq!(start_args().type_().as_str(), "(a{sv})");
+}

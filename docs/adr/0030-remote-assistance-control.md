@@ -1,7 +1,12 @@
 # ADR 0030: Control for remote assistance
 
-- Status: Proposed. Nothing in it is built. It needs the maintainer's acceptance, and each delivery
-  step that handles input needs a security review of its code before it merges
+- Status: Accepted (delivery steps 1 and 2a built, step 2b's gate written), for LAN-only, attended use. The
+  acceptance is an agent's ruling on the maintainer's behalf on #1825, not an independent audit by a
+  person. So are the [security review of step 1](#security-review-of-step-1) and the
+  [security review of step 2a](#security-review-of-step-2a) and the
+  [security review of step 2b](#security-review-of-step-2b). Step 2b's gate has not yet passed in CI,
+  steps 3 and 4 are not built, and each step that handles input needs a security review of its code
+  before it merges
 - Date: 2026-12-26
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -77,21 +82,22 @@ is not part of this. Clipboard, file transfer and unattended access are not part
   has no `mapping-id` on its stream: the compositor sets it only for a linked one
   (`mapping_id` in [`mutter.rs`](../../crates/compositor/src/mutter.rs)), so the service cannot match
   the monitor by it. It reads the stream's `position` and `size` from the ScreenCast `Start` reply
-  *(to verify that the GNOME backend sends them for this compositor)*, and sends an absolute
+  *(to verify that the GNOME backend sends them for this compositor;
+  [step 2b](#as-built-step-2b)'s gate measures it)*, and sends an absolute
   position only inside the EIS pointer region with that position and size. The compositor creates
   each region with a `mapping-id` of `tuna-monitor-<connector>` for every output, linked or not
   (`replace_device` in [`remote_eis.rs`](../../crates/compositor/src/mutter/remote_eis.rs), see
   [remote desktop](../remote-desktop.md)), but it places the regions relative to the layout's
   origin, so the service converts the stream's layout position to that origin before it compares
-  *(to verify)*. A session without a linked stream does not give the compositor a stream to map
+  *(to verify, step 3)*. A session without a linked stream does not give the compositor a stream to map
   to, so the compositor does not enforce the confinement. Whether the absolute pointer device
-  of such a session carries these regions is *(to verify)*; if it does not, step 2 stops and this
-  decision needs another look.
+  of such a session carries these regions is *(to verify, step 3, which needs `ConnectToEIS`)*; if
+  it does not, step 3 stops and this decision needs another look.
 - **Grants and revocation.** The compositor then publishes two started grants, and the shell's Stop
   Screen Sharing button revokes both. A lock ends both. Each is bounded as
   [capture security](../capture-security.md) already proves for a linked session. That the same
-  holds for a RemoteDesktop session without a stream is *(to verify)* and is what step 2's real
-  gate measures.
+  holds for a RemoteDesktop session without a stream is *(to verify)* and is what
+  [step 2b](#as-built-step-2b)'s real gate measures.
 
 ### 2. A second consent, for control, on the host
 
@@ -147,10 +153,9 @@ are added, one byte each, as the existing ones are:
 second cap.
 
 - After `control-granted` the helper opens one unidirectional stream to the host, for input. Today
-  the host accepts none. It raises that limit by one at each grant *(to verify that quinn takes a
-  raised limit after the connection is up, and that a stream opened without it is refused)*, and
-  stops reading and resets the stream at `control-ended`. A stream opened while control is off
-  ends the session. Input still in flight after `control-ended` is discarded and is not an error.
+  the host accepts none. It raises that limit by one at each grant, and stops reading and resets
+  the stream at `control-ended`. A stream opened while control is off ends the session. Input still
+  in flight after `control-ended` is discarded and is not an error.
 - The messages are `key`, `button`, `motion` and `scroll`, length-prefixed as the others, at most
   16 bytes. `key` carries a Linux evdev key code and press or release; `button` a pointer button
   code and press or release; `motion` an absolute position as two 16-bit fractions of the one
@@ -194,7 +199,7 @@ second cap.
 | Input flood, stuck keys | The rate and held-key bounds, the release on every ending, and the compositor's empty held seat. |
 | The pointer leaves the shared monitor | The service confines it. The compositor does not, for a session without a linked stream. Step 3's tests cover the clamp. |
 | A key or button that is dangerous in itself (Ctrl+Alt+Delete, a system shortcut, power) | The first version passes every key but the power keys and the media keys the table leaves out. Shortcuts of the compositor still work: the person who allowed control sees what happens. *(to verify)* that remote input does not trigger the compositor's session shortcuts differently from physical input. |
-| The helper types a password or confirms a polkit prompt | Remote input reaches unlocked shell prompts, polkit and consent windows included, just as physical input does. Nothing in `runtime.rs`, `polkit.rs` or `consent_window.rs` refuses it. This slice does not change that, and the person who allowed control is there to watch, as attended help is defined. Open question 2 asks whether to change it. |
+| The helper types a password or confirms a polkit prompt | Remote input reaches unlocked shell prompts, polkit and consent windows included, just as physical input does. Nothing in `runtime.rs`, `polkit.rs` or `consent_window.rs` refuses it. This slice does not change that, and the person who allowed control is there to watch, as attended help is defined. [Answer 2](#answers) records it as an accepted limit. |
 | The person cannot tell that control is on | The persistent line in the host's app, and **Stop control**. The desktop's Stop Screen Sharing button is already shown for the view, so it does not tell control apart. |
 | A same-user process on the host asks for input | Not new. The service opens its RemoteDesktop session as an ordinary portal client with its own bus connection, as in ADR 0028 for the screen, and meets the portal's dialog. |
 
@@ -225,21 +230,219 @@ when an agent cannot (#1825).
 ## Consequences
 
 - The host's service gains the authority to type and click as the person. That is why the grant is
-  in a second consent, on its own, and why every step has a security review that is not an agent
-  ruling alone, if the maintainer asks for one.
+  in a second consent, on its own, and why every step has a security review. It is an agent's, not an
+  independent audit, unless the maintainer asks for one.
 - The RemoteDesktop portal and libei are new dependencies of the service. The input path is only
   as good as the compositor's: a gap there is a gap here.
 - Helpers on other desktops can view but not yet control: the control messages are ours.
 - Slice 4 must repeat the threat table for the internet, where the path is not the LAN.
 - gnome-remote-desktop and Settings' Desktop Sharing are not touched.
 
-## Open questions for the maintainer
+## Answers
 
-1. Is the second consent, which defaults to view-only, enough, or should control also need the
-   person to be present at an unlocked screen *(it already ends on lock)*?
-2. Remote input reaches unlocked shell prompts (polkit, consent windows) as physical input does.
-   Is that acceptable for attended help, or should a later step make those prompts refuse remote
-   input, which needs a change in the compositor and the shell and a gate of its own?
-3. May the first version pass every key but the power keys, or should it block compositor and
-   system shortcuts too?
-4. Does a security review by an agent, as for ADR 0028, suffice for the steps?
+An agent acting on the maintainer's behalf on #1825 answered the four questions the proposal left.
+This is not an independent audit by a person.
+
+1. The second consent is enough, because control already ends on lock.
+2. For attended help, remote input may reach unlocked shell prompts (polkit and consent windows) in
+   this slice. This is a recorded, accepted limit. Making those prompts refuse remote input is a
+   possible later step with its own gate, and is not part of slices 3 or 4.
+3. The first version passes every key except the power keys and the media keys that the table leaves
+   out.
+4. An agent security review, recorded in this ADR as for ADR 0028, is enough for each step. It is not
+   an independent audit.
+
+## As built: step 1
+
+The wire half of decision 3 is in [`input.rs`](../../crates/assisted/src/input.rs) and
+[`session.rs`](../../crates/assisted/src/session.rs), gate `G-ASSIST-CONTROL-WIRE`. It is not wired
+into the service and reaches no portal, libei or compositor: a host's input goes to an `InputSink`
+that the caller sets, and a helper opens its stream with `Session::open_input`.
+
+- **Control messages.** `control-request` and `control-stop` from the helper, `control-granted`,
+  `control-refused` and `control-ended` from the host. The state (off, waiting, on) is in the
+  session, so a duplicate request, an answer to nothing, or a message in the wrong direction ends it
+  as a protocol error. `Session::send` refuses what the state does not allow. A `control-stop` while
+  control is not on is ignored, which includes one while a request waits: the helper's `send` does
+  not offer it then.
+- **The input stream.** Each message is a two-byte length of at most 16, then a tag and fields:
+  `key` and `button` (evdev code, press or release), `motion` (two 16-bit fractions), `scroll` (two
+  signed steps, none beyond 16). The key table is the keyboard's keys (evdev 1 to 83, 86 to 88, 96 to
+  100, 102 to 111, 119, 125 to 127 and 183 to 194): no power, sleep, wake or suspend key, and no
+  media key. The buttons are 0x110 to 0x114. A code outside the table, a release of nothing held, a
+  press over 64 held keys and a scroll step over 16 are dropped and counted (`input_dropped`). An
+  over-long, unknown or malformed message ends the session.
+- **Bounds.** At most 200 messages in a window of one second are passed and the excess is dropped,
+  without telling the helper. A window that stays full for 2 seconds ends control, not the view:
+  `control-ended` is sent and the service is told (`ControlOverrun`). The 20 a second cap of the
+  control stream is unchanged.
+- **Release.** Every ending of control, and of the session whatever its cause, releases the held
+  buttons and keys to the sink, before the connection is closed. So does an input stream that
+  finishes or breaks while control is on.
+
+### Finding: quinn takes a raised stream limit after the connection is up (resolved)
+
+The host's endpoint allows no unidirectional stream. At each `control-granted` the session raises the
+limit by one with `Connection::set_max_concurrent_uni_streams`, as the helper's session already does
+for frames. `no_input_stream_opens_without_a_grant_and_one_opened_after_the_end_ends_it` shows that a
+peer's `open_uni` waits while there is no grant, and completes after one. The limit cannot be lowered,
+so the credit of an ended grant stays. The host therefore also checks what it accepts: a stream
+accepted while control is off, a second one for the same grant, or a stream beside the one being read
+ends the session. One consequence is accepted: a helper that opens its stream at the same instant as
+the host's `control-ended` may be refused as a protocol error, so the helper's app (step 4) opens the
+stream only after `control-granted`, and not again after `control-ended`.
+
+## Security review of step 1
+
+The review of this step is an agent's, as for ADR 0028, and not an independent audit. It must check:
+
+- Nothing in `crates/assisted` opens a RemoteDesktop portal session, libei or any other input path:
+  the only consumer of a message is the `InputSink` a caller sets.
+- No input stream is accepted without a grant: the limit is raised only in `Control::grant`, once per
+  grant, and the host accepts one stream per grant, only while control is on.
+- `control-granted` cannot be sent unless a request waits, and a request cannot be made while one
+  waits or control is on, from either side.
+- A message is refused from its length when it is over 16 bytes, before anything is allocated for it,
+  and a malformed one ends the session.
+- The key and button tables hold no power, sleep, wake, suspend or media key, and a code outside them
+  never reaches the sink.
+- The bounds hold under a flood: 200 messages a second, 64 held keys, and the end of control after 2
+  seconds with the view kept.
+- Every ending of control and of the session, and the replacing of the sink, releases what is held, with no input applied after it,
+  input in flight included. The sink is called with a lock held, so it must not block.
+- The 20 a second cap of the control stream and the existing messages are unchanged.
+
+Findings of the review so far, from mutation checks: removing the release in `Control::set_sink`
+failed the sink-replacement test; removing the `stream_taken` refusal and the second-stream branch in
+`read` together failed the second-stream test. Both tests were added after the first review found
+them uncovered. No red run was made before the first code, so a second pass did one for each check.
+It disabled each check of the control state, the stream gating, the length and table validation, the
+rate, held-key and overrun bounds, and every release (50 changes, one at a time) and ran the gate
+tests. Every change but two failed at least one test, after the tests for 9 changes that first passed were
+tightened (a grant or refusal with no request, a second stream or grant, a release of a code not held,
+the host's own reset code, and a host's answers in the wrong place). The two that did not were
+reachable, which a review of the first pass called unreachable by mistake. After a grant, an end and a
+grant the host's limit is 2, because it is only raised, so a helper can open two streams and the
+second reaches the refusal in `input::read`; `a_second_input_stream_beside_the_first_ends_the_session`
+covers it, and replacing that arm with `pending()` fails it and no other. A message read as control
+ends can reach `Control::apply` with control off, so `control_ending_resets_the_input_stream_and_discards_what_is_in_flight`
+calls `apply` then and checks that nothing is passed or counted; without the discard it fails. That
+second pass left `Limiter::admit`'s one-second window pruning and overrun reset untested across a
+1-second boundary (every loopback rate test sent a single burst). Adding
+`input::tests::rate_limiter_prunes_the_one_second_window_and_resets_overrun` with synthetic
+`Instant`s closes both: disabling either the `recent` pruning loop or the `overrun` reset in
+`Limiter::admit` fails that test. So every check disabled in this method, one at a time, now fails
+at least one of the 21 gate tests.
+
+A third pass, on the review of the first two, mutated `key_allowed` and `button_allowed` one range edge at a time
+(`183..=194` to `183..=200`, `86..=88` to `85..=88`, `0x110..=0x114` to `0x110..=0x113`): all passed, because
+the tests checked sample codes. `the_input_bounds_and_tables_are_the_adrs` now compares both tables with the ADR's
+ranges for every code of `u16`, and the input-passing test pins the scroll limit at 16 and 17 on both axes and in
+both directions. The same pass re-ran the 60 or so changes (one at a time, in `input.rs` and the dispatch of
+`session.rs`) against the gate tests and found two that still passed: the host stopping the input stream with its
+own code after an overrun, and a host's `control-request` being refused. A check was added for each, in
+`a_two_second_overrun_ends_control_and_not_the_view` and `the_helper_follows_the_hosts_answers_in_the_same_order`.
+One change still passes and is equivalent: the helper's `control_input` taking `input::host`, because its
+frame reader takes the one stream its limit allows first. The test binary's handshake and every wait are bounded
+(`WAIT`, 10 s), and the 21 gate tests run in under 5 s.
+
+## As built: step 2a
+
+`org.tunaos.Assist1` in [`service.rs`](../../crates/assisted/src/service.rs) and
+[`portal.rs`](../../crates/assisted/src/portal.rs) implements the service-side control state and
+the separate, unlinked `RemoteDesktop` portal session (gate `G-ASSIST-CONTROL-SERVICE`), without
+`ConnectToEIS`, `InputSink`, `reis`, or app UI (steps 2b to 4):
+
+- **Methods and signal.** `RequestControl()`, `AnswerControl(allow: bool)`, and `StopControl()`
+  enforce caller ownership (`AccessDenied` for non-owners or wrong side, `Failed` with no live
+  session or invalid state). `ControlChanged(side, state)` is emitted only to the owning caller via
+  `to(connection, owner)`.
+- **Helper side.** `RequestControl()` sends `Notice::ControlRequest` when control is off (failing if
+  a request is already pending or control is on); `StopControl()` sends `Notice::ControlStop` when
+  control is on. `ControlChanged("helper", ...)` is emitted for `ControlGranted` (`granted`),
+  `ControlRefused` (`refused`), and `ControlEnded` (`ended`).
+- **Host side.** `ControlRequested` is refused immediately with `Notice::ControlRefused` (no
+  `ControlChanged`, no portal call) before `Notice::Viewing` is sent or within the 10-second
+  post-answer cooldown (`control_cooldown`, parameterized on `Lan`). Otherwise `ControlChanged("host",
+  "requested")` is emitted with a 60-second answer timeout (`control_answer`, parameterized on `Lan`).
+  `AnswerControl(false)` or timeout sends `Notice::ControlRefused`, notifies the host caller, and
+  keeps ScreenCast running. `AnswerControl(true)` starts `portal::remote_desktop` and sends
+  `Notice::ControlGranted` and `ControlChanged("host", "granted")` only after `Start` succeeds;
+  refusal, failure, or cancellation sends `Notice::ControlRefused` and keeps ScreenCast running.
+- **Separate RemoteDesktop portal session.** `portal::remote_desktop` runs on its own bus
+  connection (`CreateSession`, `SelectDevices` with `types: 3u32`, `persist_mode: 0u32`, no
+  `restore_token`, and `Start` with empty parent window). It never calls `ScreenCast.SelectSources`,
+  `SelectionRead`/`SetSelection`, `Notify*`, or `ConnectToEIS`. It watches `Session.Closed` and
+  `org.freedesktop.portal.Desktop` name-owner changes on that connection, and calls `Close` on any
+  pending `Request` and `Session` before closing the connection.
+- **Control-only vs. full session end.** `StopControl()`, `ControlStopped`, `ControlOverrun`, and
+  `RemoteDesktop` `Session.Closed` / portal owner loss close only the `RemoteDesktop` session
+  (sending `Notice::ControlEnded` when ending from the host/portal side, emitting `ControlChanged`,
+  and leaving ScreenCast intact so re-request is allowed after cooldown). Any full session end
+  (`End`, lock, ScreenCast `Closed`, caller disconnect, silence, lifetime, off-subnet, or service
+  shutdown) closes both the `RemoteDesktop` and `ScreenCast` portal sessions.
+
+## Security review of step 2a
+
+As for step 1, this review is an agent's check of the step 2a implementation, not an independent
+audit by a person:
+
+- **No input delivery path yet.** `portal::remote_desktop` never calls `ConnectToEIS`, `Notify*`,
+  `SelectionRead`/`SetSelection`, or `ScreenCast.SelectSources`, and `service.rs` does not call
+  `Session::set_input_sink` or `Session::open_input`.
+- **Two-consent enforcement and caller isolation.** `RemoteDesktop` is never called before
+  `AnswerControl(true)` from the owning host caller (verified on a private bus; non-owners and the
+  helper get `AccessDenied`). Requests before `Notice::Viewing` or within the 10-second post-answer
+  cooldown are refused immediately without prompting or calling the portal.
+- **Separate connection and withdrawal.** `portal::remote_desktop` opens its own `zbus::Connection`
+  and never shares the `ScreenCast` session's connection; both `Close` on any pending `Request` and
+  `Session` and dropping the connection complete before `StopControl` or `End` returns and on every
+  full session ending (including caller disconnect and `Authorizing` cancellation).
+- **Remaining limits.** Private-bus tests use a stand-in portal and require `dbus-daemon` (run in
+  CI's `desktop-proofs` job as `G-ASSIST-CONTROL-SERVICE`); real GNOME portal and compositor
+  behaviour (including non-linked `RemoteDesktop` grant teardown and lock revocation) remains to be
+  verified in step 2b (`G-ASSIST-CONTROL-CONSENT`).
+
+## As built: step 2b
+
+`G-ASSIST-CONTROL-CONSENT` ([proof](../../scripts/lib/tuna-assist-consent-proof.py), lane
+`portal-security`) extends `G-ASSIST-CONSENT` with control. It runs the packaged `tuna-assisted`, the
+installed GNOME 51 portal and the compositor, and answers the portal's RemoteDesktop dialog. The
+helper is the proof's driver on the library, which asks for and stops control and sends no input. The
+service is unchanged. **It has not run in CI yet**, so nothing here is verified.
+
+A grant is read as a session object of the compositor's `org.gnome.Mutter.ScreenCast` and
+`org.gnome.Mutter.RemoteDesktop`. The gate asserts:
+
+- No RemoteDesktop portal call and no compositor RemoteDesktop session before `AnswerControl(true)`.
+- After the dialog is accepted, one RemoteDesktop session beside the ScreenCast one, and the helper
+  is told control is granted. A cancelled dialog refuses control and keeps the view.
+- `StopControl` from the host, and from the helper, removes only the RemoteDesktop session, and
+  frames keep arriving.
+- Stop Screen Sharing, `End`, caller loss, a killed service and a lock each remove both sessions and
+  the PipeWire node within two seconds.
+
+For decision 1's *(to verify)* items that need no `ConnectToEIS`:
+
+- **Position and size.** The gate requires every ScreenCast `Start` reply to carry the stream's
+  `position` (0, 0) and `size` (1280x800), and keeps them in `stream-geometry.json`. From the
+  source of `xdg-desktop-portal-gnome` 51, the backend adds both when the compositor's stream has
+  them.
+- **Revocation bounds.** The endings above are timed with a RemoteDesktop session that has no stream.
+
+The EIS pointer region's origin and whether the absolute pointer of a session without a stream has
+the regions stay *(to verify)* and belong to step 3.
+
+## Security review of step 2b
+
+An agent's review, not an independent audit by a person:
+
+- **No new authority.** The change is to the proof, its test driver, lane routing and documents. No
+  installed code changes, and nothing calls `ConnectToEIS`, `Notify*` or the clipboard, or opens an
+  input stream.
+- **The driver is a test fixture.** `assist-net-proof-side` is not installed or shipped. Its new
+  commands call methods that the service already restricts to the session's caller.
+- **What the gate does not cover.** Input delivery, the pointer region, the answer timeout, the
+  cooldown, portal restart and non-owner callers (the last four have `G-ASSIST-CONTROL-SERVICE`
+  tests with stand-ins). The gate reads grants from the compositor, not from the shell's indicator
+  except for the Stop Screen Sharing case.

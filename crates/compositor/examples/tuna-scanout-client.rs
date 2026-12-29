@@ -2,7 +2,10 @@
 //! drm-smoke's D-DIRECT-SCANOUT and D-SCANOUT-TRANCHE client (#1045): a
 //! fullscreen window whose buffers the display hardware can read directly.
 //!
-//! Usage: tuna-scanout-client /dev/dri/cardN
+//! Usage: tuna-scanout-client /dev/dri/cardN [windowed]
+//!
+//! With `windowed` it is a 400x300 window that never asks for fullscreen:
+//! D-OVERLAY-PLANES' client (#3503), whose buffers an overlay plane can read.
 //!
 //! Its three XRGB8888 LINEAR buffers are dumb buffers of the card itself,
 //! passed through linux-dmabuf. Each row is [`PADDING`] pixels longer than
@@ -393,6 +396,7 @@ fn main() {
     let path = std::env::args()
         .nth(1)
         .expect("the DRM card to allocate on");
+    let never_fullscreen = std::env::args().nth(2).as_deref() == Some("windowed");
     let card = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -435,9 +439,11 @@ fn main() {
     let toplevel = xdg_surface.get_toplevel(&qh, ());
     toplevel.set_title("Tuna direct scanout".into());
     toplevel.set_app_id("org.tunaos.DirectScanout".into());
-    toplevel.set_fullscreen(None);
+    if !never_fullscreen {
+        toplevel.set_fullscreen(None);
+    }
     surface.commit();
-    while !client.configured || client.size.is_none() {
+    while !client.configured || (!never_fullscreen && client.size.is_none()) {
         queue.blocking_dispatch(&mut client).expect("configure");
     }
     let (format, modifier) = LAYOUT;
@@ -447,7 +453,11 @@ fn main() {
         client.formats
     );
 
-    let (width, height) = client.size.expect("configured size");
+    let (width, height) = if never_fullscreen {
+        (400, 300)
+    } else {
+        client.size.expect("configured size")
+    };
     let mut pitch = 0;
     let buffers: Vec<WlBuffer> = [0x00c0_2060, 0x0020_c060, 0x0020_60c0]
         .into_iter()

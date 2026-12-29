@@ -6,8 +6,21 @@
 use gio::prelude::*;
 
 use crate::layout_mode;
+use crate::strip_choices::Choices;
 
 pub const KEY_FOCUS_MODE: &str = "center-focused-column";
+
+pub const CHOICES: Choices = Choices {
+    key: KEY_FOCUS_MODE,
+    title: "Focused Column",
+    shortcut_hint: "Super+Shift+C cycles these",
+    options: &[
+        ("never", "Scroll only as needed"),
+        ("always", "Centered"),
+        ("on-overflow", "Centered when too wide"),
+        ("edge", "At the nearest edge"),
+    ],
+};
 
 /// The panel icon for a mode nick (`never`, `always`, `on-overflow`, `edge`);
 /// unknown values read as the default, `never`.
@@ -30,9 +43,9 @@ pub fn tooltip(nick: &str) -> &'static str {
     }
 }
 
-/// Whether the indicator shows: only in the scrolling layout.
-pub fn visible(scrolling: bool) -> bool {
-    scrolling
+/// Whether the indicator shows: in the scrolling layout, when the user turned the indicators on.
+pub fn visible(scrolling: bool, enabled: bool) -> bool {
+    scrolling && enabled
 }
 
 /// What the indicator shows for `strip` in `layout`: (visible, icon,
@@ -43,7 +56,10 @@ pub fn indicator(
 ) -> (bool, &'static str, &'static str) {
     let nick = strip.string(KEY_FOCUS_MODE);
     (
-        visible(layout_mode::scrolling(layout)),
+        visible(
+            layout_mode::scrolling(layout),
+            strip.boolean(crate::strip_choices::KEY_SHOW),
+        ),
         icon(&nick),
         tooltip(&nick),
     )
@@ -69,8 +85,9 @@ mod tests {
 
     #[test]
     fn focus_mode_indicator_shows_only_in_scroll_mode() {
-        assert!(visible(true));
-        assert!(!visible(false));
+        assert!(visible(true, true));
+        assert!(!visible(false, true));
+        assert!(!visible(true, false));
     }
 
     #[test]
@@ -84,6 +101,8 @@ mod tests {
         let shown = || indicator(&strip, &layout);
         assert!(!shown().0);
         layout.set_string("layout-mode", "scrolling").unwrap();
+        assert!(!shown().0);
+        strip.set_boolean("show-bar-indicators", true).unwrap();
         assert_eq!(shown(), (true, icon("never"), tooltip("never")));
         for nick in ["always", "on-overflow", "edge"] {
             strip.set_string("center-focused-column", nick).unwrap();

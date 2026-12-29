@@ -116,23 +116,23 @@ fn new_window_hints(entry: &CrateEntry) -> NewWindow {
     }
 }
 
-impl AppEntry {
-    /// Lowercased haystack for substring search.
-    fn haystack(&self) -> String {
-        let mut hay = String::new();
-        hay.push_str(&self.name.to_lowercase());
-        hay.push(' ');
-        hay.push_str(&self.app_id.to_lowercase());
-        if let Some(generic) = &self.generic_name {
-            hay.push(' ');
-            hay.push_str(&generic.to_lowercase());
-        }
-        for keyword in &self.keywords {
-            hay.push(' ');
-            hay.push_str(&keyword.to_lowercase());
-        }
-        hay
-    }
+fn haystack(app: &AppEntry) -> String {
+    let words = [
+        Some(&app.name),
+        Some(&app.app_id),
+        app.generic_name.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(&app.keywords);
+    words
+        .map(|w| w.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn haystacks(apps: &[AppEntry]) -> Vec<String> {
+    apps.iter().map(haystack).collect()
 }
 
 /// Application directories in precedence order:
@@ -423,6 +423,7 @@ pub fn handler_entry_from_file(path: &std::path::Path) -> Option<AppEntry> {
 /// substring over name, id, generic name, and keywords.
 pub struct AppProvider {
     apps: Vec<AppEntry>,
+    haystacks: Vec<String>,
     /// Installed apps the overview leaves out, for their windows.
     unlisted: Vec<AppEntry>,
 }
@@ -431,6 +432,7 @@ impl AppProvider {
     /// Provider over already-discovered entries.
     pub fn new(apps: Vec<AppEntry>) -> Self {
         Self {
+            haystacks: haystacks(&apps),
             apps,
             unlisted: Vec::new(),
         }
@@ -444,7 +446,11 @@ impl AppProvider {
     /// Provider over the entries under `dirs`.
     pub fn in_dirs(dirs: &[PathBuf]) -> Self {
         let (apps, unlisted) = discover_with_unlisted(dirs);
-        Self { apps, unlisted }
+        Self {
+            haystacks: haystacks(&apps),
+            apps,
+            unlisted,
+        }
     }
 
     /// Current entries (discovery snapshot).
@@ -514,7 +520,9 @@ impl SearchProvider for AppProvider {
         let needle = text.to_lowercase();
         self.apps
             .iter()
-            .filter(|app| app.haystack().contains(&needle))
+            .zip(&self.haystacks)
+            .filter(|(_, haystack)| haystack.contains(&needle))
+            .map(|(app, _)| app)
             .take(crate::search::MAX_PROVIDER_RESULTS)
             .map(|app| SearchResult::launch(app.name.clone(), app.app_id.clone()))
             .collect()
