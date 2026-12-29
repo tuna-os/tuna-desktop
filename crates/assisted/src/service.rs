@@ -33,6 +33,16 @@
 //!   `Pair` then come with no `user_id`.
 //! - `Refuse()`: ends the session. It may come before `paired` is reported.
 //!   It fails with `…Error.Failed` with no session that waits for an answer.
+//! - `AnswerControl(b allow)`: answers a helper's control request (ADR 0030,
+//!   step 2a). On `true`, the service opens a separate `RemoteDesktop` portal
+//!   session (keyboard and pointer, no linked stream) on its own bus connection
+//!   and grants control only after portal `Start` succeeds; on `false`, portal
+//!   refusal, or a 60 s answer timeout, control is refused and the ScreenCast
+//!   view continues.
+//! - `StopControl()`: ends control while keeping the ScreenCast view running
+//!   (usable by either the host or the helper owner).
+//! - `ControlChanged(s side, s state)`: sent to the session's owning caller
+//!   alone when control changes (`requested`, `granted`, `refused`, `ended`).
 //!
 //! With neither within 60 s of the claim, the session ends. It also ends when
 //! the host's screen locks, before the answer or after it (a lock state that
@@ -53,6 +63,8 @@
 //!   for the caller, and announces nothing. Fails with `…Error.NoAccount` or
 //!   `…Error.NoNetwork` as `StartInvitation` does, `…Error.Busy` while anyone
 //!   browses, and `…Error.Failed` otherwise.
+//! - `RequestControl()`: asks the host for remote control while a session is
+//!   live, failing if a request is already waiting or control is on.
 //! - `StopBrowsing()`: ends that, and a pairing in progress. It returns once
 //!   the pairing is over: the host is sent the refusal. After the helper's
 //!   last message the host may claim, so the run is waited for instead, and
@@ -133,7 +145,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::io::AsyncWriteExt;
 use tokio::net::unix::pipe;
 use tokio::runtime::Handle;
-use tokio::sync::{oneshot, watch, Mutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, timeout, Instant as Deadline};
 use tuna_assist::{EndReason, Invitation, InvitationCode, SigningRequest};
@@ -169,6 +181,13 @@ const RESOLVE: Duration = Duration::from_secs(10);
 /// How long the host's person has to answer, from the claim (ADR 0028).
 const ANSWER: Duration = Duration::from_secs(60);
 
+/// How long the host's person has to answer a control request (ADR 0030).
+const CONTROL_ANSWER: Duration = Duration::from_secs(60);
+
+/// Minimum time after a control answer before another control request is
+/// prompted (ADR 0030).
+const CONTROL_COOLDOWN: Duration = Duration::from_secs(10);
+
 /// How long the screen side is given to say why, when the video fails: the
 /// portal taking the stream away breaks the pipeline too.
 const ACCOUNT: Duration = Duration::from_millis(500);
@@ -178,12 +197,14 @@ const ACCOUNT: Duration = Duration::from_millis(500);
 /// have their own.
 struct Lan {
     answer: Duration,
+    control_answer: Duration,
+    control_cooldown: Duration,
     /// The limits of each session.
     timing: Timing,
     addresses: Box<dyn Fn() -> Vec<Subnet> + Send + Sync>,
     announce: Box<Announce>,
     browse: Box<Browse>,
-    /// A new bus connection for one session's screen request.
+    /// A new bus connection for one session's portal request.
     screen_bus: Arc<ScreenBus>,
     /// The video source of a granted screen.
     source: Arc<Source>,
@@ -209,6 +230,8 @@ impl Lan {
     fn installed() -> Self {
         Self {
             answer: ANSWER,
+            control_answer: CONTROL_ANSWER,
+            control_cooldown: CONTROL_COOLDOWN,
             timing: Timing::default(),
             addresses: Box::new(lan_subnets),
             announce: Box::new(|endpoint, invitation| {
@@ -306,6 +329,378 @@ struct Screen {
     picture: Pin<Box<dyn Future<Output = &'static str> + Send>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostControlPhase {
+    Off,
+    Requested,
+    Authorizing,
+    On,
+    Stopping,
+}
+
+enum HostControlCmd {
+    Allow,
+    Refuse(oneshot::Sender<()>),
+    Stop(oneshot::Sender<()>),
+}
+
+struct HostControlInner {
+    phase: HostControlPhase,
+    ended: bool,
+}
+
+struct HostControl {
+    inner: std::sync::Mutex<HostControlInner>,
+    cmds: mpsc::UnboundedSender<HostControlCmd>,
+}
+
+impl HostControl {
+    fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<HostControlCmd>) {
+        let (cmds, rx) = mpsc::unbounded_channel();
+        let control = Arc::new(Self {
+            inner: std::sync::Mutex::new(HostControlInner {
+                phase: HostControlPhase::Off,
+                ended: false,
+            }),
+            cmds,
+        });
+        (control, rx)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HostControlInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn begin_answer(&self, allow: bool) -> Result<Option<oneshot::Receiver<()>>, Error> {
+        let mut inner = self.lock();
+        if inner.ended || inner.phase != HostControlPhase::Requested {
+            return Err(Error::Failed(
+                "no control request waits for an answer".into(),
+            ));
+        }
+        if allow {
+            inner.phase = HostControlPhase::Authorizing;
+            if self.cmds.send(HostControlCmd::Allow).is_err() {
+                inner.ended = true;
+                inner.phase = HostControlPhase::Off;
+                return Err(Error::Failed("there is no session".into()));
+            }
+            Ok(None)
+        } else {
+            inner.phase = HostControlPhase::Off;
+            let (tx, rx) = oneshot::channel();
+            if self.cmds.send(HostControlCmd::Refuse(tx)).is_err() {
+                inner.ended = true;
+                return Err(Error::Failed("there is no session".into()));
+            }
+            Ok(Some(rx))
+        }
+    }
+
+    fn begin_stop(&self) -> Option<oneshot::Receiver<()>> {
+        let mut inner = self.lock();
+        if inner.ended || inner.phase != HostControlPhase::On {
+            return None;
+        }
+        inner.phase = HostControlPhase::Stopping;
+        let (tx, rx) = oneshot::channel();
+        if self.cmds.send(HostControlCmd::Stop(tx)).is_err() {
+            inner.ended = true;
+            inner.phase = HostControlPhase::Off;
+            return None;
+        }
+        Some(rx)
+    }
+
+    fn set_phase(&self, phase: HostControlPhase) {
+        let mut inner = self.lock();
+        if !inner.ended {
+            inner.phase = phase;
+        }
+    }
+
+    fn take_requested(&self) -> bool {
+        let mut inner = self.lock();
+        if !inner.ended && inner.phase == HostControlPhase::Requested {
+            inner.phase = HostControlPhase::Off;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn end_if_active(&self) -> bool {
+        let mut inner = self.lock();
+        if matches!(
+            inner.phase,
+            HostControlPhase::On | HostControlPhase::Stopping
+        ) {
+            inner.phase = HostControlPhase::Off;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn mark_ended(&self) {
+        let mut inner = self.lock();
+        inner.ended = true;
+        inner.phase = HostControlPhase::Off;
+    }
+}
+
+struct RemoteControl {
+    granted: Option<oneshot::Receiver<()>>,
+    ended: oneshot::Receiver<()>,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl RemoteControl {
+    async fn close(self) {
+        let _ = self.stop.send(());
+        let _ = self.task.await;
+    }
+}
+
+struct HostControlSession<'a> {
+    shared: &'a Shared,
+    owner: &'a OwnedUniqueName,
+    state: Arc<HostControl>,
+    cmds: mpsc::UnboundedReceiver<HostControlCmd>,
+    portal: &'a mut Option<RemoteControl>,
+    is_viewing: bool,
+    answer_deadline: Option<Deadline>,
+    last_answer: Option<Deadline>,
+}
+
+impl HostControlSession<'_> {
+    async fn on_requested(&mut self, session: &Session) {
+        let now = Deadline::now();
+        let cooling = self
+            .last_answer
+            .is_some_and(|at| now < at + self.shared.lan.control_cooldown);
+        if !self.is_viewing || cooling {
+            session.send(Notice::ControlRefused);
+            return;
+        }
+        self.state.set_phase(HostControlPhase::Requested);
+        self.answer_deadline = Some(now + self.shared.lan.control_answer);
+        tell_control(&self.shared.connection, self.owner, "host", "requested").await;
+    }
+
+    async fn on_timeout(&mut self, session: &Session) {
+        self.answer_deadline = None;
+        if self.state.take_requested() {
+            self.last_answer = Some(Deadline::now());
+            session.send(Notice::ControlRefused);
+            tell_control(&self.shared.connection, self.owner, "host", "refused").await;
+        }
+    }
+
+    async fn on_cmd(&mut self, cmd: HostControlCmd, session: &Session) {
+        match cmd {
+            HostControlCmd::Allow => {
+                self.answer_deadline = None;
+                let bus = Arc::clone(&self.shared.lan.screen_bus);
+                let (grant, granted) = oneshot::channel();
+                let (ended_send, ended) = oneshot::channel();
+                let (stop, stopped) = oneshot::channel();
+                let task = self.shared.runtime.spawn(portal::remote_desktop(
+                    move || bus(),
+                    grant,
+                    ended_send,
+                    stopped,
+                ));
+                *self.portal = Some(RemoteControl {
+                    granted: Some(granted),
+                    ended,
+                    stop,
+                    task,
+                });
+            }
+            HostControlCmd::Refuse(ack) => {
+                self.answer_deadline = None;
+                self.last_answer = Some(Deadline::now());
+                session.send(Notice::ControlRefused);
+                tell_control(&self.shared.connection, self.owner, "host", "refused").await;
+                let _ = ack.send(());
+            }
+            HostControlCmd::Stop(ack) => {
+                self.close_portal_and_end(session, true).await;
+                let _ = ack.send(());
+            }
+        }
+    }
+
+    async fn on_granted(&mut self, ok: bool, session: &Session) {
+        self.last_answer = Some(Deadline::now());
+        if ok {
+            if let Some(rc) = self.portal.as_mut() {
+                rc.granted = None;
+            }
+            self.state.set_phase(HostControlPhase::On);
+            session.send(Notice::ControlGranted);
+            tell_control(&self.shared.connection, self.owner, "host", "granted").await;
+        } else {
+            if let Some(rc) = self.portal.take() {
+                rc.close().await;
+            }
+            self.state.set_phase(HostControlPhase::Off);
+            session.send(Notice::ControlRefused);
+            tell_control(&self.shared.connection, self.owner, "host", "refused").await;
+        }
+    }
+
+    async fn close_portal_and_end(&mut self, session: &Session, send_notice: bool) {
+        if let Some(rc) = self.portal.take() {
+            rc.close().await;
+        }
+        if self.state.end_if_active() {
+            if send_notice {
+                session.send(Notice::ControlEnded);
+            }
+            tell_control(&self.shared.connection, self.owner, "host", "ended").await;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelperControlPhase {
+    Off,
+    Requested,
+    On,
+    Stopping,
+}
+
+enum HelperControlCmd {
+    Request(oneshot::Sender<bool>),
+    Stop(oneshot::Sender<bool>),
+}
+
+struct HelperControlInner {
+    phase: HelperControlPhase,
+    ended: bool,
+}
+
+struct HelperControl {
+    inner: std::sync::Mutex<HelperControlInner>,
+    cmds: mpsc::UnboundedSender<HelperControlCmd>,
+}
+
+impl HelperControl {
+    fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<HelperControlCmd>) {
+        let (cmds, rx) = mpsc::unbounded_channel();
+        let control = Arc::new(Self {
+            inner: std::sync::Mutex::new(HelperControlInner {
+                phase: HelperControlPhase::Off,
+                ended: false,
+            }),
+            cmds,
+        });
+        (control, rx)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HelperControlInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn begin_request(&self) -> Result<oneshot::Receiver<bool>, Error> {
+        let mut inner = self.lock();
+        if inner.ended {
+            return Err(Error::Failed("there is no session".into()));
+        }
+        if inner.phase != HelperControlPhase::Off {
+            return Err(Error::Failed("control is already requested or on".into()));
+        }
+        inner.phase = HelperControlPhase::Requested;
+        let (tx, rx) = oneshot::channel();
+        if self.cmds.send(HelperControlCmd::Request(tx)).is_err() {
+            inner.ended = true;
+            inner.phase = HelperControlPhase::Off;
+            return Err(Error::Failed("there is no session".into()));
+        }
+        Ok(rx)
+    }
+
+    fn finish_request_failed(&self) {
+        let mut inner = self.lock();
+        if !inner.ended && inner.phase == HelperControlPhase::Requested {
+            inner.phase = HelperControlPhase::Off;
+        }
+    }
+
+    fn begin_stop(&self) -> Option<oneshot::Receiver<bool>> {
+        let mut inner = self.lock();
+        if inner.ended || inner.phase != HelperControlPhase::On {
+            return None;
+        }
+        inner.phase = HelperControlPhase::Stopping;
+        let (tx, rx) = oneshot::channel();
+        if self.cmds.send(HelperControlCmd::Stop(tx)).is_err() {
+            inner.ended = true;
+            inner.phase = HelperControlPhase::Off;
+            return None;
+        }
+        Some(rx)
+    }
+
+    fn set_phase(&self, phase: HelperControlPhase) {
+        let mut inner = self.lock();
+        if !inner.ended {
+            inner.phase = phase;
+        }
+    }
+
+    fn mark_ended(&self) {
+        let mut inner = self.lock();
+        inner.ended = true;
+        inner.phase = HelperControlPhase::Off;
+    }
+}
+
+struct HelperControlSession<'a> {
+    connection: &'a zbus::Connection,
+    owner: &'a OwnedUniqueName,
+    state: Arc<HelperControl>,
+    cmds: mpsc::UnboundedReceiver<HelperControlCmd>,
+}
+
+impl HelperControlSession<'_> {
+    fn on_cmd(&mut self, cmd: HelperControlCmd, session: &Session) {
+        match cmd {
+            HelperControlCmd::Request(ack) => {
+                let ok = session.send(Notice::ControlRequest);
+                let _ = ack.send(ok);
+            }
+            HelperControlCmd::Stop(ack) => {
+                let ok = session.send(Notice::ControlStop);
+                let _ = ack.send(ok);
+            }
+        }
+    }
+
+    async fn on_event(&mut self, event: SessionEvent) {
+        let (phase, name) = match event {
+            SessionEvent::ControlGranted => (HelperControlPhase::On, "granted"),
+            SessionEvent::ControlRefused => (HelperControlPhase::Off, "refused"),
+            SessionEvent::ControlEnded => (HelperControlPhase::Off, "ended"),
+            _ => return,
+        };
+        self.state.set_phase(phase);
+        tell_control(self.connection, self.owner, "helper", name).await;
+    }
+}
+
+enum ControlSide<'a> {
+    Host(&'a mut HostControlSession<'a>),
+    Helper(&'a mut HelperControlSession<'a>),
+}
+
 /// Encodes the screen the portal grants into `frames`, and says so on
 /// `viewing`. It returns, with why, only if that fails; dropped, it sets the
 /// pipeline to Null and closes the PipeWire remote.
@@ -344,6 +739,34 @@ async fn show(
     }
 }
 
+enum PortalEvent {
+    Granted(bool),
+    Ended,
+}
+
+async fn next_portal(portal: Option<&mut Option<RemoteControl>>) -> PortalEvent {
+    match portal.and_then(|p| p.as_mut()) {
+        Some(rc) => match rc.granted.as_mut() {
+            Some(granted) => PortalEvent::Granted(granted.await.is_ok()),
+            None => {
+                let _ = (&mut rc.ended).await;
+                PortalEvent::Ended
+            }
+        },
+        None => std::future::pending().await,
+    }
+}
+
+async fn recv_opt<T>(rx: Option<&mut mpsc::UnboundedReceiver<T>>) -> T {
+    match rx {
+        Some(rx) => match rx.recv().await {
+            Some(value) => value,
+            None => std::future::pending().await,
+        },
+        None => std::future::pending().await,
+    }
+}
+
 /// Holds `session` until this side's caller, the peer, a limit, `answer` or
 /// its `screen` ends it. Returns why. The session may still be closing: see
 /// [`Session::closed`].
@@ -352,6 +775,7 @@ async fn keep(
     say: &mut watch::Receiver<Say>,
     mut answer: Option<Deadline>,
     screen: Option<&mut Screen>,
+    mut control: Option<ControlSide<'_>>,
 ) -> &'static str {
     let (mut allow, mut ended, mut viewing, mut picture) = match screen {
         Some(screen) => (
@@ -365,6 +789,13 @@ async fn keep(
     loop {
         let waiting = answer.is_some();
         let due = answer.unwrap_or_else(Deadline::now);
+        let (control_waiting, control_due) = match &control {
+            Some(ControlSide::Host(host)) => (
+                host.answer_deadline.is_some(),
+                host.answer_deadline.unwrap_or_else(Deadline::now),
+            ),
+            _ => (false, Deadline::now()),
+        };
         let said = async {
             let wanted = move |said: &Say| match said {
                 Say::End(_) => true,
@@ -392,6 +823,14 @@ async fn keep(
                 None => std::future::pending().await,
             }
         };
+        let (host_portal, host_cmds, helper_cmds) = match control.as_mut() {
+            Some(ControlSide::Host(host)) => (Some(&mut *host.portal), Some(&mut host.cmds), None),
+            Some(ControlSide::Helper(helper)) => (None, None, Some(&mut helper.cmds)),
+            None => (None, None, None),
+        };
+        let portal_event = next_portal(host_portal);
+        let host_cmd = recv_opt(host_cmds);
+        let helper_cmd = recv_opt(helper_cmds);
         tokio::select! {
             // The deadline first: a late answer is not taken.
             biased;
@@ -421,6 +860,9 @@ async fn keep(
                 if started {
                     // False only once the session is over.
                     session.send(Notice::Viewing);
+                    if let Some(ControlSide::Host(host)) = control.as_mut() {
+                        host.is_viewing = true;
+                    }
                 }
             }
             why = failed => {
@@ -434,8 +876,50 @@ async fn keep(
                 session.end();
                 return why;
             }
-            event = session.event() => if let SessionEvent::Ended(end) = event {
-                return reason(end);
+            () = sleep_until(control_due), if control_waiting => {
+                if let Some(ControlSide::Host(host)) = control.as_mut() {
+                    host.on_timeout(session).await;
+                }
+            }
+            event = portal_event => {
+                if let Some(ControlSide::Host(host)) = control.as_mut() {
+                    match event {
+                        PortalEvent::Granted(ok) => host.on_granted(ok, session).await,
+                        PortalEvent::Ended => host.close_portal_and_end(session, true).await,
+                    }
+                }
+            }
+            cmd = host_cmd => {
+                if let Some(ControlSide::Host(host)) = control.as_mut() {
+                    host.on_cmd(cmd, session).await;
+                }
+            }
+            cmd = helper_cmd => {
+                if let Some(ControlSide::Helper(helper)) = control.as_mut() {
+                    helper.on_cmd(cmd, session);
+                }
+            }
+            event = session.event() => match event {
+                SessionEvent::Ended(end) => return reason(end),
+                SessionEvent::ControlRequested => {
+                    if let Some(ControlSide::Host(host)) = control.as_mut() {
+                        host.on_requested(session).await;
+                    }
+                }
+                SessionEvent::ControlStopped | SessionEvent::ControlOverrun => {
+                    if let Some(ControlSide::Host(host)) = control.as_mut() {
+                        // `session` already sent `Notice::ControlEnded`.
+                        host.close_portal_and_end(session, false).await;
+                    }
+                }
+                SessionEvent::ControlGranted
+                | SessionEvent::ControlRefused
+                | SessionEvent::ControlEnded => {
+                    if let Some(ControlSide::Helper(helper)) = control.as_mut() {
+                        helper.on_event(event).await;
+                    }
+                }
+                SessionEvent::Viewing | SessionEvent::Keyframe => {}
             }
         }
     }
@@ -470,6 +954,8 @@ struct Slot {
     ran: watch::Receiver<Option<Status>>,
     /// To the session, once the invitation is claimed.
     say: Control,
+    /// Control state of the host's session.
+    control: Arc<HostControl>,
     /// Runs the invitation, then waits for the owner to leave.
     task: Option<JoinHandle<()>>,
 }
@@ -516,6 +1002,7 @@ struct Browsing {
 struct Pairing {
     owner: OwnedUniqueName,
     say: Control,
+    control: Arc<HelperControl>,
     /// Set once the run has paired: there is a session from then on.
     paired: Arc<AtomicBool>,
 }
@@ -678,14 +1165,21 @@ impl Assist1 {
             let (cancel, cancelled) = oneshot::channel();
             let (ran_send, ran) = watch::channel(None);
             let (say, said) = watch::channel(Say::Nothing);
+            let (control, control_cmds) = HostControl::new();
             let task = invitation(
                 Arc::clone(&self.shared),
                 id,
                 owner.clone(),
                 reply,
                 cancelled,
-                ran_send,
-                said,
+                InvitationStatus {
+                    ran: ran_send,
+                    said,
+                },
+                HostControlChannel {
+                    control: Arc::clone(&control),
+                    cmds: control_cmds,
+                },
             );
             slots.slot = Some(Slot {
                 id,
@@ -694,6 +1188,7 @@ impl Assist1 {
                 cancel: Some(cancel),
                 ran,
                 say,
+                control,
                 task: Some(self.shared.runtime.spawn(task)),
             });
         }
@@ -759,6 +1254,96 @@ impl Assist1 {
             slot.say.clone()
         };
         say.closed().await;
+        Ok(())
+    }
+
+    async fn request_control(&self, #[zbus(header)] header: Header<'_>) -> Result<(), Error> {
+        let owner = caller(&header)?;
+        let (control, ack) = {
+            let slots = self.shared.slots.lock().await;
+            let helped = slots.pairing.as_ref().filter(|p| p.owner == owner);
+            let browsing = slots.browsing.as_ref().filter(|b| b.owner == owner);
+            if helped.is_none() && browsing.is_none() {
+                return Err(Error::AccessDenied("you have no session".into()));
+            }
+            let Some(pairing) = helped.filter(|p| p.live()) else {
+                return Err(Error::Failed("there is no session".into()));
+            };
+            let ack = pairing.control.begin_request()?;
+            (Arc::clone(&pairing.control), ack)
+        };
+        if ack.await.unwrap_or(false) {
+            Ok(())
+        } else {
+            control.finish_request_failed();
+            Err(Error::Failed("there is no session".into()))
+        }
+    }
+
+    async fn answer_control(
+        &self,
+        allow: bool,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), Error> {
+        let ack = {
+            let mut slots = self.shared.slots.lock().await;
+            let slot = slots.owned_by(&header)?;
+            if !slot.live() {
+                return Err(Error::Failed("there is no session".into()));
+            }
+            slot.control.begin_answer(allow)?
+        };
+        if let Some(ack) = ack {
+            let _ = ack.await;
+        }
+        Ok(())
+    }
+
+    async fn stop_control(&self, #[zbus(header)] header: Header<'_>) -> Result<(), Error> {
+        let owner = caller(&header)?;
+        enum Stop {
+            Host(oneshot::Receiver<()>),
+            Helper(oneshot::Receiver<bool>),
+        }
+        let mut stops = Vec::new();
+        {
+            let slots = self.shared.slots.lock().await;
+            let hosted = slots.slot.as_ref().filter(|slot| slot.owner == owner);
+            let helped = slots.pairing.as_ref().filter(|p| p.owner == owner);
+            let browsing = slots.browsing.as_ref().filter(|b| b.owner == owner);
+            if hosted.is_none() && helped.is_none() && browsing.is_none() {
+                return Err(Error::AccessDenied("you have no session".into()));
+            }
+            let mut had_live = false;
+            if let Some(slot) = hosted.filter(|s| s.live()) {
+                had_live = true;
+                if let Some(rx) = slot.control.begin_stop() {
+                    stops.push(Stop::Host(rx));
+                }
+            }
+            if let Some(pairing) = helped.filter(|p| p.live()) {
+                had_live = true;
+                if let Some(rx) = pairing.control.begin_stop() {
+                    stops.push(Stop::Helper(rx));
+                }
+            }
+            if !had_live {
+                return Err(Error::Failed("there is no session".into()));
+            }
+            if stops.is_empty() {
+                return Err(Error::Failed("control is not on".into()));
+            }
+        }
+        for stop in stops {
+            match stop {
+                Stop::Host(rx) => {
+                    let _ = rx.await;
+                }
+                Stop::Helper(rx) => {
+                    let _ = rx.await;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -884,10 +1469,12 @@ impl Assist1 {
             let owner = caller(&header)?;
             let search = slots.browsed_by(&header)?.id;
             let (say, said) = watch::channel(Say::Nothing);
+            let (control, control_cmds) = HelperControl::new();
             let paired = Arc::new(AtomicBool::new(false));
             slots.pairing = Some(Pairing {
                 owner: owner.clone(),
                 say,
+                control: Arc::clone(&control),
                 paired: Arc::clone(&paired),
             });
             let (reply, run) = oneshot::channel();
@@ -897,6 +1484,8 @@ impl Assist1 {
                 host,
                 code,
                 paired,
+                control,
+                control_cmds,
             };
             self.shared
                 .runtime
@@ -922,6 +1511,13 @@ impl Assist1 {
         emitter: &SignalEmitter<'_>,
         side: &str,
         reason: &str,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn control_changed(
+        emitter: &SignalEmitter<'_>,
+        side: &str,
+        state: &str,
     ) -> zbus::Result<()>;
 }
 
@@ -953,6 +1549,19 @@ async fn tell_ended(connection: &zbus::Connection, owner: &OwnedUniqueName, side
     let _ = Assist1::session_ended(&emitter, side, why).await;
 }
 
+/// Sends `ControlChanged` to `owner` alone.
+async fn tell_control(
+    connection: &zbus::Connection,
+    owner: &OwnedUniqueName,
+    side: &str,
+    state: &str,
+) {
+    let Some(emitter) = to(connection, owner) else {
+        return;
+    };
+    let _ = Assist1::control_changed(&emitter, side, state).await;
+}
+
 /// Returns once `owner` has left the bus, or that can no longer be watched.
 async fn left(connection: &zbus::Connection, owner: &OwnedUniqueName) {
     let watch = async {
@@ -970,6 +1579,20 @@ async fn left(connection: &zbus::Connection, owner: &OwnedUniqueName) {
     let _ = watch.await;
 }
 
+/// The live status channels for one invitation: the sender reporting its
+/// status and the receiver carrying what the helper said.
+struct InvitationStatus {
+    ran: watch::Sender<Option<Status>>,
+    said: watch::Receiver<Say>,
+}
+
+/// The host-side control channel for one invitation: the shared control
+/// state plus the commands the helper's answers arrive on.
+struct HostControlChannel {
+    control: Arc<HostControl>,
+    cmds: mpsc::UnboundedReceiver<HostControlCmd>,
+}
+
 /// One invitation, from its start until its caller leaves the bus.
 async fn invitation(
     shared: Arc<Shared>,
@@ -977,9 +1600,14 @@ async fn invitation(
     owner: OwnedUniqueName,
     reply: oneshot::Sender<Started>,
     cancelled: oneshot::Receiver<()>,
-    ran: watch::Sender<Option<Status>>,
-    said: watch::Receiver<Say>,
+    status: InvitationStatus,
+    control: HostControlChannel,
 ) {
+    let InvitationStatus { ran, said } = status;
+    let HostControlChannel {
+        control,
+        cmds: control_cmds,
+    } = control;
     {
         let mut left = pin!(left(&shared.connection, &owner));
         let (leave, gone) = watch::channel(false);
@@ -1027,7 +1655,9 @@ async fn invitation(
                         id,
                         owner: &owner,
                     };
-                    caller.hold(session, peer, said, gone.clone()).await;
+                    caller
+                        .hold(session, peer, said, gone.clone(), control, control_cmds)
+                        .await;
                     return;
                 }
                 Err(HostError::Ended(EndReason::Expired)) => Status::Expired,
@@ -1093,6 +1723,8 @@ impl Caller<'_> {
         peer: String,
         mut said: watch::Receiver<Say>,
         mut gone: watch::Receiver<bool>,
+        control: Arc<HostControl>,
+        control_cmds: mpsc::UnboundedReceiver<HostControlCmd>,
     ) {
         let answer = Some(session.started() + self.shared.lan.answer);
         let (allow, allowed) = oneshot::channel();
@@ -1148,11 +1780,28 @@ impl Caller<'_> {
             // A receiver held on would look like a live session.
             drop(lookup_said);
         };
+        let mut remote_control = None;
         let kept = async {
+            let mut host_control = HostControlSession {
+                shared: self.shared,
+                owner: self.owner,
+                state: Arc::clone(&control),
+                cmds: control_cmds,
+                portal: &mut remote_control,
+                is_viewing: false,
+                answer_deadline: None,
+                last_answer: None,
+            };
             let why = tokio::select! {
                 biased;
                 _ = gone.wait_for(|gone| *gone) => None,
-                why = keep(&mut session, &mut said, answer, Some(&mut screen)) => Some(why),
+                why = keep(
+                    &mut session,
+                    &mut said,
+                    answer,
+                    Some(&mut screen),
+                    Some(ControlSide::Host(&mut host_control)),
+                ) => Some(why),
             };
             // The pipeline stops and the PipeWire remote closes here.
             screen.picture = Box::pin(std::future::pending());
@@ -1161,12 +1810,16 @@ impl Caller<'_> {
         };
         // The end is told after the pairing it ends.
         let why = together(kept, report).await;
+        control.mark_ended();
         if why.is_none() {
             session.end();
         }
         // Before the end is told, and before `said` shows it over.
         drop(stop);
         let _ = withdrawal.await;
+        if let Some(rc) = remote_control.take() {
+            rc.close().await;
+        }
         // With no reason, the caller has left, so nobody is told.
         if let Some(why) = why {
             if let Some(slot) = self.shared.slots.lock().await.of(self.id) {
@@ -1272,6 +1925,8 @@ struct Run {
     host: FoundHost,
     code: InvitationCode,
     paired: Arc<AtomicBool>,
+    control: Arc<HelperControl>,
+    control_cmds: mpsc::UnboundedReceiver<HelperControlCmd>,
 }
 
 type Ran = Result<(String, String), Error>;
@@ -1290,6 +1945,8 @@ async fn one_run(
         host,
         code,
         paired,
+        control,
+        control_cmds,
     } = run;
     let (mut session, peer) = match dialled(&shared, host, code, &mut said).await {
         Ok(dialled) => dialled,
@@ -1325,16 +1982,29 @@ async fn one_run(
         let _ = reply.send(Ok((peer.clone(), user_id)));
     };
     let kept = async {
+        let mut helper_control = HelperControlSession {
+            connection: &shared.connection,
+            owner: &owner,
+            state: Arc::clone(&control),
+            cmds: control_cmds,
+        };
         // Beside `keep`, so that a blocked write holds up nothing else, and
         // dropped with it, which closes the pipe however the session ended.
         let why = tokio::select! {
-            why = keep(&mut session, &mut said, None, None) => why,
+            why = keep(
+                &mut session,
+                &mut said,
+                None,
+                None,
+                Some(ControlSide::Helper(&mut helper_control)),
+            ) => why,
             never = forward(frames, pipe) => match never {},
         };
         drop(over);
         why
     };
     let why = together(kept, report).await;
+    control.mark_ended();
     tell_ended(&shared.connection, &owner, "helper", why).await;
     session.closed().await;
 }
