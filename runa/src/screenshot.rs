@@ -416,7 +416,9 @@ impl Tool {
             Mode::Screen => Shot::Screen(self.look.chosen, self.look.pointer),
             Mode::Window => match self.look.window {
                 Some(window) => Shot::Window(window),
-                None => return,
+                None if open.windows.is_empty() => return,
+                // None chosen: as GNOME, nothing is saved and the tool closes.
+                None => Shot::Close,
             },
         };
         self.ask(shot);
@@ -477,7 +479,13 @@ impl Tool {
                 }
             }
             Mode::Window if plain => {
-                let (Some(open), Some(from)) = (&self.look.open, self.look.window) else {
+                let Some(open) = &self.look.open else {
+                    return;
+                };
+                let Some(from) = self.look.window else {
+                    if !open.windows.is_empty() {
+                        self.choose_window(0);
+                    }
                     return;
                 };
                 let monitors: Vec<Rect> = open.screens.iter().map(|(o, _)| o.rect).collect();

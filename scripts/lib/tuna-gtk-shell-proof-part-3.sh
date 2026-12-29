@@ -6825,7 +6825,57 @@ cp "$newest" "$ARTIFACTS/screenshot-ui-window.png"
 dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$newest")"
 [ "$dims" = "$want" ] ||
     fail G-SCREENSHOT-UI-WINDOW "the Window capture is $dims, the $target window is $want"
-pass G-SCREENSHOT-UI-WINDOW "Window shows GNOME's window selector ($focused_title chosen); choosing $target and Capture saves it alone ($dims)"
+sleep 1
+# With no window in the selector focused, none is chosen, as in GNOME. The
+# focused window hidden from screen sharing keeps focus and leaves the
+# selector, so what is listed is all unfocused.
+tuna_gsettings_set org.tuna.shell.privacy capture-exclusion true
+cstate '.multitasking.capture_exclusion' "capture exclusion on" ||
+    fail G-SCREENSHOT-UI-WINDOW "capture-exclusion never reached the compositor"
+hidden_id="$(jq -r '.focused' "$CSTATE")"
+xdotool key alt+space
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-win-hide.json" 20 \
+    --press "Hide from Screen Sharing" ||
+    fail G-SCREENSHOT-UI-WINDOW "the window menu has no Hide from Screen Sharing"
+cstate ".capture_excluded == [$hidden_id] and .focused == $hidden_id" "the focused window hidden" ||
+    fail G-SCREENSHOT-UI-WINDOW "the focused window was not hidden from screen sharing"
+sleep 1
+# none_checked TREE: the selector lists windows and none is checked.
+none_checked() {
+    jq -e '[.[] | select(.showing and (.name | IN("Alpha", "Beta", "Gamma")))]
+        | length > 0 and all(.[]; .checked | not)' "$1" >/dev/null
+}
+shots_before="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' | wc -l)"
+# The UI reopens in Window mode, where it was left.
+xdotool key Print
+a11y_until "$ARTIFACTS/a11y-shot-win-none.json" 'any(.[]; .name == "Capture" and .showing)' 20 ||
+    fail G-SCREENSHOT-UI-WINDOW "Print did not reopen the screenshot UI"
+none_checked "$ARTIFACTS/a11y-shot-win-none.json" ||
+    fail G-SCREENSHOT-UI-WINDOW "with no window focused, a window starts chosen"
+xdotool key Return
+cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "Capture with no window chosen closed the UI" 5 ||
+    fail G-SCREENSHOT-UI-WINDOW "Capture with no window chosen left the screenshot UI open"
+sleep 2
+[ "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' | wc -l)" -eq "$shots_before" ] ||
+    fail G-SCREENSHOT-UI-WINDOW "Capture with no window chosen saved a picture"
+xdotool key Print
+a11y_until "$ARTIFACTS/a11y-shot-win-arrow-open.json" 'any(.[]; .name == "Capture" and .showing)' 20 ||
+    fail G-SCREENSHOT-UI-WINDOW "Print did not reopen the screenshot UI for the arrow"
+none_checked "$ARTIFACTS/a11y-shot-win-arrow-open.json" ||
+    fail G-SCREENSHOT-UI-WINDOW "with no window focused, a window starts chosen on reopening"
+xdotool key Right
+a11y_until "$ARTIFACTS/a11y-shot-win-arrow.json" \
+    '[.[] | select(.showing and .checked and (.name | IN("Alpha", "Beta", "Gamma")))] | length == 1' ||
+    fail G-SCREENSHOT-UI-WINDOW "an arrow chose no window"
+xdotool key Escape
+cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI closed after the arrow" 5 ||
+    fail G-SCREENSHOT-UI-WINDOW "Escape did not close the screenshot UI"
+# Turning the key off clears the mark.
+tuna_gsettings_reset org.tuna.shell.privacy capture-exclusion
+cstate '.capture_excluded == [] and (.multitasking.capture_exclusion | not)' "capture exclusion off" ||
+    fail G-SCREENSHOT-UI-WINDOW "the window stayed hidden from screen sharing"
+pass G-SCREENSHOT-UI-WINDOW "Window shows GNOME's window selector ($focused_title chosen); choosing $target and Capture saves it alone ($dims); with none focused none is chosen, Capture saves nothing and an arrow chooses one"
 sleep 1
 
 # cast_differing A B: how many of two raw gray pictures' pixels differ by more

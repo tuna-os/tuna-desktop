@@ -453,6 +453,22 @@ fn the_windows_are_on_their_own_monitors_and_the_arrows_go_between_them() {
 }
 
 #[test]
+fn with_no_window_focused_none_starts_chosen() {
+    let mut none = frozen();
+    none.windows[1].0.focused = false;
+    let mut s = session();
+    s.shot.open = Some(Same::new(none));
+    let mut tool = closed();
+    open(&mut tool, s);
+    tool.click("take-window");
+    // GNOME saves nothing and closes.
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Close)]);
+    // An arrow still chooses one.
+    press(&mut tool, Key::Right, plain());
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Window(0))]);
+}
+
+#[test]
 fn what_was_chosen_stays_for_the_next_time() {
     let mut tool = tool();
     press(&mut tool, text("c"), plain());

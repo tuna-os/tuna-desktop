@@ -7994,6 +7994,7 @@ dependencies = [
  "unicode-segmentation",
  "wayland-client",
  "wayland-protocols",
+ "x11rb 0.14.0",
  "xkbcommon 0.9.0",
  "zbus",
  "zeroize",

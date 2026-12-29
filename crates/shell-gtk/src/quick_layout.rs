@@ -135,6 +135,19 @@ pub fn quick_settings_hide(hidden: &[String], id: &str, hide: bool) -> Vec<Strin
     hidden
 }
 
+/// Whether a press in the panel picks a toggle up, and so takes the pointer
+/// from the widget under it. `travelled` is how far a drag has gone, or
+/// `None` for a press and hold.
+pub fn quick_settings_picks_up(
+    armed: bool,
+    toggle_pressed: bool,
+    held: bool,
+    travelled: Option<f64>,
+    drag_distance: f64,
+) -> bool {
+    armed && toggle_pressed && !held && travelled.is_none_or(|distance| distance >= drag_distance)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,5 +291,34 @@ mod tests {
         let hidden = quick_settings_hide(&ids(&["a"]), "b", true);
         assert_eq!(quick_settings_hide(&hidden, "b", true), ["a", "b"]);
         assert_eq!(quick_settings_hide(&hidden, "a", false), ["b"]);
+    }
+
+    #[test]
+    fn editing_off_never_picks_up() {
+        for travelled in [None, Some(8.0), Some(200.0)] {
+            assert!(!quick_settings_picks_up(false, true, false, travelled, 8.0));
+        }
+    }
+
+    #[test]
+    fn a_press_with_no_toggle_under_it_never_picks_up() {
+        for travelled in [None, Some(8.0), Some(200.0)] {
+            assert!(!quick_settings_picks_up(true, false, false, travelled, 8.0));
+        }
+    }
+
+    #[test]
+    fn a_toggle_is_picked_up_at_the_drag_distance_or_by_holding() {
+        let picks_up = |travelled| quick_settings_picks_up(true, true, false, travelled, 8.0);
+        assert!(!picks_up(Some(7.9)));
+        assert!(picks_up(Some(8.0)));
+        assert!(picks_up(None));
+    }
+
+    #[test]
+    fn something_held_is_not_picked_up_again() {
+        for travelled in [None, Some(200.0)] {
+            assert!(!quick_settings_picks_up(true, true, true, travelled, 8.0));
+        }
     }
 }

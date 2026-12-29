@@ -131,13 +131,32 @@ pub fn parse_windows(reply: &glib::Variant) -> Vec<ShotWindow> {
         .collect()
 }
 
-/// Which window starts selected: the focused one, else the first (as
-/// GNOME checks the window with focus).
+/// Which window starts selected: the focused one, and none when no window
+/// in the selector is focused (GNOME's `UIWindowSelector.capture()` checks
+/// only the window that `has_focus()`).
 pub fn initially_selected(focused: &[bool]) -> Option<usize> {
-    focused
-        .iter()
-        .position(|&f| f)
-        .or((!focused.is_empty()).then_some(0))
+    focused.iter().position(|&f| f)
+}
+
+/// What Capture takes in Window mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowCapture {
+    /// The checked window of the selector.
+    Window(usize),
+    /// Nothing: there are windows and none is checked.
+    Nothing,
+    /// There is no selector: the compositor could not picture the windows.
+    Fallback,
+}
+
+/// What Capture takes, given which of the selector's windows are checked
+/// (GNOME's `_saveScreenshot` saves nothing with none checked).
+pub fn window_capture(checked: &[bool]) -> WindowCapture {
+    match checked.iter().position(|&c| c) {
+        Some(window) => WindowCapture::Window(window),
+        None if checked.is_empty() => WindowCapture::Fallback,
+        None => WindowCapture::Nothing,
+    }
 }
 
 #[cfg(test)]
@@ -268,9 +287,19 @@ mod tests {
         assert_eq!(parsed[0].output, "DP-1");
         assert_eq!(parsed[1].output, "HDMI-1");
         assert_eq!(parsed[1].path, "/run/b.png");
-        // The focused window starts selected; with none, the first.
+    }
+
+    #[test]
+    fn only_the_focused_window_starts_selected() {
         assert_eq!(initially_selected(&[false, true]), Some(1));
-        assert_eq!(initially_selected(&[false, false]), Some(0));
+        assert_eq!(initially_selected(&[false, false]), None);
         assert_eq!(initially_selected(&[]), None);
+    }
+
+    #[test]
+    fn window_capture_saves_the_checked_window_nothing_or_falls_back() {
+        assert_eq!(window_capture(&[false, true]), WindowCapture::Window(1));
+        assert_eq!(window_capture(&[false, false]), WindowCapture::Nothing);
+        assert_eq!(window_capture(&[]), WindowCapture::Fallback);
     }
 }
