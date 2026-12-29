@@ -47,6 +47,8 @@ session-user GTK fixtures it launches from this same file:
   --search-user-keys         which of gates-search's SEARCH_KEYS the user has set
   --bus-services             session and system bus ListActivatableNames and
                              owners for V-SETTINGS-UPDATES
+  --managed-objects TARGET   ObjectManager.GetManagedObjects for online-accounts
+                             (session bus) or bluetooth (system bus) if owned
   --search-provider NONCE    the search providers of the J-SEARCH-COMPOSE-*
                              gates (scripts/lib/vm_search_gates.py), one bus
                              name each: fixed results after fixed delays, every
@@ -217,6 +219,15 @@ SHIPPED_PACKAGES = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt")
 SOUND_RATE, SOUND_SECONDS = 24000, 8
 UPDATES_SERVICES = ("org.freedesktop.PackageKit", "org.gnome.Software")
 FILE_SHARING_SCHEMA = "org.gnome.desktop.file-sharing"
+GOA_SERVICE = "org.gnome.OnlineAccounts"
+GOA_PATH = "/org/gnome/OnlineAccounts"
+BLUEZ_SERVICE = "org.bluez"
+BLUEZ_PATH = "/"
+MANAGED_OBJECT_LIMIT = 64
+MANAGED_OBJECT_TARGETS = {
+    "online-accounts": ("session", "org.gnome.OnlineAccounts", "/org/gnome/OnlineAccounts"),
+    "bluetooth": ("system", "org.bluez", "/"),
+}
 SOUND_CASE_SECONDS = 60
 # V-NOTIFY-SOUND: one capture per notification, started before its Notify call,
 # and the freedesktop theme sound the calls name.
@@ -805,6 +816,47 @@ def bus_services(services=UPDATES_SERVICES):
                 owners[name] = {"pid": None}
         result[label] = {"owners": owners, "activatable": sorted(ask("ListActivatableNames"))}
     return result
+
+
+def managed_objects(target):
+    """Session user: inspect `target`'s ObjectManager without activating any
+    service. Returns owned=False and empty objects when unowned."""
+    if target not in MANAGED_OBJECT_TARGETS:
+        raise ValueError(f"unknown managed-objects target: {target}")
+    bus_name, service, path = MANAGED_OBJECT_TARGETS[target]
+    from gi.repository import Gio, GLib
+    kind = Gio.BusType.SESSION if bus_name == "session" else Gio.BusType.SYSTEM
+    bus = Gio.bus_get_sync(kind, None)
+
+    def ask(method, *arg):
+        variant = GLib.Variant("(s)", arg) if arg else None
+        return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method,
+                             variant, None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+
+    listed = set(ask("ListNames"))
+    activatable = service in set(ask("ListActivatableNames"))
+    if service not in listed:
+        return {"bus": bus_name, "service": service, "path": path, "owned": False, "owner": None,
+                "activatable": activatable, "objects": {}, "object_count": 0, "truncated": False}
+    try:
+        pid = ask("GetConnectionUnixProcessID", service)
+        owner = {"pid": pid, "comm": pathlib.Path(f"/proc/{pid}/comm").read_text().strip()}
+    except (GLib.Error, OSError):
+        owner = {"pid": None}
+    try:
+        raw = bus.call_sync(
+            service, path, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
+            None, GLib.VariantType("(a{oa{sa{sv}}})"), Gio.DBusCallFlags.NO_AUTO_START, 5000, None,
+        ).unpack()[0]
+    except GLib.Error as error:
+        return {"bus": bus_name, "service": service, "path": path, "owned": True, "owner": owner,
+                "activatable": activatable, "objects": {}, "object_count": 0, "truncated": False,
+                "error": str(error)[:200]}
+    objects = {str(obj_path): sorted(str(iface) for iface in ifaces)
+               for obj_path, ifaces in sorted(raw.items())[:MANAGED_OBJECT_LIMIT]}
+    return {"bus": bus_name, "service": service, "path": path, "owned": True, "owner": owner,
+            "activatable": activatable, "objects": objects, "object_count": len(raw),
+            "truncated": len(raw) > MANAGED_OBJECT_LIMIT}
 
 
 def notify_monitor(key):
@@ -4068,6 +4120,32 @@ def sharing(action, key):
     raise ValueError("unknown sharing action")
 
 
+# ---- V-SETTINGS-ONLINE-ACCOUNTS and V-SETTINGS-BLUETOOTH -------------------
+
+def panel_disposition(action, key, panel, target, label):
+    """Open Settings on `panel`, read `target`'s ObjectManager as the session user, or close."""
+    if action == "settings":
+        return start_unit_settings(key, panel)
+    if action == "read":
+        return json.loads(call_user(sys.executable, SELF, "--managed-objects", target, timeout=30))
+    if action == "release":
+        close_unit_settings(key)
+        return {"released": True}
+    raise ValueError(f"unknown {label} action")
+
+
+def online_accounts(action, key):
+    """V-SETTINGS-ONLINE-ACCOUNTS: stock Settings on its Online Accounts panel,
+    and GOA managed objects on the session bus if owned."""
+    return panel_disposition(action, key, "online-accounts", "online-accounts", "online-accounts")
+
+
+def bluetooth(action, key):
+    """V-SETTINGS-BLUETOOTH: stock Settings on its Bluetooth panel, and BlueZ
+    managed objects on the system bus if owned."""
+    return panel_disposition(action, key, "bluetooth", "bluetooth", "bluetooth")
+
+
 # ---- V-TOUCHPAD-SWIPE ------------------------------------------------------
 
 def touchpad_emulator():
@@ -4235,6 +4313,9 @@ def main():
     if sys.argv[1:] == ["--bus-services"]:
         print(json.dumps(bus_services()))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--managed-objects":
+        print(json.dumps(managed_objects(sys.argv[2])))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
         return
@@ -4341,6 +4422,10 @@ def main():
         result = updates(args[0], nonce(args[1]))
     elif action == "gates-sharing":
         result = sharing(args[0], nonce(args[1]))
+    elif action == "gates-online-accounts":
+        result = online_accounts(args[0], nonce(args[1]))
+    elif action == "gates-bluetooth":
+        result = bluetooth(args[0], nonce(args[1]))
     elif action == "gates-touchpad":
         result = touchpad(*args)
     elif action == "gates-password-entry":

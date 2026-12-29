@@ -90,6 +90,17 @@ checking the same user-visible claim on the real Marlin session:
                                  rygel fails, and stock Settings opened on
                                  sharing shows no Sharing panel or sidebar row
                                  (app-owned)
+  V-SETTINGS-ONLINE-ACCOUNTS P-ST-10 (report-only) stock Settings opened on
+                                 online-accounts settles on "Online Accounts"
+                                 with "Connect an Account" and no "Your
+                                 Accounts", and org.gnome.OnlineAccounts (if
+                                 owned on the session bus) exposes zero
+                                 account objects (app-owned)
+  V-SETTINGS-BLUETOOTH P-ST-10   (report-only) stock Settings opened on
+                                 bluetooth settles showing "No Bluetooth Found",
+                                 and org.bluez (if owned on the system bus)
+                                 exposes zero org.bluez.Adapter1 objects
+                                 (no-adapter VM disposition)
   V-SETTINGS-NETWORK  P-ST-10    real clicks on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
@@ -165,7 +176,8 @@ RESTART_GATE = "V-SOUND-PROFILE-RESTART"
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SETTINGS-PRINTER-ADD", "V-SETTINGS-UPDATES", "V-SETTINGS-SHARING")
+REPORT_ONLY_GATES = ("V-SETTINGS-PRINTER-ADD", "V-SETTINGS-UPDATES", "V-SETTINGS-SHARING",
+                     "V-SETTINGS-ONLINE-ACCOUNTS", "V-SETTINGS-BLUETOOTH")
 # Their verdicts, gate -> (passed, detail), for the lane's last lines.
 VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
@@ -217,6 +229,12 @@ QMP_KEYS = {".": ("dot",), ":": ("shift", "semicolon")}
 PANEL_EVIDENCE_BYTES = 6000
 UPDATES_SERVICES = ("org.freedesktop.PackageKit", "org.gnome.Software")
 FILE_SHARING_SCHEMA = "org.gnome.desktop.file-sharing"
+GOA_SERVICE, GOA_PATH, GOA_ACCOUNT_IFACE = (
+    "org.gnome.OnlineAccounts", "/org/gnome/OnlineAccounts", "org.gnome.OnlineAccounts.Account"
+)
+BLUEZ_SERVICE, BLUEZ_PATH, BLUEZ_ADAPTER_IFACE = (
+    "org.bluez", "/", "org.bluez.Adapter1"
+)
 SETTINGS_SIDEBAR = frozenset((
     "Network", "Bluetooth", "Displays", "Sound", "Power", "Multitasking", "Appearance", "Notifications",
     "Search", "Online Accounts", "Keyboard", "Printers", "Accessibility", "System"))
@@ -2389,6 +2407,128 @@ class ShellGates(Gates):
                 f"gnome-control-center sharing showed {shown_panel!r} with no Sharing panel or Sharing sidebar row; "
                 "app-owned with no setting to change on this image (shell-gates/settings-sharing.json)")
 
+    # ---- V-SETTINGS-ONLINE-ACCOUNTS and V-SETTINGS-BLUETOOTH ---------------
+    def online_accounts(self, action):
+        return self.guest("gates-online-accounts", action, self.key, timeout=60)
+
+    def bluetooth(self, action):
+        return self.guest("gates-bluetooth", action, self.key, timeout=60)
+
+    @staticmethod
+    def managed_objects_problems(bus, expected_bus, service, unexpected_iface, label):
+        """Validate a `--managed-objects` guest reading and forbid `unexpected_iface`."""
+        if not isinstance(bus, dict) or bus.get("bus") != expected_bus or bus.get("service") != service:
+            return [f"the {expected_bus} bus reading for {service} is missing or malformed"]
+        owned = bus.get("owned")
+        if owned is False:
+            return []
+        if owned is not True:
+            return [f"the {service} reading is missing owned state"]
+        if bus.get("error"):
+            return [f"{service} GetManagedObjects failed: {bus['error']}"]
+        objects = bus.get("objects")
+        if not isinstance(objects, dict):
+            return [f"{service} managed objects reading is missing objects"]
+        problems = []
+        if bus.get("truncated"):
+            problems.append(f"{service} managed objects exceeded the 64-object bound")
+        found = [path for path, ifaces in objects.items()
+                 if isinstance(ifaces, list) and unexpected_iface in ifaces]
+        if found:
+            problems.append(f"{service} has {label}(s): {found}")
+        return problems
+
+    def settings_online_accounts(self):
+        def release(evidence):
+            evidence["released"] = self.online_accounts("release")
+        return self.panel_gate("settings-online-accounts", self.online_accounts_ready, release)
+
+    def online_accounts_ready(self, evidence):
+        evidence["disposition"] = "app-owned: no account configured; adding one is GNOME Online Accounts' own flow"
+        self.idle_desktop()
+        self.online_accounts("settings")
+        self.settings_focused()
+        nodes = self.settled_settings_tree(
+            lambda n: any(node.get("toplevel") == "Online Accounts" for node in n)
+            or len({node["name"] for node in n if node.get("name")} & SETTINGS_SIDEBAR) >= 6,
+            "Settings never showed a settled Online Accounts panel",
+        )
+        toplevels = list(dict.fromkeys(n["toplevel"] for n in nodes if n.get("toplevel")))
+        shown_panel = toplevels[0] if toplevels else None
+        evidence["shown_panel"] = shown_panel
+        evidence["toplevels"] = toplevels
+        evidence["offline_banner"] = has(nodes, "Offline \u2014 unable to connect accounts", toplevel="Online Accounts")
+        evidence["controls"] = [
+            n["name"] for n in nodes if n.get("toplevel") == "Online Accounts" and n.get("name")
+        ][:40]
+        problems = []
+        if not toplevels:
+            problems.append("Settings showed no panel frame")
+        elif "Online Accounts" not in toplevels:
+            problems.append(f"Settings showed {shown_panel!r}, not 'Online Accounts'")
+        if not has(nodes, "Connect an Account", toplevel="Online Accounts"):
+            problems.append("Settings' Online Accounts panel lacked 'Connect an Account'")
+        if has(nodes, "Your Accounts", toplevel="Online Accounts"):
+            problems.append("Settings' Online Accounts panel showed 'Your Accounts'")
+        bus = evidence["goa_bus"] = self.online_accounts("read")
+        problems.extend(self.managed_objects_problems(
+            bus, "session", GOA_SERVICE, GOA_ACCOUNT_IFACE, "configured account object"
+        ))
+        if problems:
+            raise GateError("; ".join(problems))
+        self.frame("settings-online-accounts")
+        offline = "with" if evidence["offline_banner"] else "without"
+        owned = "owned (0 account objects)" if bus.get("owned") else "unowned"
+        return (f"stock Settings opened on online-accounts settled on 'Online Accounts' with 'Connect an Account' and "
+                f"no 'Your Accounts' ({offline} 'Offline \u2014 unable to connect accounts'), and {GOA_SERVICE} on the "
+                f"session bus is {owned}; app-owned disposition (shell-gates/settings-online-accounts.json)")
+
+    def settings_bluetooth(self):
+        def release(evidence):
+            evidence["released"] = self.bluetooth("release")
+        return self.panel_gate("settings-bluetooth", self.bluetooth_no_adapter, release)
+
+    def bluetooth_no_adapter(self, evidence):
+        evidence["disposition"] = "no-adapter VM disposition: live Bluetooth adapter qualification depends on an adapter"
+        self.idle_desktop()
+        self.bluetooth("settings")
+        self.settings_focused()
+        nodes = self.settled_settings_tree(
+            lambda n: any(node.get("toplevel") == "Bluetooth" for node in n)
+            or len({node["name"] for node in n if node.get("name")} & SETTINGS_SIDEBAR) >= 6,
+            "Settings never showed a settled Bluetooth panel",
+        )
+        toplevels = list(dict.fromkeys(n["toplevel"] for n in nodes if n.get("toplevel")))
+        shown_panel = toplevels[0] if toplevels else None
+        evidence["shown_panel"] = shown_panel
+        evidence["toplevels"] = toplevels
+        bt_nodes = [n for n in nodes if n.get("toplevel") == "Bluetooth"]
+        evidence["subtitles"] = [
+            n["name"] for n in bt_nodes
+            if n.get("name") and canonical_role(n.get("role")) == "label" and n["name"] != "No Bluetooth Found"
+        ]
+        evidence["switches"] = [
+            {"name": n["name"], "checked": bool(n.get("checked"))}
+            for n in bt_nodes if canonical_role(n.get("role")) == "switch"
+        ]
+        problems = []
+        if not toplevels:
+            problems.append("Settings showed no panel frame")
+        elif "Bluetooth" not in toplevels:
+            problems.append(f"Settings showed {shown_panel!r}, not 'Bluetooth'")
+        if not has(nodes, "No Bluetooth Found", toplevel="Bluetooth"):
+            problems.append("Settings' Bluetooth panel did not show 'No Bluetooth Found'")
+        bus = evidence["bluez_bus"] = self.bluetooth("read")
+        problems.extend(self.managed_objects_problems(
+            bus, "system", BLUEZ_SERVICE, BLUEZ_ADAPTER_IFACE, "Bluetooth adapter object"
+        ))
+        if problems:
+            raise GateError("; ".join(problems))
+        self.frame("settings-bluetooth")
+        owned = "owned (0 adapter objects)" if bus.get("owned") else "unowned"
+        return (f"stock Settings opened on bluetooth settled showing 'No Bluetooth Found', and {BLUEZ_SERVICE} on the "
+                f"system bus is {owned}; no-adapter VM disposition (shell-gates/settings-bluetooth.json)")
+
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
         value = self.focus_main()
@@ -3077,6 +3217,9 @@ def run(qmp, agent, out, record, read_ppm):
         gates.report_only("V-SETTINGS-PRINTER-ADD", "settings-printer-add-result.json", gates.settings_printer_add)
         gates.report_only("V-SETTINGS-UPDATES", "settings-updates-result.json", gates.settings_updates)
         gates.report_only("V-SETTINGS-SHARING", "settings-sharing-result.json", gates.settings_sharing)
+        gates.report_only("V-SETTINGS-ONLINE-ACCOUNTS", "settings-online-accounts-result.json",
+                          gates.settings_online_accounts)
+        gates.report_only("V-SETTINGS-BLUETOOTH", "settings-bluetooth-result.json", gates.settings_bluetooth)
         # Last: it takes the guest's network down, which no gate above may see.
         gates.gate("V-SETTINGS-NETWORK", gates.settings_network)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
