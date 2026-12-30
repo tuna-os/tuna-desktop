@@ -17,7 +17,7 @@ use crate::layout_tour::{
     SKIP_PART, Swipes, card_title, may_offer, progress, windows_note, words,
 };
 use crate::popups::Popup;
-use crate::practice::Practice;
+use crate::practice::{Practice, Sheet};
 use crate::session::Cmd;
 use crate::shortcuts_overlay::Entry;
 use crate::words::tr;
@@ -128,20 +128,21 @@ impl Tour {
         let changed = Rc::new(changed);
         let practice = Rc::new(RefCell::new(Practice::default()));
         let guide = Guide::new(layout.clone());
-        let windows = practice.clone();
+        let (windows, chosen) = (practice.clone(), layout.clone());
         guide.set_host(move |request| {
+            let mosaic = || layout_mode::current(&chosen) == Layout::Mosaic;
             match request {
                 Request::Focus(_) | Request::Activate(_) => return focus(request),
                 Request::Open => {
                     let mut windows = windows.borrow_mut();
                     PRACTICE_TITLES
                         .iter()
-                        .for_each(|t| windows.open((*t).into()));
+                        .for_each(|t| windows.open((*t).into(), mosaic()));
                 }
                 Request::OpenAnother => {
                     let mut windows = windows.borrow_mut();
                     let number = windows.all().len() + 1;
-                    windows.open(format!("{PRACTICE_PREFIX}{number}"));
+                    windows.open(format!("{PRACTICE_PREFIX}{number}"), mosaic());
                 }
                 Request::Close => windows.borrow_mut().close(),
             }
@@ -223,7 +224,7 @@ impl Tour {
     }
 
     /// The practice windows that are to be open.
-    pub fn windows(&self) -> Vec<(u64, String)> {
+    pub fn windows(&self) -> Vec<Sheet> {
         self.practice.borrow().all().to_vec()
     }
 
@@ -375,6 +376,29 @@ mod tests {
         assert_eq!((x, w), (0.0, shell::TOUR_CARD));
         assert!(y >= 0.0 && y + h <= size().1, "{y} and {h}");
         assert!((y + h / 2.0 - size().1 / 2.0).abs() < 1.0, "{y} and {h}");
+    }
+
+    #[test]
+    fn mosaics_practice_windows_are_too_large_to_fit_many() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(SCHEMA);
+        let min_sizes = |layout| {
+            let settings = fixture.settings("org.tuna.shell.wm");
+            let tour = Tour::with(settings, None, None, Box::new(|_| None), || ());
+            let empty = Desktop {
+                active: 1,
+                workspaces: vec![1],
+                ..Desktop::default()
+            };
+            tour.follow(Some(empty), false, false);
+            tour.answer(Answer::Take(layout));
+            tour.windows()
+                .iter()
+                .map(|w| w.min_size)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(min_sizes(Layout::Scrolling), [(360.0, 294.0); 2]);
+        assert_eq!(min_sizes(Layout::Mosaic), [(480.0, 360.0); 2]);
     }
 
     #[test]
@@ -543,7 +567,7 @@ mod tests {
         // The empty workspace is there, then the windows, then all that was said of them.
         let user = (1, 0, "Text Editor");
         tour.follow(Some(windows(&[user], 1)), false, false);
-        let titles: Vec<_> = tour.windows().into_iter().map(|(_, t)| t).collect();
+        let titles: Vec<_> = tour.windows().into_iter().map(|w| w.title).collect();
         assert_eq!(titles, PRACTICE_TITLES);
         let own = [user, (2, 1, titles[0].as_str()), (3, 1, titles[1].as_str())];
         tour.did(Event::WindowOpened);
@@ -554,7 +578,7 @@ mod tests {
         tour.follow(None, false, false);
         assert!(says(&tour).contains("Step 1 of 12"));
         assert!(tour.new_window());
-        assert_eq!(tour.windows()[2].1, "Practice Window 3");
+        assert_eq!(tour.windows()[2].title, "Practice Window 3");
         // The lock ends it for good, and takes the windows away.
         tour.follow(None, true, false);
         assert_eq!((tour.card(Vec::new), tour.windows()), (None, vec![]));

@@ -24,6 +24,9 @@
 - runa:a_desktop_prompt_names_keys_and_a_pointers_way
 - runa:only_the_overview_steps_point_at_the_workspace_pill
 - runa:the_card_says_which_part_of_the_whole_tour_it_is_in
+- runa:the_join_step_says_which_key_works_where
+- runa:step_two_opens_a_window_when_there_is_no_other_to_focus
+- runa:mosaics_practice_windows_are_too_large_to_fit_many
 - proof:G-SCROLL-TOUR
 - proof:G-SCROLL-TOUR-EVENTS
 - proof:G-SCROLL-TOUR-OFFER
@@ -151,6 +154,9 @@ A view slid by holding a dragged title bar at the screen's edge is reported whil
 A held window leaves the strip, so the view slides only if the other columns overflow; two half-width columns do not, and the card therefore says to widen one window by its edge first, with another still showing (`strip_move_edge_scroll_needs_the_other_columns_to_overflow`).
 Full width would not do, as it puts every other title bar off screen (`strip_full_width_column_leaves_no_other_window_on_screen`).
 The row stays partial because its proofs run nested, not on the installed Marlin desktop.
+The join step names each of its two keys with the side it works from. With fewer than two practice windows left open as step 2 begins, the tour opens another.
+In Runa Tuna the practice windows opened for Mosaic are at least 480x360, so that a screen is soon full; `runa/tours` runs at 1536x960, checks that no more than eight are open when one does not fit, and closes both before the Scrolling tour's second step.
+The Mosaic swap step names four arrow chords as one.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.

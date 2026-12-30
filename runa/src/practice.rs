@@ -12,6 +12,10 @@ use tuna_shell_control::gsettings::settings;
 use crate::layout_tour::PRACTICE_TEXT;
 
 const SIZE: (f32, f32) = (480.0, 360.0);
+/// libadwaita's default is higher than the window.
+const MIN_SIZE: (f32, f32) = (360.0, 294.0);
+/// Mosaic's, so that a screen is soon full and one does not fit.
+const MOSAIC_MIN_SIZE: (f32, f32) = SIZE;
 /// Of libadwaita's header bar.
 const TITLE_BAR: f32 = 47.0;
 
@@ -19,21 +23,33 @@ const TITLE_BAR: f32 = 47.0;
 #[derive(Default)]
 pub struct Practice {
     last: u64,
-    all: Vec<(u64, String)>,
+    all: Vec<Sheet>,
+}
+
+/// One practice window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sheet {
+    pub id: u64,
+    pub title: String,
+    pub min_size: (f32, f32),
 }
 
 impl Practice {
-    pub fn open(&mut self, title: String) {
+    pub fn open(&mut self, title: String, mosaic: bool) {
         // Another one for each window: a later tour's must not be taken for one that is closing.
         self.last += 1;
-        self.all.push((self.last, title));
+        self.all.push(Sheet {
+            id: self.last,
+            title,
+            min_size: if mosaic { MOSAIC_MIN_SIZE } else { MIN_SIZE },
+        });
     }
 
     pub fn close(&mut self) {
         self.all.clear();
     }
 
-    pub fn all(&self) -> &[(u64, String)] {
+    pub fn all(&self) -> &[Sheet] {
         &self.all
     }
 }
@@ -65,18 +81,18 @@ thread_local! {
 }
 
 /// Opens and closes windows until there are only these. On the thread that draws.
-pub fn show(wanted: &[(u64, String)]) {
+pub fn show(wanted: &[Sheet]) {
     OPEN.with_borrow_mut(|open| {
         open.retain(|(id, window)| {
-            let stays = wanted.iter().any(|(w, _)| w == id);
+            let stays = wanted.iter().any(|w| w.id == *id);
             if !stays {
                 window.close();
             }
             stays
         });
-        for (id, title) in wanted {
-            if !open.iter().any(|(o, _)| o == id) {
-                open.push((*id, window(*id, title)));
+        for sheet in wanted {
+            if !open.iter().any(|(o, _)| *o == sheet.id) {
+                open.push((sheet.id, window(sheet)));
             }
         }
     });
@@ -89,17 +105,19 @@ fn buttons() -> ButtonLayout {
     })
 }
 
-fn window(id: u64, title: &str) -> WindowHandle {
+fn window(sheet: &Sheet) -> WindowHandle {
+    let Sheet {
+        id,
+        title,
+        min_size,
+    } = sheet;
     let spec = AppSpec {
         families: adw::FONTS,
-        // Its default is higher than the window.
-        min_size: Some((360.0, 294.0)),
-        ..AppSpec::without_init(title.to_owned(), SIZE, |s: &adw::Shell<Paper>, cx| {
-            s.view(cx)
-        })
+        min_size: Some(*min_size),
+        ..AppSpec::without_init(title.clone(), SIZE, |s: &adw::Shell<Paper>, cx| s.view(cx))
     };
     let paper = Paper {
-        title: title.to_owned(),
+        title: title.clone(),
         buttons: buttons(),
     };
     let app = rune::App::new(spec).with_state(adw::Shell::new(paper));
@@ -116,10 +134,13 @@ mod tests {
     #[test]
     fn no_two_windows_are_taken_for_one() {
         let mut practice = Practice::default();
-        practice.open("Practice Window 1".into());
+        practice.open("Practice Window 1".into(), false);
         practice.close();
-        practice.open("Practice Window 1".into());
-        assert_eq!(practice.all(), [(2, "Practice Window 1".to_owned())]);
+        practice.open("Practice Window 1".into(), false);
+        let [only] = practice.all() else {
+            panic!("{:?}", practice.all());
+        };
+        assert_eq!((only.id, &*only.title), (2, "Practice Window 1"));
     }
 
     fn paper(buttons: &str) -> Paper {
