@@ -435,14 +435,18 @@ fn the_program_is_off_by_default_and_cleans_up_when_stopped() {
     assert_eq!(String::from_utf8_lossy(&done.stderr), "err\n");
     assert_eq!(user.screens(), Vec::<PathBuf>::new());
 
-    // An open directory handed down by the caller is a way out.
+    // An open directory handed down by the caller would be a way out.
     let program = env!("CARGO_BIN_EXE_tuna-agent-screen");
-    let leaked = user.launcher_from_shell(&format!(
-        "exec 7</; exec '{program}' run -- ls /proc/self/fd/7/"
+    let handed = user.launcher_from_shell(&format!(
+        "exec 7</ 142</; exec '{program}' run -- sh -c 'echo /proc/self/fd/*; ls /proc/self/fd/142/'"
     ));
-    assert_eq!(leaked.status.code(), Some(125));
-    assert!(String::from_utf8_lossy(&leaked.stderr).contains("file descriptor 7"));
-    assert_eq!(user.screens(), Vec::<PathBuf>::new());
+    let listed = String::from_utf8_lossy(&handed.stdout).into_owned();
+    // 3 is the listing itself.
+    assert_eq!(
+        listed,
+        "/proc/self/fd/0 /proc/self/fd/1 /proc/self/fd/2 /proc/self/fd/3\n"
+    );
+    assert!(!handed.status.success());
 
     let start = || {
         let mut child = user
@@ -478,7 +482,7 @@ fn the_program_is_off_by_default_and_cleans_up_when_stopped() {
 impl User {
     fn launcher_from_shell(&self, script: &str) -> std::process::Output {
         let environment = self.launcher();
-        let mut shell = Command::new("sh");
+        let mut shell = Command::new("bash");
         shell.args(["-c", script]);
         for (name, value) in environment.get_envs() {
             match value {

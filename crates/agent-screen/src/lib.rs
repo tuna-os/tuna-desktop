@@ -39,7 +39,20 @@ const FILTER: &str = "seccomp";
 /// Runs bubblewrap with the filter as descriptor 3 and the pipe it reports to,
 /// which is this script's standard input, as 4. Opening them here keeps them
 /// from being inherited by anything else the launcher's process starts.
-const START: &str = r#"exec "$@" 3<"$0" 4>&0 0</dev/null"#;
+///
+/// First it closes every file the launcher was itself started with:
+/// bubblewrap passes those on, and an open directory or bus connection is a
+/// way out of the sandbox. One that stays open ends the script. This needs
+/// bash: other shells close only the descriptors up to 9.
+const START: &str = r#"
+for file in /proc/self/fd/*; do
+    number=${file##*/}
+    [[ $number == [0-2] ]] && continue
+    [[ $number =~ ^[0-9]+$ ]] || exit 1
+    eval "exec $number>&-"
+    [[ ! -e $file ]] || exit 1
+done
+exec "$@" 3<"$0" 4>&0 0</dev/null"#;
 
 /// The host's configuration a program needs to start and draw text. Nothing
 /// else in /etc is visible.
@@ -212,9 +225,8 @@ impl Screen {
         if argv.is_empty() {
             return Err(io::Error::other("no command to run"));
         }
-        refuse_inherited_files()?;
         let (info, reports_to) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
-        let mut command = Command::new("/bin/sh");
+        let mut command = Command::new("/bin/bash");
         command
             .args(["-c", START])
             .arg(self.dir.join(FILTER))
@@ -371,46 +383,6 @@ fn ids() -> (u32, u32) {
     )
 }
 
-/// Refuse to start anything while this process holds a file that a program
-/// it starts would inherit: bubblewrap passes those on, and an open directory
-/// or bus connection is a way out of the sandbox. Rust opens files without
-/// that property, so what is found came from the parent process.
-fn refuse_inherited_files() -> io::Result<()> {
-    for entry in fs::read_dir("/proc/self/fdinfo")? {
-        let name = entry?.file_name();
-        let Some(number) = name.to_str().and_then(|n| n.parse::<i32>().ok()) else {
-            continue;
-        };
-        if number <= 2 {
-            continue;
-        }
-        let info = match fs::read_to_string(Path::new("/proc/self/fdinfo").join(&name)) {
-            Ok(info) => info,
-            // The descriptor this loop reads the directory with, or one
-            // another thread closed.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        if !closes_on_exec(&info) {
-            let target = fs::read_link(format!("/proc/self/fd/{number}")).unwrap_or_default();
-            return Err(io::Error::other(format!(
-                "file descriptor {number} ({}) would be open inside the sandbox; \
-                 start this program without it",
-                target.display()
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Whether an `fdinfo` file's octal flags have `O_CLOEXEC`.
-fn closes_on_exec(info: &str) -> bool {
-    info.lines()
-        .find_map(|line| line.strip_prefix("flags:"))
-        .and_then(|flags| i32::from_str_radix(flags.trim(), 8).ok())
-        .is_some_and(|flags| flags & libc::O_CLOEXEC != 0)
-}
-
 /// The first process inside the sandbox, from bubblewrap's `--info-fd`.
 fn first_process(mut info: File) -> io::Result<Option<OwnedFd>> {
     let mut text = String::new();
@@ -549,12 +521,5 @@ mod tests {
         assert!(base.path().join("open").exists());
         assert!(base.path().join("other").exists(), "it is no screen");
         assert!(outside.join("kept").exists(), "a link was followed");
-    }
-
-    #[test]
-    fn descriptors_are_inherited_unless_their_flags_say_otherwise() {
-        assert!(closes_on_exec("pos:\t0\nflags:\t02100000\nmnt_id:\t1\n"));
-        assert!(!closes_on_exec("pos:\t0\nflags:\t0100000\nmnt_id:\t1\n"));
-        assert!(!closes_on_exec("pos:\t0\n"));
     }
 }

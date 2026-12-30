@@ -31,8 +31,8 @@ if [ "$status" -ne 0 ] || ! grep -q '^test result: ok. 9 passed; 0 failed; 0 ign
     exit 1
 fi
 cat >"$artifacts/assertions.txt" <<'GATES'
-G-AGENT-SCREEN-OFF pass The launcher runs nothing unless it is turned on, and nothing when the sandbox cannot be made or a file its caller left open would reach it
-G-AGENT-SCREEN-FILES pass From inside, the files of the user, the environment and other processes are not there, the system is read-only, and only the picked folder is shared
+G-AGENT-SCREEN-OFF pass The launcher runs nothing unless it is turned on, and nothing when the sandbox cannot be made
+G-AGENT-SCREEN-FILES pass From inside, the files of the user, the environment, other processes and files its caller left open are not there, the system is read-only, and only the picked folder is shared
 G-AGENT-SCREEN-BUSES pass From inside, a bus socket and an abstract socket of the user are not reached, the kernel keyring is refused, and the display of the screen is reached
 G-AGENT-SCREEN-NETWORK pass From inside, a service on loopback, an outside address and vsock are not reached
 G-AGENT-SCREEN-HOME pass Each screen has its own home, deleted with everything still running when it closes or is stopped, and by the next screen when the launcher was killed

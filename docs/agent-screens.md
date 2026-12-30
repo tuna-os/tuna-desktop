@@ -13,7 +13,7 @@ Agents app, network per screen, and an accessibility bus the driver can read
 ## Try it
 
 ```sh
-cargo build -p tuna-agent-screen        # needs bubblewrap 0.8 or later at /usr/bin/bwrap
+cargo build -p tuna-agent-screen        # needs bash, and bubblewrap 0.8 or later at /usr/bin/bwrap
 TUNA_AGENT_SCREENS=1 target/debug/tuna-agent-screen run -- ls -la /
 TUNA_AGENT_SCREENS=1 target/debug/tuna-agent-screen run --share ~/Work -- ls /shared
 ```
@@ -31,7 +31,7 @@ the display of the compositor in `Screen::runtime_dir`.
 | Sockets | The screen's own display, when it has one. No session or system bus, no accessibility bus, no display of yours, abstract sockets included |
 | Network | None, loopback included. There is no switch for it yet |
 | Secrets | No keyring service and no kernel keyring. Your environment variables are not passed on |
-| Processes | Only the sandbox's own |
+| Processes | Only the sandbox's own, and no file the launcher's caller left open |
 | Privileges | No capabilities, no set-user-ID programs, no user namespaces, no io_uring; sockets only of the Unix, IP and netlink kinds |
 
 **The agent is not in the sandbox.** Only what is started through the launcher is. The
@@ -52,9 +52,6 @@ There is no weaker mode. A screen first runs a program that does nothing in the 
 sandbox, and does not open if that fails: bubblewrap is missing or too old, or the
 system does not let it make user namespaces. Ubuntu 24.04 does not, except under an AppArmor
 profile that allows it.
-
-It also starts nothing while it holds a file its caller left open, because the program
-would inherit it. The message names the file.
 
 ## Limits
 
