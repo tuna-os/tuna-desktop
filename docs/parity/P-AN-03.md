@@ -46,4 +46,4 @@ attached dialogs hide and restore with their parent while keeping their own mini
 the native pixel proof (`scripts/tuna-minimize-ci-proof`, LTR and RTL) runs in CI ([qualification](../window-minimize-qualification.md));
 on the installed Marlin image (V-MINIMIZE-ANIMATION, marlin-vm lifecycle) a GTK window's Super+H with the dash hidden runs the minimize over observed frames with a partial fade to the leading corner, not the dash icon published earlier, and its own minimize request with the overview open (its dash on screen) minimizes it at once with no frame drawn, as GNOME 51 animates nothing while the overview is open (windowManager.js 51.1 `_shouldAnimate()`);
 Alt+Tab and its overview preview restore it over observed frames to its rectangle, read from compositor state
-In a headless Runa session: a window minimizes to its icon and is seen on the way there (S-RUNA-MOTION, `runa/motion`).
+In a headless Runa session: a minimized window is seen on its way, and goes to the corner of the screen as in GNOME, not to its own icon (S-RUNA-MOTION, `runa/motion`).

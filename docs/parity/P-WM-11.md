@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Deviation: a "not responding" dialog on its way out goes at once, without the rest of its 150 ms exit animation, when its window goes (after Force Quit) or when the dialog shows again for that window; owner: compositor and shell
+**Owner:** Deviation: a "not responding" dialog on its way out goes at once, without the rest of its 150 ms exit animation, when its window goes (after Force Quit) or when the dialog shows again for that window; owner: compositor and shell. Gap in Runa: its dialog stays above a window that covers the hung one, and Escape and Enter do nothing before a click on it; owner: shell
 
 **Tests:**
 
@@ -31,6 +31,9 @@
 - proof:CLOSE-DIALOG-SCALE-IN
 - proof:CLOSE-DIALOG-SCALE-OUT
 - proof:V-CLOSE-DIALOG
+- runa:each_window_that_does_not_answer_has_its_own_dialog
+- runa:the_dialog_over_a_stuck_window_keeps_its_own_buttons
+- proof:S-RUNA-WINDOWS
 
 **Evidence:**
 
@@ -64,3 +67,5 @@ After Force Quit: the dialog is a layer surface that the compositor draws only a
 Shown again: the compositor takes one dialog per window, so the shell removes the leaving one when it shows the new one.
 The difference is at most the 150 ms exit animation, neither the answer nor input is affected, and no follow-up is planned.
 ([#1035](https://github.com/tuna-os/tuna-desktop/issues/1035))
+In a headless Runa session: a window that answers is never asked about, one held by SIGSTOP is, a click on Wait leaves the app running and the question comes back, and a click on Force Quit ends the app, its window and the question (S-RUNA-WINDOWS, `runa/windows`).
+Runa's dialog does not name its window to the compositor (`close_dialog_namespace`), so what is said above of stacking, moving and keyboard focus holds for the GTK shell only.

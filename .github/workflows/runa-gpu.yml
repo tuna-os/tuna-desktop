@@ -183,6 +183,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/checked session-report notices runa/notices bin bin/runa-tuna
+      - name: The menu of a window, Alt+Tab's pictures, and one that hangs
+        if: '!cancelled()'
+        env: *programs
+        run: runa/checked session-report windows runa/windows bin bin/runa-tuna
       - name: Extensions
         if: '!cancelled()'
         env: *programs
