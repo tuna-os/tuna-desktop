@@ -816,9 +816,11 @@ fn spawn(
     apply_launch_directory(&mut command);
     let software_gl = std::env::var_os(gl::SOFTWARE_GL_ENV).is_some_and(|value| value == "1");
     let chosen = std::env::var_os(gl::GDK_DISABLE_ENV).is_some();
-    if let Some(off) = gl::app_gdk_disable(app_id, software_gl, chosen) {
-        command.env(gl::GDK_DISABLE_ENV, off);
-    }
+    command.envs(
+        gl::app_environment(app_id, software_gl, chosen)
+            .iter()
+            .copied(),
+    );
     let child = command
         .args(args)
         .envs(environment.iter().map(|(k, v)| (k, v)))

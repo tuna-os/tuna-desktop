@@ -112,10 +112,12 @@ Stack trace of thread 47210:            ← main thread, waiting on the rasteriz
 ## Tuna's handling
 
 When OpenGL is software, the shell starts Snapshot, and no other application,
-with `GDK_DISABLE=gl,vulkan` (`crates/shell-control-schema/src/gl.rs`
-`app_gdk_disable`), unless `GDK_DISABLE` is already set. GTK then maps each
-camera frame itself and draws with cairo, and nothing is imported into
-llvmpipe. Relaunching was not enough: in run 52735604201 (Mesa 26.3.3) four
+with `GDK_DISABLE=gl` and `GSK_RENDERER=vulkan`
+(`crates/shell-control-schema/src/gl.rs` `app_environment`), unless
+`GDK_DISABLE` is already set. GTK then maps each camera frame itself, and
+nothing is imported into llvmpipe. lavapipe draws it; with cairo Camera
+lagged so much in run 52779885230 that one reading of its accessibility tree
+took 4 to 5 s. Relaunching was not enough: in run 52735604201 (Mesa 26.3.3) four
 of the leg's camera starts crashed, two of them in one step.
 
 `GDK_DISABLE=dmabuf` does not work: `gtk4paintablesink` 0.15.4 still builds
