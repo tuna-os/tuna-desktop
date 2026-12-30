@@ -635,6 +635,14 @@ fn run(
             }
         }
     });
+    crate::switcher::watch_layers({
+        let core = core.clone();
+        move |on| {
+            if let Some(control) = core.borrow_mut().control.as_mut() {
+                control.set_switcher_floating_separately(on);
+            }
+        }
+    });
     let names = core.borrow().strip.as_ref().map(|s| s.names.clone());
     crate::background::watch(names);
     start_programs(&core);

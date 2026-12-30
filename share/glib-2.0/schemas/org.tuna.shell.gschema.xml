@@ -194,6 +194,16 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
+    <key name="switcher-floating-separately" type="b">
+      <default>false</default>
+      <summary>List floating windows apart in the switcher</summary>
+      <description>
+        In scroll mode, Alt+Tab and the window switcher list the windows of
+        the focused window's layer, floating or strip, before those of the
+        other layer. Each keeps its most recent order. Off, the list is by
+        recency alone.
+      </description>
+    </key>
     <key name="show-bar-indicators" type="b">
       <default>false</default>
       <summary>Show the new-window position and focus mode in the top bar</summary>

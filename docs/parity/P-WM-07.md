@@ -335,6 +335,15 @@
 - proof:V-STRIP-EDGE-STATIONARY
 - proof:V-STRIP-COLUMN-CHORDS
 - proof:G-SCROLL-FLOAT-HIDE
+- proof:G-SCROLL-FLOAT-SWITCHER
+- cargo:floating_windows_reports_the_floating_layer_and_its_dialogs
+- cargo:floating_windows_round_trip_and_their_count_is_bounded
+- cargo:floating_windows_stay_in_recency_order_with_the_setting_off
+- cargo:a_focused_strip_window_lists_the_strip_first
+- cargo:a_focused_floating_window_lists_the_floating_layer_first
+- cargo:apps_are_grouped_after_the_layers_are_listed
+- cargo:leaving_scroll_mode_restores_the_recency_order
+- cargo:the_order_holds_while_the_switcher_is_open
 - cargo:floating_layer_hides_and_shows_without_moving_or_restacking
 - cargo:floating_layer_with_an_empty_strip_focuses_nothing_and_comes_back
 - cargo:recent_floating_window_is_hidden_and_recalled
@@ -372,6 +381,7 @@ niri's `focus-window-or-workspace-*`, `swap-window-*` and looping focus actions 
 so are `focus-workspace-previous`, `move-column-to-workspace-previous` and `move-column-to-workspace-1` to `-9`, a number past the end meaning the last workspace, while Super+digit and Super+Above_Tab stay GNOME's (#2003; G-SCROLL-WORKSPACES binds the first and a numbered one, which no cited run has passed yet);
 `move-column-to-new-workspace-below` and `-above`, unbound too, take the whole focused column to a workspace inserted next to the active one, and do nothing for a column alone on its workspace or with a fixed workspace count (#2003; G-SCROLL-WORKSPACES binds the first, which no cited run has passed yet);
 Super+Ctrl+V, or Float and Tile in the window menu, moves the focused window between the strip and a floating layer above it, where GNOME's move, resize, maximize and edge tiling apply, Super+Ctrl+Shift+V moves focus between the two, and a right click while a window is dragged with the left button switches which of them it drops in (niri `toggle-window-floating`, `switch-focus-between-floating-and-tiling`; #1668, G-SCROLL-FLOAT);
+with `org.tuna.shell.strip switcher-floating-separately` on (off by default), Runa's switchers list the focused window's layer first, floating or strip (PaperWM; #2012; G-SCROLL-FLOAT-SWITCHER, in `runa/switcher-layers`);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;

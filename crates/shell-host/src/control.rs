@@ -39,6 +39,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use tuna_shell_control::features::floating_windows::FloatingWindows;
 use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities;
 use tuna_shell_control::{
     features, framing, ActivationToken, CommandKind, CommandStatus, ErrorKind, Feature, Message,
@@ -503,6 +504,11 @@ impl ControlClient {
         resolve: impl Fn(Option<&str>, Option<&str>) -> Option<String> + 'static,
     ) {
         self.model.set_app_resolver(resolve);
+    }
+
+    /// `org.tuna.shell.strip switcher-floating-separately`.
+    pub fn set_switcher_floating_separately(&mut self, on: bool) {
+        self.model.set_switcher_floating_separately(on);
     }
 
     pub fn set_switcher_workspace_policy(&mut self, policy: crate::model::SwitcherWorkspacePolicy) {
@@ -1891,6 +1897,13 @@ impl ControlClient {
                         features::decode::<OverviewPreviewOpacities>(&body)
                             .map(|value| value.previews)
                             .unwrap_or_default();
+                } else if name == FloatingWindows::NAME {
+                    // An undecodable one leaves the order to recency.
+                    self.model.set_floating_windows(
+                        features::decode::<FloatingWindows>(&body)
+                            .map(|value| value.windows)
+                            .unwrap_or_default(),
+                    );
                 }
                 Ok(Handled::Feature { name, body })
             }
@@ -2118,6 +2131,7 @@ impl ControlClient {
         self.peer_minor = None;
         self.peer_features = None;
         self.overview_preview_opacities.clear();
+        self.model.set_floating_windows(Vec::new());
         self.features_sent = false;
         self.closed = false;
         self.auth_needs_snapshot = true;

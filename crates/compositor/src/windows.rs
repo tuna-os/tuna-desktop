@@ -119,6 +119,7 @@ use accelerators::{accelerator_matches, accelerator_mods, AdmittedGrab};
 use modifiers::{builtin_opener, is_modifier};
 pub(crate) use strip_keys::strip_keybinding_defaults;
 use strip_keys::{PressedKey, StripAction, StripKeys};
+use tuna_shell_control::features::floating_windows::{FloatingWindows, MAX_FLOATING_WINDOWS};
 use tuna_shell_control::{SwitcherAction, PANEL_HEIGHT};
 
 /// Default floating size for a newly mapped window.
@@ -2839,6 +2840,22 @@ impl WindowManager {
     /// placing `id`, instead of GNOME's: any window that was not floated.
     fn strip_rules(&self, id: u64) -> bool {
         self.mode == SessionMode::Scroll && self.strip_floated(id) != Some(true)
+    }
+
+    /// The floating layer's windows and their dialogs, for the shell's
+    /// switcher (`floating_windows`). Scratch overlays are not listed.
+    pub fn floating_windows(&self) -> FloatingWindows {
+        let mut windows: Vec<u64> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| {
+                !self.is_scratch_overlay(self.strip_anchor(*id)) && self.floats_over_strip(*id)
+            })
+            .collect();
+        windows.sort_unstable();
+        windows.truncate(MAX_FLOATING_WINDOWS);
+        FloatingWindows { windows }
     }
 
     /// Whether `id` is in scroll mode's floating layer, itself or as the
