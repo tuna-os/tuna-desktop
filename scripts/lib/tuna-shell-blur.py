@@ -663,6 +663,8 @@ def main():
     out = Path(sys.argv[1])
     meta = {step: json.loads((out / f"shell-{step}.json").read_text()) for step in STEPS}
     image = {step: Image.open(out / f"shell-{step}.png").convert("L") for step in STEPS}
+    # G-SHELL-BLUR-DASH reads the dash without Blur my Shell's component style.
+    meta["overview-style-off"] = json.loads((out / "shell-overview-style-off.json").read_text())
     log = (out / "shell-compositor.log").read_bytes()
     offset = int((out / "shell-off.offset").read_text())
     before = log[:offset].decode(errors="replace")
