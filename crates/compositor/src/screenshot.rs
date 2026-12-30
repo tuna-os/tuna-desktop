@@ -773,6 +773,16 @@ pub struct PngJob {
 }
 
 impl PngJob {
+    /// Whether the picture's file can be created, creating it empty. GNOME
+    /// opens the file before it flashes, so a screenshot that has nowhere to
+    /// go fails at once and never flashes.
+    pub fn create_file(&self) -> bool {
+        self.path
+            .parent()
+            .is_none_or(|dir| std::fs::create_dir_all(dir).is_ok())
+            && std::fs::File::create(&self.path).is_ok()
+    }
+
     fn save(self) -> bool {
         let saved = save_png(&self.path, self.width, self.height, &self.rgba).is_ok();
         if !saved {
@@ -1504,6 +1514,21 @@ mod tests {
         let saved = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(saved, vec![("good", vec![true]), ("bad", vec![false])]);
         assert!(dir.path().join("a.png").exists());
+    }
+
+    #[test]
+    fn a_picture_with_nowhere_to_go_is_known_before_the_flash() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = |path: PathBuf| PngJob {
+            path,
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        };
+        let good = job(dir.path().join("new/a.png"));
+        assert!(good.create_file());
+        assert!(!job(good.path.join("b.png")).create_file());
+        assert!(good.save(), "the empty file is written over");
     }
 
     fn pending_reply(

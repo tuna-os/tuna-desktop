@@ -2183,16 +2183,17 @@ the evidence.
   first fails to read the drive's own path).
 - To register a chosen file the portal frontend *opens* it
   ([`xdp-documents.c`](https://github.com/flatpak/xdg-desktop-portal/blob/main/desktop-portal/xdp-documents.c)).
-  So choosing an online-only file downloads it, and offline the choice fails
-  (both checked by `G-CLOUDDRIVE-MOUNT-FLATPAK`, which also looks for a file
-  left behind by the failed choice).
+  That was expected to download an online-only file, and to make the choice
+  fail offline. On CI (Ubuntu 24.04, run 52769660712) it does neither: the
+  chooser gives the file without a download, and the app's first read
+  downloads it, or fails offline. `G-CLOUDDRIVE-MOUNT-FLATPAK` accepts both,
+  and looks for a file left behind by the failed try.
   For a new file it opens the folder, which downloads nothing. During a long
   download, `G-CLOUDDRIVE-MOUNT-FLATPAK-LIVE` holds the `GET` of `slow.txt` on
-  the mock server, and records in `steps.json` whether the chooser's dialog
-  has closed or still waits while the download is held. It requires that after
-  the release the chooser gives the file with its content, and that no `.xdp-*`
-  file is left or sent. Which of the two the dialog does is the recorded
-  result of the first CI run, not a statement here.
+  the mock server, and records in `steps.json` whether the chooser waits for
+  the download (`chooser_downloads`). If it does not, the app's read of the
+  file starts the download. It requires that after the release the app reads
+  the file with its content, and that no `.xdp-*` file is left or sent.
 - The portal checks that the descriptor and the path are the same inode
   ([`validate_fd`](https://github.com/flatpak/xdg-desktop-portal/blob/main/document-portal/document-portal.c)),
   which the numbers of the catalogue provide.

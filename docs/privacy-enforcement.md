@@ -82,7 +82,17 @@ configuration maps Lockdown here gets identical denial without
 GNOME's backend installed. A fail-closed Access dialog
 (response 1, cancelled) rides the same object so Camera exports;
 a prompting UI stays with the desktop backend. Bus-originated
-property sets persist back to GSettings on the next poll.
+property sets persist back to GSettings on the next poll. This paragraph's
+refusing dialog and poll are the GTK application's.
+
+Runa serves the same interface from `runa/src/portal_lockdown.rs`, on
+the connection that also serves its
+[permission dialog](spec/runa/prompts.md#the-accounts-portals-question)
+instead of the refusing object. Anybody may read the properties, but only
+the current owner of `org.freedesktop.portal.Desktop` may set one: that
+connection also owns names that sandboxed apps may talk to. A set is
+written at once; one from another caller, or one that the settings
+refuse, is an error.
 
 The GTK publisher runs on a worker with its own GLib context, reads persisted
 policy before acquiring the backend name, and refreshes every 100 ms. Arch,
@@ -159,6 +169,9 @@ Committed tests (all in-repo, `cargo test -p tuna-shell-host
   which drives the real `xdg-desktop-portal` daemon: allowed
   (past the gate), disabled (exact `NOT_ALLOWED` denial), restored
   (past the gate again). Skips without the daemon or `dbus-daemon`.
+- Runa's `portal_lockdown::tests::*`: the switches read before the
+  name is taken, sets written and followed, sets refused to anyone but
+  the portal frontend, and name contention.
 - `audio_state::tests::privacy_scan_*`: JSON fixtures for
   mute-required sets, camera/linked-stream destroy,
   screen-share/unlinked exclusion, and unknown-mixer distrust.

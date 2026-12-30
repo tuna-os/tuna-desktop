@@ -435,7 +435,7 @@ history, there is a warning a minute before, and then the session locks and
 GNOME Settings has these switches under Privacy; neither GNOME 51 nor the GTK shell has them in quick
 settings, and Runa doesn't either. The bar shows what uses a microphone or a camera. When one is
 switched off, Runa does what the GTK shell does, with its files (`privacy.rs`, `privacy_enforcer.rs`,
-`privacy_portal.rs`; [the rules](../../privacy-enforcement.md)): it tells portals, and it mutes
+`runa/src/portal_lockdown.rs` for the portals; [the rules](../../privacy-enforcement.md)): it tells portals, and it mutes
 microphones or sound outputs and mutes them again when a program turns them on. Turning the switch back
 unmutes only what it had muted.
 

@@ -6,7 +6,7 @@
 | Arch Linux package (TunaOS Marlin) | `packaging/arch/PKGBUILD` | CI `arch-package` job |
 | AUR recipe `tuna-desktop-git` (not published yet) | `scripts/tuna-aur-recipe OUTDIR`, which derives it from `packaging/arch/PKGBUILD` | CI `aur-package` job, which builds it with `makepkg` and runs the nested smoke proof on the installed package (#1365) |
 | Fedora COPR package (not published yet) | `packaging/copr/tuna-desktop.spec`; `.copr/Makefile` has COPR's `srpm` target, where `scripts/tuna-copr-srpm OUTDIR` writes the release tag's version into the source RPM's spec | CI `fedora-package` job, which builds the source RPM through that Makefile, rebuilds it and runs the nested smoke proof on the installed package (#1365) |
-| Nix flake (`nix run .#nested`) | `flake.nix`, `flake.lock` | CI `nix-package` job, which runs the nested smoke proof on it |
+| Nix flake (`nix run .#nested`) | `flake.nix`, `flake.lock` | CI `nix-package` job, which runs the nested smoke proof and `runa/nix` on it |
 | Marlin preview image | `packaging/marlin/Containerfile` | CI `marlin-image` job (main) |
 
 All three stamp the version from the git tag, and every binary's
