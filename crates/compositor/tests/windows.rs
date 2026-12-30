@@ -22723,6 +22723,27 @@ fn map_dialog_of(
     (id, (surface, xdg, top, dialog))
 }
 
+/// `floating_windows` (#2012): the floating layer's windows and their
+/// dialogs, and nothing outside scroll mode.
+#[test]
+fn floating_windows_reports_the_floating_layer_and_its_dialogs() {
+    let mut f = two_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    assert!(f.manager.floating_windows().windows.is_empty());
+    let (dialog, _objects) = map_dialog_of(&mut f, id_b, false);
+    assert!(
+        f.manager.floating_windows().windows.is_empty(),
+        "in the strip"
+    );
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, id_b));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.floating_windows().windows, [id_b, dialog]);
+    assert!(!f.manager.floating_windows().windows.contains(&id_a));
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert!(f.manager.floating_windows().windows.is_empty());
+}
+
 /// Mosaic (#1722): a stashed window's dialog is hidden with it, takes no
 /// input and brings the window forward when focus reaches it.
 #[test]
