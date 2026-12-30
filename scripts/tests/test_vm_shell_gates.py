@@ -4494,7 +4494,7 @@ class StatusClick(unittest.TestCase):
     def test_the_lane_runs_it_after_the_tour_and_defaults_it(self):
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         # media_volume_ok reads the boot's first five volume changes: the tour's.
-        self.assertLess(lane.index("tour_info = run_tour("), lane.index("run_status_click("))
+        self.assertLess(lane.index("tour_info = timed_tour("), lane.index("run_status_click("))
         self.assertIn("run_lifecycle(qmp, agent, out, serial_path, record,", lane[lane.index("run_status_click("):])
         self.assertIn("results.setdefault(STATUS_CLICK_GATE", lane)
 

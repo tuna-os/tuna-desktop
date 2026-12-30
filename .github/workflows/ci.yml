@@ -614,6 +614,8 @@ jobs:
       # The runner of ci.yml jobs on Pipelines-as-Code (.tekton/).
       - run: python3 scripts/tests/test_ci_pac_job.py
       - run: python3 scripts/tests/test_vm_guest_agent_deadline.py
+      # boot-times.json: the lifecycle leg's per-boot and tour wall times (#3725).
+      - run: python3 scripts/tests/test_vm_boot_times.py
       # The native Core-app host driver and guest observers (#1004). The
       # desktop and media payload tests need the system PIL and PyYAML.
       - run: /usr/bin/python3 scripts/tests/test_core_apps_desktop.py
