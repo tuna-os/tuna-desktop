@@ -14,11 +14,10 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tuna_dictation::backend::{self, Target};
 use tuna_dictation::config::Config;
 use tuna_dictation::control;
+use tuna_dictation::endpoint::{self, Endpoint};
 use tuna_dictation::feedback;
-use tuna_dictation::local;
 use tuna_dictation::recorder::Recording;
 use tuna_dictation::state::{Action, Event, Machine, State};
 use tuna_dictation::transcription::Request;
@@ -135,7 +134,7 @@ struct Engine {
     machine: Machine,
     registrations: Vec<gio::RegistrationId>,
     recording: Option<Recording>,
-    target: Option<(Target, Config)>,
+    target: Option<(Endpoint, Config)>,
     watch: Option<glib::SourceId>,
     error_generation: u64,
 }
@@ -300,7 +299,7 @@ fn show_error(engine: &Shared, message: &str) {
     });
 }
 
-/// Settle the recogniser before any audio exists, then start `pw-record`.
+/// Check the endpoint before any audio exists, then start `pw-record`.
 fn start(engine: &Shared, session: u64) -> Option<Event> {
     {
         let mut this = engine.borrow_mut();
@@ -308,27 +307,15 @@ fn start(engine: &Shared, session: u64) -> Option<Event> {
         this.aux("", false);
     }
     let config = Config::load();
-    let target = match backend::choose(
-        &config,
-        &local::data_dirs(),
-        local::session_locale().as_deref(),
-    ) {
-        Ok(target) => target,
-        Err(refusal) => return Some(Event::RecorderFailed(session, refusal)),
+    let endpoint = match endpoint::resolve(&config.endpoint, config.allow_remote) {
+        Ok(endpoint) => endpoint,
+        Err(refusal) => return Some(Event::RecorderFailed(session, refusal.to_string())),
     };
     let recording = match Recording::start() {
         Ok(recording) => recording,
         Err(e) => return Some(Event::RecorderFailed(session, e.to_string())),
     };
-    match &target {
-        Target::Builtin(files) => debug(format!(
-            "recording session {session} for {}",
-            files.asr.display()
-        )),
-        Target::Server(endpoint) => {
-            debug(format!("recording session {session} for {}", endpoint.url));
-        }
-    }
+    debug(format!("recording session {session} for {}", endpoint.url));
     let started = Instant::now();
     let weak = Rc::downgrade(engine);
     let watch = glib::timeout_add_local(WATCH_INTERVAL, move || {
@@ -362,12 +349,12 @@ fn start(engine: &Shared, session: u64) -> Option<Event> {
     });
     let mut this = engine.borrow_mut();
     this.recording = Some(recording);
-    this.target = Some((target, config));
+    this.target = Some((endpoint, config));
     this.watch = Some(watch);
     None
 }
 
-/// Stop the recorder and recognise the audio, off the main loop.
+/// Stop the recorder and send the audio, off the main loop.
 fn transcribe(engine: &Shared, session: u64) {
     let (recording, target) = {
         let mut this = engine.borrow_mut();
@@ -377,25 +364,19 @@ fn transcribe(engine: &Shared, session: u64) {
     let weak = Rc::downgrade(engine);
     glib::MainContext::default().spawn_local(async move {
         let result = match (recording, target) {
-            (Some(recording), Some((target, config))) => gio::spawn_blocking(move || {
+            (Some(recording), Some((endpoint, config))) => gio::spawn_blocking(move || {
                 let audio = recording
                     .finish()
                     .map_err(|e| format!("could not read the recording: {e}"))?;
                 let Some(audio) = audio else {
                     return Ok(String::new());
                 };
-                match target {
-                    Target::Builtin(files) => local::transcribe(&files, &audio),
-                    Target::Server(endpoint) => {
-                        let request = Request {
-                            model: &config.model,
-                            language: &config.language,
-                            audio: &audio,
-                        };
-                        tuna_dictation::client::transcribe(&endpoint, &request)
-                            .map_err(|e| e.to_string())
-                    }
-                }
+                let request = Request {
+                    model: &config.model,
+                    language: &config.language,
+                    audio: &audio,
+                };
+                tuna_dictation::client::transcribe(&endpoint, &request).map_err(|e| e.to_string())
             })
             .await
             .unwrap_or_else(|_| Err("the transcription thread panicked".into())),

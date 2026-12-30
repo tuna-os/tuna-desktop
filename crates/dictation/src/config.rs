@@ -11,15 +11,10 @@ pub const DEFAULT_MODEL: &str = "whisper-1";
 pub struct Config {
     /// Dictation answers the shells' dictation key. Off by default.
     pub enabled: bool,
-    /// `auto`, `builtin` or `server` ([`crate::backend`]).
-    pub engine: String,
-    /// The person set `endpoint` or `model`: they run a server.
-    pub server_set: bool,
     /// The OpenAI-compatible base URL (`…/v1`).
     pub endpoint: String,
     pub model: String,
-    /// Empty: the server detects the language; the built-in recogniser
-    /// takes the session's.
+    /// Empty: the server detects the language.
     pub language: String,
     /// Audio may leave this computer. Off by default.
     pub allow_remote: bool,
@@ -29,8 +24,6 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             enabled: false,
-            engine: crate::backend::AUTO.into(),
-            server_set: false,
             endpoint: DEFAULT_ENDPOINT.into(),
             model: DEFAULT_MODEL.into(),
             language: String::new(),
@@ -58,10 +51,6 @@ impl Config {
         };
         Self {
             enabled: schema.has_key("enabled") && settings.boolean("enabled"),
-            engine: string("engine", crate::backend::AUTO),
-            server_set: ["endpoint", "model"]
-                .iter()
-                .any(|key| schema.has_key(key) && settings.user_value(key).is_some()),
             endpoint: string("endpoint", DEFAULT_ENDPOINT),
             model: string("model", DEFAULT_MODEL),
             language: string("language", ""),
@@ -88,13 +77,6 @@ mod tests {
         assert!(xml.contains(&format!("id=\"{SCHEMA}\"")));
         assert!(xml.contains(&format!("<default>'{DEFAULT_ENDPOINT}'</default>")));
         assert!(xml.contains(&format!("<default>'{DEFAULT_MODEL}'</default>")));
-        for engine in [
-            crate::backend::AUTO,
-            crate::backend::BUILTIN,
-            crate::backend::SERVER,
-        ] {
-            assert!(xml.contains(&format!("<choice value='{engine}'/>")));
-        }
         let remote = xml.split("name=\"allow-remote\"").nth(1).unwrap();
         assert!(remote.trim_start().starts_with("type=\"b\""));
         assert!(remote.contains("<default>false</default>"));

@@ -26,16 +26,10 @@
 #                        text and hands the input source back; with no focused field it
 #                        changes nothing.
 #   G-DICTATION-LISTED   The component lists "Dictation (Tuna)".
-#   G-DICTATION-BUILTIN  With no server set up and the model installed
-#                        (scripts/tuna-dictation-model), the built-in
-#                        recogniser types what a recording of synthetic speech
-#                        (scripts/lib/tuna-dictation-speech.wav) says, and no
-#                        server is asked.
 #
-# No microphone or PipeWire is used: the stub stands in for pw-record. The
-# model is downloaded, unless TUNA_DICTATION_MODEL_SRC holds it already.
+# No microphone or PipeWire is used: the stub stands in for pw-record.
 # Needs: ibus-daemon, python3 with gi IBus 1.0, dbus-daemon,
-# glib-compile-schemas, curl.
+# glib-compile-schemas.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -64,12 +58,8 @@ cp /usr/share/ibus/component/simple.xml "$work/components/"
 cp "$root/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml" "$work/schemas/"
 glib-compile-schemas --strict "$work/schemas"
 
-# The model, in this run's own data directory.
-"$root/scripts/tuna-dictation-model" "$work/data/tuna-dictation/models"
-
 # The stub recorder: pw-record's arguments, a 16 kHz mono s16 WAV, and a
-# complete file on SIGINT. Each start is logged for the proof. While
-# $TUNA_DICTATION_PROOF_SPEECH exists, that file is the recording.
+# complete file on SIGINT. Each start is logged for the proof.
 cat >"$work/bin/pw-record" <<'EOF'
 #!/usr/bin/env python3
 import signal, struct, sys, time, os
@@ -79,13 +69,6 @@ with open(log, "a") as f:
 path = sys.argv[-1]
 samples = b"\x01\x00" * 1600
 def finish(*_):
-    speech = os.environ["TUNA_DICTATION_PROOF_SPEECH"]
-    if os.path.exists(speech):
-        with open(speech, "rb") as source, open(path, "wb") as out:
-            out.write(source.read())
-        with open(log, "a") as f:
-            f.write("stopped\n")
-        sys.exit(0)
     with open(path, "wb") as out:
         out.write(b"RIFF" + struct.pack("<I", 36 + len(samples)) + b"WAVEfmt ")
         out.write(struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16))
@@ -101,9 +84,7 @@ EOF
 chmod +x "$work/bin/pw-record"
 
 export HOME=$work/home XDG_CACHE_HOME=$work/cache XDG_CONFIG_HOME=$work/config
-export XDG_RUNTIME_DIR=$work/runtime XDG_DATA_HOME=$work/data
-export TUNA_DICTATION_PROOF_SPEECH=$work/speech.wav
-export TUNA_DICTATION_PROOF_FIXTURE=$root/scripts/lib/tuna-dictation-speech.wav
+export XDG_RUNTIME_DIR=$work/runtime
 export IBUS_COMPONENT_PATH=$work/components
 export GSETTINGS_SCHEMA_DIR=$work/schemas GSETTINGS_BACKEND=keyfile
 export PATH=$work/bin:$PATH

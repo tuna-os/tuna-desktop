@@ -65,9 +65,6 @@ for path in \
     usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
     usr/share/ibus/component/tuna-dictation.xml \
     usr/libexec/tuna-dictation-engine \
-    usr/share/tuna-dictation/models/en-es-it-pt.tzf \
-    usr/share/tuna-dictation/models/silero_vad.onnx \
-    usr/share/tuna-dictation/models/NOTICE \
     usr/libexec/tuna-geoclue-agent-policy \
     usr/share/nautilus-python/extensions/tuna-tailscale.py \
     usr/share/nautilus-python/extensions/tuna-clouddrive.py \

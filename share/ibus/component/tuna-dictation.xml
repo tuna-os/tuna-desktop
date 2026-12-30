@@ -4,7 +4,7 @@
      input source and switches to it. -->
 <component>
     <name>org.freedesktop.IBus.TunaDictation</name>
-    <description>Dictation: speech to text on this computer</description>
+    <description>Dictation: speech to text through a local transcription server</description>
     <exec>/usr/libexec/tuna-dictation-engine --ibus</exec>
     <version>0.1.0</version>
     <author>Tuna Desktop contributors</author>
