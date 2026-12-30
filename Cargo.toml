@@ -16,6 +16,7 @@ members = [
     "crates/crash-agent",
     "crates/extension",
     "crates/extension-ports",
+    "crates/extensions-app",
     "crates/gdm",
     "crates/greeter",
     "crates/identityd",

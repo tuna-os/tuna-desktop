@@ -44,7 +44,7 @@ No marketplace code starts until both have landed. One has:
 2. **The Extensions & Tweaks panel,
    [#1573](https://github.com/tuna-os/tuna-desktop/issues/1573): met.** It
    was completed on 2026-12-20. `tuna-extensions`
-   (`crates/shell-gtk/src/extensions_app.rs`) lists, configures and enables
+   (`crates/extensions-app/src/main.rs`) lists, configures and enables
    extensions and revokes their capabilities. The marketplace is a page of
    that window, not a second app, and shares its list of capabilities,
    faults and logs.

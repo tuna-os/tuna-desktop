@@ -324,7 +324,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0010](adr/0010-same-uid-trusted-identity.md) — trusted shell, lock and
   portal identity under one UID. Accepted for v1.
 - [0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) — lock/auth and
-  capture grant lifecycle. Proposed.
+  capture grant lifecycle. Accepted for v1.
 - [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
   panel applet contract. Proposed.
 - [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off

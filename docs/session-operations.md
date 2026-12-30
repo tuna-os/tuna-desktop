@@ -286,7 +286,7 @@ scripts/tuna-hot-patch compositor           # warns that logout/re-login is requ
 ```
 
 It selects among `compositor` (`tuna-compositor` and `tuna-session`), `shell-gtk`
-(`tuna-shell-gtk` and `tuna-extensions`), `runa-tuna`, and `schemas` (default:
+(`tuna-shell-gtk`), `runa-tuna`, `extensions` (`tuna-extensions`), and `schemas` (default:
 `compositor`, `runa-tuna`, `schemas`), runs `bootc usr-overlay` only when `/usr`
 is read-only, runs `glib-compile-schemas /usr/share/glib-2.0/schemas` after
 installing schemas, and notes when a logout/re-login is needed because

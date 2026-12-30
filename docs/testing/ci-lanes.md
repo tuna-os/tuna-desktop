@@ -126,7 +126,8 @@ that a `core_apps_only` dispatch reports it as `core-apps-gate` and a
 `sound_gates_only` one as `sound-gates-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
-only for `select-lanes`, `check` and `ratchet`. A pull request therefore merges on
+only for `select-lanes`, `check`, `ratchet` and, in a merge group that
+touches Runa, [`runa-tests`](#runas-unit-tests-in-the-merge-group). A pull request therefore merges on
 `pr-gate` without waiting on
 the proof lanes in GitHub's hosted queue. A red `proof-lanes` still shows on
 the pull request. See [ci-runners.md](../ci-runners.md#the-required-ci-gate).
@@ -135,7 +136,7 @@ A dispatch on a pull request's head commit therefore reports its all-lanes
 verdict as a check named `ci-gate`, the same name as the pull request's
 required check from `pr-gate`. A red lane in that run can make the required
 check look red on the commit although `pr-gate` passed. To tell the two apart,
-open the check's log: `pr-gate` lists five jobs, the all-lanes job lists every
+open the check's log: `pr-gate` lists six jobs, the all-lanes job lists every
 lane. A new push gives the pull request a new head with its own `ci-gate`.
 
 ### Merge queue
@@ -147,7 +148,9 @@ runs a fixed fast battery: `scripts/ci-select-lanes` selects only
 `gtk-shell-smoke` (its `MERGE_QUEUE`), so the group runs `select-lanes` and
 that one GTK session, `check`, and `ratchet`, because two pull requests can
 exceed a budget together, plus `coverage` and `visual-capture` when the diff
-selects them ([why](#where-coverage-and-visual-capture-run)). `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
+selects them ([why](#where-coverage-and-visual-capture-run)), and
+`runa-tests` when it touches Runa
+([below](#runas-unit-tests-in-the-merge-group)). `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
 --smoke-only`: session start, the bar (`G-PANEL`, `A11Y-PANEL`), three app
 windows (`G-WINDOWS`), the overview (`G-OV-OPEN`, `G-OV-PICK`), locking
 over the bar's menus and unlocking through PAM (`G-LOCK-WITH-MENU-OPEN`)
@@ -231,6 +234,23 @@ so look at the group's `proof-lanes` or dispatch `visual-capture.yml`.
 runner minutes of pull request `ci` runs in a sample from 27 to 29 December
 2026. It has no push trigger on `main` either, so look at the group's
 `proof-lanes` or dispatch `runa-gpu.yml`.
+
+### Runa's unit tests in the merge group
+
+`runa-tests` runs all of Runa's unit tests (`cargo test --locked` in `runa/`)
+in each merge group that touches `runa/`, `crates/` or the other paths
+`scripts/ci-select-workflows` lists for `runa`. The required `ci-gate` waits
+for it, so a red test keeps the change out of `main`. A pull request runs
+none of them. The group's `runa` job runs a few on a release build, but the
+required `ci-gate` does not wait for that job. `runa.yml` runs them all too,
+but on the push to `main`, after the merge, and not when only
+`crates/shell-gtk` changed, whose rules Runa builds in.
+
+It took 2 minutes with a current build cache and 7 with an older one
+(30 December 2026), beside `check`, which takes 12 to 15 minutes in a merge
+group, so the queue does not wait longer. The build cache is the one
+`runa.yml` saves on `main`; the longer times are for a dependency change
+that main has not built yet.
 
 ## Before opening a PR
 
@@ -1210,14 +1230,16 @@ The `parity-ledger` job runs `scripts/tuna-ledger` against the test list
 from `check` and the `assertions.txt` files from the proofs. Those include
 the installed-package journey's (`tuna-deb-installed-proof`,
 `controls/assertions.txt`). Both it and `gtk-shell` run `G-LOCK-POWER-MENU`: a
-schema overlay supplies `restart-enabled` on older hosts. They also include all
-five marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
+schema overlay supplies `restart-enabled` on older hosts. They also include
+the marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),
 `marlin-vm-autotz` (V-AUTOTZ, and V-NIGHT-LIGHT-GEOCLUE: the packaged GeoClue
 daemon's fix reaching Night Light's coordinates), `native-colour` (the P-DS-03 native colour
-capture gates) and `native-explicit-sync` (V-SYNCOBJ on the second
-virtio-bound compositor). A pull request that runs `parity-ledger` adds no VM leg
+capture gates), `native-explicit-sync` (V-SYNCOBJ on the second
+virtio-bound compositor) and `marlin-vm-runa` (`runa/vm/drive`, the V-RUNA-*
+gates on the package's default shell; the other legs drive the deprecated GTK
+shell). A pull request that runs `parity-ledger` adds no VM leg
 (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
 workflow's `hotplug` H-* results are a separate workflow and not a ledger
 input. Reproduce it after running the [nested proofs](nested-proofs.md#nested-proofs):

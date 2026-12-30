@@ -7812,6 +7812,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-extensions-app"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "roxmltree",
+ "rustix 1.1.7",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "tuna-extension",
+]
+
+[[package]]
 name = "tuna-gdm"
 version = "0.1.0"
 dependencies = [
@@ -7996,7 +8012,6 @@ dependencies = [
  "roxmltree",
  "rustix 1.1.7",
  "serde_json",
- "signal-hook",
  "svgtypes",
  "tempfile",
  "tuna-agent",

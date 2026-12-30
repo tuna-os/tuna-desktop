@@ -47,6 +47,7 @@
 - cargo:app_menu::tests::separators_never_lead_trail_or_double
 - cargo:switcheroo::tests::the_discrete_card_that_is_not_the_default_wins
 - cargo:switcheroo::tests::a_default_discrete_card_beats_a_non_default_integrated_one
+- proof:V-RUNA-APP-GRID
 
 **Evidence:**
 
@@ -62,3 +63,4 @@ all instant with animations off, fades only under Reduced Motion (where the grid
 The app-icon menu (appMenu.js, opened as appDisplay.js `AppIcon.popupMenu` does, on grid, dash and search-result icons: `app_menu.rs`) lists in GNOME's order and under GNOME's conditions the app's open windows under "Open Windows", New Window (unless its desktop file has a `new-window` action), the desktop actions, the launch on the discrete (or integrated) GPU for a stopped app only while switcheroo-control reports two (`switcheroo.rs`), Pin to Dash / Unpin, App Details (only with GNOME Software installed) and Quit for a running app;
 every row works (G-APP-MENU) and Escape closes the menu alone;
 on the installed Marlin image V-APP-GRID opens the grid from Show Apps, pages thirty fixture apps, turns a page and launches an app from its tile (`scripts/lib/vm_shell_gates.py`)
+On the installed Marlin image: Super+A opens Runa's app grid with the installed apps (V-RUNA-APP-GRID, `runa/vm/drive`).

@@ -48,6 +48,8 @@
 - cargo:client_listener::tests::a_crashed_sessions_stale_lock_and_socket_are_reused
 - cargo:compositors_without_socket_take_wayland_0_then_wayland_1
 - proof:V-WAYLAND-0
+- proof:V-RUNA-LOGIN
+- proof:V-RUNA-LOGOUT
 
 **Evidence:**
 
@@ -62,3 +64,4 @@ Owner decision 2026-11-20 ([#584](https://github.com/tuna-os/tuna-desktop/issues
 v1 does not need a physical-hardware login;
 as GNOME's, the login session listens on `wayland-0` (the first free `wayland-N`, as Mutter's `wl_display_add_socket_auto` picks it), so libwayland clients with no `WAYLAND_DISPLAY` reach it, and its shell is handed `WAYLAND_DISPLAY=wayland-0` (V-WAYLAND-0 on the source-built `marlin-vm` lane);
 before this the socket was `tuna-nested-<pid>` and projectbluefin/testsuite waiting on `/run/user/<uid>/wayland-0` failed (tuna-os/ohio run 49822005881)
+On the installed Marlin image: GDM starts Runa, the default shell, in the package's own session, and does so again after a log out (V-RUNA-LOGIN, V-RUNA-LOGOUT, `runa/vm/drive`).
