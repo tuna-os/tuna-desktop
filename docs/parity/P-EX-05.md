@@ -27,6 +27,7 @@
 - cargo:a_short_read_leaves_no_file_and_keeps_the_inbox_copy
 - cargo:streams_length_and_chunked_bodies_and_flags_short_ones
 - cargo:taildrop_notice_offers_show_in_files
+- proof:S-RUNA-EXTENSIONS
 
 **Evidence:**
 
@@ -39,3 +40,4 @@ The Quick Settings toggle and menu are unit-tested only.
 Beyond upstream, the extension brings tailnet files to the desktop (docs/extension-ports.md, "Tailnet files"): in the nested proof (G-TAILSCALE-FILES) a `dav://100.100.100.100:8080/<tailnet>/ Tailnet` bookmark sits beside the user's own in Nautilus's bookmarks while connected and leaves once Tailscale is off and once the extension is disabled.
 It also saves Taildrop files waiting in tailscaled's inbox to Downloads (`taildrop.rs`: free name, no overwrite, `.part` then link then inbox `DELETE`, one notification per batch with a Show in Files button), proved against the stand-in by G-TAILSCALE-DROP;
 GNOME's extension has no equivalent
+In a headless Runa session: Tailscale is among the system indicators with an icon for an exit node, and a choice in its menu reaches the stand-in (S-RUNA-EXTENSIONS, `runa/extensions`).

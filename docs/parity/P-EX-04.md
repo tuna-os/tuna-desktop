@@ -50,6 +50,7 @@
 - cargo:closing_the_prompt_unanswered_records_nothing
 - cargo:verdicts_are_saved_to_the_launcher_clipboard_keys
 - cargo:dbus_serves_text_only_while_the_shell_keeps_images_and_edits
+- proof:S-RUNA-DEFAULTS
 
 **Evidence:**
 
@@ -60,3 +61,4 @@ wire 0.80 `ClipboardHistory`, `PrepareEdit`, `Edit` and `ClipThumbnail`;
 wire 0.82 `ClipboardConsent` / `SetClipboardHistoryClients`;
 shell `crates/shell-gtk/src/clipboard.rs` and `clipboard_consent.rs` (Edit sub-view, 600 ms `clipboard-flash` CSS class gated by motion policy, picture thumbnails);
 `org.tuna.shell.clipboard` (off by default, Ohio turns it on).
+In a headless Runa session: Super+V lists the copies, a secret one stays masked until it is asked for, and a stranger gets none (S-RUNA-DEFAULTS, `runa/defaults`).

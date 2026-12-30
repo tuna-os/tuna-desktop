@@ -146,6 +146,9 @@
 - cargo:publishing_never_waits_on_a_wedged_bus
 - cargo:queued_publication_arrives_in_order
 - cargo:transient_only_apps_are_not_running_but_their_dialogs_stay_selectable_through_org_gnome_shell
+- proof:S-RUNA-REQUESTS
+- proof:S-RUNA-RECORDING
+- proof:S-RUNA-SCREENSHOT-REQUEST
 
 **Evidence:**
 
@@ -172,3 +175,5 @@ on the source-built Marlin image only, V-CAPTURE-LOCK checks that locking the se
 on the source-built Marlin image only, V-REMOTE-LOCK checks that locking the session ends a granted RemoteDesktop session's keyboard and pointer (two sessions, since the portal refuses `Notify*` on a session that uses EIS: the portal refuses the first one's `Notify*`, and the second one's EIS connection is disconnected and hung up), and that they stay ended after unlocking (#776)
 
 Runa Tuna answers the portal's interactive screenshots and `PickColor` with the same service (`crates/shell-gtk/src/screenshot_request.rs`), checked in a session with the installed portal by `runa/requests`. The tool has no video switch while an app waits, also when it was already open or opening for a recording (unit tests `an_apps_request_*`); `runa/screenshot-request` checks in a session that a caller other than the compositor is refused.
+In a headless Runa session: a recording has the red button in its first and last picture, and the button, the shortcut and the lock each end it with a whole file (S-RUNA-RECORDING, `runa/recording`).
+In a headless Runa session: a caller that is not the compositor is refused (S-RUNA-SCREENSHOT-REQUEST, `runa/screenshot-request`).

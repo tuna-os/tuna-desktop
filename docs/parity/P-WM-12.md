@@ -23,6 +23,7 @@
 - cargo:keyboard_moves_stop_at_the_first_crossed_edge
 - cargo:edges_covered_by_a_window_above_are_removed
 - cargo:the_top_resists_at_the_struts_bottom_not_the_screen_top
+- proof:S-RUNA-EFFECTS
 
 **Evidence:**
 
@@ -31,3 +32,4 @@ mutter 51 `place.c:1088-1100` + `window-private.h:212`;
 Tile-preview snap zones unchanged.
 `crates/compositor/src/edge_resistance.rs`, `windows.rs`.
 Nested proofs: G-AUTO-MAXIMIZE (a 1200x720 GTK window opens maximized in the 1280x768 work area, floats at its size with `auto-maximize false`), G-EDGE-RESISTANCE (a real header drag holds on the left screen edge 20 and 31 px past and goes through at 40, Alt+F7 Left steps stop on the edge, a Shift drag snaps flush)
+In a headless Runa session: a window that nearly fills the screen opens maximized, unless the setting is off (S-RUNA-EFFECTS, `runa/effects`).

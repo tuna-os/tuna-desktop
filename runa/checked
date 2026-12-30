@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Runs one of the checks here for CI: keeps what it prints, shows it, and writes down whether it
+# passed for the parity ledger, which cites it as proof:S-RUNA-NAME (docs/parity-ledger.md).
+#
+# Usage: runa/checked REPORT_DIR NAME COMMAND...
+#
+# REPORT_DIR gets NAME.log, and a line in assertions.txt. The exit status is the command's.
+set -uo pipefail
+[ $# -ge 3 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+report=$1 name=$2; shift 2
+mkdir -p "$report"
+s=0
+"$@" >"$report/$name.log" 2>&1 || s=$?
+cat "$report/$name.log"
+verdict=pass
+# A check that leaves a part out where a program is missing goes on, but proves less than it says.
+if [ "$s" != 0 ] || grep -qE '^(skipped|not checked):' "$report/$name.log"; then verdict=fail; fi
+echo "S-RUNA-${name^^} $verdict runa/$name" >>"$report/assertions.txt"
+exit "$s"

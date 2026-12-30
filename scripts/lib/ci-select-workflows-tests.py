@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,8 @@ _loader = importlib.machinery.SourceFileLoader("ci_select_workflows", str(ROOT /
 _spec = importlib.util.spec_from_loader(_loader.name, _loader)
 m = importlib.util.module_from_spec(_spec)
 _loader.exec_module(m)
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import parity_ledger  # noqa: E402
 
 
 # Called in the merge group only; no ruleset requires them
@@ -127,6 +130,10 @@ class WorkflowSync(unittest.TestCase):
             if name in QUEUED:
                 # Once per queued pull request, not on every push (#3670).
                 selected = selected.replace("'pull_request'", "'merge_group'")
+            if name == "runa":
+                # And for the ledger, which reads the S-RUNA-* results.
+                selected = (f"(({selected}) || contains(fromJSON(needs.select-lanes.outputs.lanes), "
+                            "'parity-ledger'))")
             with self.subTest(job=name):
                 self.assertEqual(job["needs"], "select-lanes")
                 # zizmor wants the self-repository syntax, as for ci-tool.
@@ -379,19 +386,57 @@ class RunaSession(unittest.TestCase):
         self.steps = load("runa-gpu.yml")["jobs"]["session"]["steps"]
 
     def test_each_check_keeps_its_output_and_fails_as_before(self):
-        checks = [step["run"] for step in self.steps
-                  if re.search(r"(runa/|runa-parity-tests)", step.get("run", ""))]
-        self.assertEqual(len(checks), 41)
+        checks = [step["run"] for step in self.steps if "runa/" in step.get("run", "")]
+        self.assertEqual(len(checks), 40)
         for run in checks:
-            with tempfile.TemporaryDirectory() as tmp:
-                # The check itself is stood in for by one that fails.
-                stubbed, count = re.subn(r"^\S.* >session-report/", 'sh -c "echo FAIL: it; exit 3" '
-                                         ">session-report/", run, flags=re.M)
-                self.assertEqual(count, 1, run)
-                done = subprocess.run(["bash", "-e", "-c", stubbed], cwd=tmp,
-                                      capture_output=True, text=True, timeout=30)
-                self.assertEqual((done.returncode, done.stdout), (3, "FAIL: it\n"), run)
-                self.assertEqual(len(list(Path(tmp, "session-report").iterdir())), 1)
+            for status, verdict in ((3, "fail"), (0, "pass")):
+                with self.subTest(run=run, status=status), tempfile.TemporaryDirectory() as tmp:
+                    # The check itself is stood in for.
+                    stubbed, count = re.subn(r"runa/checked (session-report) ([a-z-]+) (?:\S+python3 )?runa/\2 .*$",
+                                             rf"{ROOT}/runa/checked \1 \2 sh -c 'echo it >&2; exit {status}'",
+                                             run.strip(), flags=re.M)
+                    self.assertEqual(count, 1)
+                    done = subprocess.run(["bash", "-e", "-c", stubbed], cwd=tmp,
+                                          capture_output=True, text=True, timeout=30)
+                    self.assertEqual((done.returncode, done.stdout), (status, "it\n"))
+                    log, = Path(tmp, "session-report").glob("*.log")
+                    self.assertEqual(Path(tmp, "session-report/assertions.txt").read_text(),
+                                     f"S-RUNA-{log.stem.upper()} {verdict} runa/{log.stem}\n")
+
+    def test_a_check_that_left_a_part_out_is_no_proof(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run([ROOT / "runa/checked", tmp, "aids", "echo", "skipped: IBus isn't here"],
+                                  capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0)
+            self.assertEqual(Path(tmp, "assertions.txt").read_text(), "S-RUNA-AIDS fail runa/aids\n")
+
+    def test_every_session_check_the_ledger_cites_runs_and_is_read(self):
+        jobs = load("runa-gpu.yml")["jobs"]
+        recorded = {"S-RUNA-" + name.upper() for job in ("session", "speech") for step in jobs[job]["steps"]
+                    for name in re.findall(r"runa/checked \S+-report ([a-z-]+) ", step.get("run", ""))}
+        rows, errors = parity_ledger.load(ROOT / "docs/parity")
+        self.assertEqual(errors, [])
+        cited = {ref.removeprefix("proof:") for row in rows for ref in row["tests"] if ref.startswith("proof:S-RUNA-")}
+        self.assertTrue(cited)
+        self.assertEqual(cited - recorded, set())
+        ledger = load("ci.yml")["jobs"]["parity-ledger"]
+        self.assertIn("runa", ledger["needs"])
+        self.assertIn("needs.runa.result == 'success'", ledger["if"])
+        paths = {step["with"]["name"]: step["with"]["path"] for step in ledger["steps"]
+                 if "name" in step.get("with", {})}
+        command = next(step["run"] for step in ledger["steps"] if "tuna-ledger check" in step.get("run", ""))
+        for job, name in (("session", "runa-session-report"), ("speech", "runa-speech-report")):
+            self.assertIn(name, [step.get("with", {}).get("name") for step in jobs[job]["steps"]])
+            self.assertIn(f"--assertions {paths[name]}/assertions.txt ", command)
+
+    def test_a_dispatched_full_run_checks_runa_and_leaves_the_gpu_alone(self):
+        # A called workflow sees its caller's event: ci.yml's dispatch is not this file's own.
+        workflow = load("runa-gpu.yml")
+        self.assertIs(triggers(workflow)["workflow_call"]["inputs"]["called"]["default"], True)
+        for name, job in workflow["jobs"].items():
+            if name != "build":
+                self.assertEqual(job["if"], "github.event_name == 'workflow_dispatch' && !inputs.called" if name == "gpu"
+                                 else "github.event_name != 'workflow_dispatch' || inputs.called", name)
 
     def test_what_the_checks_read_the_tree_with_is_installed(self):
         installed = next(step["run"].split() for step in self.steps
@@ -417,7 +462,7 @@ class RunaSpeech(unittest.TestCase):
 
     def test_the_speech_job_runs_the_check(self):
         runs = [step.get("run", "") for step in self.steps]
-        self.assertIn("runa/speech bin bin/runa-tuna speech-report", runs)
+        self.assertIn("runa/checked speech-report speech runa/speech bin bin/runa-tuna speech-report", runs)
         self.assertEqual(self.job["needs"], "build")
         self.assertNotIn("continue-on-error", str(self.job))
 

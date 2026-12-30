@@ -44,6 +44,7 @@
 - proof:V-LOCKDOWN-SHOW-PASSWORD
 - proof:V-LOCKDOWN-USER-SWITCH
 - proof:V-LOCKDOWN
+- proof:S-RUNA-POLICY
 
 **Evidence:**
 
@@ -58,3 +59,4 @@ Suspend stays (G-LOCKDOWN-LOG-OUT, V-LOCKDOWN).
 `disable-user-switching`: hides the power menu's `Switch User…` row and the lock screen's `Log in as another user` button live (`crates/shell-gtk/src/user_switch.rs`, `crates/shell-gtk/src/lock.rs`, V-LOCKDOWN-USER-SWITCH, V-LOCKDOWN).
 `disable-application-handlers` has no GNOME 51 desktop consumer, so the shell no longer gates Settings/calendar launches on it.
 V-LOCKDOWN boots a fresh GDM session on the installed Marlin image under an administrator-locked dconf system database locking all six keys and proves `gsettings writable` is false, user writes are refused, and every refusal holds ([#1209](https://github.com/tuna-os/tuna-desktop/issues/1209))
+In a headless Runa session: the buttons to lock and to log out go and come back with the administrator's keys, and the shortcuts and other programs are refused too (S-RUNA-POLICY, `runa/policy`).

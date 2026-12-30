@@ -143,6 +143,7 @@
 - runa:the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture
 - runa:the_icon_goes_with_a_preview_that_is_off_its_slot
 - runa:a_held_preview_keeps_the_surface_over_the_previews
+- proof:S-RUNA-MOTION
 
 **Evidence:**
 

@@ -127,6 +127,8 @@
 - cargo:a_drop_is_told_when_the_grab_ends
 - cargo:leaving_is_reported_once_and_never_from_behind_the_lock
 - cargo:scroll_workspace_switch_returns_to_the_column_it_left
+- proof:S-RUNA-TOURS
+- proof:S-RUNA-SCROLLING
 
 **Evidence:**
 
