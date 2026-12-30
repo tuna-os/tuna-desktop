@@ -299,6 +299,11 @@ class PackagePolicy(unittest.TestCase):
         settings = self.stage / 'usr/share/applications/org.tunaos.Settings.desktop'
         settings.write_text('[Desktop Entry]\nType=Application\nName=Settings\nExec=tuna-settings\nIcon=org.gnome.Settings\n')
         settings.chmod(0o644)
+        # And what polkit asks for its Disk Encryption page.
+        policy = self.stage / 'usr/share/polkit-1/actions/org.tunaos.settings.disk.policy'
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text('<policyconfig/>\n')
+        policy.chmod(0o644)
         # The opt-in dictation engine (#1915) that the IBus component execs.
         engine = self.stage / 'usr/libexec/tuna-dictation-engine'
         engine.write_text('#!/bin/sh\nexit 0\n')
@@ -696,6 +701,7 @@ assert_mode 755 "$3/usr/bin/tuna-assisted"
 assert_mode 755 "$3/usr/bin/tuna-assist-app"
 assert_mode 644 "$3/usr/share/applications/org.tunaos.AssistApp.desktop"
 assert_mode 644 "$3/usr/share/applications/org.tunaos.Settings.desktop"
+assert_mode 644 "$3/usr/share/polkit-1/actions/org.tunaos.settings.disk.policy"
 for path in usr/lib/systemd/user/tuna-assisted.service usr/share/dbus-1/services/org.tunaos.Assist1.service; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
@@ -726,6 +732,7 @@ set -eu
 data=runa/.deps/rune-adwaita/apps/tuna-settings/data
 mkdir -p "$data"
 printf '%s\\n' '[Desktop Entry]' Type=Application Name=Settings Exec=tuna-settings Icon=org.gnome.Settings >"$data/org.tunaos.Settings.desktop"
+printf '<policyconfig/>\\n' >"$data/org.tunaos.settings.disk.policy"
 ''')
             setup.chmod(0o755)
             for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-extensions', 'tuna-dictation-engine'):

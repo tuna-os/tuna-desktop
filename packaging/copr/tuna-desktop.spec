@@ -158,6 +158,8 @@ install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buil
 # Without it Runa has no Settings in the app grid or quick settings, unless
 # GNOME Settings is installed. runa/setup fetched it.
 install -Dpm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop %{buildroot}%{_datadir}/applications/org.tunaos.Settings.desktop
+# What polkit asks before Settings' Disk Encryption page changes anything.
+install -Dpm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.settings.disk.policy %{buildroot}%{_datadir}/polkit-1/actions/org.tunaos.settings.disk.policy
 install -Dpm0644 share/applications/org.tuna.Extensions.desktop %{buildroot}%{_datadir}/applications/org.tuna.Extensions.desktop
 install -Dpm0644 share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg
 install -Dpm0644 share/applications/org.tuna.CloudDrive.desktop %{buildroot}%{_datadir}/applications/org.tuna.CloudDrive.desktop
@@ -230,6 +232,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-greeter.service
 %{_userunitdir}/tuna-initial-setup.service
 %{_datadir}/applications/org.tunaos.Settings.desktop
+%{_datadir}/polkit-1/actions/org.tunaos.settings.disk.policy
 %{_datadir}/applications/org.tuna.Extensions.desktop
 %{_datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg
 %{_datadir}/applications/org.tuna.CloudDrive.desktop
