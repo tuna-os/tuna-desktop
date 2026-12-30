@@ -220,6 +220,7 @@ fn schemas(folder: &Path) -> std::path::PathBuf {
 /// nothing the list itself names is written.
 fn gnome_extensions_turn_on_tunas(list: &Path) {
     let text = r#"{"format": "org.tunaos.TransferList", "version": 1,
+      "apps": [{"id": "io.github.maniacx.BudsLink", "remote": "far-away", "branch": "stable"}],
       "extensions": ["ubuntu-dock@ubuntu.com", "ubuntu-appindicators@ubuntu.com",
         "caffeine@patapon.info", "gsconnect@andyholmes.github.io", "ding@rastersoft.com",
         "valent@andyholmes.ca", "BudsLink-Companion@maniacx.github.com",
@@ -262,9 +263,18 @@ fn gnome_extensions_turn_on_tunas(list: &Path) {
     assert_eq!(result(&results, "Caffeine"), "You left this out");
     // Not ticked by us, so not turned on.
     assert_eq!(result(&results, "Tailscale"), "You left this out");
+    // The list's own source for it is missing, so ours is still offered.
+    let budslink: Vec<&str> = results
+        .iter()
+        .filter(|(title, _)| title == "io.github.maniacx.BudsLink")
+        .map(|(_, result)| result.as_str())
+        .collect();
     assert_eq!(
-        result(&results, "io.github.maniacx.BudsLink"),
-        "You left this out"
+        budslink,
+        [
+            "You left this out",
+            "Not available: this computer has no app source named far-away"
+        ]
     );
     assert!(
         !list.with_file_name("bin").join("log").exists(),

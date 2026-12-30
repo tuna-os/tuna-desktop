@@ -393,7 +393,13 @@ impl View {
             "This computer doesn't have their app source.",
         );
         let (mut any_app, mut any_missing) = (false, false);
-        let named: Vec<String> = list.apps.iter().map(|app| app.id().to_owned()).collect();
+        // Apps the list names that can be had from here, or already are.
+        let named: Vec<String> = list
+            .apps
+            .iter()
+            .filter(|app| flatpaks.has(app) || flatpaks.scope(app).is_some())
+            .map(|app| app.id().to_owned())
+            .collect();
         for app in list.apps {
             let from = format!("From {}, version {}", app.remote(), app.branch());
             if flatpaks.has(&app) {
