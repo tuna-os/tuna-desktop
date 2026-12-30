@@ -401,6 +401,7 @@ fn pin_mmap_threshold() {
 
 fn main() {
     pin_mmap_threshold();
+    guard::command_line();
     tuna_shell_agents::set_program(NAME);
     words::start();
     guard::start();

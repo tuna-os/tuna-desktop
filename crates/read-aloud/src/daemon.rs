@@ -13,6 +13,7 @@ use crate::{BUS_NAME, INTERFACE, OBJECT_PATH};
 const NODE_XML: &str = r#"<node><interface name="org.tuna.ReadAloud">
   <method name="Do"><arg type="s" direction="in" name="command"/></method>
   <method name="Speak"><arg type="s" direction="in" name="text"/></method>
+  <method name="ListVoices"><arg type="a(sss)" direction="out" name="voices"/></method>
   <signal name="Changed"><arg type="s" name="state"/><arg type="s" name="sentence"/><arg type="b" name="show_sentence"/></signal>
 </interface></node>"#;
 
@@ -73,6 +74,16 @@ impl Daemon {
         Preferences::read(self.settings.as_ref())
     }
 
+    fn voices_reply(&self) -> glib::Variant {
+        let voices: Vec<(String, String, String)> = self
+            .speaker
+            .voices()
+            .into_iter()
+            .map(|v| (v.provider, v.identifier, v.name))
+            .collect();
+        (voices,).to_variant()
+    }
+
     pub fn state(&self) -> State {
         self.reading.borrow().state()
     }
@@ -124,6 +135,10 @@ impl Daemon {
     pub fn begin(self: &Rc<Self>, text: &str) {
         if (self.defer_to_orca)() {
             eprintln!("tuna-read-aloud: Orca is running, leaving the speech to it");
+            return;
+        }
+        if !self.speaker.can_speak() {
+            eprintln!("tuna-read-aloud: no Spiel voices are installed");
             return;
         }
         let step = self.reading.borrow_mut().begin(text);
@@ -228,6 +243,10 @@ impl Daemon {
                 let registered = connection
                     .register_object(OBJECT_PATH, &interface)
                     .method_call(move |_, _, _, _, method, params, invocation| {
+                        if method == "ListVoices" {
+                            invocation.return_value(Some(&daemon.voices_reply()));
+                            return;
+                        }
                         let argument = params.child_value(0).str().unwrap_or_default().to_owned();
                         match method {
                             "Do" => match Command::parse(&argument) {
@@ -261,11 +280,16 @@ mod tests {
         said: RefCell<Vec<String>>,
         cancels: Cell<u32>,
         paused: Cell<bool>,
+        installed: Vec<Voice>,
+        mute: bool,
     }
 
     impl Speaker for Rc<Fake> {
         fn voices(&self) -> Vec<Voice> {
-            Vec::new()
+            self.installed.clone()
+        }
+        fn can_speak(&self) -> bool {
+            !self.mute
         }
         fn speak(&self, utterance: &Utterance) {
             self.said.borrow_mut().push(utterance.text.clone());
@@ -330,5 +354,40 @@ mod tests {
         let (daemon, fake) = daemon(false);
         daemon.speak_notification("New mail");
         assert!(fake.said.borrow().is_empty());
+    }
+
+    #[test]
+    fn list_voices_replies_with_provider_identifier_and_name() {
+        let fake = Rc::new(Fake {
+            installed: vec![Voice {
+                provider: "ai.piper.Speech.Provider".into(),
+                name: "ljspeech".into(),
+                identifier: "en_US-ljspeech-high".into(),
+            }],
+            ..Fake::default()
+        });
+        let daemon = Daemon::new(None, Rc::new(fake), Box::new(|| false));
+        let reply = daemon.voices_reply();
+        assert_eq!(reply.type_().as_str(), "(a(sss))");
+        assert_eq!(
+            reply.child_value(0).get::<Vec<(String, String, String)>>(),
+            Some(vec![(
+                "ai.piper.Speech.Provider".into(),
+                "en_US-ljspeech-high".into(),
+                "ljspeech".into()
+            )])
+        );
+    }
+
+    #[test]
+    fn a_speaker_without_voices_starts_no_reading() {
+        let fake = Rc::new(Fake {
+            mute: true,
+            ..Fake::default()
+        });
+        let daemon = Daemon::new(None, Rc::new(fake.clone()), Box::new(|| false));
+        daemon.begin("One.");
+        assert!(fake.said.borrow().is_empty());
+        assert_eq!(daemon.state(), State::Idle);
     }
 }
