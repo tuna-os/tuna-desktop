@@ -4796,14 +4796,6 @@ mod tests {
     #[test]
     fn a_refresh_before_the_recording_starts_keeps_the_webcam_bubble() {
         let _one = crate::test_dispatch_guard();
-        let context = glib::MainContext::default();
-        // `begin` sets a timer there; other tests may hold it for a moment.
-        let _held = loop {
-            match context.acquire() {
-                Ok(held) => break held,
-                Err(_) => std::thread::yield_now(),
-            }
-        };
         let recording = Recording::new(Rc::new(|_, _| {}), || {}, |_| {});
         let mut session = Session::default();
         let asked = SessionWebcam {

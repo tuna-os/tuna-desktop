@@ -396,11 +396,34 @@ use tuna_shell_control::gsettings::settings;
 const NAME: &str = "runa-tuna";
 const TOOLKIT: &str = "Rune";
 
-/// Only one test at a time may use GLib's main context.
+/// Only one test at a time may use GLib's main context. It is this thread's until the guard is
+/// dropped; a test without a guard may still have it for a moment.
 #[cfg(test)]
 fn test_dispatch_guard() -> impl Drop {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ONE.lock().unwrap_or_else(|e| e.into_inner())
+    use std::sync::{Mutex, MutexGuard};
+
+    /// Gives the context back before the next test may start.
+    struct Guard(
+        Option<glib::MainContextAcquireGuard<'static>>,
+        #[expect(dead_code)] MutexGuard<'static, ()>,
+    );
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0 = None;
+        }
+    }
+
+    static ONE: Mutex<()> = Mutex::new(());
+    let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let context: &'static glib::MainContext = Box::leak(Box::new(glib::MainContext::default()));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match context.acquire() {
+            Ok(owner) => return Guard(Some(owner), one),
+            Err(e) => assert!(std::time::Instant::now() < end, "{e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 fn main() {
