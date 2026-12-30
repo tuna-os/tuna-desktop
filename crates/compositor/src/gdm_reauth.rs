@@ -70,9 +70,16 @@ pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
 /// GDM's service for SSSD's mechanisms, which the lock's web login, passkey
 /// and SSSD smart card run.
 pub const WEB_LOGIN_SERVICE: &str = tuna_gdm::sssd::SERVICE;
-/// Bound on each D-Bus step: opening the channel, beginning, answering,
-/// cancelling.
+/// Bound on GDM's reply to a `Cancel`, on its `Reset` after it, and on each
+/// question to logind.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// The longest one step of an attempt waits for GDM: opening the channel,
+/// beginning, answering. The attempt's own deadline ([`Limit`]) may be
+/// sooner. GDM can take over 5 s to answer when memory is full, and giving
+/// up on it then loses the password that was typed.
+const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a wait for GDM looks at the attempt's cancellation.
+const CANCEL_CHECK: Duration = Duration::from_millis(50);
 /// The extensions the lock always handles.
 const EXTENSIONS: &[&str] = &[tuna_gdm::CHOICE_LIST];
 /// Those it handles while switchable authentication is on: SSSD's
@@ -81,6 +88,71 @@ const EXTENSIONS: &[&str] = &[tuna_gdm::CHOICE_LIST];
 const SWITCHABLE_EXTENSIONS: &[&str] = &[tuna_gdm::CHOICE_LIST, tuna_gdm::CUSTOM_JSON];
 /// Signals one conversation may have queued before it reads them.
 const QUEUE: usize = 64;
+
+/// How long a step may wait for GDM: until a deadline, and no longer than
+/// its attempt wants it.
+#[derive(Clone, Copy)]
+pub(crate) struct Limit<'a> {
+    cancel: Option<&'a Cancellation>,
+    deadline: Instant,
+}
+
+impl<'a> Limit<'a> {
+    /// A step of the attempt `cancel` stops, which ends at `deadline`.
+    pub(crate) fn attempt(cancel: &'a Cancellation, deadline: Instant) -> Self {
+        Self {
+            cancel: Some(cancel),
+            deadline: deadline.min(Instant::now() + STEP_TIMEOUT),
+        }
+    }
+
+    /// A step nothing cancels.
+    fn after(timeout: Duration) -> Self {
+        Self {
+            cancel: None,
+            deadline: Instant::now() + timeout,
+        }
+    }
+
+    fn is_canceled(&self) -> bool {
+        self.cancel.is_some_and(Cancellation::is_canceled)
+    }
+
+    /// The time left; `None` once it passed or the attempt was cancelled.
+    fn left(&self) -> Option<Duration> {
+        if self.is_canceled() {
+            return None;
+        }
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+    }
+}
+
+/// Why a call to GDM did not succeed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Failed {
+    /// GDM said no, or the call was never made.
+    Refused(String),
+    /// The call went out and nothing came back in time, or its attempt was
+    /// cancelled first. GDM may still act on it.
+    Unanswered,
+}
+
+impl From<&str> for Failed {
+    fn from(reason: &str) -> Self {
+        Self::Refused(reason.to_owned())
+    }
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(reason) => f.write_str(reason),
+            Self::Unanswered => f.write_str("no answer in time"),
+        }
+    }
+}
 
 /// Where the attempt runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,7 +498,7 @@ impl Dispatcher {
                 })
                 .ok()?;
             receive
-                .recv_timeout(CALL_TIMEOUT)
+                .recv_timeout(STEP_TIMEOUT)
                 .ok()
                 .map(|context| Dispatcher { context })
         });
@@ -434,12 +506,14 @@ impl Dispatcher {
     }
 
     /// Run a future on the GLib thread and wait for its result, both
-    /// bounded by `timeout`; `None` when it did not finish in time.
-    fn run<T, F>(&self, timeout: Duration, make: impl FnOnce() -> F + Send + 'static) -> Option<T>
+    /// bounded by `limit`; `None` when it did not finish in time. A result
+    /// that comes later is dropped.
+    fn run<T, F>(&self, limit: Limit, make: impl FnOnce() -> F + Send + 'static) -> Option<T>
     where
         T: Send + 'static,
         F: Future<Output = T> + 'static,
     {
+        let timeout = limit.left()?;
         let (send, receive) = mpsc::sync_channel(1);
         let context = self.context.clone();
         self.context.invoke(move || {
@@ -449,9 +523,14 @@ impl Dispatcher {
                 }
             });
         });
-        receive
-            .recv_timeout(timeout + Duration::from_millis(250))
-            .ok()
+        while let Some(left) = limit.left() {
+            match receive.recv_timeout(left.min(CANCEL_CHECK)) {
+                Ok(value) => return Some(value),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        None
     }
 }
 
@@ -567,7 +646,7 @@ impl Gate {
 
     /// Make `call` once the calls before it finished; an error, without
     /// making it, once the channel closed.
-    fn send<T>(&self, call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    fn send<T>(&self, call: impl FnOnce() -> Result<T, Failed>) -> Result<T, Failed> {
         let _turn = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         if self.is_closed() {
             return Err("the reauthentication channel closed".into());
@@ -578,16 +657,19 @@ impl Gate {
     /// Make `cancel` as [`Self::send`] makes a call; when GDM took it,
     /// hold every later call until its `Reset` (counted from before the
     /// call: the signal may come before the reply) or the channel's
-    /// close. A reset that does not come within `timeout` closes the
+    /// close. A reset that does not come within `timeout`, or a `Cancel`
+    /// GDM did not answer (its reset may come at any time), closes the
     /// channel to further calls.
-    fn cancel(&self, cancel: impl FnOnce() -> Result<(), String>, timeout: Duration) {
+    fn cancel(&self, cancel: impl FnOnce() -> Result<(), Failed>, timeout: Duration) {
         let _turn = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         if self.is_closed() {
             return;
         }
         let before = self.resets();
-        if cancel().is_err() {
-            return;
+        match cancel() {
+            Ok(()) => {}
+            Err(Failed::Refused(_)) => return,
+            Err(Failed::Unanswered) => return self.close(),
         }
         let deadline = Instant::now() + timeout;
         let mut resets = self.resets.lock().unwrap_or_else(PoisonError::into_inner);
@@ -619,15 +701,17 @@ struct Channel {
 
 impl Channel {
     /// Make `call` in its turn ([`Gate::send`]).
-    fn call(&self, call: Call) -> Result<(), String> {
-        self.gate.send(|| self.dispatch(call))
+    fn call(&self, call: Call, limit: Limit) -> Result<(), Failed> {
+        self.gate.send(|| self.dispatch(call, limit))
     }
 
-    fn dispatch(&self, call: Call) -> Result<(), String> {
+    fn dispatch(&self, call: Call, limit: Limit) -> Result<(), Failed> {
+        // Not sent once the attempt is over.
+        let timeout = limit.left().ok_or("too late to ask GDM")?;
         let connection = self.connection.clone();
         let (interface, method, args) = call.wire();
         self.dispatcher
-            .run(CALL_TIMEOUT, move || async move {
+            .run(limit, move || async move {
                 connection
                     .call_future(
                         None,
@@ -637,13 +721,19 @@ impl Channel {
                         Some(&args),
                         None,
                         gio::DBusCallFlags::NONE,
-                        CALL_TIMEOUT.as_millis() as i32,
+                        timeout.as_millis().clamp(1, i32::MAX as u128) as i32,
                     )
                     .await
                     .map(drop)
-                    .map_err(|error| error.message().to_owned())
+                    .map_err(|error| {
+                        if error.matches(gio::IOErrorEnum::TimedOut) {
+                            Failed::Unanswered
+                        } else {
+                            Failed::Refused(error.message().to_owned())
+                        }
+                    })
             })
-            .unwrap_or_else(|| Err(format!("{method} timed out")))
+            .unwrap_or(Err(Failed::Unanswered))
     }
 }
 
@@ -739,8 +829,13 @@ impl Source {
     }
 
     /// The open channel, or a newly opened one; `None` when GDM did not
-    /// open one for `user` in time.
-    fn channel(&self, dispatcher: &'static Dispatcher, user: &str) -> Option<Arc<Channel>> {
+    /// open one for `user` within `limit`.
+    fn channel(
+        &self,
+        dispatcher: &'static Dispatcher,
+        user: &str,
+        limit: Limit,
+    ) -> Option<Arc<Channel>> {
         let mut shared = self.shared.lock().ok()?;
         if let Some(channel) = shared.upgrade().filter(|channel| !channel.gate.is_closed()) {
             return Some(channel);
@@ -748,13 +843,14 @@ impl Source {
         let routes: Routes = Arc::default();
         let gate = Arc::new(Gate::new());
         let address = match self.manager.clone() {
-            None => system_channel_address(user)?,
+            None => system_channel_address(user, limit)?,
             Some(manager) => {
                 let user = user.to_owned();
+                let timeout = limit.left()?;
                 dispatcher
-                    .run(2 * CALL_TIMEOUT, move || async move {
+                    .run(limit, move || async move {
                         let manager = tuna_gdm::connect(&manager).await.ok()?;
-                        tuna_gdm::open_reauthentication_channel(&manager, &user, CALL_TIMEOUT)
+                        tuna_gdm::open_reauthentication_channel(&manager, &user, timeout)
                             .await
                             .ok()
                     })
@@ -767,7 +863,7 @@ impl Source {
         let (signal_routes, closed_routes, signal_gate, closed_gate) =
             (routes.clone(), routes.clone(), gate.clone(), gate.clone());
         let (connection, subscription) = dispatcher
-            .run(CALL_TIMEOUT, move || async move {
+            .run(limit, move || async move {
                 let connection = tuna_gdm::connect(&address).await.ok()?;
                 // Subscribed on this thread, so signals dispatch here.
                 let subscription = tuna_gdm::subscribe(&connection, move |signal| {
@@ -800,7 +896,7 @@ impl Source {
         } else {
             EXTENSIONS
         };
-        match channel.call(Call::EnableExtensions(extensions)) {
+        match channel.call(Call::EnableExtensions(extensions), limit) {
             Ok(()) => channel.custom_json.store(switchable, Ordering::Release),
             Err(error) => {
                 eprintln!("tuna-compositor: GDM offers the lock screen no choice lists: {error}");
@@ -811,11 +907,12 @@ impl Source {
     }
 }
 
-/// One system-bus step, bounded by [`CALL_TIMEOUT`]; `None` on error or
-/// timeout.
-async fn bounded<T>(step: impl Future<Output = zbus::Result<T>>) -> Option<T> {
+/// One system-bus step, bounded by `limit`; `None` on error or timeout.
+async fn bounded<T>(limit: Limit<'_>, step: impl Future<Output = zbus::Result<T>>) -> Option<T> {
     futures_lite::future::or(async { step.await.ok() }, async {
-        async_io::Timer::after(CALL_TIMEOUT).await;
+        while let Some(left) = limit.left() {
+            async_io::Timer::after(left.min(CANCEL_CHECK)).await;
+        }
         None
     })
     .await
@@ -824,16 +921,19 @@ async fn bounded<T>(step: impl Future<Output = zbus::Result<T>>) -> Option<T> {
 /// The address of the reauthentication channel GDM's manager opens for
 /// `user` in this session, as `gdm_client_open_reauthentication_channel`
 /// asks for it.
-fn system_channel_address(user: &str) -> Option<String> {
+fn system_channel_address(user: &str, limit: Limit) -> Option<String> {
     zbus::block_on(async {
-        let system = bounded(zbus::Connection::system()).await?;
-        let reply = bounded(system.call_method(
-            Some(tuna_gdm::MANAGER_NAME),
-            tuna_gdm::MANAGER_PATH,
-            Some(tuna_gdm::MANAGER_INTERFACE),
-            "OpenReauthenticationChannel",
-            &(user,),
-        ))
+        let system = bounded(limit, zbus::Connection::system()).await?;
+        let reply = bounded(
+            limit,
+            system.call_method(
+                Some(tuna_gdm::MANAGER_NAME),
+                tuna_gdm::MANAGER_PATH,
+                Some(tuna_gdm::MANAGER_INTERFACE),
+                "OpenReauthenticationChannel",
+                &(user,),
+            ),
+        )
         .await?;
         reply.body().deserialize::<String>().ok()
     })
@@ -844,15 +944,22 @@ fn system_channel_address(user: &str) -> Option<String> {
 fn logind_service() -> Option<String> {
     const LOGIND: &str = "org.freedesktop.login1";
     zbus::block_on(async {
-        let system = bounded(zbus::Connection::system()).await?;
-        let session = bounded(crate::logind_session::current_session_path(&system)).await?;
-        let reply = bounded(system.call_method(
-            Some(LOGIND),
-            &session,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &("org.freedesktop.login1.Session", "Service"),
-        ))
+        let system = bounded(Limit::after(CALL_TIMEOUT), zbus::Connection::system()).await?;
+        let session = bounded(
+            Limit::after(CALL_TIMEOUT),
+            crate::logind_session::current_session_path(&system),
+        )
+        .await?;
+        let reply = bounded(
+            Limit::after(CALL_TIMEOUT),
+            system.call_method(
+                Some(LOGIND),
+                &session,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.freedesktop.login1.Session", "Service"),
+            ),
+        )
         .await?;
         let service: zbus::OwnedVariant = reply.body().deserialize().ok()?;
         String::try_from(service).ok()
@@ -913,9 +1020,10 @@ impl Reauth {
     }
 
     /// Open (or share) the channel and begin this service's verification of
-    /// `user`, or choose the private helper or a refusal ([`select`]).
-    pub(crate) fn start(&self, user: &str) -> Start {
-        let start = self.choose(user);
+    /// `user`, or choose the private helper or a refusal ([`select`]), all
+    /// within `limit`.
+    pub(crate) fn start(&self, user: &str, limit: Limit) -> Start {
+        let start = self.choose(user, limit);
         if std::env::var_os("TUNA_LOCK_TRACE").is_some() {
             let backend = match &start {
                 Start::Gdm(_) => "gdm",
@@ -930,7 +1038,7 @@ impl Reauth {
         start
     }
 
-    fn choose(&self, user: &str) -> Start {
+    fn choose(&self, user: &str, limit: Limit) -> Start {
         if self.gdm_only() && !(self.source.switchable)() {
             return Start::Refuse;
         }
@@ -940,7 +1048,10 @@ impl Reauth {
         // A channel that closed under the begin (GDM closes a frozen
         // session's temporary channel on `Cancel`) gives way to a new one.
         for _ in 0..2 {
-            let Some(channel) = self.source.channel(dispatcher, user) else {
+            let Some(channel) = self.source.channel(dispatcher, user, limit) else {
+                if limit.is_canceled() {
+                    return Start::Refuse;
+                }
                 return match select(self.source.started_by_gdm(), false) {
                     Selection::Helper if !self.gdm_only() => Start::Helper,
                     _ => Start::Refuse,
@@ -950,7 +1061,8 @@ impl Reauth {
                 return Start::Refuse;
             }
             let gate = channel.gate.clone();
-            if let Some(mut conversation) = Conversation::begin(channel, self.service, user) {
+            if let Some(mut conversation) = Conversation::begin(channel, self.service, user, limit)
+            {
                 conversation.mapper =
                     Mapper::new(self.service).with_smartcard(self.source.smartcard.clone());
                 return Start::Gdm(conversation);
@@ -977,24 +1089,34 @@ pub(crate) struct Conversation {
 }
 
 impl Conversation {
-    fn begin(channel: Arc<Channel>, service: &'static str, user: &str) -> Option<Self> {
+    /// Begin `service` for `user`. A begin GDM did not answer within `limit`
+    /// may still run there: it is stopped as an attempt that began is.
+    fn begin(
+        channel: Arc<Channel>,
+        service: &'static str,
+        user: &str,
+        limit: Limit,
+    ) -> Option<Self> {
         let (wake, wake_write) = UnixStream::pair().ok()?;
         wake.set_nonblocking(true).ok()?;
         wake_write.set_nonblocking(true).ok()?;
         let (send, events) = mpsc::sync_channel(QUEUE);
         // The route joins in the begin's turn: a `Reset` that ended the
         // attempts before it is never this conversation's.
-        let resets = channel
+        let (resets, answered) = channel
             .gate
             .send(|| {
                 if channel.gate.is_abandoned(service) {
-                    return Err(format!("{service} was left running"));
+                    return Err("the service was left running".into());
                 }
                 let resets = channel.gate.resets();
                 {
-                    let mut routes = channel.routes.lock().map_err(|e| e.to_string())?;
+                    let mut routes = channel
+                        .routes
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
                     if routes.contains_key(service) {
-                        return Err(format!("{service} already runs"));
+                        return Err("the service already runs".into());
                     }
                     routes.insert(
                         service.to_owned(),
@@ -1004,27 +1126,35 @@ impl Conversation {
                         },
                     );
                 }
-                channel
-                    .dispatch(Call::BeginVerificationForUser {
-                        service: service.to_owned(),
-                        user: user.to_owned(),
-                    })
-                    .inspect_err(|_| {
+                let call = Call::BeginVerificationForUser {
+                    service: service.to_owned(),
+                    user: user.to_owned(),
+                };
+                match channel.dispatch(call, limit) {
+                    Ok(()) => Ok((resets, true)),
+                    Err(Failed::Unanswered) => Ok((resets, false)),
+                    Err(refused) => {
                         if let Ok(mut routes) = channel.routes.lock() {
                             routes.remove(service);
                         }
-                    })
-                    .map(|()| resets)
+                        Err(refused)
+                    }
+                }
             })
             .ok()?;
-        Some(Self {
+        let conversation = Self {
             channel,
             service,
             events,
             wake,
             mapper: Mapper::new(service),
             resets,
-        })
+        };
+        if !answered {
+            conversation.end(limit.is_canceled());
+            return None;
+        }
+        Some(conversation)
     }
 
     /// The next event of this service, or `None` once `cancel` fired,
@@ -1044,40 +1174,57 @@ impl Conversation {
     }
 
     /// GDM's `AnswerQuery` for this service.
-    pub(crate) fn answer(&self, answer: &str) -> Result<(), String> {
-        self.channel.call(Call::AnswerQuery {
-            service: self.service.to_owned(),
-            answer: answer.to_owned(),
-        })
+    pub(crate) fn answer(&self, answer: &str, limit: Limit) -> Result<(), Failed> {
+        self.channel.call(
+            Call::AnswerQuery {
+                service: self.service.to_owned(),
+                answer: answer.to_owned(),
+            },
+            limit,
+        )
     }
 
     /// GDM's `SelectChoice` for this service.
-    pub(crate) fn select(&self, choice: &str) -> Result<(), String> {
-        self.channel.call(Call::SelectChoice {
-            service: self.service.to_owned(),
-            choice: choice.to_owned(),
-        })
+    pub(crate) fn select(&self, choice: &str, limit: Limit) -> Result<(), Failed> {
+        self.channel.call(
+            Call::SelectChoice {
+                service: self.service.to_owned(),
+                choice: choice.to_owned(),
+            },
+            limit,
+        )
     }
 
     /// GDM's `CustomJSON.Reply` for the web login `id`: the user is done.
-    pub(crate) fn web_login_done(&self, id: &str) -> Result<(), String> {
-        self.channel.call(Call::JsonReply {
-            service: self.service.to_owned(),
-            json: tuna_gdm::sssd::web_login_reply(id),
-        })
+    pub(crate) fn web_login_done(&self, id: &str, limit: Limit) -> Result<(), Failed> {
+        self.channel.call(
+            Call::JsonReply {
+                service: self.service.to_owned(),
+                json: tuna_gdm::sssd::web_login_reply(id),
+            },
+            limit,
+        )
     }
 
     /// GDM's `CustomJSON.Reply` with a passkey's PIN.
-    pub(crate) fn passkey_pin(&self, passkey: &Passkey, pin: &str) -> Result<(), String> {
-        self.channel.call(Call::JsonReply {
-            service: self.service.to_owned(),
-            json: tuna_gdm::sssd::passkey_reply(
-                &passkey.id,
-                pin,
-                &passkey.kerberos,
-                &passkey.crypto_challenge,
-            ),
-        })
+    pub(crate) fn passkey_pin(
+        &self,
+        passkey: &Passkey,
+        pin: &str,
+        limit: Limit,
+    ) -> Result<(), Failed> {
+        self.channel.call(
+            Call::JsonReply {
+                service: self.service.to_owned(),
+                json: tuna_gdm::sssd::passkey_reply(
+                    &passkey.id,
+                    pin,
+                    &passkey.kerberos,
+                    &passkey.crypto_challenge,
+                ),
+            },
+            limit,
+        )
     }
 
     /// GDM's `CustomJSON.Reply` with the PIN of a smart card's certificate.
@@ -1086,33 +1233,51 @@ impl Conversation {
         id: &str,
         certificate: &Certificate,
         pin: &str,
-    ) -> Result<(), String> {
-        self.channel.call(Call::JsonReply {
-            service: self.service.to_owned(),
-            json: tuna_gdm::sssd::smartcard_reply(id, pin, certificate),
-        })
+        limit: Limit,
+    ) -> Result<(), Failed> {
+        self.channel.call(
+            Call::JsonReply {
+                service: self.service.to_owned(),
+                json: tuna_gdm::sssd::smartcard_reply(id, pin, certificate),
+            },
+            limit,
+        )
     }
 
-    /// Whether a conversation that ends without a result may cancel GDM's
-    /// verification: the one the prompt waits on. Web login runs beside it.
-    pub(crate) fn runs_alone(&self) -> bool {
+    /// The conversation ends without GDM's result. The one the prompt waits
+    /// on cancels GDM's verification ([`Self::cancel`]); web login, which
+    /// runs beside it, does so only when `canceled` itself, and otherwise
+    /// leaves its service ([`Self::abandon`]).
+    pub(crate) fn end(&self, canceled: bool) {
+        if self.runs_alone() || canceled {
+            self.cancel();
+        } else {
+            self.abandon();
+        }
+    }
+
+    fn runs_alone(&self) -> bool {
         self.service != WEB_LOGIN_SERVICE
     }
 
     /// Stop reading the service and leave its conversation to GDM, which
     /// ends it with the next `Reset` or with the channel. Until then the
     /// service does not begin again on this channel.
-    pub(crate) fn abandon(&self) {
+    fn abandon(&self) {
         self.channel.gate.abandon(self.service, self.resets);
     }
 
     /// GDM's `Cancel`: the session's verification stops (GNOME's unlock
     /// dialog cancels the whole verifier the same way); returns once its
     /// `Reset` came or the channel closed, bounded ([`Gate::cancel`]).
-    pub(crate) fn cancel(&self) {
-        self.channel
-            .gate
-            .cancel(|| self.channel.dispatch(Call::Cancel), CALL_TIMEOUT);
+    fn cancel(&self) {
+        self.channel.gate.cancel(
+            || {
+                self.channel
+                    .dispatch(Call::Cancel, Limit::after(CALL_TIMEOUT))
+            },
+            CALL_TIMEOUT,
+        );
     }
 }
 
@@ -1546,6 +1711,19 @@ mod tests {
         assert!(gate.is_closed());
         after(&gate, "AnswerQuery", &log);
         assert_eq!(*log.lock().unwrap(), ["Begin"]);
+    }
+
+    /// Its `Reset` may still come and would end whatever was sent since.
+    #[test]
+    fn a_cancel_gdm_never_answered_closes_the_channel_to_further_calls() {
+        let gate = Arc::new(Gate::new());
+        let log: Arc<Mutex<Vec<&str>>> = Arc::default();
+        let started = Instant::now();
+        gate.cancel(|| Err(Failed::Unanswered), Duration::from_secs(30));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(gate.is_closed());
+        after(&gate, "Begin", &log);
+        assert!(log.lock().unwrap().is_empty());
     }
 
     #[test]
