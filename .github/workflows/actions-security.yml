@@ -36,7 +36,9 @@ jobs:
       - run: gh extension install github/gh-actions-lock --pin v0.4.1
       - run: gh actions-lock --verify
 
-  # Security lint for workflows. Fails on any finding.
+  # Security lint for workflows. Fails on any finding, and first on a workflow
+  # file near the size at which GitHub stops running it: here because this
+  # check is required and an oversized ci.yml could not report itself.
   zizmor:
     runs-on: ubuntu-latest
     permissions:
@@ -45,6 +47,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - run: scripts/check-workflow-size
       - uses: zizmorcore/zizmor-action@v0.9.2
         with:
           version: v1.32.0

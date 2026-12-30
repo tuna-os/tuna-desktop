@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""check-workflow-size — fail before a workflow file is too big for GitHub.
+
+  scripts/check-workflow-size [DIR]
+
+DIR is .github/workflows unless given. GitHub starts no job of a workflow file
+above some size, and says nothing: the run fails with no jobs, so a required
+check such as ci-gate never appears and the pull request cannot merge. ci.yml
+did not start at 512285 bytes and did at 510444 (PR 3790, 2026-12-30), so the
+limit is probably 512000. It is not among GitHub's documented limits.
+
+actions-security.yml runs this, not ci.yml: a ci.yml that is too big could not
+report on itself.
+"""
+import sys
+from pathlib import Path
+
+# Room for the pull requests that are open when one of them reaches it.
+LIMIT = 480_000
+
+
+def oversized(directory):
+    """(path, size) of each workflow file above LIMIT."""
+    return [(path, size) for path in sorted(Path(directory).iterdir())
+            if path.suffix in (".yml", ".yaml") and (size := path.stat().st_size) > LIMIT]
+
+
+def main(argv):
+    if len(argv) > 1:
+        print(__doc__, file=sys.stderr)
+        return 2
+    found = oversized(argv[0] if argv else Path(__file__).resolve().parents[1] / ".github/workflows")
+    for path, size in found:
+        print(f"::error::{path.name} is {size} bytes, over this repository's limit of {LIMIT}. GitHub stops "
+              "running a workflow file at about 512000 bytes, without an error. Move a long `run:` body into "
+              "a script under scripts/ (see scripts/tuna-clouddrive-mount-proof) and route the script to its "
+              "lane in scripts/ci-select-lanes.")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

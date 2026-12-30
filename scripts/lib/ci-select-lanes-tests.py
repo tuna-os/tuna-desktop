@@ -1340,7 +1340,9 @@ class Selection(unittest.TestCase):
 
     def test_cloud_drive_flatpak_proof_runs_in_desktop_proofs(self):
         # ADR 0020 3g-1: G-CLOUDDRIVE-MOUNT-FLATPAK, and its helpers.
-        for path in ("scripts/tuna-clouddrive-flatpak-proof", "scripts/lib/clouddrive_flatpak.py"):
+        for path in ("scripts/tuna-clouddrive-flatpak-proof", "scripts/lib/clouddrive_flatpak.py",
+                     "scripts/tuna-clouddrive-contract-proof", "scripts/tuna-clouddrive-mount-proof",
+                     "scripts/tuna-scroll-settings-proof"):
             with self.subTest(path=path):
                 self.assertEqual(pr(path), ["desktop-proofs"])
         # Its stand-ins are the cloud drive crate's examples.
