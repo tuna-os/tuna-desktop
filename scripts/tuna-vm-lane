@@ -3209,6 +3209,10 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         orca_failure = str(error)
         record("V-ORCA-ACTIVATION", False, orca_failure)
 
+    # The image's own Settings switch starts and stops that Orca (#352).
+    from vm_orca_settings import run as prove_orca_settings
+    prove_orca_settings(qmp, agent, evidence, record, await_orca, await_reaped)
+
     # Real GNOME sound preference and virtual HDA/PipeWire data, not OSD state.
     amplified_observations = []
     amplified_cases = []
@@ -7071,6 +7075,8 @@ def main():
         results.setdefault(NOTIFY_SOUND_GATE, (False, NotReached("the lifecycle never reached the notification sounds")))
         from vm_notify_settings import GATE as NOTIFY_SETTINGS_GATE
         results.setdefault(NOTIFY_SETTINGS_GATE, (False, NotReached("the lifecycle never reached the Settings notification switches")))
+        from vm_orca_settings import GATE as ORCA_SETTINGS_GATE
+        results.setdefault(ORCA_SETTINGS_GATE, (False, NotReached("the lifecycle never reached the Settings Screen Reader switch")))
         from vm_notify_persist import GATE as NOTIFY_PERSIST_GATE
         results.setdefault(NOTIFY_PERSIST_GATE, (False, NotReached("the lifecycle never reached the notification restart gate")))
         from vm_background_persist import GATE as BACKGROUND_PERSIST_GATE
