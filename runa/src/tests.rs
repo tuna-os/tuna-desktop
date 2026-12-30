@@ -1867,6 +1867,25 @@ fn another_question_starts_empty() {
 }
 
 #[test]
+fn an_accounts_picture_takes_the_symbols_place() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    let place = |ui: &Surface<PromptUi>| ["field-0", "ok"].map(|key| ui.drawn(key).expect(key));
+    let before = place(&ui);
+    ui.write("hun");
+    let red = rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]);
+    ui.follow(asks(Prompt {
+        picture: Icon::Picture(Same::new(red)),
+        ..authentication(3)
+    }));
+    // Nothing moves, and what was typed so far stays.
+    assert_eq!(place(&ui), before);
+    assert!(ui.read().contains("Ada"));
+    ui.write("ter2");
+    let answer = ui.press_to_answer(Key::Enter);
+    assert_eq!(answer, *reply(3, &["hunter2"], false));
+}
+
+#[test]
 fn a_lock_forgets_what_was_typed() {
     let mut ui = prompt_dialog(asks(authentication(3)));
     ui.write("hunter2");

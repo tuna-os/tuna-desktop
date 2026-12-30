@@ -97,6 +97,7 @@ runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
 runa/nix "$(nix build --no-link --print-out-paths .#nested)/bin/tuna-nested"  # the Nix package's session
 runa/monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says       # unplugs monitors, under sway
+runa/previews target/debug runa/target/debug/runa-tuna    # an app's windows beside its icon in the dock
 runa/docks runa/target/debug/runa-tuna runa/target/debug/examples/lock-says          # a dock on every monitor or a chosen one, under sway
 runa/lock-monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says  # locks several
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU

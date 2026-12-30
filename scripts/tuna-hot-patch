@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tuna-hot-patch — build and hot-patch local Tuna Desktop components into /usr.
 
-Builds selected components (`compositor`, `shell-gtk`, `runa-tuna`, `schemas`),
+Builds selected components (`compositor`, `shell-gtk`, `runa-tuna`,
+`extensions`, the Extensions window, and `schemas`),
 unlocks `/usr` with `bootc usr-overlay` when `/usr` is read-only, installs the
 updated binaries and GSettings schemas, compiles `/usr/share/glib-2.0/schemas`,
 restarts the current user's shell of a patched component, `runa-tuna` or the
@@ -27,7 +28,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-COMPONENTS = ("compositor", "shell-gtk", "runa-tuna", "schemas")
+COMPONENTS = ("compositor", "shell-gtk", "runa-tuna", "extensions", "schemas")
 DEFAULT_COMPONENTS = ("compositor", "runa-tuna", "schemas")
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -140,7 +141,7 @@ def resolve_target_dirs(selected: list[str], root: Path) -> tuple[Path, Path]:
         runa_dir = cargo_target_dir(root / "runa")
         if runa_dir == root_dir:
             runa_dir = root_dir / "runa"
-    elif "compositor" in selected or "shell-gtk" in selected:
+    elif {"compositor", "shell-gtk", "extensions"} & set(selected):
         root_dir = cargo_target_dir(root)
     return root_dir, runa_dir
 
@@ -155,6 +156,8 @@ def build_components(
         workspace_pkgs.extend(["-p", "tuna-compositor"])
     if "shell-gtk" in selected:
         workspace_pkgs.extend(["-p", "tuna-shell-gtk"])
+    if "extensions" in selected:
+        workspace_pkgs.extend(["-p", "tuna-extensions-app"])
     if workspace_pkgs:
         run_step(
             [
@@ -223,8 +226,8 @@ def install_components(
                 dry_run,
             )
 
-    if "shell-gtk" in selected:
-        for binary in ("tuna-shell-gtk", "tuna-extensions"):
+    for component, binary in (("shell-gtk", "tuna-shell-gtk"), ("extensions", "tuna-extensions")):
+        if component in selected:
             run_step(
                 privileged_cmd(["install", "-Dm0755", str(target_dir / binary), str(usr_bin / binary)], use_sudo),
                 dry_run,

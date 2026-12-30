@@ -7801,6 +7801,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-extensions-app"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "roxmltree",
+ "rustix 1.1.7",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "tuna-extension",
+]
+
+[[package]]
 name = "tuna-gdm"
 version = "0.1.0"
 dependencies = [
@@ -7985,7 +8001,6 @@ dependencies = [
  "roxmltree",
  "rustix 1.1.7",
  "serde_json",
- "signal-hook",
  "svgtypes",
  "tempfile",
  "tuna-agent",
@@ -8034,6 +8049,30 @@ dependencies = [
  "wayland-scanner",
  "xkbcommon 0.9.0",
  "zbus",
+]
+
+[[package]]
+name = "tuna-transfer-app"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "serde_json",
+ "tempfile",
+ "tuna-transfer-list",
+]
+
+[[package]]
+name = "tuna-transfer-list"
+version = "0.1.0"
+dependencies = [
+ "idna",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

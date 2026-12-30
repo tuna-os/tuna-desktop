@@ -1811,7 +1811,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
         run: |
           cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
-            -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-mcp
+            -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-mcp -p tuna-extensions-app
           /usr/bin/python3 scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
             --artifacts "$RUNNER_TEMP/agent-proof"
       - uses: actions/upload-artifact@v7.0.2
@@ -1967,121 +1967,7 @@ jobs:
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          mkdir -p "$RUNNER_TEMP/scroll-layout-settings"
-          if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_apply_live_to_gap_presets_and_centering -- --exact > "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_fraction_applies_to_columns_opened_afterwards -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_insert_hint >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_move_leaves_layout >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_edge_preview >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_touch_mod_drag >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_touch_move_second_finger >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_hover_at_zero_focuses_only_whole_columns -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_applies_live_on_the_next_entry -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_compares_the_scroll_with_the_work_area_width -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_measures_the_centering_modes_target -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_view_scrolling_under_a_still_pointer_never_focuses -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_pointer_rest_respects_the_scroll_limit -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_sticky_focus_release_respects_the_scroll_limit_and_the_pointer -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_mouse_mode_keeps_focus_over_gaps_and_swipes_hold_hover_focus -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_hover_on_a_modal_parent_is_limited_like_its_dialog -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_navigation_commits_on_super_release_and_escape_cancels -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_protocol_actions >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test control hub_carries_strip_actions_and_layout_and_gates_lock_and_minor -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows strip_animation_settings >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --lib strip_window_animation_ >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows super_shift_c_centers_the_focused_column_at_once -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --lib strip_swipe::tests::edge_snap_focuses_the_column_it_aligned -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows -- --exact \
-              client_resize::strip_window_rule_sets_the_width_of_matching_windows_only \
-              client_resize::strip_window_rule_zero_lets_only_the_matching_window_choose \
-              client_resize::strip_window_rule_matches_an_app_id_sent_before_the_first_commit \
-              client_resize::strip_window_rule_opens_matching_windows_maximized \
-              client_resize::strip_window_rule_opens_matching_windows_fullscreen \
-              client_resize::strip_window_rule_opens_by_an_app_id_sent_before_the_first_commit \
-              client_resize::strip_window_rule_and_the_state_a_client_asks_for_as_it_opens \
-              client_resize::strip_window_rule_open_states_leave_shared_columns_and_dialogs_alone \
-              client_resize::strip_window_rule_opens_on_another_workspace_without_taking_focus \
-              client_resize::strip_window_rule_opens_matching_windows_on_a_named_workspace \
-              client_resize::strip_window_rule_opens_on_a_workspace_by_a_late_title_once \
-              client_resize::strip_window_rule_workspace_wins_over_open_on_workspace \
-              client_resize::strip_window_rule_workspace_leaves_a_window_the_user_moved \
-              client_resize::strip_window_rule_workspace_combines_with_the_other_settings \
-              client_resize::strip_window_rule_workspace_leaves_a_dialog_with_its_parent \
-              client_resize::strip_window_rule_workspace_ignores_the_launch_activation \
-              client_resize::strip_window_rule_opens_floating_at_the_size_the_client_chooses \
-              client_resize::strip_window_rule_opens_floating_by_a_late_title_once \
-              client_resize::strip_window_rule_opens_floating_beside_other_opening_windows \
-              client_resize::strip_window_rule_floating_keeps_what_others_chose_meanwhile \
-              client_resize::strip_window_rule_floating_ends_with_the_name_it_matched \
-              client_resize::strip_window_rule_opens_floating_on_a_named_workspace \
-              client_resize::strip_window_rule_floating_combines_with_fullscreen \
-              client_resize::strip_window_rule_floating_wins_over_open_maximized \
-              client_resize::strip_window_rule_floating_leaves_dialogs_and_other_modes_alone \
-              client_resize::strip_window_rule_floating_leaves_a_window_the_user_toggled \
-              client_resize::strip_window_rule_opens_on_a_named_output \
-              client_resize::strip_window_rule_output_follows_the_late_name_once \
-              client_resize::strip_window_rule_output_leaves_a_shared_column_it_joined \
-              client_resize::strip_window_rule_output_combines_with_the_other_settings \
-              client_resize::strip_window_rule_output_combines_with_a_named_workspace \
-              client_resize::strip_window_rule_output_floats_on_the_named_output_later \
-              client_resize::strip_window_rule_output_comes_before_the_workspace_of_a_late_app_id \
-              client_resize::strip_window_rule_output_move_is_no_layout_event \
-              client_resize::strip_window_rule_output_floats_before_the_workspace_of_a_late_rule \
-              client_resize::strip_window_rule_output_column_stays_on_the_workspace_of_a_late_rule \
-              client_resize::strip_window_rule_output_keeps_the_focus_for_a_named_workspace_setting \
-              client_resize::strip_window_rule_output_keeps_a_maximized_floating_window_on_the_output \
-              client_resize::strip_window_rule_output_leaves_dialogs_launchers_and_gnome_mode_alone > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
-            && grep -q '^test result: ok. 39 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
-            && cargo test --locked -p tuna-compositor --test windows layout_events_ > "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" 2>&1 \
-            && grep -Eq '^test result: ok\. (2[0-9]|[3-9][0-9]) passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
-            && cargo test --locked -p tuna-compositor --test windows mosaic_events_ > "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" 2>&1 \
-            && grep -Eq '^test result: ok\. (1[6-9]|[2-9][0-9]) passed' "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" \
-            && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
-            && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
-            && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
-            && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log"; then
-            cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
-            printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-MOVE-LIFT pass With move-leaves-layout on, a strip move closes the strip up and Escape restores it' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-EDGE-PREVIEW pass The pointer at a screen edge previews the fully off-screen column there, and a click focuses it and scrolls it into view' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-EDGE-DWELL pass Waiting at the edge activates its preview once per visit when enabled, and live settings turn previews and their click off and scale them' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-TOUCH-FLOAT pass A second-finger tap during a touch move switches the window between the strip and the floating layer' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-DRIFT pass A held Super+[ or Super+] keeps sliding the strip view at drift-speed until released, and Reduced Motion gives one step' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-WINDOW-ANIMATIONS pass Scroll-mode settings time window open and close, with GNOME effects as the default and Reduced Motion fades only' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-STRIP-PROTOCOL pass Control-protocol strip actions focus, move and resize columns, and the reported layout follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-STRIP-DBUS pass On a private bus, org.tuna.Shell.Strip routes its five actions and GetLayout to the event loop, and refuses callers while off or locked and sandboxed or foreign ones' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-WINDOW-RULES-FLOATING pass A window rule matched on app id or title opens windows in the floating layer above the strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-WINDOW-RULES-OUTPUT pass A window rule matched on app id or title opens windows on a connected named output'"'"'s strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-TOUR-EVENTS pass The window manager reports each scroll-mode action the tour waits for once, and nothing for closing a window, compaction, a move by a window rule, the full width a window opens with or a view that follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-MOSAIC-TOUR-EVENTS pass The window manager reports each Mosaic action the tour waits for once: a window opening, closing, not fitting or dropped after a drag, and leaving Mosaic, with nothing while locked or in scroll mode' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-            printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-          else
-            cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
-            cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
-            cat "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" || true
-            cat "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" || true
-            cat "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" || true
-            cat "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" || true
-            exit 1
-          fi
+        run: scripts/tuna-scroll-settings-proof
       - name: Verify opt-in corner tiling
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2164,149 +2050,7 @@ jobs:
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          mkdir -p "$RUNNER_TEMP/clouddrive"
-          if cargo test --locked -p tuna-clouddrive --test contract -- --exact \
-            a_placeholder_is_online_only_over_the_bus \
-            pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus \
-            a_two_sided_change_keeps_both_files_and_signals_over_the_bus \
-            a_pin_survives_a_service_restart_over_the_bus \
-            a_new_local_file_is_uploaded_and_synced_over_the_bus \
-            a_web_address_is_returned_without_a_download_over_the_bus \
-            a_gvfs_location_of_the_account_has_the_web_address_over_the_bus \
-            the_versions_of_a_file_are_listed_without_a_download_over_the_bus \
-            a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
-            the_files_menu_opens_and_copies_the_web_address_over_the_bus \
-            the_files_menu_opens_and_copies_the_web_address_of_a_gvfs_location_over_the_bus \
-            a_stand_in_opens_in_the_browser_over_the_bus \
-            a_stand_in_that_cannot_be_opened_is_told_without_naming_it_over_the_bus \
-            the_files_menu_lists_and_restores_versions_over_the_bus \
-            the_files_menu_lists_shares_over_the_bus \
-            the_files_menu_sends_a_file_into_a_drive_over_the_bus \
-            the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus \
-            the_files_emblems_follow_the_state_over_the_bus \
-            a_webdav_drive_syncs_over_the_bus \
-            the_versions_of_a_webdav_file_are_listed_over_the_bus \
-            the_shares_of_a_webdav_file_are_listed_over_the_bus \
-            a_refused_listing_of_shares_is_named_over_the_bus \
-            the_overall_status_and_pause_are_served_over_the_bus \
-            a_scheduled_sync_runs_without_a_call_over_the_bus \
-            syncing_pauses_by_itself_on_a_metered_connection_and_in_power_saver_mode_over_the_bus \
-            a_nextcloud_account_gets_a_synced_folder_over_the_bus \
-            an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus \
-            the_service_process_syncs_an_account_and_goes_on_after_a_restart_over_the_bus \
-            a_second_service_process_fails_before_it_reads_an_account_or_makes_a_folder \
-            the_service_process_ends_successfully_with_the_session_bus \
-            the_service_process_pauses_by_itself_if_there_is_a_system_bus \
-            an_engine_error_text_never_reaches_the_bus \
-            a_version_is_restored_over_the_bus \
-            a_webdav_version_is_restored_over_the_bus \
-            held_files_are_listed_and_upload_once_accepted_over_the_bus \
-            a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus \
-            an_account_switched_off_or_removed_tells_what_was_left_unsynced_over_the_bus \
-            the_share_ids_of_a_webdav_file_are_listed_over_the_bus \
-            recipients_of_a_webdav_drive_are_found_over_the_bus \
-            a_recipient_search_counts_only_what_is_searched_for_over_the_bus \
-            a_valid_share_request_ends_in_no_confirmation_over_the_bus \
-            share_requests_that_break_a_rule_are_refused_over_the_bus \
-            a_checked_prompter_is_shown_what_the_server_says_and_nothing_is_sent_over_the_bus \
-            only_a_checked_and_declared_prompter_is_asked_over_the_bus \
-            every_way_a_dialog_closes_is_followed_by_busy_over_the_bus \
-            three_dialogs_without_a_yes_pause_share_changes_for_ten_minutes_over_the_bus \
-            closing_the_drive_closes_the_dialog_over_the_bus \
-            a_caller_that_leaves_before_the_dialog_gets_none_over_the_bus \
-            after_a_yes_what_changed_on_the_server_is_changed_over_the_bus \
-            after_a_yes_what_cannot_be_read_is_offline_or_failed_over_the_bus \
-            after_a_yes_an_unchanged_request_ends_in_no_confirmation_over_the_bus \
-            after_a_yes_the_request_stays_unfinished_and_counts_as_confirmed_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 52 passed' "$RUNNER_TEMP/clouddrive/test.log" \
-            && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
-            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
-            && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
-            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/schedule.log" \
-            && cargo test --locked -p tuna-clouddrive --test sync -- --exact \
-            a_sync_of_an_unchanged_tree_asks_for_no_revision_of_any_file \
-            a_sync_of_online_only_files_asks_for_no_revision_of_any_file \
-            a_sync_of_web_only_files_asks_for_no_revision_of_any_file \
-            sync_changed_uploads_only_the_files_named_and_lists_nothing \
-            sync_changed_refuses_the_clashes_that_sync_refuses \
-            sync_changed_leaves_held_files_and_says_that_a_sync_must_deal_with_them \
-            sync_changed_reports_a_failure_and_does_nothing_while_paused > "$RUNNER_TEMP/clouddrive/requests.log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/requests.log" \
-            && cargo test --locked -p tuna-clouddrive --lib service::confirm:: > "$RUNNER_TEMP/clouddrive/confirm.log" 2>&1 \
-            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
-            && cargo test --locked -p tuna-clouddrive --lib drive::outcome:: > "$RUNNER_TEMP/clouddrive/outcome.log" 2>&1 \
-            && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/clouddrive/outcome.log" \
-            && cargo test --locked -p tuna-clouddrive --test webdav -- --exact \
-            a_webdav_share_is_read_by_its_id \
-            only_the_apis_own_answer_says_that_a_webdav_share_is_gone \
-            a_webdav_share_id_that_is_not_digits_is_refused_without_a_request > "$RUNNER_TEMP/clouddrive/share-read.log" 2>&1 \
-            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/clouddrive/share-read.log" \
-            && cargo test --locked -p tuna-clouddrive --test contract -- --exact \
-            a_confirmed_change_is_sent_once_with_only_what_the_dialog_showed_over_the_bus \
-            a_new_public_link_is_only_offered_by_the_prompter_over_the_bus \
-            a_link_offer_without_a_reply_keeps_the_request_unfinished_and_removes_the_link_over_the_bus \
-            a_public_link_is_never_changed_to_edit_over_the_bus \
-            a_refused_change_is_failed_only_if_nothing_changed_over_the_bus \
-            a_change_without_a_clear_answer_or_check_is_to_be_checked_over_the_bus \
-            a_request_that_cannot_leave_is_offline_over_the_bus \
-            only_a_new_share_that_grants_more_than_confirmed_is_removed_over_the_bus \
-            nothing_is_sent_without_a_yes_and_a_share_as_shown_over_the_bus \
-            a_caller_that_leaves_stops_nothing_once_the_request_is_sent_over_the_bus \
-            a_drive_that_closes_stops_nothing_once_the_request_is_sent_over_the_bus \
-            a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus \
-            a_share_the_account_made_or_of_its_own_file_is_sent_over_the_bus \
-            without_a_checked_prompter_and_its_own_reply_nothing_is_sent_with_sending_on_over_the_bus \
-            every_way_a_dialog_closes_is_followed_by_busy_with_sending_on_over_the_bus \
-            a_file_replaced_after_the_last_read_gets_its_new_share_removed_over_the_bus \
-            a_restarted_service_does_not_send_a_request_again_over_the_bus \
-            no_link_or_name_is_returned_stored_or_written_with_sending_on_over_the_bus \
-            the_service_process_asks_no_program_that_is_not_genuine_over_the_bus > "$RUNNER_TEMP/clouddrive/share-send.log" 2>&1 \
-            && grep -q '^test result: ok. 19 passed' "$RUNNER_TEMP/clouddrive/share-send.log"; then
-            cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/requests.log" "$RUNNER_TEMP/clouddrive/confirm.log" "$RUNNER_TEMP/clouddrive/outcome.log" "$RUNNER_TEMP/clouddrive/share-read.log" "$RUNNER_TEMP/clouddrive/share-send.log"
-            printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-RESTART pass A pin survives a service restart and follows a remote update without a conflict copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-GVFS-URL pass GetLocationWebUrl returns the web address of a file at the GVfs URI of the drive account, without a download, and refuses another account, server or provider and unsafe paths; the Files plugin offers Open in Browser and Copy Link there' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-VERSIONS pass ListVersions returns the earlier versions of an online-only item, newest first, without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SHARES pass ListShares returns the shares of a file on a WebDAV test server shaped like Nextcloud with one GET and without a link or token, downloads nothing, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SHARE-IDS pass ListShareIds returns the id, label, creator and creation time of each share of a file on a WebDAV test server shaped like Nextcloud, with only reading requests and without a link or token' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-RECIPIENTS pass FindRecipients returns the people and groups of a WebDAV test server shaped like Nextcloud with one GET, and refuses a query of one character, padded with a space or not, without a request' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SHARE-REQUESTS pass On a WebDAV test server shaped like Nextcloud, every request to create, change or remove a share is refused, at the latest with NoConfirmation, with only reading requests, so nothing is changed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SHARE-CONFIRM pass With a stand-in compositor and prompter, the service asks only a checked prompter that the shell declared, shows it what its records and a WebDAV test server say, answers Busy while waiting and after dialogs, and with sending turned off by the test changes nothing even after a yes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SHARE-RECHECK pass After a yes from a stand-in prompter, the service reads a WebDAV test server again and answers Changed for what differs, Offline or Failed for what it cannot read, and NoConfirmation otherwise, with only reading requests' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SHARE-OUTCOMES pass The decision logic for what follows a sent share change and the read of one share by its id from a WebDAV test server shaped like Nextcloud only: nothing is sent, and no call creates, changes or removes a share' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SHARE-SEND pass The shipped service sends a share change that a yes has confirmed, and sends nothing when a test turns sending off: with a stand-in compositor and prompter, one confirmed request goes to a WebDAV test server, is checked, a new share that grants more or a link that is not offered is removed, and Warn is called where the share is to be checked' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without downloading it; only its stand-in is on disk' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-WEB-OPEN pass tuna-clouddrive open gives the web address of a web-only item, named by its stand-in file, to gio open without a download, and on failure shows a fixed notification' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-FILES-VERSIONS pass The Files plugin lists the versions of a file and, once confirmed, restores one, and a file with unsynced changes is refused and left as it was' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-FILES-SHARES pass The Files plugin gets the shares of a file over D-Bus without a download, says that others may still have access also when the list is empty, and names a file that cannot be shared' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-FILES-SEND pass The Files plugin copies a local file into a cloud folder, leaves the source, refuses a name the drive has only online, and the next sync uploads the copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-FILES-PIN pass The Files plugin, run outside a running Nautilus with a stand-in for the mount check, keeps a file on this device and then frees its space over D-Bus, and names the refusal for an unsynced edit' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-FILES-EMBLEMS pass The Files plugin gives each local file of a cloud folder the emblem of its state from GetState, none outside, and asks again after ItemStateChanged' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-WEBDAV pass Pin downloads from and uploads to a WebDAV test server, and the item is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-VERSIONS pass ListVersions returns the earlier versions of a file on a WebDAV test server shaped like Nextcloud, newest first and without the current one, and sends only PROPFIND' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-RESTORE pass RestoreVersion restores an earlier version of a file and updates its local copy, and refuses unsynced changes and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-RESTORE pass RestoreVersion restores a version on a WebDAV test server shaped like Nextcloud, and the local copy follows' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-STATUS pass GetStatus and SetPaused answer during a transfer, and StatusChanged tells each change once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SCHEDULE pass The service uploads a new file by itself and signals it as synced, syncs nothing while paused, and syncs when resumed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-AUTO-PAUSE pass The service pauses by itself on a metered connection and in power-saver mode, gives the reason, can be overridden until the reason ends, and syncs again without a call' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT pass A Nextcloud account in a stand-in for Online Accounts gets a synced folder, which keeps an unsynced edit while Files is switched off and uploads it afterwards' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT-LIVE pass Without a service restart, an account switched on in a stand-in for Online Accounts gets a synced folder, which is not listed while Files is switched off, keeps an edit made then, and uploads it once Files is on again' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SERVICE pass The built service process gives an account in a stand-in for Online Accounts a folder synced with a WebDAV test server, goes on with it after a restart, pauses on a metered connection, ends with the session bus, and refuses to run twice' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-HELD pass ListHeld lists the held files after a sync, AcceptLocalFiles uploads them and keeps both versions of a differing one, and a refused call uploads nothing' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-CLOSED-UNSYNCED pass Removing an account or switching its Files off in a stand-in for Online Accounts signals how many files of its folder are not known to be on the server, or that this cannot be told, deletes nothing, and says nothing when a drive closes for another reason' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-WATCH pass A file saved or moved into a drive folder, also in a new subfolder, is uploaded to the mock remote long before the timer, but not while paused or backing off, and what a sync writes itself starts no further sync' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SYNC-REQUESTS pass A sync asks the remote for the revision of no file that is as it was listed or last synced, whether it is online-only, web-only or downloaded, a save after a long sync is uploaded within seconds and not after twenty times its duration, a sync of the files that changed lists nothing and refuses the clashes that a full sync does, and a save of a held file lists it as held at once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-          else
-            cat "$RUNNER_TEMP/clouddrive/test.log"
-            cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/requests.log" "$RUNNER_TEMP/clouddrive/confirm.log" || true
-            exit 1
-          fi
+        run: scripts/tuna-clouddrive-contract-proof
       # The catalogue of a drive, and a content folder apart from the public
       # root (#1977, ADR 0020, sub-slice 3a-1), over the mock remote and the
       # WebDAV test server. Nothing is mounted. Appends to the assertions of the
@@ -3086,6 +2830,18 @@ jobs:
           name: assist
           path: ${{ runner.temp }}/assist/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # G-TRANSFER-LIST and G-TRANSFER-APP (#3569, ADR 0036).
+      - name: Verify the new-computer transfer list
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: scripts/tuna-transfer-list-proof "$RUNNER_TEMP/transfer-list"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: transfer-list
+          path: ${{ runner.temp }}/transfer-list/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify scroll-mode client drag-and-drop
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -3156,90 +2912,7 @@ jobs:
       # The workspace lint leaves out this test target, which needs a feature.
       - run: cargo clippy --locked -p tuna-clouddrive --features mount-tests --test mount -- -D warnings
       - name: Verify the cloud drive mount
-        run: |
-          mkdir -p "$RUNNER_TEMP/clouddrive-mount"
-          log="$RUNNER_TEMP/clouddrive-mount/mount.log"
-          if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 36 passed' "$log" \
-            && grep -q '^test mount_write_uploads \.\.\. ok$' "$log" \
-            && grep -q '^test mount_write_of_an_online_only_file_offline_changes_nothing \.\.\. ok$' "$log" \
-            && grep -q '^test mount_write_conflict_keeps_both \.\.\. ok$' "$log" \
-            && grep -q '^test mount_refuses_special_files_and_online_only_changes \.\.\. ok$' "$log" \
-            && grep -q '^test mount_makes_symlinks_that_are_not_synced \.\.\. ok$' "$log" \
-            && grep -q '^test mount_hard_links_local_files \.\.\. ok$' "$log" \
-            && grep -q '^test mount_refuses_links_over_remote_files \.\.\. ok$' "$log" \
-            && grep -q '^test mount_refuses_to_remove_or_rename_a_server_folder \.\.\. ok$' "$log" \
-            && grep -q '^test mount_removes_and_renames_local_folders \.\.\. ok$' "$log" \
-            && grep -q '^test mount_rename_of_a_folder_during_an_upload_loses_nothing \.\.\. ok$' "$log" \
-            && grep -q '^test stand_ins_act_as_in_a_real_folder \.\.\. ok$' "$log" \
-            && grep -q '^test mount_replace_of_an_online_only_file_keeps_both \.\.\. ok$' "$log" \
-            && grep -q '^test mount_delete_and_rename_change_nothing_remote \.\.\. ok$' "$log" \
-            && grep -q '^test a_new_file_at_a_freed_name_takes_its_base \.\.\. ok$' "$log" \
-            && grep -q '^test mount_open_file_is_left_alone_after_a_rename \.\.\. ok$' "$log" \
-            && grep -q '^test opens_beyond_the_download_limit_fail \.\.\. ok$' "$log" \
-            && grep -q '^test pin_is_not_limited \.\.\. ok$' "$log" \
-            && grep -q '^test a_thumbnailer_open_downloads_nothing \.\.\. ok$' "$log" \
-            && grep -q '^test mount_goes_and_comes_with_the_account \.\.\. ok$' "$log" \
-            && grep -q '^test catalogue_lists_offline_after_a_restart \.\.\. ok$' "$log" \
-            && grep -q '^test inode_numbers_survive_a_restart_and_a_download \.\.\. ok$' "$log" \
-            && grep -q '^test lost_catalogue_keeps_local_files \.\.\. ok$' "$log" \
-            && grep -q '^test a_dead_mount_is_replaced \.\.\. ok$' "$log" \
-            && grep -q '^test a_live_mount_is_not_detached \.\.\. ok$' "$log" \
-            && grep -q '^test sigterm_unmounts_the_folder \.\.\. ok$' "$log" \
-            && grep -q '^test entering_and_leaving_keep_every_file \.\.\. ok$' "$log" \
-            && grep -q '^test removal_of_a_mounted_folder_lists_unsynced_files \.\.\. ok$' "$log" \
-            && grep -q '^test a_busy_mount_is_detached_and_loses_nothing \.\.\. ok$' "$log" \
-            && grep -q '^test removal_waits_for_the_old_mount \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --lib only_a_dead_mount_of_this_file_system_is_detached >> "$log" 2>&1 \
-            && grep -q '^test mount::tests::only_a_dead_mount_of_this_file_system_is_detached \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow a_mounted_folder >> "$log" 2>&1 \
-            && grep -q '^test a_mounted_folder_without_the_option_becomes_a_real_one \.\.\. ok$' "$log" \
-            && grep -q '^test a_mounted_folder_that_is_not_as_recorded_opens_no_drive \.\.\. ok$' "$log" \
-            && grep -q '^test a_mounted_folder_is_moved_back_by_a_service_without_the_option \.\.\. ok$' "$log" \
-            && grep -q '^test a_mounted_folder_that_was_moved_back_can_be_removed \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --test follow an_account_without_a_drive_is_moved_back >> "$log" 2>&1 \
-            && grep -q '^test an_account_without_a_drive_is_moved_back \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --test follow an_account_whose_password_fails_later_is_moved_back >> "$log" 2>&1 \
-            && grep -q '^test an_account_whose_password_fails_later_is_moved_back \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow an_existing_folder >> "$log" 2>&1 \
-            && grep -q '^test an_existing_folder_is_not_mounted_under_the_option \.\.\. ok$' "$log" \
-            && grep -q '^test an_existing_folder_that_cannot_be_mounted_stays_a_real_one \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --test packaging >> "$log" 2>&1 \
-            && grep -q '^test the_drop_in_turns_placeholders_on \.\.\. ok$' "$log" \
-            && grep -q '^test the_packaged_unit_does_not_turn_placeholders_on \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --test follow a_failed_mount_keeps_the_real_folder >> "$log" 2>&1 \
-            && grep -q '^test a_failed_mount_keeps_the_real_folder \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --test follow a_mounted_folder_that_cannot_be_mounted_again_is_told_once >> "$log" 2>&1 \
-            && grep -q '^test a_mounted_folder_that_cannot_be_mounted_again_is_told_once \.\.\. ok$' "$log" \
-            && grep -Eq '^Recommends: .*, fuse3$' scripts/tuna-release \
-            && grep -Eq '^Recommends:[[:space:]]+fuse3$' packaging/copr/tuna-desktop.spec \
-            && grep -Fq "'fuse3: cloud drive placeholders (tuna-clouddrive --placeholders)'" packaging/arch/PKGBUILD \
-            && ! grep -E '^(Depends:|Requires:|depends=)' scripts/tuna-release packaging/copr/tuna-desktop.spec packaging/arch/PKGBUILD | grep -q fuse3 \
-            && test ! -e share/systemd/user/tuna-clouddrive.service.d \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts a_crash_at_each_step_of_a_move_loses_nothing >> "$log" 2>&1 \
-            && grep -q '^test a_crash_at_each_step_of_a_move_loses_nothing \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts files_in_the_mount_point_stop_the_move >> "$log" 2>&1 \
-            && grep -q '^test files_in_the_mount_point_stop_the_move \.\.\. ok$' "$log" \
-            && grep -q '^test a_mounted_folder_cannot_be_removed \.\.\. ok$' "$log" \
-            && grep -q '^test a_mounted_folder_that_cannot_be_mounted_stays_a_real_one \.\.\. ok$' "$log" \
-            && grep -q '^test mount_open_file_is_left_alone_until_closed \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --lib sync_leaves_an_open_file_alone >> "$log" 2>&1 \
-            && grep -q '^test mount::tests::sync_leaves_an_open_file_alone \.\.\. ok$' "$log" \
-            && timeout 600 cargo test --locked -p tuna-clouddrive --test sync portal_temporary_files_are_not_uploaded >> "$log" 2>&1 \
-            && grep -q '^test portal_temporary_files_are_not_uploaded \.\.\. ok$' "$log"; then
-            cat "$log"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, an existing real folder is entered by one rename that keeps every file and is moved back by one, a mounted folder is moved back to a real one with its files when its account is switched off and mounted again when it is back, also while a file is open in it, a new or existing folder that cannot be mounted stays a real writable one, a folder moved back lists its unsynced files and can be removed once no program has its old mount open, a busy mount is detached lazily and an open file keeps writing into the moved folder, and a mounted folder that cannot be mounted or moved back cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-MOVE pass A service without --placeholders moves a mounted drive folder back by one rename, with every file in it, uploading and deleting nothing, and serves it as a real folder that can be removed; a move stopped after any step, of leaving or of entering, is finished at the next start, also with the option; with --placeholders the folder of an account that has no drive is moved back when Online Accounts is listed, or when its try to open a drive ends later without one, unless it waits for a password; and a mount point with files in it, or a folder that is not as recorded, moves nothing and opens no drive' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-DEB pass The packages recommend fuse3 and never require it (.deb Recommends, Fedora Recommends, Arch optdepends) and ship an example drop-in that nothing installs into place, which clears ExecStart= and starts tuna-clouddrive --placeholders and sets NoNewPrivileges, LockPersonality and RestrictRealtime to no, while the packaged unit stays without the option and with the three set to yes; when the mount of a new or an existing drive folder fails, the folder stays a real one with its files untouched, and one notification names it and says that it is kept as a normal synced folder, which a later try for the same account does not repeat; a folder that was mounted and cannot be mounted again at start is moved back with its files, gets one "drive is not opened" notification, which is not repeated for the same account' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-STOP pass SIGTERM ends the service successfully with its mounted drive folder unmounted, also while a file is open, and its content folder intact; after the service was killed, the next start detaches its dead mount and mounts the folder again, or without --placeholders moves it back with every file; a live mount and another file system are not detached' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-LIMIT pass Opens through a mounted drive start no more downloads than the limit and then fail with EAGAIN, telling once, while local files, Pin and opens outside the mount are not limited; a program named by a .thumbnailer file is refused a download; and the empty .nomedia file of the mount is never uploaded' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-OPEN pass A file that is open through a mounted drive is neither replaced nor removed by a sync, which reports no error for it and updates it after it is closed, and Free up space is refused for it; the temporary files of the document portal (.xdp-*) are never uploaded or deleted' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-WRITE pass Files of a mounted drive can be written and truncated and new files and folders made, and a sync uploads them; writing to an online-only file downloads it first and offline fails leaving nothing; a file changed on both sides keeps both versions; local files can be removed and renamed, also by saving through a temporary file renamed over the target, which downloads nothing for an online-only target and keeps both versions; nothing is removed or renamed on the server, the old name stays hidden until the file changes there, a new file at it replaces the unchanged remote file, and an open file is left alone under its new name; folders that only this device has can be removed and renamed, keeping inode numbers and leaving an open file below them alone, and a rename during an upload loses no local content and removes nothing on the server; stand-ins act as local files; symbolic links can be made and are not synced; local files can be hard-linked, and a file open through the mount is left alone under every name; no link takes the place of a file shown from the server, and no symbolic link that of a hidden one; and removing or renaming server folders or online-only files, linking online-only files, renaming a folder so that something in it would be too deep, exchanging names and making special files are refused' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-          else
-            cat "$log"
-            exit 1
-          fi
+        run: scripts/tuna-clouddrive-mount-proof
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -3293,7 +2966,8 @@ jobs:
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   # Runa's Alt+Tab with scroll mode's floating windows listed apart (#2012,
-  # G-SCROLL-FLOAT-SWITCHER). Part of the desktop-proofs lane, and a job of its
+  # G-SCROLL-FLOAT-SWITCHER), and its dock's window previews
+  # (G-RUNA-DOCK-PREVIEWS). Part of the desktop-proofs lane, and a job of its
   # own as only it builds Runa.
   runa-switcher:
     env:
@@ -3335,6 +3009,15 @@ jobs:
           s=0
           runa/switcher-layers target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/proof.log" 2>&1 || s=$?
           cat "$RUNNER_TEMP/runa-switcher/proof.log"
+          exit "$s"
+      - name: The dock shows an app's windows beside its icon
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          mkdir -p "$RUNNER_TEMP/runa-switcher"
+          s=0
+          SHOTS="$RUNNER_TEMP/runa-switcher" runa/previews target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/previews.log" 2>&1 || s=$?
+          cat "$RUNNER_TEMP/runa-switcher/previews.log"
           exit "$s"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -3766,8 +3449,8 @@ jobs:
       - name: Prove the Extensions window's settings rows write their keys
         if: matrix.shard == 1
         run: |
-          cargo test --locked -p tuna-shell-gtk --test extension_settings --no-run
-          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test extension_settings -- --test-threads=1 --nocapture
+          cargo test --locked -p tuna-extensions-app --test extension_settings --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-extensions-app --test extension_settings -- --test-threads=1 --nocapture
       # Extension request sequences (#1904): valid-but-hostile request
       # sequences after hello must keep the contribution model and the
       # widgets it draws bounded. The fuzz target covers the broker and
@@ -3886,11 +3569,11 @@ jobs:
       - name: Prove the Extensions window's scrollbar follows overlay scrolling
         if: matrix.shard == 1
         run: |
-          cargo test --locked -p tuna-shell-gtk --bin tuna-extensions --no-run
+          cargo test --locked -p tuna-extensions-app --bin tuna-extensions --no-run
           # The built-in features' settings pages need Tuna's schema.
           schemas="$(mktemp -d)"
           glib-compile-schemas --strict --targetdir="$schemas" share/glib-2.0/schemas
-          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GSETTINGS_BACKEND=memory GSETTINGS_SCHEMA_DIR="$schemas" TUNA_REQUIRE_SCROLLBARS=1 cargo test --locked -p tuna-shell-gtk --bin tuna-extensions tests::actual_gtk_window_scrollbar_follows_overlay_scrolling -- --exact --test-threads=1 --nocapture
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GSETTINGS_BACKEND=memory GSETTINGS_SCHEMA_DIR="$schemas" TUNA_REQUIRE_SCROLLBARS=1 cargo test --locked -p tuna-extensions-app --bin tuna-extensions tests::actual_gtk_window_scrollbar_follows_overlay_scrolling -- --exact --test-threads=1 --nocapture
       # High Contrast (P-A11Y-05, #351): its stylesheet parses, and turning
       # the key on and off changes and restores the pixels of real GTK
       # widgets without moving them. G-A11Y-HIGH-CONTRAST reads the shell's.
@@ -3964,7 +3647,7 @@ jobs:
         id: proof-binaries
         if: ${{ !cancelled() }}
         run: |
-          cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports
+          cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports -p tuna-extensions-app
           cargo build --locked -p tuna-compositor --example icon-probe --example shortcut-inhibit-client --example protocol-probe
       # Qualify sound gates before unrelated full-shell stages can stop them.
       - name: Prove visual bells and output-slider feedback independently
@@ -6815,6 +6498,10 @@ jobs:
           path: ledger-in/assist
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: transfer-list
+          path: ledger-in/transfer-list
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: scroll-client-dnd
           path: ledger-in/scroll-client-dnd
       - uses: actions/download-artifact@v8.0.2
@@ -6948,6 +6635,7 @@ jobs:
             --assertions ledger-in/clouddrive/assertions.txt \
             --assertions ledger-in/clouddrive-mount/assertions.txt \
             --assertions ledger-in/assist/assertions.txt \
+            --assertions ledger-in/transfer-list/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/runa-switcher/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
