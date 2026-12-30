@@ -2,14 +2,17 @@
 # tailscale-gnome-qs (GPL-3.0) as Ohio patched it (docs/extension-ports.md).
 id = "org.tuna.extensions.Tailscale"
 name = "Tailscale"
-description = "Show Tailscale's status in the top bar; connect and disconnect, choose an exit node and switch Tailscale preferences from Quick Settings; open the tailnet's shared folders in Files and share your Public folder"
+description = "Show Tailscale's status in the top bar; connect and disconnect, choose an exit node and switch Tailscale preferences from Quick Settings; open the tailnet's shared folders in Files and share your Public folder; find the tailnet's devices in search"
 exec = "/usr/libexec/tuna-extensions/tuna-ext-tailscale"
 api = 1
 # add-indicator: upstream's status icons among the system indicators
 # (the logo while connected, network-vpn-symbolic with an exit node; the
 # logo ships in share/tuna/extensions/icons).
+# add-search-provider: `ts <device>` in the overview finds a device and
+# opens its files. The extension sees only what follows `ts `.
 # set-clipboard: choosing a device under Devices copies its address.
-capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification", "set-clipboard", "supersede-tray-items"]
+capabilities = ["add-indicator", "add-quick-settings-toggle", "add-search-provider", "send-notification", "set-clipboard", "supersede-tray-items"]
+search-prefix = "ts "
 license = "GPL-3.0-or-later"
 url = "https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md#tailscale-tuna-extension"
 gnome-uuid = ["tailscale-gnome-qs@tailscale-qs.github.io"]

@@ -416,6 +416,7 @@ gtk-shell	assertions.txt	G-SYSTEM-ACTIONS-SEARCH
 gtk-shell	assertions.txt	G-TAILSCALE-DROP
 gtk-shell	assertions.txt	G-TAILSCALE-FILES
 gtk-shell	assertions.txt	G-TAILSCALE-INDICATOR
+gtk-shell	assertions.txt	G-TAILSCALE-SEARCH
 gtk-shell	assertions.txt	G-TILE-PREVIEW
 gtk-shell	assertions.txt	G-TOUR-SEARCH
 gtk-shell	assertions.txt	G-TRANSIENT-CLOSE-CLOCK
@@ -1438,6 +1439,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SYSTEM-ACTIONS-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-DROP
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-FILES
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-INDICATOR
+tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TILE-PREVIEW
 tuna-deb-installed-proof	controls/assertions.txt	G-TOUR-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-CLOSE-CLOCK
