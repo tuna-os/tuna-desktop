@@ -525,6 +525,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_notify_sound.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_settings.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_orca_settings.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_orca_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])
@@ -819,7 +820,9 @@ class Selection(unittest.TestCase):
     def test_the_native_protocol_gate_inputs_run_the_vm_lane_too(self):
         # V-WAYLAND-INFO compares the installed session with the native list.
         for run in range(len(m.ROTATION)):
-            for path in ("scripts/tuna-wayland-info-compare", "tests/protocols/marlin-gnome51-globals.tsv"):
+            self.assertEqual(pr("tests/protocols/gnome51-wayland-info.txt", run=run), ["gtk-shell"], run)
+            for path in ("scripts/tuna-wayland-info-compare", "tests/protocols/marlin-gnome51-globals.tsv",
+                         "tests/protocols/marlin-gnome-wayland-info.txt"):
                 lanes = pr(path, run=run)
                 self.assertIn("gtk-shell", lanes, (path, run))
                 self.assertIn("marlin-vm", lanes, (path, run))
@@ -1407,6 +1410,14 @@ class Selection(unittest.TestCase):
                              ["gtk-shell", "remote-security", "arch-package", "marlin-vm"])
         # Control: another portal helper still rotates.
         self.assertIn("gtk-shell", pr("scripts/lib/tuna-portal-consent.py", run=0))
+
+    def test_portal_window_proof_inputs_always_run_portal_security(self):
+        for path in ("tests/portal-reference/window_frame.py",
+                     "scripts/lib/tuna-portal-capture-client.py",
+                     "scripts/lib/tuna-portal-consent.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("portal-security", pr(path, run=run))
 
     def test_uinput_emulators_run_drm_smoke_without_rotation(self):
         # Only tuna-drm-smoke drives them; as code paths they rotated lanes

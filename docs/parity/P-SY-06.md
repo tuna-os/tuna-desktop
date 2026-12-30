@@ -70,7 +70,7 @@ V-PROTOCOL-CLIENTS runs a real client in that image's login session, in a VM wit
 In the same session V-SHORTCUT-INHIBIT answers the shortcut-inhibit question with real keys (Allow, Deny, each remembered by the real PermissionStore, Super+Escape), and V-VIEWPORTER reads a cropped viewport's pixels from the virtual GPU's scanout.
 V-PROTOCOL-CLIENTS, V-SHORTCUT-INHIBIT and V-VIEWPORTER passed in the `marlin-vm-integration` job (job 159543362598) of ci.yml run [51614747092](https://github.com/tuna-os/tuna-desktop/actions/runs/51614747092), on commit 089c999f2a78796e677a32532862893260ba96df; that job ran the app-integration boot, and `scripts/tuna-vm-lane` exits non-zero if any of its gates fails.
 The run as a whole failed in other jobs (GTK shell shards, `marlin-vm` lifecycle, journey shards, native core apps), so this record covers only these three gates.
-G-WAYLAND-INFO compares both lists;
+G-WAYLAND-INFO compares both lists, after checking each against the raw capture it was made from (`scripts/tests/test_wayland_info_compare.py`);
 each global is offered at GNOME's version where Mutter offers it, except the gaps above (`scripts/tests/test_protocol_gaps.py` holds this row, `docs/protocols.md` and those lists to one gap set).
 Each listed protocol answers a real client; `docs/protocols.md` ("Real clients") names the gate for each and its scope.
 The G- and S- gates run nested on a software renderer; V-SYNCOBJ's client imports real dmabufs on a virtio GPU;

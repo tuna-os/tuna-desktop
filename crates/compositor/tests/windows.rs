@@ -21,7 +21,7 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{IsAlive, Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
-use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
+use tuna_compositor::focus_policy::{FocusMode, FocusNewWindows, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::mutter::remote_keymap::{KeymapChange, KeymapError};
 use tuna_compositor::strip_swipe::SwipeTuning;
@@ -1061,6 +1061,98 @@ fn auto_raise_raises_after_its_delay_only_under_the_pointer() {
     });
     f.manager.pointer_motion(&mut f.comp.state, alpha_only(), 6);
     assert_eq!(f.manager.focus_deadline(), None);
+}
+
+fn window_id(f: &Fixture, title: &str) -> u64 {
+    f.manager
+        .model()
+        .windows()
+        .find(|w| w.title == title)
+        .unwrap()
+        .id
+}
+
+#[test]
+fn strict_focus_new_windows_maps_unrelated_windows_inactive_beneath_the_focus_window() {
+    let mut f = two_windows();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.set_focus_policy(FocusPolicy {
+        focus_new_windows: FocusNewWindows::Strict,
+        ..policy(FocusMode::Click)
+    });
+    // An unrelated window (cascaded over beta) maps without focus, just
+    // below the focus window it overlaps, demanding attention.
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_c, &mut queue_c, &mut client_c);
+    let id_c = window_id(&f, "gamma");
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.stacking_order(), &[f.id_a, id_c, f.id_b]);
+    assert!(f.manager.demands_attention(id_c));
+    assert!(
+        client_c.keyboard_enters.is_empty(),
+        "gamma never took the keyboard"
+    );
+
+    // A transient of the focus window still takes focus on top.
+    let qh = f.queue_b.handle();
+    let surface = f
+        .client_b
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let dialog_xdg = f
+        .client_b
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let dialog_top = dialog_xdg.get_toplevel(&qh, ());
+    dialog_top.set_title("dialog".to_owned());
+    dialog_top.set_parent(f.client_b.toplevel.as_ref());
+    surface.commit();
+    f.conn_b.display().sync(&qh, ());
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| c.synced);
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    let _keep_alive = (surface, dialog_xdg, dialog_top);
+    let id_dialog = window_id(&f, "dialog");
+    assert_eq!(f.manager.model().focused(), Some(id_dialog));
+    assert_eq!(top(&f), Some(id_dialog));
+
+    // Smart (GNOME's default): a new window takes focus on top again.
+    f.manager.set_focus_policy(policy(FocusMode::Click));
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_d, &mut queue_d, &mut client_d);
+    let id_d = window_id(&f, "delta");
+    assert_eq!(f.manager.model().focused(), Some(id_d));
+    assert_eq!(top(&f), Some(id_d));
+    assert!(!f.manager.demands_attention(id_d));
+}
+
+#[test]
+fn strict_focus_new_windows_denies_focus_with_no_focus_window() {
+    // window_state_on_map: no focus window is no transient ancestor, so
+    // strict leaves even the only window unfocused.
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    manager.set_focus_policy(FocusPolicy {
+        focus_new_windows: FocusNewWindows::Strict,
+        ..policy(FocusMode::Click)
+    });
+    // Past the session's first arrival on its workspace, which focuses
+    // the top window like a workspace switch does.
+    manager.reconcile(&mut comp.state);
+    let (conn, mut queue, mut client) = connect(&mut comp);
+    map_toplevel(&mut comp, &conn, &mut queue, &mut client, "alone");
+    manager.reconcile(&mut comp.state);
+    sync_client(&mut comp, &conn, &mut queue, &mut client);
+    assert_eq!(manager.model().windows().count(), 1);
+    assert_eq!(manager.model().focused(), None);
 }
 
 #[test]
@@ -32009,4 +32101,96 @@ mod toplevel_drag_outputs {
         assert!(output_offset(&f, "secondary") < secondary);
         assert_eq!(output_offset(&f, "tuna-0"), primary);
     }
+}
+
+fn map_client_a_window(
+    f: &mut ThreeFixture,
+    app_id: &str,
+    title: &str,
+) -> (u64, WlSurface, XdgSurface, XdgToplevel) {
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let xdg = f
+        .client_a
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_app_id(app_id.into());
+    top.set_title(title.into());
+    surface.commit();
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+    let id = f
+        .manager
+        .model()
+        .windows()
+        .find(|window| window.title == title && window.app_id.as_deref() == Some(app_id))
+        .unwrap()
+        .id;
+    (id, surface, xdg, top)
+}
+
+#[test]
+fn scratch_overlay_handles_quickcast_webcam_across_modes_and_setting_updates() {
+    let mut f = three_windows();
+    let (bubble, _s1, _x1, _t1) =
+        map_client_a_window(&mut f, "org.tunaos.Quickcast", "Quickcast Webcam");
+    let (main_win, _s2, _x2, _t2) =
+        map_client_a_window(&mut f, "org.tunaos.Quickcast", "Quickcast");
+
+    assert!(f.manager.is_scratch_overlay(bubble));
+    assert!(f.manager.is_above(bubble));
+    assert!(f.manager.is_sticky(bubble));
+    assert_eq!(
+        f.manager.window_layout(bubble),
+        Some(WindowLayout::Floating)
+    );
+
+    assert!(!f.manager.is_scratch_overlay(main_win));
+    assert!(!f.manager.is_above(main_win));
+    assert!(!f.manager.is_sticky(main_win));
+
+    // Scroll mode keeps the webcam overlay floating while tiling the main window.
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert_eq!(
+        f.manager.window_layout(bubble),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(f.manager.window_layout(main_win), Some(WindowLayout::Strip));
+
+    // Mosaic mode excludes the webcam overlay from the tiled arrangement.
+    f.manager.set_scroll(&mut f.comp.state, false);
+    assert!(f.manager.resize_window(bubble, 240, 240));
+    assert!(f.manager.resize_window(main_win, 400, 300));
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Mosaic);
+    f.manager.reconcile(&mut f.comp.state);
+    let tiled = f.manager.mosaic_summary()["tiled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_u64())
+        .collect::<Vec<_>>();
+    assert!(!tiled.contains(&bubble));
+    assert!(tiled.contains(&main_win));
+
+    // Clearing the setting unmarks the overlay; re-enabling in scroll mode restores it.
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Windowed);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(f.manager.set_scratch_overlay_windows(
+        &mut f.comp.state,
+        tuna_compositor::scratch::OverlayRules::from_settings(Some(&[])),
+    ));
+    assert!(!f.manager.is_scratch_overlay(bubble));
+    assert!(!f.manager.is_above(bubble));
+    assert!(!f.manager.is_sticky(bubble));
+    assert_eq!(f.manager.window_layout(bubble), Some(WindowLayout::Strip));
 }

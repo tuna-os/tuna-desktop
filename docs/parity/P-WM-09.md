@@ -22,6 +22,7 @@
 - proof:G-FOCUS-MOUSE
 - proof:G-FOCUS-RAISE-ON-CLICK
 - proof:G-FOCUS-MODIFIER
+- proof:G-FOCUS-NEW-WINDOWS
 - proof:V-FOCUS-MODES
 - proof:V-FOCUS-CLICK
 - proof:V-FOCUS-X11
@@ -30,6 +31,9 @@
 - cargo:mouse_focus_unfocuses_when_the_pointer_reaches_no_window
 - cargo:pointer_rest_focuses_only_once_the_pointer_stops
 - cargo:auto_raise_raises_after_its_delay_only_under_the_pointer
+- cargo:strict_focus_new_windows_maps_unrelated_windows_inactive_beneath_the_focus_window
+- cargo:strict_focus_new_windows_places_a_window_clear_of_the_focus_window_at_its_first_size
+- cargo:strict_focus_new_windows_denies_focus_with_no_focus_window
 - cargo:raise_on_click_off_focuses_without_raising_and_still_delivers
 - cargo:short_modifier_grab_raises_at_release_without_raise_on_click
 - cargo:activation_focus_stays_until_the_pointer_travels_fifty_pixels
@@ -84,6 +88,7 @@ the per-binding table is [docs/keybinding-parity.md](../keybinding-parity.md).
 Focus policy follows Mutter 51.0 (`src/core/display.c`, `window.c`, `prefs.c`, `meta-accel-parse.c`, `compositor/meta-window-drag.c`), read live by the compositor from `org.gnome.desktop.wm.preferences` on an owned GIO thread (`crates/compositor/src/wm_preferences.rs`, decisions in `focus_policy.rs`): focus-mode sloppy/mouse focus on enter without raising (mouse also unfocuses over the desktop and shell chrome), honoring `org.gnome.mutter focus-change-on-pointer-rest` (GNOME Shell's session default on when the schema is absent) and Mutter's 50 px sticky focus after an activation;
 auto-raise after auto-raise-delay only in sloppy/mouse;
 raise-on-click false focuses clicks and client (xdg-activation) activations without raising, grabs raise only when shorter than 8 px, shell activations still raise;
+`focus-new-windows` strict gives a new window focus only when it is a transient of the focus window; any other maps unfocused, next in Alt+Tab, clear of the focus window where it fits and else just below it, demanding attention while they overlap (`window_state_on_map`, `meta_window_show`, `place.c`; G-FOCUS-NEW-WINDOWS). A launcher, which stands where GNOME has its overview, always takes focus, and the scrollable strip keeps its column order;
 mouse-button-modifier selects the move/resize/menu modifier (Mod2/Mod3/Mod5 contribute nothing, a deliberate narrowing) and resize-with-right-button swaps resize and menu.
 In the scrollable strip, sloppy and mouse focus scroll the view at most `org.tuna.shell.strip focus-follows-mouse-max-scroll` (P-WM-15), and mouse keeps focus over gaps.
 G-FOCUS-STICKY proves sticky focus with real input: a window activated by Alt+Tab keeps focus while the pointer moves 20 px on another, which takes focus without being raised once the pointer has travelled 80 px.

@@ -4801,6 +4801,7 @@ impl Runtime {
         let focus_policy = self.manager.focus_policy();
         doc["focus_policy"] = serde_json::json!({
             "focus_mode": focus_policy.mode.as_str(),
+            "focus_new_windows": focus_policy.focus_new_windows.as_str(),
             "auto_raise": focus_policy.auto_raise,
             "auto_raise_delay_ms": focus_policy.auto_raise_delay.as_millis() as u64,
             "raise_on_click": focus_policy.raise_on_click,
@@ -10709,6 +10710,16 @@ impl Runtime {
                 &mut self.state,
                 raw.launcher_app_ids.as_deref().unwrap_or_default(),
             );
+            // Scratch overlay windows stay floating, above, and sticky.
+            let scratch_rules =
+                crate::scratch::OverlayRules::from_settings(raw.scratch_overlay_windows.as_deref());
+            if self
+                .manager
+                .set_scratch_overlay_windows(&mut self.state, scratch_rules)
+            {
+                self.active_at = now;
+                self.publish_state();
+            }
             // A new look repaints at once, even with nothing else moving.
             if look
                 != (

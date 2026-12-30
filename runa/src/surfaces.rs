@@ -165,6 +165,15 @@ impl Content for Sheet {
     }
 }
 
+/// A change that moves, or a jump with animations off. Rune fades whatever comes and goes in a
+/// moving change, the parts within a [`shell::fading`] one too.
+pub fn change(tx: &mut rune::Tx) {
+    match shell::look().still {
+        true => tx.instant(),
+        false => tx.animated(),
+    }
+}
+
 impl<T: Content> Moving<T> {
     pub fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
         Self {
@@ -189,14 +198,14 @@ impl<T: Content> Moving<T> {
             // The first frame has nothing in it: what is in that doesn't move.
             self.handle.after_presented(|content, _, tx| {
                 *content.shown() = true;
-                tx.animated();
+                change(tx);
             });
             return true;
         }
         self.handle.release_keys();
         self.handle.update(|content, tx| {
             *content.shown() = false;
-            tx.animated();
+            change(tx);
         });
         let (handle, leaving) = (self.handle.clone(), self.leaving.clone());
         let hide = move || {

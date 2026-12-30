@@ -216,6 +216,41 @@ agent click "Accept Routes" >/dev/null
 check "a choice in it reaches Tailscale" jq -e .RouteAll "$dir/ts/prefs.json"
 [ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/tailscale.png" >/dev/null
 escape
+# Finding a device, with something that says what the file manager is asked for.
+cat >"$dir/files.py" <<'PY'
+import sys
+from gi.repository import Gio, GLib
+NAME = "org.freedesktop.FileManager1"
+XML = f"""<node><interface name="{NAME}"><method name="ShowFolders">
+<arg type="as" direction="in"/><arg type="s" direction="in"/></method></interface></node>"""
+def call(_bus, _sender, _path, _interface, _method, args, invocation):
+    with open(sys.argv[1], "a") as log:
+        print(*args.unpack()[0], file=log)
+    invocation.return_value(None)
+def ready(bus, _name):
+    bus.register_object("/org/freedesktop/FileManager1",
+                        Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], call)
+Gio.bus_own_name(Gio.BusType.SESSION, NAME, Gio.BusNameOwnerFlags.NONE, ready,
+                 lambda *_: print("owns", flush=True), None)
+GLib.MainLoop().run()
+PY
+touch "$dir/opened"
+agent run "$python" "$dir/files.py" "$dir/opened" >"$dir/files.out" 2>&1 &
+children+=($!)
+check "the stand-in for Files is there" grep -q owns "$dir/files.out"
+agent key super >/dev/null
+agent type "homes" >/dev/null
+sleep 2
+hides homeserver || fail "a device was found without the word for it"
+escape
+agent key super >/dev/null
+agent type "ts homes" >/dev/null
+check "ts finds a device" shows homeserver
+check "and says what choosing it does" shows "Open files over SFTP"
+[ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/tailscale-search.png" >/dev/null
+agent click homeserver >/dev/null
+check "choosing it opens its files" logged "sftp://100.64.0.11/" opened
+check "and closes the overview" jq -e '.overview_open | not' "$state"
 printf 'hello' >"$dir/ts/inbox/note.txt"
 check "a file that was sent is fetched" test -s "$dir/Downloads/note.txt"
 check "and the user hears of it" shows "note.txt"
