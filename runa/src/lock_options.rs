@@ -141,7 +141,8 @@ pub fn step(l: &LockScreen, ask: &Ask) -> El {
             // Its own words, to be read out alone.
             let code = code.as_ref().map(|code| {
                 let part = |content: &str| shell::line(content.to_owned(), shell::bold());
-                row().gap(4.0).child(part("Login code:")).child(part(code))
+                let code = part(code).dir(Direction::Ltr);
+                row().gap(4.0).child(part("Login code:")).child(code)
             });
             let cancel = shell::lock_action("cancel", &tr("Cancel"), true)
                 .on_press(|l: &mut LockScreen| l.cmds.send(Cmd::ClosePrompt));
@@ -158,7 +159,8 @@ pub fn step(l: &LockScreen, ask: &Ask) -> El {
                 .gap(12.0)
                 .child(words(message, shell::bold()).opacity(dim))
                 .children(picture)
-                .child(words(&shown, font))
+                // An address starts at the left in any language.
+                .child(words(&shown, font).dir(Direction::Ltr))
                 .children(code)
                 .child(buttons)
                 .children(waits.map(|e| e.role("status")))

@@ -7145,7 +7145,8 @@ fn build(app: &adw::Application) {
                         })
                     };
                     let opacities = control.overview_preview_opacities();
-                    chrome.update(previews, hovered, opacities, &lookup);
+                    let glide = control.overview_preview_glide();
+                    chrome.update(previews, hovered, opacities, glide, &lookup);
                 }
             })
         };

@@ -260,7 +260,7 @@ open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-init.json" 20 ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "calendar dump failed"; }
 if ! showing "$ARTIFACTS/a11y-msg-init.json" "No Notifications"; then
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-clear.json" 20 --press "Clear" ||
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-clear.json" 20 --press "Clear all notifications" ||
         { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not clear initial notifications"; }
 fi
 msg_mark=$(($(wc -l < "$LOG") + 1))
@@ -374,7 +374,7 @@ wait_log "$card_mark" '^tuna-shell-gtk: transient message settled after [0-9]* m
     fail G-TRANSIENT-SETTLE "could not expand the notification card"
 wait_log "$card_mark" '^tuna-shell-gtk: transient card-expand settled after [0-9]* ms of 200 ms$' 5 ||
     fail G-TRANSIENT-SETTLE "the card did not expand over 200 ms"
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-expand-clear.json" 20 --press "Clear" ||
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-expand-clear.json" 20 --press "Clear all notifications" ||
     fail G-TRANSIENT-SETTLE "could not clear the expanded card"
 end=$(($(date +%s) + 5))
 until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-expand-empty.json" 5 >/dev/null 2>&1 &&
@@ -405,7 +405,7 @@ grp_red_mark=$(($(wc -l < "$LOG") + 1))
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not expand reduced-motion group"; }
 wait_log "$grp_red_mark" '^tuna-shell-gtk: transient message-group instant$' 5 ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not snap group expansion"; }
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-red-clear.json" 20 --press "Clear" ||
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-red-clear.json" 20 --press "Clear all notifications" ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not clear reduced notifications"; }
 tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
 real_clock || fail G-TRANSIENT-MESSAGE-CLOCK "could not resume real clock"
@@ -419,7 +419,7 @@ msg_off_mark=$(($(wc -l < "$LOG") + 1))
 notify "Message Off" "Instant" || fail G-TRANSIENT-MESSAGE-CLOCK "Notify off failed"
 wait_log "$msg_off_mark" '^tuna-shell-gtk: transient message instant$' 5 ||
     fail G-TRANSIENT-MESSAGE-CLOCK "animations off did not snap message add"
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-off-clear.json" 20 --press "Clear" ||
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-off-clear.json" 20 --press "Clear all notifications" ||
     fail G-TRANSIENT-MESSAGE-CLOCK "could not clear off notifications"
 xdotool key Escape
 tuna_gsettings_set org.gnome.desktop.interface enable-animations true

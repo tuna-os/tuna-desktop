@@ -1551,7 +1551,7 @@ st_notify_list() {
     a11y a11y-list.json >/dev/null 2>&1
     require_jq a11y-list.json 'any(.[]; .name == "Proof Banner" and .showing)' "banner in history"
     shot notify-list || state_fail "scrot failed"
-    a11y a11y-cleared.json --press "Clear" >/dev/null 2>&1 || true
+    a11y a11y-cleared.json --press "Clear all notifications" >/dev/null 2>&1 || true
     sleep 1
     close_all
 }
@@ -1568,7 +1568,7 @@ st_notify_dnd() {
     a11y a11y-dnd-list.json >/dev/null 2>&1
     require_jq a11y-dnd-list.json 'any(.[]; .name == "Quiet Note" and .showing)' "held note in history"
     shot notify-dnd-list || state_fail "scrot failed"
-    a11y a11y-dnd-cleared.json --press "Clear" >/dev/null 2>&1 || true
+    a11y a11y-dnd-cleared.json --press "Clear all notifications" >/dev/null 2>&1 || true
     sleep 1
     close_all
     open_qs || true

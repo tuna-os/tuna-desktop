@@ -262,6 +262,12 @@ def clouddrive_defaults_problems(state):
     return problems
 
 
+def _clouddrive_shown(requests):
+    """Request records for a failure message. Who waited for each is long: it
+    stays in clouddrive-mount.json."""
+    return [{k: v for k, v in r.items() if k not in ("openers", "uninspected")} for r in requests]
+
+
 def clouddrive_mount_problems(started):
     """Mounted ~/Nextcloud via FUSE without downloading online-only files on mount."""
     problems = []
@@ -277,7 +283,7 @@ def clouddrive_mount_problems(started):
         problems.append("~/Nextcloud/docs missing subfile.txt on mount")
     gets = [r for r in started.get("mount_requests") or () if r.get("method") == "GET"]
     if gets:
-        problems.append(f"mount/initial sync sent GET requests for online-only files: {gets}")
+        problems.append(f"mount/initial sync sent GET requests for online-only files: {_clouddrive_shown(gets)}")
     if started.get("content_files"):
         problems.append(f"content folder not empty on mount: {started.get('content_files')}")
     service_show = started.get("service_show") or {}
@@ -322,10 +328,8 @@ def clouddrive_browse_problems(observed, *, browse=None, docs=None, back=None,
         )
     browse_gets = [r for r in observed.get("browse_requests") or () if r.get("method") == "GET"]
     if browse_gets:
-        # Who waited for each is long: it stays in clouddrive-mount.json.
-        shown = [{k: v for k, v in r.items() if k not in ("openers", "uninspected")}
-                 for r in browse_gets]
-        problems.append(f"listing/browsing/search sent GET requests without opening a file: {shown}")
+        problems.append("listing/browsing/search sent GET requests without opening a file: "
+                        f"{_clouddrive_shown(browse_gets)}")
     if observed.get("content_files"):
         problems.append(f"content folder not empty after listing/browsing/search: {observed.get('content_files')}")
     if (observed.get("localsearch") or {}).get("nomedia_present") is False:
@@ -342,10 +346,14 @@ def clouddrive_read_problems(result, before_count):
         problems.append(f"{CLOUDDRIVE_TARGET} size was {result.get('size')}, not {len(CLOUDDRIVE_TARGET_CONTENT)}")
     if result.get("sha256") != CLOUDDRIVE_TARGET_SHA256:
         problems.append(f"{CLOUDDRIVE_TARGET} sha256 was {result.get('sha256')}, not {CLOUDDRIVE_TARGET_SHA256}")
-    new_requests = (result.get("requests") or ())[before_count:]
+    requests = result.get("requests") or ()
+    new_requests = requests[before_count:]
+    # A file that was downloaded before the read (a browsing failure, reported
+    # there) is read without another GET.
     if not any(r.get("method") == "GET" and r.get("path") == CLOUDDRIVE_TARGET and r.get("status") == 200
-               for r in new_requests):
-        problems.append(f"explicit open of {CLOUDDRIVE_TARGET} produced no GET on the WebDAV server: {new_requests}")
+               for r in requests):
+        problems.append(f"explicit open of {CLOUDDRIVE_TARGET} produced no GET on the WebDAV server: "
+                        f"{_clouddrive_shown(new_requests)}")
     if CLOUDDRIVE_TARGET not in (result.get("content_files") or ()):
         problems.append(f"{CLOUDDRIVE_TARGET} missing from content folder after read")
     return problems
@@ -4478,7 +4486,9 @@ class Lane:
                 self.qmp.keys("esc")
                 failures.extend(clouddrive_browse_problems(
                     observed, browse=browse, docs=docs_nautilus, back=back_nautilus, drive_dir=drive_dir))
-            if not failures:
+            # Also after a browsing problem: the read's own GET shows whether
+            # an opener can be recorded at all.
+            if "observed" in evidence:
                 before_count = len(evidence["observed"].get("requests") or ())
                 read_res = evidence["read"] = self.app("app-clouddrive-read", key, CLOUDDRIVE_TARGET, timeout=60)
                 failures.extend(clouddrive_read_problems(read_res, before_count))

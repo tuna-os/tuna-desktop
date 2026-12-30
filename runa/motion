@@ -7,7 +7,8 @@ A headless session in which everything is eight times slower than usual, by the
 variable that GNOME has for that. A motion counts when there is a picture that
 is neither the one before nor the one after it, and when nothing is drawn any
 more once it is over. Takes about three minutes. DIR gets the pictures. PART is
-one of keyboard, grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview and start.
+one of keyboard, grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview, map and
+start.
 """
 import argparse
 import json
@@ -41,7 +42,7 @@ app.run([])
 LONG = "One two three four five six seven eight nine ten. " * 6
 SCREEN = (1280, 800)
 # The first ones want a desktop without windows.
-PARTS = ("keyboard", "grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview")
+PARTS = ("keyboard", "grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview", "map")
 
 
 def main():
@@ -366,6 +367,19 @@ class Check:
         assert any(first[0] + 8 < a and b < last[1] - 8 and b - a > 8 for a, b in passing), \
             f"the dot between doesn't swell: {last}, {passing}, {first}"
         print(f"ok: the dot of a workspace in between swells: {last}, {passing}, {first}", flush=True)
+
+    def map(self):
+        """The strip minimap fades in over a navigation with Super held, and out after."""
+        # On a workspace of its own, with two columns that both fit: the view stays put.
+        self.key("super+End")
+        self.setting("org.tuna.shell.wm", "scrolling-tour-offer", "skip")
+        self.setting("org.tuna.shell.wm", "layout-mode", "scrolling")
+        self.window("Left", "300x200")
+        self.window("Right", "300x200")
+        at = (440, 48, 400, 100)
+        self.moves("the strip minimap comes", at,
+                   lambda: self.run("xdotool", "keydown", "super", "key", "Left"), 0.15)
+        self.moves("the strip minimap goes", at, lambda: self.run("xdotool", "keyup", "super"), 0.15)
 
     def overview(self):
         # On a workspace of its own.
