@@ -692,6 +692,46 @@ fn the_files_menu_opens_and_copies_the_web_address_of_a_gvfs_location_over_the_b
 }
 
 #[test]
+fn the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus() {
+    let session = Session::start(&[]);
+    let path = session.path("new.txt");
+    std::fs::write(&path, "mine").unwrap();
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/files_pin.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .arg(&path)
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    let labels = seen["labels"].as_array().unwrap();
+    assert_eq!(
+        labels[labels.len() - 2..],
+        ["Always Keep on This Device", "Free Up Space"]
+    );
+    assert_eq!(seen["kept"], serde_json::json!(["synced", true]));
+    assert_eq!(seen["freed"], serde_json::json!(["online-only", false]));
+    // The edit is refused by name, and the file stays.
+    assert_eq!(
+        seen["told"],
+        serde_json::json!([[
+            "Could not free up space",
+            "This file has changes that are not synced yet, so its space was not freed. \
+             Sync it first."
+        ]])
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited");
+    assert_eq!(errors, "");
+}
+
+#[test]
 fn the_files_emblems_follow_the_state_over_the_bus() {
     let mut session = Session::start(&[("a.txt", "one"), ("b.txt", "two"), ("c.gdoc", "three")]);
     session.remote.set_web_only("c.gdoc");
