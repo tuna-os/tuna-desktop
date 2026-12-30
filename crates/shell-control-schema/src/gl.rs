@@ -15,12 +15,12 @@ pub const GSK_RENDERER_ENV: &str = "GSK_RENDERER";
 /// GSK's CPU renderer.
 pub const GSK_RENDERER_CAIRO: &str = "cairo";
 
+/// The compositor tells the shell here whether OpenGL is a software
+/// rasterizer: `1` or `0`.
+pub const SOFTWARE_GL_ENV: &str = "TUNA_SOFTWARE_GL";
+
 /// GDK reads this at start: a list of features to do without.
 pub const GDK_DISABLE_ENV: &str = "GDK_DISABLE";
-
-/// GDK without dma-buf textures: GTK applications then take video frames
-/// in ordinary memory.
-pub const GDK_DISABLE_DMABUF: &str = "dmabuf";
 
 /// Whether a `GL_RENDERER` string names one of Mesa's software
 /// rasterizers.
@@ -38,22 +38,35 @@ pub fn shell_gsk_renderer(chosen: bool, gl_renderer: Option<&str>) -> Option<&'s
     (!chosen && gl_renderer.is_some_and(is_software_renderer)).then_some(GSK_RENDERER_CAIRO)
 }
 
-/// What a session whose compositor's `GL_RENDERER` is `gl_renderer` turns
-/// off in its applications' GDK: dma-bufs on software GL, nothing on a GPU.
+/// What the shell puts in [`GDK_DISABLE_ENV`] when it starts `app_id`:
+/// OpenGL and Vulkan for Camera (Snapshot) on software GL, nothing otherwise.
 ///
-/// GTK reads a dma-buf back through llvmpipe there, and llvmpipe unmaps a
-/// read-only one, such as PipeWire's camera buffers, while its threads still
-/// sample it. Camera crashed that way on most of its starts
-/// (`docs/upstream-reports/mesa-llvmpipe-dmabuf-unmap.md`). Without a GPU a
-/// dma-buf saves no copy, so nothing is lost. `chosen` is whether the session
-/// already set [`GDK_DISABLE_ENV`], which still decides.
-pub fn app_gdk_disable(chosen: bool, gl_renderer: Option<&str>) -> Option<&'static str> {
-    (!chosen && gl_renderer.is_some_and(is_software_renderer)).then_some(GDK_DISABLE_DMABUF)
+/// GTK reads each camera frame, a dma-buf, back through OpenGL. llvmpipe
+/// unmaps a read-only one, such as PipeWire's camera buffers, while its
+/// threads still sample it, and Camera crashes
+/// (`docs/upstream-reports/mesa-llvmpipe-dmabuf-unmap.md`). Without either
+/// GTK maps the frame itself. `dmabuf` would not do: `gtk4paintablesink`
+/// then fails on its first frame. Only Camera, because applications that
+/// draw with OpenGL stop working without it. `chosen` is whether
+/// [`GDK_DISABLE_ENV`] is already set, which still decides.
+pub fn app_gdk_disable(app_id: &str, software_gl: bool, chosen: bool) -> Option<&'static str> {
+    (software_gl && !chosen && app_id == "org.gnome.Snapshot").then_some("gl,vulkan")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_camera_on_software_gl_goes_without_opengl() {
+        assert_eq!(
+            app_gdk_disable("org.gnome.Snapshot", true, false),
+            Some("gl,vulkan")
+        );
+        assert_eq!(app_gdk_disable("org.gnome.Snapshot", true, true), None);
+        assert_eq!(app_gdk_disable("org.gnome.Snapshot", false, false), None);
+        assert_eq!(app_gdk_disable("com.mitchellh.ghostty", true, false), None);
+    }
 
     #[test]
     fn mesa_software_rasterizers_are_software() {
@@ -64,18 +77,6 @@ mod tests {
             "Mesa Intel(R) UHD Graphics 620 (KBL GT2)"
         ));
         assert!(!is_software_renderer("NVIDIA GeForce RTX 4070/PCIe/SSE2"));
-    }
-
-    #[test]
-    fn applications_lose_dmabufs_only_on_software_gl_and_only_when_unset() {
-        let llvmpipe = Some("llvmpipe (LLVM 23.1.7, 256 bits)");
-        assert_eq!(app_gdk_disable(false, llvmpipe), Some("dmabuf"));
-        assert_eq!(app_gdk_disable(true, llvmpipe), None);
-        assert_eq!(
-            app_gdk_disable(false, Some("virgl (AMD Radeon Graphics)")),
-            None
-        );
-        assert_eq!(app_gdk_disable(false, None), None);
     }
 
     #[test]

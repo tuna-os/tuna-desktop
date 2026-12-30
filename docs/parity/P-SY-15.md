@@ -38,7 +38,7 @@ Upstream gap, llvmpipe only ([report](../upstream-reports/mesa-llvmpipe-dmabuf-u
 PipeWire exports V4L2 buffers read-only, llvmpipe's own import maps read-write and fails, and the dri_sw fallback munmaps the texture on the next sampler bind while a queued scene still samples it.
 Snapshot then crashes intermittently in shader code.
 Real GPUs do not take this path.
-A hardware session on software GL now starts its applications with `GDK_DISABLE=dmabuf`, so GTK takes the camera's frames in ordinary memory; no media-leg run has measured that yet.
+On software GL the shell now starts Snapshot with `GDK_DISABLE=gl,vulkan`, so GTK maps the camera's frames itself; no media-leg run has measured that yet.
 The media leg allows a bounded number of such Snapshot crashes (at most 4 per leg), each identified by its exact signature (SIGSEGV, rip in anonymous r-x JIT code, fault inside a camera buffer plane in the unmapped hole, `gdk_texture_downloader_download_into` inside libgallium), and starts Snapshot again once for the launch or streaming step that crashed;
 a step that crashes twice, a crash past the cap, a core already recorded, or any crash with a different signature fails.
 The Marlin image configures `io.github.kolunmi.Bazaar` as the `.flatpakref` default (a TunaOS image choice): the system leg asserts that the session honours that configured default (GIO, `xdg-mime` and the configuring `mimeapps.list` agree), not that Software is the default, and opens the fixture in Software through Software's own `gnome-software-local-file-flatpak.desktop`.

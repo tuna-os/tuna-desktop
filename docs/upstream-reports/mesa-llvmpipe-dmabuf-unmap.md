@@ -111,13 +111,18 @@ Stack trace of thread 47210:            ← main thread, waiting on the rasteriz
 
 ## Tuna's handling
 
-A hardware session whose OpenGL is software starts its applications with
-`GDK_DISABLE=dmabuf` (`crates/shell-control-schema/src/gl.rs`
-`app_gdk_disable`), unless the session already sets `GDK_DISABLE`. GTK then
-offers no dma-buf formats, `gtk4paintablesink` takes the camera's frames in
-ordinary memory, and nothing is imported into llvmpipe. A session on a GPU is
-unchanged. Relaunching was not enough: in run 52735604201 (Mesa 26.3.3) four
+When OpenGL is software, the shell starts Snapshot, and no other application,
+with `GDK_DISABLE=gl,vulkan` (`crates/shell-control-schema/src/gl.rs`
+`app_gdk_disable`), unless `GDK_DISABLE` is already set. GTK then maps each
+camera frame itself and draws with cairo, and nothing is imported into
+llvmpipe. Relaunching was not enough: in run 52735604201 (Mesa 26.3.3) four
 of the leg's camera starts crashed, two of them in one step.
+
+`GDK_DISABLE=dmabuf` does not work: `gtk4paintablesink` 0.15.4 still builds
+a dma-buf texture for the frame, GDK refuses it, and the pipeline stops on
+the first frame. In run 52762909345 Snapshot had no camera picture that way.
+A Snapshot started by something other than the shell, such as D-Bus
+activation or a terminal, does not get the setting.
 
 The `native-core-apps` media leg still records a Snapshot crash only if it has this
 exact signature: SIGSEGV, rip in an anonymous `r-x` mapping, the
