@@ -8,6 +8,7 @@ use std::time::Duration;
 use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
+use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 use tuna_shell_control::{AuthService, DwellClick, PreviewInfo, ResizePopup, Secret, WindowAction};
 use tuna_shell_host::fuzzy;
 
@@ -361,6 +362,10 @@ pub struct Session {
     pub launcher: View,
     pub previews: Vec<PreviewInfo>,
     pub hovered: Option<u64>,
+    /// The preview that is off its slot, held or gliding home, as it is drawn.
+    pub glide: Option<PreviewGlide>,
+    /// The previews that aren't opaque, as `(window, of 255)`.
+    pub faded: Vec<(u64, u8)>,
     pub swipe: Swipe,
     /// A window is dragged in the overview.
     pub dragging: bool,
@@ -532,15 +537,26 @@ impl Session {
         if self.locked || old.locked {
             return Redraw::All;
         }
-        let moved =
-            self.previews != old.previews || self.hovered != old.hovered || self.swipe != old.swipe;
+        let moved = self.previews != old.previews
+            || self.hovered != old.hovered
+            || self.glide != old.glide
+            || self.faded != old.faded
+            || self.swipe != old.swipe;
         let mine = (
             std::mem::replace(&mut self.previews, old.previews.clone()),
             std::mem::replace(&mut self.hovered, old.hovered),
+            std::mem::replace(&mut self.glide, old.glide),
+            std::mem::replace(&mut self.faded, old.faded.clone()),
             std::mem::replace(&mut self.swipe, old.swipe),
         );
         let same = *self == *old;
-        (self.previews, self.hovered, self.swipe) = mine;
+        (
+            self.previews,
+            self.hovered,
+            self.glide,
+            self.faded,
+            self.swipe,
+        ) = mine;
         match (same, moved) {
             (false, _) => Redraw::All,
             (true, true) => Redraw::Previews,
