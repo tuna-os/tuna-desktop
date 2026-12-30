@@ -966,7 +966,9 @@ class Failures(unittest.TestCase):
         self.assertIn("G-ORCA-MOUSE-REVIEW-DELIVERY", header)
         ledger = (ROOT / "docs/parity/P-A11Y-06.md").read_text(encoding="utf-8")
         self.assertIn("\n- proof:G-ORCA-MOUSE-REVIEW-DELIVERY\n", ledger)
-        self.assertNotIn("proof:G-ORCA-SPEECH-MOUSE-REVIEW", ledger)
+        # Both targets must be spoken: orca-speech installs the patched GTK 4 (#3898).
+        self.assertIn("\n- proof:G-ORCA-SPEECH-MOUSE-REVIEW\n", ledger)
+        self.assertIn("4.22.4+ds-0ubuntu0.2+tuna1", ledger)
         self.assertIn("\n**Status:** partial\n", ledger)
 
 
