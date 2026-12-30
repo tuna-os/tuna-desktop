@@ -124,10 +124,10 @@ impl PromptUi {
         }
     }
 
-    /// How much of the screen the on-screen keyboard takes. The lock screen has one of its own.
+    /// How much of the screen the on-screen keyboard takes.
     fn keys(&self) -> f32 {
         let s = &self.session;
-        match !s.locked && s.input.keyboard.visible {
+        match s.input.keyboard.visible {
             true => keyboard::height(s.screen),
             false => 0.0,
         }
@@ -148,7 +148,19 @@ impl PromptUi {
         p.open && !p.choosing && self.elsewhere().is_none() && (p.retry || fields.all(good))
     }
 
-    fn submit(&mut self) {
+    /// Changes what is typed in the first field that can be typed in: the lock screen's own
+    /// keyboard has no other way to it.
+    pub fn edit(&mut self, how: impl FnOnce(&mut Entry)) {
+        if !self.prompt.open || self.elsewhere().is_some() {
+            return;
+        }
+        let mut fields = self.prompt.fields.iter().zip(&mut self.edits);
+        if let Some((_, edit)) = fields.find(|(f, _)| !f.fixed) {
+            how(edit);
+        }
+    }
+
+    pub fn submit(&mut self) {
         // The secrets went with the answer: pressing Enter twice must not send empty ones after it.
         let gone = || self.edits.iter().all(|e| !e.is_secret() || e.is_empty());
         if !self.ready() || self.sent && gone() {
@@ -191,7 +203,19 @@ impl AsMut<PromptUi> for PromptUi {
     }
 }
 
-fn field<S: AsMut<PromptUi> + 'static>(p: &PromptUi, i: usize, f: &PromptField) -> El {
+/// A surface with the question on it.
+pub trait Asks: AsMut<PromptUi> + 'static {
+    /// Brings its on-screen keyboard back: a field was pressed.
+    fn show_keys(&mut self);
+}
+
+impl Asks for PromptUi {
+    fn show_keys(&mut self) {
+        self.cmds.send(Cmd::Input(Request::ShowKeyboard));
+    }
+}
+
+fn field<S: Asks>(p: &PromptUi, i: usize, f: &PromptField) -> El {
     let Some(edit) = p.edits.get(i) else {
         return el();
     };
@@ -214,8 +238,7 @@ fn field<S: AsMut<PromptUi> + 'static>(p: &PromptUi, i: usize, f: &PromptField) 
         .disabled(!p.prompt.open || f.fixed || p.elsewhere().is_some())
         // It brings the on-screen keyboard back, and is pressed as ever.
         .on_input_press(|s: &mut S, _, _| {
-            let p = s.as_mut();
-            p.cmds.send(Cmd::Input(Request::ShowKeyboard));
+            s.show_keys();
             false
         })
         // The field would only let go of the keys.
@@ -274,11 +297,11 @@ pub fn view(p: &PromptUi, cx: &mut Cx<PromptUi>) -> El {
     if !p.shown {
         return el();
     }
-    dialog::<PromptUi>(p, p.session.screen)
+    dialog::<PromptUi>(p, p.session.screen, p.keys())
 }
 
-/// The question over a surface of this size.
-pub fn dialog<S: AsMut<PromptUi> + 'static>(p: &PromptUi, (w, h): (f32, f32)) -> El {
+/// The question over a surface of this size, above an on-screen keyboard this high.
+pub fn dialog<S: Asks>(p: &PromptUi, (w, h): (f32, f32), keys: f32) -> El {
     let q = &p.prompt;
     let wide = q.check.is_some() || !q.options.is_empty();
     let width = if wide { WIDE } else { WIDTH };
@@ -363,7 +386,7 @@ pub fn dialog<S: AsMut<PromptUi> + 'static>(p: &PromptUi, (w, h): (f32, f32)) ->
     let card = card
         .child(shell::modal_buttons(buttons))
         .modal(false, refuse);
-    crate::dialogs::over_keys((w, h), p.keys(), shell::modal_shade(w, h), card)
+    crate::dialogs::over_keys((w, h), keys, shell::modal_shade(w, h), card)
 }
 
 /// Escape says no, wherever the keys are.

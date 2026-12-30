@@ -114,8 +114,8 @@ malcontent ask a parent for more time, and malcontent asks polkit. That one ques
 ends when malcontent says so, and then the password is asked for as always.
 
 `runa/parent` tries it with stand-ins for malcontent, AccountsService and polkit: the right password,
-Enter, a shell that is killed, malcontent gone, the child's own password for the parent's, and a
-parent's no. `runa/vm/drive` has the real malcontent lock the session when the time is up, and a
+Enter, a shell that is killed, malcontent gone, the child's own password for the parent's, a parent
+who types on the on-screen keyboard, and a parent's no. `runa/vm/drive` has the real malcontent lock the session when the time is up, and a
 parent give more through the real polkit.
 
 ## After a crash
@@ -144,7 +144,8 @@ under two minutes, and no password could unlock the session.
 - **Caps Lock** warns under a masked field.
 - **The on-screen keyboard**, with its setting or on a touch screen. The lock screen draws it and it
   edits the lock screen's field directly: the compositor and IBus hear of nothing, and there are no
-  suggestions, no emoji.
+  suggestions, no emoji. While a parent is asked for more time it edits that question's field
+  instead, and its language key goes to the next layout, as the menu is out of reach.
 
 Where it differs from the GTK shell:
 
