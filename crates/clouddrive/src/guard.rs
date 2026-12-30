@@ -11,8 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-/// LocalSearch's extractor, and its name before the rename.
-const EXTRACTORS: [&str; 2] = ["localsearch-extractor-3", "tracker-extract-3"];
+/// LocalSearch's indexer and extractor, and their names before the rename.
+const LOCALSEARCH: [&str; 4] = [
+    "localsearch-3",
+    "tracker-miner-fs-3",
+    "localsearch-extractor-3",
+    "tracker-extract-3",
+];
 
 /// Programs that run other ones: a `.thumbnailer` file that names one says
 /// nothing about who the reader is, and refusing it would refuse much else.
@@ -159,13 +164,16 @@ impl Readers {
         Self { programs }
     }
 
-    /// Whether the process or thread `pid` runs one of them, or LocalSearch's
-    /// extractor. A process that cannot be read does not.
+    /// Whether the process or thread `pid` runs one of them, or LocalSearch.
+    /// A process that cannot be read does not.
     fn include(&self, pid: u32) -> bool {
-        fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|program| {
-            let name = program.file_name().and_then(OsStr::to_str);
-            name.is_some_and(|name| EXTRACTORS.contains(&name)) || self.programs.contains(&program)
-        })
+        fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|program| self.is_reader(&program))
+    }
+
+    fn is_reader(&self, program: &Path) -> bool {
+        let name = program.file_name().and_then(OsStr::to_str);
+        name.is_some_and(|name| LOCALSEARCH.contains(&name))
+            || self.programs.iter().any(|reader| reader == program)
     }
 }
 
@@ -351,6 +359,24 @@ mod tests {
         let readers = Readers::from_data_folders(&[data], bin.as_os_str());
         let expected = ["by-name", "by-path", "quoted one"].map(|name| bin.join(name));
         assert_eq!(readers.programs, expected);
+    }
+
+    #[test]
+    fn localsearch_is_a_reader_with_its_indexer_and_its_extractor() {
+        let readers = Readers::default();
+        for name in [
+            "localsearch-3",
+            "tracker-miner-fs-3",
+            "localsearch-extractor-3",
+            "tracker-extract-3",
+        ] {
+            assert!(
+                readers.is_reader(&Path::new("/usr/libexec").join(name)),
+                "{name}"
+            );
+        }
+        // The command line tool, which a person runs.
+        assert!(!readers.is_reader(Path::new("/usr/bin/localsearch")));
     }
 
     #[test]
