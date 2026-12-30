@@ -1476,6 +1476,8 @@ fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Sess
     let (previews, hovered) = control.overview_previews();
     session.previews = previews.to_vec();
     session.hovered = hovered;
+    session.glide = control.overview_preview_glide();
+    session.faded = control.overview_preview_opacities().to_vec();
     session.switcher = Switcher::of(control);
     let outputs = control.outputs();
     if let Some(o) = outputs.iter().find(|o| o.primary).or(outputs.first()) {

@@ -1,10 +1,11 @@
-//! Where an overview window preview dropped on nothing is drawn while it
-//! glides back to its slot (250 ms), so its app icon, which GNOME draws as a
-//! child of the preview, travels and scales with it.
+//! Where an overview window preview that is off its slot is drawn, held by a
+//! drag or gliding back after a drop on nothing (250 ms), so its app icon,
+//! which GNOME draws as a child of the preview, travels and scales with it.
 //!
 //! The compositor holds it as state beside the preview geometry, which stays
-//! that of the slot, and sends it on each frame of the glide. Without it, as
-//! with a peer that lacks this feature, the icon is at its resting place.
+//! that of the slot and leaves a held preview out, and sends it on each frame
+//! that changes it. Without it, as with a peer that lacks this feature, the
+//! icon is at its resting place and a held preview has none.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +25,7 @@ pub struct PreviewGlide {
 /// Shipped, so another property of a preview is another feature.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct OverviewPreviewGlide {
-    /// `None` while no preview glides.
+    /// `None` while every preview is in its slot.
     pub glide: Option<PreviewGlide>,
 }
 

@@ -2534,13 +2534,26 @@ dash_dim_px="$(px "$ARTIFACTS/dash-drag-dimmed.png" "$dash_rect_x" "$dash_rect_y
 [ "$dash_dim_px" != "$dash_before_px" ] ||
     { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the dash pixels did not dim on screen ($dash_before_px -> $dash_dim_px)"; }
 drag_zeta_id="$(jq -r '[.windows[] | select(.app_id == "tuna-test-zeta")][0].id' "$CSTATE")"
+# While the preview is held its app icon stays on it, at the drag actor's
+# size and opacity (windowPreview.js, dnd.js, #499). The shrink stands 125 ms
+# in, so the icon is where the drop below leaves from.
+log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=0.3922" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the held preview's icon was not at 100/255"; }
+icon_drawn "$drag_mark" 0 ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the held preview's icon was not drawn on it"; }
+# And it is on screen, over the preview: the icon's box differs from the
+# same box of bare preview beside it.
+icon_box() {
+    convert "$ARTIFACTS/dash-drag-dimmed.png" -crop "$1" +repage rgb:- | sha256sum
+}
+held_box="$(icon_home 0 | awk '{ printf "%dx%d+%d+%d %dx%d+%d+%d", $3, $3, $1, $2, $3, $3, $1 - $3, $2 }')"
+[ "$(icon_box "${held_box% *}")" != "$(icon_box "${held_box#* }")" ] ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the held preview's icon is not on screen"; }
 drag_mark="$(log_mark)"
 # A drop onto nothing: the app icon takes its gliding preview's opacity,
-# GNOME's 100/255 to 255 over 250 ms ease-out-quad (`overview-drag`, #499).
-xdotool mouseup 1
-log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=0.3922" ||
-    { real_clock; fail G-DASH-DRAG-FADE "the snapping-back preview's icon did not start at 100/255"; }
+# GNOME's 100/255 to 255 over 250 ms ease-out-quad (`overview-drag`, #499),
 # and its place and size: a child of GNOME's preview, it travels with it.
+xdotool mouseup 1
 icon_drawn "$drag_mark" 0 ||
     { real_clock; fail G-DASH-DRAG-FADE "the snapping-back preview's icon did not start on the preview where it was dropped"; }
 log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=full clock=manual" ||

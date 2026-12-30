@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::time::Instant;
+use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
@@ -749,6 +750,125 @@ fn a_hovered_preview_can_be_closed() {
     assert_eq!(overlay(&chrome, "close-2"), 0.0);
     assert_eq!(chrome.runtime.find("close-1"), Some((405.0, 97.0)));
     assert_eq!(overlay(&chrome, "close-1"), 1.0);
+}
+
+/// GNOME's icon is a child of the preview, so it is drawn on one that is held or gliding home:
+/// centred, 70% of it above the bottom edge, at the preview's scale and opacity.
+#[test]
+fn the_icon_goes_with_a_preview_that_is_off_its_slot() {
+    let slot = tuna_shell_control::PreviewInfo {
+        window: 1,
+        x: 195,
+        y: 256,
+        width: 429,
+        height: 300,
+    };
+    let other = tuna_shell_control::PreviewInfo {
+        window: 2,
+        x: 700,
+        ..slot
+    };
+    // Held, in GNOME 51.2's `overview-drag` capture: half a slot's size.
+    let glide = PreviewGlide {
+        window: 1,
+        x: 100.0,
+        y: 400.0,
+        width: 214.25,
+        height: 150.0,
+        scale: 0.5,
+    };
+    let held = Session {
+        previews: vec![other],
+        glide: Some(glide),
+        faded: vec![(1, 100)],
+        ..session()
+    };
+    let make = |session, cmds| Previews {
+        session,
+        cmds,
+        keys: Keys::default(),
+        focused: None,
+    };
+    let mut chrome = Surface::new(make, overview::previews, (1280.0, 800.0), held.clone());
+    let set = |chrome: &mut Surface<Previews>, next: Session| {
+        chrome.runtime.update(move |p, tx| {
+            p.session = Arc::new(next);
+            tx.animated();
+        });
+        chrome.runtime.frame(0.0);
+    };
+    let icon = |chrome: &Surface<Previews>| {
+        let mut all = chrome.runtime.elements().into_iter();
+        let icon = all.find(|e| {
+            let key = e.key.as_deref();
+            key.is_some_and(|k| k.rsplit('/').next() == Some("icon-1"))
+        });
+        icon.map(|e| (e.rect, e.opacity))
+    };
+    let at = |chrome: &Surface<Previews>, expected: [f32; 4], alpha: f32| {
+        let (rect, opacity) = icon(chrome).expect("the icon is drawn");
+        for (ours, theirs) in rect.into_iter().zip(expected) {
+            assert!((ours - theirs).abs() <= 0.5, "{rect:?}, not {expected:?}");
+        }
+        assert!((opacity - alpha).abs() < 0.003, "{opacity}, not {alpha}");
+    };
+    at(&chrome, [191.125, 527.6, 32.0, 32.0], 100.0 / 255.0);
+    // It alone is there: no title, close button or target to press.
+    for key in ["preview-1", "caption-1", "close-1"] {
+        assert!(chrome.drawn(key).is_none(), "{key}");
+    }
+    // It is where the pointer took it at once.
+    let moved = PreviewGlide { x: 300.0, ..glide };
+    set(
+        &mut chrome,
+        Session {
+            glide: Some(moved),
+            ..held.clone()
+        },
+    );
+    at(&chrome, [391.125, 527.6, 32.0, 32.0], 100.0 / 255.0);
+    // Dropped on nothing: it glides home under the slot's chrome.
+    let home = Session {
+        previews: vec![slot, other],
+        faded: vec![(1, 216)],
+        ..held.clone()
+    };
+    set(&mut chrome, home.clone());
+    at(&chrome, [191.125, 527.6, 32.0, 32.0], 216.0 / 255.0);
+    assert!(chrome.drawn("preview-1").is_some());
+    // There, or without the compositor's word for it, it rests on the slot.
+    let rest = Session {
+        glide: None,
+        faded: Vec::new(),
+        ..home
+    };
+    set(&mut chrome, rest);
+    at(&chrome, [377.5, 511.2, 64.0, 64.0], 1.0);
+}
+
+/// With one window the held preview is the only one, and the list is empty.
+#[test]
+fn a_held_preview_keeps_the_surface_over_the_previews() {
+    let glide = PreviewGlide {
+        window: 1,
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+        scale: 1.0,
+    };
+    let mut s = Session {
+        previews: Vec::new(),
+        ..session()
+    };
+    assert!(!overview::drawn_over_previews(&s));
+    s.glide = Some(glide);
+    assert!(overview::drawn_over_previews(&s));
+    s.searching = true;
+    assert!(!overview::drawn_over_previews(&s));
+    s.searching = false;
+    s.overview = false;
+    assert!(!overview::drawn_over_previews(&s));
 }
 
 #[test]
@@ -1671,6 +1791,16 @@ fn only_what_changed_is_drawn_again() {
     assert_eq!(redraw(&|_| {}), Redraw::Nothing);
     assert_eq!(redraw(&|s| s.previews = vec![preview]), Redraw::Previews);
     assert_eq!(redraw(&|s| s.hovered = Some(1)), Redraw::Previews);
+    assert_eq!(redraw(&|s| s.faded = vec![(1, 100)]), Redraw::Previews);
+    let glide = PreviewGlide {
+        window: 1,
+        x: 1.0,
+        y: 2.0,
+        width: 3.0,
+        height: 4.0,
+        scale: 0.5,
+    };
+    assert_eq!(redraw(&|s| s.glide = Some(glide)), Redraw::Previews);
     assert_eq!(
         redraw(&|s| s.swipe.workspace = Some((0.5, 0.0))),
         Redraw::Previews

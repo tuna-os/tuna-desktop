@@ -309,6 +309,13 @@ fn gliding_icon(glide: &PreviewGlide) -> (f64, f64, f64) {
     )
 }
 
+/// The window whose preview is off the list and drawn elsewhere: the one a
+/// drag holds, whose icon is then all the chrome it has.
+fn held_off_the_list(previews: &[PreviewInfo], glide: Option<PreviewGlide>) -> Option<u64> {
+    let window = glide?.window;
+    (previews.iter().all(|p| p.window != window)).then_some(window)
+}
+
 /// Whether the `surface` holds a gliding icon and its shadow, as far as it
 /// is on the output.
 fn holds_icon(surface: &gtk::cairo::RectangleInt, (x, y, size): (f64, f64, f64)) -> bool {
@@ -417,6 +424,16 @@ pub fn preview_step(
 }
 
 /// Hands the keyboard back to the search entry, with any typed text.
+/// The largest monitor's width and height, which no output exceeds.
+fn output_size() -> Option<(i32, i32)> {
+    let monitors = gtk::gdk::Display::default()?.monitors();
+    (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>())
+        .map(|monitor| monitor.geometry())
+        .map(|g| (g.width(), g.height()))
+        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+}
+
 pub type OnLeave = Rc<dyn Fn(Option<char>)>;
 
 pub struct PreviewChrome {
@@ -428,8 +445,10 @@ pub struct PreviewChrome {
     /// Each drawn app icon, weakly, and the opacity last traced for it.
     icons: RefCell<Vec<(u64, glib::WeakRef<gtk::Image>)>>,
     traced_icons: RefCell<HashMap<u64, f64>>,
-    /// The preview gliding back to its slot, whose icon goes with it.
+    /// The preview held or gliding back to its slot, whose icon goes with it.
     glide: Cell<Option<PreviewGlide>>,
+    /// [`held_off_the_list`] at the last update.
+    held: Cell<Option<u64>>,
     /// The surface's rectangle on the output.
     bounds: Cell<gtk::cairo::RectangleInt>,
     /// Each shown preview's title and icon, looked up at the last update.
@@ -493,6 +512,7 @@ impl PreviewChrome {
             icons: RefCell::default(),
             traced_icons: RefCell::default(),
             glide: Cell::default(),
+            held: Cell::default(),
             bounds: Cell::new(gtk::cairo::RectangleInt::new(0, 0, 0, 0)),
             windows: RefCell::default(),
             fades: RefCell::default(),
@@ -572,12 +592,18 @@ impl PreviewChrome {
             *self.opacities.borrow_mut() = opacities.to_vec();
         }
         let moved = self.glide.replace(glide) != glide;
-        // A glide's drop is its farthest point, so the surface drawn for it
-        // holds the rest of the way; only another one asks for more.
-        let held = (self.gliding_icon()).is_none_or(|icon| holds_icon(&self.bounds.get(), icon));
+        // A held preview's icon is drawn and dropped by a render: a drop
+        // that moves its window leaves the list as it was.
+        let held = held_off_the_list(previews, glide);
+        let same_held = self.held.replace(held) == held;
+        // A held icon's surface covers the output. A glide's drop is its
+        // farthest point, so the surface drawn for it holds the rest of the
+        // way; only another one asks for more.
+        let fits = held.is_some()
+            || (self.gliding_icon()).is_none_or(|icon| holds_icon(&self.bounds.get(), icon));
         {
             let shown = self.shown.borrow();
-            if shown.0 == previews && shown.1 == hovered && held {
+            if shown.0 == previews && shown.1 == hovered && same_held && fits {
                 // A fade or a glide alone keeps the drawn widgets.
                 if faded {
                     self.fade_icons();
@@ -589,9 +615,9 @@ impl PreviewChrome {
             }
         }
         *self.shown.borrow_mut() = (previews.to_vec(), hovered);
-        *self.windows.borrow_mut() = previews
-            .iter()
-            .filter_map(|p| Some((p.window, windows(p.window)?)))
+        *self.windows.borrow_mut() = (previews.iter().map(|p| p.window))
+            .chain(held)
+            .filter_map(|id| Some((id, windows(id)?)))
             .collect();
         self.render();
     }
@@ -736,7 +762,8 @@ impl PreviewChrome {
                 keep
             });
         }
-        if previews.is_empty() {
+        let held = self.held.get().filter(|id| windows.contains_key(id));
+        if previews.is_empty() && held.is_none() {
             if keynav.take().is_some() {
                 self.key_focus.set(None);
                 self.window.set_keyboard_mode(KeyboardMode::None);
@@ -899,6 +926,22 @@ impl PreviewChrome {
                 .borrow_mut()
                 .push((p.window, overlay.map(|widget| widget.downgrade())));
         }
+        // A held preview has no title or close button, only its icon, which
+        // `place_icons` puts on it.
+        if let Some((id, info)) = held.and_then(|id| Some((id, windows.get(&id)?))) {
+            let icon = gtk::Image::from_gicon(&info.icon);
+            icon.set_pixel_size(ICON_SIZE);
+            icon.add_css_class("window-icon");
+            self.icons.borrow_mut().push((id, icon.downgrade()));
+            self.fixed.put(&icon, 0.0, 0.0);
+            self.travellers.borrow_mut().push(Traveller {
+                window: id,
+                part: Part::Icon,
+                widget: icon.upcast_ref::<gtk::Widget>().downgrade(),
+                rest: (0.0, 0.0),
+                size: (0, 0),
+            });
+        }
         self.fade_icons();
         self.tick_fades();
         drop((windows, keynav));
@@ -920,7 +963,12 @@ impl PreviewChrome {
         // Room for a gliding icon, the whole way to its slot.
         let gliding = (self.gliding_icon())
             .map(|(x, y, size)| (x, y, size.ceil() as i32, size.ceil() as i32));
-        let bounds = chrome_bounds(gliding.into_iter().chain(children.map(|child| {
+        // A held icon goes anywhere on the output with the pointer, so the
+        // surface covers it while the drag lasts.
+        let output = held.and_then(|_| output_size());
+        let output = output.map(|(width, height)| (0.0, 0.0, width, height));
+        let extra = gliding.into_iter().chain(output);
+        let bounds = chrome_bounds(extra.chain(children.map(|child| {
             let (x, y) = position(&child);
             let (_, width, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
             let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, width);
@@ -1136,8 +1184,8 @@ impl PreviewChrome {
 #[cfg(test)]
 mod tests {
     use super::{
-        chrome_bounds, gliding_icon, holds_icon, icon_opacity, overlay_opacity, preview_step,
-        Direction, HoverTravel, Offsets, OverlayFades, PreviewStep,
+        chrome_bounds, gliding_icon, held_off_the_list, holds_icon, icon_opacity, overlay_opacity,
+        preview_step, Direction, HoverTravel, Offsets, OverlayFades, PreviewStep,
     };
     use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
     use tuna_shell_control::{MotionLevel, MotionPolicy, PreviewInfo};
@@ -1193,6 +1241,24 @@ mod tests {
             height,
             scale: width / 428.5,
         }
+    }
+
+    /// The held preview is off the list, and only its icon is drawn for it;
+    /// a gliding one is in the list and keeps its widgets.
+    #[test]
+    fn only_a_preview_off_the_list_is_held() {
+        let held = glide(GLIDE[0].0);
+        let info = |window| PreviewInfo {
+            window,
+            x: 195,
+            y: 256,
+            width: 429,
+            height: 300,
+        };
+        assert_eq!(held_off_the_list(&[], Some(held)), Some(1));
+        assert_eq!(held_off_the_list(&[info(2)], Some(held)), Some(1));
+        assert_eq!(held_off_the_list(&[info(1), info(2)], Some(held)), None);
+        assert_eq!(held_off_the_list(&[info(2)], None), None);
     }
 
     #[test]
