@@ -33,7 +33,8 @@ dest=$1
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-install -d -m0755 "$dest"
+# The parent too: a builder's umask must not leave it group-writable.
+install -d -m0755 "$(dirname "$dest")" "$dest"
 for model in "${models[@]}"; do
     read -r name sum <<<"$model"
     if [[ -n ${TUNA_DICTATION_MODEL_SRC:-} ]]; then
