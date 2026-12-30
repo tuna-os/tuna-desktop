@@ -41,6 +41,8 @@ mod scrolling;
 mod show_apps;
 /// The screenshot tool and the smaller dialogs.
 mod tools;
+/// The overview's transitions beside GNOME 51's.
+mod transitions;
 
 type Sent = async_channel::Receiver<Cmd>;
 

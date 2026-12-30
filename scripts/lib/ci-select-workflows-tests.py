@@ -76,6 +76,8 @@ class Selection(unittest.TestCase):
                          ["ratchet", "coverage", "fuzz", "runa"])
         self.assertEqual(m.select(["runa/src/main.rs"]), ["ratchet", "runa"])
         self.assertEqual(m.select(["scripts/lib/runa-parity-tests.py"]), ["ratchet", "runa"])
+        self.assertEqual(m.select(["tests/gnome-reference/overview-transitions-reference.json"]),
+                         ["ratchet", "runa"])
         self.assertEqual(m.select(["docs/visual-capture-matrix.md"]), ["ratchet", "visual-capture"])
         self.assertEqual(m.select(["site/index.html"]), ["ratchet", "site"])
         self.assertEqual(m.select(["scripts/tuna-vm-perf"]), ["ratchet", "perf-baseline", "corral-tools"])

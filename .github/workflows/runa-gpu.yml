@@ -70,9 +70,9 @@ jobs:
           cargo build --release --locked
           cargo build --release --locked --example lock-says
           # No other pull request job runs Runa's unit tests (#2566); these guard what an app and
-          # a person may do, the Show Apps icon (#3727), motions with animations off, and the icon of a
-          # held overview preview (#499).
-          cargo test --release --locked -- access:: app_filter:: prompts:: matrix_setup:: messages::tests:: strip::tests:: tests::show_apps:: shared::screenshot_request:: an_apps_request tests::the_icon_goes_with_a_preview tests::a_held_preview_keeps
+          # a person may do, the Show Apps icon (#3727), motions with animations off, the icon of a
+          # held overview preview and the overview's transitions beside GNOME 51's (#499).
+          cargo test --release --locked -- access:: app_filter:: prompts:: matrix_setup:: messages::tests:: strip::tests:: tests::show_apps:: tests::transitions:: shared::screenshot_request:: an_apps_request tests::the_icon_goes_with_a_preview tests::a_held_preview_keeps
           cp target/release/runa-tuna target/release/tuna-settings ../bin/
           mkdir ../bin/examples
           cp target/release/examples/lock-says ../bin/examples/

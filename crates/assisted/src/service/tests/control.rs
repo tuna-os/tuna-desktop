@@ -14,15 +14,15 @@ use super::*;
 use crate::input::{InputMessage, InputSender};
 use crate::session::{Notice, SessionEvent};
 
-struct PairedDesktops {
-    host_desktop: Desktop,
-    helper_desktop: Desktop,
-    host: Client,
-    helper: Client,
-    frames: pipe::Receiver,
+pub(super) struct PairedDesktops {
+    pub(super) host_desktop: Desktop,
+    pub(super) helper_desktop: Desktop,
+    pub(super) host: Client,
+    pub(super) helper: Client,
+    pub(super) frames: pipe::Receiver,
 }
 
-async fn next_frame(pipe: &mut pipe::Receiver) {
+pub(super) async fn next_frame(pipe: &mut pipe::Receiver) {
     timeout(WAIT, async {
         let len = pipe.read_u32().await.unwrap();
         let mut buf = vec![0u8; len as usize];
@@ -40,7 +40,10 @@ async fn drain_pipe(mut pipe: pipe::Receiver) {
         .unwrap();
 }
 
-async fn paired_viewing(host_desktop: Desktop, helper_desktop: Desktop) -> PairedDesktops {
+pub(super) async fn paired_viewing(
+    host_desktop: Desktop,
+    helper_desktop: Desktop,
+) -> PairedDesktops {
     let mut host = host_desktop.client().await;
     let mut helper = helper_desktop.client().await;
 
@@ -73,7 +76,7 @@ async fn paired_viewing(host_desktop: Desktop, helper_desktop: Desktop) -> Paire
     }
 }
 
-async fn grant_control(pair: &mut PairedDesktops) {
+pub(super) async fn grant_control(pair: &mut PairedDesktops) {
     pair.helper.request_control().await.unwrap();
     assert_eq!(pair.host.control_changed().await, why("host", "requested"));
     pair.host.answer_control(true).await.unwrap();

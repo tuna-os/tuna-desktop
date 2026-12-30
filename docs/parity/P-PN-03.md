@@ -69,6 +69,7 @@
 - cargo:times_are_counted_in_words_like_gnome_settings
 - cargo:details_follow_each_upower_state
 - cargo:without_a_system_bus_the_brightness_row_shows_only_with_a_backlight
+- proof:V-RUNA-MENUS
 
 **Evidence:**
 
@@ -84,3 +85,4 @@ the microphone slider has the same kind of menu, offered with more than one inpu
 Still open on #1733: the stock Settings mixer (profiles, per-app volume, balance/fade/subwoofer, which is GNOME Settings driving pipewire-pulse, not re-implemented in the shell), alert selection, drag-end and hardware-key feedback sounds, the `input-feedback-sounds` consumer and the XWayland bell;
 GTK 4.22's accessible bounds of the popover's buttons and toggle menu items match where they are drawn (QS-BOUNDS, `docs/testing/accessible-bounds.md`);
 the Night Light tile toggles `night-light-enabled` (G-QS-NIGHT; the tint itself is P-DS-01) and the UPower battery indicator follows hotplug, charge state and the percentage setting, and quick settings lead with GNOME 51's battery pill (`PowerToggle`: icon and `Intl` percentage; the state and time left, in GNOME Settings' battery-row words, are the panel battery's tooltip and accessible name; a charge threshold reads "Not charging") (`crates/shell-gtk/src/battery.rs`, G-BATTERY)
+On the installed Marlin image: Runa's quick settings open by a click and by Super+S (V-RUNA-MENUS, `runa/vm/drive`).

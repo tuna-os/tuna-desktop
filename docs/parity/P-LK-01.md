@@ -65,6 +65,12 @@
 - proof:V-LOCKED-HINT
 - proof:V-GSD-POWER-IDLE
 - proof:V-UNLOCK-WAKE
+- proof:V-RUNA-LOCK
+- proof:V-RUNA-LOCK-CRASH
+- proof:V-RUNA-SUSPEND-MENU
+- proof:V-RUNA-SUSPEND-LID
+- proof:V-RUNA-LOCK-MONITORS
+- proof:V-RUNA-NO-SECRETS
 
 **Evidence:**
 
@@ -90,3 +96,4 @@ Idle on the installed image (V-GSD-POWER-IDLE; main marlin-vm run 43698158084 at
 The Corral `daily-driver` journey run 2 on beta.3 (`ghcr.io/tuna-os/marlin@sha256:f7859108…`, 2026-11-14, PR #1144) passed steps `lock` (Super+L: ScreenSaver active, LockedHint yes, and the lock withdraws a granted ScreenCast portal stream), `unlock-refused` (a wrong password stays locked) and `unlock`;
 the beta.2 → beta.3 upgrade proof run 1 (`tuna-corral-journey --upgrade-to`, 2026-11-14T20:50Z, runner sha256 `55d1bd05…`) passed `target-shell-crash-locked` (a SIGKILLed shell while locked leaves LockedHint yes, the restarted shell reads the lock and the password unlocks with the apps still connected).
 Locking an unlocked desktop on PrepareForSleep is proven on the Marlin image too: the VM lane's first real suspend starts from the unlocked desktop and must wake already locked, with a locked frame scanned out before logind's sleep delay inhibitor is released (V-SLEEP-DELAY-INHIBITOR, V-SUSPEND-UNLOCKED, V-SUSPEND-LOCKED-FRAME in `docs/vm-lifecycle.md`, #1170)
+On the installed Marlin image: Runa's lock screen refuses a wrong password, stays locked when Runa is killed, shows nothing of the app behind it after either suspend or on a monitor that is plugged in, and leaves no password in the journal (V-RUNA-LOCK, V-RUNA-LOCK-CRASH, V-RUNA-SUSPEND-MENU, V-RUNA-SUSPEND-LID, V-RUNA-LOCK-MONITORS, V-RUNA-NO-SECRETS, `runa/vm/drive`).
