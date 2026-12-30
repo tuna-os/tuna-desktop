@@ -1530,14 +1530,21 @@ fn unfolded(m: &MenuState, key: &str, menu: &QuickMenu, accent: Option<Color>) -
 /// them a computer has differs, so a place in the list names no row.
 fn row_key(menu: &str, at: usize, cmd: Option<&Cmd>) -> String {
     let does = match cmd {
-        Some(Cmd::Power(PowerAction::Suspend)) => "suspend",
-        Some(Cmd::Power(PowerAction::Restart)) => "restart",
-        Some(Cmd::Power(PowerAction::PowerOff)) => "power-off",
-        Some(Cmd::Power(PowerAction::LogOut)) => "log-out",
+        Some(Cmd::Power(action)) => power_name(*action),
         Some(Cmd::SwitchUser) => "switch-user",
         _ => return format!("{menu}-{at}"),
     };
     format!("{menu}-{does}")
+}
+
+/// What a row of a power menu is keyed by, here and on the lock screen.
+pub(crate) fn power_name(action: PowerAction) -> &'static str {
+    match action {
+        PowerAction::Suspend => "suspend",
+        PowerAction::Restart => "restart",
+        PowerAction::PowerOff => "power-off",
+        PowerAction::LogOut => "log-out",
+    }
 }
 
 fn slide_view(key: &str, slide: &QuickSlide, accent: Option<Color>) -> El {

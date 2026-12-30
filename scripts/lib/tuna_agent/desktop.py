@@ -70,13 +70,19 @@ def one_line(text, limit=120):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def printable(text):
+    """Text on one line, with what would break it or can't be seen written as an escape."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
 def render_node(entry):
     words = [f"- {entry['role']}"]
     if entry["name"]:
         words.append(json.dumps(one_line(entry["name"]), ensure_ascii=False))
     words.append(f"[ref={entry['ref']}]")
     if "id" in entry:
-        words.append(f"[id={entry['id']}]")
+        # Any program can set it. Whole, as `id:` matches all of it.
+        words.append(f"[id={printable(entry['id'])}]")
     words += [f"[{s}]" for s in entry["states"]]
     if entry["disabled"]:
         words.append("[disabled]")

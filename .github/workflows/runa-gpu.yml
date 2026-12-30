@@ -148,12 +148,14 @@ jobs:
           mkdir -p session-report; s=0
           runa/settings bin bin/runa-tuna >session-report/settings.log 2>&1 || s=$?
           cat session-report/settings.log; exit "$s"
+      - name: A German locale
+        if: '!cancelled()'
+        run: sudo locale-gen de_DE.UTF-8
       - name: By accessible ID and keyboard, in German
         if: '!cancelled()'
         env: *programs
         run: |
           # Runa says GNOME Shell's German words here: its IDs must not depend on them.
-          sudo locale-gen de_DE.UTF-8
           export LANG=de_DE.UTF-8 LANGUAGE=de
           mkdir -p session-report; s=0
           runa/accessible bin bin/runa-tuna >session-report/accessible.log 2>&1 || s=$?
