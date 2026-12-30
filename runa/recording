@@ -89,70 +89,8 @@ whole() {
 # Confirms the finished recording is on the Wayland clipboard as both text/uri-list and
 # x-special/gnome-copied-files.
 copied() {
-    agent run "$python" - "$(realpath "$1")" <<'PY' || fail "the finished recording was not copied to the clipboard"
-import os, sys, gi
-gi.require_version("Gtk", "4.0")
-gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk
-
-expected = sys.argv[1]
-loop = GLib.MainLoop()
-win = Gtk.Window(title="Clipboard Check")
-win.set_default_size(64, 64)
-done = [False]
-reading = [False]
-wrong = []
-
-def names(uri):
-    # The two formats may escape differently, so compare what they name.
-    try:
-        return os.path.realpath(GLib.filename_from_uri(uri)[0]) == expected
-    except GLib.Error:
-        return False
-
-def check_clipboard():
-    if reading[0]:
-        return False
-    cb = win.get_display().get_clipboard()
-    fmts = set(cb.get_formats().get_mime_types())
-    if not {"text/uri-list", "x-special/gnome-copied-files"}.issubset(fmts):
-        return True
-    reading[0] = True
-    def read_next(remaining, results):
-        if not remaining:
-            uri_list = results["text/uri-list"].decode().strip()
-            verb, _, uri = results["x-special/gnome-copied-files"].decode().partition("\n")
-            if not names(uri_list) or verb != "copy" or not names(uri.strip()):
-                wrong.append(f"clipboard mismatch: {uri_list!r} / {verb!r} {uri!r} vs {expected!r}")
-            done[0] = True
-            loop.quit()
-            return
-        mime = remaining[0]
-        def on_read(_cb, res):
-            try:
-                stream, _ = cb.read_finish(res)
-            except Exception:
-                stream = None
-            if not stream:
-                reading[0] = False
-                GLib.timeout_add(100, check_clipboard)
-                return
-            def on_bytes(s, bres):
-                results[mime] = s.read_bytes_finish(bres).get_data()
-                read_next(remaining[1:], results)
-            stream.read_bytes_async(4096, GLib.PRIORITY_DEFAULT, None, on_bytes)
-        cb.read_async([mime], GLib.PRIORITY_DEFAULT, None, on_read)
-    read_next(["text/uri-list", "x-special/gnome-copied-files"], {})
-    return False
-
-win.connect("notify::is-active", lambda *_: win.is_active() and GLib.timeout_add(50, check_clipboard))
-GLib.timeout_add(5000, lambda: (loop.quit(), False)[1])
-win.present()
-loop.run()
-# Said here: an exit from a callback of GLib doesn't end the program.
-if wrong or not done[0]:
-    sys.exit(wrong[0] if wrong else "clipboard missing text/uri-list or x-special/gnome-copied-files")
-PY
+    agent run "$python" "$root/runa/recording_clipboard.py" "$(realpath "$1")" ||
+        fail "the finished recording was not copied to the clipboard"
     echo "ok: the finished recording is on the clipboard"
 }
 

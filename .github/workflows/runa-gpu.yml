@@ -277,6 +277,7 @@ jobs:
         env: *programs
         run: |
           mkdir -p session-report; s=0
+          python3 runa/test_recording_clipboard.py
           KEEP="$PWD/session-report/recording" runa/recording bin bin/runa-tuna >session-report/recording.log 2>&1 || s=$?
           cat session-report/recording.log; exit "$s"
       - name: Aids of the pointer and keyboard, sensors, and an input method's menu
