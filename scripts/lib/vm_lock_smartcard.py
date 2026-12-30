@@ -18,8 +18,8 @@ it, with nothing emulated and no PAM file changed:
   locked;
 - the account password then unlocks.
 
-It proves no smart-card unlock: that needs a configured sssd and an emulated
-card (#3132).
+It proves no smart-card unlock: V-LOCK-SMARTCARD-UNLOCK does, with a configured
+sssd and an emulated card (vm_lock_smartcard_unlock.py).
 """
 import json
 import os
