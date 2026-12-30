@@ -69,8 +69,9 @@ jobs:
           ./setup
           cargo build --release --locked
           cargo build --release --locked --example lock-says
-          # No other pull request job runs Runa's unit tests (#2566); these guard what an app and a person may do, and motions with animations off.
-          cargo test --release --locked -- access:: app_filter:: prompts:: matrix_setup:: messages::tests:: strip::tests:: shared::screenshot_request:: an_apps_request
+          # No other pull request job runs Runa's unit tests (#2566); these guard what an app and
+          # a person may do, the Show Apps icon (#3727), and motions with animations off.
+          cargo test --release --locked -- access:: app_filter:: prompts:: matrix_setup:: messages::tests:: strip::tests:: tests::show_apps:: shared::screenshot_request:: an_apps_request
           cp target/release/runa-tuna target/release/tuna-settings ../bin/
           mkdir ../bin/examples
           cp target/release/examples/lock-says ../bin/examples/

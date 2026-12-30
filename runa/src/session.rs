@@ -131,6 +131,8 @@ pub struct QuickMenu {
     pub settings: Option<(&'static str, &'static str)>,
     /// Asked for when it opens.
     pub opening: Option<Cmd>,
+    /// Asked for when it closes, however that happens.
+    pub closing: Option<Cmd>,
 }
 
 /// A slider in a menu, from 0 to 100.
@@ -943,8 +945,8 @@ pub enum Cmd {
     ShareAnswer(u64, bool),
     /// Such a card is on the screen.
     ShareShown(u64),
-    /// Answers a notification. Prints as redacted.
-    ReplyTo(u64, Secret),
+    /// Answers a notification, with the key of its button for that. The text prints as redacted.
+    ReplyTo(u64, String, Secret),
     /// Takes a notification out of the list, and its banner away.
     Dismiss(u64),
     /// Takes only the banner away.

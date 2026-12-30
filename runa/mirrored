@@ -5,19 +5,33 @@
 # Usage: runa/mirrored GTK_BIN_DIR RUNA_BINARY
 #
 # The locale is Hebrew for characters alone, as GTK and Runa ask for the direction: the words stay
-# English. It is made with localedef, from the package `locales`. Takes about a minute.
+# English. It is made with localedef, from the package `locales`. The question for a password comes
+# from a stand-in for polkit on a bus of its own, and libpam-wrapper gives the lock screen a password
+# of its own. Takes about a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 bins=$(mktemp -d)
 ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
 ln -s "$(realpath "$2")" "$bins/tuna-shell-gtk"
+first() { local f; for f; do [ -e "$f" ] && { echo "$f"; return; }; done; }
+wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || true
+matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
+[ -n "$wrapper" ] && [ -n "$matrix" ] || { echo "runa/mirrored needs libpam-wrapper" >&2; exit 2; }
 name=runa-mirrored-$$
 for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
     "$python" -c 'import gi' 2>/dev/null && break
 done
 agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
-trap 'agent stop >/dev/null 2>&1 || true; rm -r "$bins"' EXIT
+started=()
+end() {
+    agent stop >/dev/null 2>&1 || true
+    [ ${#started[@]} = 0 ] || kill "${started[@]}" 2>/dev/null || true
+    # Programs that were killed leave the wrapper's folders behind, and it has room for few.
+    grep -rlF "$bins/passdb" /tmp/pam.? 2>/dev/null | cut -d/ -f1-3 | sort -u | xargs -r rm -r || true
+    rm -r "$bins"
+}
+trap end EXIT
 unset TUNA_SHELL_DBUS_UNRESTRICTED LC_ALL
 
 fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; agent logs >&2 || true; exit 1; }
@@ -54,7 +68,25 @@ for n in $(seq -w 0 29); do
     printf '[Desktop Entry]\nType=Application\nName=Aa %s\nExec=true\nIcon=applications-system\n' "$n" \
         >"$bins/share/applications/runa-mirrored-$n.desktop"
 done
-LOCPATH=$bins/locales LANG=C.UTF-8 LC_CTYPE=he_IL.UTF-8 "$python" "$root/scripts/tuna-agent" start \
+password=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+mkdir "$bins/services"
+echo "$(id -un):$password:tuna-lock" >"$bins/passdb"
+printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
+    "$matrix" "$bins/passdb" "$matrix" "$bins/passdb" >"$bins/services/tuna-lock"
+dbus-daemon --session --nofork --print-address=1 >"$bins/address" &
+started+=($!)
+for _ in $(seq 25); do [ -s "$bins/address" ] && break; sleep 0.2; done
+DBUS_SYSTEM_BUS_ADDRESS=$(head -1 "$bins/address")
+export DBUS_SYSTEM_BUS_ADDRESS TUNA_STUB_POLKIT_LOG=$bins/polkit-agent
+export TUNA_POLKIT_HELPER=$root/scripts/lib/tuna-polkit-helper-stub.py
+export TUNA_POLKIT_TEST_PASSWORD_FILE=$bins/expected TUNA_POLKIT_TEST_RECEIVED_FILE=$bins/received
+touch "$bins/polkit-agent" "$bins/received"
+echo "$password" >"$bins/expected"
+TUNA_STUB_SERVICES=polkit "$python" "$root/scripts/lib/tuna-service-stubs.py" "$bins" >"$bins/stubs" 2>&1 &
+started+=($!)
+check "the stand-in for polkit is there" grep -q ready "$bins/stubs"
+LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$bins/services \
+    LOCPATH=$bins/locales LANG=C.UTF-8 LC_CTYPE=he_IL.UTF-8 "$python" "$root/scripts/tuna-agent" start \
     --name "$name" --bin-dir "$bins" >/dev/null
 state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
 check "the bar starts at the right" right_of 'Activities' 1150
@@ -114,4 +146,42 @@ check "the switcher opens" shows 'frame "Switch Windows"'
 check "it starts with the window in use, at the right" before org.tuna.proof.Second org.tuna.proof.First
 agent run xdotool keyup alt
 check "and closes" hides 'frame "Switch Windows"'
+
+# A program needs a password.
+check "polkit has an agent" test -s "$bins/polkit-agent"
+read -r bus path <"$bins/polkit-agent"
+gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --timeout 60 --dest "$bus" --object-path "$path" \
+    --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
+    org.tuna.proof "Change the time zone" "" "{}" "cookie-mirrored" \
+    "[('unix-user', {'uid': <uint32 $(id -u)>})]" >/dev/null 2>&1 &
+asked=$!
+check "a question for a password shows" shows 'Change the time zone'
+check "it starts with Cancel, at the right" before Cancel Authenticate
+check "what shows the password is at the left of its field" before Password 'Show Text'
+sleep 1
+agent type "$password" >/dev/null
+click 'Show Text'
+check "it is pressed there" shows 'button "Hide Text"'
+click Authenticate
+check "and so is the button that answers" hides 'Change the time zone'
+wait "$asked" || fail "polkit is told that it was right"
+
+# The lock screen.
+locked() { local all; all=$(agent status) && grep -qF "\"locked\": $1" <<<"$all"; }
+agent run gsettings set org.gnome.desktop.a11y always-show-universal-access-status true >/dev/null
+agent key super+l >/dev/null
+check "the session locks" locked true
+check "its bar is at the left" left_of Accessibility 200
+click Accessibility
+check "and its menu under it" left_of 'Large Text' 300
+agent key Escape >/dev/null
+check "which closes" hides 'Large Text'
+agent key Return >/dev/null
+check "the question is there" shows 'password text "Password"'
+check "its field starts at the right" before Password Submit
+sleep 0.5
+agent type "$password" >/dev/null
+sleep 0.5
+click Submit
+check "its button is pressed where it is drawn, and unlocks" locked false
 echo "all of it is mirrored"

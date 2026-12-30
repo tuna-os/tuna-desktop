@@ -8,7 +8,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, the buttons and menus of [extensions](#extensions), what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the recording that goes on, a Thunderbolt device that is looked at, the battery with its percentage or as a [gauge](#battery-gauge), the kinds of hover click, and the smaller indicators | |
 | Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness with Automatic Screen Brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, Auto Rotate, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu with [Switch User…](#leaving); the user's own order and hidden toggles, edited in place by [dragging](#quick-settings); the toggles of [extensions](#extensions) | |
 | Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
-| Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | The GTK shell's wider shadow since #3550 ([#3616](https://github.com/tuna-os/tuna-desktop/issues/3616)) |
+| Banners | Text with markup and links, picture, actions, [inline reply](../../notifications.md#inline-reply) to senders of both interfaces, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | The GTK shell's wider shadow since #3550 ([#3616](https://github.com/tuna-os/tuna-desktop/issues/3616)) |
 | Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; GNOME's system actions (`system_actions.rs`: Power Off, Restart, Lock Screen, Log Out, Suspend, Switch User, Lock Screen Rotation, Take a Screenshot), in its words, where the power menu, the lock button and Auto Rotate offer them; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
 | Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin, [counts and progress](#counts-on-icons) of apps; as a [dock](#dock); [store pages and Uninstall](#apps-from-the-store) for Flatpak apps | |
 | App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad or a [touch screen](#touch-screens); folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash. Other monitors take no drop, in the GTK shell neither | |
@@ -79,6 +79,11 @@ The steps, the words and when a tour is offered are the GTK shell's `layout_tour
 from other programs: `runa/src/tray.rs` asks them on a thread of its own, with a time limit, so one
 that hangs delays nothing but itself, and limits the number of icons and rows, the length of texts
 and the size of pictures, which it decodes there too.
+
+A click, a middle click or a menu row may open the app's window. Before passing one on, Runa gives
+an app that has `ProvideXdgActivationToken`, as Qt apps do, a token, so that a window behind others
+comes to the front. Without that method the window can only say that it is ready. `runa/programs`
+checks all three.
 
 ## Screenshots
 
@@ -514,7 +519,12 @@ A surface asks for it with `direction::read`. Rune mirrors where things are laid
 moves them from there, nor rectangles on the screen: those go through `direction::along` and
 `direction::place`. Left and Right go where they point (`keynav::reading`). A dock at the left or
 right of the screen stays there, and so do its dots. `runa/mirrored` works all of it with the pointer
-in a session with a Hebrew locale. Not mirrored: what asks for passwords, and the lock screen.
+in a session with a Hebrew locale.
+
+What asks for passwords and the lock screen are mirrored too. The lock screen's on-screen keyboard isn't:
+its keys stay where they are on a real one. A password that is shown, or another answer, goes the way it
+is written, as in GTK, so `pass!` doesn't read `!pass`. While it is masked it starts where the language
+does, whatever is in it.
 
 ## What the shell tells
 

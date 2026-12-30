@@ -385,7 +385,7 @@ fn a_banner_stays_while_the_pointer_is_on_it() {
 fn answerable() -> Notice {
     Notice {
         actions: Vec::new(),
-        reply: Some("Reply".into()),
+        reply: Some(("button-0".into(), "Reply".into())),
         expanded: true,
         ..notice()
     }
@@ -405,7 +405,8 @@ fn a_message_is_answered_in_its_banner() {
             .contains(&Cmd::Invoke(7, "default".into()))
     );
     let sent = banner.click("send");
-    assert_eq!(sent, [Cmd::ReplyTo(7, Secret("private words".into()))]);
+    let words = Secret("private words".into());
+    assert_eq!(sent, [Cmd::ReplyTo(7, "button-0".into(), words)]);
     assert!(!format!("{sent:?}").contains("private"));
     assert!(!banner.read().contains("private words"));
 }
