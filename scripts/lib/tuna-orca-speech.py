@@ -16,6 +16,12 @@ Usage:
       Write to OUT what a silent mouse review at X,Y met, from the
       compositor state, the a11y tree dump and Orca's debug lines after
       the first SKIP, and print it on one line.
+  tuna-orca-speech.py mouse-blocked DEBUG SKIP FRAME X Y MARGIN
+      Exit 0 when Orca's debug lines after the first SKIP show that mouse
+      review was silent because GTK's AT-SPI Contains refused the point: in
+      one pointer-moved event, FRAME answered False for a point from X,Y to
+      MARGIN past it (a window's surface also holds its client-side shadow),
+      and Orca then found no window. Else exit 1.
   tuna-orca-speech.py count LOG MARK LINE
       Print how many lines spoken after "=== MARK" are exactly LINE.
   tuna-orca-speech.py one-of LOG MARK TIMEOUT NAME...
@@ -262,6 +268,28 @@ def mouse_record(state, tree, debug, skip, x, y, out):
     return 0
 
 
+def mouse_blocked(debug, skip, frame, x, y, margin):
+    """Whether GTK's AT-SPI Contains alone silenced mouse review (#3641):
+    it compares the point with the widget's origin, not its size."""
+    contains = re.compile(rf"AXComponent:\s+\[frame: '{re.escape(frame)}' \(0x[0-9a-f]+\)\]\s+"
+                          r"contains point (-?\d+), (-?\d+): (True|False)$")
+    x, y, margin = int(x), int(y), int(margin)
+    in_event = refused = blocked = False
+    for line in read(debug).splitlines()[int(skip):]:
+        if "PROCESS POINTER-MOVED EVENT" in line:
+            in_event, refused = line.startswith("vvvvv"), False
+            continue
+        answer = contains.search(line)
+        if answer:
+            if answer[3] == "True":
+                return 1
+            if in_event and x <= int(answer[1]) <= x + margin and y <= int(answer[2]) <= y + margin:
+                refused = True
+        elif refused and line.endswith("MOUSE REVIEW: Window at (-1, -1) is None"):
+            blocked = True
+    return 0 if blocked else 1
+
+
 def annotation(title, message):
     """`message` as one GitHub error annotation; a workflow command is one line."""
     for char, escape in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
@@ -314,6 +342,8 @@ def main(argv):
         return expect(argv[2], argv[3], argv[4], argv[5:])
     if len(argv) == 9 and argv[1] == "mouse-record":
         return mouse_record(*argv[2:])
+    if len(argv) == 8 and argv[1] == "mouse-blocked":
+        return mouse_blocked(*argv[2:])
     if len(argv) >= 4 and argv[1] == "never":
         spoken = section(read(argv[2]), argv[3])
         if spoken is None:
