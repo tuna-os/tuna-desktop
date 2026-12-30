@@ -115,10 +115,13 @@ fn a_repeat_is_not_sent_and_a_release_is_sent_once() {
 #[test]
 fn a_tapped_escape_is_sent_on_release() {
     let (input, mut read) = open();
+    input.key_down(30, false).unwrap();
     let hold = input.key_down(1, true).unwrap().expect("a hold");
-    // A repeat is the same press.
+    // Repeats, of Escape or of a key held before it, are not new presses.
     assert_eq!(input.key_down(1, true), Ok(None));
     input.key_down(30, false).unwrap();
+    input.key_up(31).unwrap();
+    input.button(1, false).unwrap();
     let mut first = [0; 6];
     read.read_exact(&mut first).unwrap();
     assert_eq!(
@@ -131,6 +134,104 @@ fn a_tapped_escape_is_sent_on_release() {
     assert_eq!(
         written(&input, read),
         wire(&[key(1, true), key(1, false), key(30, false)])
+    );
+}
+
+#[test]
+fn a_key_typed_over_escape_follows_it() {
+    let (input, read) = open();
+    let hold = input.key_down(1, true).unwrap().expect("a hold");
+    input.key_down(36, false).unwrap();
+    // Escape is now down on the host: a repeat starts no new hold.
+    assert_eq!(input.key_down(1, true), Ok(None));
+    assert_eq!(input.escape_held(hold), Ok(false));
+    input.key_up(1).unwrap();
+    input.key_up(36).unwrap();
+    assert_eq!(
+        written(&input, read),
+        wire(&[key(1, true), key(36, true), key(1, false), key(36, false)])
+    );
+}
+
+#[test]
+fn a_second_escape_key_does_not_replace_the_first() {
+    // Caps Lock, say, set to be Escape too.
+    let (input, read) = open();
+    input.key_down(1, true).unwrap();
+    let hold = input.key_down(58, true).unwrap().expect("a hold");
+    input.key_up(58).unwrap();
+    input.key_up(1).unwrap();
+    assert_eq!(input.escape_held(hold), Ok(false));
+    assert_eq!(
+        written(&input, read),
+        wire(&[key(1, true), key(58, true), key(58, false), key(1, false)])
+    );
+}
+
+#[test]
+fn a_key_released_over_escape_follows_it() {
+    let (input, read) = open();
+    input.key_down(29, false).unwrap();
+    input.key_down(1, true).unwrap();
+    input.key_up(29).unwrap();
+    input.key_up(1).unwrap();
+    assert_eq!(
+        written(&input, read),
+        wire(&[key(29, true), key(1, true), key(29, false), key(1, false)])
+    );
+}
+
+#[test]
+fn a_button_or_a_scroll_over_escape_follows_it() {
+    let (input, read) = open();
+    input.key_down(1, true).unwrap();
+    input.button(1, true).unwrap();
+    input.button(1, false).unwrap();
+    input.key_up(1).unwrap();
+    input.key_down(1, true).unwrap();
+    input.scroll(0.0, 1.0);
+    input.flush().unwrap();
+    input.key_up(1).unwrap();
+    assert_eq!(
+        written(&input, read),
+        wire(&[
+            key(1, true),
+            button(0x110, true),
+            button(0x110, false),
+            key(1, false),
+            key(1, true),
+            Message::Scroll { dx: 0, dy: 1 },
+            key(1, false),
+        ])
+    );
+}
+
+#[test]
+fn what_is_pending_goes_before_a_key_or_a_button() {
+    let (input, read) = open();
+    input.key_down(29, false).unwrap();
+    input.motion(5, 6);
+    input.scroll(0.0, 1.0);
+    input.key_up(29).unwrap();
+    input.scroll(0.0, -1.0);
+    input.button(1, true).unwrap();
+    input.scroll(1.0, 0.0);
+    input.key_down(1, true).unwrap();
+    input.key_up(1).unwrap();
+    assert_eq!(
+        written(&input, read),
+        wire(&[
+            key(29, true),
+            Message::Motion { x: 5, y: 6 },
+            Message::Scroll { dx: 0, dy: 1 },
+            key(29, false),
+            Message::Scroll { dx: 0, dy: -1 },
+            button(0x110, true),
+            Message::Scroll { dx: 1, dy: 0 },
+            key(1, true),
+            key(1, false),
+            button(0x110, false),
+        ])
     );
 }
 
@@ -261,4 +362,95 @@ fn a_broken_pipe_is_closed_and_said() {
     drop(read);
     assert_eq!(input.key_up(30), Err(Broken));
     assert!(!input.is_open());
+}
+
+/// Reads what the filled pipe holds.
+fn drain(read: &mut File, size: usize) {
+    read.read_exact(&mut vec![0; size]).unwrap();
+}
+
+/// Fills the pipe but for `room` bytes, and returns how many it holds.
+fn fill_but(input: &Input, read: &mut File, room: usize) -> usize {
+    let mut inner = input.lock();
+    let pipe = inner.pipe.as_mut().unwrap();
+    let mut pages = 0;
+    while pipe.write(&[0; 4096]).is_ok() {
+        pages += 1;
+    }
+    drain(read, pages * 4096);
+    for _ in 1..pages {
+        pipe.write_all(&[0; 4096]).unwrap();
+    }
+    pipe.write_all(&vec![0; 4096 - room]).unwrap();
+    pages * 4096 - room
+}
+
+#[test]
+fn a_dropped_motion_is_still_to_be_sent() {
+    let motion = Message::Motion { x: 500, y: 600 };
+    for click in [false, true] {
+        let (input, mut read) = open();
+        let held = fill_but(&input, &mut read, 0);
+        input.motion(500, 600);
+        input.flush().unwrap();
+        drain(&mut read, held);
+        let mut expected = vec![motion];
+        if click {
+            // The pointer has not moved.
+            input.motion(500, 600);
+            input.button(1, true).unwrap();
+            expected.extend([button(0x110, true), button(0x110, false)]);
+        } else {
+            input.flush().unwrap();
+        }
+        assert_eq!(written(&input, read), wire(&expected));
+    }
+}
+
+#[test]
+fn a_click_or_a_scroll_is_never_sent_without_its_position() {
+    // Room for a button or a scroll, and not for a motion.
+    let (input, mut read) = open();
+    let held = fill_but(&input, &mut read, 6);
+    input.motion(1, 1);
+    input.scroll(0.0, 1.0);
+    assert_eq!(input.flush(), Ok(()));
+    drain(&mut read, held);
+    input.flush().unwrap();
+    assert_eq!(
+        written(&input, read),
+        wire(&[
+            Message::Motion { x: 1, y: 1 },
+            Message::Scroll { dx: 0, dy: 1 }
+        ])
+    );
+
+    let (input, mut read) = open();
+    let held = fill_but(&input, &mut read, 6);
+    input.motion(1, 1);
+    assert_eq!(input.button(1, true), Err(Broken));
+    drain(&mut read, held);
+    assert_eq!(written(&input, read), []);
+}
+
+#[test]
+fn a_scroll_that_could_not_go_is_not_sent_after_a_later_key() {
+    for escape in [false, true] {
+        let (input, mut read) = open();
+        let held = fill_but(&input, &mut read, 6);
+        input.motion(1, 1);
+        input.scroll(0.0, 1.0);
+        let hold = input.key_down(1, escape).unwrap();
+        drain(&mut read, held);
+        input.flush().unwrap();
+        let motion = Message::Motion { x: 1, y: 1 };
+        let expected = if let Some(hold) = hold {
+            // Nor does it end the hold.
+            assert_eq!(input.escape_held(hold), Ok(true));
+            vec![motion]
+        } else {
+            vec![key(1, true), motion, key(1, false)]
+        };
+        assert_eq!(written(&input, read), wire(&expected));
+    }
 }

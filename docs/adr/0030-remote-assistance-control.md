@@ -7,9 +7,9 @@
   [security review of step 2b](#security-review-of-step-2b) and the
   [security review of step 3](#security-review-of-step-3) and the
   [security review of step 4a](#security-review-of-step-4a) and the
-  [security review of step 4b-i](#security-review-of-step-4b-i). Step 3's gate has not yet run in CI,
-  step 4b-ii is not built, and each step that handles input needs a security review of its code
-  before it merges
+  [security review of step 4b-i](#security-review-of-step-4b-i) and the
+  [security review of step 4b-ii](#security-review-of-step-4b-ii). Step 3's gate has not yet run in
+  CI, and each step that handles input needs a security review of its code before it merges
 - Date: 2026-12-26
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -544,8 +544,8 @@ Tests: model, private-bus and X11 widget tests in `crates/assist-app` (`desktop-
 AT-SPI journey [`tuna-assist-host-app-proof`](../../scripts/tuna-assist-host-app-proof), gate
 `G-ASSIST-CONTROL-HOST-APP` (`gtk-shell`). The journey uses a stand-in service, so it does not show
 the app against the real `tuna-assisted`, and no input is sent. **Step 4b** (the helper's **Request
-control** and the viewer's input, `G-ASSIST-CONTROL-VIEWER`) **is not built**, so with these apps a
-helper cannot yet ask for control.
+control** and the viewer's input, `G-ASSIST-CONTROL-VIEWER`) was not built at this step, so a helper
+could not ask for control then; [it is built now](#as-built-step-4b-ii).
 
 ## Security review of step 4a
 
@@ -572,8 +572,9 @@ An agent's review of the prompt, not an independent audit by a person:
 Step 4b is split. This first half is the service handoff for the helper's input, a method the
 delivery table did not list: `org.tunaos.Assist1` had `RequestControl` and `ControlChanged` for the
 helper, and no way for its app to reach the input stream. **Step 4b-ii** (the helper's **Request
-control** button and the viewer's input, `G-ASSIST-CONTROL-VIEWER`) **is not built**, so no app
-sends input yet. The wire, the host's checks, the portal calls and both apps did not change.
+control** button and the viewer's input, `G-ASSIST-CONTROL-VIEWER`) was not built at this step, so
+no app sent input then; [it is now](#as-built-step-4b-ii). This step did not change the wire, the
+host's checks, the portal calls or either app.
 
 - **`OpenInput() -> h`** gives the write end of a new pipe. Only the connection that owns the live
   pairing may call it, only while control is on, and once in each grant.
@@ -634,11 +635,17 @@ host's side of the app.
   fractions of the drawn picture, not the bars beside it, at most about 60 times a second; the left,
   middle, right, back and forward buttons; whole scroll steps; and, while the picture has the focus,
   one press and one release of each key. Tab, Enter and Escape then act on nothing in the app.
-  Escape is held back: released within a second it is sent, and held for a second it is not, what
-  is held is released and the focus moves to **Stop control**. Losing the focus, an inactive window
-  and the end of control release what is held.
-- **Never waiting.** The pipe is non-blocking. Motion and scroll that do not fit are dropped. A key
-  or button that does not fit, or a broken pipe, closes it and stops control.
+  Losing the focus, an inactive window and the end of control release what is held.
+- **Escape** is held back. Released within a second, it is sent. Held for a second with nothing
+  else sent, it is not; what is held is released and the focus moves to **Stop control**. If a new
+  key, the release of a held key, a button or a scroll comes while it is down, its press is sent
+  first, so the order is kept, and that press of Escape no longer leaves the picture. Key repeats
+  and pointer motion do not do this.
+- **Order.** Motion and scroll not yet written go before a key or a button.
+- **Never waiting.** The pipe is non-blocking. Motion that does not fit is replaced by a later one
+  or tried again, and no scroll is written before it. Scroll that does not fit is dropped. A key or
+  button that does not fit, a button whose position does not, or a broken pipe, closes it and stops
+  control.
 
 Tests: state, encoding, private-bus and X11 widget tests (`G-ASSIST-CONTROL-VIEWER-LOGIC`,
 `desktop-proofs`), and the built app driven with XTEST input, decoded from the pipe.
@@ -663,5 +670,7 @@ An agent's review of the app's side, not an independent audit by a person:
   host's person keeps **Stop control** and **End** whatever the helper's app does.
 - **Flood.** Motion and scroll are coalesced. Keys and buttons are not limited by the app; the host's
   limit of decision 3 applies.
+- **Order and place.** Events reach the host in the order they happened, so a shortcut or a typed
+  character is not moved across Escape, and a click is never sent without its position.
 - **Not covered.** The real service, portal and compositor, and input methods that compose text.
 

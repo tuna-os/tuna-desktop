@@ -6,10 +6,16 @@
 //! length, then a tag and its fields.
 //!
 //! The pipe never blocks the caller. A message is far shorter than `PIPE_BUF`,
-//! so it is written whole or not at all. Motion and scroll that do not fit are
-//! dropped. A key or button that does not fit, or a broken pipe, closes the
-//! pipe and is [`Broken`]: control is then to be stopped, so that no key stays
-//! held on the other computer.
+//! so it is written whole or not at all. Motion that does not fit is replaced by
+//! a later one or tried again, and no scroll is written before it; scroll that
+//! does not fit is dropped. A key or button that does not fit, a button whose
+//! position does not, or a broken pipe, closes the pipe and is [`Broken`]:
+//! control is then to be stopped, so that no key stays held on the other
+//! computer.
+//!
+//! The order is that of the events. Motion and scroll not yet written go before
+//! a key or a button, and a held-back Escape is pressed before a new key, a
+//! release, a button or a scroll that comes while it is down.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -127,19 +133,20 @@ struct Inner {
 }
 
 impl Inner {
-    /// Writes `message`. A pipe that cannot be written is closed.
-    fn send(&mut self, message: Message) -> Result<(), Broken> {
+    /// Writes `message`, and says whether it was: motion and scroll that do
+    /// not fit are not. A pipe that cannot be written is closed.
+    fn send(&mut self, message: Message) -> Result<bool, Broken> {
         let Some(pipe) = self.pipe.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         let wire = message.encode();
         match pipe.write(&wire) {
-            Ok(written) if written == wire.len() => Ok(()),
+            Ok(written) if written == wire.len() => Ok(true),
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock
                     && matches!(message, Message::Motion { .. } | Message::Scroll { .. }) =>
             {
-                Ok(())
+                Ok(false)
             }
             _ => {
                 self.reset();
@@ -155,14 +162,61 @@ impl Inner {
         };
     }
 
+    /// Writes the latest position. One that does not fit stays to be written.
     fn flush_motion(&mut self) -> Result<(), Broken> {
-        match self.motion.take() {
-            Some((x, y)) if self.at != Some((x, y)) => {
-                self.at = Some((x, y));
-                self.send(Message::Motion { x, y })
+        let Some((x, y)) = self.motion else {
+            return Ok(());
+        };
+        if self.at != Some((x, y)) {
+            if !self.send(Message::Motion { x, y })? {
+                return Ok(());
             }
-            _ => Ok(()),
+            self.at = Some((x, y));
         }
+        self.motion = None;
+        Ok(())
+    }
+
+    /// Writes the latest position, then the whole steps of scroll, which are
+    /// not to reach the host before the position they were made at.
+    fn flush(&mut self) -> Result<(), Broken> {
+        self.flush_motion()?;
+        let (dx, dy) = (self.scroll.0.trunc(), self.scroll.1.trunc());
+        if self.motion.is_some() || (dx == 0.0 && dy == 0.0) {
+            return Ok(());
+        }
+        self.press_escape()?;
+        // What is over the limit is dropped, not sent later.
+        self.scroll.0 -= dx;
+        self.scroll.1 -= dy;
+        self.send(Message::Scroll {
+            dx: dx.clamp(-MAX_SCROLL, MAX_SCROLL) as i8,
+            dy: dy.clamp(-MAX_SCROLL, MAX_SCROLL) as i8,
+        })?;
+        Ok(())
+    }
+
+    /// Something else is to be sent while Escape is held back: its press was
+    /// first, so it is sent now, and it can no longer leave the picture.
+    fn press_escape(&mut self) -> Result<(), Broken> {
+        if let Escape::Held { code, .. } = self.escape {
+            self.escape = Escape::Up;
+            self.keys.insert(code);
+            self.send(Message::Key {
+                code,
+                pressed: true,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Writes what came before a key or a button: a held-back Escape, then
+    /// what is pending. Scroll that cannot go now is dropped, not sent later.
+    fn before_press(&mut self) -> Result<(), Broken> {
+        self.press_escape()?;
+        self.flush()?;
+        self.scroll = (self.scroll.0.fract(), self.scroll.1.fract());
+        Ok(())
     }
 
     fn release_all(&mut self) -> Result<(), Broken> {
@@ -235,46 +289,42 @@ impl Input {
         if inner.pipe.is_none() {
             return Ok(None);
         }
+        // A repeat, also of an Escape that has been sent.
+        if inner.keys.contains(&code)
+            || matches!(inner.escape, Escape::Held { code: held, .. } if held == code)
+        {
+            return Ok(None);
+        }
+        inner.before_press()?;
         if escape {
-            if matches!(inner.escape, Escape::Held { .. }) {
-                return Ok(None);
-            }
             inner.holds += 1;
             let hold = inner.holds;
             inner.escape = Escape::Held { code, hold };
             return Ok(Some(hold));
         }
-        if inner.keys.insert(code) {
-            inner.send(Message::Key {
-                code,
-                pressed: true,
-            })?;
-        }
+        inner.keys.insert(code);
+        inner.send(Message::Key {
+            code,
+            pressed: true,
+        })?;
         Ok(None)
     }
 
     /// A key went up. A held-back Escape is sent now, down and up. A key whose
     /// press was not sent sends nothing.
     pub fn key_up(&self, code: u16) -> Result<(), Broken> {
-        let inner = &mut *self.lock();
-        match inner.escape {
-            Escape::Held { code: held, .. } if held == code => {
-                inner.escape = Escape::Up;
-                inner.send(Message::Key {
-                    code,
-                    pressed: true,
-                })?;
-                inner.send(Message::Key {
-                    code,
-                    pressed: false,
-                })
-            }
-            _ if inner.keys.remove(&code) => inner.send(Message::Key {
-                code,
-                pressed: false,
-            }),
-            _ => Ok(()),
+        let mut inner = self.lock();
+        let tapped = matches!(inner.escape, Escape::Held { code: held, .. } if held == code);
+        if !tapped && !inner.keys.contains(&code) {
+            return Ok(());
         }
+        inner.before_press()?;
+        inner.keys.remove(&code);
+        inner.send(Message::Key {
+            code,
+            pressed: false,
+        })?;
+        Ok(())
     }
 
     /// Escape has been down for [`ESCAPE_HOLD`]. True if it is the same press
@@ -309,16 +359,22 @@ impl Input {
         let Some(code) = evdev_button(button).filter(|_| inner.pipe.is_some()) else {
             return Ok(());
         };
-        let changed = if pressed {
-            inner.buttons.insert(code)
-        } else {
-            inner.buttons.remove(&code)
-        };
-        if !changed {
+        if pressed == inner.buttons.contains(&code) {
             return Ok(());
         }
-        inner.flush_motion()?;
-        inner.send(Message::Button { code, pressed })
+        inner.before_press()?;
+        // A button is not sent without its position.
+        if inner.motion.is_some() {
+            inner.reset();
+            return Err(Broken);
+        }
+        if pressed {
+            inner.buttons.insert(code);
+        } else {
+            inner.buttons.remove(&code);
+        }
+        inner.send(Message::Button { code, pressed })?;
+        Ok(())
     }
 
     /// Adds `(dx, dy)` steps, which [`Self::flush`] writes once they are whole.
@@ -333,19 +389,7 @@ impl Input {
     /// Writes the latest position and the whole steps of scroll. To be called
     /// every [`FLUSH_EVERY`].
     pub fn flush(&self) -> Result<(), Broken> {
-        let mut inner = self.lock();
-        inner.flush_motion()?;
-        let (dx, dy) = (inner.scroll.0.trunc(), inner.scroll.1.trunc());
-        if dx == 0.0 && dy == 0.0 {
-            return Ok(());
-        }
-        // What is over the limit is dropped, not sent later.
-        inner.scroll.0 -= dx;
-        inner.scroll.1 -= dy;
-        inner.send(Message::Scroll {
-            dx: dx.clamp(-MAX_SCROLL, MAX_SCROLL) as i8,
-            dy: dy.clamp(-MAX_SCROLL, MAX_SCROLL) as i8,
-        })
+        self.lock().flush()
     }
 }
 
