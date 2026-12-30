@@ -187,6 +187,24 @@ fn the_tool_records_an_area_or_a_monitor_but_no_window() {
 }
 
 #[test]
+fn an_apps_request_takes_the_recording_switch_from_an_open_tool() {
+    let mut tool = closed();
+    let mut s = session();
+    s.shot.open = Some(Same::new(frozen()));
+    (s.shot.records, s.shot.record) = (true, true);
+    open(&mut tool, s.clone());
+    assert!(tool.runtime.state.records());
+    // The same frozen screen, now for an app's picture.
+    (s.shot.records, s.shot.record) = (false, false);
+    tool.runtime
+        .update(move |t, tx| assert!(!t.set(Arc::new(s), tx)));
+    tool.settle();
+    assert!(!tool.runtime.state.records());
+    press(&mut tool, text("v"), plain());
+    assert!(!tool.runtime.state.records());
+}
+
+#[test]
 fn a_recording_takes_the_microphone_only_when_asked() {
     let mut tool = recorder(false);
     assert!(
