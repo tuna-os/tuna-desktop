@@ -671,6 +671,24 @@ mod runtime {
             }
         }
 
+        /// Mounts a volume for the user, who picked it, and gives its root to
+        /// `opened`. Whether it is offered as a new one is up to autorun, as
+        /// for a volume that any other program mounts.
+        #[allow(dead_code)] // Runa's dock; the GTK shell's leaves those out.
+        pub fn open(self: &Rc<Self>, volume: &gio::Volume, opened: impl FnOnce(&str) + 'static) {
+            if !self.core.borrow().enabled() {
+                return;
+            }
+            self.asked
+                .borrow_mut()
+                .insert(volume.clone(), Box::new(opened));
+            // One that is being mounted opens when it is.
+            if !self.operations.borrow().contains_key(volume) {
+                let operation = (self.operation)(volume, None);
+                self.mount_volume(volume, Some(operation));
+            }
+        }
+
         /// `_mountVolume` (the autorun grant is already recorded).
         fn mount_volume(
             self: &Rc<Self>,
