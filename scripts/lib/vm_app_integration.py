@@ -3344,7 +3344,9 @@ class Lane:
             if not failures:
                 before = set(self.screencast_files())
                 evidence["before"] = sorted(before)
-                self.print_window()
+                # Plain Print is show-screenshot-ui; Alt+Print only saves the window.
+                self.key("print", True)
+                self.key("print", False)
                 wait_for(self.screenshot_mapped, 20, "the screenshot UI never mapped")
                 self.screenshot_mode("v", "Record Screen")
                 self.screenshot_mode("s", "Selection")

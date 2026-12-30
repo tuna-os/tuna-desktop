@@ -5293,7 +5293,9 @@ class ScreencastGuest(ScreenshotGuest):
                 name, down = data['key']['data'], data['down']
                 if name == 'alt':
                     self.alt = down
-                elif name == 'print' and down and self.alt:
+                elif name == 'print' and down and not self.alt:
+                    # show-screenshot-ui is plain Print; Alt+Print is
+                    # screenshot-window, which opens nothing.
                     self.mapped = True
                     self.mode = 'Selection'
                     self.selection = list(self.INITIAL)
