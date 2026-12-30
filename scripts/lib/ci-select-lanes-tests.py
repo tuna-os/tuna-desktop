@@ -3234,6 +3234,7 @@ class ScheduleGate(unittest.TestCase):
         # each job's own needs.
         consumers = {
             "check": {"grid-cancel-comparison", "parity-ledger"},
+            "runa": {"parity-ledger"},
             "runa-tests": {"parity-ledger"},
             "arch-package": {"package-proofs", "marlin-image", "marlin-vm", "core-apps-image", "core-apps-leg"},
             "gdm51-native-package": {"marlin-vm", "core-apps-image", "core-apps-leg"},

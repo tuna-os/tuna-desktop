@@ -143,6 +143,7 @@
 - runa:the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture
 - runa:the_icon_goes_with_a_preview_that_is_off_its_slot
 - runa:a_held_preview_keeps_the_surface_over_the_previews
+- proof:S-RUNA-MOTION
 - runa:the_dash_opens_and_closes_a_dragged_apps_room_as_in_the_gnome_51_capture
 - runa:a_dragged_apps_room_moves_at_once_and_grows_again_from_where_it_is
 - runa:all_of_show_apps_unpins_while_the_dash_has_room_open

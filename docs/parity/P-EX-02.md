@@ -153,6 +153,9 @@
 - cargo:rim_width_and_reach_widen_the_lens_and_style_gathers_it_at_the_edge
 - cargo:the_shape_alone_draws_nothing
 - cargo:refraction_shape_changes_the_lens_and_the_neutral_shape_does_not
+- proof:S-RUNA-DEFAULTS
+- proof:S-RUNA-LOOKS
+- proof:S-RUNA-WALLPAPER
 
 **Evidence:**
 
@@ -181,3 +184,4 @@ The Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its pa
 The window switcher's list is blurred with `blur-switchers`, like the other switcher lists; the app icons' surface over its window images stays unpainted (`cargo:the_switcher_rule_blurs_the_window_list_but_not_its_icons`; G-SHELL-BLUR-SWITCHER). Blur my Shell has no separate switcher vignette to draw.
 
 Runa Tuna sends the same settings through the same file, with the refraction, the lock screen's effects and the overview's windows, and has the overview's component styles; `runa/defaults` checks the lock screen's effects and the overview's windows in a session and `runa/looks` a light dash. Nothing in a session checks the refraction there. `runa/wallpaper` checks the blur of the bar, of the dash in the overview and of the window switcher with its own switch on and off, and that the popup with the size of a window that is resized shows and is blurred.
+In a headless Runa session: the bar, the overview's dash and Alt+Tab are blurred, and no blur stays behind (S-RUNA-WALLPAPER, `runa/wallpaper`).

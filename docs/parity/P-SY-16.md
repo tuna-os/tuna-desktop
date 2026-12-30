@@ -11,6 +11,7 @@
 - proof:G-SHELL-RESTART-IN-PLACE
 - cargo:a_requested_restart_respawns_at_once_without_spending_the_budget
 - cargo:r_and_restart_restart_the_shell_like_gnomes_internal_commands
+- proof:S-RUNA-EFFECTS
 
 **Evidence:**
 
@@ -19,3 +20,4 @@ the compositor's supervisor (`crates/compositor/src/supervise.rs`) respawns it a
 Windows and clients stay connected;
 only the shell's surfaces return.
 While parental session limits are on, `r` and `restart` are disabled and run as ordinary command lines ([P-ST-15](P-ST-15.md)).
+In a headless Runa session: `r` in Run a Command starts the shell again and leaves the windows alone (S-RUNA-EFFECTS, `runa/effects`).

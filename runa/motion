@@ -7,8 +7,8 @@ A headless session in which everything is eight times slower than usual, by the
 variable that GNOME has for that. A motion counts when there is a picture that
 is neither the one before nor the one after it, and when nothing is drawn any
 more once it is over. Takes about three minutes. DIR gets the pictures. PART is
-one of keyboard, grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview, map and
-start.
+one of keyboard, grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview, map,
+still (nothing moves with animations off) and start.
 """
 import argparse
 import json
@@ -42,7 +42,7 @@ app.run([])
 LONG = "One two three four five six seven eight nine ten. " * 6
 SCREEN = (1280, 800)
 # The first ones want a desktop without windows.
-PARTS = ("keyboard", "grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview", "map")
+PARTS = ("keyboard", "grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview", "map", "still")
 
 
 def main():
@@ -269,6 +269,39 @@ class Check:
         first, last = between[0][0], between[-1][0]
         print(f"ok: {what}: {len(between)} pictures of the way, {first:.1f} to {last:.1f} s", flush=True)
         return between
+
+    def jumps(self, what, at, act):
+        """`act` changes this part of the screen at once."""
+        self.rests(what)
+        before = self.picture(at)
+        act()
+        pictures, end = [], time.monotonic() + 0.25 * SLOWER + 1.5
+        while time.monotonic() < end:
+            pictures.append(self.picture(at))
+        self.rests(what)
+        after = self.picture(at)
+        whole = apart(before, after)
+        assert whole > 0.05, f"{what}: nothing changes"
+        between = [p for p in pictures if min(apart(p, before), apart(p, after)) > 0.12 * whole]
+        # One can be taken while the screen changes from the one to the other.
+        assert len(between) <= 1, f"{what}: {len(between)} pictures of the way"
+        print(f"ok: {what} at once, by {len(pictures)} pictures", flush=True)
+
+    def still(self):
+        """With animations off nothing is on its way, however slow it would be."""
+        self.key("super+End")
+        self.setting("org.gnome.desktop.interface", "enable-animations", "false")
+        time.sleep(1)
+        menu = (400, 32, 480, 400)
+        self.jumps("with animations off the date menu comes", menu, lambda: self.key("super+v"))
+        self.jumps("and goes", menu, lambda: self.key("Escape"))
+        screen = (0, 32, SCREEN[0], SCREEN[1] - 32)
+        self.jumps("the overview comes", screen, lambda: self.key("super"))
+        self.jumps("and it goes", screen, lambda: self.key("super"))
+        self.setting("org.gnome.desktop.interface", "enable-animations", "true")
+        time.sleep(1)
+        self.moves("with animations on again the date menu comes", menu, lambda: self.key("super+v"), 0.15)
+        self.key("Escape")
 
     def all(self, parts):
         for part in parts:

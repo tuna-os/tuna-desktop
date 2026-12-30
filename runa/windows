@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# What Runa draws for windows: their menu, the pictures of Alt+Tab, and the question about one that
+# stopped responding. In a headless session.
+#
+# Usage: runa/windows GTK_BIN_DIR RUNA_BINARY
+#
+# SHOTS, a directory, gets a picture of each. Takes about two minutes.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-windows-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+hung=
+window_id=0
+stop() {
+    [ -z "$hung" ] || kill -KILL "$hung" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; cat "$state" >&2 || true; agent logs >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within twenty seconds.
+check() {
+    local what=$1; shift
+    for _ in $(seq 100); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+# is FILTER: of what the compositor says of itself. $w is the window that window NAME opened last.
+is() { jq -e --argjson w "$window_id" "$1" "$state"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
+shot() { [ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/$1.png" >/dev/null; }
+# window NAME COLOR: opens one, whose program is $program.
+window() {
+    local last=$window_id
+    TUNA_TEST_SOLID_BACKGROUND=1 agent run "$python" -c 'import os, sys
+open(sys.argv[1], "w").write(str(os.getpid()))
+os.execv(sys.executable, [sys.executable, *sys.argv[2:]])' \
+        "$dir/pid" "$root/scripts/lib/tuna-test-window.py" "$1" "$2" >/dev/null 2>&1 &
+    check "$1 opens" is ".focused_app_id == \"tuna-test-${1,,}\" and .focused != $last"
+    window_id=$(jq .focused "$state")
+    program=$(cat "$dir/pid")
+    sleep 0.5
+}
+
+agent start --bin-dir "$dir/bin" >/dev/null
+state=$(agent run printenv TUNA_COMPOSITOR_STATE)
+check "the bar has its buttons" shows 'button "Activities"'
+
+# The menu of a window
+window Alpha "#1a5fb4"
+menu() { agent key alt+space >/dev/null; check "the menu of the window opens" shows '"Always on Top"'; sleep 0.5; }
+menu
+for row in "Take Screenshot" Hide Maximize Move Resize "Always on Top" "Always on Visible Workspace" Close; do
+    check "it has $row" shows "menu item \"$row\""
+done
+shot window-menu
+rect() { jq -c --argjson w "$window_id" '.windows[] | select(.id == $w) | .rect' "$state"; }
+before=$(rect)
+agent click "menu item:Maximize" >/dev/null
+check "Maximize fills the screen's width" is '.windows[] | select(.id == $w) | .rect[2] == 1280'
+menu
+check "and is Restore then" shows '"Restore"'
+agent click "menu item:Restore" >/dev/null
+restored() { [ "$(rect)" = "$before" ]; }
+check "which gives the window its place back" restored
+menu
+agent click "menu item:Hide" >/dev/null
+check "Hide takes it away" is 'any(.minimized[]; . == $w)'
+agent key alt+Tab >/dev/null
+check "and Alt+Tab brings it back" is '.focused == $w'
+window Omega "#a51d2d"
+menu
+agent click "menu item:Close" >/dev/null
+check "Close closes it" is 'all(.windows[]; .id != $w)'
+
+# Alt+Tab, with pictures of the windows
+# An app with one window has no pictures, as in GNOME, and windows without an app stand alone: this
+# one is an app from here on.
+agent run sh -c 'mkdir -p "$XDG_DATA_HOME/applications"
+    printf "[Desktop Entry]\nName=Letters\nType=Application\nExec=/bin/true\n" \
+        >"$XDG_DATA_HOME/applications/tuna-test-alpha.desktop"'
+window Alpha "#613583"
+window Beta "#2a9d3a"
+beta=$window_id
+agent run xdotool keydown alt >/dev/null
+agent run xdotool key Tab >/dev/null
+check "Alt+Tab lists the apps by name" shows 'list item "Letters"'
+check "after a while with a picture of each window of the chosen app" is '.switcher_thumbnails == 2'
+sleep 0.5
+shot switcher
+agent run xdotool keyup alt >/dev/null
+check "which goes with the key" is '.switcher_thumbnails == 0'
+check "and that app has the focus" is '.focused_app_id == "tuna-test-alpha"'
+agent run xdotool keydown alt >/dev/null
+agent run xdotool key Tab >/dev/null
+sleep 0.3
+agent run xdotool key Escape >/dev/null
+agent run xdotool keyup alt >/dev/null
+sleep 0.5
+check "Escape changes nothing" is '.focused_app_id == "tuna-test-alpha"'
+# Each window for itself, as GNOME has it for a shortcut without keys at first.
+agent run gsettings set org.gnome.desktop.wm.keybindings switch-windows "['<Alt>w']" >/dev/null
+sleep 1
+agent run xdotool keydown alt >/dev/null
+agent run xdotool key w >/dev/null
+check "the switcher of windows has a picture of each" is '.switcher_thumbnails == 3'
+sleep 0.5
+shot switch-windows
+agent run xdotool keyup alt >/dev/null
+check "and goes to the other window" is ".focused == $beta"
+
+# One that stops responding. GTK answers from its main loop, so SIGSTOP is a hang. Here the
+# answers are clicked; runa/stuck has the keys and a window in front.
+asks() { is 'any(.layers[]; .namespace == "tuna-close-dialog")'; }
+quiet() { is 'all(.layers[]; .namespace != "tuna-close-dialog")'; }
+stopped() { grep -q '^State:[[:space:]]*T' "/proc/$hung/status"; }
+gone() { ! grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$hung/status" 2>/dev/null; }
+# over X: moves the pointer over the window, which is what the compositor asks a window after.
+over() {
+    local x y
+    read -r x y < <(jq -r --argjson w "$window_id" --argjson by "$1" \
+        '.windows[] | select(.id == $w) | .rect | "\(.[0] + 40 + $by | floor) \(.[1] + 120)"' "$state")
+    agent run xdotool mousemove "$x" "$y" >/dev/null
+}
+hang() {
+    window Hung "#e5a50a"
+    hung=$program
+    for i in 0 1 2 3 4 5 6 7; do over $((i * 3)); sleep 1; done
+    quiet >/dev/null || fail "a window that answers is asked about"
+    echo "ok: nothing is asked about a window that answers"
+    kill -STOP "$hung"
+    over 5; sleep 1; over 9
+    check "one that hangs is asked about" asks
+    check "by its name" shows 'Is Not Responding'
+    check "with Force Quit" shows '"Force Quit"'
+    check "and Wait" shows '"Wait"'
+    sleep 1
+}
+waits() {
+    for _ in $(seq 40); do quiet >/dev/null && break; sleep 0.1; done
+    quiet >/dev/null || fail "$1 is Wait"
+    stopped || fail "$1 leaves the app alone"
+    echo "ok: $1 is Wait, and leaves the app alone"
+    check "the question comes back while the app hangs" asks
+    sleep 1
+}
+hang
+shot not-responding
+agent click "button:Wait" >/dev/null
+waits "a click on Wait"
+agent click "button:Force Quit" >/dev/null
+check "Force Quit ends the app" gone
+check "and its window" is 'all(.windows[]; .id != $w)'
+check "and the question" quiet
+hung=
+
+problems=$(agent logs --problems) || fail "the log can be read"
+[[ ${problems,,} != *panicked* ]] || fail "a clean log"
+echo "ok: nothing panicked"

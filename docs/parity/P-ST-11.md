@@ -32,6 +32,7 @@
 - proof:V-SEARCH-DISABLE-EXTERNAL
 - proof:V-SEARCH-ENABLED
 - journey:J-SEARCH-COMPOSE-SOURCES
+- proof:S-RUNA-LOCK-PARTS
 
 **Evidence:**
 
@@ -100,3 +101,4 @@ Run 51663535308 recorded the old judge's verdicts.
 The capture's accent scene opens GNOME's tile preview directly, not by a held drag.
 The capture's V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
 Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 1 key is unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356))
+In a headless Runa session: the lock screen's power menu restarts only with the setting on, the administrator willing and a yes (S-RUNA-LOCK-PARTS, `runa/lock-parts`).

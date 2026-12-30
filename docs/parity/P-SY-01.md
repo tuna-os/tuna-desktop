@@ -50,6 +50,7 @@
 - proof:V-WAYLAND-0
 - proof:V-RUNA-LOGIN
 - proof:V-RUNA-LOGOUT
+- proof:S-RUNA-FALLBACK
 
 **Evidence:**
 
@@ -65,3 +66,4 @@ v1 does not need a physical-hardware login;
 as GNOME's, the login session listens on `wayland-0` (the first free `wayland-N`, as Mutter's `wl_display_add_socket_auto` picks it), so libwayland clients with no `WAYLAND_DISPLAY` reach it, and its shell is handed `WAYLAND_DISPLAY=wayland-0` (V-WAYLAND-0 on the source-built `marlin-vm` lane);
 before this the socket was `tuna-nested-<pid>` and projectbluefin/testsuite waiting on `/run/user/<uid>/wayland-0` failed (tuna-os/ohio run 49822005881)
 On the installed Marlin image: GDM starts Runa, the default shell, in the package's own session, and does so again after a log out (V-RUNA-LOGIN, V-RUNA-LOGOUT, `runa/vm/drive`).
+In a headless Runa session: `tuna-session` starts Runa by default, and the GTK shell where there is no Vulkan driver (S-RUNA-FALLBACK, `runa/fallback`).

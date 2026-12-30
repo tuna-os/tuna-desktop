@@ -91,6 +91,7 @@
 - cargo:switcher_fade_and_menu_close_wire_tests::switcher_thumbnail_opacity_rides_last_and_round_trips
 - cargo:switcher_fade_and_menu_close_wire_tests::close_menu_unanimated_follows_pad_osd_closed
 - cargo:control::switcher_thumbnail_tests::a_departed_shell_takes_its_switcher_thumbnails_with_it
+- proof:S-RUNA-MOTION
 
 **Evidence:**
 

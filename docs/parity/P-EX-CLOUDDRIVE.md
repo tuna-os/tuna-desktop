@@ -487,6 +487,8 @@
 - cargo:a_share_prompt_leaves_out_the_drag_icon
 - cargo:a_share_prompt_replaces_a_clients_pointer_and_tablet_cursor
 - cargo:a_share_prompt_leaves_out_the_switchers_window_images
+- proof:S-RUNA-CLOUD
+- proof:S-RUNA-CLOUD-SHARE
 
 **Evidence:**
 

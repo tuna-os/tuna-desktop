@@ -6225,7 +6225,7 @@ jobs:
     # app-integration assertions it reads.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, runa-tests, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
+    needs: [select-lanes, check, runa, runa-tests, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -6234,7 +6234,7 @@ jobs:
       ${{ !cancelled()
       && needs.select-lanes.result == 'success'
       && needs.check.result == 'success'
-      && needs.runa-tests.result == 'success'
+      && needs.runa.result == 'success' && needs.runa-tests.result == 'success'
       && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
       && needs.clouddrive-mount.result == 'success'
       && needs.runa-switcher.result == 'success'
@@ -6260,6 +6260,15 @@ jobs:
         with:
           name: runa-test-list
           path: ledger-in
+      # The S-RUNA-* results of Runa's session checks (runa-gpu.yml).
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-session-report
+          path: ledger-in/runa-session
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-speech-report
+          path: ledger-in/runa-speech
       - uses: actions/download-artifact@v8.0.2
         with:
           name: journey-shots
@@ -6437,6 +6446,8 @@ jobs:
           fi
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
             --runa-tests ledger-in/runa-test-list.txt \
+            --assertions ledger-in/runa-session/assertions.txt \
+            --assertions ledger-in/runa-speech/assertions.txt \
             --assertions ledger-in/journey/assertions.txt \
             --assertions ledger-in/installed/controls/assertions.txt \
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
@@ -6696,7 +6707,7 @@ jobs:
   # Also once per queued pull request, like coverage and visual-capture.
   runa:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && ((github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa')) || contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')) }}
     permissions:
       contents: read
     uses: $/.github/workflows/runa-gpu.yml

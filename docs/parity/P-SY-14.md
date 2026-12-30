@@ -15,6 +15,7 @@
 - runa:auto_policy_enrols_when_the_user_may
 - runa:unauthorized_device_while_locked_notifies_without_enrolling
 - runa:failed_enrolment_stops_auto_enrolment_until_restart
+- proof:S-RUNA-PROGRAMS
 
 **Evidence:**
 
@@ -26,3 +27,4 @@ locked, "Unknown Thunderbolt device" is posted and nothing is enrolled.
 As in GNOME, the notice has no Authorize button: the shell enrols silently when polkit already allows it.
 No physical Thunderbolt hardware was involved, and polkitd is a mock.
 ([#1208](https://github.com/tuna-os/tuna-desktop/issues/1208))
+In a headless Runa session: a stand-in's Thunderbolt device is announced (S-RUNA-PROGRAMS, `runa/programs`).
