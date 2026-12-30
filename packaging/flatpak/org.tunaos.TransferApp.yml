@@ -1,0 +1,69 @@
+# The app for the OLD computer, any GNOME one: it saves the list and nothing
+# else (the new computer is a Tuna one, with the app from its package). It runs
+# no program of the computer's and writes only the file the person chooses.
+#
+#   flatpak-builder --user --install --force-clean build-dir \
+#     packaging/flatpak/org.tunaos.TransferApp.yml
+#
+# The build downloads crates, so it is not yet fit for Flathub, which needs
+# them listed as sources.
+id: org.tunaos.TransferApp
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: tuna-transfer-app
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Read the person's settings. Without the dconf service they can't be written.
+  - --env=GSETTINGS_BACKEND=dconf
+  # The runtime has no dconf module: the one built below.
+  - --env=GIO_EXTRA_MODULES=/app/lib/gio/modules
+  - --filesystem=xdg-run/dconf:ro
+  - --filesystem=xdg-config/dconf:ro
+  - --env=DCONF_USER_CONFIG_DIR=.config/dconf
+  # The computer's setting schemas, extensions, keyboard layouts and input methods.
+  - --filesystem=host-os:ro
+  - --env=GSETTINGS_SCHEMA_DIR=/run/host/usr/share/glib-2.0/schemas
+  - --filesystem=xdg-data/gnome-shell/extensions:ro
+  # Which apps are installed, and from where.
+  - --filesystem=/var/lib/flatpak:ro
+  - --filesystem=xdg-data/flatpak:ro
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  build-args:
+    - --share=network
+  env:
+    CARGO_HOME: /run/build/tuna-transfer-app/cargo
+    # One dependency is a commit no branch has: git itself can fetch it.
+    CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+modules:
+  - name: dconf
+    buildsystem: meson
+    config-opts:
+      - --libdir=lib
+      - -Dbash_completion=false
+      - -Dman=false
+      - -Dvapi=false
+    sources:
+      - type: archive
+        url: https://download.gnome.org/sources/dconf/0.40/dconf-0.40.0.tar.xz
+        sha256: cf7f22a4c9200421d8d3325c5c1b8b93a36843650c9f95d6451e20f0bcb24533
+  - name: tuna-transfer-app
+    buildsystem: simple
+    build-commands:
+      - cargo build --locked --release -p tuna-transfer-app
+      - install -Dm0755 target/release/tuna-transfer-app /app/bin/tuna-transfer-app
+      - install -Dm0644 share/applications/org.tunaos.TransferApp.desktop /app/share/applications/org.tunaos.TransferApp.desktop
+      - install -Dm0644 share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg /app/share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - runa
+          - .git

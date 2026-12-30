@@ -16,6 +16,7 @@ use tuna_transfer_list::{
 };
 
 use crate::file;
+use crate::sandbox;
 use crate::system::{self, Flatpaks, Scope};
 
 const FILE_NAME: &str = "transfer-list.json";
@@ -102,7 +103,10 @@ impl View {
             }
         });
         buttons.append(&save);
-        buttons.append(&open);
+        // A sandbox can't install apps: it is for the old computer only.
+        if !sandbox::sandboxed() {
+            buttons.append(&open);
+        }
         let status = adw::StatusPage::builder()
             .icon_name("computer-symbolic")
             .title("Move to a New Computer")
@@ -243,10 +247,16 @@ impl View {
             Ok(Err(error)) => return self.say(&format!("The list was not saved: {error}")),
             Err(_) => return self.say("The list was not saved."),
         };
+        // A sandbox is given its own path to the file, which means nothing to a person.
+        let shown = match path.file_name() {
+            Some(name) if sandbox::sandboxed() => {
+                format!("{} is in the folder you chose.", name.to_string_lossy())
+            }
+            _ => path.display().to_string(),
+        };
         let mut text = format!(
-            "{}\n\nTake it to the new computer, open this app there and choose “Open a List”. \
-             Then delete it.",
-            path.display()
+            "{shown}\n\nTake it to the new computer, open this app there and choose “Open a List”. \
+             Then delete it."
         );
         if !private {
             text.push_str(

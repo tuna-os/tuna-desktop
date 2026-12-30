@@ -2,6 +2,7 @@
 
 | Target | Path | Built by |
 |---|---|---|
+| Flatpak that saves a transfer list on any GNOME computer (not published) | `packaging/flatpak/org.tunaos.TransferApp.yml` | Not in CI |
 | Debian / Ubuntu `.deb` (Ubuntu 26.04) | `scripts/tuna-release` | CI `journey` job |
 | Arch Linux package (TunaOS Marlin) | `packaging/arch/PKGBUILD` | CI `arch-package` job |
 | AUR recipe `tuna-desktop-git` (not published yet) | `scripts/tuna-aur-recipe OUTDIR`, which derives it from `packaging/arch/PKGBUILD` | CI `aur-package` job, which builds it with `makepkg` and runs the nested smoke proof on the installed package (#1365) |

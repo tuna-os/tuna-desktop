@@ -177,12 +177,81 @@ fn a_list_goes_from_the_old_computer_to_the_new_one() {
     script(&bin.join("ibus"), "#!/bin/sh\necho anthy\n");
     let path = std::env::var("PATH").unwrap();
     std::env::set_var("PATH", format!("{}:{path}", bin.display()));
+    // GNOME Shell's and Tuna's settings, whether or not they are installed here.
+    std::env::set_var("GSETTINGS_SCHEMA_DIR", schemas(folder.path()));
     libadwaita::init().expect("a display");
 
     let list = folder.path().join("list.json");
     round_trip(&bin, &list);
     a_hostile_list_changes_nothing(&bin, &list);
     a_title_bar_without_a_close_button_is_said(&list);
+    gnome_extensions_turn_on_tunas(&list);
+}
+
+const GNOME_SHELL: &str = r#"<schemalist>
+  <schema id="org.gnome.shell" path="/org/gnome/shell/">
+    <key name="enabled-extensions" type="as"><default>[]</default></key>
+    <key name="disabled-extensions" type="as"><default>[]</default></key>
+    <key name="disable-user-extensions" type="b"><default>false</default></key>
+    <key name="favorite-apps" type="as"><default>[]</default></key>
+  </schema>
+</schemalist>"#;
+
+fn schemas(folder: &Path) -> std::path::PathBuf {
+    let dir = folder.join("schemas");
+    std::fs::create_dir(&dir).unwrap();
+    let tuna = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+    );
+    std::fs::copy(tuna, dir.join("org.tuna.shell.gschema.xml")).unwrap();
+    std::fs::write(dir.join("org.gnome.shell.gschema.xml"), GNOME_SHELL).unwrap();
+    let status = std::process::Command::new("glib-compile-schemas")
+        .arg("--strict")
+        .arg(&dir)
+        .status()
+        .expect("glib-compile-schemas");
+    assert!(status.success());
+    dir
+}
+
+/// A list saved on a GNOME computer: what has an equivalent is turned on, and
+/// nothing the list itself names is written.
+fn gnome_extensions_turn_on_tunas(list: &Path) {
+    let text = r#"{"format": "org.tunaos.TransferList", "version": 1,
+      "extensions": ["ubuntu-dock@ubuntu.com", "ubuntu-appindicators@ubuntu.com",
+        "caffeine@patapon.info", "ding@rastersoft.com"],
+      "settings": [
+        {"schema": "org.gnome.shell", "key": "favorite-apps",
+          "value": ["org.gnome.Maps.desktop"]},
+        {"schema": "org.tuna.shell.dock", "key": "dock-position", "value": "LEFT"}]}"#;
+    std::fs::write(list, text).unwrap();
+    let dock = gio::Settings::new("org.tuna.shell.dock");
+    let tray = gio::Settings::new("org.tuna.shell.tray");
+    let caffeine = gio::Settings::new("org.tuna.shell.caffeine");
+    let view = View::new();
+    view.window.present();
+    let (opening, path) = (view.clone(), list.to_owned());
+    glib::spawn_future_local(async move { opening.open(path).await });
+    let review = page(&view, "Review the List");
+    assert_eq!(result(&rows(&review), "ding@rastersoft.com"), "");
+    assert!(!dock.boolean("enabled") && !tray.boolean("enabled"));
+    leave_out(&review, "Caffeine");
+    press(&review, "Apply");
+    let results = finished(&view);
+    assert_eq!(result(&results, "Dock"), "Done");
+    assert_eq!(result(&results, "Tray icons"), "Done");
+    assert_eq!(result(&results, "Caffeine"), "You left this out");
+    assert_eq!(
+        result(&results, "ding@rastersoft.com"),
+        "Not available: Tuna has no equivalent"
+    );
+    assert!(dock.boolean("enabled") && tray.boolean("enabled"));
+    assert!(!caffeine.boolean("show-toggle"));
+    assert_eq!(dock.string("dock-position"), "LEFT");
+    let pinned = gio::Settings::new("org.gnome.shell").value("favorite-apps");
+    assert_eq!(pinned, ["org.gnome.Maps.desktop"].to_variant());
+    view.window.destroy();
 }
 
 fn a_title_bar_without_a_close_button_is_said(list: &Path) {

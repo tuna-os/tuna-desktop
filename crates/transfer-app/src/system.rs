@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::path::Path;
 
+use crate::sandbox;
 use gio::prelude::*;
 use glib::variant::ToVariant;
 use serde_json::{json, Value as Json};
@@ -12,7 +14,10 @@ use tuna_transfer_list::{
 };
 
 /// Where xkeyboard-config keeps its registry.
-const XKB_RULES: &str = "/usr/share/X11/xkb/rules";
+/// This app's own Flatpak.
+const OWN_ID: &str = "org.tunaos.TransferApp";
+
+const XKB_RULES: &str = "share/X11/xkb/rules";
 
 /// The Flatpak installation a remote belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +47,9 @@ pub struct Flatpaks {
 
 impl Flatpaks {
     pub async fn read() -> Self {
+        if sandbox::sandboxed() {
+            return Self::read_folders();
+        }
         let mut found = Self {
             system: remotes(Scope::System).await,
             user: remotes(Scope::User).await,
@@ -61,6 +69,24 @@ impl Flatpaks {
                 Ok(app) if found.has(&app) => {}
                 Ok(app) => found.apps.push(app),
                 Err(_) => found.left_out += 1,
+            }
+        }
+        found
+    }
+
+    /// The installed apps, from the installations' own folders. Nothing is
+    /// installed from a sandbox, so the remotes are not listed.
+    fn read_folders() -> Self {
+        let mut found = Self::default();
+        let user = glib::home_dir().join(".local/share/flatpak");
+        for root in [Path::new("/var/lib/flatpak"), user.as_path()] {
+            let (apps, left_out) = sandbox::apps(root);
+            found.left_out += left_out;
+            for app in apps {
+                // The person installed this one only to make the list.
+                if app.id() != OWN_ID && !found.has(&app) {
+                    found.apps.push(app);
+                }
             }
         }
         found
@@ -171,11 +197,15 @@ async fn run_install(app: &App, scope: Scope) -> Result<(), String> {
 pub async fn installed() -> Installed {
     let mut xkb = Xkb::default();
     for file in ["evdev.xml", "evdev.extras.xml"] {
-        if let Ok(xml) = std::fs::read_to_string(format!("{XKB_RULES}/{file}")) {
+        if let Ok(xml) = std::fs::read_to_string(sandbox::host_usr(XKB_RULES).join(file)) {
             xkb.add(&xml);
         }
     }
-    let ibus = lines(&["ibus", "list-engine", "--name-only"]).await;
+    let ibus = if sandbox::sandboxed() {
+        sandbox::ibus_engines(&sandbox::host_usr("share/ibus/component"))
+    } else {
+        lines(&["ibus", "list-engine", "--name-only"]).await
+    };
     Installed {
         xkb,
         ibus: ibus
@@ -260,7 +290,15 @@ pub fn extensions() -> Vec<Extension> {
 /// A GNOME extension's own settings. Its schema is in its own directory,
 /// the person's copy before the system's.
 fn extension_settings(uuid: &str, schema: &str) -> Option<gio::Settings> {
-    let dirs = std::iter::once(glib::user_data_dir()).chain(glib::system_data_dirs());
+    // A sandbox has its own data folder: the person's extensions are in the real one.
+    let user = if sandbox::sandboxed() {
+        glib::home_dir().join(".local/share")
+    } else {
+        glib::user_data_dir()
+    };
+    let dirs = [user, sandbox::host_usr("share")]
+        .into_iter()
+        .chain(glib::system_data_dirs());
     let parent = gio::SettingsSchemaSource::default();
     for dir in dirs {
         let dir = dir
