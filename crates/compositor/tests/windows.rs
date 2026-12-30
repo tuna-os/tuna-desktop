@@ -32457,3 +32457,221 @@ fn a_hidden_floating_window_that_becomes_a_scratch_overlay_is_shown() {
     assert!(f.manager.is_scratch_overlay(window));
     assert!(drawn_ids(&f).contains(&window));
 }
+
+/// Alpha, beta and a third 200x200 window, arranged by Mosaic.
+fn mosaic_three() -> (Fixture, ExtraWindow) {
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 500, 400));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let third = mosaic_open(&mut f, "app.third");
+    (f, third)
+}
+
+fn rect_of(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
+/// That every window in `ids` lies inside `free`, clear of `tiled`.
+fn assert_beside(f: &Fixture, ids: &[u64], tiled: u64, free: Rectangle<i32, Logical>) {
+    let taken = f.manager.geometry(tiled).unwrap();
+    for id in ids {
+        let g = f.manager.geometry(*id).unwrap();
+        assert!(!g.overlaps(taken), "{g:?} is under {taken:?}");
+        assert!(free.contains_rect(g), "{g:?} is outside {free:?}");
+    }
+}
+
+fn mosaic_area(f: &Fixture) -> serde_json::Value {
+    f.manager.mosaic_summary()["work_area"].clone()
+}
+
+/// Mosaic (#3895): an edge-tiled window takes its half of the work area, a
+/// quarter tile its whole half, and the other windows are laid out beside
+/// it. Untiled, minimized or closed, it gives the area back.
+#[test]
+fn mosaic_lays_out_beside_an_edge_tiled_window() {
+    let full = serde_json::json!([0, 32, 1280, 768]);
+    let right_half = rect_of(640, 32, 640, 768);
+    let left_half = rect_of(0, 32, 640, 768);
+    for (side, free) in [
+        (TileSide::Left, right_half),
+        (TileSide::TopLeft, right_half),
+        (TileSide::BottomLeft, right_half),
+        (TileSide::Right, left_half),
+        (TileSide::TopRight, left_half),
+        (TileSide::BottomRight, left_half),
+    ] {
+        let (mut f, third) = mosaic_three();
+        assert!(f.manager.set_tiled(&mut f.comp.state, third.id, side));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(
+            mosaic_area(&f),
+            serde_json::json!([free.loc.x, free.loc.y, free.size.w, free.size.h]),
+            "{side:?}"
+        );
+        assert_beside(&f, &[f.id_a, f.id_b], third.id, free);
+
+        assert!(f.manager.restore_window(third.id));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(mosaic_area(&f), full, "{side:?} untiled");
+    }
+
+    for minimize in [true, false] {
+        let (mut f, third) = mosaic_three();
+        assert!(f
+            .manager
+            .set_tiled(&mut f.comp.state, third.id, TileSide::Left));
+        f.manager.reconcile(&mut f.comp.state);
+        if minimize {
+            assert!(f.manager.minimize(&mut f.comp.state, third.id));
+        } else {
+            third.top.destroy();
+            third.xdg.destroy();
+            third.surface.destroy();
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(mosaic_area(&f), full, "minimize {minimize}");
+    }
+}
+
+/// Mosaic (#3895): with both halves taken there is no free one, and the
+/// whole work area is used.
+#[test]
+fn mosaic_uses_the_whole_work_area_when_both_halves_are_tiled() {
+    let (mut f, third) = mosaic_three();
+    assert!(f
+        .manager
+        .set_tiled(&mut f.comp.state, third.id, TileSide::TopLeft));
+    assert!(f
+        .manager
+        .set_tiled(&mut f.comp.state, f.id_b, TileSide::Right));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(mosaic_area(&f), serde_json::json!([0, 32, 1280, 768]));
+}
+
+/// Mosaic (#3895): the window in front of an overflow and the stash slots
+/// stay in the free half, also one that overflowed before the tile.
+#[test]
+fn mosaic_keeps_the_overflow_beside_an_edge_tiled_window() {
+    for (side, free) in [
+        (TileSide::Left, rect_of(640, 32, 640, 768)),
+        (TileSide::Right, rect_of(0, 32, 640, 768)),
+    ] {
+        let mut f = layout_windows();
+        for (client, conn, queue) in [
+            (&mut f.client_a, &f.conn_a, &mut f.queue_a),
+            (&mut f.client_b, &f.conn_b, &mut f.queue_b),
+        ] {
+            let toplevel = client.toplevel.as_ref().unwrap();
+            toplevel.set_min_size(620, 700);
+            toplevel.set_max_size(620, 700);
+            client.surface.as_ref().unwrap().commit();
+            sync_client(&mut f.comp, conn, queue, client);
+        }
+        assert!(f.manager.resize_window(f.id_a, 620, 700));
+        assert!(f.manager.resize_window(f.id_b, 620, 700));
+        f.manager.set_mosaic(true);
+        f.manager.reconcile(&mut f.comp.state);
+        let third = mosaic_open(&mut f, "app.third");
+        third.top.set_min_size(620, 700);
+        third.top.set_max_size(620, 700);
+        third.surface.commit();
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        assert!(f.manager.resize_window(third.id, 620, 700));
+        f.manager.reconcile(&mut f.comp.state);
+        let before = f.manager.mosaic_summary()["front"].as_u64();
+        assert!(before.is_some(), "one overflows the whole work area");
+
+        let fourth = mosaic_open(&mut f, "app.fourth");
+        assert!(f.manager.set_tiled(&mut f.comp.state, fourth.id, side));
+        f.manager.reconcile(&mut f.comp.state);
+        let ids = [f.id_a, f.id_b, third.id];
+        assert_beside(&f, &ids, fourth.id, free);
+        let summary = f.manager.mosaic_summary();
+        assert_eq!(summary["overflow"].as_array().unwrap().len(), 2);
+        let taken = f.manager.geometry(fourth.id).unwrap();
+        let stashed = summary["stash"][0]["id"].as_u64().unwrap();
+        let (slot, _) = f.manager.mosaic_stash(stashed).expect("a slot");
+        assert!(free.contains_rect(slot), "{slot:?} in {free:?}");
+        assert!(!slot.overlaps(taken));
+    }
+}
+
+/// Mosaic (#3895): a tile on one output leaves the other's area alone.
+#[test]
+fn mosaic_edge_tile_leaves_other_outputs_their_work_area() {
+    use tuna_shell_control::{Direction, WindowAction};
+    let (mut f, third) = mosaic_three();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        f.id_b,
+        WindowAction::MoveToMonitor {
+            direction: Direction::Right
+        }
+    ));
+    f.manager.reconcile(&mut f.comp.state);
+    let other = f.manager.mosaic_summary()["outputs"]["secondary"]["work_area"].clone();
+    assert!(f
+        .manager
+        .set_tiled(&mut f.comp.state, third.id, TileSide::Left));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(mosaic_area(&f), serde_json::json!([640, 32, 640, 768]));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["outputs"]["secondary"]["work_area"], other);
+}
+
+/// Mosaic (#3895): a shrunk window floated beside an edge-tiled one grows
+/// back inside the free half.
+#[test]
+fn mosaic_float_places_a_window_beside_an_edge_tiled_one() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let (mut f, third) = mosaic_three();
+    assert!(f
+        .manager
+        .set_tiled(&mut f.comp.state, third.id, TileSide::Right));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_summary()["shrink"].as_u64().unwrap() < 1000);
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().size, (500, 400).into());
+    assert_beside(&f, &[f.id_b], third.id, rect_of(0, 32, 640, 768));
+}
+
+/// Mosaic (#3895, #2177): under `new-workspace` a window moved for lack of
+/// room beside a tile returns only once the tile gives its half back.
+#[test]
+fn mosaic_new_workspace_policy_fits_beside_an_edge_tiled_window() {
+    let (mut f, third) = mosaic_three();
+    for (client, conn, queue) in [
+        (&mut f.client_a, &f.conn_a, &mut f.queue_a),
+        (&mut f.client_b, &f.conn_b, &mut f.queue_b),
+    ] {
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel.set_min_size(500, 400);
+        toplevel.set_max_size(500, 400);
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, conn, queue, client);
+    }
+    f.manager.set_mosaic_overflow(MosaicOverflow::NewWorkspace);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(f
+        .manager
+        .set_tiled(&mut f.comp.state, third.id, TileSide::Left));
+    mosaic_tick(&mut f);
+    mosaic_move_when_due(&mut f);
+    assert_eq!(workspace_of(&f, f.id_a), 0);
+    assert_eq!(workspace_of(&f, f.id_b), 1);
+    mosaic_tick(&mut f);
+    assert_eq!(f.manager.mosaic_deadline(), None, "no room to return");
+
+    assert!(f.manager.restore_window(third.id));
+    mosaic_tick(&mut f);
+    mosaic_move_when_due(&mut f);
+    assert_eq!(workspace_of(&f, f.id_b), 0);
+}

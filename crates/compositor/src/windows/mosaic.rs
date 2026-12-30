@@ -16,6 +16,9 @@
 //!   transient windows (dialogs with a parent) stay out of the
 //!   arrangement; transients keep floating over their parent, moving
 //!   with it when Mosaic moves it.
+//! - A window tiled to one side, a half or a quarter, takes that half of
+//!   the work area: the others are laid out in the other one (#3895). With
+//!   both sides taken they use the whole work area.
 //! - A window that does not fit (the newest first) is "transient", as in
 //!   the 2026-12 mockup (#1722). Only one is in front, centred over the
 //!   work area: the focused one, else the one that was in front, else the
@@ -81,8 +84,8 @@ use smithay::wayland::seat::WaylandFocus;
 
 use super::mosaic_order::SavedOrder;
 use super::{
-    committed_size, xdg_toplevel, SessionMode, WindowLayout, WindowManager, WindowSurface,
-    TILED_STATES,
+    committed_size, xdg_toplevel, SessionMode, TileSide, WindowLayout, WindowManager,
+    WindowSurface, TILED_STATES,
 };
 use crate::animation::ColumnSpring;
 
@@ -839,7 +842,7 @@ impl WindowManager {
             })
             .collect();
         let tiles = self.mosaic_ranked(&output, tiles);
-        let work = Self::mosaic_work_area(state, *area);
+        let work = self.mosaic_work_area(state, workspace, &output, *area, &outputs);
         let arranged = mosaic_layout::layout(work, &tiles);
         let placed = arranged.placed.into_iter().find(|(tile, _)| *tile == id);
         let rect = match placed {
@@ -1008,8 +1011,9 @@ impl WindowManager {
                     .get(&id)
                     .and_then(|window| Self::output_of(window.geometry, &outputs));
                 self.mosaic_request_size(id, own);
-                if let Some((_, rect)) = output {
-                    self.mosaic_keep_inside(id, Self::mosaic_work_area(state, *rect));
+                if let (Some((name, rect)), Some(workspace)) = (output, self.mosaic_workspace(id)) {
+                    let work = self.mosaic_work_area(state, workspace, name, *rect, &outputs);
+                    self.mosaic_keep_inside(id, work);
                 }
             }
         }
@@ -1690,10 +1694,38 @@ impl WindowManager {
             .any(|id| self.mosaic_covers(*id, workspace, output, outputs))
     }
 
-    /// The work area of the output at `rect`, in global coordinates.
-    fn mosaic_work_area(state: &State, rect: Rectangle<i32, Logical>) -> Rect {
+    /// Where Mosaic lays `workspace` out on `output`, at `rect`, in global
+    /// coordinates: the work area, or the half of it beside the windows
+    /// tiled to the other side.
+    fn mosaic_work_area(
+        &self,
+        state: &State,
+        workspace: u32,
+        output: &str,
+        rect: Rectangle<i32, Logical>,
+        outputs: &Outputs,
+    ) -> Rect {
         let work = Self::placement_work_area(state, Some(rect));
-        Rect::new(work.loc.x, work.loc.y, work.size.w, work.size.h)
+        let (mut left, mut right) = (false, false);
+        for (id, window) in &self.windows {
+            let WindowLayout::Tiled(side) = window.layout else {
+                continue;
+            };
+            if self.mosaic_shows(*id, workspace, output, outputs) {
+                match side {
+                    TileSide::Left | TileSide::TopLeft | TileSide::BottomLeft => left = true,
+                    TileSide::Right | TileSide::TopRight | TileSide::BottomRight => right = true,
+                }
+            }
+        }
+        // The halves of `half_of`: the left one rounds down.
+        let half = work.size.w / 2;
+        let (x, w) = match (left, right) {
+            (true, false) => (work.loc.x + half, work.size.w - half),
+            (false, true) => (work.loc.x, half),
+            _ => (work.loc.x, work.size.w),
+        };
+        Rect::new(x, work.loc.y, w, work.size.h)
     }
 
     /// The window focus counts for: a dialog's focus is its topmost
@@ -1793,7 +1825,7 @@ impl WindowManager {
             // A maximized or fullscreen window covers everything there:
             // hold the layout, and apply it once that window is restored.
             if !self.mosaic_covered(workspace, output, &outputs) {
-                let work = Self::mosaic_work_area(state, *rect);
+                let work = self.mosaic_work_area(state, workspace, output, *rect, &outputs);
                 self.arrange_mosaic_output(workspace, output, work, &outputs);
             }
         }
@@ -2014,13 +2046,25 @@ impl WindowManager {
             )
         };
         let overflowing: &[u64] = previous.map_or(&[], |last| last.overflow.as_slice());
+        let resized = previous.is_some_and(|last| last.work != work);
         let mut stash = Vec::new();
         let mut slot_index = 0;
         for id in &overflow {
             let Some(tile) = inputs.tiles.iter().find(|t| t.id == *id) else {
                 continue;
             };
-            if !overflowing.contains(id) {
+            // Also one the new work area no longer holds, as when a window
+            // is tiled beside it.
+            let outside = resized
+                && self.windows.get(id).is_some_and(|window| {
+                    let g = window.geometry;
+                    !Rectangle::<i32, Logical>::new(
+                        (work.x, work.y).into(),
+                        (work.w, work.h).into(),
+                    )
+                    .contains_rect(g)
+                });
+            if !overflowing.contains(id) || outside {
                 let rect = mosaic_layout::centred(work, tile.w, tile.h);
                 targets.push((*id, (rect.x, rect.y)));
             }
@@ -2364,7 +2408,7 @@ impl WindowManager {
             {
                 continue;
             }
-            let work = Self::mosaic_work_area(state, *rect);
+            let work = self.mosaic_work_area(state, home, output, *rect, &outputs);
             // The home layout with this window back in its place.
             let members: Vec<u64> = self
                 .mosaic
