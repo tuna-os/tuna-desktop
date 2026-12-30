@@ -19,6 +19,7 @@ use tokio::time::timeout;
 use zbus::{Message, MessageStream};
 use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
+use super::eis_server;
 use super::*;
 use crate::encoder::EncodeError;
 use crate::frames::FrameReceiver;
@@ -26,6 +27,7 @@ use crate::frames::FrameReceiver;
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const CAST: &str = "org.freedesktop.portal.ScreenCast";
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
+const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
 /// The streams of a grant; `None` is the stand-in's one monitor.
 type Streams = Option<&'static [(u32, u32)]>;
 /// The node the stand-in grants.
@@ -147,6 +149,29 @@ struct State {
     /// The other end of the remote last given out.
     remote: Option<UnixStream>,
     remote_desktop: RemoteState,
+    input: InputState,
+}
+
+/// Where the monitor is, what the EIS stand-in offers and what it was sent.
+struct InputState {
+    /// The position and size the ScreenCast stream says it has.
+    stream: Option<((i32, i32), (i32, i32))>,
+    /// The logical monitors `org.gnome.Mutter.DisplayConfig` lists, if it
+    /// answers.
+    layout: Option<Vec<(i32, i32)>>,
+    regions: Vec<(u32, u32, u32, u32)>,
+    received: eis_server::Received,
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self {
+            stream: Some(((0, 0), (1280, 800))),
+            layout: Some(vec![(0, 0)]),
+            regions: vec![(0, 0, 1280, 800)],
+            received: Arc::default(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -169,6 +194,7 @@ impl Portal {
         let connection = connect(address).await;
         let mut messages = MessageStream::from(&connection);
         connection.request_name(PORTAL).await.unwrap();
+        connection.request_name(DISPLAY_CONFIG).await.unwrap();
         let portal = Self {
             state: Arc::default(),
             connection,
@@ -190,6 +216,10 @@ impl Portal {
         let member = header.member().unwrap().to_string();
         let interface = header.interface().unwrap().to_string();
         let sender = header.sender().unwrap().to_string();
+        if interface == DISPLAY_CONFIG {
+            self.layout(&header).await;
+            return;
+        }
         if member == "Close" {
             let what = if interface.ends_with("Request") {
                 "request"
@@ -232,6 +262,11 @@ impl Portal {
                 options
             }
             (false, "OpenPipeWireRemote") => {
+                let (_, options): (OwnedObjectPath, HashMap<String, OwnedVariant>) =
+                    body.deserialize().unwrap();
+                options
+            }
+            (true, "ConnectToEIS") => {
                 let (_, options): (OwnedObjectPath, HashMap<String, OwnedVariant>) =
                     body.deserialize().unwrap();
                 options
@@ -312,8 +347,23 @@ impl Portal {
                 let given = zbus::OwnedFd::from(std::os::fd::OwnedFd::from(given));
                 let _ = self.connection.reply(&header, &given).await;
             }
+            // Its reply is the socket, with no `Response`.
+            Answer::Respond(_) if member == "ConnectToEIS" => {
+                let (given, served) = UnixStream::pair().unwrap();
+                let (regions, received) = {
+                    let state = self.state.lock().unwrap();
+                    (
+                        state.input.regions.clone(),
+                        Arc::clone(&state.input.received),
+                    )
+                };
+                eis_server::serve(served, regions, received);
+                let given = zbus::OwnedFd::from(std::os::fd::OwnedFd::from(given));
+                let _ = self.connection.reply(&header, &given).await;
+            }
             Answer::Respond(code) => {
                 let _ = self.connection.reply(&header, &path).await;
+                let place = self.state.lock().unwrap().input.stream;
                 let (session, streams_opt, devices_opt) = {
                     let state = self.state.lock().unwrap();
                     let session = if is_remote {
@@ -332,7 +382,12 @@ impl Portal {
                         .unwrap_or_else(|| vec![(NODE, 1)])
                         .into_iter()
                         .map(|(node, kind)| {
-                            (node, HashMap::from([("source_type", Variant::from(kind))]))
+                            let mut stream = HashMap::from([("source_type", Variant::from(kind))]);
+                            if let Some((position, size)) = place {
+                                stream.insert("position", Variant::from(position));
+                                stream.insert("size", Variant::from(size));
+                            }
+                            (node, stream)
                         })
                         .collect();
                     results.insert("streams", Variant::from(streams));
@@ -354,6 +409,48 @@ impl Portal {
                     .unwrap();
             }
         }
+    }
+
+    async fn layout(&self, header: &zbus::message::Header<'_>) {
+        type Spec = (String, String, String, String);
+        type Properties = HashMap<String, OwnedVariant>;
+        type Mode = (String, i32, i32, f64, f64, Vec<f64>, Properties);
+        type Monitors = Vec<(Spec, Vec<Mode>, Properties)>;
+        type Logical = Vec<(i32, i32, f64, u32, bool, Vec<Spec>, Properties)>;
+        let layout = self.state.lock().unwrap().input.layout.clone();
+        let Some(layout) = layout else {
+            let name = "org.freedesktop.DBus.Error.Failed";
+            let _ = self.connection.reply_error(header, name, &"no").await;
+            return;
+        };
+        let logical: Logical = layout
+            .into_iter()
+            .map(|(x, y)| (x, y, 1.0, 0, false, Vec::new(), HashMap::new()))
+            .collect();
+        let state = (1u32, Monitors::new(), logical, Properties::new());
+        let _ = self.connection.reply(header, &state).await;
+    }
+
+    /// Where the stream and the layout's monitors are, and the EIS regions.
+    pub(super) fn places(
+        &self,
+        stream: Option<((i32, i32), (i32, i32))>,
+        layout: Option<&[(i32, i32)]>,
+        regions: &[(u32, u32, u32, u32)],
+    ) {
+        let input = &mut self.state.lock().unwrap().input;
+        input.stream = stream;
+        input.layout = layout.map(<[_]>::to_vec);
+        input.regions = regions.to_vec();
+    }
+
+    /// What the EIS stand-in was sent, once it includes `last`.
+    pub(super) async fn received(&self, last: &str) -> Vec<String> {
+        let received = Arc::clone(&self.state.lock().unwrap().input.received);
+        let log = Arc::clone(&received);
+        until_true(move || log.lock().unwrap().iter().any(|line| line == last)).await;
+        let lines = received.lock().unwrap().clone();
+        lines
     }
 
     pub(super) fn answer(&self, method: &'static str, answer: Answer) {

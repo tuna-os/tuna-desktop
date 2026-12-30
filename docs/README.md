@@ -385,9 +385,9 @@ format. Architecture decisions are recorded there, not in other documents.
   `DrmCompositor`. Accepted for the first slice; the commit is not built.
 - [0030](adr/0030-remote-assistance-control.md) — remote help control: a
   second consent, then keys and pointer through the RemoteDesktop portal.
-  Accepted on the maintainer's behalf, not an independent audit; steps 1 and
-  2a (the messages and the control consent) are built, and no input is
-  delivered.
+  Accepted on the maintainer's behalf, not an independent audit; steps 1 to 3
+  (the messages, the control consent and the input path) are built, the input
+  path's gate has not yet run in CI, and the apps' control UI is not built.
 - [0035](adr/0035-agent-screens.md) — agent screens, an opt-in headless
   desktop for coding agents with sandboxed apps and a viewer in the Agents
   app. Accepted for the design; not implemented, and waits for Runa to be

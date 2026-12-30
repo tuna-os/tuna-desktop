@@ -219,6 +219,65 @@ class Control(unittest.TestCase):
             proof.withdraws("End", lambda: None, pair, control=True)
 
 
+class ControlInput(unittest.TestCase):
+    """G-ASSIST-CONTROL's own judgements (ADR 0030, step 3)."""
+
+    def test_a_pixel_becomes_the_fraction_of_the_monitor(self):
+        self.assertEqual(consent.fraction(0, 1280), "0")
+        self.assertEqual(consent.fraction(640, 1280), "32768")
+        self.assertEqual(consent.fraction(1280, 1280), "65535")
+
+    def test_only_the_windows_motion_lines_are_positions(self):
+        log = "motion 1.5 2.0\nkey press 50\nbutton press 1\nmotion 41.5 32.0\n"
+        self.assertEqual(consent.motions(log), [(1.5, 2.0), (41.5, 32.0)])
+
+
+class Timing(unittest.TestCase):
+    """The two-second limits time the ending, not the search for its button."""
+
+    def proof(self):
+        """A proof on a clock of its own, where finding Stop Screen Sharing takes
+        ten seconds and everything it removes is gone once it is pressed."""
+        clock = [100.0]
+        patch = mock.patch.object(consent.time, "monotonic", lambda: clock[0])
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(consent.time, "sleep", lambda _: None)
+        patch.start()
+        self.addCleanup(patch.stop)
+        proof = consent.Proof.__new__(consent.Proof)
+        self.pressed = []
+
+        def find():
+            clock[0] += 10
+            button = mock.Mock()
+            button.get_action_iface.return_value.do_action.side_effect = self.pressed.append
+            return button
+
+        proof.find_stop_sharing = find
+        proof.nodes = lambda: []
+        return proof
+
+    def test_the_withdrawal_is_timed_from_the_press(self):
+        proof = self.proof()
+        pair = mock.Mock()
+        pair.host.call.return_value = ["host", "portal"]
+        pair.frames.return_value = (True, 1, 0.0)
+        proof.session = lambda *_: pair
+        proof.indicator()
+        self.assertEqual(self.pressed, [0])
+
+    def test_the_release_is_timed_from_the_press(self):
+        proof = self.proof()
+        for name in ("pointer", "type_in", "hold"):
+            setattr(proof, name, lambda *_: None)
+        proof.controlled = lambda label: mock.Mock()
+        proof.held = lambda: 0
+        with mock.patch.object(consent.subprocess, "Popen", lambda *_, **__: None):
+            proof.input_ended()
+        self.assertEqual(self.pressed, [0])
+
+
 class StageScript(unittest.TestCase):
     def test_the_picture_window_is_the_only_one_so_that_nothing_covers_it(self):
         """A second window would cascade over it and leave 18/1000 magenta (#3394)."""

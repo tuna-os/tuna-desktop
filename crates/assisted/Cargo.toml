@@ -3,7 +3,7 @@ name = "tuna-assisted"
 version = "0.1.0"
 edition = "2021"
 license.workspace = true
-description = "Attended remote help over the LAN: pairing, mDNS discovery, the session and org.tunaos.Assist1. After the portal grant the screen is sent as VP8; there is no app or viewer yet (ADR 0028 step 4b-ii, #1825)"
+description = "Attended remote help over the LAN: pairing, mDNS discovery, the session and org.tunaos.Assist1. After the portal grant the screen is sent as VP8; a paired helper allowed to control it can type and move the pointer (ADR 0028 and 0030, #1825)"
 
 [dependencies]
 # The VP8 encoder, in process (ADR 0028 decision 3).
@@ -15,6 +15,11 @@ iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-
 # mDNS. Pinned because ADR 0023's review read how both handle packets.
 # swarm-discovery is named only to hold the version the other one uses.
 iroh-mdns-address-lookup = "=0.6.1"
+# The EIS sender of a granted control (ADR 0030): the workspace's patched
+# copy, which the compositor serves EIS with.
+reis = "=0.7.1"
+# The monotonic time of an EIS frame.
+rustix.workspace = true
 # To read the mDNS crate's event stream.
 n0-future = "0.3"
 swarm-discovery = "=0.6.6"
@@ -30,3 +35,8 @@ serde = "1"
 # The interfaces to listen on. iroh already links it.
 netdev = "0.48"
 zeroize = "1"
+
+[dev-dependencies]
+# The stand-in EIS server of the control tests.
+calloop.workspace = true
+reis = { version = "=0.7.1", features = ["calloop"] }

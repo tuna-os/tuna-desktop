@@ -10,12 +10,14 @@ service (step 3c-ii) and the app (`tuna-assist-app`), for LAN use only. Slice 2 
 portal for the screen after the host's `Allow`, which the host app's consent prompt gives. It
 encodes the granted monitor to VP8 and sends it to the paired helper, view only. The helper's app
 decodes the frames and shows them. Its gates `G-ASSIST-HOST-APP` and `G-ASSIST-VIEWER` run
-against a stand-in service. The service sends and takes no input and there is no internet use.
-Control (slice 3) is accepted in [ADR 0030](../adr/0030-remote-assistance-control.md), whose step 1,
-the control and input wire in `crates/assisted` (`G-ASSIST-CONTROL-WIRE`), and step 2a, the
-`org.tunaos.Assist1` control methods/signal and unlinked RemoteDesktop portal session
-(`G-ASSIST-CONTROL-SERVICE`), are built. Steps 2b to 4 (real portal proof, libei/reis input, and
-app UI) are not built. The decisions are in
+against a stand-in service. There is no internet use. Control (slice 3) is accepted in
+[ADR 0030](../adr/0030-remote-assistance-control.md), whose steps 1 to 3 are built: the control and
+input wire in `crates/assisted` (`G-ASSIST-CONTROL-WIRE`); the `org.tunaos.Assist1` control
+methods/signal and unlinked RemoteDesktop portal session (`G-ASSIST-CONTROL-SERVICE`,
+`G-ASSIST-CONTROL-CONSENT`); and the input path, by which the service sends a granted helper's keys
+and pointer to the compositor through `reis`, after the host's second consent. Its gate against the
+real portal and compositor, `G-ASSIST-CONTROL`, has not yet run in CI. Step 4, the apps' control UI,
+is not built. The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
@@ -305,15 +307,17 @@ requires.
    journey drives its prompt against a stand-in service (`G-ASSIST-HOST-APP`). So are 6a to 6c: the
    frame handoff, a bounded decoder and the helper's viewer (`G-ASSIST-FRAMES-HANDOFF`,
    `G-ASSIST-DECODE`, `G-ASSIST-VIEWER`).
-3. **Control.** Accepted in [ADR 0030](../adr/0030-remote-assistance-control.md). Steps 1 and 2a
+3. **Control.** Accepted in [ADR 0030](../adr/0030-remote-assistance-control.md). Steps 1 to 3
    are built: the control messages and the input stream in `crates/assisted` (`G-ASSIST-CONTROL-WIRE`),
    and `org.tunaos.Assist1`'s `RequestControl`, `AnswerControl`, `StopControl`, `ControlChanged`, and
    separate unlinked RemoteDesktop portal session (`G-ASSIST-CONTROL-SERVICE`, on a private bus with
    a stand-in portal). Step 2b's gate against the real portal and compositor
-   (`G-ASSIST-CONTROL-CONSENT`) is written and has not yet passed in CI. Steps 3 and 4 (libei/reis
-   input and app UI) are not built. The
-   helper gets RemoteDesktop input after the second consent. The gate proves key and pointer delivery, and proves that
-   view-only delivers none.
+   (`G-ASSIST-CONTROL-CONSENT`) passed in
+   [run 52674836701](https://github.com/tuna-os/tuna-desktop/actions/runs/52674836701) on commit
+   `14f33e91fa`. Step 3, the input path, is built: after the second consent the service sends the
+   helper's input to libei/reis and keeps the pointer on the shared monitor. Its gate
+   (`G-ASSIST-CONTROL`: key and pointer delivery, none while view-only, release at every ending) has
+   not yet run in CI. Step 4 (app UI) is not built.
 4. **Internet use.** The relay setting, which has no default, and a two-VM
    run across NAT with measured connect time, and evidence in a
    dated directory.
