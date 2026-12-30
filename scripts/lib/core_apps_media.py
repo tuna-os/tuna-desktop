@@ -530,7 +530,10 @@ def _showtime_reopened(d, actor):
     "Pause" transport and no "Play" (run 52011199767, 1:30 saved,
     `01322-failed-showtime-reopened-paused.json`): the window had played the
     fixture through the slow picker checks before the broken file replaced
-    it. A user resumes, and the choice must then be gone.
+    it. A user resumes. That only fades the choice out (showtime 50.1
+    widgets/window.py _set_overlay_revealed), so its buttons stay in the
+    accessibility tree (run 52674836701), and "Pause" also shows while the
+    video waits behind it: an advancing position proves the resume.
     """
     d.keys("tab")
     reopened = d.await_state("showtime-reopened-paused", lambda: d.tree(actor),
@@ -540,8 +543,13 @@ def _showtime_reopened(d, actor):
                                  for n in _nodes(t)), timeout=30)
     if _contains(reopened, "Resume"):
         _button(d, actor, "Resume")
-        d.await_state("showtime-resumed", lambda: d.tree(actor),
-                      lambda t: _contains(t, "Pause") and not _contains(t, "Start Again"), timeout=30)
+        def position():
+            return d.guest("media", "showtime-position", pid=actor["pid"],
+                           start_ticks=actor["start_ticks"])["position_us"]
+        first = position()
+        d.await_state("showtime-resumed", lambda: {"tree": d.tree(actor), "position_us": position()},
+                      lambda row: _contains(row["tree"], "Pause") and row["position_us"] >= first + 1_000_000,
+                      timeout=30)
         return
     _showtime_button(d, actor, "Play")
     _wait_text(d, actor, "showtime-resumed", "Pause", timeout=30)

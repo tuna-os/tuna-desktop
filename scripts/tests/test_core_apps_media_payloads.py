@@ -627,18 +627,24 @@ class ShowtimeReopenedSourceControls(unittest.TestCase):
     """Run 52011199767 (`01322-failed-showtime-reopened-paused.json`): the
     window had played the fixture for 1:30 before the broken file replaced
     it, so reopening the fixture showed Showtime's Resume/Start Again choice
-    over a "Pause" transport and never a "Play" button."""
+    over a "Pause" transport and never a "Play" button.
+
+    Answering the choice only fades it out (showtime 50.1
+    widgets/window.py _set_overlay_revealed), so its buttons stay in the
+    accessibility tree (run 52674836701): the position tells a resume."""
 
     class Player(ShowtimeClipEndControls.Player):
         def __init__(self, starts, prompt=True):
             super().__init__(starts)
             self.prompt, self.prompts, self.pressed = prompt, False, []
+            self.answered = False
 
         def tree(self, actor):
             observed = super().tree(actor)
             if self.prompts:
                 observed["nodes"] += [{"name": name, "role": "button", "path": [1, index], "showing": True,
                                        "sensitive": True} for index, name in enumerate(("Resume", "Start Again"))]
+            if self.prompts and not self.answered:
                 if not any(n["name"] == "Pause" for n in observed["nodes"]):
                     observed["nodes"].append({"name": "Pause", "role": "button", "path": [0, 9],
                                               "showing": True, "sensitive": True})
@@ -648,13 +654,22 @@ class ShowtimeReopenedSourceControls(unittest.TestCase):
         def open_file(self, *args, **kwargs):
             super().open_file(*args, **kwargs)
             self.prompts = self.prompt and self.opens == 2
+            self.answered = False
+
+        def await_state(self, label, read, predicate, timeout=10):
+            deadline = self.now + timeout
+            while self.now < deadline:
+                observed = read()
+                if predicate(observed):
+                    return observed
+                self.advance(.5)
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
 
         def press(self, actor, name, role=None):
             self.pressed.append(name)
             if name in ("Resume", "Start Again"):
                 self.advance(1)
-                self.prompts = False
-                self.playing = True
+                self.answered = self.playing = True
             else:
                 super().press(actor, name, role)
 
@@ -683,13 +698,18 @@ class ShowtimeReopenedSourceControls(unittest.TestCase):
         self.assertEqual(d.pressed[:1], ["Play"])
         self.assertNotIn("Resume", d.pressed)
 
-    def test_a_choice_that_stays_up_after_resume_fails(self):
+    def test_a_resumed_video_passes_with_the_faded_choice_still_in_the_tree(self):
+        d = self.run_probes()
+        self.assertTrue(core_apps_media._contains(d.tree(None), "Start Again"))
+        self.assertGreaterEqual(d.position, 1)
+
+    def test_a_resume_that_leaves_the_position_fails(self):
         d = self.Player((), True)
         d.press = lambda actor, name, role=None: d.pressed.append(name)
         d.open_file(None, None)
         d.open_file(None, None)
         with self.assertRaisesRegex(TimeoutError, "showtime-resumed"):
-            core_apps_media._showtime_reopened(d, {})
+            core_apps_media._showtime_reopened(d, {"pid": 1, "start_ticks": 1})
 
 
 class MonitorVerdictControls(unittest.TestCase):
