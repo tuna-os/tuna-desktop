@@ -70,6 +70,14 @@ windows close with it and you stay on the workspace you are on.
 before the tour (Scrolling stays on when you had turned it on yourself); leaving Scrolling, for example with Super+Shift+T, closes
 it and keeps the layout chosen.
 
+In Runa, doing the last step turns the card into one that says the tour is
+complete and which layout is now on, until *Done* closes it. It says the
+previous layout was restored when the tour had turned its layout on. *Skip*,
+*End Tour*, locking and leaving the layout before the last step show no such
+card, nor does the Scrolling part of the whole tour, which goes straight to
+the Mosaic offer. Switching layouts or starting a tour closes it. The GTK
+fallback shell closes the card instead.
+
 *Take the Mosaic Tour*, beside it in the menu, does the same for Mosaic in
 five steps: open a window, close one, open windows until one does not fit,
 drag one and let go, and turn Mosaic off. Super+Return opens windows while it

@@ -307,6 +307,13 @@ impl MenuKind {
     }
 }
 
+/// Whether a fullscreen window covers a surface of `namespace`: the top
+/// bars, and the layout tour's card, which is on the Overlay layer but is
+/// no dialog of the system's (#3885).
+fn is_covered_by_fullscreen(namespace: &str) -> bool {
+    is_top_bar_namespace(namespace) || namespace == tuna_shell_control::LAYOUT_TOUR_NAMESPACE
+}
+
 /// Whether `surface` is a mapped top bar ([`is_top_bar_namespace`]).
 pub(crate) fn is_top_bar_surface(state: &State, surface: &WlSurface) -> bool {
     state
@@ -588,13 +595,10 @@ fn stack_rank(layer: Layer, namespace: &str, has_menu: bool) -> (u8, u8) {
 /// layer ([`stack_rank`]), otherwise in creation order; callers draw windows
 /// first, then these, each with its popups. A top bar on an output a
 /// fullscreen window covers is left out ([`State::set_fullscreen_outputs`]),
-/// as is every top bar while hidden ([`State::set_top_bar_hidden`]).
+/// with the layout tour's card, as is every top bar while hidden ([`State::set_top_bar_hidden`]).
 pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
     let bars_hidden = state.top_bar_out_of_view();
     let mut placed = arranged_layers(state);
-    placed.retain(|(surface, _, _, fullscreen)| {
-        !((*fullscreen || bars_hidden) && is_top_bar_surface(state, surface))
-    });
     let namespace_of = |surface: &WlSurface| {
         state
             .panel_surfaces
@@ -602,6 +606,10 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
             .find(|record| &record.surface == surface)
             .map_or("", |record| record.namespace.as_str())
     };
+    placed.retain(|(surface, _, _, fullscreen)| {
+        !(*fullscreen && is_covered_by_fullscreen(namespace_of(surface))
+            || bars_hidden && is_top_bar_surface(state, surface))
+    });
     // What can take the keyboard from a share prompt, the prompt itself
     // included: not a banner, which any app can fill, or an OSD.
     let contends = |surface: &WlSurface, layer: Layer| {
@@ -1363,6 +1371,12 @@ mod tests {
         ));
         // A dock reserves real work-area space; it is not a bar.
         assert!(!is_top_bar_namespace(tuna_shell_control::DOCK_NAMESPACE));
+        assert!(super::is_covered_by_fullscreen(
+            tuna_shell_control::LAYOUT_TOUR_NAMESPACE
+        ));
+        assert!(!super::is_covered_by_fullscreen(
+            tuna_shell_control::DOCK_NAMESPACE
+        ));
         assert!(!is_top_bar_namespace(tuna_shell_control::DASH_NAMESPACE));
         assert!(!is_top_bar_namespace(
             tuna_shell_control::OVERVIEW_NAMESPACE

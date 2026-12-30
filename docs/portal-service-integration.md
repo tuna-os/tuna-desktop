@@ -50,7 +50,8 @@ GNOME settings daemons call.
 - **The portal routing** is packaged configuration:
   - `packaging/marlin/tuna-portals.conf` selects backends per interface:
     `gnome;gtk;` by default, `tuna` for `Lockdown`, `gnome` for ScreenCast
-    and Screenshot, `gtk` for Access.
+    and Screenshot, `gtk` for Access, and GNOME's `oo7-portal;gnome-keyring;`
+    for Secret.
   - `share/xdg-desktop-portal/portals/tuna.portal` registers Tuna's own
     backend for the `Tuna` desktop.
 

@@ -1402,7 +1402,7 @@ pub fn run() {
             }
             popup.set(on);
         }
-        let toured_now = on && s.layout_tour.is_some();
+        let toured_now = on && layout_guide::shown(s.layout_tour.as_ref(), s.overview);
         if toured_now {
             let next = s.clone();
             tour.handle.update(move |v: &mut Popup, _| v.session = next);
