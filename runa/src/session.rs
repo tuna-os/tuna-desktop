@@ -908,6 +908,7 @@ pub enum Cmd {
     /// Goes to the column on the right of the strip, or with -1 to the one on the left.
     Column(i32),
     StripScroll(tuna_shell_control::features::strip_scroll::StripScroll),
+    FloatingLayer(tuna_shell_control::features::floating_layer::FloatingLayer),
     FocusWorkspace(u32),
     LayoutTour(crate::layout_guide::Answer),
     CloseShortcuts,

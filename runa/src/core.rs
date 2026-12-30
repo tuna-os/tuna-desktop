@@ -2728,6 +2728,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
         (Cmd::Column(step), Some(control)) => control.focus_strip_column(step).map(drop),
         (Cmd::StripScroll(scroll), Some(control)) => control.send_feature(&scroll).map(drop),
+        (Cmd::FloatingLayer(toggle), Some(control)) => control.send_feature(&toggle).map(drop),
         (Cmd::FocusWorkspace(workspace), Some(control)) => {
             control.focus_workspace(workspace).map(drop)
         }

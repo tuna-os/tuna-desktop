@@ -1225,6 +1225,11 @@ pub struct Runtime {
     strip_scrolls: std::rc::Rc<
         std::cell::RefCell<Vec<tuna_shell_control::features::strip_scroll::StripScroll>>,
     >,
+    /// The `floating_layer` features the shell sent, until the next tick
+    /// acts on them.
+    floating_layer_asked: std::rc::Rc<
+        std::cell::RefCell<Vec<tuna_shell_control::features::floating_layer::FloatingLayer>>,
+    >,
     blur_sources: BlurSources,
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
     /// blurred behind the overview, or `None` for GNOME's flat backdrop.
@@ -2231,6 +2236,17 @@ impl Runtime {
             asked.borrow_mut().push(scroll);
             tuna_shell_control::CommandStatus::Applied
         });
+        let floating_layer_asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let asked = floating_layer_asked.clone();
+        control.on_feature(move |toggle, locked| {
+            if locked {
+                return tuna_shell_control::CommandStatus::Denied {
+                    reason: "the session is locked".into(),
+                };
+            }
+            asked.borrow_mut().push(toggle);
+            tuna_shell_control::CommandStatus::Applied
+        });
         event_loop
             .handle()
             .insert_source(
@@ -2674,6 +2690,7 @@ impl Runtime {
             refraction_shape_asked,
             lock_effects_asked,
             strip_scrolls,
+            floating_layer_asked,
             blur_sources: BlurSources::default(),
             overview_blur: None,
             lock_blur: None,
@@ -6116,7 +6133,7 @@ impl Runtime {
         let model = self.manager.model();
         let active = model.active_workspace();
         let focused = model.focused();
-        let mut hidden = self.manager.hidden_by_minimize();
+        let mut hidden = self.manager.hidden_windows();
         hidden.extend(self.manager.capture_excluded());
         let mut windows: Vec<(u64, Rectangle<i32, Logical>)> = self
             .manager
@@ -9479,6 +9496,10 @@ impl Runtime {
         let scrolls = std::mem::take(&mut *self.strip_scrolls.borrow_mut());
         for scroll in scrolls {
             self.manager.strip_scroll(&mut self.state, scroll);
+        }
+        let toggles = std::mem::take(&mut *self.floating_layer_asked.borrow_mut());
+        for toggle in toggles {
+            self.manager.floating_layer(&mut self.state, toggle);
         }
         if let Some(effects) = self.lock_effects_asked.take() {
             if self.wallpaper.set_lock_effects(effects) {
