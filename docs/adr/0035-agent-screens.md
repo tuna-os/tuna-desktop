@@ -1,9 +1,9 @@
 # ADR 0035: Agent screens, an opt-in headless desktop for coding agents
 
 - Status: Accepted (design only). Decided on 2026-12-29 by the maintainer on
-  [#3704](https://github.com/tuna-os/tuna-desktop/issues/3704). Nothing here is implemented, and
-  implementation waits until Runa is the default shell
-  ([#3651](https://github.com/tuna-os/tuna-desktop/issues/3651)).
+  [#3704](https://github.com/tuna-os/tuna-desktop/issues/3704), to be implemented once Runa is the
+  default shell, which it is since 2026-12-30. The [sandbox](../agent-screens.md) is built, off by
+  default and in no package; the rest is not.
 - Date: 2026-12-29
 - Owner: maintainer
 - Related: [ADR 0010](0010-same-uid-trusted-identity.md) (same-user trust limits),
@@ -98,6 +98,8 @@ path need a security review before they ship:
 
 ## Evidence
 
-None yet: nothing is implemented. The code that does so must add tests and a CI gate for each
+The [sandbox](../agent-screens.md) has tests that try it from inside, run by the `desktop-proofs`
+job (`G-AGENT-SCREEN-*`, ledger row [P-EX-AGENT](../parity/P-EX-AGENT.md)). It has
+not had its security review. Code for the rest must add tests and a CI gate for each
 default in points 1 to 3, including attempts from inside the sandbox to reach the buses, the
 user's files and the network.
