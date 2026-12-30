@@ -200,7 +200,7 @@ these dialogs quotes the output of `runa/prompts`.
   for a proof of concept. But each shell has to declare the same modules, and only Runa's build,
   which `main` does not have, would notice GTK coming back into one. A crate has a checked boundary.
 - **A separate GTK program that draws these dialogs for both shells.** Leaves passwords out of Rune
-  altogether, but it needs its own trusted identity (ADR 0010, still open), its own supervision and
+  altogether, but it needs its own trusted identity (ADR 0010 defines none for it), its own supervision and
   a way to follow the lock. Worth another look if the security review rejects Rune for passwords.
 - **Register an agent that refuses, for every service.** Uniform, but breaks `pkexec` in a terminal.
 - **Do nothing where a dialog is missing.** Location and shortcut requests hang.

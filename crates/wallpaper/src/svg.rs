@@ -265,7 +265,11 @@ mod tests {
              printf 'RSVG0002\\1\\0\\0\\0\\1\\0\\0\\0\\1\\0\\0\\0\\1\\0\\0\\0\\377\\0\\377\\377'\n",
             runs = dir.join("runs").display(),
         );
-        std::fs::write(&path, script).unwrap();
+        // `cp` writes it, so it runs without ETXTBSY (#3276).
+        let source = dir.join("helper.source");
+        std::fs::write(&source, script).unwrap();
+        let copied = Command::new("cp").arg(&source).arg(&path).status();
+        assert!(copied.unwrap().success());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }

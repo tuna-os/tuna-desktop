@@ -308,6 +308,150 @@ class ActionTest(PluginTest):
         self.assertIn("Could not copy the link", log.getvalue())
 
 
+PIN_LABELS = ["Always Keep on This Device", "Free Up Space"]
+OWN = "fuse.tuna-clouddrive"
+
+
+def mount_line(point, kind=OWN):
+    return f"40 22 0:40 / {point} rw,nosuid shared:2 master:1 - {kind} source rw\n"
+
+
+class PinTest(PluginTest):
+    """Real files; the mount table is a file of the test's own."""
+
+    def setUp(self):
+        super().setUp()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.dir = Path(temporary.name).resolve()
+        self.drive = self.dir / "My Drive"
+        (self.drive / "docs").mkdir(parents=True)
+        self.path = str(self.drive / "docs/s3cret.txt")
+        Path(self.path).write_text("x")
+        self.table = self.dir / "mountinfo"
+        patcher = mock.patch.object(P, "MOUNTINFO", str(self.table))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.escaped = str(self.drive).replace(" ", "\\040")
+        self.mount(mount_line(self.escaped))
+        self.start(str(self.drive))
+
+    def mount(self, *lines):
+        self.table.write_text("22 1 0:21 / / rw - ext4 /dev/sda rw\n" + "".join(lines))
+
+    def offered(self, *infos):
+        labels = self.labels(*(infos or [Info(self.path)]))
+        return [label for label in labels if label in PIN_LABELS]
+
+    def test_both_show_for_a_file_of_a_mounted_drive(self):
+        self.assertEqual(self.labels(Info(self.path)), [*MENU, *PIN_LABELS])
+        # The mount on top counts.
+        self.mount(mount_line(self.escaped, "tmpfs"), mount_line(self.escaped))
+        self.assertEqual(self.offered(), PIN_LABELS)
+
+    def test_neither_shows_without_the_drives_own_mount_at_the_root(self):
+        for name, lines in {
+            "not mounted": [],
+            "another FUSE type": [mount_line(self.escaped, "fuse.sshfs")],
+            "covered": [mount_line(self.escaped), mount_line(self.escaped, "tmpfs")],
+            "above the root": [mount_line(str(self.dir))],
+            "below the root": [mount_line(self.escaped + "/docs")],
+            "a line that cannot be read": [mount_line(self.escaped), "41 22 0:41 /\n"],
+            "a line without a type": [mount_line(self.escaped), "41 22 0:41 / /x rw -\n"],
+        }.items():
+            with self.subTest(name):
+                self.mount(*lines)
+                self.assertEqual(self.offered(), [])
+                self.assertEqual(self.labels(Info(self.path)), MENU)
+        self.table.unlink()
+        self.assertEqual(self.offered(), [])
+
+    def test_only_a_single_local_regular_file_below_the_root(self):
+        link = str(self.drive / "link")
+        os.symlink(self.path, link)
+        outside = self.dir / "a.txt"
+        outside.write_text("x")
+        for name, infos in {
+            "a folder": [Info(str(self.drive / "docs"), directory=True)],
+            "a folder not said to be one": [Info(str(self.drive / "docs"))],
+            "a symlink": [Info(link)],
+            "missing": [Info(str(self.drive / "missing"))],
+            "outside": [Info(str(outside))],
+            "several": [Info(self.path), Info(self.path)],
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.offered(*infos), [])
+
+    def test_building_the_menu_calls_nothing(self):
+        self.bus.calls.clear()
+        self.gio.reset_mock()
+        self.assertEqual(self.offered(), PIN_LABELS)
+        self.assertEqual((self.bus.calls, self.gio.mock_calls), ([], []))
+
+    def click_pin(self, label):
+        self.bus.calls.clear()
+        [item] = [i for i in P.items_for([self.path], self.cloud) if i.label == label]
+        item.action()
+        [call] = self.bus.calls
+        return call
+
+    def test_each_item_calls_its_method_without_blocking(self):
+        for label, method in zip(PIN_LABELS, ("Pin", "FreeUpSpace")):
+            with self.subTest(label):
+                call = self.click_pin(label)
+                self.assertEqual((call.method, call.params), (method, (self.path,)))
+                self.assertEqual(call.flags, self.gio.DBusCallFlags.NO_AUTO_START)
+                self.assertGreaterEqual(call.timeout, 10 * 60_000)
+                self.bus.answer(method, ())
+                self.assertEqual(self.bus.named("Notify"), [])
+
+    def told(self, label, result):
+        """The one notification after the call of label gives result."""
+        call = self.click_pin(label)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            call.done(self.bus, result)
+            [sent] = self.bus.named("Notify")
+            sent.done(self.bus, RemoteError("org.freedesktop.DBus.Error.ServiceUnknown"))
+        summary, body = sent.params[3], sent.params[4]
+        for text in (summary, body, log.getvalue()):
+            self.assertNotRegex(text, "s3cret|raw text|://|Error|My Drive")
+        self.assertNotRegex(body, "[<>&]")
+        return summary, body
+
+    def test_each_failure_has_a_fixed_message(self):
+        for label in PIN_LABELS:
+            with self.subTest(label):
+                bodies = {name: self.told(label, RemoteError(ERROR + name))[1]
+                          for name in ("UnsyncedChanges", "WebOnly", "Offline",
+                                       "NotFound", "InvalidPath", "Failed")}
+                self.assertEqual(len(set(bodies.values())), len(bodies))
+                self.assertIn("not synced", bodies["UnsyncedChanges"])
+                self.assertIn("web", bodies["WebOnly"])
+                self.assertIn("offline", bodies["Offline"])
+                # What an open or a held file gives.
+                self.assertIn("open", bodies["Failed"])
+                self.assertIn("holding", bodies["Failed"])
+
+    def test_no_answer_is_not_told_as_a_failure(self):
+        for label in PIN_LABELS:
+            for name in ("", "org.freedesktop.DBus.Error.NoReply"):
+                with self.subTest(label=label, name=name):
+                    summary, body = self.told(label, RemoteError(name))
+                    self.assertNotRegex((summary + body).lower(), "could not|fail|went wrong")
+                    self.assertIn("may still be working", body)
+
+    def test_a_click_never_raises(self):
+        log = io.StringIO()
+        items = P.items_for([self.path], self.cloud)
+        with contextlib.redirect_stderr(log), \
+                mock.patch.object(self.bus, "call", side_effect=RuntimeError(self.path)):
+            for item in items:
+                if item.label in PIN_LABELS:
+                    item.action()
+        self.assertNotIn("s3cret", log.getvalue())
+
+
 def remote(uri=REMOTE, directory=False):
     """A file on a GVfs mount, which has a local path through FUSE too."""
     return Info("/run/user/1000/gvfs/dav/a.txt", scheme=uri.split(":", 1)[0],

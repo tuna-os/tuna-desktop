@@ -125,6 +125,8 @@ COPY packaging/marlin/vm-lane/tuna-vm-wm-gates /usr/libexec/tuna-vm-wm-gates
 COPY packaging/marlin/vm-lane/tuna-vm-input-aids /usr/libexec/tuna-vm-input-aids
 # The FlatPark suite search journey (--profile suite-search, #1756).
 COPY packaging/marlin/vm-lane/tuna-vm-suite-search /usr/libexec/tuna-vm-suite-search
+# V-SETTINGS-BLUETOOTH's emulated controller on /dev/vhci (#1206); idle until that gate.
+COPY packaging/marlin/vm-lane/tuna-vm-bt-emulator /usr/libexec/tuna-vm-bt-emulator
 # The GNOME Settings panel probe (--settings-probe, #1206).
 COPY packaging/marlin/vm-lane/tuna-vm-settings-probe /usr/libexec/tuna-vm-settings-probe
 COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
@@ -206,6 +208,7 @@ RUN mkdir -p /usr/share/tuna-vm \
          /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration /usr/libexec/tuna-vm-service-boundary \
          /usr/libexec/tuna-vm-desktop-gates /usr/libexec/tuna-vm-wm-gates \
          /usr/libexec/tuna-vm-input-aids /usr/libexec/tuna-vm-suite-search /usr/libexec/tuna-vm-settings-probe \
+         /usr/libexec/tuna-vm-bt-emulator \
          /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token \
     && /usr/libexec/tuna-vm-lifecycle gdm-policy \
     && printf 'TUNA_COMPOSITOR_STATE=/run/user/%s/tuna-vm-state.json\nTUNA_LOCK_TRACE=1\nTUNA_POINTER_TRACE=1\n' \
