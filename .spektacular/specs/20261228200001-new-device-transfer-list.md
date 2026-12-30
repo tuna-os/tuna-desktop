@@ -32,7 +32,7 @@ A small versioned file.
 | Part | Contents | On the new computer |
 |---|---|---|
 | Accounts | Provider, server, address | "Sign in" per account, prefilled |
-| Apps | Flatpak app ID, remote name, branch | Install from a remote the new computer already has |
+| Apps | Flatpak app ID, remote name, branch | Install from a remote the new computer already has; otherwise list as text |
 | Settings | The keys below | Apply |
 
 Settings allow-list, enforced by the reader as well as the writer:
@@ -159,12 +159,14 @@ Typed-code pairing and Replace are not part of this phase. See
 Any secret; Wi-Fi; files; app data; typed-code pairing; Replace; the Android app; the device
 group; erasing the old computer. See [later work](20261228200002-new-device-later.md).
 
+## Owner decisions (2026-12-30)
+
+- An unencrypted file is acceptable, with the protections under
+  [Carrying it](#carrying-it-by-file-only).
+- Other non-sandboxed programs of the same user are not defended against.
+- Apps from a remote the new computer lacks are listed for manual setup, as plain text with
+  the app ID and remote name, and no install button or link.
+
 ## Open questions
 
 1. Which providers and which Matrix account records can be listed and prefilled?
-2. **For the owner to confirm.** Is an unencrypted file acceptable, given that it lists
-   addresses? Recommended: yes, with the protections under
-   [Carrying it](#carrying-it-by-file-only).
-3. **For the owner to confirm.** Should apps from a remote the new computer lacks be listed for
-   manual setup? Recommended: yes, as plain text with the app ID and remote name, and no
-   install button or link.

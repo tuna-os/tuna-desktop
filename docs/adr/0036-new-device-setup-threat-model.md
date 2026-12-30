@@ -1,6 +1,6 @@
 # ADR 0036: Threat model for setting up a new device
 
-- Status: Proposed; needs the owner's final approval. The findings of a review by Claude on
+- Status: Accepted by the owner on 2026-12-30, for the file transfer only. The findings of a review by Claude on
   2026-12-30 are applied; it was not an independent audit by a person
 - Date: 2026-12-29
 - Owner: project
@@ -24,13 +24,15 @@ with test accounts then showed that copied logins work for what it tested, with 
    address), Flatpak apps and allow-listed settings. Signing in stays each provider's own flow.
 2. The list is carried by an unencrypted file, and in no other way. The file is readable only by
    its owner, saving it shows a warning, and the new computer suggests deleting it afterwards.
-   That it is unencrypted is a recommendation for the owner to confirm.
+   The owner accepted that it is unencrypted.
 3. The reader treats the list as untrusted and checks values as well as names, by the
    [rules in the spec](../../.spektacular/specs/20261228200001-new-device-transfer-list.md#values).
 4. Typed-code pairing is not approved here. It needs a new revision of this record, once its
    [design](../../.spektacular/specs/20261228200002-new-device-later.md#typed-code-pairing)
    without identity keys exists.
-5. Replace is not approved here. It is gated on the spike's requirements, on the problems under
+5. An app whose remote the new computer lacks is listed as plain text for manual setup, with no
+   install button or link.
+6. Replace is not approved here. It is gated on the spike's requirements, on the problems under
    [Must solve before Replace](../../.spektacular/specs/20261228200002-new-device-later.md#must-solve-before-replace),
    and on a new revision of this record.
 
@@ -43,7 +45,7 @@ computer.
 |---|---|---|
 | Reader of a lost or copied file | Gets no password or token; server addresses carry no credentials, query or fragment | A secret in a server path that the person reviewed and kept. Learns addresses, servers and apps; can use them for phishing |
 | Author or editor of a file | Cannot run commands, add a Flatpak remote, set a key or value outside the rules, name a file to load, or offer a server without `https`; the person sees apps and each server's real host before applying | A person who confirms an attacker's server or an unwanted app from a known remote |
-| Another process of the same user | None. Accepting that is a recommendation for the owner to confirm | Native processes of the same user can read or change the list and the settings. This follows [ADR 0010](0010-same-uid-trusted-identity.md), which is itself still proposed |
+| Another process of the same user | None; the owner accepted this for phase 1 | Native processes of the same user can read or change the list and the settings. This follows [ADR 0010](0010-same-uid-trusted-identity.md), which is itself still proposed and is not decided here |
 
 ## Alternatives
 
