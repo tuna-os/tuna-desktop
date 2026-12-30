@@ -41,17 +41,14 @@ To measure only the installed-VM sound gates (V-SOUND-FEEDBACK,
 V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
 `gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
 `marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
-(`scripts/ci-select-lanes --sound-gates-only`), and the report job of the one
-report-only gate (`settings-bluetooth-report`). V-SETTINGS-USERS,
+(`scripts/ci-select-lanes --sound-gates-only`). V-SETTINGS-USERS,
 V-SETTINGS-REGION, V-SETTINGS-PRINTER-ADD, V-SETTINGS-UPDATES,
-V-SETTINGS-SHARING, V-SETTINGS-ONLINE-ACCOUNTS and V-SETTINGS-NETWORK are
-blocking gates with no report job: they run in the `marlin-vm` leg, and a
-failure there fails the leg.
-The four sound gates are blocking: their results show in the `marlin-vm` job
-itself. In this dispatch only, a report whose gate did not
-pass fails, and its log ends with the evidence and the verdict line. It is a
-measurement too: its gate reports as `sound-gates-gate`, never `ci-gate`, and
-does not wait for the reports, `parity-ledger` is skipped, and a run that
+V-SETTINGS-SHARING, V-SETTINGS-ONLINE-ACCOUNTS, V-SETTINGS-BLUETOOTH and
+V-SETTINGS-NETWORK are blocking gates: they run in the same leg, and a
+failure there fails it.
+The four sound gates are blocking too: their results show in the `marlin-vm`
+job itself. The dispatch is a measurement: its gate reports as
+`sound-gates-gate`, never `ci-gate`, `parity-ledger` is skipped, and a run that
 fails holds back a beta of its commit in the same way. The two inputs cannot
 be combined: `select-lanes` fails.
 
