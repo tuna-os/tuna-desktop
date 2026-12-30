@@ -215,12 +215,14 @@ def reset(name, compositor, shell, card, out, locked):
 
 
 def pauses(name, compositor, shell, card, out):
-    """How the bar moves as the overview opens and closes, as runa/gpu tells it, but on a display."""
+    """How the bar moves as the overview opens and closes, as runa/gpu tells it, but on a display. With animations,
+    which a session that draws with the CPU leaves out."""
     said = out / f"{name}-frames.log"
     logging = out / f"{name}-logging"
     logging.write_text(f'#!/bin/sh\nexport WAYLAND_DEBUG=client\nexec "{shell}" "$@" 2>"{said}"\n')
     logging.chmod(0o755)
-    with session_on(card, f"{name}-pauses", compositor, logging, out) as (seat, state, _, _):
+    with session_on(card, f"{name}-pauses", compositor, logging, out,
+                    TUNA_FORCE_ANIMATIONS="1") as (seat, state, _, _):
         if state().get("overview_open"):
             seat("tap KEY_LEFTMETA")
             time.sleep(1)
