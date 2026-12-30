@@ -2515,12 +2515,13 @@ icon_drawn() {
 # boxes two icons to either side of it are alike, and the icon's differs. Only
 # the upper 60% is read; the rest hangs below the preview.
 icon_box() {
-    convert "$1" -crop "$2" +repage -depth 8 rgb:- | sha256sum
+    ffmpeg -nostdin -v error -i "$1" -vf "crop=$2" -frames:v 1 \
+        -f rawvideo -pix_fmt rgb24 - | sha256sum
 }
 icon_on_screen() {
     icon_boxes=$(echo "$2" | awk '{
         x = int($1); y = int($2); w = int($3); h = int($3 * 0.6)
-        printf "%dx%d+%d+%d %dx%d+%d+%d %dx%d+%d+%d",
+        printf "%d:%d:%d:%d %d:%d:%d:%d %d:%d:%d:%d",
             w, h, x, y, w, h, x - 2 * w, y, w, h, x + 2 * w, y
     }')
     icon_bare=$(icon_box "$1" "$(echo "$icon_boxes" | cut -d ' ' -f 2)")

@@ -2999,7 +2999,7 @@ jobs:
           ref: ${{ github.sha }}
       - run: rustup toolchain install --no-self-update
       - *desktop-ubuntu-archive
-      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libclang-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev libglib2.0-bin xvfb xdotool xwayland dbus dbus-x11 dconf-gsettings-backend dconf-service at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 gir1.2-adw-1 gsettings-desktop-schemas gnome-settings-daemon-common adwaita-icon-theme fonts-inter mesa-vulkan-drivers libgl1-mesa-dri
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libclang-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev libglib2.0-bin xvfb xdotool scrot xwayland dbus dbus-x11 dconf-gsettings-backend dconf-service at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 gir1.2-adw-1 gsettings-desktop-schemas gnome-settings-daemon-common adwaita-icon-theme fonts-inter mesa-vulkan-drivers libgl1-mesa-dri
       - *check-cache-platform
       - uses: Swatinem/rust-cache@v2.9.3
         with:
@@ -4992,9 +4992,11 @@ jobs:
   nix-package:
     # The Nix flake (#1365): build `nix run .#nested` from the committed
     # lock and drive it with the nested smoke proof, so a flake that does
-    # not evaluate, build or start a session never ships. The proof's own
+    # not evaluate, build or start a session never ships. The proof drives
+    # the GTK shell; runa/nix checks Runa, which the package starts. Their
     # tools and test windows are the runner's, from gtk-shell's apt steps;
-    # the compositor, its shell and their libraries come from Nix alone.
+    # the compositor, its shells, their libraries and the Vulkan driver come
+    # from Nix alone.
     # Always hosted: installing Nix creates /nix and its build users.
     runs-on: ubuntu-24.04
     needs: [select-lanes]
@@ -5017,10 +5019,11 @@ jobs:
           "$NIX_RELEASE/install" --daemon --yes --no-channel-add --nix-extra-conf-file "$PWD/nix-extra.conf"
           echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
       - name: Build the flake's nested app
+        id: nix-build
         run: |
           nix build --no-update-lock-file --print-build-logs --out-link nix-package .#tuna-desktop
           nested=$(nix build --no-update-lock-file --no-link --print-out-paths .#nested)
-          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "nix-package/bin/$bin" --version; done
+          for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "nix-package/bin/$bin" --version; done
           # The proof starts `tuna-compositor`: give it the launcher that
           # `nix run .#nested` runs, beside the package's other binaries.
           mkdir nix-proof-bin
@@ -5034,6 +5037,13 @@ jobs:
           TUNA_REQUIRE_PAM_WRAPPER: "1"
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/nix-proof-bin
         run: scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts
+      - name: Runa starts by default, and the GTK shell without Vulkan
+        if: ${{ !cancelled() && steps.nix-build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          mkdir -p nix-package-artifacts; s=0
+          /usr/bin/python3 runa/nix nix-proof-bin/tuna-compositor --screenshot nix-package-artifacts/runa.png >nix-package-artifacts/runa.log 2>&1 || s=$?
+          cat nix-package-artifacts/runa.log; exit "$s"
       - if: always()
         run: scripts/ci-prepare-artifacts nix-package-artifacts
       - uses: actions/upload-artifact@v7.0.2
