@@ -56,6 +56,32 @@ user runs), **proposed** (an open merge request, draft or discussion),
   xdg-desktop-portal merges the interface (slice 5). Turn relaunch on by
   default only when GNOME does, unless the owner decides to lead.
 
+## Full session restore (2026-12-29)
+
+The owner changed the scope: finish a whole session restore for Tuna
+Desktop and Ohio, on top of Adrian Vovk's unfinished work, without waiting
+for upstream. This supersedes "after upstream" in Layer 3, slice 5 and
+decision 6 below. Nothing is submitted to GNOME or Flatpak.
+
+| Part | What it is |
+|---|---|
+| GTK | `patches/gtk-session-restore/`: GTK 4.24.1 with Vovk's `avovk/async-state-saving` (`GtkRestorable`, `GtkStateNode`, builder `<state>`, his authorship kept), plus GtkApplication and GtkApplicationWindow saving and restoring through it, asynchronously, and registration with the portal, falling back to gnome-session's methods |
+| Portal | `patches/xdg-desktop-portal-save-restore/`: xdg-desktop-portal 1.22.1 with `org.freedesktop.portal.SaveRestore` from #1818, fixed and tested |
+| Backend | the compositor serves `org.freedesktop.impl.portal.SaveRestore` over the same relaunch store (`tuna-session.portal`) |
+| Scroll mode | a window's session keeps its strip column, tile order, width, height share, tabbing and full screen |
+| Switch | unchanged: `org.tuna.desktop.session app-restore`, off by default, in Tuna Settings (hanthor/rune-adwaita) |
+
+Proven nested (`scripts/tuna-session-restore-full-proof`, G-RESTORE-*)
+with the patched GTK's demo app: four windows in two strip columns over
+two workspaces come back after logout and login with their text, and after
+a kill on the next launch.
+
+Not proven: a Flatpak app, real hardware and more than one output, the
+installed image, and any shipped GNOME app (none calls the save API).
+Tuna's own apps do not save state yet. An app keeps only what it
+implements `GtkRestorable` for; other GTK apps are relaunched with their
+windows at most.
+
 ## Where upstream is
 
 ### The Wayland protocol
@@ -444,8 +470,10 @@ Flatpak apps would get relaunch without talking to
 `org.gnome.SessionManager`, which the sandbox does not let them reach
 anyway.
 
-Until upstream merges, do **not** ship a Tuna-only portal interface.
-Without one, Flatpak GTK apps get window placement but not relaunch.
+The owner has since asked for it without waiting: the interface is
+carried as patches ([Full session restore](#full-session-restore-2026-12-29)).
+A Flatpak app also needs a GTK with these patches in its runtime, which
+the GNOME runtime does not have.
 
 ### What GTK and apps get for free
 
@@ -532,7 +560,7 @@ the compositor writes at reboot.
 | 2 | Installed logout and reboot journey on Marlin; fix write ordering if the journey shows app scopes stop first | none | 3 to 4 days | #1632 |
 | 3 | Hardening: sandbox-owner binding of sessions, truncated-store recovery test, matching-rule tests | none | 1 to 2 days | #1633 |
 | 4 | App relaunch: `RegisterRestore` family, sealed store, relaunch at login, `save-restore`, the off-by-default switch | 3 | 6 to 8 days | #1634 |
-| 5 | SaveRestore portal backend | 4; xdg-desktop-portal#1818 merged | 3 to 5 days | #1635 |
+| 5 | SaveRestore portal backend, with the portal and GTK patches carried (see [Full session restore](#full-session-restore-2026-12-29)) | 4 | 3 to 5 days | #1635 |
 
 Tracking: #338 (P-SY-08). Slices 1 to 3 move P-SY-08 from partial to pass
 for GNOME 51 parity: the ledger row cites their assertions. Slices 4 and

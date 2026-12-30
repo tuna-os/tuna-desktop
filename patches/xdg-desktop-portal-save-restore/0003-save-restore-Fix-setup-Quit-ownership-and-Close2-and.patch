@@ -1,0 +1,322 @@
+From ffc184387751ae7e1d4f7148c711833b91e85fc7 Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Tue, 29 Dec 2026 22:26:31 -0600
+Subject: [PATCH 3/3] save-restore: Fix setup, Quit, ownership and Close2, and
+ add tests
+
+- The portal was only set up when no backend was configured (which would
+  then have crashed).
+- The backend's Quit was forwarded as SaveHint.
+- SaveHint and Quit were broadcast; send them to the session's owner.
+- DiscardedInstanceIds and SaveHintResponse did not check that the caller
+  owns the session.
+- The impl.portal.Session proxy is made before the backend exports the
+  session, so its version was always 0 and Close2, which tells whether the
+  app closed the session itself, was never used.
+- Set the context on the session, as 1.22 requires.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ src/save-restore.c             |  8 +++-
+ src/xdp-session.c              | 27 ++++++-----
+ tests/conftest.py              |  1 +
+ tests/meson.build              |  2 +
+ tests/templates/saverestore.py | 73 ++++++++++++++++++++++++++++
+ tests/test_saverestore.py      | 87 ++++++++++++++++++++++++++++++++++
+ 6 files changed, 185 insertions(+), 13 deletions(-)
+ create mode 100644 tests/templates/saverestore.py
+ create mode 100644 tests/test_saverestore.py
+
+diff --git a/src/save-restore.c b/src/save-restore.c
+index e2b2246..d7cef84 100644
+--- a/src/save-restore.c
++++ b/src/save-restore.c
+@@ -34,6 +34,7 @@ struct _XdpSaveRestore
+ {
+   XdpDbusSaveRestoreSkeleton parent_instance;
+ 
++  XdpContext *context;
+   XdpDbusImplSaveRestore *impl;
+   GCancellable *cancellable;
+ };
+@@ -104,6 +105,7 @@ xdp_save_restore_session_new (XdpSaveRestore         *save_restore,
+   const char *sender = g_dbus_method_invocation_get_sender (invocation);
+ 
+   session = g_initable_new (XDP_TYPE_SAVE_RESTORE_SESSION, NULL, error,
++                            "context", save_restore->context,
+                             "sender", sender,
+                             "app-id", xdp_app_info_get_id (app_info),
+                             "token", lookup_session_token (options),
+@@ -375,11 +377,13 @@ xdp_save_restore_class_init (XdpSaveRestoreClass *klass)
+ }
+ 
+ static XdpSaveRestore *
+-save_restore_new (XdpDbusImplSaveRestore *impl)
++save_restore_new (XdpContext             *context,
++                  XdpDbusImplSaveRestore *impl)
+ {
+   XdpSaveRestore *save_restore;
+ 
+   save_restore = g_object_new (XDP_TYPE_SAVE_RESTORE, NULL);
++  save_restore->context = context;
+   save_restore->impl = g_object_ref (impl);
+   save_restore->cancellable = g_cancellable_new ();
+ 
+@@ -425,7 +429,7 @@ init_save_restore (XdpContext *context)
+       return;
+     }
+ 
+-  save_restore = save_restore_new (impl);
++  save_restore = save_restore_new (context, impl);
+ 
+   xdp_context_take_and_export_portal (context,
+                                       G_DBUS_INTERFACE_SKELETON (g_steal_pointer (&save_restore)),
+diff --git a/src/xdp-session.c b/src/xdp-session.c
+index 79528fa..15f10c6 100644
+--- a/src/xdp-session.c
++++ b/src/xdp-session.c
+@@ -202,20 +202,25 @@ xdp_session_close (XdpSession *session,
+       gboolean success;
+       g_autoptr(GError) error = NULL;
+ 
+-      if (xdp_dbus_impl_session_get_version (session->impl_session) >= 2)
+-        {
+-          g_auto(GVariantBuilder) options_builder =
+-            G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE_VARDICT);
++      /* The proxy was made before the backend exported its session, so it
++       * cannot know the version: try Close2 and fall back to Close */
++      {
++        g_auto(GVariantBuilder) options_builder =
++          G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE_VARDICT);
+ 
+-          g_variant_builder_add (&options_builder, "{sv}", "voluntary",
+-                                 g_variant_new_boolean (voluntary));
++        g_variant_builder_add (&options_builder, "{sv}", "voluntary",
++                               g_variant_new_boolean (voluntary));
+ 
+-          success = xdp_dbus_impl_session_call_close2_sync (session->impl_session,
+-                                                            g_variant_builder_end (&options_builder),
+-                                                            NULL, &error);
+-        }
+-      else
++        success = xdp_dbus_impl_session_call_close2_sync (session->impl_session,
++                                                          g_variant_builder_end (&options_builder),
++                                                          NULL, &error);
++      }
++
++      if (!success &&
++          (g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD) ||
++           g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_INTERFACE)))
+         {
++          g_clear_error (&error);
+           success = xdp_dbus_impl_session_call_close_sync (session->impl_session,
+                                                            NULL, &error);
+         }
+diff --git a/tests/conftest.py b/tests/conftest.py
+index a59feb9..40054bf 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -216,6 +216,7 @@ def xdg_desktop_portal_dir_default_files() -> Dict[str, bytes]:
+         "org.freedesktop.impl.portal.Notification",
+         "org.freedesktop.impl.portal.Print",
+         "org.freedesktop.impl.portal.RemoteDesktop",
++        "org.freedesktop.impl.portal.SaveRestore",
+         "org.freedesktop.impl.portal.Screenshot",
+         "org.freedesktop.impl.portal.Settings",
+         "org.freedesktop.impl.portal.Usb",
+diff --git a/tests/meson.build b/tests/meson.build
+index ae5a7bf..3c9cab6 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -101,6 +101,7 @@ pytest_files = [
+   'test_registry.py',
+   'test_remotedesktop.py',
+   'test_settings.py',
++  'test_saverestore.py',
+   'test_screenshot.py',
+   'test_trash.py',
+   'test_usb.py',
+@@ -124,6 +125,7 @@ template_files = [
+   'templates/notification.py',
+   'templates/print.py',
+   'templates/remotedesktop.py',
++  'templates/saverestore.py',
+   'templates/screenshot.py',
+   'templates/settings.py',
+   'templates/usb.py',
+diff --git a/tests/templates/saverestore.py b/tests/templates/saverestore.py
+new file mode 100644
+index 0000000..55ef209
+--- /dev/null
++++ b/tests/templates/saverestore.py
+@@ -0,0 +1,73 @@
++# SPDX-License-Identifier: LGPL-2.1-or-later
++#
++# This file is formatted with Python Black
++# mypy: disable-error-code="misc"
++
++from tests.templates.xdp_utils import init_logger
++
++import dbus
++import dbus.service
++import dbusmock
++
++
++BUS_NAME = "org.freedesktop.impl.portal.Test"
++MAIN_OBJ = "/org/freedesktop/portal/desktop"
++SYSTEM_BUS = False
++MAIN_IFACE = "org.freedesktop.impl.portal.SaveRestore"
++
++logger = init_logger(__name__)
++
++
++def load(mock, parameters={}):
++    logger.debug(f"Loading parameters: {parameters}")
++    mock.restore_reason = parameters.get("restore-reason", 3)
++
++
++@dbus.service.method(MAIN_IFACE, in_signature="osa{sv}", out_signature="a{sv}")
++def Register(self, session_handle, app_id, options):
++    logger.debug(f"Register({session_handle}, {app_id}, {options})")
++
++    # The session takes Close2, as version 2 of impl.portal.Session has it
++    self.AddObject(
++        path=session_handle,
++        interface="org.freedesktop.impl.portal.Session",
++        properties={},
++        methods=[("Close2", "a{sv}", "", ""), ("Close", "", "", "")],
++    )
++
++    def on_call(name, args):
++        if name in ("Close", "Close2"):
++            voluntary = bool(args[0]["voluntary"]) if name == "Close2" else False
++            self.EmitSignal(
++                dbusmock.MOCK_IFACE,
++                "SessionClosedHow",
++                "ssb",
++                (session_handle, name, voluntary),
++            )
++
++    proxy = self.connection.get_object(BUS_NAME, session_handle)
++    dbus.Interface(proxy, dbusmock.MOCK_IFACE).connect_to_signal("MethodCalled", on_call)
++
++    return dbus.Dictionary(
++        {
++            "instance-id": dbus.String("test-instance"),
++            "restore-reason": dbus.UInt32(self.restore_reason),
++            "discard-instance-ids": dbus.Array(["old"], signature="s"),
++        },
++        signature="sv",
++    )
++
++
++@dbus.service.method(MAIN_IFACE, in_signature="oas", out_signature="")
++def DiscardedInstanceIds(self, session_handle, instance_ids):
++    logger.debug(f"DiscardedInstanceIds({session_handle}, {instance_ids})")
++
++
++@dbus.service.method(MAIN_IFACE, in_signature="o", out_signature="")
++def SaveHintResponse(self, session_handle):
++    logger.debug(f"SaveHintResponse({session_handle})")
++
++
++@dbus.service.method(dbusmock.MOCK_IFACE, in_signature="os")
++def EmitForSession(self, session_handle, signal_name):
++    self.EmitSignal(MAIN_IFACE, signal_name, "o", (session_handle,))
+diff --git a/tests/test_saverestore.py b/tests/test_saverestore.py
+new file mode 100644
+index 0000000..0e2837f
+--- /dev/null
++++ b/tests/test_saverestore.py
+@@ -0,0 +1,87 @@
++# SPDX-License-Identifier: LGPL-2.1-or-later
++#
++# This file is formatted with Python Black
++
++import tests.xdp_utils as xdp
++
++import dbus
++import os
++import pytest
++from gi.repository import GLib
++
++
++@pytest.fixture
++def required_templates():
++    return {"saverestore": {}}
++
++
++def register(dbus_con):
++    intf = xdp.get_portal_iface(dbus_con, "SaveRestore")
++    handle, registration = intf.Register({"session_handle_token": "token"})
++    return intf, handle, registration
++
++
++def wait(condition):
++    xdp.wait_for(condition)
++
++
++class TestSaveRestore:
++    def test_version(self, portals, dbus_con):
++        xdp.check_version(dbus_con, "SaveRestore", 1)
++
++    def test_register_and_discard(self, portals, dbus_con, xdp_app_info):
++        intf, handle, registration = register(dbus_con)
++        mock = xdp.get_mock_iface(dbus_con)
++
++        assert registration["instance-id"] == "test-instance"
++        assert registration["restore-reason"] == 3
++        assert list(registration["discard-instance-ids"]) == ["old"]
++        _, args = mock.GetMethodCalls("Register")[-1]
++        assert args[0] == handle
++        assert args[1] == xdp_app_info.app_id
++
++        intf.DiscardedInstanceIds(handle, ["old"])
++        wait(lambda: mock.GetMethodCalls("DiscardedInstanceIds"))
++
++    @pytest.mark.parametrize("signal_name", ["SaveHint", "Quit"])
++    def test_signals(self, portals, dbus_con, signal_name):
++        intf, handle, _ = register(dbus_con)
++        mock = xdp.get_mock_iface(dbus_con)
++        seen = []
++        for name in ("SaveHint", "Quit"):
++            intf.connect_to_signal(
++                name, lambda session, name=name: seen.append((name, session))
++            )
++
++        mock.EmitForSession(handle, signal_name)
++        wait(lambda: seen)
++        assert seen == [(signal_name, handle)]
++
++        intf.SaveHintResponse(handle)
++        wait(lambda: mock.GetMethodCalls("SaveHintResponse"))
++
++    def test_someone_elses_session(self, portals, dbus_con):
++        _, handle, _ = register(dbus_con)
++        other = dbus.bus.BusConnection(os.environ["DBUS_SESSION_BUS_ADDRESS"])
++        proxy = other.get_object(
++            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
++        )
++        intf = dbus.Interface(proxy, "org.freedesktop.portal.SaveRestore")
++        with pytest.raises(dbus.exceptions.DBusException, match="Invalid session"):
++            intf.SaveHintResponse(handle)
++        with pytest.raises(dbus.exceptions.DBusException, match="Invalid session"):
++            intf.DiscardedInstanceIds(handle, ["old"])
++        assert not xdp.get_mock_iface(dbus_con).GetMethodCalls("SaveHintResponse")
++
++    def test_close_is_voluntary(self, portals, dbus_con):
++        _, handle, _ = register(dbus_con)
++        mock = xdp.get_mock_iface(dbus_con)
++        closed = []
++        mock.connect_to_signal(
++            "SessionClosedHow", lambda *args: closed.append(tuple(args))
++        )
++
++        session = dbus_con.get_object("org.freedesktop.portal.Desktop", handle)
++        dbus.Interface(session, "org.freedesktop.portal.Session").Close()
++        wait(lambda: closed)
++        assert closed == [(str(handle), "Close2", True)]
+-- 
+2.56.1
+
