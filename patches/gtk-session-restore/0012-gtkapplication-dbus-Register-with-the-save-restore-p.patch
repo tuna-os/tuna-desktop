@@ -1,0 +1,732 @@
+From cb02a3af7d9f2e216cd884e8ee55d3d08a310b05 Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Tue, 29 Dec 2026 22:33:43 -0600
+Subject: [PATCH 12/12] gtkapplication-dbus: Register with the save/restore
+ portal
+
+Based on Adrian Vovk's "gtkapplication-dbus: Use save/restore portal"
+(55e233dfd2 on avovk/state-saving-portal), on top of the asynchronous
+save:
+
+- gnome-session's RegisterRestore stays as the fallback where there is no
+  SaveRestore portal.
+- SaveHint is answered once the save has finished.
+- SaveHintResponse passes the session as the object path the interface
+  declares, and signals for other sessions are ignored.
+- The registration is checked, and instance ids that would name files
+  outside the state directory are refused.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ gtk/gtkapplication-dbus.c     | 272 +++++++++++++++++++++++++----
+ gtk/gtkapplicationprivate.h   |   4 +-
+ gtk/gtkprivate.h              |   1 +
+ testsuite/gtk/meson.build     |   1 +
+ testsuite/gtk/portalrestore.c | 314 ++++++++++++++++++++++++++++++++++
+ 5 files changed, 557 insertions(+), 35 deletions(-)
+ create mode 100644 testsuite/gtk/portalrestore.c
+
+diff --git a/gtk/gtkapplication-dbus.c b/gtk/gtkapplication-dbus.c
+index 56bf469444..976dd3932f 100644
+--- a/gtk/gtkapplication-dbus.c
++++ b/gtk/gtkapplication-dbus.c
+@@ -304,6 +304,212 @@ debug_override_restore_reason (GtkRestoreReason *reason)
+     g_warning ("Unknown GTK_OVERRIDE_RESTORE_REASON value: %s", str);
+ }
+ 
++/* Deletes the state of the instances the session is done with, and adds
++ * those deleted to @discarded */
++static gboolean
++discard_instances (GtkApplicationImpl *impl,
++                   GVariantIter       *ids,
++                   GVariantBuilder    *discarded)
++{
++  const char *id;
++  gboolean discarded_any = FALSE;
++
++  while (g_variant_iter_loop (ids, "s", &id))
++    {
++      char *path;
++
++      /* These name files, so don't let them name other ones */
++      if (strchr (id, G_DIR_SEPARATOR))
++        continue;
++
++      GTK_DEBUG (SESSION, "Cleaning up instance id: %s", id);
++
++      path = get_state_file (impl, id);
++      if (!path)
++        continue;
++
++      remove_bulk_state (impl, id);
++
++      if (g_remove (path) < 0 && errno != ENOENT)
++        {
++          g_warning ("Failed to remove discarded state file '%s': %m", path);
++          g_free (path);
++          continue;
++        }
++
++      g_free (path);
++      discarded_any = TRUE;
++      g_variant_builder_add (discarded, "s", id);
++    }
++
++  return discarded_any;
++}
++
++static void
++answer_save_hint (GtkApplication *application,
++                  gpointer        data)
++{
++  GtkApplicationImplDBus *dbus = data;
++
++  if (dbus->save_restore_path)
++    g_dbus_connection_call (dbus->session,
++                            PORTAL_BUS_NAME,
++                            PORTAL_OBJECT_PATH,
++                            PORTAL_SAVE_RESTORE_INTERFACE,
++                            "SaveHintResponse",
++                            g_variant_new ("(o)", dbus->save_restore_path),
++                            NULL, G_DBUS_CALL_FLAGS_NONE,
++                            -1, NULL, NULL, NULL);
++}
++
++static void
++save_restore_signal (GDBusConnection *connection,
++                     const char      *sender_name,
++                     const char      *object_path,
++                     const char      *interface_name,
++                     const char      *signal_name,
++                     GVariant        *parameters,
++                     gpointer         data)
++{
++  GtkApplicationImplDBus *dbus = data;
++  GtkApplication *application = dbus->impl.application;
++  const char *session_path;
++
++  if (!g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(o)")))
++    return;
++
++  g_variant_get (parameters, "(&o)", &session_path);
++  if (g_strcmp0 (session_path, dbus->save_restore_path) != 0)
++    return;
++
++  if (g_str_equal (signal_name, "SaveHint"))
++    gtk_application_save_full (application, answer_save_hint, dbus);
++  else if (g_str_equal (signal_name, "Quit"))
++    g_application_quit (G_APPLICATION (application)); /* saves on the way out */
++}
++
++static void
++close_portal_registration (GtkApplicationImplDBus *dbus)
++{
++  if (dbus->save_restore_handler)
++    {
++      g_dbus_connection_signal_unsubscribe (dbus->session, dbus->save_restore_handler);
++      dbus->save_restore_handler = 0;
++    }
++
++  if (dbus->save_restore_path)
++    {
++      g_dbus_connection_call (dbus->session,
++                              PORTAL_BUS_NAME,
++                              dbus->save_restore_path,
++                              PORTAL_SESSION_INTERFACE,
++                              "Close",
++                              NULL, NULL, G_DBUS_CALL_FLAGS_NONE,
++                              -1, NULL, NULL, NULL);
++      g_clear_pointer (&dbus->save_restore_path, g_free);
++    }
++}
++
++/* The save/restore portal works across desktops and inside a sandbox, so
++ * it is preferred over gnome-session's private API */
++static gboolean
++register_with_portal (GtkApplicationImplDBus *dbus)
++{
++  GtkApplicationImpl *impl = (GtkApplicationImpl *) dbus;
++  GError *error = NULL;
++  GVariantBuilder options;
++  GVariantBuilder discarded;
++  GVariant *reply;
++  GVariant *registration;
++  GVariantIter *discard_iter = NULL;
++  char *token, *path;
++  guint32 reason;
++
++  if (!gdk_display_should_use_portal (impl->display, PORTAL_SAVE_RESTORE_INTERFACE, 1))
++    return FALSE;
++
++  path = gtk_get_portal_session_path (dbus->session, &token);
++  g_free (path);
++
++  /* Before registering, so that no signal is missed */
++  dbus->save_restore_handler =
++    g_dbus_connection_signal_subscribe (dbus->session,
++                                        PORTAL_BUS_NAME,
++                                        PORTAL_SAVE_RESTORE_INTERFACE,
++                                        NULL,
++                                        PORTAL_OBJECT_PATH,
++                                        NULL,
++                                        G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE,
++                                        save_restore_signal,
++                                        dbus,
++                                        NULL);
++
++  g_variant_builder_init (&options, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&options, "{sv}", "session_handle_token",
++                         g_variant_new_string (token));
++  g_free (token);
++
++  reply = g_dbus_connection_call_sync (dbus->session,
++                                       PORTAL_BUS_NAME,
++                                       PORTAL_OBJECT_PATH,
++                                       PORTAL_SAVE_RESTORE_INTERFACE,
++                                       "Register",
++                                       g_variant_new ("(a{sv})", &options),
++                                       G_VARIANT_TYPE ("(oa{sv})"),
++                                       G_DBUS_CALL_FLAGS_NONE,
++                                       -1,
++                                       NULL,
++                                       &error);
++  if (!reply)
++    {
++      GTK_DEBUG (SESSION, "Failed to register with the save/restore portal: %s", error->message);
++      g_clear_error (&error);
++      close_portal_registration (dbus);
++      return FALSE;
++    }
++
++  g_variant_get (reply, "(o@a{sv})", &dbus->save_restore_path, &registration);
++  g_variant_unref (reply);
++
++  if (!g_variant_lookup (registration, "instance-id", "s", &dbus->instance_id) ||
++      !g_variant_lookup (registration, "restore-reason", "u", &reason) ||
++      reason > GTK_RESTORE_REASON_RESTORE ||
++      strchr (dbus->instance_id, G_DIR_SEPARATOR))
++    {
++      g_warning ("The save/restore portal sent an invalid registration");
++      g_variant_unref (registration);
++      g_clear_pointer (&dbus->instance_id, g_free);
++      close_portal_registration (dbus);
++      return FALSE;
++    }
++
++  dbus->reason = reason;
++  g_variant_lookup (registration, "discard-instance-ids", "as", &discard_iter);
++  g_variant_unref (registration);
++
++  GTK_DEBUG (SESSION, "Registered with the portal, reason %u instance-id %s",
++             reason, dbus->instance_id);
++
++  if (discard_iter)
++    {
++      g_variant_builder_init (&discarded, G_VARIANT_TYPE ("as"));
++      if (discard_instances (impl, discard_iter, &discarded))
++        g_dbus_connection_call (dbus->session,
++                                PORTAL_BUS_NAME,
++                                PORTAL_OBJECT_PATH,
++                                PORTAL_SAVE_RESTORE_INTERFACE,
++                                "DiscardedInstanceIds",
++                                g_variant_new ("(oas)", dbus->save_restore_path, &discarded),
++                                NULL, G_DBUS_CALL_FLAGS_NONE,
++                                -1, NULL, NULL, NULL);
++      else
++        g_variant_builder_clear (&discarded);
++      g_variant_iter_free (discard_iter);
++    }
++
++  return TRUE;
++}
++
+ static gboolean
+ request_restore (GtkApplicationImplDBus *dbus)
+ {
+@@ -312,9 +518,8 @@ request_restore (GtkApplicationImplDBus *dbus)
+   GError *error = NULL;
+   GVariant *reply;
+   GVariantIter *discard_iter;
+-  gboolean discarded_any = FALSE;
++  gboolean discarded_any;
+   GVariantBuilder discarded;
+-  const char *discard = NULL;
+ 
+   app_id = g_application_get_application_id (G_APPLICATION (dbus->impl.application));
+ 
+@@ -351,26 +556,7 @@ request_restore (GtkApplicationImplDBus *dbus)
+   g_variant_builder_init (&discarded, G_VARIANT_TYPE ("(sas)"));
+   g_variant_builder_add (&discarded, "s", app_id);
+   g_variant_builder_open (&discarded, G_VARIANT_TYPE ("as"));
+-  while (g_variant_iter_loop (discard_iter, "s", &discard))
+-    {
+-      char *path;
+-
+-      GTK_DEBUG (SESSION, "Cleaning up instance id: %s", discard);
+-
+-      path = get_state_file (impl, discard);
+-      remove_bulk_state (impl, discard);
+-
+-      if (g_remove (path) < 0 && errno != ENOENT)
+-        {
+-          g_warning ("Failed to remove discarded state file '%s': %m", path);
+-          g_free (path);
+-          continue;
+-        }
+-
+-      g_free (path);
+-      discarded_any = TRUE;
+-      g_variant_builder_add (&discarded, "s", discard);
+-    }
++  discarded_any = discard_instances (impl, discard_iter, &discarded);
+   g_variant_builder_close (&discarded);
+   g_variant_iter_free (discard_iter);
+ 
+@@ -410,9 +596,31 @@ drop_restore_request (GtkApplicationImplDBus *dbus)
+                           NULL, G_DBUS_CALL_FLAGS_NONE,
+                           -1, NULL, NULL, NULL);
+ 
++  dbus->save_restore_registered = FALSE;
++}
++
++static void
++register_restore (GtkApplicationImplDBus *dbus)
++{
++  if (dbus->save_restore_registered || dbus->save_restore_path)
++    return;
++
++  if (!register_with_portal (dbus))
++    request_restore (dbus);
++}
++
++static void
++unregister_restore (GtkApplicationImplDBus *dbus)
++{
++  if (!dbus->save_restore_registered && !dbus->save_restore_path)
++    return;
++
++  if (dbus->save_restore_registered)
++    drop_restore_request (dbus);
++  close_portal_registration (dbus);
++
+   dbus->reason = GTK_RESTORE_REASON_LAUNCH;
+   g_clear_pointer (&dbus->instance_id, g_free);
+-  dbus->save_restore_registered = FALSE;
+ }
+ 
+ static void
+@@ -433,11 +641,9 @@ gtk_application_impl_dbus_startup (GtkApplicationImpl *impl,
+   if (!dbus->session)
+     return;
+ 
+-  if (!support_save || !request_restore (dbus))
+-    {
+-      dbus->reason = GTK_RESTORE_REASON_LAUNCH;
+-      dbus->instance_id = NULL;
+-    }
++  dbus->reason = GTK_RESTORE_REASON_LAUNCH;
++  if (support_save)
++    register_restore (dbus);
+   debug_override_restore_reason (&dbus->reason);
+ 
+   dbus->application_id = g_application_get_application_id (G_APPLICATION (impl->application));
+@@ -497,8 +703,7 @@ gtk_application_impl_dbus_shutdown (GtkApplicationImpl *impl)
+   GtkApplicationImplDBus *dbus = (GtkApplicationImplDBus *) impl;
+   g_cancellable_cancel (dbus->cancellable);
+ 
+-  if (dbus->save_restore_registered)
+-    drop_restore_request (dbus);
++  unregister_restore (dbus);
+ }
+ 
+ GQuark gtk_application_impl_dbus_export_id_quark (void);
+@@ -794,16 +999,14 @@ gtk_application_impl_dbus_forget_state (GtkApplicationImpl *impl)
+   g_free (file);
+   remove_bulk_state (impl, NULL);
+ 
+-  if (dbus->save_restore_registered)
+-    drop_restore_request (dbus);
++  unregister_restore (dbus);
+ }
+ 
+ static void
+ gtk_application_impl_dbus_unforget_state (GtkApplicationImpl *impl)
+ {
+   GtkApplicationImplDBus *dbus = (GtkApplicationImplDBus *) impl;
+-  if (!dbus->save_restore_registered)
+-    request_restore (dbus);
++  register_restore (dbus);
+ }
+ 
+ static GVariant *
+@@ -868,6 +1071,7 @@ gtk_application_impl_dbus_finalize (GObject *object)
+     g_dbus_connection_signal_unsubscribe (dbus->session,
+                                           dbus->state_changed_handler);
+ 
++  close_portal_registration (dbus);
+   g_clear_object (&dbus->inhibit_proxy);
+   g_slist_free_full (dbus->inhibit_handles, inhibit_handle_free);
+   g_free (dbus->app_menu_path);
+diff --git a/gtk/gtkapplicationprivate.h b/gtk/gtkapplicationprivate.h
+index 06f68f329d..fdbfe6b18b 100644
+--- a/gtk/gtkapplicationprivate.h
++++ b/gtk/gtkapplicationprivate.h
+@@ -164,7 +164,9 @@ typedef struct
+   char            *session_path;
+   guint            session_state;
+ 
+-  gboolean         save_restore_registered;
++  gboolean         save_restore_registered;  /* with gnome-session */
++  char            *save_restore_path;        /* the portal session */
++  guint            save_restore_handler;
+   char            *instance_id;
+   GtkRestoreReason reason;
+ } GtkApplicationImplDBus;
+diff --git a/gtk/gtkprivate.h b/gtk/gtkprivate.h
+index 7af5d3de6d..00a3c850cd 100644
+--- a/gtk/gtkprivate.h
++++ b/gtk/gtkprivate.h
+@@ -118,6 +118,7 @@ guint gtk_get_portal_interface_version (GDBusConnection *connection,
+ #define PORTAL_PRINT_INTERFACE "org.freedesktop.portal.Print"
+ #define PORTAL_SCREENSHOT_INTERFACE "org.freedesktop.portal.Screenshot"
+ #define PORTAL_INHIBIT_INTERFACE "org.freedesktop.portal.Inhibit"
++#define PORTAL_SAVE_RESTORE_INTERFACE "org.freedesktop.portal.SaveRestore"
+ #define PORTAL_OPENURI_INTERFACE "org.freedesktop.portal.OpenURI"
+ 
+ void            gtk_set_display_debug_flags        (GdkDisplay    *display,
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index 0fb81343ac..e93716fcfe 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -117,6 +117,7 @@ endif
+ # Tests that test private apis and therefore are linked against libgtk-4.a
+ internal_tests = [
+   { 'name': 'restorable' },
++  { 'name': 'portalrestore' },
+   {
+     'name': 'composetable',
+     'libs': [
+diff --git a/testsuite/gtk/portalrestore.c b/testsuite/gtk/portalrestore.c
+new file mode 100644
+index 0000000000..01c97fe243
+--- /dev/null
++++ b/testsuite/gtk/portalrestore.c
+@@ -0,0 +1,314 @@
++/* GtkApplication against a fake org.freedesktop.portal.SaveRestore */
++#include <gtk/gtk.h>
++#include <glib/gstdio.h>
++
++#include "gdk/gdkdebugprivate.h"
++
++#define APP_ID "org.gtk.Test.PortalRestore"
++#define SESSION_PATH "/org/freedesktop/portal/desktop/session/test/registration"
++
++static const char introspection[] =
++  "<node>"
++  " <interface name='org.freedesktop.portal.SaveRestore'>"
++  "  <method name='Register'>"
++  "   <arg type='a{sv}' direction='in'/>"
++  "   <arg type='o' direction='out'/>"
++  "   <arg type='a{sv}' direction='out'/>"
++  "  </method>"
++  "  <method name='DiscardedInstanceIds'>"
++  "   <arg type='o' direction='in'/><arg type='as' direction='in'/>"
++  "  </method>"
++  "  <method name='SaveHintResponse'><arg type='o' direction='in'/></method>"
++  " </interface>"
++  " <interface name='org.freedesktop.portal.Inhibit'>"
++  "  <method name='CreateMonitor'>"
++  "   <arg type='s' direction='in'/><arg type='a{sv}' direction='in'/>"
++  "   <arg type='o' direction='out'/>"
++  "  </method>"
++  " </interface>"
++  " <interface name='org.freedesktop.portal.Session'>"
++  "  <method name='Close'/>"
++  " </interface>"
++  "</node>";
++
++/* The fake portal lives in a thread, as registration is synchronous */
++static GMutex lock;
++static GCond cond;
++static GDBusConnection *portal;
++static gboolean portal_ready;
++static GString *calls;
++static char *client;
++static guint32 reason;
++
++static void
++method_call (GDBusConnection       *connection,
++             const char            *sender,
++             const char            *object_path,
++             const char            *interface_name,
++             const char            *method_name,
++             GVariant              *parameters,
++             GDBusMethodInvocation *invocation,
++             gpointer               data)
++{
++  GVariant *reply = NULL;
++  char *printed = g_variant_print (parameters, FALSE);
++
++  g_mutex_lock (&lock);
++
++  if (g_str_equal (method_name, "Register"))
++    {
++      GVariantBuilder builder;
++      const char *discard[] = { "old", "../escape", NULL };
++
++      g_free (client);
++      client = g_strdup (sender);
++      g_variant_builder_init (&builder, G_VARIANT_TYPE_VARDICT);
++      g_variant_builder_add (&builder, "{sv}", "instance-id", g_variant_new_string ("one"));
++      g_variant_builder_add (&builder, "{sv}", "restore-reason", g_variant_new_uint32 (reason));
++      g_variant_builder_add (&builder, "{sv}", "discard-instance-ids",
++                             g_variant_new_strv (discard, -1));
++      reply = g_variant_new ("(oa{sv})", SESSION_PATH, &builder);
++      g_string_append (calls, "Register;");
++      g_dbus_method_invocation_return_value (invocation, reply);
++    }
++  else if (g_str_equal (method_name, "CreateMonitor"))
++    g_dbus_method_invocation_return_value (invocation, g_variant_new ("(o)", SESSION_PATH "/monitor"));
++  else
++    {
++      /* Only the registration is of interest, not the inhibit monitor */
++      if (!g_str_equal (method_name, "Close") || g_str_equal (object_path, SESSION_PATH))
++        g_string_append_printf (calls, "%s%s;", method_name, printed);
++      g_dbus_method_invocation_return_value (invocation, NULL);
++    }
++
++  g_mutex_unlock (&lock);
++  g_free (printed);
++}
++
++static gpointer
++portal_thread (gpointer data)
++{
++  const GDBusInterfaceVTable vtable = { method_call, NULL, NULL };
++  GMainContext *context = g_main_context_new ();
++  GError *error = NULL;
++  GDBusNodeInfo *info;
++  GVariant *reply;
++
++  g_main_context_push_thread_default (context);
++
++  portal = g_dbus_connection_new_for_address_sync (g_getenv ("DBUS_SESSION_BUS_ADDRESS"),
++                                                   G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
++                                                   G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
++                                                   NULL, NULL, &error);
++  g_assert_no_error (error);
++
++  info = g_dbus_node_info_new_for_xml (introspection, &error);
++  g_assert_no_error (error);
++  for (int i = 0; i < 2; i++)
++    g_dbus_connection_register_object (portal, "/org/freedesktop/portal/desktop",
++                                       info->interfaces[i], &vtable, NULL, NULL, NULL);
++  g_dbus_connection_register_object (portal, SESSION_PATH,
++                                     info->interfaces[2], &vtable, NULL, NULL, NULL);
++  g_dbus_connection_register_object (portal, SESSION_PATH "/monitor",
++                                     info->interfaces[2], &vtable, NULL, NULL, NULL);
++
++  reply = g_dbus_connection_call_sync (portal, "org.freedesktop.DBus", "/org/freedesktop/DBus",
++                                       "org.freedesktop.DBus", "RequestName",
++                                       g_variant_new ("(su)", "org.freedesktop.portal.Desktop", 0),
++                                       NULL, 0, -1, NULL, &error);
++  g_assert_no_error (error);
++  g_variant_unref (reply);
++
++  g_mutex_lock (&lock);
++  portal_ready = TRUE;
++  g_cond_signal (&cond);
++  g_mutex_unlock (&lock);
++
++  while (TRUE)
++    g_main_context_iteration (context, TRUE);
++
++  return NULL;
++}
++
++static void
++emit (const char *signal_name)
++{
++  g_mutex_lock (&lock);
++  g_dbus_connection_emit_signal (portal, client, "/org/freedesktop/portal/desktop",
++                                 "org.freedesktop.portal.SaveRestore", signal_name,
++                                 g_variant_new ("(o)", SESSION_PATH), NULL);
++  g_mutex_unlock (&lock);
++}
++
++static gboolean
++called (const char *what)
++{
++  gboolean found;
++
++  g_mutex_lock (&lock);
++  found = strstr (calls->str, what) != NULL;
++  g_mutex_unlock (&lock);
++
++  return found;
++}
++
++static void
++wait_for (const char *what)
++{
++  gint64 end = g_get_monotonic_time () + 5 * G_USEC_PER_SEC;
++
++  while (!called (what))
++    {
++      if (g_get_monotonic_time () >= end)
++        g_error ("Waited for %s, the portal saw: %s", what, calls->str);
++      g_main_context_iteration (NULL, FALSE);
++    }
++}
++
++static char *
++state_file (const char *instance,
++            const char *suffix)
++{
++  return g_strconcat (g_get_user_state_dir (), "/" APP_ID "@", instance, suffix, NULL);
++}
++
++static gboolean quit_hint;
++
++static gboolean
++script (gpointer data)
++{
++  GtkApplication *app = data;
++  char *saved = state_file ("one", ".state");
++
++  if (quit_hint)
++    {
++      emit ("Quit");
++      /* The signal quits the application; nothing else does */
++    }
++  else
++    {
++      wait_for ("DiscardedInstanceIds('" SESSION_PATH "', ['old']);");
++      g_remove (saved);
++      emit ("SaveHint");
++      wait_for ("SaveHintResponse");
++      g_assert_true (g_file_test (saved, G_FILE_TEST_EXISTS));
++      g_application_quit (G_APPLICATION (app));
++    }
++
++  g_application_release (G_APPLICATION (app));
++  g_free (saved);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++restore_window (GtkApplication    *app,
++                GtkRestoreContext *context)
++{
++  g_assert_cmpint (gtk_restore_context_get_reason (context), ==, reason);
++}
++
++static void
++activate (GtkApplication *app)
++{
++}
++
++static void
++run_app (guint32 restore_reason)
++{
++  GtkApplication *app;
++
++  reason = restore_reason;
++  g_string_truncate (calls, 0);
++  app = g_object_new (GTK_TYPE_APPLICATION,
++                      "application-id", APP_ID,
++                      "flags", G_APPLICATION_NON_UNIQUE,
++                      "support-save", TRUE,
++                      "autosave-interval", 0,
++                      NULL);
++  g_signal_connect (app, "activate", G_CALLBACK (activate), NULL);
++  g_signal_connect (app, "restore-window", G_CALLBACK (restore_window), NULL);
++  g_application_hold (G_APPLICATION (app));
++  g_idle_add (script, app);
++  g_assert_cmpint (g_application_run (G_APPLICATION (app), 0, NULL), ==, 0);
++  /* Shutting down closes the registration */
++  wait_for ("Close()");
++  g_object_unref (app);
++}
++
++static void
++test_save_hint (void)
++{
++  char *old = state_file ("old", ".state");
++  char *bulk = state_file ("old", ".bulk");
++  char *file = g_build_filename (bulk, "blob", NULL);
++
++  g_mkdir_with_parents (bulk, 0700);
++  g_assert_true (g_file_set_contents (old, "x", -1, NULL));
++  g_assert_true (g_file_set_contents (file, "x", -1, NULL));
++
++  quit_hint = FALSE;
++  run_app (GTK_RESTORE_REASON_RESTORE);
++
++  g_assert_false (g_file_test (old, G_FILE_TEST_EXISTS));
++  g_assert_false (g_file_test (bulk, G_FILE_TEST_EXISTS));
++
++  g_free (file);
++  g_free (bulk);
++  g_free (old);
++}
++
++static void
++test_quit (void)
++{
++  char *saved = state_file ("one", ".state");
++
++  g_remove (saved);
++  quit_hint = TRUE;
++  run_app (GTK_RESTORE_REASON_RECOVER);
++  g_assert_true (g_file_test (saved, G_FILE_TEST_EXISTS));
++  g_free (saved);
++}
++
++int
++main (int argc, char **argv)
++{
++  GTestDBus *bus;
++  int result;
++  char *state_home;
++  char *runtime_dir;
++
++  /* Not G_TEST_OPTION_ISOLATE_DIRS: that would hide the Wayland socket */
++  state_home = g_dir_make_tmp ("portalrestore-XXXXXX", NULL);
++  g_setenv ("XDG_STATE_HOME", state_home, TRUE);
++  g_test_init (&argc, &argv, NULL);
++
++  bus = g_test_dbus_new (G_TEST_DBUS_NONE);
++  /* This takes XDG_RUNTIME_DIR and with it the Wayland socket away */
++  runtime_dir = g_strdup (g_getenv ("XDG_RUNTIME_DIR"));
++  g_test_dbus_up (bus);
++  if (runtime_dir)
++    g_setenv ("XDG_RUNTIME_DIR", runtime_dir, TRUE);
++  gtk_init ();
++
++  calls = g_string_new (NULL);
++  g_thread_unref (g_thread_new ("portal", portal_thread, NULL));
++  g_mutex_lock (&lock);
++  while (!portal_ready)
++    g_cond_wait (&cond, &lock);
++  g_mutex_unlock (&lock);
++
++  /* The test environment sets no-portals */
++  gdk_display_set_debug_flags (gdk_display_get_default (),
++                               (gdk_display_get_debug_flags (gdk_display_get_default ()) &
++                                ~GDK_DEBUG_NO_PORTALS) |
++                               GDK_DEBUG_PORTALS);
++
++  g_test_add_func ("/portalrestore/save-hint", test_save_hint);
++  g_test_add_func ("/portalrestore/quit", test_quit);
++
++  result = g_test_run ();
++  /* No g_test_dbus_down(): it waits for every connection to be dropped */
++  g_test_dbus_stop (bus);
++
++  return result;
++}
+-- 
+2.56.1
+

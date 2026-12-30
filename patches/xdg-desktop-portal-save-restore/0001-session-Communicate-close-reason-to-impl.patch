@@ -1,0 +1,346 @@
+From bfe8f51768dcfaf10b2652d5b4f736468f7139d5 Mon Sep 17 00:00:00 2001
+From: Adrian Vovk <adrianvovk@gmail.com>
+Date: Mon, 22 Sep 2025 18:27:28 -0400
+Subject: [PATCH 1/3] session: Communicate close reason to impl
+
+This lets the impl differentiate between a session that's closing
+because the app voluntarily called `Close()`, or because the app
+disconnected from the bus / some other reason.
+
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ data/org.freedesktop.impl.portal.Session.xml | 28 +++++++++++++++++-
+ src/global-shortcuts.c                       |  2 +-
+ src/inhibit.c                                |  2 +-
+ src/input-capture.c                          | 12 ++++----
+ src/location.c                               |  4 +--
+ src/remote-desktop.c                         |  6 ++--
+ src/screen-cast.c                            |  6 ++--
+ src/usb.c                                    |  2 +-
+ src/xdp-session.c                            | 31 ++++++++++++++++----
+ src/xdp-session.h                            |  3 +-
+ 10 files changed, 71 insertions(+), 25 deletions(-)
+
+diff --git a/data/org.freedesktop.impl.portal.Session.xml b/data/org.freedesktop.impl.portal.Session.xml
+index da74658..38aa8e6 100644
+--- a/data/org.freedesktop.impl.portal.Session.xml
++++ b/data/org.freedesktop.impl.portal.Session.xml
+@@ -31,7 +31,9 @@
+       object, which will stay alive for the duration of the session.
+ 
+       The portal can abort the interaction by calling
+-      org.freedesktop.impl.portal.Session.Close() on the Session object.
++      org.freedesktop.impl.portal.Session.Close2() on the Session object.
++
++      This documentation describes version 2 of this interface.
+   -->
+   <interface name="org.freedesktop.impl.portal.Session">
+ 
+@@ -39,10 +41,33 @@
+         Close:
+ 
+         Close the session.
++
++        This method is deprecated since version 2 of this interface and will no
++        longer by called by xdg-desktop-portal.
+     -->
+     <method name="Close">
+     </method>
+ 
++    <!--
++        Close2:
++        @options: Vardict with optional further information
++
++        Close the session.
++
++        Supported keys in the @options vardict include:
++
++        * ``voluntary`` (``b``)
++
++          A boolean that indicates whether the app voluntarily called Close on
++          the session. If false, the session was closed by the portal.
++
++        Since version 2.
++    -->
++    <method name="Close2">
++      <annotation name="org.qtproject.QtDBus.QtTypeName.In0" value="QVariantMap"/>
++      <arg type="a{sv}" name="options" direction="in"/>
++    </method>
++
+     <!--
+         Closed:
+ 
+@@ -50,6 +75,7 @@
+     -->
+     <signal name="Closed">
+     </signal>
++
+     <property name="version" type="u" access="read"/>
+   </interface>
+ </node>
+diff --git a/src/global-shortcuts.c b/src/global-shortcuts.c
+index 3eb1802..4d80c7c 100644
+--- a/src/global-shortcuts.c
++++ b/src/global-shortcuts.c
+@@ -226,7 +226,7 @@ out:
+     }
+ 
+   if (should_close_session)
+-    xdp_session_close (session, FALSE);
++    xdp_session_close (session, FALSE, FALSE);
+ }
+ 
+ static XdpOptionKey global_shortcuts_create_session_options[] = {
+diff --git a/src/inhibit.c b/src/inhibit.c
+index 3831776..222c73a 100644
+--- a/src/inhibit.c
++++ b/src/inhibit.c
+@@ -412,7 +412,7 @@ out:
+     }
+ 
+   if (should_close_session)
+-    xdp_session_close (session, FALSE);
++    xdp_session_close (session, FALSE, FALSE);
+ }
+ 
+ static gboolean
+diff --git a/src/input-capture.c b/src/input-capture.c
+index ab64504..45f8017 100644
+--- a/src/input-capture.c
++++ b/src/input-capture.c
+@@ -342,7 +342,7 @@ handle_create_session (XdpDbusInputCapture   *object,
+                                                                   NULL,
+                                                                   &error))
+         {
+-          xdp_session_close (session, FALSE);
++          xdp_session_close (session, FALSE, FALSE);
+           g_dbus_method_invocation_return_gerror (invocation, error);
+           return G_DBUS_METHOD_INVOCATION_HANDLED;
+         }
+@@ -418,14 +418,14 @@ handle_create_session2 (XdpDbusInputCapture   *object,
+                                                               NULL,
+                                                               &error))
+     {
+-      xdp_session_close (session, FALSE);
++      xdp_session_close (session, FALSE, FALSE);
+       g_dbus_method_invocation_return_gerror (invocation, error);
+       return G_DBUS_METHOD_INVOCATION_HANDLED;
+     }
+ 
+   if (!xdp_session_export (session, &error))
+     {
+-      xdp_session_close (session, FALSE);
++      xdp_session_close (session, FALSE, FALSE);
+       g_dbus_method_invocation_return_gerror (invocation, error);
+       return G_DBUS_METHOD_INVOCATION_HANDLED;
+     }
+@@ -563,7 +563,7 @@ out:
+     }
+ 
+   if (should_close_session)
+-    xdp_session_close (session, FALSE);
++    xdp_session_close (session, FALSE, FALSE);
+ }
+ 
+ static gboolean
+@@ -786,7 +786,7 @@ get_zones_done (GObject      *source_object,
+ 
+   if (should_close_session)
+     {
+-      xdp_session_close (session, TRUE);
++      xdp_session_close (session, TRUE, FALSE);
+     }
+ }
+ 
+@@ -946,7 +946,7 @@ set_pointer_barriers_done (GObject      *source_object,
+     }
+ 
+   if (should_close_session)
+-    xdp_session_close (session, TRUE);
++    xdp_session_close (session, TRUE, FALSE);
+ }
+ 
+ static XdpOptionKey input_capture_set_pointer_barriers_options[] = {
+diff --git a/src/location.c b/src/location.c
+index be8d480..dcd89ae 100644
+--- a/src/location.c
++++ b/src/location.c
+@@ -488,7 +488,7 @@ handle_create_session (XdpDbusLocation *object,
+   if (!xdp_session_export (session, &error))
+     {
+        g_warning ("Failed to export session: %s", error->message);
+-       xdp_session_close (session, FALSE);
++       xdp_session_close (session, FALSE, FALSE);
+     }
+   else
+     {
+@@ -644,7 +644,7 @@ out:
+   if (response != 0)
+     {
+        g_debug ("closing session");
+-       xdp_session_close (session, FALSE);
++       xdp_session_close (session, FALSE, FALSE);
+     }
+ }
+ 
+diff --git a/src/remote-desktop.c b/src/remote-desktop.c
+index cea512c..8be6499 100644
+--- a/src/remote-desktop.c
++++ b/src/remote-desktop.c
+@@ -351,7 +351,7 @@ out:
+     }
+ 
+   if (should_close_session)
+-    xdp_session_close (session, FALSE);
++    xdp_session_close (session, FALSE, FALSE);
+ }
+ 
+ static gboolean
+@@ -463,7 +463,7 @@ select_devices_done (GObject *source_object,
+ 
+   if (should_close_session)
+     {
+-      xdp_session_close (session, TRUE);
++      xdp_session_close (session, TRUE, FALSE);
+     }
+   else if (!session->closed)
+     {
+@@ -739,7 +739,7 @@ start_done (GObject *source_object,
+ 
+   if (should_close_session)
+     {
+-      xdp_session_close (session, TRUE);
++      xdp_session_close (session, TRUE, FALSE);
+     }
+   else if (!session->closed)
+     {
+diff --git a/src/screen-cast.c b/src/screen-cast.c
+index 1037137..10e3820 100644
+--- a/src/screen-cast.c
++++ b/src/screen-cast.c
+@@ -272,7 +272,7 @@ out:
+     }
+ 
+   if (should_close_session)
+-    xdp_session_close (session, FALSE);
++    xdp_session_close (session, FALSE, FALSE);
+ }
+ 
+ static gboolean
+@@ -385,7 +385,7 @@ select_sources_done (GObject *source_object,
+ 
+   if (should_close_session)
+     {
+-      xdp_session_close (session, TRUE);
++      xdp_session_close (session, TRUE, FALSE);
+     }
+   else if (!session->closed)
+     {
+@@ -885,7 +885,7 @@ start_done (GObject *source_object,
+ 
+   if (should_close_session)
+     {
+-      xdp_session_close (session, TRUE);
++      xdp_session_close (session, TRUE, FALSE);
+     }
+   else if (!session->closed)
+     {
+diff --git a/src/usb.c b/src/usb.c
+index 4b8255d..3df4980 100644
+--- a/src/usb.c
++++ b/src/usb.c
+@@ -836,7 +836,7 @@ handle_create_session (XdpDbusUsb            *object,
+   if (!xdp_session_export (session, &error))
+     {
+       g_dbus_method_invocation_return_gerror (invocation, error);
+-      xdp_session_close (session, FALSE);
++      xdp_session_close (session, FALSE, FALSE);
+       return G_DBUS_METHOD_INVOCATION_HANDLED;
+     }
+ 
+diff --git a/src/xdp-session.c b/src/xdp-session.c
+index 5489c37..79528fa 100644
+--- a/src/xdp-session.c
++++ b/src/xdp-session.c
+@@ -169,7 +169,8 @@ xdp_session_unregister (XdpSession *session)
+ 
+ void
+ xdp_session_close (XdpSession *session,
+-                   gboolean    notify_closed)
++                   gboolean    notify_closed,
++                   gboolean    voluntary)
+ {
+   if (session->closed)
+     return;
+@@ -198,10 +199,28 @@ xdp_session_close (XdpSession *session,
+ 
+   if (session->impl_session)
+     {
++      gboolean success;
+       g_autoptr(GError) error = NULL;
+ 
+-      if (!xdp_dbus_impl_session_call_close_sync (session->impl_session,
+-                                                  NULL, &error))
++      if (xdp_dbus_impl_session_get_version (session->impl_session) >= 2)
++        {
++          g_auto(GVariantBuilder) options_builder =
++            G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE_VARDICT);
++
++          g_variant_builder_add (&options_builder, "{sv}", "voluntary",
++                                 g_variant_new_boolean (voluntary));
++
++          success = xdp_dbus_impl_session_call_close2_sync (session->impl_session,
++                                                            g_variant_builder_end (&options_builder),
++                                                            NULL, &error);
++        }
++      else
++        {
++          success = xdp_dbus_impl_session_call_close_sync (session->impl_session,
++                                                           NULL, &error);
++        }
++
++      if (!success)
+         g_warning ("Failed to close session implementation: %s",
+                    error->message);
+ 
+@@ -222,7 +241,7 @@ handle_close (XdpDbusSession *object,
+ 
+   SESSION_AUTOLOCK_UNREF (g_object_ref (session));
+ 
+-  xdp_session_close (session, FALSE);
++  xdp_session_close (session, FALSE, TRUE);
+ 
+   xdp_dbus_session_complete_close (object, invocation);
+ 
+@@ -243,7 +262,7 @@ on_closed (XdpDbusImplSession *object, GObject *data)
+   SESSION_AUTOLOCK_UNREF (g_object_ref (session));
+ 
+   g_clear_object (&session->impl_session);
+-  xdp_session_close (session, TRUE);
++  xdp_session_close (session, TRUE, FALSE);
+ }
+ 
+ static gboolean
+@@ -278,7 +297,7 @@ on_peer_disconnect (XdpContext *context,
+   if (g_strcmp0 (session->sender, peer) != 0)
+     return;
+ 
+-  xdp_session_close (session, FALSE);
++  xdp_session_close (session, FALSE, FALSE);
+ }
+ 
+ static gboolean
+diff --git a/src/xdp-session.h b/src/xdp-session.h
+index 2e482a3..6c66b86 100644
+--- a/src/xdp-session.h
++++ b/src/xdp-session.h
+@@ -98,4 +98,5 @@ gboolean xdp_session_export (XdpSession  *session,
+                              GError     **error);
+ 
+ void xdp_session_close (XdpSession *session,
+-                        gboolean    notify_close);
++                        gboolean    notify_close,
++                        gboolean    voluntary);
+-- 
+2.56.1
+

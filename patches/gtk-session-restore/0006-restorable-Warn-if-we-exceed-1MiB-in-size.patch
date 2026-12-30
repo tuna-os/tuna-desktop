@@ -1,0 +1,75 @@
+From cc3fe8269c9a7f576748b373c3ea63029976fd19 Mon Sep 17 00:00:00 2001
+From: Adrian Vovk <adrianvovk@gmail.com>
+Date: Fri, 10 Jul 2026 19:20:40 -0400
+Subject: [PATCH 06/12] restorable: Warn if we exceed 1MiB in size
+
+Apps shouldn't be shoveling megabytes of data into their state trees.
+Such large state trees are a symptom that apps may need to use the bulk
+state directory.
+
+We can always revisit this limit if it ends up being too low
+
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ gtk/gtkrestorable.c        | 16 ++++++++++++++++
+ gtk/gtkrestorableprivate.h | 10 ++++++++++
+ 2 files changed, 26 insertions(+)
+
+diff --git a/gtk/gtkrestorable.c b/gtk/gtkrestorable.c
+index ac1a1837a1..36649bec35 100644
+--- a/gtk/gtkrestorable.c
++++ b/gtk/gtkrestorable.c
+@@ -246,6 +246,7 @@ gtk_save_context_serialize (GtkSaveContext *self)
+ {
+   GVariantBuilder builder;
+   GVariant *variant;
++  gsize size;
+ 
+   g_return_val_if_fail (self, NULL);
+ 
+@@ -253,6 +254,21 @@ gtk_save_context_serialize (GtkSaveContext *self)
+   fill_builder_recursive (self, &builder);
+   variant = g_variant_builder_end (&builder);
+   g_variant_ref_sink (variant);
++
++  size = g_variant_get_size (variant);
++  if (size > GTK_SAVE_CONTEXT_MAX_SIZE)
++    {
++      char *fmt_size, *fmt_max;
++      fmt_size = g_format_size_full (size, G_FORMAT_SIZE_IEC_UNITS);
++      fmt_max = g_format_size_full (GTK_SAVE_CONTEXT_MAX_SIZE,
++                                    G_FORMAT_SIZE_IEC_UNITS);
++      g_warning ("GtkSaveContext exceeded maximum size: %s (max: %s). "
++                 "Make sure you're not storing bulk state in the state tree!",
++                 fmt_size, fmt_max);
++      g_free (fmt_size);
++      g_free (fmt_max);
++    }
++
+   return variant;
+ }
+ 
+diff --git a/gtk/gtkrestorableprivate.h b/gtk/gtkrestorableprivate.h
+index 923901d98d..09c27f16ce 100644
+--- a/gtk/gtkrestorableprivate.h
++++ b/gtk/gtkrestorableprivate.h
+@@ -21,6 +21,16 @@
+ 
+ G_BEGIN_DECLS
+ 
++/* This is a soft size limit of an entire serialized state tree. If exceeded,
++ * we'll warn about it but still allow it. Ideally, apps shouldn't be shoving
++ * too much state into their state trees, and should use bulk state directories
++ * for large bits of data.
++ *
++ * For reference: macOS and iOS don't seem to have a hard limit, but Android
++ * has a hard maximum of 1 MiB.
++ * */
++#define GTK_SAVE_CONTEXT_MAX_SIZE (1 * 1024 * 1024)
++
+ GtkSaveContext *gtk_save_context_new_root (GFile *bulk_dir);
+ 
+ GVariant *gtk_save_context_serialize (GtkSaveContext *self);
+-- 
+2.56.1
+

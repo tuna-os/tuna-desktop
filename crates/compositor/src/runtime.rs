@@ -4565,6 +4565,7 @@ impl Runtime {
                     "input_rect": surface.and_then(|(_, input)| input),
                     "id": w.id,
                     "app_id": app_of(w.id),
+                    "title": model.window(w.id).map(|w| w.title.clone()),
                     "introspect_eligible": self.manager.is_introspect_eligible(w.id),
                     "x11_window_id": self.manager.x11_window_id(w.id),
                     // `_NET_WM_ICON_GEOMETRY`, the X11 client's minimize target.

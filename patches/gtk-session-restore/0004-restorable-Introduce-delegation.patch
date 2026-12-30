@@ -1,0 +1,167 @@
+From 2043bd40eb37ce7d4884f09a57fae1f3544af830 Mon Sep 17 00:00:00 2001
+From: Adrian Vovk <adrianvovk@gmail.com>
+Date: Thu, 2 Jul 2026 18:33:57 -0400
+Subject: [PATCH 04/12] restorable: Introduce delegation
+
+A very common way to implement a GtkRestorable will be to use a
+GtkStateNode. For convenience, we introduce a trivial way for types to
+delegate their implementations of GtkRestorable to their GtkStateNode.
+
+This was inspired by GtkEditable
+
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ gtk/gtkrestorable.c | 70 ++++++++++++++++++++++++++++++++++++++++-----
+ gtk/gtkrestorable.h |  2 ++
+ gtk/gtkstatenode.c  |  5 ++++
+ 3 files changed, 70 insertions(+), 7 deletions(-)
+
+diff --git a/gtk/gtkrestorable.c b/gtk/gtkrestorable.c
+index ca70a55cb5..ac1a1837a1 100644
+--- a/gtk/gtkrestorable.c
++++ b/gtk/gtkrestorable.c
+@@ -529,6 +529,32 @@ gtk_restore_context_lookup_value (GtkRestoreContext  *self,
+  * GTK will re-collect state during the app's next save. Note that GTK may still
+  * collect the object's state even if you return `FALSE`.
+  *
++ * ## Delegation
++ *
++ * An easy way to implement `GtkRestorable` is via [class@Gtk.StateNode], which
++ * comes with the ability to bind state directly into your state tree. Rather
++ * than overriding all of the normal vfuncs for this interface, an object could
++ * instead override [vfunc@Gtk.Restorable.get_delegate] to delegate its implementation
++ * to its `GtkStateNode` (or some other `GtkRestorable`):
++ *
++ * ```c
++ * static GtkRestorable *
++ * get_restorable_delegate (GtkRestorable *restorable)
++ * {
++ *   MyObject *self = MY_OBJECT (restorable);
++ *   return GTK_RESTORABLE (self->state_node);
++ * }
++ *
++ * static void
++ * my_object_restorable_iface_init (GtkRestorableInterface *iface)
++ * {
++ *   iface->get_delegate = get_restorable_delegate;
++ * }
++ * ```
++ *
++ * Note that if you implement `get_delegate`, you should not implement any of
++ * the other vfuncs in this interface.
++ *
+  * Since: 4.24
+  */
+ 
+@@ -540,6 +566,33 @@ gtk_restorable_default_init (GtkRestorableInterface *iface)
+ {
+ }
+ 
++static GtkRestorable *
++gtk_restorable_resolve_delegate (GtkRestorable *self)
++{
++  GtkRestorableInterface *iface;
++
++  while (TRUE)
++    {
++      g_return_val_if_fail (GTK_IS_RESTORABLE (self), NULL);
++      iface = GTK_RESTORABLE_GET_IFACE (self);
++
++      if (!iface->get_delegate)
++        return self;
++
++      /* If we have a delegate, then we can't have our own impl! */
++      g_return_val_if_fail (!iface->save_state &&
++                            !iface->save_state_async &&
++                            !iface->save_state_finish &&
++                            !iface->restore_state &&
++                            !iface->restore_state_async &&
++                            !iface->restore_state_finish &&
++                            !iface->check_state_dirty,
++                            NULL);
++
++      self = iface->get_delegate (self);
++    }
++}
++
+ static void
+ restorable_save_state_cb (GObject      *source_object,
+                           GAsyncResult *result,
+@@ -579,13 +632,14 @@ gtk_restorable_save_state (GtkRestorable       *self,
+   GTask *task;
+   GtkRestorableInterface *iface;
+ 
+-  g_return_if_fail (GTK_IS_RESTORABLE (self));
+-  iface = GTK_RESTORABLE_GET_IFACE (self);
+-
+   task = g_task_new (self, cancellable, callback, user_data);
+   g_task_set_return_on_cancel (task, TRUE);
+   g_task_set_source_tag (task, gtk_restorable_save_state);
+ 
++  self = gtk_restorable_resolve_delegate (self);
++  g_return_if_fail (self);
++  iface = GTK_RESTORABLE_GET_IFACE (self);
++
+   if (iface->save_state)
+     iface->save_state (self, context);
+ 
+@@ -666,13 +720,14 @@ gtk_restorable_restore_state (GtkRestorable       *self,
+   GTask *task;
+   GtkRestorableInterface *iface;
+ 
+-  g_return_if_fail (GTK_IS_RESTORABLE (self));
+-  iface = GTK_RESTORABLE_GET_IFACE (self);
+-
+   task = g_task_new (self, cancellable, callback, user_data);
+   g_task_set_return_on_cancel (task, TRUE);
+   g_task_set_source_tag (task, gtk_restorable_restore_state);
+ 
++  self = gtk_restorable_resolve_delegate (self);
++  g_return_if_fail (self);
++  iface = GTK_RESTORABLE_GET_IFACE (self);
++
+   if (iface->restore_state)
+     iface->restore_state (self, context);
+ 
+@@ -729,7 +784,8 @@ gtk_restorable_check_state_dirty (GtkRestorable *self)
+ {
+   GtkRestorableInterface *iface;
+ 
+-  g_return_val_if_fail (GTK_IS_RESTORABLE (self), FALSE);
++  self = gtk_restorable_resolve_delegate (self);
++  g_return_val_if_fail (self, TRUE);
+   iface = GTK_RESTORABLE_GET_IFACE (self);
+ 
+   if (iface->check_state_dirty)
+diff --git a/gtk/gtkrestorable.h b/gtk/gtkrestorable.h
+index fa4a6f139a..c47deb7222 100644
+--- a/gtk/gtkrestorable.h
++++ b/gtk/gtkrestorable.h
+@@ -108,6 +108,8 @@ struct _GtkRestorableInterface
+ {
+   GTypeInterface parent_iface;
+ 
++  GtkRestorable *(*get_delegate)           (GtkRestorable *self);
++
+   void           (*save_state)             (GtkRestorable  *self,
+                                             GtkSaveContext *context);
+   void           (*save_state_async)       (GtkRestorable       *self,
+diff --git a/gtk/gtkstatenode.c b/gtk/gtkstatenode.c
+index 6aad6306cd..c707879c98 100644
+--- a/gtk/gtkstatenode.c
++++ b/gtk/gtkstatenode.c
+@@ -29,6 +29,11 @@
+  * Implementation of [iface@Gtk.Restorable] that allows apps to construct their
+  * state tree out of bindings to object properties, other `GtkRestorable`
+  * objects, or constant data.
++ *
++ * Rather than implementing `GtkRestorable` manually, objects could construct
++ * a `GtkStateNode`, declare the state they want in the tree via bindings,
++ * and then delegate their implementation of `GtkRestorable`. See the
++ * documentation of `GtkRestorable` for details.
+  */
+ 
+ struct _GtkStateNode {
+-- 
+2.56.1
+
