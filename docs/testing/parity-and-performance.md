@@ -459,7 +459,9 @@ lock-pipeline and lock-off):
   region and the stripes behind its glyph-free columns are blurred (mean
   neighbour step under 16, against 255 in the wallpaper) and tinted.
 - G-SHELL-BLUR-DASH: in the overview the bar commits nothing (GNOME's
-  see-through bar) and the dash commits its rounded background box.
+  see-through bar). The dash commits nothing while Blur my Shell's component
+  style tints it over the blurred backdrop, and its rounded background box
+  with `override-overview-component-style false`.
 - G-SHELL-BLUR-NEAR: a maximized window turns the bar opaque (no region),
   and the blur returns once the window is gone (`WindowNearPanel`).
 - G-SHELL-BLUR-LIVE: disabled live, the region goes and the bar is opaque.
