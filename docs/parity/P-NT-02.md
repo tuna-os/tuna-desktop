@@ -29,6 +29,7 @@
 - proof:NOTIFY-STACK
 - cargo:notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle
 - proof:V-NOTIFY-DND
+- proof:V-RUNA-NOTIFY
 
 **Evidence:**
 
@@ -38,3 +39,4 @@ beyond GNOME 51, a Tuna addition: two or more notifications of one conversation 
 recorded against GNOME 51 in `docs/gnome-parity.md`: the date menu listing a notification 0.5% off;
 the quick settings holding the DND toggle 1.2% off;
 on the installed Marlin image V-NOTIFY-DND turns DND on from quick settings by keys, holds banners but not critical ones, and expands, collapses and clears a per-app group (`scripts/lib/vm_shell_gates.py`)
+On the installed Marlin image: With Do Not Disturb Runa shows no banner and keeps the notification in the list (V-RUNA-NOTIFY, `runa/vm/drive`).

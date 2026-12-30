@@ -1811,7 +1811,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
         run: |
           cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
-            -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-mcp
+            -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-mcp -p tuna-extensions-app
           /usr/bin/python3 scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
             --artifacts "$RUNNER_TEMP/agent-proof"
       - uses: actions/upload-artifact@v7.0.2
@@ -3766,8 +3766,8 @@ jobs:
       - name: Prove the Extensions window's settings rows write their keys
         if: matrix.shard == 1
         run: |
-          cargo test --locked -p tuna-shell-gtk --test extension_settings --no-run
-          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test extension_settings -- --test-threads=1 --nocapture
+          cargo test --locked -p tuna-extensions-app --test extension_settings --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-extensions-app --test extension_settings -- --test-threads=1 --nocapture
       # Extension request sequences (#1904): valid-but-hostile request
       # sequences after hello must keep the contribution model and the
       # widgets it draws bounded. The fuzz target covers the broker and
@@ -3886,11 +3886,11 @@ jobs:
       - name: Prove the Extensions window's scrollbar follows overlay scrolling
         if: matrix.shard == 1
         run: |
-          cargo test --locked -p tuna-shell-gtk --bin tuna-extensions --no-run
+          cargo test --locked -p tuna-extensions-app --bin tuna-extensions --no-run
           # The built-in features' settings pages need Tuna's schema.
           schemas="$(mktemp -d)"
           glib-compile-schemas --strict --targetdir="$schemas" share/glib-2.0/schemas
-          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GSETTINGS_BACKEND=memory GSETTINGS_SCHEMA_DIR="$schemas" TUNA_REQUIRE_SCROLLBARS=1 cargo test --locked -p tuna-shell-gtk --bin tuna-extensions tests::actual_gtk_window_scrollbar_follows_overlay_scrolling -- --exact --test-threads=1 --nocapture
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GSETTINGS_BACKEND=memory GSETTINGS_SCHEMA_DIR="$schemas" TUNA_REQUIRE_SCROLLBARS=1 cargo test --locked -p tuna-extensions-app --bin tuna-extensions tests::actual_gtk_window_scrollbar_follows_overlay_scrolling -- --exact --test-threads=1 --nocapture
       # High Contrast (P-A11Y-05, #351): its stylesheet parses, and turning
       # the key on and off changes and restores the pixels of real GTK
       # widgets without moving them. G-A11Y-HIGH-CONTRAST reads the shell's.
@@ -3964,7 +3964,7 @@ jobs:
         id: proof-binaries
         if: ${{ !cancelled() }}
         run: |
-          cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports
+          cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports -p tuna-extensions-app
           cargo build --locked -p tuna-compositor --example icon-probe --example shortcut-inhibit-client --example protocol-probe
       # Qualify sound gates before unrelated full-shell stages can stop them.
       - name: Prove visual bells and output-slider feedback independently
@@ -5921,7 +5921,7 @@ jobs:
           cosign-release: v3.1.6
       - name: Resolve and verify the current native media base before product selection
         id: native-base
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync' || matrix.profile == 'runa'
         run: &vm-native-base |
           scripts/ci-apt-get install -y --no-install-recommends skopeo
           mkdir -p vm-lane-artifacts/native-base
@@ -6031,7 +6031,7 @@ jobs:
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
         id: build-fixture
-        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync' || matrix.profile == 'runa'
         env:
           PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.fresh-product.outputs.package_path }}
           MATRIX_PROFILE: ${{ matrix.profile }}
@@ -6079,6 +6079,10 @@ jobs:
             sudo podman build -f packaging/marlin/vm-lane/Containerfile.protocol-clients \
               -t localhost/marlin-tuna-vm-protocol-clients:ci .
             sudo podman tag localhost/marlin-tuna-vm-protocol-clients:ci localhost/marlin-tuna-vm:ci
+          fi
+          if [[ "$MATRIX_PROFILE" == runa ]]; then
+            sudo podman build -f runa/vm/Containerfile -t localhost/runa-vm:ci .
+            sudo podman tag localhost/runa-vm:ci localhost/marlin-tuna-vm:ci
           fi
           # Final overlay follows the colour layer and every Syu.
           # FROM receives an immutable prior image ID, never a mutable tag.
@@ -6270,6 +6274,11 @@ jobs:
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "tuna_package=$(basename arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)"
           --meta "commit=$GITHUB_SHA"
+      # The package's own default shell, on the base image's own GDM. The other
+      # legs drive the deprecated GTK shell (tuna-vm-shell.conf).
+      - name: Use Runa on the installed image
+        if: matrix.profile == 'runa'
+        run: /usr/bin/python3 runa/vm/drive /mnt/vm/disk.raw vm-lane-artifacts
       - name: Observe the actual paired native switcher member
         if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         env:
@@ -6872,6 +6881,10 @@ jobs:
           path: ledger-in/marlin-vm-smartcard
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: marlin-vm-runa
+          path: ledger-in/marlin-vm-runa
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: native-explicit-sync
           path: ledger-in/native-explicit-sync
       - uses: actions/download-artifact@v8.0.2
@@ -7031,6 +7044,7 @@ jobs:
             --assertions ledger-in/marlin-vm-integration/app-integration/assertions.txt \
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
             --assertions ledger-in/marlin-vm-smartcard/assertions.txt \
+            --assertions ledger-in/marlin-vm-runa/assertions.txt \
             --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \
@@ -7177,6 +7191,39 @@ jobs:
       contents: read
     uses: $/.github/workflows/runa-gpu.yml
 
+  # All of Runa's unit tests, once per queued pull request, and pr-gate holds the merge for them.
+  # runa-gpu.yml runs a few of them, and runa.yml runs them only after the merge, when main is
+  # already red (as from 2026-12-29). It runs beside check and is shorter.
+  runa-tests:
+    needs: select-lanes
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    # As runa.yml, whose build cache this restores. The tests also read GNOME 51's words, which
+    # 24.04 does not have.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # runa.yml saves it, on main.
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            runa/.deps
+            runa/target
+            ~/.cargo/git
+          key: runa-rune-ubuntu-26.04-${{ hashFiles('runa/Cargo.toml', 'runa/Cargo.lock', 'runa/rust-toolchain.toml') }}
+          restore-keys: runa-rune-ubuntu-26.04-
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libglib2.0-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libwayland-dev dbus dbus-daemon libglib2.0-bin adwaita-icon-theme fonts-adwaita-sans librsvg2-common gsettings-desktop-schemas gnome-settings-daemon-common gnome-shell-common
+      - name: Fetch Rune and Runa's toolchain
+        working-directory: runa
+        run: |
+          rustup show active-toolchain || rustup toolchain install --no-self-update
+          ./setup
+      - name: Test
+        working-directory: runa
+        run: cargo test --locked
+
   ci-gate:
     # Every job's verdict. Push, schedule and dispatch report it as the
     # check "ci-gate" (scripts/tuna-beta-plan and vm_release.py read that
@@ -7197,7 +7244,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools, runa]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools, runa, runa-tests]
     runs-on: *runner-light
     steps:
       - env:
@@ -7208,8 +7255,9 @@ jobs:
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
-    # 28229332): the lane selection, check's three jobs and Ratchet (a pull
-    # request that does not select Ratchet skips it). Nothing else, so
+    # 28229332): the lane selection, check's three jobs, Ratchet (a pull
+    # request that does not select Ratchet skips it) and, in a merge group
+    # that touches what Runa is built from, runa-tests. Nothing else, so
     # a pull request merges as soon as they are green, without waiting on the proof
     # lanes in the hosted queue. The proof lanes
     # report through ci-gate's job above as "proof-lanes". Skipped, under
@@ -7218,11 +7266,11 @@ jobs:
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'ci-gate' || 'pr-gate' }}
     timeout-minutes: 5
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-    needs: [select-lanes, check, check-scripts, check-lint, ratchet]
+    needs: [select-lanes, check, check-scripts, check-lint, ratchet, runa-tests]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and (.ratchet.result == "success" or (env.GITHUB_EVENT_NAME == "pull_request" and .ratchet.result == "skipped"))' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and (.ratchet.result == "success" or (env.GITHUB_EVENT_NAME == "pull_request" and .ratchet.result == "skipped")) and (.["runa-tests"].result == "success" or (.["runa-tests"].result == "skipped" and (env.GITHUB_EVENT_NAME == "pull_request" or (.["select-lanes"].outputs.workflows // "[]" | fromjson | index("runa")) == null)))' <<<"$RESULTS" >/dev/null
