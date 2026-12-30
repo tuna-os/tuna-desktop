@@ -906,6 +906,11 @@ SSSD_UNLOCK_CONF = SSSD_CONFIG / "sssd.conf"
 SSSD_CA_DB = SSSD_CONFIG / "pki/sssd_auth_ca_db.pem"
 SSSD_LOG_DIR = pathlib.Path("/var/log/sssd")
 SSSD_LOG_TAIL = 128 * 1024
+# QEMU's usb-ccid reader advertises a PIN pad it cannot run. OpenSC then calls
+# the token's login a "protected authentication path", sssd asks no PIN and
+# C_Login fails. The unlock leg turns the PIN pad off so the PIN typed at the
+# lock screen reaches the card, and smartcard-unlock-stop puts the file back.
+OPENSC_CONF = pathlib.Path("/etc/opensc.conf")
 TUNA_VM_DIR = pathlib.Path("/usr/share/tuna-vm")
 # V-LOCK-KEYRING (#366): the login keyring as the installed gdm-password
 # service, pam_gnome_keyring.so and gnome-keyring-daemon leave it. The gate
@@ -1832,7 +1837,11 @@ def smartcard_unlock_start(ca_b64):
     tested_package = tested_file.read_text().strip() if tested_file.is_file() else shipped_package
     was_sssd_active = call("systemctl", "is-active", "sssd.service", check=False) == "active"
     previous = call("dconf", "read", SMARTCARD_KEY, user=True)
-    SSSD_UNLOCK_STATE.write_text(json.dumps({"value": previous, "was_sssd_active": was_sssd_active}))
+    opensc = OPENSC_CONF.read_text() if OPENSC_CONF.exists() else None
+    SSSD_UNLOCK_STATE.write_text(json.dumps(
+        {"value": previous, "was_sssd_active": was_sssd_active, "opensc": opensc}))
+    OPENSC_CONF.write_text("app default {\n    reader_driver pcsc {\n        enable_pinpad = false;\n    }\n}\n")
+    os.chmod(OPENSC_CONF, 0o644)  # p11_child reads it as the sssd user
     SSSD_UNLOCK_CONF.parent.mkdir(parents=True, exist_ok=True)
     SSSD_CA_DB.parent.mkdir(parents=True, exist_ok=True)
     SSSD_CA_DB.write_text(ca_pem)
@@ -1919,6 +1928,10 @@ def smartcard_unlock_stop():
             saved = json.loads(SSSD_UNLOCK_STATE.read_text())
             value = saved["value"]
             was_active = bool(saved.get("was_sssd_active"))
+            if saved["opensc"] is None:
+                OPENSC_CONF.unlink(missing_ok=True)
+            else:
+                OPENSC_CONF.write_text(saved["opensc"])
             call("dconf", *(("write", SMARTCARD_KEY, value) if value else ("reset", SMARTCARD_KEY)), user=True)
             left = call("dconf", "read", SMARTCARD_KEY, user=True)
             if left != value:

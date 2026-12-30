@@ -34,6 +34,7 @@ mod messages;
 mod programs;
 /// The bars of what scrolls.
 mod scrolling;
+mod show_apps;
 /// The screenshot tool and the smaller dialogs.
 mod tools;
 
@@ -254,7 +255,7 @@ fn with_services() -> Session {
     let row = |label: &str, checked| QuickRow {
         label: label.into(),
         checked,
-        cmd: Some(Cmd::Ask(Ask::WifiScan)),
+        cmd: Some(Cmd::Ask(Ask::WifiMenu(true))),
         ..Default::default()
     };
     Session {
@@ -1057,11 +1058,13 @@ fn the_window_menu_leaves_out_what_a_window_cannot_do() {
         label,
         enabled,
         checked: false,
+        icon: None,
         cmd: Cmd::CloseWindow(1),
     };
     let s = Session {
         window_menu: Some(WindowMenu {
             at: (100.0, 100.0),
+            monitor: None,
             rows: vec![
                 Some(row("Always on Top", false)),
                 None,
@@ -1345,7 +1348,7 @@ pub(crate) fn asks(prompt: Prompt) -> Session {
     }
 }
 
-fn authentication(id: u64) -> Prompt {
+pub(crate) fn authentication(id: u64) -> Prompt {
     Prompt {
         id,
         title: "Authentication Required".into(),
@@ -1439,6 +1442,52 @@ fn a_password_goes_out_once_with_its_question_and_nowhere_else() {
     assert!(ui.read().contains("Sorry"));
     assert_eq!(ui.press_to_answer(Key::Enter), []);
     assert_eq!(ui.press(Key::Escape), [Cmd::Refuse(3)]);
+}
+
+/// The same with the on-screen keyboard up.
+fn with_keys(mut s: Session) -> Session {
+    s.input.keyboard.visible = true;
+    s
+}
+
+#[test]
+fn the_on_screen_keyboard_covers_no_question() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    let middle = |ui: &Surface<PromptUi>| {
+        let ends = ["field-0", "ok"].map(|key| ui.drawn(key).expect(key));
+        (ends[0][1], ends[1][1] + ends[1][3])
+    };
+    let before = middle(&ui);
+    ui.follow(with_keys(asks(authentication(3))));
+    let after = middle(&ui);
+    let keys = crate::keyboard::height((1280.0, 800.0));
+    assert!(after.1 <= 800.0 - keys, "{after:?} is under the keyboard");
+    let up = before.0 - after.0;
+    assert!((up - keys / 2.0).abs() <= 1.0, "{up} is not half of {keys}");
+    ui.follow(asks(authentication(3)));
+    assert_eq!(middle(&ui), before);
+
+    // One too high for what is left starts at the top, so that its fields can be seen.
+    let field = |label: &str| PromptField {
+        label: label.into(),
+        ..Default::default()
+    };
+    let high = Prompt {
+        fields: (0..12).map(|i| field(&format!("Field {i}"))).collect(),
+        ..authentication(4)
+    };
+    ui.follow(with_keys(asks(high)));
+    let first = ui.drawn("field-0").unwrap();
+    assert!((0.0..300.0).contains(&first[1]), "{first:?}");
+}
+
+#[test]
+fn a_press_on_a_field_brings_the_on_screen_keyboard() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    let sent = ui.click("field-0");
+    assert_eq!(sent, [Cmd::Input(crate::input::Request::ShowKeyboard)]);
+    ui.write("x");
+    assert_eq!(ui.press_to_answer(Key::Enter), reply(3, &["x"], false));
 }
 
 #[test]

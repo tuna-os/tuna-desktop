@@ -322,7 +322,8 @@ The runs of 2026-12-25 and earlier compared an animating Tuna with a GNOME
 whose animations were inhibited: GNOME Shell turns them off under software
 rendering, which both VM guests use. A Tuna DRM session now does the same
 unless `TUNA_FORCE_ANIMATIONS=1` is set, which the bench does not set (#1542).
-No run has measured this yet.
+The 2026-12-30 run below is the first recorded here with it: Ohio's journal says
+`software rendering: animations are off`.
 
 ### VM, 2026-12-05
 
@@ -393,6 +394,44 @@ What the artifact shows about Tuna:
 - Full runs now repeat Tuna's overview cycles with the shell blur off
   (`org.tuna.shell.blur enabled`, and Blur my Shell where the user's own
   extension list has it) and print them as `CONTROL`, outside the budget.
+
+### VM, 2026-12-30
+
+Run [52675531790](https://github.com/tuna-os/tuna-desktop/actions/runs/52675531790)
+(artifact `bench-vs-gnome-52675531790`), the same setup as above: three runs of
+each variant. Images
+`ghcr.io/projectbluefin/dakota@sha256:bd4383ec1da54bde2422eeed5c7a0e726565ff80834adc4895e4cb13fb98da90`
+and
+`ghcr.io/tuna-os/ohio@sha256:cf0506bc6f9bb34140d790c16199741832e2075642af75d210576830a27ba0d3`.
+Every run mapped 10/10 windows and the spinner, the editor received 579/579
+typed characters, and every phase started with the overview closed.
+
+The first results for the fullscreen paint phases. Median (min–max); every run's
+client window was 1920×1080 and fullscreen, and no run was left out.
+
+| Phase | Desktop | Window | Acknowledged updates/s | Frame callback p95 ms | Desktop CPU ms per update |
+|---|---|---|---|---|---|
+| `scroll` | Dakota GNOME (default extensions) | 1920×1080 | 47.4 (46.5–51.2) | 26.7 (26.7–26.8) | 33.02 (32.84–33.45) |
+| `scroll` | Dakota GNOME (no extensions) | 1920×1080 | 50.7 (49.9–52.4) | 26.0 (25.7–26.1) | 32.53 (32.19–32.64) |
+| `scroll` | Ohio Tuna | 1920×1080 | 74.9 (74.9–75.0) | 12.0 (11.8–12.0) | 21.17 (21.04–21.22) |
+| `repaint` | Dakota GNOME (default extensions) | 1920×1080 | 47.9 (46.6–49.8) | 26.7 (26.7–26.7) | 32.84 (32.75–33.57) |
+| `repaint` | Dakota GNOME (no extensions) | 1920×1080 | 42.3 (42.1–54.7) | 25.5 (25.5–25.8) | 36.64 (31.85–36.90) |
+| `repaint` | Ohio Tuna | 1920×1080 | 74.9 (74.8–74.9) | 11.9 (11.9–12.0) | 21.00 (20.91–21.04) |
+| `small_damage` | Dakota GNOME (default extensions) | 1920×1080 | 74.9 (74.8–74.9) | 14.7 (14.7–14.9) | 2.69 (2.65–2.78) |
+| `small_damage` | Dakota GNOME (no extensions) | 1920×1080 | 75.0 (75.0–75.0) | 13.7 (13.7–13.8) | 2.00 (1.94–2.07) |
+| `small_damage` | Ohio Tuna | 1920×1080 | 75.0 (75.0–75.0) | 13.4 (13.4–13.4) | 1.48 (1.47–1.52) |
+
+The budgeted figures of #1542. **Tuna was over the 1.5x budget on idle wakeups/s
+(5.86x GNOME with default extensions) and app grid CPU-s (2.33x)** in this run,
+so the run failed at its parity budget step, after uploading the artifact.
+
+| | Dakota GNOME (default extensions) | Dakota GNOME (no extensions) | Ohio Tuna |
+|---|---|---|---|
+| Desktop CPU-s, idle1 (300 s) | 0.24 (0.22–0.66) | 0.53 (0.19–0.54) | 0.29 (0.29–0.30) |
+| Desktop wakeups/s, idle1 | 2.0 (1.6–4.2) | 1.8 (1.6–1.9) | 11.6 (11.2–11.6) |
+| Desktop CPU-s, overview (50 cycles) | 24.01 (23.54–24.03) | 12.06 (11.87–12.21) | 28.33 (28.14–28.60) |
+| Desktop CPU-s, app grid (5 cycles) | 2.07 (2.00–2.10) | 2.05 (1.98–2.12) | 4.83 (4.70–4.90) |
+| Flips per overview transition | 2 (2–2) | 2 (2–2) | 3 (3–3) |
 
 The latest VM results are in the job summary of the most recent
 [bench-vs-gnome run](https://github.com/tuna-os/tuna-desktop/actions/workflows/bench-vs-gnome.yml);

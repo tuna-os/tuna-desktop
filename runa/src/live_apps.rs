@@ -23,8 +23,9 @@ impl LiveApps {
         self.apps.borrow()
     }
 
-    pub fn set(&self, apps: Vec<AppEntry>) {
-        *self.apps.borrow_mut() = AppProvider::new(apps);
+    /// `blocked` are installed too, but not to be offered.
+    pub fn set(&self, apps: Vec<AppEntry>, blocked: Vec<AppEntry>) {
+        *self.apps.borrow_mut() = AppProvider::with_unlisted(apps, blocked);
         let listeners = self.listeners.borrow().clone();
         listeners.iter().for_each(|f| f());
     }

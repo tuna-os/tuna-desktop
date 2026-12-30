@@ -388,7 +388,7 @@ pub struct NestedSession {
     pub scale: f64,
     /// Shell binary to supervise. `None` selects
     /// [`resolve_shell_bin`]: `TUNA_SHELL_BIN`, then the
-    /// `tuna-shell-gtk` sibling of this binary, then `PATH`.
+    /// [`SHELL_BINARIES`] beside this binary, then on `PATH`.
     pub shell_bin: Option<std::path::PathBuf>,
     /// Opt in to X11 compatibility: records the first X11 need at
     /// launch so the supervisor may spawn the server on demand.
@@ -625,8 +625,9 @@ impl View {
 /// session (`hardware`).
 pub const SESSION_KIND_ENV: &str = "TUNA_SESSION_KIND";
 
-/// The supervised shell binary (ADR 0006: `tuna-shell-gtk` is the only shell).
-pub const SHELL_BINARIES: [&str; 1] = ["tuna-shell-gtk"];
+/// The supervised shell binaries, the default first: Runa (ADR 0027), then
+/// the deprecated GTK shell where Runa is not installed.
+pub const SHELL_BINARIES: [&str; 2] = ["runa-tuna", "tuna-shell-gtk"];
 
 /// Shell binary for a session: explicit config, then `TUNA_SHELL_BIN`,
 /// then the [`SHELL_BINARIES`] sibling of this binary, then on `PATH`,
@@ -837,6 +838,28 @@ mod shell_bin_tests {
         // Sibling of the compositor wins over PATH.
         touch(exe.path(), "tuna-shell-gtk");
         assert_eq!(resolve(), exe.path().join("tuna-shell-gtk"));
+    }
+
+    #[test]
+    fn runa_is_the_default_and_the_gtk_shell_only_without_it() {
+        let exe = tempfile::tempdir().unwrap();
+        let path = tempfile::tempdir().unwrap();
+        let exe_dir = Some(exe.path().to_owned());
+        let path_var = Some(path.path().as_os_str().to_owned());
+        let resolve = |env: Option<&str>| {
+            resolve_shell_bin_in(None, env.map(Into::into), exe_dir.clone(), path_var.clone())
+        };
+        touch(path.path(), "tuna-shell-gtk");
+        touch(path.path(), "runa-tuna");
+        assert_eq!(resolve(None), path.path().join("runa-tuna"));
+        // What is beside the compositor belongs to it, so it comes first.
+        touch(exe.path(), "tuna-shell-gtk");
+        assert_eq!(resolve(None), exe.path().join("tuna-shell-gtk"));
+        touch(exe.path(), "runa-tuna");
+        assert_eq!(resolve(None), exe.path().join("runa-tuna"));
+        // The GTK shell can still be asked for.
+        let asked = "/usr/bin/tuna-shell-gtk";
+        assert_eq!(resolve(Some(asked)), std::path::PathBuf::from(asked));
     }
 
     #[test]
@@ -1201,6 +1224,11 @@ pub struct Runtime {
     /// applies them in order.
     strip_scrolls: std::rc::Rc<
         std::cell::RefCell<Vec<tuna_shell_control::features::strip_scroll::StripScroll>>,
+    >,
+    /// The `floating_layer` features the shell sent, until the next tick
+    /// acts on them.
+    floating_layer_asked: std::rc::Rc<
+        std::cell::RefCell<Vec<tuna_shell_control::features::floating_layer::FloatingLayer>>,
     >,
     blur_sources: BlurSources,
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
@@ -1788,7 +1816,8 @@ fn overview_preview_base_ready(
 }
 
 /// Publish overview preview geometry, hovered window, the opacity of a
-/// preview fading after a drag (revert or snap-back) and window-drag state
+/// preview fading after a drag (revert or snap-back), where a snapping-back
+/// one is drawn and window-drag state
 /// into `control` (#499).
 fn publish_overview_previews_into(
     control: &mut ControlHub,
@@ -1797,6 +1826,8 @@ fn publish_overview_previews_into(
     dragged: Option<(u64, Point<f64, Logical>)>,
     pointer: Point<f64, Logical>,
 ) {
+    let glide = (base.as_ref()).and_then(|base| overview_motion.snap_back_glide(base));
+    control.set_overview_preview_glide(glide);
     let (previews, hovered) = if let Some(mut scene) = base {
         match dragged {
             Some((id, _)) => scene.previews.retain(|p| p.id != id),
@@ -2206,6 +2237,17 @@ impl Runtime {
                 };
             }
             asked.borrow_mut().push(scroll);
+            tuna_shell_control::CommandStatus::Applied
+        });
+        let floating_layer_asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let asked = floating_layer_asked.clone();
+        control.on_feature(move |toggle, locked| {
+            if locked {
+                return tuna_shell_control::CommandStatus::Denied {
+                    reason: "the session is locked".into(),
+                };
+            }
+            asked.borrow_mut().push(toggle);
             tuna_shell_control::CommandStatus::Applied
         });
         event_loop
@@ -2651,6 +2693,7 @@ impl Runtime {
             refraction_shape_asked,
             lock_effects_asked,
             strip_scrolls,
+            floating_layer_asked,
             blur_sources: BlurSources::default(),
             overview_blur: None,
             lock_blur: None,
@@ -6093,7 +6136,7 @@ impl Runtime {
         let model = self.manager.model();
         let active = model.active_workspace();
         let focused = model.focused();
-        let mut hidden = self.manager.hidden_by_minimize();
+        let mut hidden = self.manager.hidden_windows();
         hidden.extend(self.manager.capture_excluded());
         let mut windows: Vec<(u64, Rectangle<i32, Logical>)> = self
             .manager
@@ -9456,6 +9499,10 @@ impl Runtime {
         let scrolls = std::mem::take(&mut *self.strip_scrolls.borrow_mut());
         for scroll in scrolls {
             self.manager.strip_scroll(&mut self.state, scroll);
+        }
+        let toggles = std::mem::take(&mut *self.floating_layer_asked.borrow_mut());
+        for toggle in toggles {
+            self.manager.floating_layer(&mut self.state, toggle);
         }
         if let Some(effects) = self.lock_effects_asked.take() {
             if self.wallpaper.set_lock_effects(effects) {
@@ -16878,8 +16925,10 @@ impl AuthOwnerProbe<'_> {
     /// would sleep now, and how long until it is due.
     pub fn touch_retirement_sleep(&self) -> Option<(Duration, Duration)> {
         let due = self.runtime.manager.touch_retire_deadline()?;
+        // Before the sleep is worked out: a stall after it is no late wake.
+        let now = Instant::now();
         let sleep = self.runtime.next_wake().after;
-        Some((sleep, due.saturating_duration_since(Instant::now())))
+        Some((sleep, due.saturating_duration_since(now)))
     }
 
     pub fn request_exit(&mut self) {
@@ -18927,6 +18976,28 @@ mod overview_revert_publish_tests {
             if was_fading {
                 assert_eq!(hub.overview_previews().0.len(), 1, "{ms} ms");
             }
+            // The icon's place goes with it, and the preview list keeps the
+            // slot's.
+            let glide = hub.overview_preview_glide();
+            assert_eq!(glide, motion.snap_back_glide(&base), "{ms} ms");
+            assert_eq!(glide.map(|g| g.window), gnome.map(|_| 1), "{ms} ms");
+            let slot = base.previews[0].rect;
+            for p in hub.overview_previews().0 {
+                assert_eq!((p.x, p.y), (slot.loc.x, slot.loc.y), "{ms} ms");
+            }
+        }
+
+        // Search takes the previews away mid-glide, and the icon with them.
+        motion.drag_begin(MotionPolicy::default());
+        motion.step_scene(DRAG_SCALE_MS, &base, cues, Some((1, start)), away);
+        motion.drag_snap_back(MotionPolicy::default());
+        for (search, gliding) in [(false, true), (true, false)] {
+            let build = || base.clone();
+            publish_overview_previews_when_ready(
+                &mut hub, &motion, search, false, build, None, away,
+            );
+            let glide = hub.overview_preview_glide();
+            assert_eq!(glide.is_some(), gliding, "search {search}");
         }
     }
 

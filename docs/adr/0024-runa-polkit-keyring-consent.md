@@ -66,6 +66,10 @@ proposal put to them was: "I'll change the default session in tuna-desktop and
 Ohio to Runa, and update ADR 0024 to record that you approve real logins and
 passwords". They answered: "Ok please do make the switch".
 
+Asked again for the change that makes Runa the default
+([#3661](https://github.com/tuna-os/tuna-desktop/pull/3661)), naming the lock
+screen and the password dialogs, they approved real passwords in Runa.
+
 This is the owner's acceptance of the risk. It is not a security review: no
 independent human security audit was done, and the approval does not say that
 the owner has reviewed any code beyond what the sign-off of 2026-12-25 records.

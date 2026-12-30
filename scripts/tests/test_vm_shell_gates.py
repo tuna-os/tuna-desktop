@@ -1877,7 +1877,7 @@ class World:
         items = ["Previous month", "Next month"]
         if len(listed) > 1:
             items += [self.APP] + (["Collapse"] if self.expanded else [])
-        items.append("Clear")
+        items.append("Clear all notifications")
         return items
 
     def qs_items(self):
@@ -1916,10 +1916,10 @@ class World:
             elif item == self.APP:
                 self.expanded = True
                 self.ui_focus = self.date_items().index("Collapse")
-            elif item == "Clear":
+            elif item == "Clear all notifications":
                 for note in self.listed():
                     note["state"] = "closed"
-                self.ui_focus = self.date_items().index("Clear")
+                self.ui_focus = self.date_items().index("Clear all notifications")
         elif names == ("esc",):
             if self.date and self.expanded:
                 self.expanded = False
@@ -1986,7 +1986,7 @@ class World:
                 add("Top Bar", "label", listed[0]["title"])
             else:
                 add("Top Bar", "label", "No Notifications")
-            add("Top Bar", "button", "Clear", focused=items[self.ui_focus] == "Clear")
+            add("Top Bar", "button", "Clear all notifications", focused=items[self.ui_focus] == "Clear all notifications")
         if self.overview:
             hovered = any(inside(self.pointer, p["rect"]) for p in self.previews())
             for frame in ("Search", "Dash") + (("Window Previews",) if hovered else ()):
@@ -2207,16 +2207,13 @@ def accent(image_world):
     return width, height, bytes(pixels)
 
 
-def run_world(quirks=(), results=None):
+def run_world(quirks=()):
     world, clock, records = World(quirks), Clock(), {}
     with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
             mock.patch("time.monotonic", clock.monotonic):
         shell.run(FakeQmp(world), FakeAgent(world), out,
                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
         steps = json.loads(Path(out, "shell-gates", "steps.json").read_text())
-        result = Path(out, "shell-gates", "settings-bluetooth-result.json")
-        if results is not None and result.exists():
-            results.update(json.loads(result.read_text()))
     return records, world, steps
 
 
@@ -2319,14 +2316,18 @@ class EndToEnd(unittest.TestCase):
                 self.assertNotIn(90, world.windows, "Settings is closed")
 
     def test_report_only_gate_survives_unexpected_exceptions(self):
-        good, _, _ = run_world()
+        self.addCleanup(shell.VERDICTS.clear)
         for error in (IndexError("boom"), AttributeError("boom")):
             with self.subTest(type(error).__name__):
-                result = {}
-                with mock.patch.object(shell.ShellGates, "settings_bluetooth", side_effect=error):
-                    records, _, _ = run_world(results=result)
-                self.assertEqual(records, good)
-                self.assertIs(result["passed"], False)
+                record = mock.Mock()
+                gates = shell.ShellGates(mock.Mock(), mock.Mock(), ".", record, lambda *_a: b"")
+                with mock.patch.object(gates, "settle") as settle, mock.patch.object(gates, "save") as save:
+                    passed = gates.report_only("V-FAKE", "fake-result.json", mock.Mock(side_effect=error))
+                self.assertIs(passed, False)
+                record.assert_not_called()
+                settle.assert_called_once_with()
+                filename, result = save.call_args.args
+                self.assertEqual((filename, result["passed"]), ("fake-result.json", False))
                 self.assertIn(type(error).__name__, result["detail"])
 
     def test_a_malformed_guest_reply_fails_only_its_own_sound_gate(self):
@@ -2926,13 +2927,10 @@ class EndToEnd(unittest.TestCase):
                       lambda name, ok, detail: records.__setitem__(name, (ok, detail)),
                       lambda _path: accent(world))
             gate = f"V-{report.upper()}"
-            if gate == "V-SETTINGS-BLUETOOTH":
-                result = json.loads(Path(out, "shell-gates", f"{report}-result.json").read_text())
-            else:
-                # Gating: the verdict is the lane record, and no result file is written.
-                passed, detail = records.pop(gate)
-                result = {"passed": passed, "detail": detail}
-                self.assertFalse(Path(out, "shell-gates", f"{report}-result.json").exists())
+            # Gating: the verdict is the lane record, and no result file is written.
+            passed, detail = records.pop(gate)
+            result = {"passed": passed, "detail": detail}
+            self.assertFalse(Path(out, "shell-gates", f"{report}-result.json").exists())
             evidence = json.loads(Path(out, "shell-gates", f"{report}.json").read_text())
             dumps = {path.name: json.loads(path.read_text())
                      for path in Path(out, "shell-gates").glob(f"{report}-*tree.json")}
@@ -3128,8 +3126,8 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn("settings-online-accounts-tree.json", dumps)
 
     def test_settings_bluetooth_turns_the_emulated_adapter_off_and_on(self):
-        self.assertIn("V-SETTINGS-BLUETOOTH", shell.REPORT_ONLY_GATES)
-        self.assertNotIn("V-SETTINGS-BLUETOOTH", shell.GATES)
+        self.assertIn("V-SETTINGS-BLUETOOTH", shell.GATES)
+        self.assertNotIn("V-SETTINGS-BLUETOOTH", shell.REPORT_ONLY_GATES)
         for quirks in ((), ("settings-a11y-late",), ("bt-late-content",), ("bt-late-sidebar-first",)):
             with self.subTest(quirks):
                 world, result, evidence, _ = self.settings_outcome("settings-bluetooth", *quirks)
@@ -3212,14 +3210,10 @@ class EndToEnd(unittest.TestCase):
     def test_every_report_only_verdict_is_kept_for_the_end_of_the_lane(self):
         shell.VERDICTS.clear()
         self.addCleanup(shell.VERDICTS.clear)
-        self.assertEqual(shell.report_only_verdicts(), [("V-SETTINGS-BLUETOOTH", False, "not reached")])
-        for quirks, expected in ((set(), True), ({"bt-no-adapter"}, False)):
-            with self.subTest(quirks=quirks):
-                shell.VERDICTS.clear()
-                run_world(quirks)
-                (gate, passed, detail), = shell.report_only_verdicts()
-                self.assertEqual((gate, passed), ("V-SETTINGS-BLUETOOTH", expected))
-        self.assertIn("no hci adapter", detail)
+        with mock.patch.object(shell, "REPORT_ONLY_GATES", ("V-FAKE",)):
+            self.assertEqual(shell.report_only_verdicts(), [("V-FAKE", False, "not reached")])
+            shell._report("V-FAKE", True, "heard", lambda _value: None)
+            self.assertEqual(shell.report_only_verdicts(), [("V-FAKE", True, "heard")])
 
     def test_the_restart_half_never_raises(self):
         with tempfile.TemporaryDirectory() as out:

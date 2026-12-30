@@ -173,6 +173,15 @@ fn days_can_be_picked_with_the_keyboard() {
     assert_eq!((menu.state.month, menu.state.day), (0, None));
 }
 
+/// Clear is drawn as "Clear" and named as GNOME 51 names it.
+#[test]
+fn clear_says_what_it_clears() {
+    let (menu, _sent) = menu(panel::date_menu, session());
+    let read = menu.accessibility_json().to_string();
+    assert!(read.contains("\"Clear all notifications\""), "{read}");
+    assert!(!read.contains("\"Clear\""), "{read}");
+}
+
 #[test]
 fn banners_answer_to_keys() {
     let banner = Notice {
@@ -260,6 +269,25 @@ fn high_contrast_outlines_what_is_open_in_the_top_bar() {
     assert!(bar.find("outline-clock").is_none(), "it isn't open");
     let bar = bar_with(Look::default());
     assert!(bar.find("outline-activities").is_none());
+}
+
+/// `show-status-shapes` of GNOME's accessibility settings.
+#[test]
+fn switches_have_a_shape_when_the_user_wants_them_to() {
+    let parts = |shapes, on| {
+        shell::set_look(Look {
+            shapes,
+            ..Look::default()
+        });
+        let make = |_: Cmds| on;
+        let view = |on: &bool, _: &mut Cx<bool>| rune::el().child(shell::quick_switch(*on, None));
+        let count = surface(make, view, (64.0, 32.0)).0.elements().len();
+        shell::set_look(Look::default());
+        count
+    };
+    for on in [false, true] {
+        assert_eq!(parts(true, on), parts(false, on) + 1);
+    }
 }
 
 #[test]

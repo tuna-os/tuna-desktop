@@ -268,12 +268,20 @@ pub fn default_button(dialog: &Dialog) -> String {
 }
 
 pub fn over(size: (f32, f32), shade: El, card: El) -> El {
+    over_keys(size, 0.0, shade, card)
+}
+
+/// The same, with the card in the middle of what an on-screen keyboard this high leaves. One that is
+/// higher than that starts at the top.
+pub fn over_keys(size: (f32, f32), keys: f32, shade: El, card: El) -> El {
     let page = col()
         .size(size.0, size.1)
+        .pb(keys)
         .items_center()
-        .justify_center()
         .child(shade)
-        .child(card);
+        .child(el().grow(1.0))
+        .child(card)
+        .child(el().grow(1.0));
     shell::fading(page.key("page")).hit()
 }
 
@@ -483,6 +491,11 @@ fn menu_at(menu: &WindowMenu, screen: (f32, f32)) -> (f32, f32) {
     )
 }
 
+/// The size of the monitor that the menu is on.
+pub fn menu_screen(s: &Session, menu: &WindowMenu) -> (f32, f32) {
+    menu.monitor.as_ref().map_or(s.screen, |(_, size)| *size)
+}
+
 pub fn window_menu(p: &Popup, cx: &mut Cx<Popup>) -> El {
     shell::focus_ring(cx);
     let Some(menu) = p.session.window_menu.as_ref().filter(|_| p.shown) else {
@@ -492,17 +505,19 @@ pub fn window_menu(p: &Popup, cx: &mut Cx<Popup>) -> El {
         None => shell::window_menu_line(),
         Some(row) => {
             let cmd = row.cmd.clone();
+            let icon = row.icon.map(|i| symbolic(i, 16.0, shell::tint(1.0)));
             shell::window_menu_row(&format!("row-{i}"), row.label, row.enabled, row.checked)
+                .children(icon)
                 .on_press(move |p: &mut Popup| p.cmds.send(cmd.clone()))
         }
     });
-    let (x, y) = menu_at(menu, p.session.screen);
+    let (w, h) = menu_screen(&p.session, menu);
+    let (x, y) = menu_at(menu, (w, h));
     let card = direction::read(shell::window_menu("Window Menu"))
         .absolute(x, y)
         .w(menu_width())
         .children(rows);
     let close = |p: &mut Popup| p.cmds.send(Cmd::CloseWindowMenu(None));
-    let (w, h) = p.session.screen;
     el().size(w, h)
         .child(shell::appearing(card).modal(true, close))
 }
@@ -541,10 +556,12 @@ mod tests {
             label: "Hide",
             enabled: true,
             checked: false,
+            icon: None,
             cmd: Cmd::CloseWindowMenu(None),
         };
         let menu = |at| WindowMenu {
             at,
+            monitor: None,
             rows: vec![Some(row.clone()), None],
         };
         assert_eq!(menu_height(&menu((0.0, 0.0))), 37.0 + 19.0 + 14.0);

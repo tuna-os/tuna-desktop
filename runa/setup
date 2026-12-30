@@ -3,7 +3,7 @@
 # revisions Cargo.toml names. Rune gets the patches in rune-adwaita/patches, in the order of their
 # names: a panel can open popup menus, and assistive technology hears which surface is in use. Of the
 # optional ones it gets the one that keeps the bar moving while the overview opens (docs/spec/runa/gpu.md).
-# Then it gets the patches in patches/: a surface just given the keyboard can set the clipboard.
+# Then it gets the patches in patches/: a copy that does not go to the Wayland data device says why.
 set -euo pipefail
 cd "$(dirname "$0")"
 

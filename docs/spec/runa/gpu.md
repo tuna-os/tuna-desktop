@@ -189,7 +189,7 @@ blur, NVIDIA and Intel aren't covered either.
 [`runa-gpu.yml`](../../../.github/workflows/runa-gpu.yml) builds both shells and then does one of two
 things.
 
-**On pushes here and pull requests that contain Runa: a virtual card.** `runa/card` runs the
+**On pushes here and merge groups that contain Runa: a virtual card.** `runa/card` runs the
 compositor on vkms, a graphics card with a display that exists only in the kernel, so an ordinary
 runner can have one. It opens the overview and the quick settings, reads the pictures back from the
 card and fails if more than 2% of one is clearly unlike the GTK shell's, or if Runa redraws while

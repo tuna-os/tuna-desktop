@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Puts a finger on one control after another, in a session that takes touches from a file.
+
+Usage: runa/finger SESSION FILE TARGET...
+
+A target is what `tuna-agent click` takes, such as `button:q`; `up` pulls the on-screen keyboard up
+from the edge of the screen. FILE is what TUNA_PROOF_SWIPE_INPUT named when the session started. What
+is under the finger gets the touch, so a control that something covers is not pressed.
+"""
+import json
+import pathlib
+import sys
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts/lib"))
+from tuna_agent import Desktop  # noqa: E402
+from tuna_agent.desktop import split_target  # noqa: E402
+
+if len(sys.argv) < 4:
+    sys.exit(__doc__.split("\n\n")[1])
+desktop = Desktop.attach(sys.argv[1])
+file = pathlib.Path(sys.argv[2])
+
+
+def wait(what, check):
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        if found := check():
+            return found
+        time.sleep(0.03)
+    sys.exit(f"finger: {what}")
+
+
+def touch(phase, at):
+    number = (desktop.session.state().get("proof_swipe_sequence") or 0) + 1
+    new = file.with_suffix(".new")
+    new.write_text(json.dumps(dict(phase=f"touch-{phase}", slot=0, x=at[0], y=at[1], sequence=number)))
+    new.replace(file)
+    wait("the touch doesn't arrive",
+         lambda: desktop.session.state().get("proof_swipe_sequence") == number)
+
+
+def middle(target):
+    """Where a control is, once it stands still."""
+    role, name = split_target(target)
+    before = None
+
+    def still():
+        nonlocal before
+        points = [desktop.point(node) for node in desktop.find(role or None, name)]
+        now = next((p for p in points if p), None)
+        before, same = now, now == before
+        return same and now
+    return wait(f"{target} isn't there", still)
+
+
+# What just came or went may still move others, or be on its way to the accessibility tree.
+time.sleep(0.6)
+if desktop.session.state().get("proof_swipe_sequence") is None:
+    # Only with the first finger does the compositor say that there is a touch screen.
+    corner = (desktop.session.size[0] - 2, desktop.session.size[1] // 2)
+    touch("down", corner)
+    touch("up", corner)
+    time.sleep(1)
+for target in sys.argv[3:]:
+    if target == "up":
+        width, height = desktop.session.size
+        at = [(width / 2, height - 1 - far) for far in (0, 60, 120, 180, 240, 300)]
+        touch("down", at[0])
+        for point in at[1:]:
+            touch("motion", point)
+        touch("up", at[-1])
+        continue
+    at = middle(target)
+    touch("down", at)
+    touch("up", at)

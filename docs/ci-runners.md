@@ -441,7 +441,7 @@ and quick settings and unlocks through PAM (`G-LOCK-WITH-MENU-OPEN`),
 then `G-SHELL-STABLE`. It restores the `gtk-shell` job's cargo cache and
 uses its apt steps (YAML anchors), so it builds only the workspace crates.
 
-A group also calls `coverage` and `visual-capture`, on GitHub-hosted
+A group also calls `coverage`, `visual-capture` and `runa`, on GitHub-hosted
 runners, when its diff selects them
 ([why](testing/ci-lanes.md#where-coverage-and-visual-capture-run)). The
 required `ci-gate` does not wait for them.

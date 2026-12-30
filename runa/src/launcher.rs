@@ -3,7 +3,7 @@
 //! writes a [`View`] into the session; `grid.rs`, `sheet.rs` and `results.rs` draw it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gio::prelude::*;
@@ -287,13 +287,25 @@ impl Launcher {
     }
 
     /// Takes the installed apps and their window classes.
-    pub fn set_apps(&mut self, entries: Vec<AppEntry>, classes: HashMap<String, String>) {
+    pub fn set_apps(
+        &mut self,
+        entries: Vec<AppEntry>,
+        classes: HashMap<String, String>,
+        blocked: &HashSet<String>,
+    ) {
         folders::ensure_defaults(&entries);
         self.classes = classes;
-        self.apps.set(entries);
+        self.software.set(apps::desktop_file_exists(SOFTWARE));
+        self.offer(entries, blocked);
+    }
+
+    /// Takes the installed apps and which of them a parent has blocked.
+    pub fn offer(&mut self, entries: Vec<AppEntry>, blocked: &HashSet<String>) {
+        let is_blocked = |e: &AppEntry| blocked.contains(&e.app_id);
+        let (blocked, offered) = entries.into_iter().partition(is_blocked);
+        self.apps.set(offered, blocked);
         self.stale.set(true);
         self.finder.reload();
-        self.software.set(apps::desktop_file_exists(SOFTWARE));
     }
 
     pub fn connect(&mut self, bus: &gio::DBusConnection) {
@@ -451,7 +463,8 @@ impl Launcher {
 
     fn facts(&self, app: &str, session: &Session) -> Facts {
         let apps = self.apps.get();
-        let entry = apps.entry(app);
+        // A blocked one can still be running.
+        let entry = apps.installed(app);
         let mut windows: Vec<(u64, String)> = session
             .windows
             .iter()
@@ -472,7 +485,7 @@ impl Launcher {
                 .is_some_and(|e| windows.is_empty() || e.can_open_new_window()),
             actions: menu.actions.into_iter().map(|a| (a.id, a.name)).collect(),
             favorite: entry
-                .filter(|_| self.favorites.writable())
+                .filter(|e| self.favorites.writable() && apps.entry(&e.app_id).is_some())
                 .map(|e| self.favorites.is_favorite(&desktop_id(&e.app_id))),
             dual_gpu: self.gpus.has_dual_gpu(),
             prefers_other_gpu: menu.prefers_non_default_gpu,
@@ -493,7 +506,7 @@ impl Launcher {
         mut control: Option<&mut ControlClient>,
         own: &NotifyUi,
     ) -> bool {
-        let entry = self.apps.get().entry(app).cloned();
+        let entry = self.apps.get().installed(app).cloned();
         let name = entry.as_ref().map(|e| e.name.clone());
         let started = match (command, entry) {
             (Command::Raise(window), _) => {

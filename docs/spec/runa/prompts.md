@@ -3,11 +3,12 @@
 How other programs ask the user something: an administrator's password (polkit), the password of a
 network, a keyring's password, the password of an encrypted drive or a server, and whether an app may use the location or the shell's shortcuts.
 
-Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
-([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
-Rune is allowed with test credentials only, in nested and headless sessions
-([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)) and in a virtual machine that is thrown
-away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
+Built, the default by the owner's decision of 2026-12-26 ([ADR 0027](../../adr/0027-rune-shell.md#the-switch)), and reviewed for security by an agent on 2026-12-25
+([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). The owner approved
+real passwords in real login sessions on 2026-12-29
+([sign-off](../../adr/0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29)). The tests still use test credentials only,
+in nested and headless sessions and in a virtual
+machine that is thrown away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 ## Who does what
 
@@ -190,9 +191,19 @@ before is back. `runa/methods` checks it with an input method that composes into
 - Runa's own password fields send nothing to IBus: Rune turns text input off in them. From an app's
   field IBus still hears each key and hands it back, as in GNOME. If it doesn't answer when it is
   told to, it keeps the input method it had
-- As no text input is on, the on-screen keyboard doesn't come by itself over Runa's own password
-  fields. The [lock screen](lock-screen.md#what-is-on-it) draws one of its own, which edits its field
-  and sends nothing anywhere
+
+## The on-screen keyboard
+
+With its setting on, or on a touch screen, the on-screen keyboard comes together with a question that
+has something to type, and goes with it (`Input::follow_question` in `runa/src/input.rs`). As no text
+input is on in Runa's password fields, the compositor says nothing of them, and what is typed goes to
+the question as key presses. The question is in the middle of what the keyboard leaves of the screen,
+and the compositor keeps the keyboard over it. Put away, it comes back with a press on a field.
+`runa/prompts` types a password of each kind on it with a finger.
+
+- A character that the layout in use has no key for, such as é with the US one, types nothing here
+- The [lock screen](lock-screen.md#what-is-on-it) draws a keyboard of its own, which edits its field
+  and sends nothing anywhere. A parent's approval on the lock screen has none
 
 ## Not there
 

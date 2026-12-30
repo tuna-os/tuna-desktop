@@ -688,8 +688,8 @@ for title in "Time for an Eyesight Break" "Eyesight Break in Progress" "Break Ov
     fi
 done
 # GNOME hides Clear with nothing to clear; press it only when shown.
-if showing "$ARTIFACTS/a11y-wellbeing-list.json" "Clear"; then
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wellbeing-cleared.json" 20 --press "Clear" ||
+if showing "$ARTIFACTS/a11y-wellbeing-list.json" "Clear all notifications"; then
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wellbeing-cleared.json" 20 --press "Clear all notifications" ||
         fail G-WELLBEING-BREAK "could not press Clear"
 fi
 xdotool key Escape
@@ -1220,8 +1220,8 @@ wb_break_cleanup() {
     # may be empty and Clear hidden; press it only when shown.
     wb_a11y_dump "$ARTIFACTS/a11y-wb-$WB_GATE-list.json" 20 ||
         fail "$WB_GATE" "message list dump failed"
-    if showing "$ARTIFACTS/a11y-wb-$WB_GATE-list.json" "Clear"; then
-        wb_a11y_dump "$ARTIFACTS/a11y-wb-$WB_GATE-cleared.json" 20 --press "Clear" ||
+    if showing "$ARTIFACTS/a11y-wb-$WB_GATE-list.json" "Clear all notifications"; then
+        wb_a11y_dump "$ARTIFACTS/a11y-wb-$WB_GATE-cleared.json" 20 --press "Clear all notifications" ||
             fail "$WB_GATE" "could not press Clear"
     fi
     xdotool key Escape || fail "$WB_GATE" "could not close the calendar"
