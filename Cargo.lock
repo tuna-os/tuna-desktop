@@ -7791,6 +7791,7 @@ version = "0.1.0"
 dependencies = [
  "gio",
  "glib",
+ "serde",
  "serde_json",
  "tempfile",
  "tuna-extension",
