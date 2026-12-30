@@ -3731,7 +3731,7 @@ mod tests {
     #[test]
     fn the_portal_registers_into_the_same_store_and_close2_tells_quits_from_crashes() {
         use crate::app_restore::{InstanceState, REASON_LAUNCH, REASON_RECOVER};
-        use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+        use zbus::{OwnedObjectPath, OwnedVariant, Variant};
         let bus = TestBus::spawn();
         let service = bus.connect();
         let dir = tempfile::tempdir().unwrap();
@@ -3767,11 +3767,10 @@ mod tests {
                 "/org/freedesktop/portal/desktop/session/t/{token}"
             ))
             .unwrap();
-            let options: HashMap<&str, Value<'_>> = HashMap::new();
-            let out: HashMap<String, OwnedValue> = zbus::block_on(
-                portal.call("Register", &(&handle, "org.example.Notes", options)),
-            )
-            .unwrap();
+            let options: HashMap<&str, Variant<'_>> = HashMap::new();
+            let out: HashMap<String, OwnedVariant> =
+                zbus::block_on(portal.call("Register", &(&handle, "org.example.Notes", options)))
+                    .unwrap();
             (
                 u32::try_from(&out["restore-reason"]).unwrap(),
                 String::try_from(out["instance-id"].try_clone().unwrap()).unwrap(),
@@ -3786,7 +3785,7 @@ mod tests {
                 "org.freedesktop.impl.portal.Session",
             ))
             .unwrap();
-            let options = HashMap::from([("voluntary", Value::from(voluntary))]);
+            let options = HashMap::from([("voluntary", Variant::from(voluntary))]);
             let (): () = zbus::block_on(session.call("Close2", &(options,))).unwrap();
         };
         let states = || -> Vec<InstanceState> {

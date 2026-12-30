@@ -28,6 +28,8 @@ meson setup gtk-build gtk-4.24.1 --prefix="$PREFIX" --libdir=lib64 -Dbuildtype=d
     -Dintrospection=disabled -Ddocumentation=false -Dman-pages=false -Dbuild-demos=false \
     -Dbuild-examples=false -Dbuild-tests=false -Dbuild-testsuite=false
 ninja -C gtk-build install
+# pkg-config's flags are meant to split.
+# shellcheck disable=SC2046
 cc -O1 -Wall -o "$PREFIX/bin/session-restore-demo" gtk-4.24.1/examples/session-restore.c \
     $(PKG_CONFIG_PATH="$PREFIX/lib64/pkgconfig" pkg-config --cflags --libs gtk4) "-Wl,-rpath,$PREFIX/lib64"
 fetch https://github.com/flatpak/xdg-desktop-portal/releases/download/1.22.1/xdg-desktop-portal-1.22.1.tar.xz \

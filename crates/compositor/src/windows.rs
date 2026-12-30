@@ -5998,12 +5998,7 @@ impl WindowManager {
     /// Put `id` back where it stood in scroll mode: into the column of the
     /// windows restored before it that shared one with it, or into a column
     /// of its own with the width that had.
-    fn restore_strip_place(
-        &mut self,
-        id: u64,
-        output: Option<&str>,
-        strip: StripState,
-    ) {
+    fn restore_strip_place(&mut self, id: u64, output: Option<&str>, strip: StripState) {
         if self.mode != SessionMode::Scroll {
             return;
         }
@@ -6079,10 +6074,13 @@ impl WindowManager {
         let rank = |place: &StripPlace| (place.column, place.tile);
         self.stacking.retain(|other| *other != id);
         let peers = || {
-            self.stacking.iter().enumerate().filter_map(|(slot, other)| {
-                let theirs = self.strip_restored.get(other)?;
-                (self.strip_key_of(*other) == key).then_some((slot, rank(theirs)))
-            })
+            self.stacking
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, other)| {
+                    let theirs = self.strip_restored.get(other)?;
+                    (self.strip_key_of(*other) == key).then_some((slot, rank(theirs)))
+                })
         };
         let slot = peers()
             .find(|(_, theirs)| *theirs > rank(&place))

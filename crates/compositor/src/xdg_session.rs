@@ -279,7 +279,11 @@ fn strip_from(value: &Value) -> Option<StripState> {
         fixed: size("width"),
         full: flag("full"),
         height: size("height").map(StripHeight::Fixed).unwrap_or_else(|| {
-            StripHeight::Auto(number("weight", 1_000_000).filter(|n| *n > 0).unwrap_or(1000) as u32)
+            StripHeight::Auto(
+                number("weight", 1_000_000)
+                    .filter(|n| *n > 0)
+                    .unwrap_or(1000) as u32,
+            )
         }),
     }))
 }

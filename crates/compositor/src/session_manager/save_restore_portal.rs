@@ -12,8 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
-use zbus::{interface, ObjectServer};
+use zbus::{interface, ObjectServer, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::Restore;
 
@@ -66,9 +65,9 @@ impl SaveRestorePortal {
         &self,
         session_handle: OwnedObjectPath,
         app_id: &str,
-        _options: HashMap<String, OwnedValue>,
+        _options: HashMap<String, OwnedVariant>,
         #[zbus(object_server)] server: &ObjectServer,
-    ) -> zbus::fdo::Result<HashMap<String, OwnedValue>> {
+    ) -> zbus::fdo::Result<HashMap<String, OwnedVariant>> {
         let refused = |why: String| zbus::fdo::Error::Failed(why);
         let handle = session_handle.as_str().to_owned();
         let has_desktop_file = (self.restore.has_desktop_file)(app_id);
@@ -103,17 +102,13 @@ impl SaveRestorePortal {
         eprintln!(
             "tuna-compositor: session manager: {app_id} registered with the portal as {instance} (reason {reason})"
         );
-        let value = |value: Value<'_>| {
-            value
-                .try_into_owned()
-                .map_err(|e| refused(e.to_string()))
-        };
+        let value = |value: Variant<'_>| value.try_into_owned().map_err(|e| refused(e.to_string()));
         Ok(HashMap::from([
-            ("instance-id".to_owned(), value(Value::from(instance))?),
-            ("restore-reason".to_owned(), value(Value::from(reason))?),
+            ("instance-id".to_owned(), value(Variant::from(instance))?),
+            ("restore-reason".to_owned(), value(Variant::from(reason))?),
             (
                 "discard-instance-ids".to_owned(),
-                value(Value::from(discard))?,
+                value(Variant::from(discard))?,
             ),
         ]))
     }
@@ -166,7 +161,9 @@ impl RestoreSession {
                 ((), changed)
             });
         }
-        let _ = server.remove::<RestoreSession, _>(self.handle.as_str()).await;
+        let _ = server
+            .remove::<RestoreSession, _>(self.handle.as_str())
+            .await;
     }
 }
 
@@ -183,7 +180,7 @@ impl RestoreSession {
 
     async fn close2(
         &self,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
         #[zbus(object_server)] server: &ObjectServer,
     ) {
         let voluntary = options
