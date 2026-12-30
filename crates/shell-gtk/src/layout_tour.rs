@@ -320,8 +320,8 @@ const SCROLLING: [Step; 12] = [
     Step {
         ask: "Put two windows in one column",
         rows: &[
-            "Take the next column's top window into this column",
             "Move the window into or out of the column on the left",
+            "Take the next column's top window into this column",
         ],
         pointer: "drag one's title bar to the other's top or bottom edge",
         done: Reported::Scrolling(Event::WindowJoinedColumn),
@@ -502,13 +502,27 @@ impl Tour {
     /// bound to is left out. `None` once the tour is over.
     pub fn prompt(&self, entries: &[Entry], swipes: Swipes) -> Option<String> {
         let step = self.left.first()?;
+        // The two chords that join a column do not work from the same side.
+        let sides: &[&str] = if step.done == Event::WindowJoinedColumn.into() {
+            &[
+                " joins the column on the left",
+                " takes a window from the column on the right",
+            ]
+        } else {
+            &[]
+        };
         let chords: Vec<String> = step
             .rows
             .iter()
-            .filter_map(|row| chord(entries, row, self.layout))
+            .enumerate()
+            .filter_map(|(at, row)| {
+                let side = sides.get(at).copied().unwrap_or_default();
+                Some(chord(entries, row, self.layout)? + side)
+            })
             .collect();
+        let or = if sides.is_empty() { " or " } else { ", or " };
         let ways: Vec<String> = [
-            (!chords.is_empty()).then(|| chords.join(" or ")),
+            (!chords.is_empty()).then(|| fold_arrows(&chords).unwrap_or_else(|| chords.join(or))),
             swipes.hint(step.done),
             Some(step.pointer.to_owned()),
         ]
@@ -531,7 +545,8 @@ impl Tour {
                 .iter()
                 .filter_map(|row| chord(entries, row, self.layout))
                 .collect();
-            (!chords.is_empty()).then(|| chords.join(" or "))
+            (!chords.is_empty())
+                .then(|| fold_arrows(&chords).unwrap_or_else(|| chords.join(" or ")))
         };
         let mut way = String::new();
         if let Some(focus) = keys(&[
@@ -1273,8 +1288,27 @@ impl Guide {
         };
         if finished {
             self.finish(done);
+        } else if moved && event == Event::WindowOpened.into() {
+            self.ensure_second_column();
         }
         moved
+    }
+
+    /// Scrolling's next step focuses another column: with fewer than two
+    /// practice windows left open there may be none, so open one.
+    fn ensure_second_column(&self) {
+        let alone = self.practice.borrow().as_ref().is_some_and(|practice| {
+            let desktop = self.desktop.borrow();
+            let listed = desktop
+                .windows
+                .iter()
+                .filter(|window| practice.windows.contains(&window.id))
+                .count();
+            listed < PRACTICE_TITLES.len()
+        });
+        if alone {
+            self.ask(Request::OpenAnother);
+        }
     }
 
     /// The part is over: with its last step `done` the next whole-tour part
@@ -1387,6 +1421,19 @@ impl Guide {
     pub fn prompt(&self, entries: &[Entry], swipes: Swipes) -> Option<String> {
         self.running.borrow().as_ref()?.tour.prompt(entries, swipes)
     }
+}
+
+/// Left, right, up and down chords that differ only in their arrow, as one
+/// phrase; `None` for any other chords.
+fn fold_arrows(chords: &[String]) -> Option<String> {
+    let [left, right, up, down] = chords else {
+        return None;
+    };
+    let keys = left.strip_suffix('←')?;
+    [(right, '→'), (up, '↑'), (down, '↓')]
+        .iter()
+        .all(|(chord, arrow)| chord.strip_suffix(*arrow) == Some(keys))
+        .then(|| format!("{keys}arrows"))
 }
 
 /// The first chord bound to the overlay's row `title` that works in `layout`,
@@ -2704,8 +2751,7 @@ mod tests {
         assert!(prompts[2].contains("workspace of its own"));
         assert!(
             prompts[3].starts_with(
-                "Drag or swap a window to a new place: Super+Ctrl+Shift+← or \
-                 Super+Ctrl+Shift+→ or Super+Ctrl+Shift+↑ or Super+Ctrl+Shift+↓; \
+                "Drag or swap a window to a new place: Super+Ctrl+Shift+arrows; \
                  or drag its title bar"
             ),
             "{}",
@@ -2724,8 +2770,8 @@ mod tests {
         let prompt = tour.prompt(&entries(&defaults()), swipes()).unwrap();
         assert!(
             prompt.ends_with(
-                ". To swap by keyboard, focus a tiled window first: Super+Ctrl+← or \
-                 Super+Ctrl+→ or Super+Ctrl+↑ or Super+Ctrl+↓. If the window that did \
+                ". To swap by keyboard, focus a tiled window first: \
+                 Super+Ctrl+arrows. If the window that did \
                  not fit took you to another workspace, go back before that: Super+Page Up"
             ),
             "{prompt}"
@@ -2837,6 +2883,42 @@ mod tests {
             "Take a window out of the column: Super+O"
         );
         assert_eq!(prompt(Event::OverviewOpened), "Open the overview: Super");
+    }
+
+    #[test]
+    fn the_join_step_says_which_key_works_where() {
+        let all = entries(&defaults());
+        assert_eq!(
+            keys(tour_at(Event::WindowJoinedColumn).prompt(&all, swipes())),
+            "Put two windows in one column: Super+Shift+[ joins the column on the left, \
+             or Super+I takes a window from the column on the right"
+        );
+    }
+
+    #[test]
+    fn step_two_opens_a_window_when_there_is_no_other_to_focus() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        // Both practice windows closed, then one opened; and both still there.
+        for closed in [true, false] {
+            let (guide, asked) = practising(&fixture, Layout::Windowed);
+            let mut there = practising_desktop();
+            if closed {
+                there.windows.retain(|w| ![3, 4].contains(&w.id));
+            }
+            let mut third = window(5, 1, true);
+            third.title = "Practice Window 3".into();
+            there.windows.push(third);
+            guide.observe(there);
+            assert!(guide.handle(Event::WindowOpened));
+            let expected: &[Request] = if closed { &[Request::OpenAnother] } else { &[] };
+            assert_eq!(take(&asked), expected, "closed: {closed}");
+            // The one the tour opens does not take the step.
+            assert!(!guide.handle(Event::WindowOpened));
+            assert_eq!(guide.step(), Some((2, 12)));
+            guide.skip();
+            take(&asked);
+        }
     }
 
     #[test]
