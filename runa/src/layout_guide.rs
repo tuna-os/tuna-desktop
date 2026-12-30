@@ -255,6 +255,12 @@ pub fn desktop(model: &ShellModel, apps: bool) -> Desktop {
     }
 }
 
+/// Whether the card is on screen. An offer waits while the overview is open, where it would lie
+/// over the windows and the app grid's icons (#3885). A step stays, as some are done there.
+pub fn shown(card: Option<&Card>, overview: bool) -> bool {
+    card.is_some_and(|card| !(overview && matches!(card, Card::Offer { .. })))
+}
+
 /// The surface, which the card is in the middle of: how high that is depends on its words.
 /// It is odd, as the card is with ordinary text, or the card would begin at half a point.
 pub fn size() -> (f32, f32) {
@@ -406,6 +412,25 @@ mod tests {
         assert_eq!(ui.click("skip"), [Cmd::LayoutTour(Answer::Skip)]);
         let last = card(step(Layout::Mosaic, Some((3, 3)), "Close a window"));
         assert!(last.runtime.find("next").is_none());
+    }
+
+    #[test]
+    fn an_offer_waits_while_the_overview_is_open() {
+        let offer = Card::Offer {
+            layout: Layout::Scrolling,
+            note: "",
+        };
+        let step = Card::Step {
+            layout: Layout::Scrolling,
+            part: None,
+            step: String::new(),
+            prompt: String::new(),
+            note: "",
+        };
+        assert!(shown(Some(&offer), false));
+        assert!(!shown(Some(&offer), true));
+        assert!(shown(Some(&step), true), "some steps are done there");
+        assert!(!shown(None, false));
     }
 
     /// The first step, and a new note, are said with the tour's name.
