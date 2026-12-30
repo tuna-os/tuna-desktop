@@ -482,8 +482,8 @@ class Proof:
         self.grant_control(pair, label + "-control")
         return pair
 
-    def stop_sharing(self):
-        """Presses the shell's Stop Screen Sharing button."""
+    def find_stop_sharing(self):
+        """The shell's Stop Screen Sharing button, once it is showing."""
         import gi
         gi.require_version("Atspi", "2.0")
         from gi.repository import Atspi
@@ -502,12 +502,17 @@ class Proof:
                 pass
             return None
 
-        button = until(lambda: find(Atspi.get_desktop(0)), "the Stop Screen Sharing button")
-        button.get_action_iface().do_action(0)
+        return until(lambda: find(Atspi.get_desktop(0)), "the Stop Screen Sharing button")
+
+    def stop_sharing(self):
+        """Finds the button now. What it returns only presses it, so that a
+        timed ending does not count the search."""
+        button = self.find_stop_sharing()
+        return lambda: button.get_action_iface().do_action(0)
 
     def indicator(self, control=False):
         pair = self.session("indicator", control)
-        self.withdraws("Stop Screen Sharing", self.stop_sharing, pair, control)
+        self.withdraws("Stop Screen Sharing", self.stop_sharing(), pair, control)
         check(pair.host.call("ended") == ["host", "portal"],
               "Stop Screen Sharing ends the session")
         pair.stop()
@@ -655,27 +660,29 @@ class Proof:
 
     def input_ended(self):
         """Every ending of the session releases what is held."""
+        # Each is made ready first and returns the act that is timed.
         endings = [
             ("Stop Screen Sharing", lambda pair: self.stop_sharing()),
-            ("End", lambda pair: pair.host.call("end")),
-            ("caller loss", lambda pair: pair.host.stop()),
-            ("a killed service", lambda pair: pair.host_service.stop()),
+            ("End", lambda pair: lambda: pair.host.call("end")),
+            ("caller loss", lambda pair: pair.host.stop),
+            ("a killed service", lambda pair: pair.host_service.stop),
             # Last: the screen cannot be unlocked again.
-            ("lock", lambda pair: subprocess.Popen(
+            ("lock", lambda pair: lambda: subprocess.Popen(
                 ["gdbus", "call", "--session", "--dest", "org.gnome.ScreenSaver",
                  "--object-path", "/org/gnome/ScreenSaver",
                  "--method", "org.gnome.ScreenSaver.SetActive", "true"],
                 stdout=subprocess.DEVNULL)),
         ]
-        for name, act in endings:
+        for name, prepare in endings:
             label = "held-" + name.lower().replace(" ", "-")
             pair = self.controlled(label)
             self.pointer(pair, label)
             self.type_in(pair, label, "button", str(LEFT), "1")
             self.type_in(pair, label, "button", str(LEFT), "0")
             self.hold(pair, label)
+            act = prepare(pair)
             began = time.monotonic()
-            act(pair)
+            act()
             self.released(f"{label}: {name}", began)
             pair.stop()
 
