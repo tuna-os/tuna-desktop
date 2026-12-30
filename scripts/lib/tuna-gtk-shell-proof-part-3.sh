@@ -2618,6 +2618,44 @@ strip_whole "probe column whole after the drags" || fail G-SCROLL-FLOAT "the col
 [ "$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")" -eq "$probe_x" ] ||
     fail G-SCROLL-FLOAT "the window is not right of its parent column after the drags"
 pass G-SCROLL-FLOAT "Super+Ctrl+V floats the focused column over the strip, scrolling the strip leaves it in place, Super+Ctrl+Shift+V moves focus between them, the window menu's Tile puts it back in the strip, and a right click during a Super+drag switches it between the two"
+# PaperWM's scratch layer on the floating layer (#2012). Both keys are unbound
+# by default. While hidden, the chord into the floating layer finds nothing
+# there; shown again, the window is where it was.
+gsettings set org.tuna.shell.keybindings toggle-floating-layer "['<Super><Ctrl>F9']"
+gsettings set org.tuna.shell.keybindings toggle-recent-floating-window "['<Super><Ctrl>F10']"
+sleep 1
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and .focused_strip_floating" "probe floats before it hides" ||
+    fail G-SCROLL-FLOAT-HIDE "Super+Ctrl+V did not float the focused column"
+sleep 1
+floated_rect="$(float_rect)"
+for float_key in F9 F10; do
+    xdotool key "super+ctrl+$float_key"
+    cstate ".focused == $scroll_parent" "$float_key hides the floating window" ||
+        fail G-SCROLL-FLOAT-HIDE "$float_key did not hand focus to the strip: $(jq -c '{focused, focused_strip_floating}' "$CSTATE")"
+    xdotool key super+ctrl+shift+v
+    sleep 1
+    [ "$(jq .focused "$CSTATE")" = "$scroll_parent" ] ||
+        fail G-SCROLL-FLOAT-HIDE "the window hidden by $float_key still takes focus"
+    scrot "$ARTIFACTS/24k-scroll-float-hidden-$float_key.png" >/dev/null
+    xdotool key "super+ctrl+$float_key"
+    # Showing the layer leaves the focus; recalling one window takes it.
+    if [ "$float_key" = F9 ]; then
+        sleep 1
+        xdotool key super+ctrl+shift+v
+    fi
+    cstate ".focused == $scroll_probe and .focused_strip_floating" "$float_key brings the floating window back" ||
+        fail G-SCROLL-FLOAT-HIDE "$float_key did not bring the floating window back"
+    [ "$(float_rect)" = "$floated_rect" ] ||
+        fail G-SCROLL-FLOAT-HIDE "$float_key moved the floating window from $floated_rect to $(float_rect)"
+done
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and (.focused_strip_floating | not)" "probe tiled after it was hidden" ||
+    fail G-SCROLL-FLOAT-HIDE "Super+Ctrl+V did not put the window back in the strip"
+strip_whole "probe column whole after hiding" || fail G-SCROLL-FLOAT-HIDE "the column is not whole on screen"
+gsettings reset org.tuna.shell.keybindings toggle-floating-layer
+gsettings reset org.tuna.shell.keybindings toggle-recent-floating-window
+pass G-SCROLL-FLOAT-HIDE "the bound toggle-floating-layer and toggle-recent-floating-window keys hide the floating window, which then takes no focus, and bring it back where it was"
 scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"

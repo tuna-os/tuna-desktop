@@ -201,6 +201,10 @@ struct ManagedWindow {
     /// mode's floating layer (#1668). Kept in GNOME mode, for the next
     /// scroll mode; the layout is then any of GNOME's.
     strip_floating: bool,
+    /// Put out of sight with the floating layer (#2012): not minimized, it
+    /// keeps its place for when it is shown again. Counts only while the
+    /// window floats over the strip.
+    float_hidden: bool,
     /// Always on Top: stacked above every window without it.
     above: bool,
     /// Always on Visible Workspace: shown on every workspace.
@@ -2895,6 +2899,8 @@ impl WindowManager {
                 window.preferred_output = home;
             }
             window.strip_floating = floating;
+            // A window that newly floats, or is tiled, is in sight.
+            window.float_hidden = false;
         }
     }
 
@@ -3034,6 +3040,85 @@ impl WindowManager {
         self.finish_layer_change(state, id);
     }
 
+    /// PaperWM's scratch layer on the floating layer (#2012): hide and
+    /// recall the floating windows of the active workspace. False outside
+    /// scroll mode, in the overview and with no floating window there.
+    pub fn floating_layer(
+        &mut self,
+        state: &mut State,
+        toggle: tuna_shell_control::features::floating_layer::FloatingLayer,
+    ) -> bool {
+        use tuna_shell_control::features::floating_layer::FloatingLayer;
+        if self.mode != SessionMode::Scroll || self.overview_open {
+            return false;
+        }
+        // Most recently focused first.
+        let floating: Vec<u64> = self
+            .focus_history
+            .iter()
+            .chain(self.stacking.iter().rev())
+            .copied()
+            .filter(|id| {
+                self.strip_floated(*id) == Some(true)
+                    && self.on_active_workspace(*id)
+                    && !self.is_minimized(*id)
+            })
+            .collect();
+        let Some(&recent) = floating.first() else {
+            return false;
+        };
+        let hidden = self.hidden_windows();
+        let focused = self.model.focused();
+        let hide = match toggle {
+            FloatingLayer::ToggleLayer => floating.iter().any(|id| !hidden.contains(id)),
+            FloatingLayer::ToggleRecent => {
+                focused.is_some_and(|id| floating.contains(&self.strip_anchor(id)))
+            }
+        };
+        let targets = match (toggle, focused) {
+            (FloatingLayer::ToggleLayer, _) => floating,
+            (FloatingLayer::ToggleRecent, Some(id)) if hide => vec![self.strip_anchor(id)],
+            (FloatingLayer::ToggleRecent, _) => vec![recent],
+        };
+        // The strip that takes the focus over, read while its window has it.
+        let strip = focused.map_or_else(
+            || self.active_strip_key(),
+            |id| self.strip_key_on(id, self.model.active_workspace()),
+        );
+        for id in &targets {
+            if let Some(window) = self.windows.get_mut(id) {
+                window.float_hidden = hide;
+            }
+        }
+        self.pointer_scene_dirty.set(true);
+        if hide {
+            let hidden = self.hidden_windows();
+            self.cancel_strip_pointer(state);
+            if self.grab_window().is_some_and(|id| hidden.contains(&id)) {
+                self.grab = None;
+                self.touch_grab = None;
+                self.grab_raise = None;
+                self.move_edges = None;
+                self.move_snapping = false;
+            }
+            if focused.is_some_and(|id| hidden.contains(&id)) {
+                let next = self.strip_last_focused(&strip);
+                self.apply_focus(state, next);
+            }
+        } else if toggle == FloatingLayer::ToggleRecent {
+            self.raise_family(recent);
+            self.focus(state, Some(recent));
+        } else if focused.is_none() {
+            self.apply_focus_raise(state, Some(recent), false);
+        }
+        // Greppable end-to-end signal for the CI proof.
+        eprintln!(
+            "tuna-compositor: floating windows {targets:?} {}",
+            if hide { "hidden" } else { "shown" }
+        );
+        true
+    }
+
     /// niri's `switch-focus-between-floating-and-tiling`: focus the window
     /// focused last in the other layer. False when that has none.
     fn switch_strip_layer(&mut self, state: &mut State) -> bool {
@@ -3042,7 +3127,7 @@ impl WindowManager {
             .is_some_and(|id| self.floats_over_strip(id));
         // In scroll mode, on the focused output only.
         let output = self.active_strip_output();
-        let hidden = self.hidden_by_minimize();
+        let hidden = self.hidden_windows();
         let target = self
             .focus_history
             .iter()
@@ -3244,10 +3329,23 @@ impl WindowManager {
     /// Logical hiding follows every transient ancestor, while own minimize
     /// flags remain independent for restore and lifecycle transitions.
     pub fn hidden_by_minimize(&self) -> HashSet<u64> {
+        self.with_dialogs(|_, window| window.minimized)
+    }
+
+    /// The windows out of sight on their workspace: minimized or hidden
+    /// with the floating layer, each with its dialogs.
+    pub fn hidden_windows(&self) -> HashSet<u64> {
+        self.with_dialogs(|id, window| {
+            window.minimized || (window.float_hidden && self.strip_floated(id) == Some(true))
+        })
+    }
+
+    /// The windows `flag` holds for, and their dialogs.
+    fn with_dialogs(&self, flag: impl Fn(u64, &ManagedWindow) -> bool) -> HashSet<u64> {
         let flags = self
             .windows
             .iter()
-            .filter_map(|(id, w)| w.minimized.then_some(*id))
+            .filter_map(|(id, w)| flag(*id, w).then_some(*id))
             .collect();
         crate::transient_family::inherit_flags(
             &self.transient_parents(),
@@ -3261,12 +3359,14 @@ impl WindowManager {
         for id in crate::transient_family::ancestors(requested, &parents) {
             if let Some(window) = self.windows.get_mut(&id) {
                 window.minimized = false;
+                window.float_hidden = false;
             }
         }
         let target = self.modal_target(requested);
         for id in crate::transient_family::ancestors(target, &parents) {
             if let Some(window) = self.windows.get_mut(&id) {
                 window.minimized = false;
+                window.float_hidden = false;
             }
         }
         self.sync_x11_iconic();
@@ -3728,7 +3828,7 @@ impl WindowManager {
     }
 
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
-        let mut hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_windows();
         hidden.extend(self.hidden_by_tabs());
         hidden.extend(self.mosaic_hidden_dialogs());
         self.presentation_order()
@@ -4145,7 +4245,7 @@ impl WindowManager {
     /// Visible windows bottom-to-top with their ids and target geometry.
     fn visible_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let active = self.model.active_workspace();
-        let mut hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_windows();
         hidden.extend(self.hidden_by_tabs());
         self.presentation_order()
             .into_iter()
@@ -4489,7 +4589,7 @@ impl WindowManager {
         // refocuses the new topmost here, converging seat focus and
         // Activated states on the next tick.
         let active = self.model.active_workspace();
-        let hidden = self.hidden_by_minimize();
+        let hidden = self.hidden_windows();
         let stranded = self.model.focused().is_some_and(|id| {
             hidden.contains(&id)
                 || (!self.on_all_workspaces(id)
@@ -4769,6 +4869,7 @@ impl WindowManager {
                 minimized: false,
                 windowed_fullscreen: false,
                 strip_floating: false,
+                float_hidden: false,
                 above: false,
                 sticky: false,
                 x11_parent: None,
@@ -4963,7 +5064,7 @@ impl WindowManager {
                 .model
                 .window(id)
                 .is_some_and(|entry| entry.workspace != self.model.active_workspace());
-        if elsewhere || self.hidden_by_minimize().contains(&id) {
+        if elsewhere || self.hidden_windows().contains(&id) {
             self.configure(id, false);
             return;
         }
@@ -5889,6 +5990,7 @@ impl WindowManager {
                 minimized: false,
                 windowed_fullscreen: false,
                 strip_floating: false,
+                float_hidden: false,
                 above: false,
                 sticky: false,
                 x11_parent: None,
@@ -6937,6 +7039,7 @@ impl WindowManager {
             // Activating a hidden window brings it back (GNOME).
             if let Some(window) = self.windows.get_mut(&id) {
                 window.minimized = false;
+                window.float_hidden = false;
             }
             // Floating stacks raise focus to the top; the strip keeps
             // column order independent of focus (niri shape), so focus
@@ -8786,15 +8889,17 @@ impl WindowManager {
         let order = self.presentation_order();
         let hidden = self.mosaic_hidden_dialogs();
         let lifted = self.toplevel_strip_dragged();
+        let unseen = self.hidden_windows();
         let eligible = |id: &u64| {
             !self.toplevel_dragged(*id)
                 && lifted != Some(self.strip_anchor(*id))
                 && !hidden.contains(id)
                 && self.inside_strip_clip(*id, pos)
-                && self.model.window(*id).is_some_and(|entry| {
-                    (entry.workspace == active || self.on_all_workspaces(*id))
-                        && self.windows.get(id).is_some_and(|w| !w.minimized)
-                })
+                && !unseen.contains(id)
+                && self
+                    .model
+                    .window(*id)
+                    .is_some_and(|entry| entry.workspace == active || self.on_all_workspaces(*id))
         };
         order
             .iter()
@@ -11361,7 +11466,7 @@ impl WindowManager {
             return false;
         };
         let shown = self.shown_in(id, geometry);
-        let hidden = self.hidden_by_minimize();
+        let hidden = self.hidden_windows();
         let active = self.model.active_workspace();
         let position = self.stacking.iter().position(|w| *w == id);
         let obscured = position.is_some_and(|at| {
@@ -13397,7 +13502,7 @@ impl WindowManager {
     /// passing over minimized ones.
     fn strip_last_focused(&self, key: &StripKey) -> Option<u64> {
         let columns = self.strip_columns_on(key);
-        let hidden = self.hidden_by_minimize();
+        let hidden = self.hidden_windows();
         let last = columns.iter().rev();
         // A dialog counts for its parent's column, and stays itself.
         self.strip_recent()
@@ -14598,7 +14703,7 @@ impl WindowManager {
             return marks;
         }
         let active = self.model.active_workspace();
-        let hidden = self.hidden_by_minimize();
+        let hidden = self.hidden_windows();
         for &workspace in self.model.workspaces() {
             if workspace == active {
                 continue;
@@ -16683,6 +16788,9 @@ impl WindowManager {
             self.center_scroll_dialogs(state);
             self.strip_hints = self.current_strip_hints();
         } else {
+            for window in self.windows.values_mut() {
+                window.float_hidden = false;
+            }
             let ids: Vec<u64> = self.windows.keys().copied().collect();
             for id in ids {
                 if self.window_layout(id) == Some(WindowLayout::Strip) {
@@ -17749,7 +17857,7 @@ impl WindowManager {
     /// never restacks the strip, so scroll mode takes the window focused
     /// last instead.
     fn focus_topmost(&mut self, state: &mut State, workspace: u32) {
-        let topmost = self.topmost_on(workspace, &self.hidden_by_minimize());
+        let topmost = self.topmost_on(workspace, &self.hidden_windows());
         // In the overview a workspace switch moves the activated look
         // and the window restored on close; the keys stay with the
         // overview.

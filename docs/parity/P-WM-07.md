@@ -334,6 +334,16 @@
 - proof:V-STRIP-INSTALLED
 - proof:V-STRIP-EDGE-STATIONARY
 - proof:V-STRIP-COLUMN-CHORDS
+- proof:G-SCROLL-FLOAT-HIDE
+- cargo:floating_layer_hides_and_shows_without_moving_or_restacking
+- cargo:floating_layer_with_an_empty_strip_focuses_nothing_and_comes_back
+- cargo:recent_floating_window_is_hidden_and_recalled
+- cargo:activating_a_hidden_floating_window_reveals_it_alone
+- cargo:leaving_scroll_mode_reveals_the_floating_layer
+- cargo:floating_layer_does_nothing_without_floating_windows
+- cargo:a_hidden_floating_window_tiled_and_floated_again_is_shown
+- cargo:a_hidden_floating_windows_dialog_is_hidden_with_it
+- cargo:the_floating_layer_keys_are_unbound_by_default_and_follow_a_rebinding
 
 **Evidence:**
 

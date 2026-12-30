@@ -21,6 +21,7 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{IsAlive, Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
+use std::collections::HashSet;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::mutter::remote_keymap::{KeymapChange, KeymapError};
@@ -39,6 +40,7 @@ use tuna_compositor::windows::{
 };
 use tuna_compositor::workspace_slide::{Axis, SlidePath};
 use tuna_compositor::TestCompositor;
+use tuna_shell_control::features::floating_layer::FloatingLayer;
 use tuna_shell_control::{
     features::{layout_event::LayoutEvent, mosaic_event::MosaicEvent},
     SwitcherAction, WELCOME_NAMESPACE,
@@ -32009,4 +32011,159 @@ mod toplevel_drag_outputs {
         assert!(output_offset(&f, "secondary") < secondary);
         assert_eq!(output_offset(&f, "tuna-0"), primary);
     }
+}
+
+/// Scroll mode with `three_windows`' second and third window floating, the
+/// third focused last, after the first.
+fn two_floating() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    for id in [f.id_b, f.id_c] {
+        assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+    }
+    for id in [f.id_b, f.id_a, f.id_c] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    }
+    f.manager.reconcile(&mut f.comp.state);
+    f
+}
+
+fn drawn_ids(f: &ThreeFixture) -> HashSet<u64> {
+    f.manager.render_entries().iter().map(|e| e.0).collect()
+}
+
+fn floating_layer(f: &mut ThreeFixture, toggle: FloatingLayer) -> bool {
+    let acted = f.manager.floating_layer(&mut f.comp.state, toggle);
+    f.manager.reconcile(&mut f.comp.state);
+    acted
+}
+
+#[test]
+fn floating_layer_hides_and_shows_without_moving_or_restacking() {
+    let mut f = two_floating();
+    let ids = [f.id_a, f.id_b, f.id_c];
+    let before = ids.map(|id| (f.manager.geometry(id), f.manager.window_layout(id)));
+    let stacking = f.manager.stacking_order().to_vec();
+
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a]));
+    assert_eq!(f.manager.visible_windows().len(), 1);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    for id in [f.id_b, f.id_c] {
+        assert!(!f.manager.is_minimized(id));
+        let at = f.manager.geometry(id).unwrap().loc.to_f64() + Point::from((5.0, 5.0));
+        assert_ne!(f.manager.window_at(at), Some(id), "takes no input");
+    }
+
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f), HashSet::from(ids));
+    assert_eq!(
+        ids.map(|id| (f.manager.geometry(id), f.manager.window_layout(id))),
+        before
+    );
+    assert_eq!(f.manager.stacking_order(), stacking);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
+#[test]
+fn floating_layer_with_an_empty_strip_focuses_nothing_and_comes_back() {
+    let mut f = two_floating();
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_a));
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(drawn_ids(&f).is_empty());
+    assert_eq!(f.manager.model().focused(), None);
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f).len(), 3);
+    assert!(f.manager.model().focused().is_some());
+}
+
+#[test]
+fn recent_floating_window_is_hidden_and_recalled() {
+    let mut f = two_floating();
+    // Focused and floating: that one only; the strip takes the focus.
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a, f.id_b]));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    // From the strip: back, raised and focused.
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(drawn_ids(&f).len(), 3);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.stacking_order().last(), Some(&f.id_c));
+}
+
+#[test]
+fn activating_a_hidden_floating_window_reveals_it_alone() {
+    let mut f = two_floating();
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a, f.id_b]));
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+}
+
+#[test]
+fn leaving_scroll_mode_reveals_the_floating_layer() {
+    let mut f = two_floating();
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f).len(), 3);
+    // Nothing is left hidden for the next scroll mode, and GNOME mode has
+    // no floating layer to toggle.
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(drawn_ids(&f).len(), 3);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f).len(), 3);
+}
+
+#[test]
+fn floating_layer_does_nothing_without_floating_windows() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let focused = f.manager.model().focused();
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(f.manager.model().focused(), focused);
+}
+
+#[test]
+fn a_hidden_floating_window_tiled_and_floated_again_is_shown() {
+    let mut f = two_floating();
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    for _ in 0..2 {
+        assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_b));
+    }
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a, f.id_b]));
+}
+
+#[test]
+fn a_hidden_floating_windows_dialog_is_hidden_with_it() {
+    let mut f = two_floating();
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let base = f.client_a.xdg_base.as_ref().unwrap();
+    let dialog = base
+        .get_xdg_surface(&surface, &qh, ())
+        .get_toplevel(&qh, ());
+    // `id_a` floats now, and owns the dialog.
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_a));
+    dialog.set_parent(f.client_a.toplevel.as_ref());
+    dialog.set_title("dialog".to_owned());
+    surface.commit();
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f).len(), 4);
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(drawn_ids(&f).is_empty());
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f).len(), 4);
 }

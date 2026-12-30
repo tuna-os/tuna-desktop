@@ -5728,6 +5728,11 @@ fn build(app: &adw::Application) {
                     | Action::Dictate
                     | Action::WorkspaceInColumn(_)
                     | Action::MoveToWorkspaceInColumn(_) => {}
+                    Action::FloatingLayer(toggle) => {
+                        if let Some(control) = shell.borrow_mut().control.as_mut() {
+                            let _ = control.send_feature(&toggle);
+                        }
+                    }
                     Action::Window(what) => {
                         let mut shell = shell.borrow_mut();
                         if let Some(control) = shell.control.as_mut() {
