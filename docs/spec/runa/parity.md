@@ -174,6 +174,9 @@ with #3613 (run 52451007985). On main, strip-in-bar was the only element over it
 of scroll mode sat 21 px right of the GTK shell's.
 tour-offer and tour-step are from after the tour's card moved up half a pixel (#3619), in a local
 Ubuntu 26.04 container that gave main the same numbers as that run, give or take 0.1.
+window-switcher's 0.0, here and above, compared two pictures without a switcher: xdotool pressed
+another shortcut than the test meant. With the switcher open it is 0.4 at scale 1 and 0.3 at
+scale 2, and tiled-left, which came with that fix, is 0.1 at both, in the same kind of container.
 
 | Element | Scale 1 | Scale 2 | Element | Scale 1 | Scale 2 | Element | Scale 1 | Scale 2 |
 |---|---|---|---|---|---|---|---|---|
