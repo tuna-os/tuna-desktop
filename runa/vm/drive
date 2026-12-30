@@ -39,6 +39,7 @@ def script(name):
 
 lane = script("tuna-vm-lane")
 USER, PARENT = "tuna-test", "tuna-parent"
+MONITOR = "org.gnome.SystemMonitor"
 disk, out = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 right, wrong, parent = (secrets.token_hex(6) for _ in range(3))
@@ -112,8 +113,12 @@ class Guest:
         said = self.words()
         return all(text in said for text in texts)
 
+    def state(self):
+        """What the compositor itself says of the session."""
+        return json.loads(self.sh(f"cat /run/user/{self.uid}/tuna-vm-state.json"))
+
     def locked(self):
-        return json.loads(self.sh(f"cat /run/user/{self.uid}/tuna-vm-state.json"))["locked"]
+        return self.state()["locked"]
 
     def press(self, name):
         until(f"a control is called {name}", lambda: "pressed True" in
@@ -190,7 +195,8 @@ def step(name, does):
         ok, said = False, f"{type(error).__name__}: {error}"
         traceback.print_exc()
     try:
-        picture(("ok-" if ok else "failed-") + name)
+        if vm.poll() is None:
+            picture(("ok-" if ok else "failed-") + name)
         if not ok:
             show(name)
             guest.sh("systemctl stop 'runa-vm-*'; true")
@@ -209,13 +215,21 @@ def accessible():
     guest.user("busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true")
 
 
+def classes():
+    return guest.sh("for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do "
+                    "loginctl show-session $s -p Class --value; done", check=False).split()
+
+
 def login():
     until("the guest agent answers", lambda: attempt(guest.connect), 240, 2)
     guest.uid = guest.sh(f"id -u {USER}").strip()
     guest.run("/usr/bin/chpasswd", typed=f"{USER}:{right}\n")
-    until("GDM's login screen", lambda: "greeter" in guest.sh(
-        "for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do "
-        "loginctl show-session $s -p Class --value; done"), 120, 1)
+    return log_in()
+
+
+def log_in():
+    """From GDM's login screen to Runa's desktop."""
+    until("GDM's login screen", lambda: "greeter" in classes(), 120, 1)
     until("it is drawn", lambda: drawn(picture("greeter")), 90, 2)
     time.sleep(5)
     enter(first=True)
@@ -613,6 +627,7 @@ def screen_time():
     until("the parent's ends the limit", lambda: not guest.shows("Screen Time Limit Reached"), 40)
     holds("which unlocks nothing", guest.locked)
     unlock()
+    guest.sh(set_limit.format(uid=guest.uid) + "LimitType u 0")  # or the next session starts locked
     return "locked by malcontent's own limit, and more time given through polkit"
 
 
@@ -636,8 +651,220 @@ def logs():
     return "no password in the journal, nor in any program's arguments"
 
 
-STEPS = (password, polkit, crashed, menu_over_full_screen, suspend_by_menu, suspend_by_lid, monitors, orca, fingerprint, switch_user,
-         flatpak, screen_time, logs)
+def desktop():
+    """Closes what is open, the overview of a new session too."""
+    for _ in range(4):
+        if not guest.state()["overview_open"] and not guest.shows("Quick Settings") and not guest.shows("Previous month"):
+            return
+        qmp.keys("esc")
+        time.sleep(1.5)
+    raise Failed("Escape does not lead to the desktop")
+
+
+def in_front(app_id):
+    return guest.state()["focused_app_id"] == app_id
+
+
+def top_bar():
+    desktop()
+    guest.user("systemctl --user stop runa-vm-app", check=False)
+    until("the bar has its three parts", lambda: guest.shows("\tActivities\t", "\tDate and Time\t", "\tSystem\t"))
+    path = str(out / "bar.ppm")
+    qmp.cmd("screendump", filename=path, format="ppm")
+    ok, said = lane.check_panel(path)
+    os.remove(path)
+    if not ok:
+        raise Failed(f"the bar is not black over a desktop: {said}")
+    return said
+
+
+def overview():
+    """The Super key opens it, typing searches, Enter opens an app, and Escape gives the keys back."""
+    desktop()
+    app("max")
+    qmp.keys("meta_l")
+    until("Super opens the overview", lambda: guest.state()["overview_open"], 10)
+    until("it has the search entry", lambda: guest.shows("Search"))
+    qmp.keys("esc")
+    until("Escape closes it", lambda: not guest.state()["overview_open"], 10)
+    until("and the app has the keys again", lambda: in_front("org.tuna.VmTyped"), 5)
+    return "opened by Super, closed by Escape, the app in front as before"
+
+
+def search():
+    desktop()
+    qmp.keys("meta_l")
+    until("Super opens the overview", lambda: guest.state()["overview_open"], 10)
+    time.sleep(1)
+    qmp.type_text("system monitor")
+    until("the search finds the app", lambda: guest.shows("System Monitor"))
+    time.sleep(1)
+    picture("search")
+    qmp.keys("ret")
+    until("Enter opens it", lambda: in_front(MONITOR), 40)
+    until("and closes the overview", lambda: not guest.state()["overview_open"], 10)
+    guest.sh("pkill -x gnome-system-mo; true")
+    until("it is gone", lambda: not in_front(MONITOR), 10)
+    return "System Monitor found by name and opened with Enter"
+
+
+def app_grid():
+    desktop()
+    qmp.keys("meta_l", "a")
+    until("Super+A opens the app grid", lambda: guest.state()["overview_app_grid"], 10)
+    until("it has apps", lambda: guest.shows("System Monitor") or guest.shows("Settings"), 20)
+    picture("app-grid")
+    qmp.keys("esc")
+    until("Escape leaves it", lambda: not guest.state()["overview_app_grid"], 10)
+    desktop()
+    return "opened by Super+A, with apps in it"
+
+
+def menus():
+    """The clock's and the system's, by a click on the bar and by their keys."""
+    desktop()
+    for x, keys, inside in ((lane.WIDTH // 2, "v", ("Previous month", "Next month")),
+                            (lane.WIDTH - 40, "s", ("Quick Settings", "Power Off Menu"))):
+        for opens in (lambda: qmp.click(x, 16), lambda: qmp.keys("meta_l", keys)):
+            opens()
+            until(f"{inside[0]} is there", lambda: guest.shows(*inside), 10)
+            picture(f"menu-{keys}")
+            qmp.keys("esc")
+            until("Escape closes it", lambda: not guest.shows(inside[1]), 10)
+    return "the calendar and the quick settings open by a click and by a key, and Escape closes them"
+
+
+def notifications():
+    desktop()
+    answer = f"/run/user/{guest.uid}/answer"
+    show = "gsettings set org.gnome.desktop.notifications show-banners "
+
+    def send(title, button):
+        guest.sh(f"rm -f {answer}")
+        guest.start("runa-vm-notify", f"notify-send -a Post -A yes=\"{button}\" \"{title}\" Hello >{answer}")
+    send("Letter one", "Read one")
+    until("the banner is there", lambda: guest.shows("Letter one", "Read one"), 15)
+    picture("banner")
+    guest.press("Read one")
+    until("the app hears which button it was", lambda: guest.sh(f"cat {answer}", check=False).strip() == "yes", 10)
+    until("and the banner goes", lambda: not guest.shows("Letter one"), 10)
+    guest.user(show + "false")
+    try:
+        send("Letter two", "Read two")
+        holds("Do Not Disturb shows no banner", lambda: not guest.shows("Letter two"), 5)
+        qmp.keys("meta_l", "v")
+        until("the list under the clock has it", lambda: guest.shows("Letter two"), 10)
+        qmp.keys("esc")
+    finally:
+        guest.user(show + "true")
+    app("max")
+    lock()
+    holds("the lock screen does not say what it is about", lambda: not guest.shows("Letter two"), 5)
+    picture("letter-locked")
+    unlock()
+    return "a banner whose button answers the app, none while undisturbed, and none of its text while locked"
+
+
+def workspaces():
+    desktop()
+    app("max")
+    first = guest.state()["active_workspace"]
+    qmp.keys("meta_l", "pgdn")
+    until("Super+Page Down goes on", lambda: guest.state()["active_workspace"] == first + 1, 10)
+    until("without the app", lambda: not red(picture("next-workspace")), 10)
+    qmp.keys("meta_l", "pgup")
+    until("Super+Page Up goes back", lambda: guest.state()["active_workspace"] == first, 10)
+    until("to the app", lambda: red(picture("first-workspace")), 10)
+    return "Super+Page Down and Up go to an empty one and back"
+
+
+def ask_to(row, title, button, cancel=False):
+    """Chooses `row` in the power menu and answers the question that comes."""
+    desktop()
+    qmp.keys("meta_l", "s")
+    until("the quick settings open", lambda: guest.shows("Power Off Menu"), 10)
+    guest.press("Power Off Menu")
+    until(f"the menu has {row}", lambda: guest.shows(row), 10)
+    guest.press(row)
+    until("it asks first", lambda: guest.shows(title, "automatically in", "Cancel"), 15)
+    picture(f"asks-{button.replace(' ', '-').lower()}")
+    if cancel:
+        qmp.keys("esc")
+        until("Escape says no", lambda: not guest.shows("automatically in"), 10)
+    else:
+        guest.start("runa-vm-answer", f"sleep 1; /usr/libexec/runa-vm press \"{button}\"")
+
+
+def boot_id():
+    return guest.sh("cat /proc/sys/kernel/random/boot_id").strip()
+
+
+def log_out():
+    guest.user("systemctl --user stop runa-vm-app", check=False)
+    for question in (("Restart…", "Restart", "Restart"), ("Power Off…", "Power Off", "Power Off"),
+                     ("Log Out…", "Log Out", "Log Out")):
+        ask_to(*question, cancel=True)
+    old = guest.sh("pgrep -x runa-tuna").split()
+    ask_to("Log Out…", "Log Out", "Log Out")
+    until("the session ends", lambda: "user" not in classes(), 60, 1)
+    until("Runa is gone", lambda: not guest.sh("pgrep -x runa-tuna; true").strip(), 20)
+    log_in()
+    if set(guest.sh("pgrep -x runa-tuna").split()) & set(old):
+        raise Failed("it is the old session")
+    return "each question can be refused, logging out leads to GDM, and a new session starts"
+
+
+def restart():
+    before = boot_id()
+    ask_to("Restart…", "Restart", "Restart")
+
+    def again():
+        try:
+            return boot_id() != before
+        except (OSError, RuntimeError, ValueError, Failed):
+            guest.agent = None
+            return False
+    until("the computer starts again", again, 240, 2)
+    log_in()
+    return "logind restarts it, and the next login has Runa too"
+
+
+def power_off():
+    ask_to("Power Off…", "Power Off", "Power Off")
+    try:
+        status = vm.wait(timeout=90)
+    except subprocess.TimeoutExpired:
+        raise Failed("the computer is still on after 90 s") from None
+    if status:
+        raise Failed(f"QEMU ended with {status}")
+    return "logind turns it off"
+
+
+# The steps in their order, each with the name the parity ledger cites it by (docs/parity-ledger.md).
+# Those after `logs` start the computer again: its journal is of one start.
+STEPS = {
+    login: "V-RUNA-LOGIN", top_bar: "V-RUNA-PANEL", overview: "V-RUNA-OVERVIEW", search: "V-RUNA-SEARCH",
+    app_grid: "V-RUNA-APP-GRID", menus: "V-RUNA-MENUS", notifications: "V-RUNA-NOTIFY",
+    workspaces: "V-RUNA-WORKSPACE-KEYS", password: "V-RUNA-LOCK", polkit: "V-RUNA-POLKIT",
+    crashed: "V-RUNA-LOCK-CRASH", menu_over_full_screen: "V-RUNA-PANEL-FULLSCREEN",
+    suspend_by_menu: "V-RUNA-SUSPEND-MENU", suspend_by_lid: "V-RUNA-SUSPEND-LID",
+    monitors: "V-RUNA-LOCK-MONITORS", orca: "V-RUNA-LOCK-ORCA", fingerprint: "V-RUNA-LOCK-FPRINT",
+    switch_user: "V-RUNA-LOCK-USER-SWITCH", flatpak: "V-RUNA-LOCATION", log_out: "V-RUNA-LOGOUT",
+    screen_time: "V-RUNA-SCREEN-TIME", logs: "V-RUNA-NO-SECRETS", restart: "V-RUNA-RESTART",
+    power_off: "V-RUNA-POWER-OFF",
+}
+
+
+def assertions():
+    """What the parity ledger reads. A step that was not reached is a failure too."""
+    done = {result["step"]: result for result in results}
+    lines = []
+    for does, gate in STEPS.items():
+        result = done.get(does.__name__, {"ok": False, "said": "not reached"})
+        lines.append(f"{gate} {'pass' if result['ok'] else 'fail'} {' '.join(result['said'].split())}\n")
+    return "".join(lines)
+
+
 scratch = tempfile.mkdtemp(prefix="runa-vm-")
 bus = f"unix:path={scratch}/bus"
 daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", f"--address={bus}"])
@@ -647,7 +874,7 @@ try:
     qmp = lane.baseline.Qmp(qmp_path)
     guest = Guest(agent_path)
     if step("login", login):
-        for does in STEPS:
+        for does in list(STEPS)[1:]:
             step(does.__name__, does)
     elif guest.agent:
         (out / "journal.txt").write_text(guest.sh("journalctl -b --no-pager | tail -c 3000000"), encoding="utf-8")
@@ -655,5 +882,6 @@ finally:
     vm.kill()
     daemon.kill()
     (out / "results.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
+    (out / "assertions.txt").write_text(assertions(), encoding="utf-8")
 print("\n".join(f"{'ok  ' if r['ok'] else 'FAIL'} {r['step']}: {r['said']}" for r in results))
 sys.exit(not results or any(not r["ok"] for r in results))
