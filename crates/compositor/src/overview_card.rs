@@ -148,6 +148,8 @@ pub struct BackdropElement {
     element: MemoryRenderBufferRenderElement<GlesRenderer>,
     clip: Option<Clip>,
     shadow: bool,
+    /// Nothing is drawn above this output row.
+    ceiling: Option<i32>,
 }
 
 impl From<MemoryRenderBufferRenderElement<GlesRenderer>> for BackdropElement {
@@ -156,6 +158,7 @@ impl From<MemoryRenderBufferRenderElement<GlesRenderer>> for BackdropElement {
             element,
             clip: None,
             shadow: false,
+            ceiling: None,
         }
     }
 }
@@ -167,12 +170,19 @@ impl BackdropElement {
             element,
             clip: Some(clip),
             shadow: false,
+            ceiling: None,
         }
     }
 
     /// Whether this is a piece of a card's shadow.
     pub fn is_shadow(&self) -> bool {
         self.shadow
+    }
+
+    /// Draw nothing of it above the output row `ceiling`. The picture and
+    /// its corners stay where they are.
+    pub fn below(self, ceiling: Option<i32>) -> Self {
+        Self { ceiling, ..self }
     }
 
     /// The clip it is drawn through.
@@ -208,16 +218,16 @@ impl Element for BackdropElement {
         self.element.damage_since(scale, commit)
     }
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        match &self.clip {
-            None => self.element.opaque_regions(scale),
-            Some(clip) if clip.alpha < 1.0 => OpaqueRegions::default(),
-            Some(clip) => {
-                let size = self.geometry(scale).size;
-                opaque_cross(size.w, size.h, clip.radius)
-                    .into_iter()
-                    .collect()
-            }
-        }
+        let geometry = self.geometry(scale);
+        let regions: Vec<_> = match &self.clip {
+            None => self.element.opaque_regions(scale).into_iter().collect(),
+            Some(clip) if clip.alpha < 1.0 => Vec::new(),
+            Some(clip) => opaque_cross(geometry.size.w, geometry.size.h, clip.radius),
+        };
+        // What the ceiling cuts off hides nothing beneath.
+        under(&regions, self.ceiling, geometry.loc.y)
+            .into_iter()
+            .collect()
     }
     fn alpha(&self) -> f32 {
         self.element.alpha()
@@ -239,6 +249,10 @@ impl RenderElement<GlesRenderer> for BackdropElement {
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
+        let damage = &under(damage, self.ceiling, dst.loc.y);
+        if damage.is_empty() {
+            return Ok(());
+        }
         let Some(clip) = self.clip.as_ref().filter(|c| c.radius > 0.0) else {
             return self.element.draw(frame, src, dst, damage, opaque_regions);
         };
@@ -296,6 +310,12 @@ impl RenderElement<GlesRenderer> for Tinted<'_> {
         let Some(tint) = self.tint else {
             return self.element.draw(frame, src, dst, damage, opaque_regions);
         };
+        // The draws below bypass the element's own, which cuts at its
+        // ceiling.
+        let damage = &under(damage, self.element.ceiling, dst.loc.y);
+        if damage.is_empty() {
+            return Ok(());
+        }
         let clip = self.element.clip().filter(|c| c.radius > 0.0);
         let Some((clip, program)) = clip.zip(tint.clip_program.as_ref()) else {
             return self
@@ -313,6 +333,26 @@ impl RenderElement<GlesRenderer> for Tinted<'_> {
         frame.override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
         drawn
     }
+}
+
+/// What of `rects`, relative to an element whose top is the output row
+/// `top`, lies on or below the row `ceiling`.
+fn under(
+    rects: &[Rectangle<i32, Physical>],
+    ceiling: Option<i32>,
+    top: i32,
+) -> Vec<Rectangle<i32, Physical>> {
+    let cut_at = ceiling.map_or(0, |ceiling| (ceiling - top).max(0));
+    rects
+        .iter()
+        .filter_map(|rect| {
+            let mut rect = *rect;
+            let cut = (cut_at - rect.loc.y).max(0);
+            rect.loc.y += cut;
+            rect.size.h -= cut;
+            (rect.size.h > 0).then_some(rect)
+        })
+        .collect()
 }
 
 /// Most output scales whose shadow templates are kept at once.
@@ -465,6 +505,7 @@ impl ShadowBuffer {
                     element,
                     clip: None,
                     shadow: true,
+                    ceiling: None,
                 })
             })
             .collect()
@@ -474,6 +515,18 @@ impl ShadowBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_above_the_ceiling_is_drawn() {
+        let rect = |y, h| Rectangle::<i32, Physical>::new((3, y).into(), (10, h).into());
+        let rects = [rect(0, 20), rect(30, 20), rect(0, 5)];
+        assert_eq!(under(&rects, None, -10), rects);
+        // The element starts 10 rows above the output, the ceiling 40 below
+        // its top: rows from 40 of the element on are left.
+        assert_eq!(under(&rects, Some(30), -10), [rect(40, 10)]);
+        // An element below the ceiling loses nothing.
+        assert_eq!(under(&rects, Some(30), 100), rects);
+    }
 
     #[test]
     fn the_clip_splices_into_texture_programs_before_their_output() {
