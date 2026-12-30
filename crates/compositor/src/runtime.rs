@@ -2502,9 +2502,10 @@ impl Runtime {
                             } else {
                                 rt.render_shot(&filename)
                             };
-                            let deadline = (flash && job.is_some())
-                                .then(|| rt.start_screenshot_flash(window))
-                                .flatten();
+                            let deadline = (flash
+                                && job.as_ref().is_some_and(|job| job.create_file()))
+                            .then(|| rt.start_screenshot_flash(window))
+                            .flatten();
                             let Some(job) = job else {
                                 let _ = reply.send(None);
                                 return;
