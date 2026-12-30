@@ -33,3 +33,5 @@ once GDM's worker had not answered the right password after 50 s, and it was rep
 PR #3856 lets the lock screen wait for a slow GDM; with it 65 of 71 protected unlocks at that load were in time (runs 52753453781 and 52762850677).
 Two of the other six took 21 s, and in two the kernel held Runa for 7 s and for over 20 s because no memory was free (`throttle_direct_reclaim`), which the lock screen can't avoid.
 GDM and its PAM worker run outside `session.slice`; protecting `gdm.service` too made no difference (15 of 16 with it and without).
+Limiting the apps did not prove better than leaving them alone (runs 52772080836 and 52789751408, protected, with #3856): without a limit 30 of 30 unlocks were in time;
+`MemoryHigh` on `app.slice` at 90 % was never reached and 12 of 14 were in time; at 80 % 15 of 16 were; an earlier start of the kernel's reclaim (`vm.watermark_scale_factor=200`) had 4 of 7, and 6 of 6 together with the 80 %.
