@@ -58,8 +58,9 @@ deprecated. This went before the conditions below were all met.
 - The packages keep `tuna-shell-gtk`. It starts when Runa fails three times
   before it has drawn, as without a Vulkan driver, or when `TUNA_SHELL_BIN`
   names it. It gets fixes, and no new features.
-- The Nix flake still builds the GTK shell only. Its package can't fetch and
-  patch Rune while it builds.
+- The Nix flake builds Runa too, since 2026-12-30. Its package can't fetch Rune
+  while it builds, so Nix fetches Rune and rune-adwaita first, at the revisions
+  `runa/Cargo.toml` names, and `runa/setup` patches those copies.
 - `runa.yml`, `runa-gpu.yml` and the `marlin-vm-runa` leg of `ci.yml` test Runa,
   the last one with the Arch package's own session. The other lanes still drive
   the GTK shell, by name.
