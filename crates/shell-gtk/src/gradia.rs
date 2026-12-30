@@ -68,7 +68,11 @@ pub fn post_saved(
     let app = path.filter(|_| enabled()).and_then(|_| gradia());
     let actions = actions(app.is_some(), path.is_some());
     let (Some(app), Some(path), false) = (app, path, actions.is_empty()) else {
-        notify.post(source, ICON, summary, body);
+        if let Some(id) =
+            notify.post_with_actions(source, ICON, summary, body, &[], Urgency::Normal, None)
+        {
+            notify.transient(id);
+        }
         return;
     };
     let Some(id) =
@@ -76,6 +80,7 @@ pub fn post_saved(
     else {
         return;
     };
+    notify.transient(id);
     let uri = gio::File::for_path(path).uri().to_string();
     notify.on_notification_action(
         id,
