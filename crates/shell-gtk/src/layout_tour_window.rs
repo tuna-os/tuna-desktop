@@ -270,6 +270,7 @@ impl LayoutTourWindow {
                 guide.uses_practice_windows(),
                 guide.tour_layout(),
                 guide.part(),
+                guide.away(),
             )
         };
         let before = state();
@@ -282,7 +283,7 @@ impl LayoutTourWindow {
                 changed(pointing);
             }
         }
-        let (offering, step, _, layout, part) = after;
+        let (offering, step, _, layout, part, _) = after;
         if (before.3 == Some(Layout::Mosaic)) != (layout == Some(Layout::Mosaic)) {
             if let Some(changed) = self.mosaic_changed.borrow().clone() {
                 // Later: the caller may hold the shell it borrows.
