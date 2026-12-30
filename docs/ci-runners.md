@@ -706,7 +706,8 @@ Against the targets of #2057:
 The windows also span other CI changes, and lane selection changes which runs
 start a job, so none of these differences is attributed to sharding alone. The
 maintainer's decider accepts this result and ends #2057 here. The duration of
-the `marlin-vm` lifecycle leg is tracked in a separate issue.
+the `marlin-vm` lifecycle leg is tracked in
+[#3725](https://github.com/tuna-os/tuna-desktop/issues/3725).
 
 [#2055](https://github.com/tuna-os/tuna-desktop/issues/2055), the VM jobs'
 wait for the check jobs, is measured by dispatching the workflow with `split`
