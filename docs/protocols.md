@@ -47,6 +47,11 @@ retaining `wayland-info-marlin-compare.txt`. Every native captured global
 is represented by a match, a version floor or a recorded deviation; a
 source-only floor is never described as a measured native version.
 
+Before each comparison the tool checks the list against the raw GNOME capture
+it was made from: every `capture` row must be there at that version, and every
+captured global must have such a row. A stale or mislabelled list fails the
+gate even when Tuna Desktop meets its floors.
+
 V-WAYLAND-INFO makes that native comparison on the installed image. In the
 `marlin-vm` job's lifecycle boots, `scripts/tuna-vm-lane` runs `wayland-info`
 as the logged-in user on the login compositor's own socket and keeps

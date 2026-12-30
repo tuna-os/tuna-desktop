@@ -581,6 +581,8 @@ jobs:
       # docs/protocols.md, the P-SY-06 row and G-WAYLAND-INFO's floors list
       # the same gaps against GNOME 51 (#588).
       - run: python3 scripts/tests/test_protocol_gaps.py
+      # Those lists match the raw GNOME 51 captures they were made from.
+      - run: python3 scripts/tests/test_wayland_info_compare.py
       # The dual-GPU second-compositor explicit-sync VM proof contracts (#1015).
       - run: python3 scripts/tests/test_explicit_sync_vm.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).

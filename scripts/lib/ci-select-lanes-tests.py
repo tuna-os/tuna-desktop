@@ -819,7 +819,9 @@ class Selection(unittest.TestCase):
     def test_the_native_protocol_gate_inputs_run_the_vm_lane_too(self):
         # V-WAYLAND-INFO compares the installed session with the native list.
         for run in range(len(m.ROTATION)):
-            for path in ("scripts/tuna-wayland-info-compare", "tests/protocols/marlin-gnome51-globals.tsv"):
+            self.assertEqual(pr("tests/protocols/gnome51-wayland-info.txt", run=run), ["gtk-shell"], run)
+            for path in ("scripts/tuna-wayland-info-compare", "tests/protocols/marlin-gnome51-globals.tsv",
+                         "tests/protocols/marlin-gnome-wayland-info.txt"):
                 lanes = pr(path, run=run)
                 self.assertIn("gtk-shell", lanes, (path, run))
                 self.assertIn("marlin-vm", lanes, (path, run))
