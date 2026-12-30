@@ -3086,6 +3086,18 @@ jobs:
           name: assist
           path: ${{ runner.temp }}/assist/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # G-TRANSFER-LIST and G-TRANSFER-APP (#3569, ADR 0036).
+      - name: Verify the new-computer transfer list
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: scripts/tuna-transfer-list-proof "$RUNNER_TEMP/transfer-list"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: transfer-list
+          path: ${{ runner.temp }}/transfer-list/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify scroll-mode client drag-and-drop
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -6815,6 +6827,10 @@ jobs:
           path: ledger-in/assist
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: transfer-list
+          path: ledger-in/transfer-list
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: scroll-client-dnd
           path: ledger-in/scroll-client-dnd
       - uses: actions/download-artifact@v8.0.2
@@ -6948,6 +6964,7 @@ jobs:
             --assertions ledger-in/clouddrive/assertions.txt \
             --assertions ledger-in/clouddrive-mount/assertions.txt \
             --assertions ledger-in/assist/assertions.txt \
+            --assertions ledger-in/transfer-list/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/runa-switcher/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \

@@ -1260,6 +1260,15 @@ class Selection(unittest.TestCase):
                 self.assertIn('journey', entry)
                 self.assertIn('arch-package', entry)
 
+    def test_the_transfer_list_runs_the_lane_that_proves_it(self):
+        # #3569: G-TRANSFER-LIST and G-TRANSFER-APP. No package has them yet.
+        for path in ("crates/transfer-list/src/format.rs", "crates/transfer-app/src/ui.rs",
+                     "crates/transfer-app/tests/window.rs", "scripts/tuna-transfer-list-proof"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('desktop-proofs', pr(path, run=run))
+                    self.assertNotIn('gtk-shell', pr(path, run=run))
+
     def test_assist_runs_the_lane_that_asks_the_real_portal(self):
         # #1825, ADR 0028 step 3: G-ASSIST-CONSENT runs in portal-security.
         for path in ("crates/assisted/src/portal.rs",
