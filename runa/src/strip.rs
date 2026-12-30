@@ -145,6 +145,9 @@ impl Panel {
     }
 }
 
+/// How long the map takes to come and to go.
+pub const MAP_FADE: f32 = 0.15;
+
 /// How far the map is from the top of the screen.
 pub fn map_top() -> f32 {
     crate::panel::panel_height() + MAP_MARGIN
@@ -197,12 +200,9 @@ pub fn map_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
         (l.view.0 as f32, l.view.1 as f32),
     );
     // In a page: what leaves it fades out.
-    // With animations off it gets no transition at all.
-    let pill = match shell::look().still {
-        true => pill,
-        false => shell::fading(pill),
-    };
-    el().w_full().h_full().child(pill)
+    el().w_full()
+        .h_full()
+        .child(shell::fading_for(pill, MAP_FADE))
 }
 
 #[cfg(test)]
@@ -355,19 +355,23 @@ mod tests {
         Surface::new(popup, map_view, size, s)
     }
 
-    /// Shows or hides the map and counts the frames it keeps moving.
-    fn moves(ui: &mut Surface<Popup>, shown: bool) -> u32 {
+    fn show(ui: &mut Surface<Popup>, shown: bool) {
         ui.runtime.update(|p, tx| {
             p.shown = shown;
             tx.animated();
         });
         ui.runtime.frame(0.0);
-        let mut frames = 0;
-        while frames < 120 && ui.runtime.frame(1.0 / 60.0) {
-            frames += 1;
-        }
-        assert_eq!(ui.runtime.find("strip-map").is_some(), shown);
-        frames
+    }
+
+    /// How opaque the map is drawn, if it is.
+    fn opacity(ui: &Surface<Popup>) -> Option<f32> {
+        let mut all = ui.runtime.elements().into_iter();
+        all.find(|e| e.key.as_deref() == Some("strip-map"))
+            .map(|e| e.opacity)
+    }
+
+    fn part_way(opacity: Option<f32>) -> bool {
+        opacity.is_some_and(|o| o > 0.0 && o < 1.0)
     }
 
     #[test]
@@ -375,8 +379,8 @@ mod tests {
         assert!(mapped(false).runtime.find("strip-map").is_none());
     }
 
-    /// Reduced Motion keeps the fade; with animations off there is none. How long it takes,
-    /// slowed down or not, is `Moving`'s and `shell::tween`'s.
+    /// Reduced Motion keeps the fade; with animations off there is none. The slow-down
+    /// factor is `shell::tween`'s.
     #[test]
     fn the_map_fades_as_the_motion_policy_has_it() {
         for (fades_only, still) in [(false, false), (true, false), (false, true)] {
@@ -385,26 +389,37 @@ mod tests {
                 still,
                 ..Default::default()
             });
+            let case = format!("fades_only {fades_only}, still {still}");
             let mut ui = mapped(false);
-            // 100 ms is some six frames; a jump settles in one.
             for shown in [true, false] {
-                let frames = moves(&mut ui, shown);
-                assert_eq!(frames > 2, !still, "{shown} {fades_only} {still}: {frames}");
+                show(&mut ui, shown);
+                ui.runtime.frame(1.0 / 60.0);
+                let first = opacity(&ui);
+                if still {
+                    assert_eq!(first, shown.then_some(1.0), "{shown}, {case}");
+                } else {
+                    assert!(part_way(first), "{shown}, {case}: {first:?}");
+                    // Longer than GNOME's 100 ms for a dialog.
+                    ui.runtime.frame(0.1);
+                    let late = opacity(&ui);
+                    assert!(part_way(late), "{shown}, {case}: {late:?}");
+                }
+                ui.settle();
+                assert_eq!(opacity(&ui), shown.then_some(1.0), "{shown}, {case}");
+            }
+            if still {
+                continue;
             }
             // Super again before it is gone.
-            moves(&mut ui, true);
-            ui.runtime.update(|p, tx| {
-                p.shown = false;
-                tx.animated();
-            });
-            ui.runtime.frame(0.0);
-            ui.runtime.frame(1.0 / 60.0);
-            ui.runtime.update(|p, tx| {
-                p.shown = true;
-                tx.animated();
-            });
+            show(&mut ui, true);
             ui.settle();
-            assert!(ui.runtime.find("strip-map").is_some());
+            show(&mut ui, false);
+            ui.runtime.frame(0.05);
+            let going = opacity(&ui);
+            assert!(part_way(going), "{case}: {going:?}");
+            show(&mut ui, true);
+            ui.settle();
+            assert_eq!(opacity(&ui), Some(1.0), "{case}");
         }
         shell::set_look(shell::Look::default());
     }
