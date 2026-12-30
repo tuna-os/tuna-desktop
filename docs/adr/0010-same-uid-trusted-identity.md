@@ -44,8 +44,8 @@ names (#1169, #1170) are listed under
 
 The owner accepted the boundary below for v1 on 2026-12-30: Tuna Desktop does
 not protect the user from non-sandboxed programs they run, as GNOME does not.
-The decision does not cover [ADR 0011](0011-lock-auth-and-capture-grant-lifecycle.md),
-which is still proposed, or the identity checks of the
+[ADR 0011](0011-lock-auth-and-capture-grant-lifecycle.md) was accepted
+separately. The decision does not cover the identity checks of the
 [greeter](#greeter-built-not-switched-on).
 
 **Boundary.** Native same-UID processes are out of scope, as in GNOME 51.
@@ -434,7 +434,7 @@ and GNOME Shell 51.1 at
 | Shell and lock identity | In-process with the compositor; no IPC identity needed | Separate child; pidfd-pinned connection and declared unique bus name |
 | Privileged Wayland globals | No layer-shell, session lock, virtual keyboard or foreign toplevel list at all | Offered, filtered to the shell or IBus bridge |
 | `ptrace`, `LD_PRELOAD`, login environment | Defeat it (R1, R3) | Defeat it (R1, R3) |
-| Lock authentication | GDM's root session worker, `gdm-password` | User-run private helper, `tuna-lock` (ADR 0011) |
+| Lock authentication | GDM's root session worker, `gdm-password` | GDM's root session worker, `gdm-password`; without GDM, a user-run private helper, `tuna-lock` (ADR 0011) |
 
 The [xdg-desktop-portal security model](https://flatpak.github.io/xdg-desktop-portal/docs/_sources/security-model.rst.txt)
 states that the desktop session is trusted and only sandboxed applications
