@@ -1052,6 +1052,7 @@ fn portal_question(labels: [&str; 2], body: usize, choices: Vec<Control>) -> Ses
             number: 7,
             labels: labels.map(|l| (!l.is_empty()).then(|| l.into())),
             choices,
+            icon: None,
         }),
         ..session()
     }
@@ -1072,6 +1073,52 @@ fn a_portals_question_shows_its_labels_and_choices() {
     let pick = |i, value: &str| Cmd::PermitPick(7, i, value.into());
     assert_eq!(dialog.click("choice-0"), [pick(0, "true")]);
     assert_eq!(dialog.click("choice-1-1"), [pick(1, "b")]);
+}
+
+/// [`portal_question`] with an icon.
+fn with_icon(mut shown: Session, icon: &str) -> Session {
+    shown.asker.as_mut().unwrap().icon = Some(icon.into());
+    shown
+}
+
+#[test]
+fn a_portals_question_shows_the_icon_it_names_if_the_theme_has_it() {
+    let question = || portal_question(["", ""], 40, Vec::new());
+    let card = |s: Session| over_the_screen(dialogs::dialog, s);
+    let without = card(question());
+    assert!(without.drawn("question-icon").is_none());
+    // One that is built in, so that no theme has to be installed.
+    let with = card(with_icon(question(), "window-close-symbolic"));
+    let icon = with.drawn("question-icon").unwrap();
+    assert!(inside(icon, with.drawn("dialog").unwrap()), "{icon:?}");
+    assert!(with.read().contains("window close"), "{}", with.read());
+    // The app's icon stays where it was, and the new one is over the title.
+    let body = question().dialog.unwrap().body;
+    let text = with.runtime.elements().into_iter();
+    let text = text.into_iter().find(|e| e.text.as_ref() == Some(&body));
+    assert!(icon[1] + icon[3] <= text.unwrap().rect[1]);
+    let unknown = card(with_icon(question(), "no-such-icon-symbolic"));
+    assert!(unknown.drawn("question-icon").is_none());
+    assert_eq!(unknown.drawn("dialog"), without.drawn("dialog"));
+}
+
+#[test]
+fn an_icon_leaves_the_buttons_on_the_screen() {
+    let option = "W".repeat(20);
+    let mut shown = portal_question([&option, &option], 600, Vec::new());
+    shown.screen = (1280.0, 720.0);
+    let make = |session, cmds| Popup {
+        session,
+        cmds,
+        shown: true,
+        alt: false,
+    };
+    let shown = with_icon(shown, "window-close-symbolic");
+    let dialog = Surface::new(make, dialogs::dialog, (1280.0, 720.0), shown);
+    for key in ["answer-0", "answer-1"] {
+        let button = dialog.drawn(key).unwrap();
+        assert!(button[1] + button[3] <= 720.0, "{button:?}");
+    }
 }
 
 /// What a portal says of its question is nothing to the dialogs that are up beside it.
