@@ -1456,10 +1456,11 @@ class PublicOrcaNavigation(unittest.TestCase):
                     execute()
                 self.assertNotIn(("V-ORCA-SHELL-LOGOUT", True), events)
 
-    def calendar_gate(self, speech_fails=None, stuck=False, restarted=False):
+    def calendar_gate(self, speech_fails=None, stuck=False, restarted=False, before=()):
         file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
         tree = ast.parse(file.read_text())
-        names = ("public_focus", "running_session", "open_calendar", "focus_next_month", "close_calendar")
+        names = ("public_focus", "running_session", "count_calendar_tabs", "open_calendar",
+                 "focus_next_month", "close_calendar")
         helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names]
         gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
                     and ast.unparse(n.finalbody[0]) == "close_calendar()")
@@ -1471,10 +1472,11 @@ class PublicOrcaNavigation(unittest.TestCase):
         events, clock, shown = [], iter(range(1000)), {"focus": None, "inventories": 0}
         def keys(*chord):
             events.append(chord)
+            stops = [*before, "Previous month", "Next month"]
             if chord == ("meta_l", "v"):
-                shown["focus"] = "Previous month"
+                shown["focus"] = stops[0]
             elif chord == ("tab",):
-                shown["focus"] = "Next month"
+                shown["focus"] = stops[stops.index(shown["focus"]) + 1]
             elif chord == ("esc",) and not stuck:
                 shown["focus"] = None
         def run(action, *arguments):
@@ -1511,9 +1513,26 @@ class PublicOrcaNavigation(unittest.TestCase):
         events, execute = self.calendar_gate()
         execute()
         self.assertEqual(events, [
+            ("meta_l", "v"), ("esc",),
             ("orca-calendar", "previous month"), ("meta_l", "v"),
             ("orca-calendar-next", "next month"), ("tab",), ("esc",),
             "restore", ("V-ORCA-SHELL-CALENDAR", True)])
+
+    def test_calendar_gate_tabs_past_the_message_list_in_one_go(self):
+        events, execute = self.calendar_gate(before=("a notification", "Clear"))
+        execute()
+        self.assertEqual(events, [
+            ("meta_l", "v"), ("tab",), ("tab",), ("esc",),
+            ("orca-calendar", "previous month"), ("meta_l", "v"), ("tab",), ("tab",),
+            ("orca-calendar-next", "next month"), ("tab",), ("esc",),
+            "restore", ("V-ORCA-SHELL-CALENDAR", True)])
+
+    def test_calendar_gate_fails_when_previous_month_is_out_of_reach(self):
+        events, execute = self.calendar_gate(before=[f"notification {n}" for n in range(13)])
+        with self.assertRaisesRegex(RuntimeError, "physical keyboard focus"):
+            execute()
+        self.assertEqual(events[-1], ("esc",))
+        self.assertNotIn(("orca-calendar", "previous month"), events)
 
     def test_calendar_gate_escapes_after_either_failed_capture(self):
         for capture in ("orca-calendar", "orca-calendar-next"):

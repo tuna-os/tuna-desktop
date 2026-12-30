@@ -55,6 +55,8 @@ owned() { has true agent run gdbus call --session --dest org.freedesktop.DBus \
 unowned() { has false agent run gdbus call --session --dest org.freedesktop.DBus \
     --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner "$1"; }
 check "the shell offers its dialog" owned org.tuna.Shell.Access
+tuna=org.freedesktop.impl.portal.desktop.tuna
+check "and under the Tuna backend's name" owned "$tuna"
 
 # Request.Close: only the portal may call it, so a stand-in is the portal before the real one starts.
 agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --ask "$dir/close.txt" \
@@ -93,6 +95,19 @@ check "and Escape is no answer" \
     grep -qx 'plain: org.freedesktop.DBus.Error.Failed' "$dir/choices.txt"
 check "the second stand-in has left" unowned org.tunaos.portal.Accounts
 
+# Both portals may ask under the Tuna backend's name. The frontend is a stand-in: the real one
+# must not have started.
+for portal in org.tunaos.portal.Accounts org.freedesktop.portal.Desktop; do
+    check "$portal is free for a stand-in" unowned "$portal"
+    agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --portal "$portal" \
+        "$dir/$portal.txt" >"$dir/$portal.log" 2>&1 &
+    check "$portal asks under the Tuna name" shows "A question of $portal?"
+    seen
+    agent click "button:Grant Access" >/dev/null
+    check "and gets the answer" grep -qF "answered: (0, {})" "$dir/$portal.txt"
+    check "the stand-in for $portal has left" unowned "$portal"
+done
+
 agent run "$dir/attest/tuna-portal-accounts" >"$dir/portal.log" 2>&1 &
 check "the portal is there" owned org.tunaos.portal.Accounts
 
@@ -119,14 +134,16 @@ refused() { grep -q AccessDenied "$dir/$1.log"; }
 title='Allow Letters to access your account?'
 app=org.tunaos.letters
 
-# Anyone but the portal is turned away.
-direct=$(agent run gdbus call --session --dest org.tuna.Shell.Access \
-    --object-path /org/freedesktop/portal/desktop \
-    --method org.freedesktop.impl.portal.Access.AccessDialog \
-    /org/freedesktop/portal/desktop/request/x/1 a.b "" "Fake question" "" "" "{}" 2>&1 || true)
-[[ $direct == *AccessDenied* ]] || fail "another program can't ask: $direct"
-hides "Fake question" || fail "another program's question doesn't show"
-echo "ok: another program can't ask"
+# Anyone but the portals is turned away, under either name.
+for dest in org.tuna.Shell.Access "$tuna"; do
+    direct=$(agent run gdbus call --session --dest "$dest" \
+        --object-path /org/freedesktop/portal/desktop \
+        --method org.freedesktop.impl.portal.Access.AccessDialog \
+        /org/freedesktop/portal/desktop/request/x/1 a.b "" "Fake question" "" "" "{}" 2>&1 || true)
+    [[ $direct == *AccessDenied* ]] || fail "another program can't ask $dest: $direct"
+    hides "Fake question" || fail "another program's question doesn't show"
+    echo "ok: another program can't ask $dest"
+done
 
 ask "$app"
 check "the portal asks in the shell" shows "$title"

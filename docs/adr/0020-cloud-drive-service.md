@@ -2066,6 +2066,17 @@ As built in 3c:
   `V-CLOUDDRIVE-MOUNT` got a `GET` for `picture.png` at mount (main run
   52705251498): `localsearch-3` was the one program then waiting on a reply of
   the mount.
+- **An open with `O_NOATIME` starts no download** and fails with `EAGAIN`,
+  whoever asks. GLib opens a file so when its name alone does not tell its type,
+  to read the first bytes of it, and falls back to the name when that fails.
+  shared-mime-info gives `*.png` two types (`image/png`, and `image/apng` with a
+  lower weight), so Files, and any program that lists types with GLib, opened
+  every PNG file of a folder it showed. In main run 52769660712
+  `V-CLOUDDRIVE-MOUNT` found a thread of `nautilus` itself waiting for
+  `picture.png`. The error is not `EPERM`, after which GLib opens the file again
+  without the flag. Copying and opening a file with GLib do not use the flag. A
+  backup program that does, to keep access times, gets the error for
+  online-only files.
 - The requesting process is known by `/proc/<pid>/exe`. One that cannot be read
   is let through. **A sandboxed thumbnailer may not be recognised**: what its
   process looks like from outside the sandbox is *unverified*. The limit still
@@ -2183,16 +2194,17 @@ the evidence.
   first fails to read the drive's own path).
 - To register a chosen file the portal frontend *opens* it
   ([`xdp-documents.c`](https://github.com/flatpak/xdg-desktop-portal/blob/main/desktop-portal/xdp-documents.c)).
-  So choosing an online-only file downloads it, and offline the choice fails
-  (both checked by `G-CLOUDDRIVE-MOUNT-FLATPAK`, which also looks for a file
-  left behind by the failed choice).
+  That was expected to download an online-only file, and to make the choice
+  fail offline. On CI (Ubuntu 24.04, run 52769660712) it does neither: the
+  chooser gives the file without a download, and the app's first read
+  downloads it, or fails offline. `G-CLOUDDRIVE-MOUNT-FLATPAK` accepts both,
+  and looks for a file left behind by the failed try.
   For a new file it opens the folder, which downloads nothing. During a long
   download, `G-CLOUDDRIVE-MOUNT-FLATPAK-LIVE` holds the `GET` of `slow.txt` on
-  the mock server, and records in `steps.json` whether the chooser's dialog
-  has closed or still waits while the download is held. It requires that after
-  the release the chooser gives the file with its content, and that no `.xdp-*`
-  file is left or sent. Which of the two the dialog does is the recorded
-  result of the first CI run, not a statement here.
+  the mock server, and records in `steps.json` whether the chooser waits for
+  the download (`chooser_downloads`). If it does not, the app's read of the
+  file starts the download. It requires that after the release the app reads
+  the file with its content, and that no `.xdp-*` file is left or sent.
 - The portal checks that the descriptor and the path are the same inode
   ([`validate_fd`](https://github.com/flatpak/xdg-desktop-portal/blob/main/document-portal/document-portal.c)),
   which the numbers of the catalogue provide.
@@ -2326,7 +2338,7 @@ container pods of `desktop-proofs` have no `/dev/fuse`.
 | 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
 | 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_becomes_a_real_one`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b (done) | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
-| 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
+| 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing`, `an_open_that_keeps_the_access_time_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d-1 (done) | Files open through the mount are left alone; `.xdp-*` left out. The mount stays read-only | `sync_leaves_an_open_file_alone`, `mount_open_file_is_left_alone_until_closed`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-OPEN` |
 | 3d-2a (done) | Writes and truncate; new files and folders; `chmod` and times of local items. Delete, rename and links are refused | `mount_write_uploads`, `mount_write_of_an_online_only_file_offline_changes_nothing`, `mount_write_conflict_keeps_both` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3d-2b-1 (done) | Replace, delete and rename of files, with the hidden marks | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `a_new_file_at_a_freed_name_takes_its_base`, `mount_open_file_is_left_alone_after_a_rename` | `G-CLOUDDRIVE-MOUNT-WRITE` |

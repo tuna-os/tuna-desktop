@@ -4,6 +4,7 @@
 Usage: tuna-consent-stubs.py LOG
        tuna-consent-stubs.py --ask LOG
        tuna-consent-stubs.py --choices LOG
+       tuna-consent-stubs.py --portal NAME LOG
 
 org.tunaos.Identity1 (WhoAmI), the compositor's org.tuna.Shell.Identity, which
 a headless compositor doesn't take and which names the owner of
@@ -19,6 +20,9 @@ whether the request object is gone, and exits.
 With --choices it stands in for the portal too: it records how a question with
 malformed choices ends, then asks one with labels of its own and a check box,
 and one without either, records the answer of each, and exits.
+
+With --portal it stands in for the portal that owns NAME: it asks one question
+under the Tuna backend's name, records the answer and exits.
 """
 import os
 import sys
@@ -154,6 +158,32 @@ def ask_choices():
     loop.run()
 
 
+def ask_as(owner):
+    loop = GLib.MainLoop()
+
+    def answered(_bus, result):
+        try:
+            print("answered:", bus.call_finish(result).unpack(), file=log)
+        except GLib.Error as error:
+            print("ended:", Gio.DBusError.get_remote_error(error), file=log)
+        loop.quit()
+
+    def owned(*_):
+        question = ("/org/freedesktop/portal/desktop/request/stub/portal",
+                    "org.example.Portal", "", f"A question of {owner}?", "", "Body", {})
+        bus.call("org.freedesktop.impl.portal.desktop.tuna", "/org/freedesktop/portal/desktop",
+                 "org.freedesktop.impl.portal.Access", "AccessDialog",
+                 GLib.Variant("(osssssa{sv})", question), None, Gio.DBusCallFlags.NONE,
+                 60000, None, answered)
+
+    def taken(*_):
+        print("taken", file=log)
+        loop.quit()
+
+    Gio.bus_own_name_on_connection(bus, owner, Gio.BusNameOwnerFlags.DO_NOT_QUEUE, owned, taken)
+    loop.run()
+
+
 def call(_bus, _sender, _path, _interface, method, _parameters, invocation):
     print(method, file=log)
     if method == "ListShellNames":
@@ -176,6 +206,9 @@ if sys.argv[1] == "--ask":
     sys.exit()
 if sys.argv[1] == "--choices":
     ask_choices()
+    sys.exit()
+if sys.argv[1] == "--portal":
+    ask_as(sys.argv[2])
     sys.exit()
 
 for name, (path, xml) in SERVICES.items():

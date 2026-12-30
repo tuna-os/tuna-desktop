@@ -185,6 +185,14 @@ portal() {
 check "portals hear that the camera may be used" portal disable-camera false
 set_ $privacy disable-camera true
 check "and that it may not" portal disable-camera true
+# Anybody may read a switch; only the portal frontend may set one. The sleep lets a set that
+# was taken show.
+agent run gdbus call --session --dest org.freedesktop.impl.portal.desktop.tuna \
+    --object-path /org/freedesktop/portal/desktop \
+    --method org.freedesktop.DBus.Properties.Set org.freedesktop.impl.portal.Lockdown \
+    disable-camera "<false>" >/dev/null 2>&1 || true
+sleep 1
+check "which nobody else may lift" portal disable-camera true
 set_ $privacy disable-camera false
 if command -v pipewire >/dev/null && command -v wireplumber >/dev/null; then
     # node NAME CLASS [PROPERTIES]: a device that isn't there.

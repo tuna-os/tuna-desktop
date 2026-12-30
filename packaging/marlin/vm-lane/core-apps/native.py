@@ -376,7 +376,13 @@ def crash_journal(context, pid):
                   and 'Stack trace of thread' in _journal_message(entry)]
         if worker:
             message = _journal_message(worker[-1])
-    own = entries(f'_PID={pid}')[-40:]
+    # The kernel names each thread that crashed in an audit record under the
+    # same PID. Keep those apart from the last messages: a process that
+    # repeats a warning pushed them out (run 52735604201: 40 GStreamer
+    # assertions, so the crash lost the thread names its check needs).
+    own = entries(f'_PID={pid}')
+    crashed = [entry for entry in own if _journal_message(entry).startswith('ANOM_ABEND ')]
+    own = [entry for entry in own if entry not in crashed][-40:] + crashed[-40:]
     return {'pid': pid, 'exe': record.get('COREDUMP_EXE'), 'signal': int(record.get('COREDUMP_SIGNAL', 0)),
             'coredump_message': message[:65536],
             'app_messages': [_journal_message(entry)[:2000] for entry in own

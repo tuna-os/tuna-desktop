@@ -44,7 +44,9 @@ GNOME settings daemons call.
   `org.freedesktop.Notifications` (`intake.rs`) and Tuna's
   own portal backend `org.freedesktop.impl.portal.desktop.tuna`, which
   serves `Lockdown` and `Access` (`lockdown.rs`). The GTK shell runs that
-  publisher from `shell-gtk/src/privacy_portal.rs`.
+  publisher from `shell-gtk/src/privacy_portal.rs`. Runa serves `Lockdown`
+  (`runa/src/portal_lockdown.rs`) and its own `Access` dialog (`access.rs`)
+  under that name ([ADR 0034](adr/0034-shell-access-backend.md)).
 - **The portal routing** is packaged configuration:
   - `packaging/marlin/tuna-portals.conf` selects backends per interface:
     `gnome;gtk;` by default, `tuna` for `Lockdown`, `gnome` for ScreenCast
