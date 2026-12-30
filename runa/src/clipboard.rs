@@ -35,7 +35,8 @@ impl Copy {
     fn new(mut item: ClipItem) -> Self {
         let picture = item.thumbnail.take().map(|t| {
             let size = (t.width.into(), t.height.into());
-            Pixels::from_rgba(size.0, size.1, t.rgba)
+            // Drawn far smaller than it comes.
+            crate::app_icons::with_mips(Pixels::from_rgba(size.0, size.1, t.rgba))
         });
         Self { item, picture }
     }

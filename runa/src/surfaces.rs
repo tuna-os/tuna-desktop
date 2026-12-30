@@ -165,6 +165,15 @@ impl Content for Sheet {
     }
 }
 
+/// A change that moves, or a jump with animations off. Rune fades whatever comes and goes in a
+/// moving change, the parts within a [`shell::fading`] one too.
+pub fn change(tx: &mut rune::Tx) {
+    match shell::look().still {
+        true => tx.instant(),
+        false => tx.animated(),
+    }
+}
+
 impl<T: Content> Moving<T> {
     pub fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
         Self {
@@ -189,14 +198,14 @@ impl<T: Content> Moving<T> {
             // The first frame has nothing in it: what is in that doesn't move.
             self.handle.after_presented(|content, _, tx| {
                 *content.shown() = true;
-                tx.animated();
+                change(tx);
             });
             return true;
         }
         self.handle.release_keys();
         self.handle.update(|content, tx| {
             *content.shown() = false;
-            tx.animated();
+            change(tx);
         });
         let (handle, leaving) = (self.handle.clone(), self.leaving.clone());
         let hide = move || {
@@ -667,7 +676,7 @@ pub fn run() {
         shown: true,
         ..popup()
     };
-    let map = Shown::new(
+    let map = Moving::new(
         app.overlay(
             layer(
                 STRIP_MINIMAP_NAMESPACE,
@@ -679,8 +688,9 @@ pub fn run() {
             .interactive(false)
             .wayland_layer(WaylandLayer::Overlay)
             .exclusive_zone(ExclusiveZone::Ignore),
-            there(),
+            popup(),
         ),
+        shell::FADE,
     );
     let start = match direction::right_to_left() {
         true => ScreenEdge::Right,
@@ -1318,10 +1328,14 @@ pub fn run() {
                 handle.set_display(display(monitor.as_deref(), displays()));
             });
         }
+        if let Some(shown) = s.strip.map.as_ref().filter(|_| on) {
+            map.handle.resize(columns::map_size(&s, shown));
+        }
         for (popup, on) in [
             (&osd, s.osd.is_some()),
             (&read_aloud, s.read_aloud.is_some()),
             (&workspace, on && s.workspace_popup.is_some()),
+            (&map, on && s.strip.map.is_some()),
         ] {
             // The last content stays while a surface goes away.
             if on {
@@ -1332,20 +1346,12 @@ pub fn run() {
             }
             popup.set(on);
         }
-        if let Some(shown) = s.strip.map.as_ref().filter(|_| on) {
-            map.handle.resize(columns::map_size(&s, shown));
+        let toured_now = on && s.layout_tour.is_some();
+        if toured_now {
+            let next = s.clone();
+            tour.handle.update(move |v: &mut Popup, _| v.session = next);
         }
-        for (surface, on) in [
-            (&map, on && s.strip.map.is_some()),
-            (&tour, on && s.layout_tour.is_some()),
-        ] {
-            if on {
-                let next = s.clone();
-                let handle = &surface.handle;
-                handle.update(move |v: &mut Popup, _| v.session = next);
-            }
-            surface.set(on);
-        }
+        tour.set(toured_now);
         let card = s.layout_tour.clone().filter(|_| on);
         let before = toured.replace(card.clone());
         if let Some(card) = card.filter(|c| before.as_ref() != Some(c)) {

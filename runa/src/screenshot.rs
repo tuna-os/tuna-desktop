@@ -202,8 +202,8 @@ impl Tool {
     pub fn set(&mut self, session: Arc<Session>, tx: &mut Tx) -> bool {
         let tool = &session.shot;
         // The keyboard never came: don't replace the clipboard when the tool is next opened.
-        if !tool.busy && tool.open.is_none() {
-            self.waiting = None;
+        if !tool.busy && tool.open.is_none() && self.waiting.take().is_some() {
+            eprintln!("runa-tuna: nothing was copied: the keyboard never came");
         }
         if tool.copy.0 != self.copied {
             self.copied = tool.copy.0;
@@ -255,8 +255,12 @@ impl Tool {
                     .files([path])
                     .mime("x-special/gnome-copied-files", gnome);
                 tx.copy_formats_then(offer, |t: &mut Self, done, _| {
-                    if let Err(e) = done {
-                        eprintln!("runa-tuna: the recording was not copied: {e}");
+                    // The compositor refuses without a word, so say that it was asked.
+                    match done {
+                        Ok(()) => {
+                            eprintln!("runa-tuna: the recording was offered to the clipboard")
+                        }
+                        Err(e) => eprintln!("runa-tuna: the recording was not copied: {e}"),
                     }
                     t.ask(Shot::Copied);
                 });

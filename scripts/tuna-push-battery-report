@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""tuna-push-battery-report — what the full push battery on main catches (#3672).
+
+Usage:
+  scripts/tuna-push-battery-report [--since YYYY-MM-DD] [--until YYYY-MM-DD] --out DIR
+
+Read-only: every request is a `gh api` GET. Writes DIR/report.md and
+DIR/report.json. It reads the newest runs first and stops at --max-requests, or
+when the token's hourly budget is down to what is left for ci; what it did not
+read is listed as incomplete. docs/ci-runners.md, "Measuring the push battery".
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+FULL_JOBS = 20  # select-lanes in ci.yml: more jobs than this not skipped is full
+LOOKBACK_DAYS = 3  # how far before --since to look for the previous full run
+# GITHUB_TOKEN has 1000 requests an hour for every workflow here, and ci's
+# select-lanes runs a full battery when a read fails.
+MAX_REQUESTS = 500
+RESERVE = 400  # requests of the hour left unspent for ci
+RECHECK = 25  # requests between two reads of the remaining budget
+SUPERSEDED_SECONDS = 10
+RUNNERS = ("hosted", "self-hosted", "unknown")
+# These only repeat other jobs' verdicts, under another name on a pull request.
+AGGREGATES = {"ci-gate", "pr-gate", "proof-lanes"}
+FAILED = {"failure", "timed_out"}
+STANDING = "already failing in the previous full run"
+BEFORE_MERGE = "failed before merge"
+PASSED = "passed before merge"
+NOT_RUN = "not run before merge"
+UNKNOWN = "unknown (incomplete data)"
+CLASSES = (STANDING, BEFORE_MERGE, PASSED, NOT_RUN, UNKNOWN)
+
+
+class ApiError(Exception):
+    pass
+
+
+class Stopped(ApiError):
+    """No more requests may be made."""
+
+
+def gh_api(path):
+    done = subprocess.run(["gh", "api", "--method", "GET", path], capture_output=True, text=True)
+    if done.returncode:
+        raise ApiError(done.stderr.strip() or f"gh api exited {done.returncode}")
+    return json.loads(done.stdout)
+
+
+def date_range(since, until, today=None):
+    """Both ends inclusive. Empty UNTIL is yesterday (UTC), or SINCE if that is
+    later; empty SINCE is UNTIL, one day."""
+    today = today or datetime.datetime.now(datetime.timezone.utc).date()
+    end = datetime.date.fromisoformat(until) if until else today - datetime.timedelta(days=1)
+    start = datetime.date.fromisoformat(since) if since else end
+    if not until:
+        end = max(start, end)
+    if start > end:
+        raise ValueError(f"--since {start} is after --until {end}")
+    return start.isoformat(), end.isoformat()
+
+
+def parse_time(value):
+    return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def runner_kind(job):
+    """As in scripts/ci-evidence-measure."""
+    labels = [label.lower() for label in job.get("labels") or []]
+    if not labels:
+        return "unknown"
+    if "self-hosted" not in labels and any(re.match(r"(ubuntu|windows|macos)-", label) for label in labels):
+        return "hosted"
+    return "self-hosted"  # A scale-set job carries only the set's name, e.g. tuna-ci-24.04.
+
+
+def occupied_runner(job):
+    """False for a skipped job and for one cancelled while it still queued."""
+    if job["conclusion"] == "skipped":
+        return False
+    return not (job["conclusion"] == "cancelled" and not job.get("runner_name") and not job.get("steps"))
+
+
+def superseded(run, newer):
+    """True for a run cancelled while pending: main's concurrency group keeps one
+    pending run, so it ends the moment the NEWER push run is created. Told from
+    the listing, so its jobs need no request."""
+    if run.get("conclusion") != "cancelled" or newer is None:
+        return False
+    gap = parse_time(run["updated_at"]) - parse_time(newer["created_at"])
+    return abs(gap.total_seconds()) <= SUPERSEDED_SECONDS
+
+
+def is_full(jobs):
+    return sum(job["conclusion"] != "skipped" for job in jobs) > FULL_JOBS
+
+
+def job_minutes(job):
+    """Minutes of a job; None when it ran and its times are missing."""
+    if not occupied_runner(job):
+        return 0.0
+    if not job.get("started_at") or not job.get("completed_at"):
+        return None
+    start, end = (parse_time(job[key]) for key in ("started_at", "completed_at"))
+    return max(0.0, (end - start).total_seconds() / 60)
+
+
+class Reader:
+    """Paginated reads, each made once. After MAX_REQUESTS, at the reserve of the
+    hourly budget or on a spent rate limit, every read raises Stopped."""
+
+    def __init__(self, api, repo, max_requests):
+        self.api, self.prefix, self.cache = api, f"repos/{repo}/", {}
+        self.max_requests, self.requests, self.allowance, self.stopped = max_requests, 0, 0, None
+
+    def stop(self, reason):
+        self.stopped = reason
+        raise Stopped(reason)
+
+    def allow(self):
+        if self.stopped:
+            raise Stopped(self.stopped)
+        if self.requests >= self.max_requests:
+            self.stop(f"the cap of {self.max_requests} requests is reached")
+        if not self.allowance:
+            try:  # This read does not count against the limit.
+                remaining = self.api("rate_limit")["resources"]["core"]["remaining"]
+            except ApiError as error:
+                self.stop(f"the remaining request budget cannot be read, so the {RESERVE} "
+                          f"reserved for ci cannot be kept: {error}")
+            if remaining <= RESERVE:
+                self.stop(f"{remaining} requests are left this hour and {RESERVE} are reserved for ci")
+            self.allowance = min(RECHECK, remaining - RESERVE)
+        self.allowance -= 1
+        self.requests += 1
+
+    def get(self, path):
+        self.allow()
+        try:
+            return self.api(self.prefix + path)
+        except ApiError as error:
+            if "rate limit" in str(error).lower():
+                self.stopped = str(error)
+                raise Stopped(self.stopped) from error
+            raise
+
+    def pages(self, path, key=None):
+        """All items of a list, and the total the API claims (or None)."""
+        if path not in self.cache:
+            items, page = [], 1
+            while True:
+                body = self.get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+                batch = body[key] if key else body
+                items += batch
+                if len(batch) < 100:
+                    break
+                page += 1
+            total = (body.get("total_count", body.get("total_commits"))) if key else None
+            self.cache[path] = items, total
+        return self.cache[path]
+
+    def jobs(self, run_id):
+        return self.pages(f"actions/runs/{run_id}/jobs", "jobs")[0]
+
+
+def covered_commits(reader, base, head):
+    """Commits of main after BASE up to HEAD, along first parents, oldest first."""
+    commits, total = reader.pages(f"compare/{base}...{head}", "commits")
+    by_sha = {commit["sha"]: commit for commit in commits}
+    chain, sha = [], head
+    while sha != base:
+        if sha not in by_sha or (total is not None and len(commits) < total):
+            raise ApiError(f"compare {base}...{head} does not reach the previous full run")
+        chain.append(by_sha[sha])
+        sha = by_sha[sha]["parents"][0]["sha"]
+    return chain[::-1]
+
+
+def note(incomplete, what, error):
+    """Why the reader stopped is noted once, not for every read it then refuses."""
+    if not isinstance(error, Stopped):
+        incomplete.add(f"{what}: {error}")
+
+
+def before_merge_jobs(reader, commit, incomplete):
+    """Jobs of the merge_group and pull_request runs of one main commit, and
+    whether all of them could be read."""
+    sha = commit["sha"]
+    jobs, complete, heads = [], True, [("merge_group", sha)]
+    # A merge commit names the pull request's head itself.
+    if len(commit["parents"]) > 1:
+        heads.append(("pull_request", commit["parents"][1]["sha"]))
+    else:
+        try:
+            pulls = reader.pages(f"commits/{sha}/pulls")[0]
+            heads += [("pull_request", pull["head"]["sha"]) for pull in pulls if pull.get("merged_at")]
+        except ApiError as error:
+            complete = False
+            note(incomplete, f"pull request of {sha}", error)
+    for event, head in heads:
+        try:
+            runs, total = reader.pages(
+                f"actions/workflows/ci.yml/runs?head_sha={head}&event={event}", "workflow_runs")
+            if total is not None and len(runs) < total:
+                raise ApiError("the run list is truncated")
+            for run in runs:
+                jobs += reader.jobs(run["id"])
+        except ApiError as error:
+            complete = False
+            note(incomplete, f"{event} runs of {head}", error)
+    return jobs, complete
+
+
+def classify(name, previous, covered, evidence):
+    """One failed job of a full run. PREVIOUS maps the last full run's jobs to
+    conclusions, or is None; EVIDENCE is before_merge_jobs() per covered commit."""
+    if previous is None:
+        return UNKNOWN
+    if previous.get(name) in FAILED:
+        return STANDING
+    # A job the previous run did not finish may have been red already.
+    if name in previous and previous[name] != "success":
+        return UNKNOWN
+    if not covered:
+        return UNKNOWN
+    results = [([job for job in jobs if job["name"] == name], complete)
+               for jobs, complete in evidence]
+    if any(job["conclusion"] in FAILED for jobs, _ in results for job in jobs):
+        return BEFORE_MERGE
+    if not all(complete for _, complete in results):
+        return UNKNOWN
+    passed = [any(job["conclusion"] == "success" for job in jobs) for jobs, _ in results]
+    # One that started and did not finish may have been about to fail.
+    if any(not ok and any(map(occupied_runner, jobs)) for ok, (jobs, _) in zip(passed, results)):
+        return UNKNOWN
+    return PASSED if all(passed) else NOT_RUN
+
+
+def conclusions(run, jobs):
+    """The previous full run, as classify() takes it."""
+    return run["head_sha"], {job["name"]: job["conclusion"] for job in jobs}
+
+
+def collect(api, repo, since, until, max_requests=MAX_REQUESTS):
+    reader, incomplete = Reader(api, repo, max_requests), set()
+    first = (datetime.date.fromisoformat(since) - datetime.timedelta(days=LOOKBACK_DAYS)).isoformat()
+    runs, total = [], None
+    try:
+        runs, total = reader.pages(
+            f"actions/workflows/ci.yml/runs?event=push&branch=main&created={first}..{until}", "workflow_runs")
+    except ApiError as error:
+        note(incomplete, "the push runs", error)
+        incomplete.add("no push runs are listed")
+    runs = sorted(runs, key=lambda run: (run["created_at"], run["run_number"]), reverse=True)
+    # The listing drops the oldest first; that matters if it may reach the range.
+    if total is not None and len(runs) < total and (not runs or runs[-1]["created_at"][:10] >= since):
+        incomplete.add(f"only {len(runs)} of {total} push runs are listed; use a shorter range")
+
+    full_runs, light_runs, by_job, catches, never_started = [], [], {}, [], 0
+    counts, cancelled = dict.fromkeys(CLASSES, 0), []
+
+    def finish(waiting, previous):
+        """Classify the failures of a full run, now that PREVIOUS is known."""
+        entry, jobs = waiting
+        url = entry["url"]
+        failed = sorted({job["name"] for job in jobs if job["conclusion"] in FAILED} - AGGREGATES)
+        # A hung job ends cancelled, and so does one a person stopped: the cause
+        # is unknown, so these are listed apart and not classified.
+        stopped = sorted({job["name"] for job in jobs
+                          if job["conclusion"] == "cancelled" and occupied_runner(job)} - AGGREGATES)
+        covered, evidence = [], []
+        if previous is None:
+            incomplete.add(f"{url}: no known previous full run")
+        else:
+            try:
+                covered = covered_commits(reader, previous[0], entry["head_sha"])
+            except ApiError as error:
+                note(incomplete, f"commits covered by {url}", error)
+        # Only a failure that is not a standing red needs the runs before merge.
+        if previous and any(previous[1].get(name, "success") == "success" for name in failed):
+            evidence = [before_merge_jobs(reader, commit, incomplete) for commit in covered]
+        shas = [commit["sha"] for commit in covered]
+        entry.update(covered_commits=shas, failed_jobs=[], cancelled_jobs=stopped)
+        cancelled[:0] = [{"job": name, "url": url, "covered_commits": shas} for name in stopped]
+        caught = []
+        for name in failed:
+            found = classify(name, previous and previous[1], shas, evidence)
+            counts[found] += 1
+            # Without the commits, or after a stop, why is already noted.
+            if found == UNKNOWN and shas and not reader.stopped:
+                incomplete.add(f"{url}: {name} cannot be judged: an earlier run of it did not finish "
+                               "or could not be read")
+            entry["failed_jobs"].append({"job": name, "classification": found})
+            if found in (PASSED, NOT_RUN):
+                caught.append({"job": name, "classification": found, "url": url, "covered_commits": shas})
+        catches[:0] = caught  # runs arrive newest first; the lists are oldest first
+        full_runs.append(entry)
+
+    # Newest first, so that a stop leaves the newer part whole. A full run waits
+    # until the walk reaches the full run before it.
+    waiting, unread = None, 0
+    for index, run in enumerate(runs):
+        in_range = run["created_at"][:10] >= since
+        if not in_range and waiting is None:
+            break
+        url = run["html_url"]
+        jobs = None
+        if run["status"] != "completed":
+            incomplete.add(f"{url} has not completed; it is not counted")
+        elif superseded(run, runs[index - 1] if index else None):
+            never_started += in_range
+            continue
+        else:
+            try:
+                jobs = reader.jobs(run["id"])
+            except Stopped:
+                unread = sum(other["created_at"][:10] >= since for other in runs[index:])
+                break
+            except ApiError as error:
+                incomplete.add(f"jobs of {url}: {error}")
+        if jobs is None:  # It may have been a full run.
+            if waiting:
+                finish(waiting, None)
+                waiting = None
+            continue
+        if not any(occupied_runner(job) for job in jobs):
+            never_started += in_range
+            continue
+        full = is_full(jobs)
+        if full and waiting:
+            finish(waiting, conclusions(run, jobs))
+            waiting = None
+        if not in_range:
+            continue
+        if run.get("run_attempt", 1) > 1:
+            incomplete.add(f"{url} was re-run: only the latest attempt's minutes and failures are counted")
+        kind = "full" if full else "light"
+        spent_by = dict.fromkeys(RUNNERS, 0.0)
+        for job in jobs:
+            spent = job_minutes(job)
+            if spent is None:
+                incomplete.add(f"{url}: job {job['name']} has no times")
+            elif occupied_runner(job):
+                runner = runner_kind(job)
+                spent_by[runner] += spent
+                by_job.setdefault(job["name"], {}).setdefault(runner, {"full": 0.0, "light": 0.0})[kind] += spent
+        entry = {"id": run["id"], "url": url, "head_sha": run["head_sha"],
+                 "minutes": round(sum(spent_by.values()), 1),
+                 "runner_minutes": {runner: round(value, 1) for runner, value in spent_by.items()}}
+        if full:
+            waiting = entry, jobs
+        else:
+            light_runs.append(entry)
+    if waiting:
+        finish(waiting, None)
+    if reader.stopped:
+        incomplete.add(f"stopped reading: {reader.stopped}")
+        if unread:
+            incomplete.add(f"{unread} push runs in the range were not read, the oldest ones")
+
+    for found in (full_runs, light_runs):
+        found.reverse()
+    return {"since": since, "until": until, "requests": reader.requests,
+            "full_runs": full_runs, "light_runs": light_runs, "superseded_runs": never_started,
+            "minutes_by_job": {name: {runner: {kind: round(value, 1) for kind, value in spent.items()}
+                                      for runner, spent in sorted(runners.items())}
+                               for name, runners in sorted(by_job.items())},
+            "counts": counts, "push_only_catches": catches, "cancelled": cancelled, "incomplete": sorted(incomplete)}
+
+
+def markdown(report):
+    lines = [f"# Push battery on main, {report['since']} to {report['until']}", ""]
+    if report["incomplete"]:
+        lines += ["**The data is incomplete**: the numbers below miss what is listed at the end.", ""]
+    for kind in ("full", "light"):
+        found = report[f"{kind}_runs"]
+        totals = {runner: sum(run["runner_minutes"][runner] for run in found) for runner in RUNNERS}
+        spent = ", ".join(f"{totals[runner]:.1f} {runner}" for runner in RUNNERS)
+        lines.append(f"- {len(found)} {kind} runs, runner-minutes: {spent}")
+    lines += [f"- {report['superseded_runs']} push runs never started a job (such as one superseded while pending); "
+              "they are neither full nor light",
+              f"- New failures caught only by the push battery: {len(report['push_only_catches'])}",
+              "- Jobs cancelled after starting in a full run, cause unknown: "
+              f"{len(report['cancelled'])}; a hung job ends this way, and they are in no other count",
+              f"- API requests made: {report['requests']}", "",
+              "A standing red is matched by job name, not by cause. Aggregate jobs "
+              f"({', '.join(sorted(AGGREGATES))}) are not classified.", "",
+              "| Failed job in a full run | Count |", "| --- | ---: |"]
+    lines += [f"| {name} | {count} |" for name, count in report["counts"].items()]
+    lines += ["", "## Caught only by the push battery", ""]
+    for catch in report["push_only_catches"]:
+        commits = ", ".join(sha[:9] for sha in catch["covered_commits"])
+        lines.append(f"- `{catch['job']}` ({catch['classification']}): {catch['url']}, covering {commits}")
+    lines += ["", "## Cancelled after starting, cause unknown", ""]
+    for entry in report["cancelled"]:
+        commits = ", ".join(sha[:9] for sha in entry["covered_commits"])
+        lines.append(f"- `{entry['job']}`: {entry['url']}, covering {commits or 'unknown commits'}")
+    lines += ["", "## Full runs", "", "| Run | Hosted min | Self-hosted min | Failed jobs |",
+              "| --- | ---: | ---: | --- |"]
+    for run in report["full_runs"]:
+        failed = "; ".join(f"{job['job']}: {job['classification']}" for job in run["failed_jobs"])
+        if run["cancelled_jobs"]:
+            failed = "; ".join(filter(None, [failed, f"cancelled: {', '.join(run['cancelled_jobs'])}"]))
+        minutes = run["runner_minutes"]
+        lines.append(f"| {run['url']} | {minutes['hosted']:.1f} | {minutes['self-hosted']:.1f} | {failed or 'none'} |")
+    lines += ["", "## Runner-minutes by job", "", "| Job | Runner | Full runs | Light runs |",
+              "| --- | --- | ---: | ---: |"]
+    rows = [(name, runner, spent) for name, runners in report["minutes_by_job"].items()
+            for runner, spent in runners.items()]
+    lines += [f"| {name} | {runner} | {spent['full']:.1f} | {spent['light']:.1f} |"
+              for name, runner, spent in sorted(rows, key=lambda row: -sum(row[2].values()))]
+    if report["incomplete"]:
+        lines += ["", "## Incomplete data", ""] + [f"- {entry}" for entry in report["incomplete"]]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--since", default="", help="first day, YYYY-MM-DD (default: --until, one day)")
+    parser.add_argument("--until", default="", help="last day, YYYY-MM-DD (default: yesterday, UTC)")
+    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "tuna-os/tuna-desktop"))
+    parser.add_argument("--out", required=True, type=Path, help="output directory")
+    parser.add_argument("--max-requests", type=int, default=MAX_REQUESTS,
+                        help=f"API requests to make at most (default: {MAX_REQUESTS})")
+    args = parser.parse_args(argv)
+    try:
+        days = date_range(args.since, args.until)
+    except ValueError as error:
+        parser.error(str(error))
+    report = collect(gh_api, args.repo, *days, max_requests=args.max_requests)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    (args.out / "report.md").write_text(markdown(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

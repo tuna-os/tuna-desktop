@@ -902,6 +902,10 @@ OWNED = [
     ("scripts/tests/test_nautilus_clouddrive.py", ["journey"]),
     ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
     ("share/compat/*", ["journey", *PACKAGE_CONSUMERS]),
+    # The launcher icons (#3728) and their check, which journey runs on the
+    # built .deb; the Arch package ships them too.
+    ("share/icons/*", ["journey", "arch-package"]),
+    ("scripts/check-launcher-icons", ["journey"]),
     # The lock screen's PAM service is a dpkg conffile and an Arch backup
     # file: journey's Debian lifecycle prompts on any byte change (#899), the
     # images ship it, and the lock screen authenticates through it.
@@ -1180,6 +1184,7 @@ OWNED = [
     ("scripts/lib/vm_notify_sound.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_settings.py", ["marlin-vm"]),
     ("scripts/lib/vm_orca_settings.py", ["marlin-vm"]),
+    ("scripts/lib/vm_orca_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
@@ -1277,6 +1282,9 @@ NO_LANE = [
     # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
     # check job runs its tests (#2112).
     "scripts/tuna-ci-rerun",
+    # The read-only push battery report (push-battery-report.yml): the check
+    # job runs its tests (#3672).
+    "scripts/tuna-push-battery-report",
     # The gtk-office-suite qualification lane reporter: only the check job
     # runs its unit tests, and no ci.yml lane runs it yet (#1757).
     "scripts/tuna-office-suite-lane",

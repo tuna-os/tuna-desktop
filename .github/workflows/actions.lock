@@ -74,6 +74,9 @@ workflows:
         - 'tuna-os/.github@main'
     '.github/workflows/rerun-failed-ci.yml':
         - 'actions/checkout@v7.0.1'
+    '.github/workflows/push-battery-report.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
     '.github/workflows/runa-gpu-weekly.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/runa-gpu.yml':

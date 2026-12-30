@@ -36,7 +36,22 @@ desktops. Phases, in order:
 | `appgrid` | 5 × (Super+A, wheel 4 notches down and up, Page Down ×2, Page Up ×2, Super+A) | ≈ 35 s |
 | `typing` | a maximised GTK text editor; click into it; type a fixed English text at about 12 characters a second | 60 s |
 | `spinner` | one small window whose text spinner changes ten times a second, as a terminal spinner does | 60 s |
+| `scroll` | a fullscreen window scrolls lines of blocks by 8 px a frame, damaging all of it | 30 s |
+| `repaint` | a fullscreen window changes every pixel each frame (close greys, so nothing flashes) | 30 s |
+| `small_damage` | the control: the same window changes only a 60×60 patch in its middle | 30 s |
 | `idle2` | nothing | 300 s |
+
+The last three before `idle2` use the workload's own `wl_shm` client
+(`bench_workload.py --client`), not GTK, so the damage is exactly what the
+table says. It commits a frame, waits for that frame's callback and commits
+the next, so a desktop that is slow to let it draw shows as fewer updates.
+Its buffer has the window's logical size (scale 1) on both desktops.
+`summary.json` records the size and whether the window was fullscreen. The
+report shows the size, and leaves out a paint phase whose window did not map or
+was not fullscreen, or whose screen blanked. The
+method (updates, callback latency and CPU per update under scrolling and full
+repaint) follows the one [Strata Shell](https://github.com/GlitchSlayed/Strata-Shell)
+published; the code is our own.
 
 Every phase starts from the desktop with the overview closed: GNOME without
 Dakota's extensions and Tuna both open the overview at login, while Dakota
@@ -71,6 +86,7 @@ Per phase, in `summary.json`:
 | Session memory: PSS of every process of the user | `smaps_rollup` |
 | System: MemAvailable, used memory (MemTotal − MemAvailable), busy CPU-seconds and utilisation, interrupts and context switches per second | `/proc/meminfo`, `/proc/stat` |
 | Per-process and per-thread attribution | CPU time and voluntary switches by desktop process and thread name in idle1, overview and appgrid (`summary.json`); `bench_parity.py` prints Tuna's largest as `TOP` lines |
+| Acknowledged updates per second, frame callback p95 and desktop CPU ms per update (`scroll`, `repaint`, `small_damage`): `workload.updates_per_s`, `frame_callback_p95_ms`, `desktop_cpu_ms_per_update` | the client's own commit and frame callback times (`CLOCK_MONOTONIC`); desktop CPU time between two samples taken around the same window, divided by the updates in it |
 | Desktop wakeups per second | voluntary context switches summed over every thread (`/proc/PID/task/*/status`): each voluntary sleep ends in one wakeup. Works on any kernel; GNOME OS has no tracefs hist triggers and no `perf` |
 | powertop wakeups per second, desktop and whole system | `powertop --csv` over the middle of each idle phase where powertop is installed (GNOME OS has it), saved as `powertop-idle*.csv` |
 | Presented frames (page flips) per overview transition and per phase | the kernel's `drm_vblank_event_delivered` tracepoint, read from the tracefs trace buffer: one event per completed page flip on any driver (virtio-gpu included), so GNOME and Tuna are counted the same way and a desktop that renders faster than the display rate shows it (#1542). `None` in `summary.json` where tracefs or the event is unavailable |

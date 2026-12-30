@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Deliberate (#3057): the dialog opens without gnome-tour, and its Take Tour starts Tuna's own hands-on tour (P-WM-27) and never gnome-tour, returns as an ordinary window after the tour, and stays off a live medium. It offers only the tour: online accounts and AI agent setup are GNOME Initial Setup's pages, and the welcome chooses no agent. The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented).
+**Owner:** Deliberate (#3057): the dialog opens without gnome-tour, and its Take Tour starts Tuna's own hands-on tour (P-WM-27) and never gnome-tour, returns as an ordinary window after the tour, and stays off a live medium. It offers only the tour: online accounts and AI agent setup are GNOME Initial Setup's pages, and the welcome chooses no agent. The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented). Not shown in a session that is not a person's own (GNOME Initial Setup's), and held back, unrecorded, until a first login's Initial Setup has exited, with the startup overview closed once Setup is on screen (#3585).
 
 **Tests:**
 
@@ -13,6 +13,7 @@
 - proof:G-WELCOME-TOUR
 - proof:G-WELCOME-OFFERS
 - proof:G-WELCOME-NO-TOUR
+- proof:G-WELCOME-SETUP
 - proof:G-WELCOME-LARGE-TEXT
 - proof:V-WELCOME-DIALOG
 - cargo:the_welcome_dialog_holds_the_keyboard_over_the_startup_overview
@@ -23,6 +24,10 @@
 - cargo:welcome_stays_off_a_live_medium
 - cargo:a_welcome_dialog_set_aside_is_an_ordinary_window
 - cargo:os_name_follows_os_info
+- cargo:only_a_users_own_session_is_welcomed
+- cargo:a_queued_or_running_first_login_setup_is_pending
+- cargo:systemds_reply_says_whether_setup_is_pending
+- cargo:only_setup_on_screen_closes_the_overview
 
 **Evidence:**
 
@@ -31,4 +36,4 @@ The nested proof restarts the shell under the supervisor for each case against s
 The fresh session starts in the overview, as a login does: the dialog holds the keyboard over it and Escape is its Skip (#2530).
 G-WELCOME-LARGE-TEXT starts the shell at text scale 1.0 and again at 1.25 (Large Text) and compares the accessible heights of the title, description and buttons (#3590).
 V-WELCOME-DIALOG repeats the keyboard on the installed image's first login (#3584): Tab, Up and Down, then Return, or Escape on the app-integration boot.
-Runa Tuna offers the same from the same rules (`crates/shell-gtk/src/welcome_offers.rs`), checked in a session by `runa/welcome`.
+Runa Tuna offers the same from the same rules (`crates/shell-gtk/src/welcome_offers.rs`), checked in a session by `runa/welcome`, which also holds it back while a stand-in owns GNOME Initial Setup's bus name, with the overview closed (#3585).
