@@ -2,13 +2,19 @@
 """Stand-ins for runa/consent, on the session bus of its headless session.
 
 Usage: tuna-consent-stubs.py LOG
+       tuna-consent-stubs.py --ask LOG
 
 org.tunaos.Identity1 (WhoAmI), the compositor's org.tuna.Shell.Identity, which
 a headless compositor doesn't take and which names the owner of
 org.tuna.Shell.Access as the shell, and the GTK backend's Access, which
 refuses and records that it was asked. Run it from a file that passes the
 portal's check of the compositor.
+
+With --ask it instead stands in for the Accounts portal: it owns its name, asks
+one question, closes it once LOG.close is there, records how the call ended and
+whether the request object is gone, and exits.
 """
+import os
 import sys
 
 from gi.repository import Gio, GLib
@@ -32,8 +38,47 @@ SERVICES = {
       </interface></node>"""),
 }
 
-log = open(sys.argv[1], "a", buffering=1)
+log = open(sys.argv[-1], "a", buffering=1)
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+
+def ask():
+    handle = "/org/freedesktop/portal/desktop/request/stub/closed"
+    loop = GLib.MainLoop()
+
+    def close():
+        bus.call_sync("org.tuna.Shell.Access", handle, "org.freedesktop.impl.portal.Request",
+                      "Close", None, None, Gio.DBusCallFlags.NONE, 5000, None)
+
+    def answered(_bus, result):
+        try:
+            print("answered:", bus.call_finish(result).unpack(), file=log)
+        except GLib.Error as error:
+            print("ended:", Gio.DBusError.get_remote_error(error), file=log)
+        try:
+            close()
+            print("still there", file=log)
+        except GLib.Error:
+            print("gone", file=log)
+        loop.quit()
+
+    def close_when_told():
+        if not os.path.exists(sys.argv[-1] + ".close"):
+            return True
+        close()
+        return False
+
+    def owned(*_):
+        question = (handle, "org.example.Closed", "", "Closed question?", "", "Body", {})
+        bus.call("org.tuna.Shell.Access", "/org/freedesktop/portal/desktop",
+                 "org.freedesktop.impl.portal.Access", "AccessDialog",
+                 GLib.Variant("(osssssa{sv})", question), None, Gio.DBusCallFlags.NONE,
+                 60000, None, answered)
+        GLib.timeout_add(200, close_when_told)
+
+    Gio.bus_own_name_on_connection(bus, "org.tunaos.portal.Accounts",
+                                   Gio.BusNameOwnerFlags.DO_NOT_QUEUE, owned, None)
+    loop.run()
 
 
 def call(_bus, _sender, _path, _interface, method, _parameters, invocation):
@@ -52,6 +97,10 @@ def call(_bus, _sender, _path, _interface, method, _parameters, invocation):
     else:
         invocation.return_value(GLib.Variant("(ua{sv})", (1, {})))
 
+
+if sys.argv[1] == "--ask":
+    ask()
+    sys.exit()
 
 for name, (path, xml) in SERVICES.items():
     bus.register_object(path, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], call, None, None)
