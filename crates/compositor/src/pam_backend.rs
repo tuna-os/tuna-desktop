@@ -406,12 +406,22 @@ impl Backend {
         let owner = std::thread::Builder::new()
             .name("tuna-pam-owner".into())
             .spawn(move || {
-                use crate::gdm_reauth::Start;
+                use crate::gdm_reauth::{Limit, Start};
                 let _guard = OwnerGuard(owner_state.clone());
                 while let Ok(command) = receiver.recv() {
                     match command {
                         Command::Shutdown => break,
                         Command::Attempt(job) => {
+                            // Opening the channel and beginning count in the
+                            // first wait for GDM.
+                            let first = job
+                                .relay
+                                .as_ref()
+                                .map_or(Ok(Instant::now() + crate::pam::DEADLINE), |relay| {
+                                    relay.phase()
+                                })
+                                // Its time is over: nothing starts.
+                                .unwrap_or_else(|_| Instant::now());
                             // GDM verifies only the session's own user, as
                             // the private helper does.
                             let start = match &reauth {
@@ -419,15 +429,19 @@ impl Backend {
                                     if crate::unlock::session_user().as_deref()
                                         == Some(job.user.as_str()) =>
                                 {
-                                    reauth.start(&job.user)
+                                    reauth.start(&job.user, Limit::attempt(&job.cancel, first))
                                 }
                                 Some(reauth) if reauth.gdm_only() => Start::Refuse,
                                 _ => Start::Helper,
                             };
                             let alive = match start {
-                                Start::Gdm(conversation) => {
-                                    run_gdm_job(*job, conversation, &owner_shutdown, &owner_state)
-                                }
+                                Start::Gdm(conversation) => run_gdm_job(
+                                    *job,
+                                    conversation,
+                                    first,
+                                    &owner_shutdown,
+                                    &owner_state,
+                                ),
                                 Start::Refuse => {
                                     // Nothing ran: the attempt retires refused.
                                     owner_state.store(FREE, Ordering::Release);
@@ -714,6 +728,24 @@ fn run_job(mut job: Job, factory: &Factory, shutdown: &AtomicBool, state: &Atomi
     true
 }
 
+/// The user answered GDM: start the wait for its next event, which the
+/// answer's own call counts in. False once the conversation's time is over.
+/// A single-password attempt keeps its one deadline.
+fn answering(
+    relay: &Option<crate::pam_conversation::Relay>,
+    deadline: &mut Instant,
+    waiting: &mut bool,
+) -> bool {
+    if let Some(relay) = relay {
+        let Ok(phase) = relay.phase() else {
+            return false;
+        };
+        *deadline = phase;
+        *waiting = true;
+    }
+    true
+}
+
 /// One attempt in GDM's session worker over its reauthentication channel:
 /// the same replies as a private helper's attempt. A relay conversation
 /// relays every message and answers GDM's questions with the runtime's
@@ -728,15 +760,18 @@ fn run_job(mut job: Job, factory: &Factory, shutdown: &AtomicBool, state: &Atomi
 /// Web login runs beside the other services and may turn out unavailable at
 /// any time, while GDM's `Cancel` stops every conversation of the channel. So
 /// it calls `Cancel` only when it was cancelled itself; otherwise it leaves
-/// its service ([`Conversation::abandon`](crate::gdm_reauth::Conversation::abandon)).
+/// its service ([`Conversation::end`](crate::gdm_reauth::Conversation::end)).
+///
+/// `first` ends the wait for GDM's first event, begun before the channel
+/// opened. An answer and GDM's reaction to it share one wait too.
 fn run_gdm_job(
     mut job: Job,
     mut conversation: crate::gdm_reauth::Conversation,
+    first: Instant,
     shutdown: &AtomicBool,
     state: &AtomicU8,
 ) -> bool {
-    use crate::gdm_reauth::{Finish, Step};
-    let legacy_deadline = Instant::now() + crate::pam::DEADLINE;
+    use crate::gdm_reauth::{Finish, Limit, Step};
     let rounds = if job.relay.is_some() {
         64
     } else {
@@ -745,16 +780,19 @@ fn run_gdm_job(
     let mut secret = Some(job.password);
     let (mut secret_used, mut visible_used) = (false, false);
     let mut sequence = 0u32;
-    let mut phase_deadline = legacy_deadline;
+    let mut phase_deadline = first;
+    // The wait for the next event has begun already.
+    let mut waiting = true;
     // What a web login that ended without GDM's result reports.
     let mut declined = false;
     let finish = 'drive: loop {
-        if let Some(relay) = &job.relay {
+        if let Some(relay) = job.relay.as_ref().filter(|_| !waiting) {
             let Ok(deadline) = relay.phase() else {
                 break None;
             };
             phase_deadline = deadline;
         }
+        waiting = false;
         let Some(event) = conversation.next(&job.cancel, shutdown, phase_deadline) else {
             break None;
         };
@@ -777,7 +815,11 @@ fn run_gdm_job(
                     else {
                         break 'drive None;
                     };
-                    if conversation.select(key.as_str()).is_err() {
+                    if !answering(&job.relay, &mut phase_deadline, &mut waiting) {
+                        break 'drive None;
+                    }
+                    let limit = Limit::attempt(&job.cancel, phase_deadline);
+                    if conversation.select(key.as_str(), limit).is_err() {
                         break 'drive None;
                     }
                     continue;
@@ -832,13 +874,17 @@ fn run_gdm_job(
                             .ask_offer(sequence, web_login, shown, certificates)
                             .ok()
                     });
+                    if !answering(&job.relay, &mut phase_deadline, &mut waiting) {
+                        break 'drive None;
+                    }
+                    let limit = Limit::attempt(&job.cancel, phase_deadline);
                     let sent = match answer {
-                        Some(Offered::WebLogin) => {
-                            id.as_deref().map(|id| conversation.web_login_done(id))
-                        }
+                        Some(Offered::WebLogin) => id
+                            .as_deref()
+                            .map(|id| conversation.web_login_done(id, limit)),
                         Some(Offered::Passkey(pin)) => passkey
                             .as_ref()
-                            .map(|passkey| conversation.passkey_pin(passkey, pin.as_str())),
+                            .map(|passkey| conversation.passkey_pin(passkey, pin.as_str(), limit)),
                         Some(Offered::Smartcard { certificate, pin }) => {
                             smartcard.as_ref().and_then(|card| {
                                 let certificate = card.certificates.get(certificate)?;
@@ -846,6 +892,7 @@ fn run_gdm_job(
                                     &card.id,
                                     certificate,
                                     pin.as_str(),
+                                    limit,
                                 ))
                             })
                         }
@@ -887,7 +934,11 @@ fn run_gdm_job(
                 let Some(answer) = answer else {
                     break 'drive None;
                 };
-                if conversation.answer(answer.as_str()).is_err() {
+                if !answering(&job.relay, &mut phase_deadline, &mut waiting) {
+                    break 'drive None;
+                }
+                let limit = Limit::attempt(&job.cancel, phase_deadline);
+                if conversation.answer(answer.as_str(), limit).is_err() {
                     break 'drive None;
                 }
             }
@@ -896,12 +947,7 @@ fn run_gdm_job(
     drop(secret);
     let Some(finish) = finish else {
         // Nothing outlives this: no helper process waits for retirement.
-        if conversation.runs_alone() || job.cancel.is_canceled() || shutdown.load(Ordering::Acquire)
-        {
-            conversation.cancel();
-        } else {
-            conversation.abandon();
-        }
+        conversation.end(job.cancel.is_canceled() || shutdown.load(Ordering::Acquire));
         drop(conversation);
         state.store(FREE, Ordering::Release);
         let _ = job.reply.send(if declined {
