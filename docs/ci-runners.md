@@ -625,6 +625,90 @@ measures the `marlin-vm` slice. Its before window already contains the split of
 sides of that change; measuring the `check` split needs a run with that time as
 `split`. The after window ends 2026-12-24T21:27:58Z.
 
+Measured 2026-12-29 for #2057, from `ci-evidence-measure` run 52623129036 (split
+2026-12-22T21:27:58Z, the #2311 merge; 7-day windows, not partial; 200 of 1508
+runs sampled before and 200 of 4511 after, for `push` 25 of 190 and 26 of 855,
+for `pull_request` 111 of 869 and 101 of 2238). Job durations are successful
+runs only, median / p90 min (n, the runs timed), then failed/decided executions.
+`none` means the sample has no such job:
+
+| Job | `push` before | `push` after | `pull_request` before | `pull_request` after |
+| --- | --- | --- | --- | --- |
+| `check` | 14.2 / 21.4 (9), 2/11 | 12.5 / 13.1 (11), 0/11 | 15.9 / 20.0 (91), 15/106 | 12.3 / 15.6 (98), 2/100 |
+| `check-scripts` | 7.0 / 13.9 (5), 0/5 | 9.4 / 11.5 (11), 0/11 | 7.1 / 8.2 (29), 1/30 | 8.8 / 12.8 (96), 4/100 |
+| `check-lint` | 3.6 / 5.5 (5), 0/5 | 3.6 / 3.9 (11), 0/11 | 3.4 / 8.3 (29), 0/29 | 3.6 / 5.8 (100), 0/100 |
+| `desktop-proofs` | 23.3 / 28.5 (4), 2/6 | 16.8 / 22.8 (2), 0/2 | 19.8 / 25.6 (66), 9/75 | 4.5 / 4.5 (1), 0/1 |
+| `clouddrive-mount` | none | 2.1 / 2.1 (1), 0/1 | none | none |
+| `grid-cancel-comparison` | none | 10.4 / 12.3 (2), 0/2 | 10.5 / 14.4 (9), 0/9 | 8.8 / 8.8 (1), 0/1 |
+| `marlin-vm` | 41.3 / 48.7 (4), 1/5 | 70.5 / 80.2 (2), 0/2 | 45.8 / 47.1 (27), 6/33 | n/a (0), 1/1 |
+| `marlin-vm-integration` | none | 38.5 / 38.5 (1), 1/2 | none | 25.9 / 25.9 (1), 0/1 |
+
+The whole workflow, before → after. Job-minutes come from the sample, and the
+report has them for the workflow only, not per job or lane:
+
+| Measure | `push` | `pull_request` |
+| --- | --- | --- |
+| Job-minutes per run (mean) | 94.7 → 59.9 (-36.8%) | 255.3 → 64.5 (-74.7%) |
+| Job-minutes per day (est.) | 2,571.0 → 7,314.9 (+184.5%) | 31,689.1 → 20,624.0 (-34.9%) |
+| Wall critical path, median / p90, min (n) | 41.3 / 70.2 (13) → 13.8 / 77.4 (11) | 56.3 / 100.7 (110) → 15.6 / 52.6 (101) |
+
+These parts of #2057 have landed:
+
+- The split of `check` into `check`, `check-scripts` and `check-lint`
+  ([ae1c7c17c](https://github.com/tuna-os/tuna-desktop/commit/ae1c7c17c)). It
+  merged before this report's split time, so the `check` before window mixes
+  both layouts.
+- The `desktop-proofs` job split: `grid-cancel-comparison` became its own job
+  again with [#2239](https://github.com/tuna-os/tuna-desktop/pull/2239), also
+  before the split time. `clouddrive-mount` is not part of a split: it is a new
+  job, added on 2026-12-25 with the FUSE mount, in the `desktop-proofs` lane.
+- The `marlin-vm-integration` leg
+  ([#2311](https://github.com/tuna-os/tuna-desktop/pull/2311)).
+
+Against the targets of #2057:
+
+- **Median lane wall time down at least 40%, over 3 or more runs.**
+  - `check`: **missed.** `check` is the slowest of its three jobs by median, and
+    fell 22.2% on pull requests (15.9 → 12.3 min, n 91 and 98) and 12.0% on
+    pushes (14.2 → 12.5 min, n 9 and 11). The mixed before window means this is
+    not a clean before and after of the split.
+  - `marlin-vm`: **missed** over all events, where it rose from 45.8 to
+    60.8 min (n 38 and 3); **too few runs to judge** by event. It has no
+    successful `pull_request` run after the split (1 of 1 failed), and its
+    `push` median rose from 41.3 to 70.5 min on only 2 runs after. The
+    integration leg is shorter than `marlin-vm` in these figures, so it does
+    not set the lane's wall time.
+  - `desktop-proofs`: **too few runs to judge.** 19.8 → 4.5 min on pull requests
+    is a single run after; 23.3 → 16.8 min on pushes is 2 runs. Over all events
+    it fell from 18.3 to 10.7 min (n 87 and 11), which mixes events that run
+    different work.
+  - `grid-cancel-comparison` and `clouddrive-mount`: **too few runs to judge**
+    (at most 2 successful runs per event after).
+- **Runner-minutes up at most 25%.** **Met for the workflow as a whole** per run
+  (both events fell) and per day over all events (42,388.5 → 48,749.3 est.,
+  +15.0%). `push` minutes per day rose 184.5%, with 4.5 times as many runs.
+  **Not measured per lane.**
+- **No gate or test dropped.** **Verified by step for `check` only.** At
+  ae1c7c17c, all 164 steps of the old `check` job, matched by name (by command
+  or action if unnamed), are in `check`, `check-scripts` or `check-lint`. In
+  today's `ci.yml` (4436a6c0d) the steps that no longer match were changed or
+  moved: the toolchain action is now `rustup toolchain install`, the two
+  `apt-get` steps use `scripts/ci-apt-get` and the Smithay `rustfmt` step and
+  test listing have new commands that still cover the old files and list, and
+  the Python tests that had their own steps are in "Run the slow script tests
+  side by side". The bodies of steps that kept their names were not compared.
+  The other lanes were not verified.
+- **Flake rate not worse.** **Cannot be judged:** failed/decided counts every
+  failure, not only flakes. `check` failed less (15/106 → 2/100 on pull
+  requests), `check-scripts` slightly more (1/30 → 4/100), and `marlin-vm`
+  failed 6 of 9 over all events after, against 15 of 53 before.
+
+The windows also span other CI changes, and lane selection changes which runs
+start a job, so none of these differences is attributed to sharding alone. The
+maintainer's decider accepts this result and ends #2057 here. The duration of
+the `marlin-vm` lifecycle leg is tracked in
+[#3725](https://github.com/tuna-os/tuna-desktop/issues/3725).
+
 [#2055](https://github.com/tuna-os/tuna-desktop/issues/2055), the VM jobs'
 wait for the check jobs, is measured by dispatching the workflow with `split`
 set to that change's merge time and `post=false`.

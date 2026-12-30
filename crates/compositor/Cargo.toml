@@ -18,7 +18,7 @@ roxmltree = "0.21"
 # org.gnome.Shell.Screenshot (#61): D-Bus service and PNG output.
 zbus = { workspace = true }
 # Capture-owner checks (#657) run as detached tasks on zbus's runtime.
-zruntime = { version = "0.2", features = ["helper"] }
+zruntime = { version = "0.3", features = ["helper"] }
 # Fingerprint setup race (#366): the async builder build bounded by the
 # attempt deadline (Timer + race). zbus 6 runs on its own runtime, so the
 # async-io timer (own reactor) and futures-lite combinators/StreamExt
