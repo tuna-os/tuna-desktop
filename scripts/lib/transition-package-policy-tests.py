@@ -51,6 +51,18 @@ SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
 DICTATION_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'
 DICTATION_COMPONENT = 'usr/share/ibus/component/tuna-dictation.xml'
 DICTATION_ENGINE = 'usr/libexec/tuna-dictation-engine'
+DICTATION_MODELS = 'usr/share/tuna-dictation/models'
+# What the package must carry of the speech model; stand-ins in fixtures.
+DICTATION_MODEL_FILES = ('en-es-it-pt.tzf', 'silero_vad.onnx', 'NOTICE')
+# scripts/tuna-dictation-model without the download.
+DICTATION_MODEL_STUB = f'''#!/bin/sh
+set -eu
+install -d -m0755 "$(dirname "$1")" "$1"
+for name in {' '.join(DICTATION_MODEL_FILES)}; do
+    printf '%s\\n' "$name" >"$1/$name"
+    chmod 0644 "$1/$name"
+done
+'''
 NAUTILUS_TAILSCALE = 'usr/share/nautilus-python/extensions/tuna-tailscale.py'
 NAUTILUS_CLOUDDRIVE = 'usr/share/nautilus-python/extensions/tuna-clouddrive.py'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
@@ -116,6 +128,17 @@ def replace(entries, name, replacement=None):
     return result
 
 
+def stub_scripts(tree):
+    """tree/scripts: the checkout's, but for the model downloader (no network here)."""
+    (tree / 'scripts').mkdir()
+    for script in (ROOT / 'scripts').iterdir():
+        if script.name != 'tuna-dictation-model':
+            (tree / 'scripts' / script.name).symlink_to(script)
+    stub = tree / 'scripts/tuna-dictation-model'
+    stub.write_text(DICTATION_MODEL_STUB)
+    stub.chmod(0o755)
+
+
 class GenuineTransitionPackages(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -170,6 +193,7 @@ int main(int argc, char **argv) {
                            (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
                            (DICTATION_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml').read_text()),
                            (DICTATION_COMPONENT, (ROOT / 'share/ibus/component/tuna-dictation.xml').read_text()),
+                           *((f'{DICTATION_MODELS}/{name}', name + '\n') for name in DICTATION_MODEL_FILES),
                            (NAUTILUS_TAILSCALE, (ROOT / 'share/nautilus-python/extensions/tuna-tailscale.py').read_text()),
                            (NAUTILUS_CLOUDDRIVE, (ROOT / 'share/nautilus-python/extensions/tuna-clouddrive.py').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop
@@ -253,8 +277,9 @@ Provides: roost
             shutil.copyfile(self.elf, target / name)
         # The actual builder reads checked-in assets and cursor validation;
         # only its output, build fixtures and staging roots are disposable.
-        for name in ('share', 'packaging', 'scripts'):
+        for name in ('share', 'packaging'):
             (work / name).symlink_to(ROOT / name, target_is_directory=True)
+        stub_scripts(work)
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
@@ -558,6 +583,12 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
             M.archive_index(raw, 'data')
 
     def test_actual_arch_package_stages_regular_bridge_and_declares_exact_backup(self):
+        source = self.root / 'arch-source'
+        source.mkdir()
+        for entry in ROOT.iterdir():
+            if entry.name != 'scripts':
+                (source / entry.name).symlink_to(entry)
+        stub_scripts(source)
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
         for name in (*BINS, 'tuna-extensions', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent',
@@ -570,7 +601,7 @@ printf '%s\n' "${backup[@]}"
 test -z "${install:-}"
 package
 ''', 'fixture', str(ROOT / 'packaging/arch/PKGBUILD')],
-            env=dict(os.environ, TUNA_LOCAL_SRC=str(ROOT), CARGO_TARGET_DIR=str(target.parent),
+            env=dict(os.environ, TUNA_LOCAL_SRC=str(source), CARGO_TARGET_DIR=str(target.parent),
                      pkgdir=str(stage), srcdir=str(self.root)), text=True, capture_output=True, timeout=30, umask=0o002)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(),

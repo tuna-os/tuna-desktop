@@ -76,7 +76,7 @@ impl Service {
     pub fn on_line(&mut self, line: &str, now: Instant) -> Option<Offer> {
         let agent = self.agent()?;
         let coredump = parse_entry(line, self.uid)?;
-        if !self.limiter.admit(&coredump.exe, now) {
+        if coredump.throwaway() || !self.limiter.admit(&coredump.exe, now) {
             return None;
         }
         let app = coredump.app_name();

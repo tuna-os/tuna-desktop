@@ -19,7 +19,8 @@ Super+? list; the top-bar accessibility menu has a Read Aloud row (the
 `tuna-read-aloud` (`crates/read-aloud`) is a session service on the bus name
 `org.tuna.ReadAloud`, started by D-Bus activation on the first call
 (`share/dbus-1/services/org.tuna.ReadAloud.service`). The two shells only send
-it commands (`Do(command)`, `Speak(text)`); the same code serves the GTK
+it commands (`Do(command)`, `Speak(text)`), and a settings app may ask
+it for the voices (`ListVoices`, below); the same code serves the GTK
 shell and Runa. It has no network access
 (`share/systemd/user/tuna-read-aloud.service`, `PrivateNetwork=yes`).
 
@@ -28,8 +29,8 @@ shell and Runa. It has no network access
   the primary selection only to the focused client, so it is not read. Reading a window walks the
   active window's accessibles, bounded at 3000 nodes and 2.5 s, off the main loop.
 - Speech: libspiel's `spiel` tool, one process per sentence (stop kills it,
-  pause stops it), so the service links no C library; it quits with a message
-  when no Spiel voice is installed. Each sentence is one utterance, so
+  pause stops it), so the service links no C library. With no Spiel voice
+  installed it speaks nothing, logs a message and quits after 5 s. Each sentence is one utterance, so
   skip, pause and the controller work on sentence boundaries.
 - Voice: `provider` and `voice` when set, else the voice Settings >
   Accessibility > Speech chose for every Spiel client (`org.monotonous.libspiel
@@ -41,6 +42,16 @@ shell and Runa. It has no network access
   buttons; Escape stops. Only the shell may place surfaces above the windows.
 - Orca: no speech while `org.gnome.desktop.a11y.applications
   screen-reader-enabled` is on or a process named `orca` runs.
+
+## Voice list: `ListVoices`
+
+`ListVoices() → a(sss)` on `/org/tuna/ReadAloud`, interface
+`org.tuna.ReadAloud`, is read-only and returns each installed Spiel voice as
+(provider, identifier, display name). Provider and identifier are the values
+the `org.tuna.speech` `provider` and `voice` keys take. With no voice installed
+(or no `spiel` tool) the reply is an empty array, not an error. The list is
+read when the service starts: a voice installed while it runs appears after a
+restart (with no voices it quits after 5 s, so the next call reads it again).
 
 ## Settings: `org.tuna.speech`
 
