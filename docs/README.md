@@ -320,7 +320,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0009](adr/0009-performance-regression-budgets.md) — GNOME-relative
   performance budgets with a ratchet. Decided.
 - [0010](adr/0010-same-uid-trusted-identity.md) — trusted shell, lock and
-  portal identity under one UID. Proposed.
+  portal identity under one UID. Accepted for v1.
 - [0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) — lock/auth and
   capture grant lifecycle. Proposed.
 - [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
@@ -390,6 +390,10 @@ format. Architecture decisions are recorded there, not in other documents.
   Accepted on the maintainer's behalf, not an independent audit; steps 1 and
   2a (the messages and the control consent) are built, and no input is
   delivered.
+- [0035](adr/0035-agent-screens.md) — agent screens, an opt-in headless
+  desktop for coding agents with sandboxed apps and a viewer in the Agents
+  app. Accepted for the design; not implemented, and waits for Runa to be
+  the default shell (#3651).
 - [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
   shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 

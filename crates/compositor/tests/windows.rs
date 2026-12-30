@@ -32167,3 +32167,180 @@ fn a_hidden_floating_windows_dialog_is_hidden_with_it() {
     assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
     assert_eq!(drawn_ids(&f).len(), 4);
 }
+
+fn map_client_a_window(
+    f: &mut ThreeFixture,
+    app_id: &str,
+    title: &str,
+) -> (u64, WlSurface, XdgSurface, XdgToplevel) {
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let xdg = f
+        .client_a
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_app_id(app_id.into());
+    top.set_title(title.into());
+    surface.commit();
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+    let id = f
+        .manager
+        .model()
+        .windows()
+        .find(|window| window.title == title && window.app_id.as_deref() == Some(app_id))
+        .unwrap()
+        .id;
+    (id, surface, xdg, top)
+}
+
+#[test]
+fn scratch_overlay_handles_quickcast_webcam_across_modes_and_setting_updates() {
+    let mut f = three_windows();
+    let (bubble, _s1, _x1, _t1) =
+        map_client_a_window(&mut f, "org.tunaos.Quickcast", "Quickcast Webcam");
+    let (main_win, _s2, _x2, _t2) =
+        map_client_a_window(&mut f, "org.tunaos.Quickcast", "Quickcast");
+
+    assert!(f.manager.is_scratch_overlay(bubble));
+    assert!(f.manager.is_above(bubble));
+    assert!(f.manager.is_sticky(bubble));
+    assert_eq!(
+        f.manager.window_layout(bubble),
+        Some(WindowLayout::Floating)
+    );
+
+    assert!(!f.manager.is_scratch_overlay(main_win));
+    assert!(!f.manager.is_above(main_win));
+    assert!(!f.manager.is_sticky(main_win));
+
+    // Scroll mode keeps the webcam overlay floating while tiling the main window.
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert_eq!(
+        f.manager.window_layout(bubble),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(f.manager.window_layout(main_win), Some(WindowLayout::Strip));
+
+    // Mosaic mode excludes the webcam overlay from the tiled arrangement.
+    f.manager.set_scroll(&mut f.comp.state, false);
+    assert!(f.manager.resize_window(bubble, 240, 240));
+    assert!(f.manager.resize_window(main_win, 400, 300));
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Mosaic);
+    f.manager.reconcile(&mut f.comp.state);
+    let tiled = f.manager.mosaic_summary()["tiled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_u64())
+        .collect::<Vec<_>>();
+    assert!(!tiled.contains(&bubble));
+    assert!(tiled.contains(&main_win));
+
+    // Clearing the setting unmarks the overlay; re-enabling in scroll mode restores it.
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Windowed);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(f.manager.set_scratch_overlay_windows(
+        &mut f.comp.state,
+        tuna_compositor::scratch::OverlayRules::from_settings(Some(&[])),
+    ));
+    assert!(!f.manager.is_scratch_overlay(bubble));
+    assert!(!f.manager.is_above(bubble));
+    assert!(!f.manager.is_sticky(bubble));
+    assert_eq!(f.manager.window_layout(bubble), Some(WindowLayout::Strip));
+}
+
+/// Maps a modal-less dialog of `id_a`'s window.
+fn map_dialog_of_a(f: &mut ThreeFixture) -> (u64, WlSurface, XdgSurface, XdgToplevel) {
+    let (id, surface, xdg, top) = map_client_a_window(f, "", "dialog");
+    top.set_parent(f.client_a.toplevel.as_ref());
+    surface.commit();
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+    (id, surface, xdg, top)
+}
+
+#[test]
+fn recent_floating_window_is_recalled_when_its_dialog_was_focused_last() {
+    let mut f = two_floating();
+    // `id_a` and `id_c` float, `id_b` is the strip.
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_a));
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_b));
+    let (dialog, _surface, _xdg, _top) = map_dialog_of_a(&mut f);
+    for id in [f.id_a, f.id_c, dialog] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    }
+    f.manager.reconcile(&mut f.comp.state);
+    let without = HashSet::from([f.id_b, f.id_c]);
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(drawn_ids(&f), without);
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(drawn_ids(&f).len(), 4);
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+
+    // Showing the layer with nothing focused takes the same window.
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(f.manager.focus(&mut f.comp.state, None));
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+}
+
+#[test]
+fn floating_layer_leaves_scratch_overlay_windows_in_sight() {
+    let mut f = two_floating();
+    let (bubble, _surface, _xdg, _top) =
+        map_client_a_window(&mut f, "org.tunaos.Quickcast", "Quickcast Webcam");
+    assert!(f.manager.is_scratch_overlay(bubble));
+    assert!(f.manager.focus(&mut f.comp.state, Some(bubble)));
+    // Focused, but not the floating layer's: the other window is recalled.
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a, bubble]));
+    // Nor is one that is transient for a hidden window.
+    let (child, _child_surface, _child_xdg, _child_top) = map_dialog_of_a(&mut f);
+    assert!(f.manager.set_scratch_overlay_windows(
+        &mut f.comp.state,
+        tuna_compositor::scratch::OverlayRules::from_entries([":Quickcast Webcam", ":dialog"]),
+    ));
+    assert!(f.manager.is_scratch_overlay(child));
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_a));
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f), HashSet::from([bubble, child]));
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_a));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a, bubble, child]));
+    // With overlays alone there is nothing to toggle.
+    for id in [f.id_b, f.id_c] {
+        assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+    }
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert!(drawn_ids(&f).contains(&bubble));
+}
+
+#[test]
+fn a_hidden_floating_window_that_becomes_a_scratch_overlay_is_shown() {
+    let mut f = two_floating();
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    let (window, _surface, _xdg, top) = map_client_a_window(&mut f, "", "later");
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, window));
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(!drawn_ids(&f).contains(&window));
+    top.set_app_id("org.tunaos.Quickcast".into());
+    top.set_title("Quickcast Webcam".into());
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.is_scratch_overlay(window));
+    assert!(drawn_ids(&f).contains(&window));
+}

@@ -209,6 +209,9 @@ struct ManagedWindow {
     above: bool,
     /// Always on Visible Workspace: shown on every workspace.
     sticky: bool,
+    /// Matched by `org.tuna.shell.scratch overlay-windows`: kept floating,
+    /// above, and sticky, and excluded from Scroll strip and Mosaic.
+    scratch_overlay: bool,
     /// Trusted cross-backend modal parent, pinned to a managed generation.
     x11_parent: Option<u64>,
     /// The output this window returns to when it is connected (Mutter's
@@ -1761,6 +1764,8 @@ pub struct WindowManager {
     capture_marks: HashSet<u64>,
     /// Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
     launcher_app_ids: HashSet<String>,
+    /// Scratch overlay window rules (`org.tuna.shell.scratch`).
+    scratch_rules: crate::scratch::OverlayRules,
     /// Apps whose windows are clipped to rounded corners although their
     /// client draws them square (`org.tuna.shell.wm round-corner-app-ids`,
     /// #3511).
@@ -2435,6 +2440,7 @@ impl WindowManager {
             remembered: HashMap::new(),
             capture_marks: HashSet::new(),
             launcher_app_ids: HashSet::new(),
+            scratch_rules: Default::default(),
             round_corner_app_ids: DEFAULT_ROUND_CORNER_APP_IDS
                 .iter()
                 .map(|id| (*id).to_owned())
@@ -2806,16 +2812,19 @@ impl WindowManager {
         self.mode == SessionMode::Scroll
             && self.windows.get(&id).is_some_and(|w| !w.strip_floating)
             && !self.is_launcher(id)
+            && !self.is_scratch_overlay(id)
             && !self.scroll_attached(id)
     }
 
     /// Whether `id` was floated above the strip (#1668); `None` for a
     /// window that has no choice: outside scroll mode, a dialog on its
-    /// parent, a launcher.
+    /// parent, a launcher. Scratch overlays always float above the strip.
     pub fn strip_floated(&self, id: u64) -> Option<bool> {
         let window = self.windows.get(&id)?;
-        (self.mode == SessionMode::Scroll && !self.is_launcher(id) && !self.scroll_attached(id))
-            .then_some(window.strip_floating)
+        if self.mode != SessionMode::Scroll || self.is_launcher(id) || self.scroll_attached(id) {
+            return None;
+        }
+        Some(self.is_scratch_overlay(id) || window.strip_floating)
     }
 
     /// Whether scroll mode's own rules hold for moving, resizing and
@@ -3052,14 +3061,18 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll || self.overview_open {
             return false;
         }
-        // Most recently focused first.
+        // Most recently focused first. A dialog counts for its parent's
+        // window; scratch overlays always stay in sight.
+        let mut seen = HashSet::new();
         let floating: Vec<u64> = self
             .focus_history
             .iter()
             .chain(self.stacking.iter().rev())
-            .copied()
+            .map(|id| self.strip_anchor(*id))
             .filter(|id| {
-                self.strip_floated(*id) == Some(true)
+                seen.insert(*id)
+                    && self.strip_floated(*id) == Some(true)
+                    && !self.is_scratch_overlay(*id)
                     && self.on_active_workspace(*id)
                     && !self.is_minimized(*id)
             })
@@ -3067,6 +3080,14 @@ impl WindowManager {
         let Some(&recent) = floating.first() else {
             return false;
         };
+        // The one of its family used last takes the focus back.
+        let unminimized = self.hidden_by_minimize();
+        let last = self
+            .focus_history
+            .iter()
+            .copied()
+            .find(|id| !unminimized.contains(id) && self.strip_anchor(*id) == recent)
+            .unwrap_or(recent);
         let hidden = self.hidden_windows();
         let focused = self.model.focused();
         let hide = match toggle {
@@ -3107,9 +3128,9 @@ impl WindowManager {
             }
         } else if toggle == FloatingLayer::ToggleRecent {
             self.raise_family(recent);
-            self.focus(state, Some(recent));
+            self.focus(state, Some(last));
         } else if focused.is_none() {
-            self.apply_focus_raise(state, Some(recent), false);
+            self.apply_focus_raise(state, Some(last), false);
         }
         // Greppable end-to-end signal for the CI proof.
         eprintln!(
@@ -3335,9 +3356,12 @@ impl WindowManager {
     /// The windows out of sight on their workspace: minimized or hidden
     /// with the floating layer, each with its dialogs.
     pub fn hidden_windows(&self) -> HashSet<u64> {
-        self.with_dialogs(|id, window| {
-            window.minimized || (window.float_hidden && self.strip_floated(id) == Some(true))
-        })
+        let mut hidden = self
+            .with_dialogs(|id, window| window.float_hidden && self.strip_floated(id) == Some(true));
+        // A scratch overlay stays in sight, whatever its parent does.
+        hidden.retain(|id| !self.is_scratch_overlay(*id));
+        hidden.extend(self.hidden_by_minimize());
+        hidden
     }
 
     /// The windows `flag` holds for, and their dialogs.
@@ -4872,6 +4896,7 @@ impl WindowManager {
                 float_hidden: false,
                 above: false,
                 sticky: false,
+                scratch_overlay: false,
                 x11_parent: None,
                 preferred_output: None,
                 unconstrained: None,
@@ -4948,20 +4973,21 @@ impl WindowManager {
     }
 
     fn finish_map(&mut self, state: &mut State, id: u64) {
+        self.sync_scratch_overlay(state, id);
         let order = self.place_remembered(state, id);
-        let launcher = self.is_launcher(id);
         // A window sent to its named workspace is a new column at the end
         // there, whatever has focus here.
         let sent = self.open_on_named_workspace(id);
         self.stack_opened(id, sent);
-        if launcher || self.mode == SessionMode::Gnome {
-            self.keep_above_on_top();
-        }
+        self.keep_above_on_top();
         // Forced strip membership: windows mapped mid-scroll join the
         // strip as columns, except dialogs, which float centered on
-        // their parent above the strip (niri), verified launchers and
-        // those a window rule floats.
-        if self.scroll_attached(id) {
+        // their parent above the strip (niri), verified launchers,
+        // scratch overlays, and those a window rule floats.
+        if self.is_scratch_overlay(id) {
+            // Scratch overlay windows stay floating, above, and sticky.
+            self.scroll_dialogs.remove(&id);
+        } else if self.scroll_attached(id) {
             self.scroll_dialogs.insert(id);
         } else if self.takes_column(id) {
             self.apply_layout(state, id, WindowLayout::Strip);
@@ -4987,6 +5013,7 @@ impl WindowManager {
         // windows (and launchers) go on top.
         let columnar = self.mode == SessionMode::Scroll
             && !self.is_launcher(id)
+            && !self.is_scratch_overlay(id)
             && self.windows.get(&id).is_some_and(|w| !w.strip_floating);
         let beside = columnar.then(|| self.opens_beside(id)).flatten();
         let after_focused =
@@ -5993,6 +6020,7 @@ impl WindowManager {
                 float_hidden: false,
                 above: false,
                 sticky: false,
+                scratch_overlay: false,
                 x11_parent: None,
                 preferred_output: None,
                 unconstrained: None,
@@ -6357,6 +6385,7 @@ impl WindowManager {
                             },
                         );
                         self.move_to_named_workspace(state, model);
+                        self.sync_scratch_overlay(state, model);
                     }
                     // reload_wm_hints → meta_window_set_urgent.
                     if let Some(model) = self.x11.id_of(id) {
@@ -6787,6 +6816,7 @@ impl WindowManager {
                     ..Default::default()
                 },
             );
+            self.sync_scratch_overlay(state, id);
         }
         // A window that has made its first commit settles after the session
         // restores, which win ([`Self::reconcile`]).
@@ -11224,6 +11254,93 @@ impl WindowManager {
     /// Whether `id` is Always on Top.
     pub fn is_above(&self, id: u64) -> bool {
         self.windows.get(&id).is_some_and(|w| w.above)
+    }
+
+    /// Whether `id` is matched as a scratch overlay window.
+    pub fn is_scratch_overlay(&self, id: u64) -> bool {
+        self.windows.get(&id).is_some_and(|w| w.scratch_overlay)
+    }
+
+    /// Update the active scratch overlay rules and reconcile existing
+    /// windows. Returns `true` when any window's overlay state changed.
+    pub fn set_scratch_overlay_windows(
+        &mut self,
+        state: &mut State,
+        rules: crate::scratch::OverlayRules,
+    ) -> bool {
+        if self.scratch_rules == rules {
+            return false;
+        }
+        self.scratch_rules = rules;
+        self.reconcile_scratch_overlays(state)
+    }
+
+    fn apply_scratch_overlay_state(&mut self, state: &mut State, id: u64) -> bool {
+        let matched = self.model.window(id).is_some_and(|entry| {
+            self.scratch_rules
+                .matches(entry.app_id.as_deref(), Some(entry.title.as_str()))
+        });
+        let layout = {
+            let Some(window) = self.windows.get_mut(&id) else {
+                return false;
+            };
+            if window.scratch_overlay == matched {
+                return false;
+            }
+            window.scratch_overlay = matched;
+            window.float_hidden = false;
+            if matched {
+                window.above = true;
+                window.sticky = true;
+            } else {
+                window.above = false;
+                window.sticky = false;
+            }
+            window.layout
+        };
+        if matched {
+            if layout == WindowLayout::Strip {
+                self.restore_window(id);
+            }
+        } else if self.mode == SessionMode::Scroll
+            && !self.scroll_attached(id)
+            && layout == WindowLayout::Floating
+        {
+            self.apply_layout(state, id, WindowLayout::Strip);
+        }
+        true
+    }
+
+    fn sync_scratch_overlay(&mut self, state: &mut State, id: u64) -> bool {
+        if !self.apply_scratch_overlay_state(state, id) {
+            return false;
+        }
+        self.keep_above_on_top();
+        self.refresh_workspace_affinity(state);
+        if self.mode == SessionMode::Scroll {
+            self.follow_focus(state);
+            self.relayout_strip(state);
+        }
+        true
+    }
+
+    fn reconcile_scratch_overlays(&mut self, state: &mut State) -> bool {
+        let ids: Vec<u64> = self.windows.keys().copied().collect();
+        let mut changed = false;
+        for id in ids {
+            if self.apply_scratch_overlay_state(state, id) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.keep_above_on_top();
+            self.refresh_workspace_affinity(state);
+            if self.mode == SessionMode::Scroll {
+                self.follow_focus(state);
+                self.relayout_strip(state);
+            }
+        }
+        changed
     }
 
     /// Whether `id` is hidden (minimized).
@@ -16772,7 +16889,7 @@ impl WindowManager {
             self.snap_strip_view();
             let ids: Vec<u64> = self.windows.keys().copied().collect();
             for id in ids {
-                if self.is_launcher(id) {
+                if self.is_launcher(id) || self.is_scratch_overlay(id) {
                     continue;
                 }
                 if self.takes_column(id) {

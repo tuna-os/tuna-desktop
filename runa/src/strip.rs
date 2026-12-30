@@ -197,12 +197,7 @@ pub fn map_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
         (l.view.0 as f32, l.view.1 as f32),
     );
     // In a page: what leaves it fades out.
-    // With animations off it gets no transition at all.
-    let pill = match shell::look().still {
-        true => pill,
-        false => shell::fading(pill),
-    };
-    el().w_full().h_full().child(pill)
+    el().w_full().h_full().child(shell::fading(pill))
 }
 
 #[cfg(test)]
@@ -359,7 +354,7 @@ mod tests {
     fn moves(ui: &mut Surface<Popup>, shown: bool) -> u32 {
         ui.runtime.update(|p, tx| {
             p.shown = shown;
-            tx.animated();
+            crate::surfaces::change(tx);
         });
         ui.runtime.frame(0.0);
         let mut frames = 0;
@@ -395,13 +390,13 @@ mod tests {
             moves(&mut ui, true);
             ui.runtime.update(|p, tx| {
                 p.shown = false;
-                tx.animated();
+                crate::surfaces::change(tx);
             });
             ui.runtime.frame(0.0);
             ui.runtime.frame(1.0 / 60.0);
             ui.runtime.update(|p, tx| {
                 p.shown = true;
-                tx.animated();
+                crate::surfaces::change(tx);
             });
             ui.settle();
             assert!(ui.runtime.find("strip-map").is_some());

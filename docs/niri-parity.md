@@ -513,6 +513,8 @@ A hidden window is not minimized: it keeps its place, size and stacking order.
 It and its dialogs are not drawn and take no input, and focus goes to the
 column focused last. Activating it (Alt+Tab, the overview, the dock, an
 application's own request), tiling it or leaving scroll mode shows it again.
+Scratch overlay windows (`org.tuna.shell.scratch overlay-windows`, such as a
+webcam bubble) are never hidden.
 
 ## Control protocol
 

@@ -1367,7 +1367,7 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     grid_samples "$page_mark" next --from 0 --to 1 ||
         fail G-GRID-PAGE-ANIM "page-switch frames or page dots strayed from GNOME's 300 ms out-cubic ($ARTIFACTS/grid-anim-samples-next.txt)"
     # With animations off the switch and the arrows jump.
-    motion_policy Off
+    motion_policy Off G-GRID-PAGE-ANIM
     page_mark="$(log_mark)"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-prev-off.json" 20 \
         --press "Previous Page" || fail G-GRID-PAGE-ANIM "could not press Previous Page"
@@ -1375,13 +1375,15 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
         fail G-GRID-PAGE-ANIM "with animations off the page switch still animated"
     log_has "$page_mark" "grid-anim page-switch start" &&
         fail G-GRID-PAGE-ANIM "with animations off a page slide started"
-    grid_samples "$page_mark" off --instant --to 0 ||
-        fail G-GRID-PAGE-ANIM "with animations off the pages or dots passed through between pages ($ARTIFACTS/grid-anim-samples-off.txt)"
+    log_wait "$page_mark" "grid-anim page-arrow instant motion=off" ||
+        fail G-GRID-PAGE-ANIM "with animations off the arrows did not jump"
+    grid_samples "$page_mark" off --motion off --to 0 ||
+        fail G-GRID-PAGE-ANIM "with animations off the page or arrows did not jump ($ARTIFACTS/grid-anim-samples-off.txt)"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-page1-off.json" 20 ||
         fail G-GRID-PAGE-ANIM "accessibility dump failed"
     showing "$ARTIFACTS/a11y-grid-page1-off.json" "Previous Page" &&
         fail G-GRID-PAGE-ANIM "with animations off the Previous Page arrow lingered"
-    motion_policy Full
+    motion_policy Full G-GRID-PAGE-ANIM
     page_mark="$(log_mark)"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-next-again.json" 20 \
         --press "Next Page" || fail G-GRID-PAGE-ANIM "could not return to page two"
@@ -1416,6 +1418,35 @@ a11y_settled() {
         sleep 0.1
     done
 }
+
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    # Tuna's reduced-motion policy keeps the arrow fades but snaps the
+    # pages and dots. Go to the first page and back to leave the drag
+    # proof on the second page, just as in the comparison slice.
+    motion_policy FadesOnly G-GRID-PAGE-REDUCED
+    for reduced_page in 0 1; do
+        case "$reduced_page" in
+            0) reduced_arrow="Previous Page"
+               reduced_visible='any(.[]; .showing and .name == "Next Page") and
+                           (any(.[]; .showing and .name == "Previous Page") | not)' ;;
+            1) reduced_arrow="Next Page"
+               reduced_visible='any(.[]; .showing and .name == "Previous Page")' ;;
+        esac
+        page_mark="$(log_mark)"
+        reduced_tree="$ARTIFACTS/a11y-grid-reduced-$reduced_page.json"
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$reduced_tree" 20 \
+            --press "$reduced_arrow" ||
+            fail G-GRID-PAGE-REDUCED "could not press $reduced_arrow"
+        log_wait "$page_mark" "grid-anim page-arrow settle" ||
+            fail G-GRID-PAGE-REDUCED "no arrow fade settled after $reduced_arrow"
+        a11y_until "$reduced_tree" "$reduced_visible" ||
+            fail G-GRID-PAGE-REDUCED "wrong arrows after $reduced_arrow"
+        grid_samples "$page_mark" "reduced-$reduced_page" --motion fade-only --to "$reduced_page" ||
+            fail G-GRID-PAGE-REDUCED "the page or arrows used the wrong motion after $reduced_arrow"
+    done
+    motion_policy Full G-GRID-PAGE-REDUCED
+    pass G-GRID-PAGE-REDUCED "pages and dots jump both ways while page arrows keep their 200 ms fades"
+fi
 
 # Bind this drag proof to the one supervised GTK child, never a same-name peer.
 grid_cancel_pid="$(pgrep -P "$COMPOSITOR_PID" -x tuna-shell-gtk)" || fail G-GRID-DRAG-CANCEL "GTK child absent"
@@ -2459,8 +2490,13 @@ scrot "$ARTIFACTS/dash-drag-dimmed.png" >/dev/null
 dash_dim_px="$(px "$ARTIFACTS/dash-drag-dimmed.png" "$dash_rect_x" "$dash_rect_y")"
 [ "$dash_dim_px" != "$dash_before_px" ] ||
     { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the dash pixels did not dim on screen ($dash_before_px -> $dash_dim_px)"; }
+drag_zeta_id="$(jq -r '[.windows[] | select(.app_id == "tuna-test-zeta")][0].id' "$CSTATE")"
 drag_mark="$(log_mark)"
+# A drop onto nothing: the app icon takes its gliding preview's opacity,
+# GNOME's 100/255 to 255 over 250 ms ease-out-quad (`overview-drag`, #499).
 xdotool mouseup 1
+log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=0.3922" ||
+    { real_clock; fail G-DASH-DRAG-FADE "the snapping-back preview's icon did not start at 100/255"; }
 log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=full clock=manual" ||
     { real_clock; fail G-DASH-DRAG-FADE "releasing the drag did not start the 125 ms restore"; }
 dash_after 62
@@ -2469,9 +2505,13 @@ log_wait "$drag_mark" "dash drag-fade frame opacity=0.6245" ||
 dash_after 63
 log_wait "$drag_mark" "dash drag-fade settle opacity=1.0000" ||
     { real_clock; fail G-DASH-DRAG-FADE "125 ms into restore, the dash did not return to full opacity"; }
+log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=0.8471" ||
+    { real_clock; fail G-DASH-DRAG-FADE "125 ms into the snap-back, the preview's icon was not at 216/255"; }
 # Wait out the compositor's 250 ms snap-back on the frozen clock so the
 # preview sits back in its resting rect for the policy checks.
 dash_after 250
+log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=1.0000" ||
+    { real_clock; fail G-DASH-DRAG-FADE "after the snap-back the preview's icon was not opaque"; }
 # A drop that changes nothing (onto the thumbnail of the window's own
 # workspace) reverts: the preview fades back in over 750 ms and GNOME ends
 # the window drag, so restores the dash, only when that fade completes
@@ -2586,7 +2626,7 @@ dash_close "$zeta_pid"
 xdotool key Escape
 cstate '.overview_open | not' "drag-fade overview closed" ||
     fail G-DASH-DRAG-FADE "the overview would not close"
-pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 over 125 ms ease-out-quad and restores it ease-in-quad on the proof clock ($dash_before_px -> $dash_dim_px); a drop that changes nothing keeps it dimmed until the 750 ms revert completes, then restores it; Reduced Motion keeps the fade, animations off is instant"
+pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 over 125 ms ease-out-quad and restores it ease-in-quad on the proof clock ($dash_before_px -> $dash_dim_px); a preview dropped on nothing fades its app icon from 100/255 with the 250 ms snap-back; a drop that changes nothing keeps it dimmed until the 750 ms revert completes, then restores it; Reduced Motion keeps the fade, animations off is instant"
 
 # GNOME 51's post-revert preview hover (`drag-revert`, 750-950 ms): while a
 # 750 ms revert runs, preview hover and chrome overlays stay suppressed; after
