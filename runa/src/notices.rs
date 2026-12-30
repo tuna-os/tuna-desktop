@@ -16,7 +16,7 @@ use crate::dates::ago;
 use crate::lock_notifications::MediaAction;
 use crate::panel::MenuState;
 use crate::session::{Cmd, Same, Session};
-use crate::words::tr;
+use crate::words::{ptr, tr};
 
 /// An icon another program asked for, once it is loaded.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -305,6 +305,8 @@ pub fn list(m: &MenuState) -> El {
     let s = &*m.session;
     let some = !s.notices.is_empty();
     let clear = shell::text_button("clear", &tr("Clear"), some)
+        // GNOME 51's accessible name; the drawn text stays "Clear".
+        .label(ptr("action", "Clear all notifications"))
         .on_press(|m: &mut MenuState| m.cmds.send(Cmd::ClearNotices));
     let controls = row().px(12.0).pt(12.0).pb(9.0).child(clear);
     let list = if some || !s.players.is_empty() {
