@@ -2,7 +2,7 @@ frame: Top Bar
 toggle button: Activities
 push button: Date and Time
 menu: Date and Time
-push button: Clear
+push button: Clear all notifications
 push button: <date>
 push button: Previous month
 push button: Next month

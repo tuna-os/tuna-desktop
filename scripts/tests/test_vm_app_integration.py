@@ -5906,7 +5906,9 @@ class CloudDriveGuest:
             }
         if action == 'app-clouddrive-read':
             rel = args[1]
-            if self.fault != 'read no get':
+            # A file that is already downloaded is read without a GET.
+            downloaded_before = any(r['method'] == 'GET' and r['path'] == rel for r in self.requests)
+            if self.fault != 'read no get' and not downloaded_before:
                 self.requests.append({'method': 'GET', 'path': rel, 'status': 200})
             content = b'wrong\n' if self.fault == 'read wrong content' else self.TARGET_CONTENT
             downloaded = sorted({r['path'] for r in self.requests if r['method'] == 'GET' and r['status'] == 200})
@@ -6003,6 +6005,16 @@ class CloudDriveMount(unittest.TestCase):
                 if guest.started:
                     self.assertTrue(guest.cleaned)
                     self.assertIn('cleanup', evidence)
+
+    def test_a_browsing_download_still_runs_the_explicit_read(self):
+        # The read shows whether the gate can record an opener at all.
+        for fault in ('browse downloaded one', 'target already downloaded', 'browse downloaded all'):
+            with self.subTest(fault=fault):
+                failures, evidence, _guest = self.play(fault)
+                self.assertIn('sent GET requests without opening a file', '; '.join(failures))
+                self.assertEqual(evidence['read']['path'], 'unread.txt')
+                # No new GET is owed for a file that browsing already fetched.
+                self.assertNotIn('explicit open', '; '.join(failures))
 
     def test_guest_webdav_server_serves_propfind_and_get_and_logs_requests(self):
         import urllib.error
@@ -6316,15 +6328,21 @@ class CloudDriveMount(unittest.TestCase):
         self.assertEqual(get['openers'], waiting)
         self.assertEqual(get['uninspected'], hidden)
 
-    def test_clouddrive_browse_problem_leaves_openers_to_the_evidence(self):
+    def test_clouddrive_problems_leave_openers_to_the_evidence(self):
         request = {'method': 'GET', 'path': 'picture.png', 'openers': [{'cmd': 'x' * 2000}],
                    'uninspected': [{'cmd': 'y' * 2000}]}
-        problems = app.clouddrive_browse_problems(
-            {'nautilus_saw_drive': True, 'locations': ['x-nautilus-search://0/'],
-             'browse_requests': [request]})
-        self.assertEqual(problems, [
-            "listing/browsing/search sent GET requests without opening a file: "
-            "[{'method': 'GET', 'path': 'picture.png'}]"])
+        shown = "[{'method': 'GET', 'path': 'picture.png'}]"
+        for name, problems, expected in (
+                ('mount', app.clouddrive_mount_problems({'mount_requests': [request]}),
+                 'mount/initial sync sent GET requests for online-only files: '),
+                ('browse', app.clouddrive_browse_problems({'browse_requests': [request]}),
+                 'listing/browsing/search sent GET requests without opening a file: '),
+                ('read', app.clouddrive_read_problems({'requests': [request]}, 0),
+                 'explicit open of unread.txt produced no GET on the WebDAV server: ')):
+            with self.subTest(name):
+                self.assertIn(expected + shown, problems)
+                self.assertNotIn('xxx', str(problems))
+                self.assertNotIn('yyy', str(problems))
 
     def test_guest_clouddrive_browse_requires_nextcloud_location_not_window_count(self):
         probe = CaptureLock.probe(self)

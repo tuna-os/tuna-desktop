@@ -173,6 +173,15 @@ fn days_can_be_picked_with_the_keyboard() {
     assert_eq!((menu.state.month, menu.state.day), (0, None));
 }
 
+/// Clear is drawn as "Clear" and named as GNOME 51 names it.
+#[test]
+fn clear_says_what_it_clears() {
+    let (menu, _sent) = menu(panel::date_menu, session());
+    let read = menu.accessibility_json().to_string();
+    assert!(read.contains("\"Clear all notifications\""), "{read}");
+    assert!(!read.contains("\"Clear\""), "{read}");
+}
+
 #[test]
 fn banners_answer_to_keys() {
     let banner = Notice {
