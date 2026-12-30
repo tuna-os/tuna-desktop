@@ -1,0 +1,372 @@
+//! The whole way of a list, through the window's own widgets on a real
+//! display: saved on an old computer, read on a new one, confirmed, applied.
+//! `flatpak` and `ibus` are stand-ins that record what they are asked, and
+//! settings are kept in memory. Without `TUNA_REQUIRE_DISPLAY` there is no
+//! display to need.
+
+// The file dialog's own widgets are GTK's deprecated ones.
+#![allow(deprecated)]
+
+use std::cell::Cell;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gio::prelude::*;
+use gtk4::glib;
+use gtk4::prelude::*;
+use libadwaita::prelude::*;
+use tuna_transfer_app::ui::View;
+
+const FLATPAK: &str = r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$1 $2" in
+  "remotes --system") echo flathub ;;
+  "remotes --user") echo mine ;;
+  "list --app") cat apps ;;
+  "install "*)
+    printf '[%s]' "$@" >>log
+    echo >>log
+    case "$*" in *Broken*) echo 'error: No such ref' >&2; exit 1 ;; esac ;;
+  *) echo "unexpected: $*" >>log; exit 1 ;;
+esac
+"#;
+
+fn script(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn until<T>(what: &str, mut done: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(value) = done() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        if !glib::MainContext::default().iteration(false) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn widgets(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
+    let mut found = vec![root.clone()];
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        found.extend(widgets(&widget));
+        child = widget.next_sibling();
+    }
+    found
+}
+
+/// The page now shown, by its title, once it is.
+fn page(view: &View, title: &str) -> gtk4::Widget {
+    until(title, || {
+        widgets(view.window.upcast_ref())
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<libadwaita::NavigationView>().ok())
+            .find_map(|pages| pages.visible_page().filter(|page| page.title() == title))
+            .map(|page| page.upcast())
+    })
+}
+
+fn press(page: &gtk4::Widget, label: &str) {
+    let button = widgets(page)
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk4::Button>().ok())
+        .find(|button| button.label().is_some_and(|text| text == label));
+    button
+        .unwrap_or_else(|| panic!("no {label} button"))
+        .emit_clicked();
+}
+
+/// Every row's title and subtitle.
+fn rows(page: &gtk4::Widget) -> Vec<(String, String)> {
+    widgets(page)
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<libadwaita::ActionRow>().ok())
+        .map(|row| {
+            assert!(!row.uses_markup(), "{} is markup", row.title());
+            (
+                row.title().to_string(),
+                row.subtitle().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn leave_out(page: &gtk4::Widget, title: &str) {
+    let row = widgets(page)
+        .into_iter()
+        .filter(|widget| widget.widget_name() == title)
+        .find(|widget| widget.is::<libadwaita::ActionRow>())
+        .unwrap_or_else(|| panic!("no {title} row"));
+    let check = widgets(&row)
+        .into_iter()
+        .find_map(|widget| widget.downcast::<gtk4::CheckButton>().ok())
+        .unwrap_or_else(|| panic!("{title} can't be left out"));
+    assert!(check.is_active());
+    check.set_active(false);
+}
+
+/// Picks `path` in the file dialog that is open.
+fn pick(path: &Path) {
+    let dialog = until("the file dialog", || {
+        gtk4::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|window| window.downcast::<gtk4::FileChooserDialog>().ok())
+            .find(|dialog| dialog.is_visible())
+    });
+    let file = gio::File::for_path(path);
+    // The folder is loaded in the background, and until then the dialog has another.
+    let folder = file.parent().unwrap();
+    let settle = |time| {
+        let start = Instant::now();
+        until("the dialog", || (start.elapsed() > time).then_some(()));
+    };
+    // The dialog loads its first folder in the background and would go back to it.
+    settle(Duration::from_millis(500));
+    if dialog.action() == gtk4::FileChooserAction::Save {
+        dialog.set_current_folder(Some(&folder)).unwrap();
+        dialog.set_current_name(&file.basename().unwrap().to_string_lossy());
+    } else {
+        dialog.set_file(&file).unwrap();
+    }
+    settle(Duration::from_millis(500));
+    let chosen = dialog.file().and_then(|file| file.path());
+    assert_eq!(chosen.as_deref(), Some(path));
+    dialog.response(gtk4::ResponseType::Accept);
+}
+
+fn finished(view: &View) -> Vec<(String, String)> {
+    let results = page(view, "Results");
+    until("the results", || {
+        let busy = rows(&results)
+            .iter()
+            .any(|(_, result)| result == "Waiting" || result == "Installing…");
+        (!busy).then_some(())
+    });
+    rows(&results)
+}
+
+fn result<'a>(results: &'a [(String, String)], title: &str) -> &'a str {
+    let found: Vec<_> = results.iter().filter(|(t, _)| t == title).collect();
+    assert_eq!(found.len(), 1, "{title} in {results:?}");
+    &found[0].1
+}
+
+/// One test: GTK may only be used from the thread that initialised it.
+#[test]
+fn a_list_goes_from_the_old_computer_to_the_new_one() {
+    if std::env::var_os("TUNA_REQUIRE_DISPLAY").is_none() {
+        return;
+    }
+    // Before GIO reads it: never this user's own settings.
+    std::env::set_var("GSETTINGS_BACKEND", "memory");
+    // No portal: GTK shows its own file dialog, which the test can use.
+    std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+    let folder = tempfile::tempdir().unwrap();
+    let bin = folder.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    script(&bin.join("flatpak"), FLATPAK);
+    script(&bin.join("ibus"), "#!/bin/sh\necho anthy\n");
+    let path = std::env::var("PATH").unwrap();
+    std::env::set_var("PATH", format!("{}:{path}", bin.display()));
+    libadwaita::init().expect("a display");
+
+    let list = folder.path().join("list.json");
+    round_trip(&bin, &list);
+    a_hostile_list_changes_nothing(&bin, &list);
+}
+
+fn round_trip(bin: &Path, list: &Path) {
+    let interface = gio::Settings::new("org.gnome.desktop.interface");
+    let input = gio::Settings::new("org.gnome.desktop.input-sources");
+    let wm = gio::Settings::new("org.gnome.desktop.wm.preferences");
+    let sources = vec![("xkb", "us+dvorak"), ("ibus", "anthy")].to_variant();
+
+    // The old computer.
+    interface.set_string("color-scheme", "prefer-dark").unwrap();
+    interface.set_double("text-scaling-factor", 1.25).unwrap();
+    interface.set_int("cursor-size", 48).unwrap();
+    input.set_value("sources", &sources).unwrap();
+    // Not GNOME's: it can't be carried.
+    wm.set_string("button-layout", "close:custom").unwrap();
+    std::fs::write(
+        bin.join("apps"),
+        "org.example.One\tflathub\tstable\norg.example.Broken\tflathub\tstable\n\
+         org.example.Mine\tmine\tbeta\norg.example.Far\tfar-away\tstable\n\
+         org.example.Left\tflathub\tstable\norg.example.Here\tflathub\tstable\n\
+         org.example.Odd\t-odd\tstable\n",
+    )
+    .unwrap();
+    let old = View::new();
+    old.window.present();
+    press(
+        &page(&old, "Move to a New Computer"),
+        "Save a List on the Old Computer",
+    );
+    let choose = page(&old, "Save a List");
+    let shown = rows(&choose);
+    assert_eq!(result(&shown, "Light or dark style"), "Dark");
+    assert_eq!(
+        result(&shown, "Title bar buttons"),
+        "The value is not allowed."
+    );
+    assert_eq!(
+        result(&shown, "Apps: 1"),
+        "Their names can't be saved in a list."
+    );
+    leave_out(&choose, "org.example.Left");
+    leave_out(&choose, "Pointer size");
+    press(&choose, "Save List…");
+    pick(list);
+    page(&old, "List Saved");
+    old.window.destroy();
+
+    let mode = std::fs::metadata(list).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let text = std::fs::read_to_string(list).unwrap();
+    for left_out in ["org.example.Left", "cursor-size", "custom", "-odd"] {
+        assert!(!text.contains(left_out), "{left_out} is in {text}");
+    }
+
+    // The new computer: other settings, one of the apps, no `far-away`.
+    for (settings, key) in [
+        (&interface, "color-scheme"),
+        (&interface, "text-scaling-factor"),
+        (&input, "sources"),
+    ] {
+        settings.reset(key);
+    }
+    std::fs::write(bin.join("apps"), "org.example.Here\tflathub\tstable\n").unwrap();
+    let new = View::new();
+    new.window.present();
+    press(
+        &page(&new, "Move to a New Computer"),
+        "Open a List on the New Computer",
+    );
+    pick(list);
+    let review = page(&new, "Review the List");
+    assert_eq!(
+        result(&rows(&review), "Keyboard layouts and input methods"),
+        "us+dvorak, anthy"
+    );
+    // Seen, and nothing has changed yet.
+    assert!(!bin.join("log").exists());
+    assert_eq!(interface.string("color-scheme"), "default");
+    leave_out(&review, "Text size");
+    press(&review, "Apply");
+    let results = finished(&new);
+
+    assert_eq!(interface.string("color-scheme"), "prefer-dark");
+    assert_eq!(input.value("sources"), sources);
+    assert!(interface.user_value("text-scaling-factor").is_none());
+    assert_eq!(result(&results, "Light or dark style"), "Done");
+    assert_eq!(result(&results, "Text size"), "You left this out");
+    assert_eq!(result(&results, "org.example.One"), "Done");
+    // One failure does not stop the rest.
+    assert_eq!(
+        result(&results, "org.example.Broken"),
+        "Not done: No such ref"
+    );
+    assert_eq!(result(&results, "org.example.Mine"), "Done");
+    assert_eq!(
+        result(&results, "org.example.Here"),
+        "Done: it was already installed"
+    );
+    assert_eq!(
+        result(&results, "org.example.Far"),
+        "Not available: this computer has no app source named far-away"
+    );
+    let install = |scope: &str, remote: &str, app: &str| {
+        format!("[install][--assumeyes][--app][{scope}][--][{remote}][{app}]\n")
+    };
+    assert_eq!(
+        std::fs::read_to_string(bin.join("log")).unwrap(),
+        install("--system", "flathub", "org.example.One//stable")
+            + &install("--system", "flathub", "org.example.Broken//stable")
+            + &install("--user", "mine", "org.example.Mine//beta")
+    );
+
+    press(&page(&new, "Results"), "Delete the List");
+    assert!(!list.exists());
+    new.window.destroy();
+}
+
+fn a_hostile_list_changes_nothing(bin: &Path, list: &Path) {
+    let _ = std::fs::remove_file(bin.join("log"));
+    let interface = gio::Settings::new("org.gnome.desktop.interface");
+    let input = gio::Settings::new("org.gnome.desktop.input-sources");
+    interface.reset("color-scheme");
+    input.reset("sources");
+    let hostile = r#"{"format": "org.tunaos.TransferList", "version": 1,
+      "accounts": [
+        {"provider": "owncloud", "server": "https://cloud.example.com@evil.example", "address": "sam"},
+        {"provider": "owncloud", "server": "http://cloud.example.com", "address": "sam"},
+        {"provider": "owncloud", "server": "https://\u0430pple.example/nc", "address": "sam"}],
+      "apps": [
+        {"id": "-y", "remote": "flathub", "branch": "stable"},
+        {"id": "org.example.A", "remote": "https://evil.example/repo", "branch": "stable"},
+        {"id": "org.example.B", "remote": "/tmp/evil.flatpakref", "branch": "stable"},
+        {"id": "org.example.C", "remote": "unknown", "branch": "stable"}],
+      "settings": [
+        {"schema": "org.gnome.desktop.input-sources", "key": "sources", "value": [["xkb", "../../../tmp/evil"]]},
+        {"schema": "org.gnome.desktop.interface", "key": "gtk-theme", "value": "<b>evil</b>"},
+        {"schema": "org.gnome.desktop.interface", "key": "color-scheme", "value": "evil"}]}"#;
+    let view = View::new();
+    view.window.present();
+    let open = |text: &str| {
+        std::fs::write(list, text).unwrap();
+        let (view, list) = (view.clone(), list.to_owned());
+        let opened = Rc::new(Cell::new(false));
+        let done = opened.clone();
+        glib::spawn_future_local(async move {
+            view.open(list).await;
+            done.set(true);
+        });
+        opened
+    };
+
+    // A file that is no list of this version is not shown at all.
+    for bad in [
+        hostile.replace("\"version\": 1", "\"version\": 2"),
+        " ".repeat(300 * 1024),
+        "{}".to_owned(),
+    ] {
+        let opened = open(&bad);
+        until("the file to be refused", || opened.get().then_some(()));
+        page(&view, "Move to a New Computer");
+    }
+
+    open(hostile);
+    let review = page(&view, "Review the List");
+    let shown = rows(&review);
+    // The real host comes first, in ASCII.
+    let account = result(&shown, "sam");
+    assert!(
+        account.starts_with("Nextcloud at xn--pple-43d.example (shown as "),
+        "{account}"
+    );
+    assert_eq!(
+        result(&shown, "Account 1"),
+        "The server address contains a user name or password."
+    );
+    for (title, subtitle) in &shown {
+        assert!(!format!("{title}{subtitle}").contains("evil"), "{shown:?}");
+    }
+    press(&review, "Apply");
+    let results = finished(&view);
+    let refused = results
+        .iter()
+        .filter(|(_, result)| result.starts_with("Not available"));
+    assert_eq!(refused.count(), 9, "{results:?}");
+    assert!(result(&results, "sam").starts_with("Needs sign-in"));
+
+    assert!(!bin.join("log").exists(), "flatpak was asked to install");
+    assert!(input.user_value("sources").is_none());
+    assert!(interface.user_value("color-scheme").is_none());
+    view.window.destroy();
+}
