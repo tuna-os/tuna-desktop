@@ -1381,7 +1381,9 @@ impl NativeReader for GioReader {
             }
         } else {
             self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
-            self.wm.set_string(KEY_FOCUS_NEW_WINDOWS, "strict").unwrap();
+            self.wm
+                .set_string(KEY_FOCUS_NEW_WINDOWS, "strict")
+                .expect("set the focus-new-windows fixture");
             if let Some(wayland) = &self.wayland {
                 wayland
                     .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
