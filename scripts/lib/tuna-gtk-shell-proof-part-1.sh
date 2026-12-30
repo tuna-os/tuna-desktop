@@ -2511,14 +2511,14 @@ icon_drawn() {
         sleep 0.2
     done
 }
-# Screenshot $1 shows the icon of size $4 at $2 $3 on a plain preview: the
+# Screenshot $1 shows the icon at $2, "x y size", on a plain preview: the
 # boxes two icons to either side of it are alike, and the icon's differs. Only
 # the upper 60% is read; the rest hangs below the preview.
 icon_box() {
     convert "$1" -crop "$2" +repage -depth 8 rgb:- | sha256sum
 }
 icon_on_screen() {
-    icon_boxes=$(echo "$2 $3 $4" | awk '{
+    icon_boxes=$(echo "$2" | awk '{
         x = int($1); y = int($2); w = int($3); h = int($3 * 0.6)
         printf "%dx%d+%d+%d %dx%d+%d+%d %dx%d+%d+%d",
             w, h, x, y, w, h, x - 2 * w, y, w, h, x + 2 * w, y
@@ -2568,8 +2568,7 @@ dash_dim_px="$(px "$ARTIFACTS/dash-drag-dimmed.png" "$dash_rect_x" "$dash_rect_y
 [ "$dash_dim_px" != "$dash_before_px" ] ||
     { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the dash pixels did not dim on screen ($dash_before_px -> $dash_dim_px)"; }
 # And it is on screen, over the preview.
-# shellcheck disable=SC2046 # icon_home's "x y size"
-icon_on_screen "$ARTIFACTS/dash-drag-dimmed.png" $(icon_home 0) ||
+icon_on_screen "$ARTIFACTS/dash-drag-dimmed.png" "$(icon_home 0)" ||
     { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the held preview's icon is not on screen"; }
 drag_mark="$(log_mark)"
 # A drop onto nothing: the app icon takes its gliding preview's opacity,

@@ -60,7 +60,7 @@ class HeldIconPixels(unittest.TestCase):
             subprocess.run(["convert", "-size", "320x120", "xc:#203040", *paint, shot], check=True)
             helpers = "".join(function(n, PARTS[1]) for n in ("icon_box", "icon_on_screen"))
             script = helpers + 'icon_on_screen "$@"\n'
-            return subprocess.run(["sh", "-c", script, "sh", shot, *self.PLACE]).returncode == 0
+            return subprocess.run(["sh", "-c", script, "sh", shot, " ".join(self.PLACE)]).returncode == 0
 
     def test_an_icon_on_a_bare_preview_is_seen(self):
         self.assertTrue(self.seen(("#c0c0c0", self.ICON)))

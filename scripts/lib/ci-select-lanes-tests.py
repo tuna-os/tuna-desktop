@@ -2571,6 +2571,12 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         installs = [str(s.get("run", "")) for s in self.jobs["orca-speech"]["steps"] if "apt-get" in str(s.get("run", ""))]
         self.assertTrue(any(" python3-pil " in run for run in installs))
 
+    def test_check_scripts_installs_imagemagick_for_the_icon_pixel_tests(self):
+        # HeldIconPixels runs the gate's own `convert`; hosted runners lack
+        # ImageMagick unless the job installs it.
+        installs = [str(s.get("run", "")) for s in self.jobs["check-scripts"]["steps"] if "apt-get" in str(s.get("run", ""))]
+        self.assertTrue(any("imagemagick" in run.split() for run in installs))
+
     def test_gtk_shell_slices_run_on_binaries_this_job_built(self):
         # The slices run when an unrelated earlier step failed and skipped
         # the full proof, whose build used to be the only one: they then
