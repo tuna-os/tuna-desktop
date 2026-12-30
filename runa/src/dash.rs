@@ -50,11 +50,11 @@ pub struct Layout {
 
 /// `room` makes room for one more app, which is dragged over it.
 pub fn layout(s: &Session, room: bool) -> Layout {
-    layout_on(s, &s.dash_spot(), usize::from(room))
+    layout_on(s, &s.dash_spot(), 0, room)
 }
 
 /// The same on one monitor, with `more` things in it than there are.
-pub fn layout_on(s: &Session, on: &Spot, more: usize) -> Layout {
+pub fn layout_on(s: &Session, on: &Spot, more: usize, room: bool) -> Layout {
     let items = s.dash();
     let pinned = items.iter().filter(|i| i.favorite).count();
     let apps = items.len();
@@ -66,6 +66,8 @@ pub fn layout_on(s: &Session, on: &Spot, more: usize) -> Layout {
     let Some(prefs) = s.dock.as_ref().map(|d| d.prefs) else {
         let look = DashLook::default();
         let (length, thick) = look.size(count + more, line.is_some());
+        // The room is as wide as an icon, not as an item.
+        let length = length + if room { look.icon } else { 0.0 };
         let left = ((width - length) / 2.0).floor();
         return Layout {
             look,
@@ -83,6 +85,7 @@ pub fn layout_on(s: &Session, on: &Spot, more: usize) -> Layout {
     let edge = if vertical { height - bar } else { width };
     let look = prefs.look(count, line.is_some(), edge);
     let (length, thick) = look.size(count + more, line.is_some());
+    let length = length + if room { look.icon } else { 0.0 };
     let most = prefs.most(edge);
     let (long, margin) = match prefs.extended {
         true => (edge, 0.0),
@@ -267,13 +270,17 @@ impl Dash {
 
     pub fn layout(&self) -> Layout {
         let room = self.room().or_else(|| self.places_room.closing());
-        let room = usize::from(room.is_some());
-        layout_on(&self.session, &self.on(), room + self.places.more())
+        layout_on(
+            &self.session,
+            &self.on(),
+            self.places.more(),
+            room.is_some(),
+        )
     }
 
     /// Without what moves in it.
     fn still(&self) -> Layout {
-        layout_on(&self.session, &self.on(), 0)
+        layout_on(&self.session, &self.on(), 0, false)
     }
 
     /// The monitor it is on.
