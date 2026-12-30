@@ -23,8 +23,62 @@ const REMOVE_WIDTH: f32 = 312.0;
 const FILES_WIDTH: f32 = 363.0;
 /// The same of the dialog over a window.
 const STUCK_WIDTH: f32 = 411.0;
-/// The longest label of two buttons side by side.
-const SIDE_BY_SIDE: usize = 12;
+/// The longest label of two buttons side by side, in letters of common width.
+const SIDE_BY_SIDE: f32 = 12.0;
+/// The room for the text, app and choices of a portal's question, which scroll when they need
+/// more. It is what the longest text takes without choices.
+const MIDDLE: f32 = 387.0;
+/// What two buttons one under the other take more than side by side.
+const STACKED: f32 = 55.0;
+/// The room of the screen that is left for the title, the buttons and the padding.
+const AROUND: f32 = 260.0;
+
+/// About how wide a label is, in letters of common width.
+fn letters(label: &str) -> f32 {
+    let wide = |c| matches!(c, 'M' | 'W' | 'm' | 'w' | '@' | '%') || c >= '\u{1100}';
+    label
+        .chars()
+        .map(|c| if wide(c) { 1.75 } else { 1.0 })
+        .sum()
+}
+
+/// A check box or an option of a portal's question: a mark, and a label that wraps, which
+/// [`shell::modal_check`]'s doesn't. [`shell::modal_radio`] has a second line, empty here.
+fn control(key: &str, role: &'static str, label: &str, on: bool) -> El {
+    let check = role == "checkbox";
+    let radius = if check { 6.0 } else { 10.0 };
+    let dot = || match check {
+        true => symbolic("object-select-symbolic", 14.0, Color::WHITE),
+        false => el().size(8.0, 8.0).radius(4.0).fill(Color::WHITE),
+    };
+    let mark = col()
+        .size(20.0, 20.0)
+        .shrink_by(0.0)
+        .items_center()
+        .justify_center()
+        .radius(radius)
+        .children(on.then(dot));
+    let mark = match on {
+        true => mark.fill(Color::srgb(0x3584e4)),
+        false => mark.border(2.0, shell::tint(shell::pick(0.15, 0.5))),
+    };
+    let words = text(label.to_owned()).font(shell::body()).wrap();
+    row()
+        .key(key.to_owned())
+        .role(role)
+        .label(label.to_owned())
+        .focusable(true)
+        .checked(on)
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(4.0)
+        .items_center()
+        .radius(12.0)
+        .hover_fill(shell::tint(0.07))
+        .child(mark)
+        .child(words.color(Color::WHITE).grow(1.0).min_w(0.0).a11y_hidden())
+}
 
 /// A surface that can answer.
 trait Answers: 'static {
@@ -211,14 +265,14 @@ fn choices(asker: &Asker) -> impl Iterator<Item = El> + '_ {
         };
         if choice.options.is_empty() {
             let on = choice.value == "true";
-            let check = shell::modal_check(&format!("choice-{i}"), &choice.label, on)
+            let check = control(&format!("choice-{i}"), "checkbox", &choice.label, on)
                 .focus_ring_always()
                 .on_press(pick((!on).to_string()));
-            return row().w_full().mt(18.0).justify_center().child(check);
+            return col().w_full().mt(18.0).child(check);
         }
         let rows = choice.options.iter().enumerate().map(|(n, (id, label))| {
             let key = format!("choice-{i}-{n}");
-            shell::modal_radio(&key, label, "", *id == choice.value)
+            control(&key, "radio", label, *id == choice.value)
                 .focus_ring_always()
                 .on_press(pick(id.clone()))
         });
@@ -236,6 +290,8 @@ fn card<S: Answers>(
     (under, more): (Vec<El>, Vec<El>),
     width: f32,
     boot_menu: bool,
+    // The portal's question, when this dialog is it.
+    about: Option<&Asker>,
 ) -> El {
     let text = |body: &str| shell::modal_text(body, shell::body());
     let texts: Vec<El> = match (s.delete_data, &s.files) {
@@ -243,11 +299,30 @@ fn card<S: Answers>(
         (None, Some(_)) => dialog.body.split("\n\n").map(text).collect(),
         (None, None) => vec![text(&dialog.body)],
     };
+    // A portal's own labels take the place of ours.
+    let supplied = |i: usize| about?.labels.get(i)?.as_deref();
+    // Long ones, one under the other: none is cut.
+    let long = |(i, (label, _)): (usize, &(&str, Cmd))| {
+        letters(supplied(i).unwrap_or(label)) > SIDE_BY_SIDE
+    };
+    let stacked = about.is_some() && dialog.buttons.iter().enumerate().any(long);
     let mut card = direction::read(shell::modal_card(&dialog.title, width))
         .description(dialog.body.clone())
-        .child(shell::modal_title(&dialog.title))
-        .children(texts)
-        .children(under);
+        .child(shell::modal_title(&dialog.title));
+    card = match about {
+        // What a portal says is as long as it likes: the title and the buttons stay in sight.
+        Some(_) => {
+            let scale = shell::look().text_scale.max(1.0);
+            let taken = if stacked { STACKED } else { 0.0 };
+            let room = (MIDDLE - taken) * scale;
+            let room = room.min(s.screen.1 - AROUND * scale - taken);
+            let middle = col().w_full().min_h(0.0).max_h(room);
+            let middle = middle.children(texts).children(under);
+            card.max_h(s.screen.1)
+                .child(shell::scrolling(middle, "question", 0.0))
+        }
+        None => card.children(texts).children(under),
+    };
     if !dialog.busy.is_empty() {
         let rows = dialog.busy.iter().map(|busy| {
             let app = s.app(&busy.app);
@@ -266,13 +341,6 @@ fn card<S: Answers>(
         card = card.children(list("busy", &title, rows));
     }
     card = card.children(more);
-    // A portal's own labels take the place of ours.
-    let supplied = |i: usize| s.asker.as_ref()?.labels.get(i)?.as_deref();
-    // Long ones, one under the other: none is cut.
-    let long = |(i, (label, _)): (usize, &(&str, Cmd))| {
-        supplied(i).unwrap_or(label).chars().count() > SIDE_BY_SIDE
-    };
-    let stacked = s.asker.is_some() && dialog.buttons.iter().enumerate().any(long);
     let buttons = dialog.buttons.iter().enumerate().map(|(i, (label, cmd))| {
         // The boot menu takes the place of the button to restart.
         let (label, cmd, key) = match cmd {
@@ -338,6 +406,7 @@ pub fn asking(p: &Popup, dialog: Option<&Dialog>, own: bool, cx: &mut Cx<Popup>)
         return el();
     };
     let (w, h) = p.session.screen;
+    let about = p.session.asker.as_ref().filter(|_| own);
     let (more, width) = match (p.session.delete_data, &p.session.ending) {
         _ if !own => (Default::default(), WIDTH),
         (Some(delete), _) => ((Vec::new(), vec![data_choice(delete)]), REMOVE_WIDTH),
@@ -350,7 +419,6 @@ pub fn asking(p: &Popup, dialog: Option<&Dialog>, own: bool, cx: &mut Cx<Popup>)
         }
         (None, Some(more)) => (ending(more), WIDTH),
         (None, None) => {
-            let about = p.session.asker.as_ref();
             let who = about.map(|a| asker(&p.session, a));
             let choices = about.into_iter().flat_map(choices);
             (
@@ -361,7 +429,7 @@ pub fn asking(p: &Popup, dialog: Option<&Dialog>, own: bool, cx: &mut Cx<Popup>)
     };
     let ending = p.session.ending.as_ref().filter(|_| own && p.alt);
     let boot_menu = ending.is_some_and(|e| e.boot_menu);
-    let card = card::<Popup>(&p.session, dialog, more, width, boot_menu);
+    let card = card::<Popup>(&p.session, dialog, more, width, boot_menu, about);
     over((w, h), shell::modal_shade(w, h), card)
 }
 
@@ -384,6 +452,7 @@ pub fn stuck(p: &Warning, cx: &mut Cx<Warning>) -> El {
             Default::default(),
             STUCK_WIDTH,
             false,
+            None,
         ),
     )
 }

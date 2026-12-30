@@ -6,11 +6,13 @@ use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
+use tuna_shell_control::KeyboardAid;
 
 use crate::access::Control;
 use crate::app_icons;
 use crate::dates::Dates;
-use crate::dialogs::{self, Run};
+use crate::dialogs::{self, Run, Warning};
+use crate::keyboard_aids;
 use crate::keynav::Keys;
 use crate::launcher::{Do, Item, View};
 use crate::lock::{self, LockScreen};
@@ -23,8 +25,8 @@ use crate::removal;
 use crate::services::Ask;
 use crate::session::{
     Answer, App, Asker, BusyApp, Cmd, Cmds, Dialog, Ending, Level, LockView, Needs, PowerAction,
-    Prompt, PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles,
-    Window, WindowMenu, WindowRow,
+    Prompt, PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Stuck,
+    Toggles, Window, WindowMenu, WindowRow,
 };
 
 use crate::switcher::{self, Follow, Switcher};
@@ -1011,9 +1013,8 @@ fn dialogs_say_what_they_ask_and_answer_once() {
     assert_eq!(dialog.press(Key::Escape), [Cmd::EndSession(None)]);
 }
 
-#[test]
-fn a_portals_question_shows_its_labels_and_choices() {
-    let control = |id: &str, label: &str, options: &[(&str, &str)], value: &str| Control {
+fn control(id: &str, label: &str, options: &[(&str, &str)], value: &str) -> Control {
+    Control {
         id: id.into(),
         label: label.into(),
         options: options
@@ -1021,22 +1022,45 @@ fn a_portals_question_shows_its_labels_and_choices() {
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect(),
         value: value.into(),
-    };
-    let shown = || Session {
-        dialog: Some(log_out()),
+    }
+}
+
+/// A portal's question as the session has it.
+fn portal_question(labels: [&str; 2], body: usize, choices: Vec<Control>) -> Session {
+    let mut words = "Lorem ipsum dolor sit amet. ".repeat(body / 28 + 1);
+    words.truncate(body);
+    let buttons = vec![
+        ("Deny Access", Cmd::EndSession(None)),
+        ("Grant Access", Cmd::EndSession(None)),
+    ];
+    Session {
+        dialog: Some(Dialog {
+            title: "Allow the app with a rather long name to use this now?".into(),
+            body: words,
+            busy: Vec::new(),
+            buttons,
+            default: 0,
+            cancel: Cmd::EndSession(None),
+        }),
         asker: Some(Asker {
             app: None,
-            id: "a.b".into(),
+            id: "org.example.Application".into(),
             number: 7,
-            labels: [Some("Not Now".into()), Some("Turn On".into())],
-            choices: vec![
-                control("box", "Remember", &[], "false"),
-                control("cam", "Camera", &[("f", "Front"), ("b", "Back")], "f"),
-            ],
+            labels: labels.map(|l| (!l.is_empty()).then(|| l.into())),
+            choices,
         }),
         ..session()
-    };
-    let mut dialog = over_the_screen(dialogs::dialog, shown());
+    }
+}
+
+#[test]
+fn a_portals_question_shows_its_labels_and_choices() {
+    let choices = vec![
+        control("box", "Remember", &[], "false"),
+        control("cam", "Camera", &[("f", "Front"), ("b", "Back")], "f"),
+    ];
+    let shown = portal_question(["Not Now", "Turn On"], 40, choices);
+    let mut dialog = over_the_screen(dialogs::dialog, shown);
     let read = dialog.read();
     for part in ["Not Now", "Turn On", "Remember", "Camera", "Front", "Back"] {
         assert!(read.contains(part), "{part} is missing from {read}");
@@ -1044,6 +1068,187 @@ fn a_portals_question_shows_its_labels_and_choices() {
     let pick = |i, value: &str| Cmd::PermitPick(7, i, value.into());
     assert_eq!(dialog.click("choice-0"), [pick(0, "true")]);
     assert_eq!(dialog.click("choice-1-1"), [pick(1, "b")]);
+}
+
+/// What a portal says of its question is nothing to the dialogs that are up beside it.
+fn keeps_its_own_buttons(read: &str, own: [&str; 2]) {
+    for part in own {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    for part in ["Not Now", "Turn On", "Remember", "org.example.Application"] {
+        assert!(!read.contains(part), "{part} is in {read}");
+    }
+}
+
+fn beside_a_question() -> Session {
+    let check = control("box", "Remember", &[], "false");
+    portal_question(["Not Now", "Turn On"], 40, vec![check])
+}
+
+#[test]
+fn the_dialog_over_a_stuck_window_keeps_its_own_buttons() {
+    let buttons = vec![
+        ("Force Quit", Cmd::ForceQuit(3, true)),
+        ("Wait", Cmd::ForceQuit(3, false)),
+    ];
+    let shown = Session {
+        stuck: vec![Stuck {
+            window: 3,
+            dialog: Dialog {
+                title: "Editor Is Not Responding".into(),
+                body: String::new(),
+                busy: Vec::new(),
+                buttons,
+                default: 1,
+                cancel: Cmd::ForceQuit(3, false),
+            },
+            at: [0.0, 0.0, 800.0, 600.0],
+            monitor: None,
+        }],
+        ..beside_a_question()
+    };
+    let make = |session, cmds| Warning {
+        session,
+        cmds,
+        shown: true,
+        window: 3,
+    };
+    let dialog = Surface::new(make, dialogs::stuck, (800.0, 600.0), shown);
+    keeps_its_own_buttons(&dialog.read(), ["Force Quit", "Wait"]);
+    let [quit, wait] = ["answer-0", "answer-1"].map(|k| dialog.drawn(k).unwrap());
+    assert_eq!(quit[1], wait[1], "side by side, as without a question");
+}
+
+#[test]
+fn the_question_about_the_keyboard_keeps_its_own_buttons() {
+    let shown = Session {
+        aid: Some(keyboard_aids::dialog((KeyboardAid::StickyKeys, true))),
+        ..beside_a_question()
+    };
+    let dialog = over_the_screen(keyboard_aids::view, shown);
+    keeps_its_own_buttons(&dialog.read(), ["Leave On", "Turn Off"]);
+}
+
+/// Whether `inner` is between the sides of `outer`, with the card's padding.
+fn inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
+    inner[0] >= outer[0] + 24.0 - 0.5 && inner[0] + inner[2] <= outer[0] + outer[2] - 23.5
+}
+
+#[test]
+fn a_long_check_box_wraps_inside_the_card() {
+    let labels = [
+        "Remember this for all of the apps that ask for the camera ok".to_owned(),
+        "W".repeat(60),
+    ];
+    for label in labels {
+        let check = control("box", &label, &[], "false");
+        let dialog = over_the_screen(dialogs::dialog, portal_question(["", ""], 40, vec![check]));
+        let card = dialog.drawn("dialog").unwrap();
+        let check = dialog.drawn("choice-0").unwrap();
+        assert!(inside(check, card), "{check:?} in {card:?}");
+        assert!(check[3] > 30.0, "it has more than one line: {check:?}");
+    }
+}
+
+#[test]
+fn an_option_without_a_detail_has_one_line() {
+    let options = [("f", "Front"), ("b", "Back")];
+    let choices = vec![control("cam", "Camera", &options, "f")];
+    let dialog = over_the_screen(dialogs::dialog, portal_question(["", ""], 40, choices));
+    let row = dialog.drawn("choice-0-0").unwrap();
+    assert!(row[3] < 45.0, "{row:?}");
+    let all = dialog.runtime.elements();
+    let words = all.iter().find(|e| e.text.as_deref() == Some("Front"));
+    let words = words.unwrap().rect;
+    let off = (words[1] + words[3] / 2.0) - (row[1] + row[3] / 2.0);
+    assert!(off.abs() < 1.0, "in the middle: {words:?} in {row:?}");
+}
+
+#[test]
+fn buttons_with_wide_letters_go_one_under_the_other() {
+    for labels in [["WWWWWWWW", "Yes"], ["カメラへのアクセス許可", "Yes"]] {
+        let dialog = over_the_screen(dialogs::dialog, portal_question(labels, 40, Vec::new()));
+        let [no, yes] = ["answer-0", "answer-1"].map(|k| dialog.drawn(k).unwrap());
+        assert!(yes[1] >= no[1] + no[3], "{no:?} {yes:?}");
+    }
+    // The longest label there is has all of its width.
+    let long = "W".repeat(20);
+    let shown = portal_question([&long, "Yes"], 40, Vec::new());
+    let dialog = over_the_screen(dialogs::dialog, shown);
+    let button = dialog.drawn("answer-0").unwrap();
+    let all = dialog.runtime.elements();
+    let words = all.iter().find(|e| e.text.as_ref() == Some(&long)).unwrap();
+    assert!(words.rect[2] < button[2] - 24.5, "{:?}", words.rect);
+}
+
+#[test]
+fn no_choices_make_a_question_taller_than_its_longest_text_alone() {
+    let height = |s: Session| {
+        let dialog = over_the_screen(dialogs::dialog, s);
+        dialog.drawn("dialog").unwrap()[3]
+    };
+    let alone = height(portal_question(["", ""], 600, Vec::new()));
+    // Which is all in sight: nothing of it is scrolled away.
+    let dialog = over_the_screen(dialogs::dialog, portal_question(["", ""], 600, Vec::new()));
+    let all = dialog.runtime.elements();
+    let id = |e: &&rune::ElementInfo| e.text.as_deref() == Some("org.example.Application");
+    let id = all.iter().find(id).unwrap().rect;
+    let button = dialog.drawn("answer-0").unwrap();
+    assert!(id[1] + id[3] <= button[1] - 24.0 + 0.5, "{id:?} {button:?}");
+    let long = "W".repeat(60);
+    let option = "W".repeat(20);
+    let ids = ["a", "b", "c", "d", "e"].map(|id| (id, option.as_str()));
+    let boxes = (0..6).map(|i| control(&i.to_string(), &long, &[], "false"));
+    let groups = (0..3).map(|i| control(&i.to_string(), &long, &ids[..1], "a"));
+    let most = [
+        boxes.collect::<Vec<_>>(),
+        groups.collect(),
+        vec![control("g", &long, &ids, "a")],
+    ];
+    for choices in most {
+        let rows: usize = choices.iter().map(|c| 1 + c.options.len()).sum();
+        let labels = [option.as_str(), option.as_str()];
+        let with = height(portal_question(labels, 600 - rows * 80, choices));
+        assert!(with <= alone, "{with} > {alone}");
+    }
+    let stacked = height(portal_question([&option, &option], 600, Vec::new()));
+    assert!(stacked <= alone, "{stacked} > {alone}");
+}
+
+#[test]
+fn a_question_that_is_higher_than_the_screen_keeps_its_title_and_buttons_on_it() {
+    let option = "W".repeat(20);
+    let ids = ["a", "b", "c", "d", "e"].map(|id| (id, option.as_str()));
+    let mut shown = portal_question([&option, &option], 120, vec![control("g", "G", &ids, "a")]);
+    shown.screen = (1024.0, 600.0);
+    let make = |session, cmds| Popup {
+        session,
+        cmds,
+        shown: true,
+        alt: false,
+    };
+    let mut dialog = Surface::new(make, dialogs::dialog, (1024.0, 600.0), shown);
+    let card = dialog.drawn("dialog").unwrap();
+    assert!(card[1] >= 0.0 && card[1] + card[3] <= 600.0, "{card:?}");
+    let last = dialog.drawn("answer-1").unwrap();
+    assert!(
+        last[1] + last[3] <= card[1] + card[3],
+        "{last:?} in {card:?}"
+    );
+    // The keyboard brings what is scrolled away into sight.
+    let focused = |d: &Surface<Popup>| {
+        let mut all = d.runtime.elements().into_iter();
+        all.any(|e| e.focused && e.key.is_some_and(|k| k.ends_with("choice-0-4")))
+    };
+    for _ in 0..12 {
+        if !focused(&dialog) {
+            dialog.press(Key::Tab);
+        }
+    }
+    assert!(focused(&dialog), "Tab gets there");
+    let option = dialog.drawn("choice-0-4").unwrap();
+    let below = dialog.drawn("answer-0").unwrap()[1];
+    assert!(option[1] + option[3] <= below, "{option:?} over {below}");
 }
 
 #[test]
