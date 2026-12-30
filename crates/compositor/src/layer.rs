@@ -552,12 +552,12 @@ fn layer_order(layer: Layer) -> u8 {
 }
 
 /// Where a layer surface of `namespace` on `layer` stacks, lowest
-/// first: by layer, and within its layer the dash above the rest and the
-/// top bar above that. GNOME adds its app display to the overview's
-/// controls before the dash (overviewControls.js), so the app grid slides
-/// up from below the monitor behind the dash. Menus draw with their
-/// surface (the grid's, or a search result's), so while a surface
-/// `has_menu` it goes above the dash.
+/// first: by layer, and within its layer the dash above the rest, then a
+/// notification banner, a surface with a menu and the top bar. GNOME adds
+/// its app display to the overview's controls before the dash
+/// (overviewControls.js), so the app grid slides up from below the monitor
+/// behind the dash. Menus draw with their surface (the grid's, or a search
+/// result's), so while a surface `has_menu` it goes above the dash.
 /// GNOME Shell keeps the panel and its menus above the overview
 /// (layout.js puts the panel box in the chrome over the overview
 /// group), but on the Top layer the overview's surfaces (search, dash,
@@ -569,10 +569,15 @@ fn layer_order(layer: Layer) -> u8 {
 /// `keyboardBox` over its modal dialogs: a password question that opens
 /// while the keyboard is up would hide it. An input method's candidates
 /// go with it, so that the keyboard doesn't cover them.
+/// GNOME's message tray is chrome above the overview, so a banner already
+/// showing stays over the overview's surfaces mapped after it (#3897).
+/// Only on the Top layer, where Runa has it: the GTK shell's is on Overlay
+/// and must not go over a later dialog.
 fn stack_rank(layer: Layer, namespace: &str, has_menu: bool) -> (u8, u8) {
     let within = match namespace {
-        _ if is_top_bar_namespace(namespace) => 3,
-        _ if has_menu => 2,
+        _ if is_top_bar_namespace(namespace) => 4,
+        _ if has_menu => 3,
+        tuna_shell_control::GTK_BANNERS_NAMESPACE if layer == Layer::Top => 2,
         tuna_shell_control::DASH_NAMESPACE
         | tuna_shell_control::OSK_NAMESPACE
         | tuna_shell_control::IBUS_CANDIDATES_NAMESPACE => 1,
@@ -584,9 +589,9 @@ fn stack_rank(layer: Layer, namespace: &str, has_menu: bool) -> (u8, u8) {
 /// Render placement for mapped layer surfaces: position from the
 /// client anchor, size from the last configured server state.
 /// Surfaces with no configured size yet are skipped. Sorted
-/// background-to-overlay, the dash and then the top bar last in their
-/// layer ([`stack_rank`]), otherwise in creation order; callers draw windows
-/// first, then these, each with its popups. A top bar on an output a
+/// background-to-overlay, the dash, banner and then the top bar last in
+/// their layer ([`stack_rank`]), otherwise in creation order; callers draw
+/// windows first, then these, each with its popups. A top bar on an output a
 /// fullscreen window covers is left out ([`State::set_fullscreen_outputs`]),
 /// as is every top bar while hidden ([`State::set_top_bar_hidden`]).
 pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
@@ -622,7 +627,7 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
     placed.sort_by_cached_key(|(surface, _, layer, _)| {
         let rank = stack_rank(*layer, namespace_of(surface), has_menu(state, surface));
         if prompt_on_top && contends(surface, *layer) {
-            (rank.0, 4)
+            (rank.0, 5)
         } else {
             rank
         }
@@ -1270,6 +1275,32 @@ mod tests {
                 stack_rank(Layer::Top, bar, false) < stack_rank(Layer::Overlay, "other", false)
             );
         }
+    }
+
+    #[test]
+    fn a_banner_stacks_above_the_overview_that_opens_later() {
+        let top = |namespace| stack_rank(Layer::Top, namespace, false);
+        let banner = top(tuna_shell_control::GTK_BANNERS_NAMESPACE);
+        for surface in [
+            tuna_shell_control::OVERVIEW_NAMESPACE,
+            tuna_shell_control::APP_GRID_NAMESPACE,
+            tuna_shell_control::PREVIEW_CHROME_NAMESPACE,
+            tuna_shell_control::DASH_NAMESPACE,
+            tuna_shell_control::DOCK_NAMESPACE,
+        ] {
+            assert!(banner > top(surface), "{surface}");
+        }
+        // Menus, and the bar with its own, stay over it.
+        let menu = stack_rank(Layer::Top, tuna_shell_control::APP_GRID_NAMESPACE, true);
+        assert!(banner < menu);
+        assert!(banner < top(tuna_shell_control::GTK_PANEL_NAMESPACE));
+        assert!(menu < top(tuna_shell_control::GTK_PANEL_NAMESPACE));
+        // The GTK shell's banners, on Overlay, don't cover a later dialog.
+        let overlay = |namespace| stack_rank(Layer::Overlay, namespace, false);
+        assert_eq!(
+            overlay(tuna_shell_control::GTK_BANNERS_NAMESPACE),
+            overlay(tuna_shell_control::POLKIT_NAMESPACE)
+        );
     }
 
     #[test]
