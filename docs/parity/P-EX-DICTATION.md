@@ -23,8 +23,8 @@
 - cargo:the_wav_samples_are_read_past_other_chunks
 - cargo:another_source_is_remembered_for_the_way_back
 - cargo:no_focused_field_changes_nothing
-- cargo:the_dictation_keys_are_taken_only_while_dictation_is_on
-- cargo:dictation_takes_f9_and_the_dictate_key_only_while_on
+- runa:only_the_dictation_bindings_take_f9_and_only_while_dictation_is_on
+- runa:dictation_takes_f9_and_the_dictate_key_only_while_on
 - cargo:every_spelling_of_this_computer_is_loopback
 - cargo:remote_endpoints_are_refused_without_allow_remote
 - cargo:the_multipart_body_carries_model_format_and_the_wav_file

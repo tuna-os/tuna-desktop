@@ -8,9 +8,9 @@
 
 **Tests:**
 
-- cargo:portal_state_opens_the_helper_for_the_primary_connection
-- cargo:full_connectivity_closes_an_open_helper
-- cargo:done_with_retry_rechecks_connectivity
+- runa:portal_state_opens_the_helper_for_the_primary_connection
+- runa:full_connectivity_closes_an_open_helper
+- runa:done_with_retry_rechecks_connectivity
 - proof:V-CAPTIVE-PORTAL
 
 **Evidence:**

@@ -18,8 +18,9 @@ RUN set -eux; pacman -Sy --needed --noconfirm gcc pkgconf glib2 flatpak ostree; 
 
 FROM ${BASE_IMAGE}
 COPY --from=app /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-vm/flatpak-repo
-# lavapipe: the VM has no GPU that can do Vulkan.
-RUN pacman -S --needed --noconfirm vulkan-swrast vulkan-icd-loader malcontent accountsservice python-pillow \
+# The VM has no GPU that can do Vulkan. The package brings lavapipe, which draws Runa here.
+RUN pacman -Q vulkan-swrast vulkan-icd-loader \
+    && pacman -S --needed --noconfirm malcontent accountsservice python-pillow \
     && /usr/libexec/tuna-image-kernels vm \
     && systemd-sysusers && pacman -Q vulkan-swrast malcontent gdm polkit orca geoclue
 # That lane tests the GTK shell; without this the session starts its default.

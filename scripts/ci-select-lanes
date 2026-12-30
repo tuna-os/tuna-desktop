@@ -985,6 +985,11 @@ OWNED = [
     # packages build and install it.
     ("crates/assist-app/*", ["journey", "arch-package", "desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-assist-host-app-proof", ["gtk-shell"]),
+    # The new-computer transfer list and its app (#3569): G-TRANSFER-LIST and
+    # G-TRANSFER-APP. Nothing packages them yet.
+    ("crates/transfer-list/*", ["desktop-proofs"]),
+    ("crates/transfer-app/*", ["desktop-proofs"]),
+    ("scripts/tuna-transfer-list-proof", ["desktop-proofs"]),
     ("scripts/tuna-assist-viewer-proof", ["gtk-shell"]),
     ("share/applications/org.tunaos.AssistApp.desktop", ["journey", "arch-package"]),
     ("share/systemd/user/tuna-assisted.service", ["journey", "arch-package"]),
@@ -1020,6 +1025,10 @@ OWNED = [
     # the file chooser and document portals (G-CLOUDDRIVE-MOUNT-FLATPAK, ADR
     # 0020 3g-1); its stand-ins are in crates/clouddrive/examples/.
     ("scripts/tuna-clouddrive-flatpak-proof", ["desktop-proofs"]),
+    # The bodies of desktop-proofs and clouddrive-mount steps.
+    ("scripts/tuna-clouddrive-contract-proof", ["desktop-proofs"]),
+    ("scripts/tuna-clouddrive-mount-proof", ["desktop-proofs"]),
+    ("scripts/tuna-scroll-settings-proof", ["desktop-proofs"]),
     ("scripts/lib/clouddrive_flatpak.py", ["desktop-proofs"]),
     # The pinned Playwright whose Chromium that proof opens.
     ("scripts/lib/playwright-requirements.txt", ["desktop-proofs"]),
@@ -1029,6 +1038,11 @@ OWNED = [
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
     # G-SCROLL-FLOAT-SWITCHER (#2012), run by the runa-switcher job.
     ("runa/switcher-layers", ["desktop-proofs"]),
+    # The agent screens' sandbox, tried from inside (G-AGENT-SCREEN-*).
+    ("crates/agent-screen/*", ["desktop-proofs"]),
+    ("scripts/tuna-agent-screen-proof", ["desktop-proofs"]),
+    # G-RUNA-DOCK-PREVIEWS, run by the same job.
+    ("runa/previews", ["desktop-proofs"]),
     # The agent-driven session, its proof and the MCP server it drives live.
     ("scripts/tuna-agent*", ["desktop-proofs"]),
     # readout.py also reads the login screen's entry (G-GREETER-ENTRY-DOTS).
@@ -1286,6 +1300,8 @@ NO_LANE = [
     # Gates the shard manifest need not list: only the check job reads it
     # (#3368).
     "scripts/lib/tuna-proof-gates-elsewhere.txt",
+    # The workflow file size limit: actions-security.yml runs it.
+    "scripts/check-workflow-size",
     # Runs the check job's already built test programs (#3190).
     "scripts/tuna-prebuilt-test",
     # The crate layering rules and their checker: the check job runs them

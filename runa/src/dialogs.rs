@@ -25,13 +25,13 @@ const FILES_WIDTH: f32 = 363.0;
 const STUCK_WIDTH: f32 = 411.0;
 /// The longest label of two buttons side by side, in letters of common width.
 const SIDE_BY_SIDE: f32 = 12.0;
-/// The room for the text, app and choices of a portal's question, which scroll when they need
-/// more. It is what the longest text takes without choices.
-const MIDDLE: f32 = 387.0;
+/// The room for the title, text, app and choices of a portal's question, which scroll when they
+/// need more. It is what a title of two lines and the longest text take without choices.
+const MIDDLE: f32 = 437.0;
 /// What two buttons one under the other take more than side by side.
 const STACKED: f32 = 55.0;
-/// The room of the screen that is left for the title, the buttons and the padding.
-const AROUND: f32 = 260.0;
+/// The room of the screen that is left for the buttons and the padding.
+const AROUND: f32 = 140.0;
 
 /// About how wide a label is, in letters of common width.
 fn letters(label: &str) -> f32 {
@@ -62,7 +62,7 @@ fn control(key: &str, role: &'static str, label: &str, on: bool) -> El {
         true => mark.fill(Color::srgb(0x3584e4)),
         false => mark.border(2.0, shell::tint(shell::pick(0.15, 0.5))),
     };
-    let words = text(label.to_owned()).font(shell::body()).wrap();
+    let words = text(label.to_owned()).font(shell::body()).wrap_anywhere();
     row()
         .key(key.to_owned())
         .role(role)
@@ -245,7 +245,7 @@ fn asker(s: &Session, asker: &Asker) -> El {
         .color(shell::tint(0.7))
         .align(Align::Center)
         .w_full()
-        .wrap();
+        .wrap_anywhere();
     col()
         .w_full()
         .mt(18.0)
@@ -254,6 +254,15 @@ fn asker(s: &Session, asker: &Asker) -> El {
         .child(icon)
         .children(name)
         .child(id)
+}
+
+/// The label over a group of options: [`shell::modal_text`], but a long word wraps too.
+fn caption(label: &str) -> El {
+    let words = text(label.to_owned())
+        .font(shell::body())
+        .color(Color::WHITE);
+    let words = words.align(Align::Center).w_full().wrap_anywhere();
+    col().w_full().px(6.0).mt(18.0).child(words)
 }
 
 /// The choices of a portal's question: check boxes, and rows to pick one of.
@@ -278,7 +287,7 @@ fn choices(asker: &Asker) -> impl Iterator<Item = El> + '_ {
         });
         col()
             .w_full()
-            .child(shell::modal_text(&choice.label, shell::body()))
+            .child(caption(&choice.label))
             .child(shell::modal_radios(&choice.label, rows).mt(8.0))
     })
 }
@@ -306,22 +315,25 @@ fn card<S: Answers>(
         letters(supplied(i).unwrap_or(label)) > SIDE_BY_SIDE
     };
     let stacked = about.is_some() && dialog.buttons.iter().enumerate().any(long);
-    let mut card = direction::read(shell::modal_card(&dialog.title, width))
-        .description(dialog.body.clone())
-        .child(shell::modal_title(&dialog.title));
+    let title = shell::modal_title(&dialog.title);
+    let mut card =
+        direction::read(shell::modal_card(&dialog.title, width)).description(dialog.body.clone());
     card = match about {
-        // What a portal says is as long as it likes: the title and the buttons stay in sight.
-        Some(_) => {
+        // What a portal says is as long as it likes: it scrolls, the buttons stay in sight.
+        Some(about) => {
             let scale = shell::look().text_scale.max(1.0);
             let taken = if stacked { STACKED } else { 0.0 };
             let room = (MIDDLE - taken) * scale;
             let room = room.min(s.screen.1 - AROUND * scale - taken);
             let middle = col().w_full().min_h(0.0).max_h(room);
+            let middle = middle.child(title.wrap_anywhere());
             let middle = middle.children(texts).children(under);
+            // A key for each question: the next one starts at its top.
+            let asked = col().key(format!("asked-{}", about.number)).w_full();
             card.max_h(s.screen.1)
-                .child(shell::scrolling(middle, "question", 0.0))
+                .child(asked.child(shell::scrolling(middle, "question", 0.0)))
         }
-        None => card.children(texts).children(under),
+        None => card.child(title).children(texts).children(under),
     };
     if !dialog.busy.is_empty() {
         let rows = dialog.busy.iter().map(|busy| {

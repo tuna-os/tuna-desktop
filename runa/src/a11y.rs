@@ -6,12 +6,15 @@ use std::cell::{Cell, OnceCell};
 use adw::shell::{self, Look};
 use gio::prelude::*;
 use rune::*;
+use tuna_shell_control::ScreenReaderState;
 use tuna_shell_control::gsettings::{COLOR_FILTER_SCHEMA, motion_policy, settings};
 use tuna_shell_host::control::ControlClient;
+use tuna_shell_host::notifications::Urgency;
 
 use crate::core::has;
 use crate::font::Font;
 use crate::notices::Notice;
+use crate::notify::NotifyUi;
 use crate::panel::MenuState;
 use crate::session::{Access, Cmd, Session};
 use crate::words::{later, tr};
@@ -189,6 +192,39 @@ pub fn publish_reader(control: &mut ControlClient) {
     }
     if control.set_screen_reader(on).is_ok() {
         READER.set(Some(on));
+    }
+}
+
+/// What the user was told of a screen reader that didn't start.
+#[derive(Default)]
+pub struct ReaderNotice(Option<u64>);
+
+impl ReaderNotice {
+    /// The compositor tries more than once: that is told once, and taken back when Orca runs after
+    /// all or isn't wanted any more.
+    pub fn follow(&mut self, state: ScreenReaderState, notify: &NotifyUi) {
+        match state {
+            ScreenReaderState::Unavailable | ScreenReaderState::Conflict => {
+                if self.0.is_none() {
+                    self.0 = notify.post_with_actions(
+                        &tr("Screen Reader"),
+                        "preferences-desktop-accessibility-symbolic",
+                        "Screen Reader unavailable",
+                        "Orca could not start. It may be missing or already running.",
+                        &[],
+                        Urgency::Normal,
+                        None,
+                    );
+                }
+            }
+            ScreenReaderState::Active | ScreenReaderState::Disabled => {
+                self.0
+                    .take()
+                    .into_iter()
+                    .for_each(|id| notify.remove_notification(id));
+            }
+            ScreenReaderState::Starting => {}
+        }
     }
 }
 

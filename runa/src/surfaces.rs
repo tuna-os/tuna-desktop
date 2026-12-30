@@ -1235,16 +1235,21 @@ pub fn run() {
             going.set(None);
             nav.go(place, At::First);
         }
-        if !(open || docks.iter().any(|d| d.shown)) || s.launcher.menu.is_some() {
+        if !(open || docks.iter().any(|d| d.shown)) || s.launcher.anchor().is_some() {
             dash_name::show(&label, None);
         }
 
-        let (folder, menu) = (&s.launcher.folder, &s.launcher.menu);
+        let (folder, menu) = (&s.launcher.folder, s.launcher.anchor());
+        let previews = s.launcher.previews.is_some();
         let sheets = (open || !docks.is_empty()) && (folder.is_some() || menu.is_some());
         if sheets {
             let next = s.clone();
             sheet.handle.update(move |v: &mut Sheet, tx| {
-                tx.animated();
+                // The compositor's pictures don't slide when a window comes or goes.
+                match previews {
+                    true => tx.instant(),
+                    false => tx.animated(),
+                }
                 if let Some(key) = v.set(next) {
                     tx.focus_when_shown(key, true);
                 }
@@ -1261,6 +1266,7 @@ pub fn run() {
             sheet.handle.resize(on.size);
             sheet.time.set(Duration::from_secs_f32(match folder {
                 Some(_) => shell::time(shell::FOLDER),
+                None if previews => shell::time(shell::FADE),
                 None => shell::time(shell::UNFOLD),
             }));
         }

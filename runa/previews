@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Checks that Runa's dock shows an app's windows beside its icon with the click actions of Dash to
+# Dock that have previews, in a headless session.
+#
+# Usage: runa/previews GTK_BIN_DIR RUNA_BINARY [ASSERTIONS]
+#
+# ASSERTIONS gets the line the parity ledger reads. SHOTS, a directory, gets a picture of each menu.
+# Takes about a minute.
+set -euo pipefail
+[ $# = 2 ] || [ $# = 3 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-previews-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() { agent stop >/dev/null 2>&1 || true; rm -r "$dir"; }
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; cat "$state" >&2 || true; agent logs >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1; shift
+    for _ in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+set_key() { agent run gsettings set "$@" >/dev/null; }
+# value EXPRESSION: of `s`, what the compositor says of itself, where `delta` are the ids of the
+# app's windows and `frames` where the compositor draws previews.
+value() {
+    "$python" -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+delta = sorted(w["id"] for w in s["windows"] if w["app_id"] == "tuna-test-delta")
+frames = s["switcher_thumbnail_frames"]
+print(eval(sys.argv[2]))' "$state" "$1"
+}
+has() { [ "$(value "$1")" = True ]; }
+window() {
+    agent run "$python" "$root/scripts/lib/tuna-test-window.py" Delta "$1" >/dev/null 2>&1 &
+    check "window $2 opens" has "len(delta) == $2 and s['focused'] == delta[-1]"
+}
+press() { agent click id:dash-tuna-test-delta "$@" >/dev/null; }
+# shown NUMBER WHAT: that many windows are drawn, and all of the way.
+shown() { check "$2" has "len(frames) == $1 and all(a == 1 for a in s['switcher_thumbnail_alphas'])"; }
+at() { agent click --pointer "$(value "'%d,%d' % ($1)")" >/dev/null; }
+shot() { [ -z "${SHOTS:-}" ] || { sleep 0.5; agent screenshot "$SHOTS/$1.png" >/dev/null; }; }
+
+agent start --bin-dir "$dir/bin" >/dev/null
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+set_key org.tuna.shell.dock dock-fixed true
+set_key org.tuna.shell.dock click-action previews
+set_key org.tuna.shell.dock enabled true
+window '#c061cb' 1
+press
+sleep 1
+check "an app's only window needs no menu" has "frames == [] and s['focused'] == delta[0]"
+window '#3584e4' 2
+
+press
+shown 2 "two windows show"
+check "above the dock, each at most 250 by 150" has "all(f[2:] == [250, 150] and f[1] + 150 < 700 for f in frames) and frames[0][0] < frames[1][0]"
+shot bottom
+agent snapshot >"$dir/tree"
+for named in 'menu item "Delta"' 'button "Close Delta"'; do
+    [ "$(grep -c "$named" "$dir/tree")" = 2 ] || { cat "$dir/tree" >&2; fail "no two: $named"; }
+done
+echo "ok: a screen reader hears of the windows and their close buttons"
+agent key Escape >/dev/null
+shown 0 "Escape closes the menu"
+press
+shown 2 "it opens again"
+at "20, 300"
+shown 0 "a click elsewhere closes it"
+press
+shown 2 "and again"
+press --pointer
+shown 0 "a second click on the icon closes it"
+sleep 1
+check "and it stays closed" has "frames == []"
+
+press
+shown 2 "it opens to pick a window"
+at "frames[0][0] + 125, frames[0][1] + 75"
+check "a click on a window goes to it" has "s['focused'] == delta[0] and frames == []"
+press
+shown 2 "it opens for the keyboard"
+# The first window has it.
+agent key Right >/dev/null
+agent key Return >/dev/null
+check "so do the arrow keys and Enter" has "s['focused'] == delta[1] and frames == []"
+
+set_key org.tuna.shell.dock dock-position LEFT
+sleep 2
+press
+shown 2 "a dock at the left has them too"
+check "beside it, one below the other" has "all(f[0] > 92 for f in frames) and frames[0][1] < frames[1][1]"
+shot left
+agent key Escape >/dev/null
+shown 0 "that closes as well"
+set_key org.tuna.shell.dock dock-position BOTTOM
+sleep 2
+
+window '#e5a50a' 3
+press
+shown 3 "three windows show"
+# The button is beside the title, under the end of the picture.
+at "frames[2][0] + 238, frames[2][1] + 150 + 18"
+check "a close button closes its window and leaves the rest" has "len(delta) == 2 and len(frames) == 2"
+agent key Escape >/dev/null
+shown 0 "the end"
+
+if [ $# = 3 ]; then
+    printf '%s\n' "G-RUNA-DOCK-PREVIEWS pass Runa's click-action previews opens a menu above the dock with a live image, title and close button for each of an app's windows; Escape, a click outside and a second click on the icon close it, a click on a preview or the arrow keys and Enter focus its window, a left dock opens it to the right, and a close button closes its window" >>"$3"
+fi

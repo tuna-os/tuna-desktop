@@ -630,6 +630,7 @@ class Failures(unittest.TestCase):
             f'open(sys.argv[2], "w", encoding="utf-8").write({tree_doc!r})\n'
             'PYDUMP\n'
             'COMPOSITOR_PID=555; WID=999; READER_PID=4242\n'
+            'DATA_PRIV="$ARTIFACTS/data"\n'
             'echo 4242 >"$ARTIFACTS/reader"; echo true >"$ARTIFACTS/enabled"\n'
             'state() { jq "$@" "$CSTATE" >"$CSTATE.new" && mv "$CSTATE.new" "$CSTATE"; }\n'
             'cstate() { jq -e "$1" "$CSTATE" >/dev/null; }\n'
@@ -669,6 +670,7 @@ class Failures(unittest.TestCase):
             f'    [ {int(restarts)} = 1 ] || return 0\n'
             '    echo 5151 >"$ARTIFACTS/reader"\n'
             f'    echo {loaded} >"$ARTIFACTS/mr-live"\n'
+            '    cp "$DATA_PRIV/orca/orca-customizations.py" "$ARTIFACTS/loaded.py" 2>/dev/null || :\n'
             '    echo nothing >"$ARTIFACTS/mr-item"\n'
             f'    state \'.screen_reader_state = "active" | .screen_reader_pid = 5151 | .focused_app_id = "{focus_after}"\'\n'
             '  fi\n'
@@ -789,6 +791,68 @@ class Failures(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertTrue(assertions.startswith("G-ORCA-SPEECH-MOUSE-REVIEW fail "), assertions)
                 self.assertIn(missing, assertions)
+
+    def test_only_the_restarted_reader_logs_orca_debug(self):
+        status, err, _, _ = self.mouse_review(extra=(
+            'said() { [ "$2" != mouse-reload ] || {\n'
+            '  [ ! -e "$DATA_PRIV/orca/orca-customizations.py" ] && echo REMOVED >&2\n'
+            '  mkdir "$ARTIFACTS/fake" "$ARTIFACTS/fake/orca"\n'
+            '  : >"$ARTIFACTS/fake/orca/__init__.py"\n'
+            '  printf "LEVEL_INFO = 800\\ndebugLevel = 900\\ndebugFile = None\\n" >"$ARTIFACTS/fake/orca/debug.py"\n'
+            f'  PYTHONPATH="$ARTIFACTS/fake" "{sys.executable}" -c \'import runpy, sys; runpy.run_path(sys.argv[1]); \'\\\n'
+            '\'from orca import debug; print("DEBUG", debug.debugLevel, debug.debugFile.name, file=sys.stderr)\' "$ARTIFACTS/loaded.py"\n'
+            '}; }'))
+        self.assertEqual(status, 0, err)
+        self.assertIn("REMOVED", err)
+        self.assertRegex(err, r"DEBUG 800 \S+/orca-mouse-debug\.log")
+
+    def test_a_silent_mouse_review_records_what_orca_was_asked_and_did(self):
+        state = ('.session_mode = "gnome" | .pointer_position = [34, 16] | .pointer_focus = "tuna-panel"')
+        for step, silent in (("mouse-activities", {"activities": []}), ("mouse-gamma", {"gamma": []})):
+            with self.subTest(step):
+                status, err, assertions, _ = self.mouse_review(**silent, extra=(
+                    f"state '{state}'\n"
+                    'echo "MOUSE REVIEW: from before the mark" >"$ARTIFACTS/orca-mouse-debug.log"\n'
+                    f'mark() {{ echo "=== $1" >>"$SPOKEN"; [ "$1" != {step} ] || '
+                    'printf "%s\\n" "vvvvv PROCESS POINTER-MOVED EVENT vvvvv" "unrelated" '
+                    '"AXComponent: [frame] contains point 34, 16: False" >>"$ARTIFACTS/orca-mouse-debug.log"; }\n'
+                    'fail() { cat "$ARTIFACTS/mouse-review-failure.json" >&2; echo >&2; '
+                    'echo "$1 fail $2" >>"$ASSERTIONS"; exit 1; }'))
+                self.assertEqual(status, 1, err)
+                self.assertIn(f"after '{step}' Orca never said", assertions)
+                record = json.loads(next(line for line in err.splitlines() if line.startswith('{"point"')))
+                self.assertEqual(record["session_mode"], "gnome")
+                self.assertEqual(record["pointer_position"], [34, 16])
+                self.assertEqual(record["pointer_focus"], "tuna-panel")
+                self.assertEqual(record["panel_rect"], [0, 0, 1280, 32])
+                self.assertEqual(record["activities"][0]["bounds"], [4, 2, 60, 28])
+                self.assertEqual(record["orca_debug"], [
+                    "vvvvv PROCESS POINTER-MOVED EVENT vvvvv",
+                    "AXComponent: [frame] contains point 34, 16: False"])
+                for part in ("Activities [4, 2, 60, 28]", "tuna-panel [0, 0, 1280, 32]", "session gnome",
+                             "contains point 34, 16: False", "mouse-review-failure.json"):
+                    self.assertIn(part, assertions)
+                self.assertNotIn("from before the mark", assertions)
+
+    def test_the_mouse_review_record_names_the_children_under_the_pointer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "state").write_text(json.dumps(
+                {"layers": [{"namespace": "tuna-panel", "rect": [100, 20, 1280, 32]}]}), encoding="utf-8")
+            node = lambda depth, role, name, bounds: {
+                "depth": depth, "role": role, "name": name, "showing": True, "bounds": bounds}
+            (tmp / "tree").write_text(json.dumps([
+                node(4, "toggle button", "Activities", [3, 3, 66, 26]),
+                node(5, "panel", "", [6, 12, 42, 8]),
+                node(6, "panel", "", [6, 12, 29, 8]),
+                node(4, "button", "Date and Time", [0, 0, 1280, 32])]), encoding="utf-8")
+            done = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/lib/tuna-orca-speech.py"), "mouse-record",
+                 str(tmp / "state"), str(tmp / "tree"), str(tmp / "absent"), "0", "136", "36",
+                 str(tmp / "out")], capture_output=True, encoding="utf-8", check=True)
+            self.assertIn("under the pointer: panel [6, 12, 42, 8];", done.stdout)
+            self.assertIn("Orca logged nothing about the pointer", done.stdout)
+            self.assertEqual(len(json.loads((tmp / "out").read_text(encoding="utf-8"))["activities"]), 3)
 
     def test_the_mouse_review_gate_is_documented_and_cited_partial(self):
         header = self.PROOF[:self.PROOF.index("\nset -eu")]

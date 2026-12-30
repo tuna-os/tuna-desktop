@@ -10,10 +10,10 @@
 
 - proof:G-NOTIFY-CALENDAR-MEDIA
 - proof:G-NOTIFY-LOCK-MEDIA
-- cargo:mpris::tests::media_section_hides_players_that_cannot_play
-- cargo:mpris::tests::media_policy_follows_enable_and_lock_screen_like_gnome
-- cargo:mpris::tests::raising_prefers_the_app_then_the_players_own_raise
-- cargo:mpris::tests::metadata_is_validated_like_mpris_js
+- runa:shared::mpris::tests::media_section_hides_players_that_cannot_play
+- runa:shared::mpris::tests::media_policy_follows_enable_and_lock_screen_like_gnome
+- runa:shared::mpris::tests::raising_prefers_the_app_then_the_players_own_raise
+- runa:shared::mpris::tests::metadata_is_validated_like_mpris_js
 - cargo:lock_notifications::tests::play_pause_icon_follows_playback_status
 - cargo:notify::media_list_tests::media_messages_sit_above_notifications_like_gnome
 - cargo:notify::media_list_tests::players_keep_the_placeholder_away_but_never_make_clear_sensitive

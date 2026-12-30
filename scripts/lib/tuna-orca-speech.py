@@ -12,6 +12,10 @@ Usage:
       "=== MARK" contains one of TEXT or is exactly one of TEXT's
       characters: the typed password never reaches the speech log, as a
       word or letter by letter.
+  tuna-orca-speech.py mouse-record STATE TREE DEBUG SKIP X Y OUT
+      Write to OUT what a silent mouse review at X,Y met, from the
+      compositor state, the a11y tree dump and Orca's debug lines after
+      the first SKIP, and print it on one line.
   tuna-orca-speech.py count LOG MARK LINE
       Print how many lines spoken after "=== MARK" are exactly LINE.
   tuna-orca-speech.py one-of LOG MARK TIMEOUT NAME...
@@ -51,6 +55,7 @@ LOG is the text speech-dispatcher's logging output module appends: one
 line per utterance Orca sends, as Orca sends it; the proof appends its
 "=== MARK" lines between the steps.
 """
+import json
 import os
 import re
 import sys
@@ -193,6 +198,70 @@ def week_later(log, mark, later, today):
     return 0
 
 
+# Orca 50.3's debug lines that say what mouse review did with the pointer.
+MOUSE_DEBUG = re.compile(r"MOUSE REVIEW|POINTER-MOVED|contains point|Descendant of")
+
+
+def mouse_record(state, tree, debug, skip, x, y, out):
+    """Write to OUT why a silent mouse review may be silent: the point the
+    pointer was sent to, what the compositor and the shell's accessibility
+    tree put there, and Orca's debug lines after the first SKIP. Print a
+    one-line summary. A missing input is recorded as such, never fatal."""
+
+    def load(path, empty):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return json.load(handle)
+        except (OSError, ValueError):
+            return empty
+
+    compositor = load(state, {})
+    nodes = load(tree, [])
+    activities = []
+    for index, node in enumerate(nodes):
+        if node.get("name") == "Activities" and node.get("showing"):
+            activities = [node]
+            for child in nodes[index + 1:]:
+                if child.get("depth", 0) <= node.get("depth", 0):
+                    break
+                activities.append(child)
+            break
+    try:
+        with open(debug, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()[int(skip):]
+    except OSError:
+        lines = []
+    record = {
+        "point": [int(x), int(y)],
+        "session_mode": compositor.get("session_mode"),
+        "pointer_position": compositor.get("pointer_position"),
+        "pointer_focus": compositor.get("pointer_focus"),
+        "panel_rect": next((layer.get("rect") for layer in compositor.get("layers", [])
+                            if layer.get("namespace") == "tuna-panel"), None),
+        "activities": [{key: node.get(key) for key in ("depth", "role", "name", "showing", "bounds")}
+                       for node in activities],
+        "orca_debug": [line for line in lines if MOUSE_DEBUG.search(line)],
+    }
+    with open(out, "w", encoding="utf-8") as handle:
+        json.dump(record, handle)
+        handle.write("\n")
+    # The tree's bounds are the panel window's; the point is the output's.
+    left, top = (record["panel_rect"] or [0, 0])[:2]
+    under = []
+    for node in record["activities"][1:]:
+        if node["showing"] and node["bounds"]:
+            bx, by, width, height = node["bounds"]
+            if bx <= int(x) - left <= bx + width and by <= int(y) - top <= by + height:
+                under.append(f"{node['role']} {node['bounds']}")
+    said = " | ".join(line[:200] for line in record["orca_debug"][-8:])
+    print(f"Pointer sent to {x},{y}: the compositor has it at {record['pointer_position']} over "
+          f"{record['pointer_focus']}, session {record['session_mode']}, tuna-panel {record['panel_rect']}; "
+          f"Activities {record['activities'][0]['bounds'] if activities else 'absent'}, "
+          f"under the pointer: {', '.join(under) or 'no child'}; "
+          f"{said or 'Orca logged nothing about the pointer'} (record: {os.path.basename(out)})")
+    return 0
+
+
 def annotation(title, message):
     """`message` as one GitHub error annotation; a workflow command is one line."""
     for char, escape in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
@@ -243,6 +312,8 @@ def window(title):
 def main(argv):
     if len(argv) >= 5 and argv[1] == "expect":
         return expect(argv[2], argv[3], argv[4], argv[5:])
+    if len(argv) == 9 and argv[1] == "mouse-record":
+        return mouse_record(*argv[2:])
     if len(argv) >= 4 and argv[1] == "never":
         spoken = section(read(argv[2]), argv[3])
         if spoken is None:

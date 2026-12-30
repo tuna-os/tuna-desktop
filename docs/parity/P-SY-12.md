@@ -8,12 +8,12 @@
 
 **Tests:**
 
-- cargo:switch_user_needs_multiple_users_and_multi_session
-- cargo:lockdown_hides_switch_user
-- cargo:an_existing_greeter_session_is_activated_before_creating_one
-- cargo:the_unlock_dialog_offers_another_user_when_the_seat_can_switch
-- cargo:the_login_screen_waits_for_the_lock_and_comes_once
-- cargo:a_refused_or_late_lock_does_not_switch
+- runa:switch_user_needs_multiple_users_and_multi_session
+- runa:lockdown_hides_switch_user
+- runa:an_existing_greeter_session_is_activated_before_creating_one
+- runa:the_unlock_dialog_offers_another_user_when_the_seat_can_switch
+- runa:the_login_screen_waits_for_the_lock_and_comes_once
+- runa:a_refused_or_late_lock_does_not_switch
 - proof:G-LOCK-OTHER-USER
 - proof:G-SWITCH-USER-LOCK
 

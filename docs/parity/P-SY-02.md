@@ -17,7 +17,7 @@
 - cargo:outputs_returning_rearranged_after_a_full_unplug_take_their_windows_home
 - cargo:maximizing_without_outputs_waits_for_an_output
 - cargo:output_plugged_while_locked_shows_only_its_own_lock_surface
-- cargo:lock_screens_follow_monitors_changed
+- runa:lock_screens_follow_monitors_changed
 - cargo:update_devices_keeps_adds_and_removes_by_mutters_monitor_id
 - cargo:colord_devices_follow_hotplug_and_a_replug_keeps_the_device_id
 - cargo:monitor_casts_stop_when_their_monitor_is_unplugged

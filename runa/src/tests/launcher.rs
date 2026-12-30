@@ -19,6 +19,7 @@ use crate::results::{Hit, Program, Section};
 use crate::sheet::{self, Sheet};
 use crate::spot::Spot;
 use crate::surfaces::Content;
+use crate::{dock, dock_previews};
 
 pub fn grid(s: Session) -> Surface<Grid> {
     let size = (s.screen.0, app_grid::height(s.screen) + app_grid::BOTTOM);
@@ -454,6 +455,103 @@ fn a_menu_is_used_with_the_keyboard_and_the_pointer() {
         "{read}"
     );
     assert_eq!(sheet.press(Key::Escape), does(Do::CloseMenu));
+}
+
+#[test]
+fn the_dock_shows_the_windows_of_an_app() {
+    let mut s = session();
+    s.overview = false;
+    let on = Spot::primary(s.screen);
+    s.dock = Some(dock::View::alone(dock::Prefs::default(), on.clone()));
+    let sent = dash(s.clone()).click("dash-editor");
+    // The pointer comes onto it first.
+    let [_, Cmd::Dock(dock::Do::Click { app, plain, at, .. })] = sent.as_slice() else {
+        panic!("{sent:?}");
+    };
+    assert_eq!((app.as_str(), *plain, &at.on), ("editor", true, &on));
+    assert_eq!(at.side, app_menu::Side::Above);
+    // The icon is in the dock, at the bottom of the screen.
+    assert!(at.icon[1] > 700.0 && at.icon[3] < 92.0, "{:?}", at.icon);
+
+    s.launcher.previews = Some(dock_previews::Open {
+        id: 1,
+        windows: dock_previews::windows(app, &s.windows),
+        app: app.clone(),
+        at: at.clone(),
+        overview: false,
+    });
+    let mut sheet = sheet(s);
+    let scrolls = |c: &Cmd| matches!(c, Cmd::Launcher(Do::PreviewsScrolled(1, [0.0, 0.0])));
+    assert!(sheet.commands().iter().all(scrolls));
+    let read = sheet.read();
+    for name in ["Windows", "Two", "Close Two"] {
+        assert!(read.contains(&format!("\"{name}\"")), "{name}: {read}");
+    }
+    assert_eq!(sheet.click("window-2"), does(Do::Preview(2)));
+    assert_eq!(sheet.click("close-2"), [Cmd::CloseWindow(2)]);
+    // On from the button that was pressed, around to the first window's.
+    sheet.surface_key(sheet::key, Key::Right, false);
+    assert_eq!(sheet.focused(), "close-1");
+    sheet.surface_key(sheet::key, Key::Tab, false);
+    assert_eq!(sheet.focused(), "window-2");
+    assert_eq!(sheet.press(Key::Escape), does(Do::ClosePreviews));
+}
+
+/// The compositor draws each picture in the middle of its window's place in the menu, however far
+/// that is scrolled and whichever way the user reads.
+#[test]
+fn window_previews_are_where_the_menu_has_room_for_them() {
+    for (rtl, side) in [
+        (false, app_menu::Side::Above),
+        (true, app_menu::Side::Above),
+        (true, app_menu::Side::Beside),
+    ] {
+        crate::direction::FORCED.set(Some(rtl));
+        let mut s = session();
+        let window = |id: u64| (id, format!("Window {id}"));
+        let open = dock_previews::Open {
+            id: 1,
+            app: "editor".into(),
+            at: Anchor {
+                on: Spot::primary(s.screen),
+                icon: [600.0, 700.0, 60.0, 60.0],
+                what: crate::zoom::What::Icon(48.0),
+                side,
+                keyboard: true,
+            },
+            windows: (1..=8).map(window).collect(),
+            overview: false,
+        };
+        s.launcher.previews = Some(open.clone());
+        let mut sheet = sheet(s);
+        let mut scroll = [0.0; 2];
+        for (to, tabs) in [("window-1", 0), ("window-7", 12)] {
+            for _ in 0..tabs {
+                sheet.surface_key(sheet::key, Key::Tab, false);
+            }
+            assert_eq!(sheet.focused(), to);
+            for cmd in sheet.commands() {
+                if let Cmd::Launcher(Do::PreviewsScrolled(1, at)) = cmd {
+                    scroll = at;
+                }
+            }
+            let frames = open.frames(scroll, 1.0);
+            assert!(frames.len() >= 3, "{frames:?}");
+            let there = frames.iter().any(|f| to == format!("window-{}", f.window));
+            assert!(there, "{rtl} {side:?} {to} {scroll:?} {frames:?}");
+            for f in frames {
+                let [x, y, w, _] = sheet.drawn(&format!("window-{}", f.window)).unwrap();
+                let (dx, dy) = (f.x as f32 - x, f.y as f32 - y);
+                assert!(
+                    (dx - 12.0).abs() <= 1.0 && (dy - 12.0).abs() <= 1.0,
+                    "{rtl} {f:?} {x} {y}"
+                );
+                assert_eq!(w, 274.0);
+            }
+        }
+        assert_ne!(scroll, [0.0; 2]);
+        crate::direction::FORCED.set(None);
+    }
 }
 
 fn found() -> Session {

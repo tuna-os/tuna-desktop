@@ -157,7 +157,7 @@ Runa serves the standard `org.freedesktop.impl.portal.Access` under its own name
 | 8. The buttons carry the caller's `deny_label` and `grant_label`, without GTK's mnemonic underscores, and else read "Deny Access" and "Grant Access". Deny stays first and the default, and a press answers as before | `access.rs`'s and `prompts.rs`'s tests, `runa/consent` |
 | 9. The caller's `choices` show as check boxes and as options to pick one of. They change only once the question has been seen for a second. The values shown or picked come back with Allow and Deny. A default that is none of the options picks the first, and a check box is checked only for `true` | `access.rs`'s and `prompts.rs`'s tests, `runa/consent` |
 | 10. A label or choice of the wrong type, a choice or option id that comes twice, and more or longer text than fits end the call with a D-Bus error, and nothing is cut; so does a label with nothing to see, or with a character that turns the text around: 20 characters for the label of a button or option, 60 for that of a check box or of options, 6 rows of choices (a check box is one, options are one each and one for their label), each taking 80 of the 600 characters of the body | `access.rs`'s tests, `runa/consent` |
-| 11. Long button labels stand one under the other, and long labels of check boxes and options wrap inside the card. The text, the app and the choices scroll when they need more room than the longest text does, or than the screen has, so the title and the buttons stay on screen. A portal's labels are on its question only, not on another dialog that is up beside it | `tests.rs` |
+| 11. Long button labels stand one under the other, and long labels of check boxes and options, a long app id and a long title wrap inside the card, also within a word. The title, the text, the app and the choices scroll when they need more room than a title of two lines and the longest text do, or than the screen has, so the buttons stay on screen. Each question starts at its top. A portal's labels are on its question only, not on another dialog that is up beside it | `tests.rs` |
 
 The title, text, labels and choices are the portal's, so another question needs no change here.
 The Accounts portal passes "Allow" and "Deny" as its labels and no choices. Under the text is the app's icon, name and id.
@@ -206,12 +206,19 @@ and the compositor keeps the keyboard over it. Put away, it comes back with a pr
 `runa/prompts` types a password of each kind on it with a finger.
 
 - A character that the layout in use has no key for, such as é with the US one, types nothing here
-- The [lock screen](lock-screen.md#what-is-on-it) draws a keyboard of its own, which edits its field
-  and sends nothing anywhere. A parent's approval on the lock screen has none
+- The [lock screen](lock-screen.md#what-is-on-it) draws a keyboard of its own, which edits its field,
+  or that of a parent's approval over it, and sends nothing anywhere
+
+## Whose password it is
+
+polkit's question shows the picture AccountsService has of the account that is to authenticate, as
+GNOME's does, or a symbol without one. That can be another account than the user's, when only an
+administrator may do it. The picture is read as any other program's is, off the session's thread
+and with limits (`pictures.rs`), and one that comes or changes while the question is up leaves alone
+what is typed. `runa/prompts` checks all of that but the limits in a session.
 
 ## Not there
 
-- The user's picture, which the GTK shell doesn't show either; the disc stays a symbol
 - What the portals ask, such as sharing the screen, is not the shell's to draw
 
 ## Check release builds

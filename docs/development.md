@@ -93,6 +93,8 @@ tuna-desktop/
 │   ├── shell-control-schema/ # tuna-shell-control: compositor/shell IPC protocol
 │   ├── shell-host/           # tuna-shell-host: shared toolkit-free shell logic and tuna-ibus-bridge
 │   ├── shell-gtk/            # tuna-shell-gtk: GTK4/libadwaita shell (ADR 0006)
+│   ├── transfer-list/        # tuna-transfer-list: the new-computer transfer list's format and checks
+│   ├── transfer-app/         # tuna-transfer-app: saves, reviews and applies that list
 │   ├── wallpaper/            # tuna-wallpaper: wallpaper decoding
 │   ├── wallpaper-svg/        # tuna-wallpaper-svg: bounded native stream helper
 │   ├── x11-frames/           # tuna-x11-frames: GTK title bars for X11 windows (Mutter's frames protocol)

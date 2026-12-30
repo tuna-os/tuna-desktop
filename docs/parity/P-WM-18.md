@@ -13,8 +13,8 @@
 - cargo:corner_tiling_shortcuts_toggle_each_quarter
 - cargo:corner_tiling_is_read_from_org_tuna_shell_wm
 - cargo:a_restarted_compositor_puts_each_quarter_back
-- cargo:quarter_tiling_keys_are_unbound_by_default
-- cargo:bound_quarter_tiling_keys_tile_that_quarter
+- runa:quarter_tiling_keys_are_unbound_by_default
+- runa:bound_quarter_tiling_keys_tile_that_quarter
 - proof:G-CORNER-TILING
 
 **Evidence:**
