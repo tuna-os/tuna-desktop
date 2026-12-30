@@ -280,7 +280,8 @@
 #   G-DASH-DRAG-FADE a window preview drag dims the dash to opacity
 #                  128/255 over 125 ms ease-out-quad and restores it
 #                  ease-in-quad (frozen proof clock; Reduced Motion
-#                  keeps fade, off is instant)
+#                  keeps fade, off is instant); the app icon of a preview
+#                  dropped on nothing fades with its 250 ms snap-back
 #   G-OV-DRAG-REVERT-HOVER hovering another preview during a 750 ms drag
 #                  revert suppresses hover through 749 ms and restores
 #                  the hovered preview after the 750 ms revert completes
