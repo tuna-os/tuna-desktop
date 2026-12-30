@@ -232,6 +232,19 @@ class EmulatedCardCreation(unittest.TestCase):
             self.assertEqual(len(pk12_cmds), 3)
 
 
+class QemuCardDevices(unittest.TestCase):
+    def test_reader_sits_on_its_own_uhci_controller_not_xhci(self):
+        # QEMU's usb-ccid queues a zero-length packet after a 64-byte response.
+        # Only a controller that reads 64 bytes at a time consumes it; on xHCI
+        # it answered the next command and pcscd lost the card (run 52624494469).
+        args = gate.qemu_card_args({"db_dir": "/tmp/db", "cert1": "a", "cert2": "b", "cert3": "c"})
+        self.assertEqual(args, [
+            "-device", "piix3-usb-uhci,id=tuna-ccid-uhci",
+            "-device", "usb-ccid,bus=tuna-ccid-uhci.0",
+            "-device", "ccid-card-emulated,backend=certificates,db=sql:/tmp/db,cert1=a,cert2=b,cert3=c",
+        ])
+
+
 class Drive(unittest.TestCase):
     class FakeQmp:
         def __init__(self, drive):
@@ -579,8 +592,7 @@ class ContainerfileAndLaneContract(unittest.TestCase):
     def test_lane_wires_smartcard_unlock_profile_and_qemuccid(self):
         lane = (ROOT / "scripts/tuna-vm-lane").read_text()
         self.assertIn("smartcard-unlock", lane)
-        self.assertIn("usb-ccid", lane)
-        self.assertIn("ccid-card-emulated", lane)
+        self.assertIn("qemu_card_args(smartcard)", lane)
         self.assertIn("vm_lock_smartcard_unlock", lane)
         # V-LOCK-SMARTCARD-UNCONFIGURED stays intact in lifecycle until CI confirms unlock.
         unconfigured = (ROOT / "scripts/lib/vm_lock_smartcard.py").read_text()

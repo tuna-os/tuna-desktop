@@ -9,6 +9,8 @@ bounds in its own frame; the scroll pane and the hidden tray under it,
 centred together in the popup the compositor placed, pin them to the
 screen (tuna-high-contrast-check.py). NAME "Hidden tray" is a point in
 the tray, which opens under the scroll pane once a toggle is held.
+ROLE "button" and "push button" are one role: at-spi versions differ in
+which they report for a plain button. "toggle button" stays distinct.
 """
 import importlib.util
 import json
@@ -23,6 +25,9 @@ spec.loader.exec_module(high_contrast)
 
 # style.css `.qs-tray`: margin-top 12, padding 6 12 12, border 1, min-height 48.
 TRAY_MARGIN, TRAY_BOTTOM, TRAY_HEIGHT = 12, 13, 48
+
+
+PLAIN_BUTTON = ("button", "push button")
 
 
 def with_tray(nodes):
@@ -55,9 +60,10 @@ def main(argv):
         print(f"{x + pw // 2 + dx} {y + 1 + TRAY_MARGIN + TRAY_HEIGHT // 2 + dy}")
         return 0
     nodes = with_tray(nodes)
+    roles = PLAIN_BUTTON if role in PLAIN_BUTTON else (role,)
     try:
         found = [n["bounds"] for n in nodes
-                 if n.get("name") == name and n.get("role") == role and n.get("showing")
+                 if n.get("name") == name and n.get("role") in roles and n.get("showing")
                  and n.get("bounds") and n["bounds"][2] > 0 and n["bounds"][3] > 0]
         if len(found) != 1:
             raise ValueError(f"{len(found)} showing {role} nodes with bounds, not one")

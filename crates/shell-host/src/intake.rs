@@ -120,8 +120,8 @@ fn system_scope_hint(hints: &HashMap<String, zbus::OwnedVariant>) -> bool {
 /// The `resident` hint: the notification outlives its actions. GNOME reads
 /// it by JavaScript truthiness (`!!hints.resident`), so a number that is
 /// not zero counts as well as `true`.
-fn resident_hint(hints: &HashMap<String, zbus::OwnedVariant>) -> bool {
-    match hint_value(hints, "resident") {
+fn truthy_hint(hints: &HashMap<String, zbus::OwnedVariant>, key: &str) -> bool {
+    match hint_value(hints, key) {
         Some(zbus::Variant::Bool(on)) => on,
         Some(zbus::Variant::U8(n)) => n != 0,
         Some(zbus::Variant::I32(n)) => n != 0,
@@ -138,6 +138,10 @@ fn thread_hint(hints: &HashMap<String, zbus::OwnedVariant>) -> Option<Thread> {
         string_hint(hints, "category"),
         string_hint(hints, "x-tuna-thread"),
     )
+}
+
+fn resident_hint(hints: &HashMap<String, zbus::OwnedVariant>) -> bool {
+    truthy_hint(hints, "resident")
 }
 
 /// Run after a wire call changed the center (on a zbus thread).
@@ -199,6 +203,7 @@ impl Notifications {
             gtk: None,
             thread: thread_hint(&call.hints),
             resident: resident_hint(&call.hints),
+            transient: truthy_hint(&call.hints, "transient"),
             sender_pid: call.sender_pid,
         };
         drop(call.hints);
