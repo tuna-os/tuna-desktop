@@ -206,8 +206,8 @@ and the compositor keeps the keyboard over it. Put away, it comes back with a pr
 `runa/prompts` types a password of each kind on it with a finger.
 
 - A character that the layout in use has no key for, such as é with the US one, types nothing here
-- The [lock screen](lock-screen.md#what-is-on-it) draws a keyboard of its own, which edits its field
-  and sends nothing anywhere. A parent's approval on the lock screen has none
+- The [lock screen](lock-screen.md#what-is-on-it) draws a keyboard of its own, which edits its field,
+  or that of a parent's approval over it, and sends nothing anywhere
 
 ## Whose password it is
 

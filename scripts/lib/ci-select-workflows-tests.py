@@ -78,7 +78,8 @@ class Selection(unittest.TestCase):
         self.assertEqual(m.select(["crates/shell-control-schema/src/lib.rs"]),
                          ["ratchet", "coverage", "fuzz", "runa"])
         self.assertEqual(m.select(["runa/src/main.rs"]), ["ratchet", "runa"])
-        self.assertEqual(m.select(["scripts/lib/runa-parity-tests.py"]), ["ratchet", "runa"])
+        for tests in ("parity", "gpu"):
+            self.assertEqual(m.select([f"scripts/lib/runa-{tests}-tests.py"]), ["ratchet", "runa"])
         self.assertEqual(m.select(["tests/gnome-reference/overview-transitions-reference.json"]),
                          ["ratchet", "runa"])
         self.assertEqual(m.select(["docs/visual-capture-matrix.md"]), ["ratchet", "visual-capture"])
