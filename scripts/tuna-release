@@ -186,6 +186,8 @@ install -Dm0644 share/ibus/component/tuna-dictation.xml \
     "$STAGE/usr/share/ibus/component/tuna-dictation.xml"
 install -Dm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
     "$STAGE/usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
+# Its built-in speech model, fetched at a pinned commit and checked.
+scripts/tuna-dictation-model "$STAGE/usr/share/tuna-dictation/models"
 # Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
 install -Dm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml \
     "$STAGE/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"

@@ -14,9 +14,14 @@ Name:           tuna-desktop
 Version:        %{rpmver}
 Release:        1%{?dist}
 Summary:        GNOME-style Wayland desktop session in Rust (v1 beta)
-License:        GPL-3.0-or-later
+# The dictation model is Apache-2.0, its voice detector MIT.
+License:        GPL-3.0-or-later AND Apache-2.0 AND MIT
 URL:            https://github.com/tuna-os/tuna-desktop
 Source0:        %{url}/archive/v%{semver}/tuna-desktop-%{semver}.tar.gz
+# Dictation's speech model; scripts/tuna-dictation-model checks them.
+%global tinyasr https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models
+Source1:        %{tinyasr}/en-es-it-pt.tzf.gz
+Source2:        %{tinyasr}/silero_vad.onnx.gz
 # tuna-rename: keep-begin
 Provides:       roost = %{version}-%{release}
 # tuna-rename: keep-end
@@ -174,6 +179,7 @@ install -Dpm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml %{buildroot}%
 install -Dpm0755 target/release/tuna-dictation-engine %{buildroot}%{_libexecdir}/tuna-dictation-engine
 install -Dpm0644 share/ibus/component/tuna-dictation.xml %{buildroot}%{_datadir}/ibus/component/tuna-dictation.xml
 install -Dpm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml
+TUNA_DICTATION_MODEL_SRC=%{_sourcedir} scripts/tuna-dictation-model %{buildroot}%{_datadir}/tuna-dictation/models
 install -Dpm0755 packaging/marlin/tuna-geoclue-agent-policy %{buildroot}%{_libexecdir}/tuna-geoclue-agent-policy
 install -d %{buildroot}%{_datadir}/tuna-desktop/icons
 cp -a share/tuna-desktop/icons/. %{buildroot}%{_datadir}/tuna-desktop/icons/
@@ -239,6 +245,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml
 %{_datadir}/ibus/component/tuna-dictation.xml
 %{_libexecdir}/tuna-dictation-engine
+%{_datadir}/tuna-dictation/
 %{_libexecdir}/tuna-geoclue-agent-policy
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-fingerprint

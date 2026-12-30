@@ -15,6 +15,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
+use gio::prelude::*;
+
 /// Fewer than the six the compositor has (`RestartPolicy`), so that some are left for the GTK
 /// shell.
 const TRIES: u32 = 3;
@@ -63,6 +65,56 @@ impl Drop for Vital {
         );
         end();
     }
+}
+
+/// Answers `--version` and `--help`, and turns away a second shell, before anything starts.
+///
+/// Typed in a terminal of a running session, a second shell got no control socket but still went
+/// for the session's names, and the running one was restarted a minute later.
+pub fn command_line() {
+    if let Some(answer) = std::env::args().nth(1).and_then(|a| answer(&a)) {
+        // Not `println!`, which panics when the reader has gone.
+        let _ = writeln!(io::stdout(), "{answer}");
+        std::process::exit(0);
+    }
+    // The compositor gives its own shell the socket, so a restart is never turned away.
+    if std::env::var_os("TUNA_CONTROL_SOCKET").is_none() && a_shell_is_running() {
+        let _ = writeln!(io::stderr(), "runa-tuna: this session already has a shell");
+        std::process::exit(1);
+    }
+}
+
+fn answer(arg: &str) -> Option<String> {
+    match arg {
+        "--version" | "-V" => Some(concat!("runa-tuna ", env!("CARGO_PKG_VERSION")).to_owned()),
+        "--help" | "-h" => Some(
+            "Usage: runa-tuna [--version | --help]\n\n\
+             Tuna Desktop's shell. The compositor starts it; see tuna-session."
+                .to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+/// Whether someone on the session bus answers as the shell. No bus, or no answer: nobody.
+fn a_shell_is_running() -> bool {
+    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
+        return false;
+    };
+    bus.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        Some(&("org.gnome.Shell",).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        1000,
+        gio::Cancellable::NONE,
+    )
+    .ok()
+    .and_then(|reply| reply.child_value(0).get::<bool>())
+    .unwrap_or(false)
 }
 
 /// Counts this start and returns, or becomes the GTK shell.
@@ -186,6 +238,13 @@ fn find(mut folders: impl Iterator<Item = PathBuf>, this: &Path) -> Option<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asking_about_the_program_does_not_start_it() {
+        assert!(answer("--version").is_some_and(|v| v.starts_with("runa-tuna ")));
+        assert!(answer("--help").is_some_and(|v| v.starts_with("Usage:")));
+        assert!(answer("--startup-overview").is_none());
+    }
 
     #[test]
     fn only_a_locked_shell_that_stays_silent_is_stuck() {

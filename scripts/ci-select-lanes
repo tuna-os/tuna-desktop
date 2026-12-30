@@ -255,7 +255,8 @@ CODE_OWNED = [
     # Direct scanout (#1045): only D-DIRECT-SCANOUT and
     # D-SCANOUT-TRANCHE on vkms read it back.
     ("crates/compositor/src/drm/direct_scanout.rs", ["drm-smoke"]),
-    # KMS overlay planes (#3503, ADR 0031): D-OVERLAY-PLANES-STATE on vkms.
+    # KMS overlay planes (#3503, ADR 0031): D-OVERLAY-PLANES-STATE and
+    # D-OVERLAY-PLANES on vkms.
     ("crates/compositor/src/drm/overlay_planes.rs", ["drm-smoke"]),
     # Tearing control (#2660): D-TEARING-CONTROL.
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
@@ -682,6 +683,13 @@ OWNED = [
     # ibus-daemon, its libibus driver and the component file it registers.
     ("scripts/tuna-dictation-proof", ["gtk-shell"]),
     ("scripts/lib/tuna-dictation-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-dictation-speech.wav", ["gtk-shell"]),
+    # The built-in recogniser's model: the proof fetches it, the packages
+    # install it.
+    ("scripts/tuna-dictation-model", ["gtk-shell", "journey", "aur-package",
+                                      "fedora-package", *PACKAGE_CONSUMERS]),
+    ("share/tuna-dictation/*", ["gtk-shell", "journey", "aur-package",
+                                "fedora-package", *PACKAGE_CONSUMERS]),
     ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
