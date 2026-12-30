@@ -196,13 +196,8 @@ pub fn map_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
         columns,
         (l.view.0 as f32, l.view.1 as f32),
     );
-    // In a page: what leaves it fades out. With animations off both end at once, and so must what
-    // is in it: Rune fades that in by itself.
-    let pill = shell::fading(pill);
-    el().w_full().h_full().child(match shell::look().still {
-        true => pill.mount_whole(),
-        false => pill,
-    })
+    // In a page: what leaves it fades out.
+    el().w_full().h_full().child(shell::fading(pill))
 }
 
 #[cfg(test)]
@@ -359,7 +354,7 @@ mod tests {
     fn moves(ui: &mut Surface<Popup>, shown: bool) -> u32 {
         ui.runtime.update(|p, tx| {
             p.shown = shown;
-            tx.animated();
+            crate::surfaces::change(tx);
         });
         ui.runtime.frame(0.0);
         let mut frames = 0;
@@ -395,13 +390,13 @@ mod tests {
             moves(&mut ui, true);
             ui.runtime.update(|p, tx| {
                 p.shown = false;
-                tx.animated();
+                crate::surfaces::change(tx);
             });
             ui.runtime.frame(0.0);
             ui.runtime.frame(1.0 / 60.0);
             ui.runtime.update(|p, tx| {
                 p.shown = true;
-                tx.animated();
+                crate::surfaces::change(tx);
             });
             ui.settle();
             assert!(ui.runtime.find("strip-map").is_some());

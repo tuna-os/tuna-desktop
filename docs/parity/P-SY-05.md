@@ -111,6 +111,8 @@
 - proof:V-PORTAL52-SCREENCAST
 - proof:V-PORTAL-INTERACTIVE
 - proof:V-PORTAL-PICK-COLOR
+- proof:V-PORTAL-WINDOW-CAST
+- cargo:a_window_cast_stops_when_its_window_closes
 - cargo:pick_color_opens_only_the_supervised_shells_picker_for_admitted_callers
 - cargo:a_click_finds_the_pictures_own_pixel_at_any_scale
 - cargo:the_color_is_the_pictures_untouched_pixel
@@ -164,6 +166,7 @@ on the source-built Marlin image only, V-CAPTURE-SCREENSHOT-MULTI checks Window 
 on the source-built Marlin image only, V-CAPTURE-SCREENSHOT-POINTER checks Selection mode's Show Pointer toggle (`P` on then back off) over a two-colour window with the pointer in its left half before the UI opens, which has not yet passed on a VM;
 on the source-built Marlin image only, V-CAPTURE-SCREENCAST checks the Record Screen UI's `V` toggle and a real dragged Selection recording through org.gnome.Shell.Screencast into VP8/WebM, stopped by the red panel indicator, whose decoded frame count, scaled area size and two window halves must be right, which has not yet passed on a VM;
 the source-built Marlin image lane also has V-CAPTURE-PICK-COLOR for an ordinary app's PickColor request (a real click returns the screen's color there, Escape and a lock return none, a locked session shows no picker, no picture is left behind), which passed in CI run 51920681093 (commit `e5d08ba8f`; the run failed as a whole on other gates);
+a window cast ends when its window closes, as in Mutter: the portal closes the caller's session and the PipeWire node goes (V-PORTAL-WINDOW-CAST, in the portal-security lane's container);
 on the source-built Marlin image only, V-CAPTURE-CAST-PIXELS checks that a granted window cast's decoded PipeWire frame has the window's size and colour, which has not yet passed on a VM;
 on the source-built Marlin image only, V-CAPTURE-LOCK checks that locking the session ends a window screen cast that was already granted, and that it stays ended after unlocking (#776);
 on the source-built Marlin image only, V-REMOTE-LOCK checks that locking the session ends a granted RemoteDesktop session's keyboard and pointer (two sessions, since the portal refuses `Notify*` on a session that uses EIS: the portal refuses the first one's `Notify*`, and the second one's EIS connection is disconnected and hung up), and that they stay ended after unlocking (#776)

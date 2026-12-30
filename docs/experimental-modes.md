@@ -545,6 +545,9 @@ for every output, by name.
   `G-MOSAIC-NEW-WORKSPACE`, `G-MOSAIC-OFF` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.
+  It also opens a stand-in for Quickcast's webcam bubble, an overlay window
+  (`org.tuna.shell.scratch overlay-windows`), in Mosaic and in scroll mode, and
+  records `G-OVERLAY-MOSAIC`, `G-OVERLAY-SCROLL` and `G-OVERLAY-SETTING`.
   The script's header docstring explains every gate, `G-MOSAIC-STASH` and
   `G-MOSAIC-FREEZE` included.
 

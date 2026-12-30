@@ -121,7 +121,7 @@
 #   G-SHELL-STABLE (needs pam_wrapper).
 #   --extensions-only runs desktop readiness, G-EXTENSIONS and the
 #   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR,
-#   G-TAILSCALE-FILES) alone.
+#   G-TAILSCALE-FILES, G-TAILSCALE-SEARCH) alone.
 #   --extension-broker-only runs desktop readiness, G-EXTENSION-BROKER-SHELL
 #   (TUNA_EXTENSION_BROKER=1: extensions survive the shell being killed,
 #   #1902; scripts/lib/tuna-extension-broker-proof.sh) and G-SHELL-STABLE
@@ -248,6 +248,8 @@
 #                   frame-clock sample on its out-cubic, the page dots
 #                   following) and the arrows fade over 200 ms; with
 #                   animations off, both jump
+#   G-GRID-PAGE-REDUCED page and dots jump both ways with Reduced Motion,
+#                   but page arrows still fade over 200 ms
 #   G-SEARCH-PROVIDER  typing lists a D-Bus search provider's result (#57)
 #   G-SEARCH-PROVIDER-RELOAD  the providers follow their settings without
 #                      a restart: switched off in
@@ -1050,6 +1052,9 @@
 #               while connected, beside the user's own, gone once
 #               Tailscale is off and once the extension is disabled
 #               (#1907)
+#   G-TAILSCALE-SEARCH the same extension lists the stand-in's device in
+#               the overview for `ts homes`, not for `homes`, and no
+#               longer once Tailscale is off (P-EX-19)
 #   G-TAILSCALE-DROP the same extension saves a file waiting in
 #               Taildrop's inbox to Downloads under a free name, deletes
 #               it from the inbox and posts a notification with a Show in
@@ -5741,11 +5746,42 @@ tailscale_gate() {
         ts_fail "could not close the Taildrop banner" G-TAILSCALE-DROP
     ts_wait hidden "Received Trip Itinerary (1).pdf" ||
         ts_fail "the Taildrop banner did not close" G-TAILSCALE-DROP
+    # Device search: only behind `ts `.
+    ts_search() {
+        xdotool key Super_L
+        cstate '.overview_open' "Tailscale search overview" || ts_fail "the overview did not open" G-TAILSCALE-SEARCH
+        sleep 1
+        xdotool type --delay 40 "$1"
+    }
+    # The first Escape clears the search, the next closes the overview.
+    ts_search_close() {
+        xdotool key Escape
+        cstate '.overview_open | not' "Tailscale search closed" 3 && return 0
+        xdotool key Escape
+        cstate '.overview_open | not' "Tailscale search closed" ||
+            ts_fail "the overview did not close" G-TAILSCALE-SEARCH
+    }
+    ts_unlisted() {
+        sleep 2
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 >/dev/null 2>&1 ||
+            ts_fail "accessibility dump failed" G-TAILSCALE-SEARCH
+        hidden "$TS_DUMP" "homeserver" || ts_fail "$1" G-TAILSCALE-SEARCH
+    }
+    ts_search "homes"
+    ts_unlisted "a search without the prefix listed a device"
+    ts_search_close
+    ts_search "ts homes"
+    ts_wait showing "homeserver" || ts_fail "ts homes did not list homeserver" G-TAILSCALE-SEARCH
+    scrot "$ARTIFACTS/03j-tailscale-search.png" >/dev/null
+    ts_search_close
     # Turned off: both icons leave the top bar.
     jq '.WantRunning = false' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed once Tailscale was off"
     hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "the exit-node icon stayed once Tailscale was off"
     ts_bookmark no || ts_fail "the Tailnet bookmark stayed once Tailscale was off" G-TAILSCALE-FILES
+    ts_search "ts homes"
+    ts_unlisted "a device was listed while Tailscale was off"
+    ts_search_close
     # Back on, then the extension disabled: the icon goes with it.
     jq '.WantRunning = true' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait showing "Tailscale" || ts_fail "the Tailscale icon did not come back once Tailscale was on"
@@ -5761,6 +5797,7 @@ tailscale_gate() {
     rm -f "$TS_BOOKMARKS"
     rm -rf "$TS_MANIFEST" "$TS_ICONS"
     pass G-TAILSCALE-FILES "the Tailscale extension keeps a Tailnet Taildrive bookmark for Nautilus beside the user's own while connected, and removes it once Tailscale is off and once the extension is disabled"
+    pass G-TAILSCALE-SEARCH "ts and part of a name lists the tailnet's device in the overview; the name alone does not, nor does either while Tailscale is off"
     pass G-TAILSCALE-DROP "the Tailscale extension saves a file waiting in Taildrop's inbox to Downloads under a free name, deletes it from the inbox, leaves no .part file and posts a notification with a Show in Files button"
     pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
 }
@@ -6537,7 +6574,8 @@ motion_policy() {
     Off) want=off ;;
     FadesOnly) want='fade-only' ;;
     esac
-    cstate ".motion_policy == \"$want\"" "motion policy $want" || fail G-FOLDER-ZOOM "motion policy $want never arrived"
+    cstate ".motion_policy == \"$want\"" "motion policy $want" ||
+        fail "${2:-G-FOLDER-ZOOM}" "motion policy $want never arrived"
 }
 # The app grid's animations trace their start and settle
 # (TUNA_GRID_TRACE): log_mark, then log_wait for a line after it.

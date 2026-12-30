@@ -1008,6 +1008,64 @@ fn actual_lock_command_cancels_pending_accelerators_before_broadcast() {
     );
 }
 
+/// The shell forgets its old grabs when new ones are acknowledged, so a key
+/// pressed under the old ones has to reach it before that answer, once.
+#[test]
+fn a_press_under_the_old_grabs_is_sent_before_new_ones_are_acknowledged() {
+    use tuna_shell_control::MODE_NORMAL;
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    for (id, kind) in [
+        (24, CommandKind::SetAcceleratorGrabs { grabs: vec![] }),
+        (
+            25,
+            CommandKind::SetAccelerators {
+                accelerators: vec![],
+            },
+        ),
+    ] {
+        // The key and the command arrive in the same round.
+        hub.queue_accelerator(13, 5000, MODE_NORMAL);
+        hub.queue_accelerator_deactivated(13, 5001, MODE_NORMAL);
+        client_write(&mut client, &Message::Command { id, kind });
+        hub.poll(&mut model);
+        assert_eq!(
+            client_read(&mut client),
+            Message::AcceleratorActivated {
+                action: 13,
+                time: 5000,
+                mode: MODE_NORMAL,
+            }
+        );
+        assert_eq!(
+            client_read(&mut client),
+            Message::AcceleratorDeactivated {
+                action: 13,
+                time: 5001,
+                mode: MODE_NORMAL,
+            }
+        );
+        assert_eq!(
+            client_read(&mut client),
+            Message::CommandResult {
+                id,
+                status: CommandStatus::Applied,
+            }
+        );
+        client.set_nonblocking(true).unwrap();
+        assert_eq!(
+            client.read_exact(&mut [0u8; 4]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        client.set_nonblocking(false).unwrap();
+    }
+}
+
 #[test]
 fn accelerator_release_and_typed_grabs_require_minor38() {
     use tuna_shell_control::MODE_NORMAL;
