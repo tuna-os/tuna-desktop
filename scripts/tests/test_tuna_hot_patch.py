@@ -163,13 +163,23 @@ class TunaHotPatchTests(unittest.TestCase):
         self.assertNotIn("tuna-compositor", cargo_calls[0])
 
         install_targets = [args[-1] for name, args in calls if name == "install"]
-        self.assertEqual(install_targets, ["/usr/bin/tuna-shell-gtk", "/usr/bin/tuna-extensions"])
+        self.assertEqual(install_targets, ["/usr/bin/tuna-shell-gtk"])
         self.assertFalse(any(name == "glib-compile-schemas" for name, _ in calls))
         pkill_calls = [args for name, args in calls if name == "pkill"]
         self.assertEqual(pkill_calls, [["-u", self.current_user(), "-x", "tuna-shell-gtk"]])
         self.assertIn("five shell restarts", result.stdout)
         self.assertIn("nested session", result.stdout)
         self.assertNotIn("logout/re-login is required", result.stdout)
+
+    def test_extensions_only_installs_the_window_without_a_shell(self):
+        result, calls = self.run_hot_patch("extensions", usr_ro=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cargo_calls = [args for name, args in calls if name == "cargo" and args[0] == "build"]
+        self.assertEqual(len(cargo_calls), 1)
+        self.assertIn("tuna-extensions-app", cargo_calls[0])
+        self.assertNotIn("tuna-shell-gtk", cargo_calls[0])
+        self.assertEqual([args[-1] for name, args in calls if name == "install"], ["/usr/bin/tuna-extensions"])
+        self.assertNotIn("pkill", [name for name, _ in calls])
 
     def test_schemas_only_skips_cargo_and_pkill(self):
         result, calls = self.run_hot_patch("schemas", usr_ro=False)
@@ -209,7 +219,7 @@ class TunaHotPatchTests(unittest.TestCase):
         self.assertEqual(mutating_calls(dry_calls), [])
         self.assertIn(f"[dry-run] pkill -u {self.current_user()} -x runa-tuna", dry_result.stdout)
 
-    BINARY_COMPONENTS = ("compositor", "shell-gtk", "runa-tuna")
+    BINARY_COMPONENTS = ("compositor", "shell-gtk", "runa-tuna", "extensions")
 
     def assert_target_dirs(self, root_dir, runa_dir, extra_env):
         result, calls = self.run_hot_patch(*self.BINARY_COMPONENTS, extra_env=extra_env)
@@ -260,7 +270,7 @@ class TunaHotPatchTests(unittest.TestCase):
                 self.assert_target_dirs(str(ROOT / "target"), str(ROOT / "runa" / "target"), env)
 
     def test_component_flag_comma_separated_and_unknown_rejected(self):
-        result, calls = self.run_hot_patch("--component", "shell-gtk,schemas", usr_ro=False)
+        result, calls = self.run_hot_patch("--component", "shell-gtk,extensions,schemas", usr_ro=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         install_targets = [args[-1] for name, args in calls if name == "install"]
         self.assertIn("/usr/bin/tuna-shell-gtk", install_targets)
@@ -353,7 +363,7 @@ class TunaHotPatchTests(unittest.TestCase):
             usr_dir = empty_root / "usr"
             buf = []
             with mock.patch("builtins.print", side_effect=lambda *a, **kw: buf.append(" ".join(str(x) for x in a))):
-                hot_patch.install_components(["shell-gtk"], empty_root, usr_dir, release=False, use_sudo=False, dry_run=True)
+                hot_patch.install_components(["shell-gtk", "extensions"], empty_root, usr_dir, release=False, use_sudo=False, dry_run=True)
             out = "\n".join(buf)
             self.assertIn(str(usr_dir / "bin" / "tuna-shell-gtk"), out)
             self.assertIn(str(usr_dir / "bin" / "tuna-extensions"), out)

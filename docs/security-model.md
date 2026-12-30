@@ -459,7 +459,7 @@ there is no general search access for extensions:
 Evidence: unit tests in `crates/extension/src/manifest.rs`,
 `crates/extension/src/broker/tests.rs`, `crates/extension/src/link.rs`,
 `crates/shell-gtk/src/extensions/remote.rs` and
-`crates/shell-gtk/src/extensions_app.rs`, and proofs `G-EXTENSION-SEARCH`
+`crates/extensions-app/src/main.rs`, and proofs `G-EXTENSION-SEARCH`
 and `G-EXTENSION-BROKER-SHELL`.
 
 ### Native CI reference observer (not product authority)

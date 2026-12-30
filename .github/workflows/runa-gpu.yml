@@ -56,7 +56,7 @@ jobs:
       - if: matrix.shell == 'gtk'
         run: |
           cargo build --release --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host
-          cargo build --release --locked -p tuna-extension -p tuna-extension-ports -p tuna-dictation --bins
+          cargo build --release --locked -p tuna-extension -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation --bins
           cargo build --release --locked -p tuna-compositor --example shortcut-inhibit-client
           cargo build --release --locked -p tuna-portal-accounts
           mkdir -p bin/examples
