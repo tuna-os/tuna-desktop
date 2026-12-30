@@ -2931,7 +2931,7 @@ if showing "$ARTIFACTS/a11y-list.json" "No Notifications"; then
 fi
 pass G-NOTIFY-LIST "the calendar lists the notification"
 
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cleared.json" 20 --press "Clear" ||
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cleared.json" 20 --press "Clear all notifications" ||
     notify_fail G-NOTIFY-CLEAR "could not press Clear"
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cleared.json" 20 ||
@@ -2995,7 +2995,7 @@ with_menu="$(title_count "$ARTIFACTS/a11y-banner-blocked.json")"
 [ "$with_menu" = "$banner_alone" ] ||
     notify_fail G-NOTIFY-BLOCKED "the banner stays drawn over the open date menu ($with_menu showing, $banner_alone from the banner alone)"
 pass G-NOTIFY-BLOCKED "the banner hides while the date menu is open; the notification shows only in its list"
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-blocked-cleared.json" 20 --press "Clear" ||
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-blocked-cleared.json" 20 --press "Clear all notifications" ||
     notify_fail G-NOTIFY-BLOCKED "could not press Clear"
 sleep 1
 
@@ -3006,7 +3006,7 @@ sleep 1
 # Once another banner replaces them, the next tool to connect must find the
 # same shell: GTK aborted it on the link's stale label (#2385). Full CI runs on
 # main failed first at G-NOTIFY-DND's press and then, once G-NOTIFY-IMAGE ran
-# before it, at that gate's "Clear", because the next tool to connect aborts
+# before it, at that gate's "Clear all notifications", because the next tool to connect aborts
 # the shell.
 link_shell="$(a11y_shell_pid)" || notify_fail G-NOTIFY-LINK-A11Y "expected exactly one owned shell"
 notify "Proof After Link" "Replaces the banner with a link" || notify_fail G-NOTIFY-LINK-A11Y "Notify call failed"
@@ -3020,7 +3020,7 @@ done
     notify_fail G-NOTIFY-LINK-A11Y "the shell exited when an assistive tool connected after a notification with a link"
 showing "$ARTIFACTS/a11y-after-link.json" "Proof After Link" ||
     notify_fail G-NOTIFY-LINK-A11Y "the date menu does not list the next notification"
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-after-link-cleared.json" 20 --press "Clear" ||
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-after-link-cleared.json" 20 --press "Clear all notifications" ||
     notify_fail G-NOTIFY-LINK-A11Y "could not press Clear"
 pass G-NOTIFY-LINK-A11Y "assistive tools connect to the same shell after a notification with a link is gone"
 xdotool key Escape
@@ -3052,7 +3052,7 @@ image_drawn() {
     [ "$drawn" -ge 2000 ] || notify_fail G-NOTIFY-IMAGE "$3 draws $drawn px of the picture, not its 48x48"
 }
 clear_image_list() {
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-image-cleared.json" 20 --press "Clear" ||
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-image-cleared.json" 20 --press "Clear all notifications" ||
         notify_fail G-NOTIFY-IMAGE "could not press Clear"
     sleep 1
     xdotool key Escape
@@ -3141,7 +3141,7 @@ if showing "$ARTIFACTS/a11y-reply-sent.json" "Proof Reply"; then
     notify_fail G-NOTIFY-REPLY "the banner stays after its reply was sent"
 fi
 open_calendar
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-cleared.json" 20 --press "Clear" ||
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-cleared.json" 20 --press "Clear all notifications" ||
     notify_fail G-NOTIFY-REPLY "could not press Clear"
 sleep 1
 xdotool key Escape
@@ -3195,7 +3195,7 @@ for name in "Quiet Two" "Quiet Note" "Collapse"; do
         notify_fail G-NOTIFY-GROUP "the expanded group does not show \"$name\""
 done
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-group-cleared.json" 20 \
-    --press "Clear" || notify_fail G-NOTIFY-GROUP "could not press Clear"
+    --press "Clear all notifications" || notify_fail G-NOTIFY-GROUP "could not press Clear"
 showing "$ARTIFACTS/a11y-group-cleared.json" "No Notifications" ||
     notify_fail G-NOTIFY-GROUP "Clear did not empty the grouped list"
 pass G-NOTIFY-GROUP "an app's notifications group, collapsed, and expand on press"
@@ -3258,7 +3258,7 @@ if showing "$ARTIFACTS/a11y-thread-open.json" "Other Thread"; then
     notify_fail G-NOTIFY-THREAD "expanding the conversation expanded the app's group"
 fi
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread-cleared.json" 20 \
-    --press "Clear" || notify_fail G-NOTIFY-THREAD "could not press Clear"
+    --press "Clear all notifications" || notify_fail G-NOTIFY-THREAD "could not press Clear"
 showing "$ARTIFACTS/a11y-thread-cleared.json" "No Notifications" ||
     notify_fail G-NOTIFY-THREAD "Clear did not empty the list"
 pass G-NOTIFY-THREAD "a conversation groups apart from its app's others, with its count, and expands on press"
@@ -3334,7 +3334,7 @@ done
 pass G-NOTIFY-POLICY "first notify registers the app; disabling it hides its banners and list entries, re-enabling brings them back"
 # Leave the list empty and the settings as found for the next gates.
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-policy-cleared.json" 20 \
-    --press "Clear" || notify_fail G-NOTIFY-POLICY "could not press Clear"
+    --press "Clear all notifications" || notify_fail G-NOTIFY-POLICY "could not press Clear"
 showing "$ARTIFACTS/a11y-policy-cleared.json" "No Notifications" ||
     notify_fail G-NOTIFY-POLICY "Clear did not empty the policy list"
 xdotool key Escape
@@ -3400,7 +3400,7 @@ showing "$ARTIFACTS/a11y-dnd-external-banner.json" "External Banner" ||
 xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
 sleep 3.5
 open_calendar
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd-external-cleared.json" 20 --press "Clear" ||
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd-external-cleared.json" 20 --press "Clear all notifications" ||
     fail G-SETTINGS-NOTIFICATIONS "could not clear external proof notifications"
 xdotool key Escape
 tuna_gsettings_set org.gnome.desktop.notifications show-banners false
