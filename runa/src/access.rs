@@ -15,6 +15,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
@@ -34,11 +35,6 @@ const XML: &str = r#"<node><interface name="org.freedesktop.impl.portal.Access">
     <arg type="u" direction="out"/><arg type="a{sv}" direction="out"/>
   </method>
 </interface></node>"#;
-/// At each question's handle, while it is open.
-const REQUEST_XML: &str = r#"<node><interface name="org.freedesktop.impl.portal.Request">
-  <method name="Close"/>
-</interface></node>"#;
-
 pub const ALLOWED: u32 = 0;
 pub const DENIED: u32 = 1;
 
@@ -313,7 +309,10 @@ impl Access {
 
 /// Whether `sender` is the portal: whatever owns its name. A sandboxed app can't own it, and the
 /// answer goes to nobody but the one who asked.
-async fn may_ask(bus: &gio::DBusConnection, sender: &str) -> bool {
+async fn may_ask(bus: &gio::DBusConnection, sender: Option<&str>) -> bool {
+    let Some(sender) = sender else {
+        return false;
+    };
     let owner = bus
         .call_future(
             Some("org.freedesktop.DBus"),
@@ -337,16 +336,97 @@ fn question(params: &glib::Variant) -> Option<Question> {
     Question::new(text(1)?, text(3)?, text(4)?, text(5)?)
 }
 
-/// Answers the call, and takes its request object away.
+/// A call that is open, known from the moment it arrives.
+struct Call {
+    /// Of the message that made it.
+    serial: u32,
+    /// The number of its question, once asked.
+    id: Option<u64>,
+    closed: bool,
+}
+
+/// By who made the call and at which handle, so that nobody can take or close another's.
+type CallKey = (Option<String>, String);
+
+#[derive(Clone, Default)]
+struct Calls(Arc<Mutex<HashMap<CallKey, Call>>>);
+
+impl Calls {
+    fn lock(&self) -> MutexGuard<'_, HashMap<CallKey, Call>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn forget(&self, key: &CallKey, serial: u32) {
+        let mut calls = self.lock();
+        if calls.get(key).is_some_and(|call| call.serial == serial) {
+            calls.remove(key);
+        }
+    }
+
+    /// Records each call and takes its `org.freedesktop.impl.portal.Request.Close` as the messages
+    /// arrive, on GDBus's own thread. An object exported by the call's handler would come too late
+    /// for a `Close` sent right after the call: GDBus would answer that there is none. `closed`
+    /// gets the numbers of the questions to take away.
+    fn watch(&self, bus: &gio::DBusConnection, closed: async_channel::Sender<u64>) {
+        let calls = self.clone();
+        bus.add_filter(move |bus, message, incoming| {
+            let pass = Some(message.clone());
+            if !incoming || message.message_type() != gio::DBusMessageType::MethodCall {
+                return pass;
+            }
+            let (Some(path), Some(member)) = (message.path(), message.member()) else {
+                return pass;
+            };
+            let interface = message.interface();
+            let is = |name: &str| interface.as_deref().is_none_or(|i| i == name);
+            let sender = message.sender().map(String::from);
+            if path == OBJECT_PATH
+                && member == "AccessDialog"
+                && is("org.freedesktop.impl.portal.Access")
+            {
+                // Only what GDBus will hand to the handler, which forgets it.
+                let handle = message
+                    .body()
+                    .filter(|body| body.type_().as_str() == "(osssssa{sv})")
+                    .and_then(|body| body.child_value(0).str().map(str::to_owned));
+                if let Some(handle) = handle {
+                    let call = Call {
+                        serial: message.serial(),
+                        id: None,
+                        closed: false,
+                    };
+                    calls.lock().entry((sender, handle)).or_insert(call);
+                }
+                return pass;
+            }
+            if member != "Close" || !is("org.freedesktop.impl.portal.Request") {
+                return pass;
+            }
+            match calls.lock().get_mut(&(sender, path.into())) {
+                Some(call) => {
+                    call.closed = true;
+                    if let Some(id) = call.id {
+                        let _ = closed.try_send(id);
+                    }
+                }
+                None => return pass,
+            }
+            let reply = message.new_method_reply();
+            let _ = bus.send_message(&reply, gio::DBusSendMessageFlags::NONE);
+            None
+        });
+    }
+}
+
+/// Answers the call, and forgets it.
 fn respond(
     invocation: gio::DBusMethodInvocation,
-    bus: gio::DBusConnection,
-    request: Option<gio::RegistrationId>,
+    calls: Calls,
+    key: CallKey,
+    serial: u32,
 ) -> Reply {
     Box::new(move |response| {
-        if let Some(request) = request {
-            let _ = bus.unregister_object(request);
-        }
+        calls.forget(&key, serial);
         let Some(response) = response else {
             let name = "org.freedesktop.DBus.Error.Failed";
             return invocation.return_dbus_error(name, "the question ended without an answer");
@@ -362,82 +442,75 @@ fn turn_away(invocation: gio::DBusMethodInvocation) {
     invocation.return_dbus_error(name, "only Tuna's portal may ask");
 }
 
-/// Exports the request object at `handle`; its `Close` ends the question numbered `id`.
-fn export_request(
-    access: &Rc<Access>,
-    bus: &gio::DBusConnection,
-    handle: &str,
-    id: Rc<Cell<Option<u64>>>,
-) -> Option<gio::RegistrationId> {
-    let interface = gio::DBusNodeInfo::for_xml(REQUEST_XML)
-        .ok()?
-        .lookup_interface("org.freedesktop.impl.portal.Request")?;
-    let weak = Rc::downgrade(access);
-    bus.register_object(handle, &interface)
-        .method_call(move |bus, sender, _, _, _, _, invocation| {
-            let (weak, sender, id) = (weak.clone(), sender.map(str::to_owned), id.clone());
-            glib::spawn_future_local(async move {
-                let allowed = match &sender {
-                    Some(sender) => may_ask(&bus, sender).await,
-                    None => false,
-                };
-                if !allowed {
-                    return turn_away(invocation);
-                }
-                if let (Some(access), Some(id)) = (weak.upgrade(), id.get()) {
-                    access.close(id);
-                }
-                invocation.return_value(None);
-            });
-        })
-        .build()
-        .ok()
-}
-
-/// Serves `access` on `bus` and takes its name.
-pub fn serve(access: &Rc<Access>, bus: &gio::DBusConnection) {
+/// Exports the dialog on `bus`, for the callers `may_ask` lets through.
+fn export<F>(access: &Rc<Access>, bus: &gio::DBusConnection, may_ask: F) -> Result<(), glib::Error>
+where
+    F: AsyncFn(&gio::DBusConnection, Option<&str>) -> bool + 'static,
+{
+    let may_ask = Rc::new(may_ask);
     let interface = gio::DBusNodeInfo::for_xml(XML)
         .ok()
         .and_then(|node| node.lookup_interface("org.freedesktop.impl.portal.Access"));
     let Some(interface) = interface else {
-        return;
+        return Ok(());
     };
+    let calls = Calls::default();
+    let open = calls.clone();
     let weak = Rc::downgrade(access);
-    let registered = bus
-        .register_object(OBJECT_PATH, &interface)
+    bus.register_object(OBJECT_PATH, &interface)
         .method_call(move |bus, sender, _, _, _, params, invocation| {
             let (weak, sender) = (weak.clone(), sender.map(str::to_owned));
-            // Exported before anything is awaited, so that a `Close` sent right after the call
-            // finds it. The bus answers in order, so the question is asked by then.
-            let id = Rc::new(Cell::new(None));
+            let (calls, may_ask) = (open.clone(), may_ask.clone());
+            let serial = invocation.message().serial();
             let handle = params.try_child_value(0);
             let handle = handle.as_ref().and_then(|handle| handle.str());
-            let request = weak
-                .upgrade()
-                .zip(handle)
-                .and_then(|(access, handle)| export_request(&access, &bus, handle, id.clone()));
+            let key = (sender.clone(), handle.unwrap_or_default().to_owned());
             glib::spawn_future_local(async move {
-                let allowed = match &sender {
-                    Some(sender) => may_ask(&bus, sender).await,
-                    None => false,
-                };
+                let allowed = may_ask(&bus, sender.as_deref()).await;
                 let Some(access) = weak.upgrade().filter(|_| allowed) else {
-                    if let Some(request) = request {
-                        let _ = bus.unregister_object(request);
-                    }
+                    calls.forget(&key, serial);
                     return turn_away(invocation);
                 };
-                let exported = request.is_some();
-                let reply = respond(invocation, bus, request);
-                // A handle in use has its question already.
-                match question(&params).filter(|_| exported) {
-                    Some(question) => id.set(access.ask(question, reply)),
-                    None => reply(None),
+                // A second call at an open handle has no record of its own.
+                let open = calls
+                    .lock()
+                    .get(&key)
+                    .filter(|c| c.serial == serial)
+                    .map(|c| c.closed);
+                let reply = respond(invocation, calls.clone(), key.clone(), serial);
+                let Some(question) = question(&params).filter(|_| open == Some(false)) else {
+                    return reply(None);
+                };
+                let Some(id) = access.ask(question, reply) else {
+                    return;
+                };
+                let closed = calls.lock().get_mut(&key).map(|call| {
+                    call.id = Some(id);
+                    call.closed
+                });
+                // A `Close` that arrived while it was being asked.
+                if closed == Some(true) {
+                    access.close(id);
                 }
             });
         })
-        .build();
-    if let Err(e) = registered {
+        .build()?;
+    let (closed, closes) = async_channel::unbounded();
+    calls.watch(bus, closed);
+    let weak = Rc::downgrade(access);
+    glib::spawn_future_local(async move {
+        while let Ok(id) = closes.recv().await {
+            if let Some(access) = weak.upgrade() {
+                access.close(id);
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Serves `access` on `bus` and takes its name.
+pub fn serve(access: &Rc<Access>, bus: &gio::DBusConnection) {
+    if let Err(e) = export(access, bus, may_ask) {
         eprintln!("runa-tuna: the portals' dialog: {e}");
         return;
     }
@@ -749,6 +822,113 @@ mod tests {
             .map(|s| s.0.clone())
             .collect();
         assert_eq!(shown, ["Question 1"], "the second ended in the queue");
+    }
+
+    /// Two ends of one D-Bus connection, without a bus.
+    fn peers() -> (gio::DBusConnection, gio::DBusConnection) {
+        fn end(
+            socket: std::os::unix::net::UnixStream,
+            guid: Option<&str>,
+            flags: gio::DBusConnectionFlags,
+        ) -> gio::DBusConnection {
+            let socket = gio::Socket::from_fd(socket.into()).unwrap();
+            let stream = socket.connection_factory_create_connection();
+            gio::DBusConnection::new_sync(&stream, guid, flags, None, gio::Cancellable::NONE)
+                .unwrap()
+        }
+        let (server, client) = std::os::unix::net::UnixStream::pair().unwrap();
+        let client = std::thread::spawn(move || {
+            end(
+                client,
+                None,
+                gio::DBusConnectionFlags::AUTHENTICATION_CLIENT,
+            )
+        });
+        let guid = gio::dbus_generate_guid();
+        let flags = gio::DBusConnectionFlags::AUTHENTICATION_SERVER;
+        let server = end(server, Some(&guid), flags);
+        (server, client.join().unwrap())
+    }
+
+    type Ends = Log<(&'static str, Option<String>)>;
+
+    /// Calls without waiting; how the call ended goes to `ends`, under `name`.
+    fn call(
+        client: &gio::DBusConnection,
+        name: &'static str,
+        path: &str,
+        method: (&str, &str),
+        args: Option<glib::Variant>,
+        ends: &Ends,
+    ) {
+        let ends = ends.clone();
+        client.call(
+            None,
+            path,
+            method.0,
+            method.1,
+            args.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            gio::Cancellable::NONE,
+            move |result| {
+                let error = result.err().and_then(|e| gio::DBusError::remote_error(&e));
+                ends.borrow_mut().push((name, error.map(Into::into)));
+            },
+        );
+    }
+
+    fn call_dialog(client: &gio::DBusConnection, handle: &str, ends: &Ends) {
+        let handle = glib::variant::ObjectPath::try_from(handle).unwrap();
+        let options = std::collections::HashMap::<String, glib::Variant>::new();
+        let args = (handle, "a.b", "", "Question", "", "Body", options).to_variant();
+        let method = ("org.freedesktop.impl.portal.Access", "AccessDialog");
+        call(client, "dialog", OBJECT_PATH, method, Some(args), ends);
+    }
+
+    fn call_close(client: &gio::DBusConnection, handle: &str, ends: &Ends) {
+        let method = ("org.freedesktop.impl.portal.Request", "Close");
+        call(client, "close", handle, method, None, ends);
+    }
+
+    /// Both messages have arrived before the main context gets to see either.
+    #[test]
+    fn a_close_sent_right_after_the_call_is_not_lost() {
+        let f = Fixture::new();
+        // A context of the test's own: what serves the connection must end on this thread.
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let (server, client) = peers();
+                export(&f.access, &server, async |_, _| true).unwrap();
+                let ends = Ends::default();
+                let wait = |count| {
+                    while ends.borrow().len() < count {
+                        context.iteration(true);
+                    }
+                };
+                for n in 0..3 {
+                    let handle = format!("/r/{n}");
+                    call_dialog(&client, &handle, &ends);
+                    call_close(&client, &handle, &ends);
+                    std::thread::sleep(Duration::from_millis(200));
+                    wait(2);
+                    ends.borrow_mut().sort();
+                    let failed = Some("org.freedesktop.DBus.Error.Failed".to_owned());
+                    assert_eq!(*ends.borrow(), [("close", None), ("dialog", failed)]);
+                    assert!(f.shown.borrow().iter().all(Option::is_none), "never shown");
+                    ends.borrow_mut().clear();
+                    // Nothing is left of the handle.
+                    call_close(&client, &handle, &ends);
+                    wait(1);
+                    assert!(ends.borrow()[0].1.is_some());
+                    ends.borrow_mut().clear();
+                }
+                drop((server, client));
+                while context.iteration(false) {}
+            })
+            .unwrap();
     }
 
     #[test]

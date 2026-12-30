@@ -1246,7 +1246,7 @@ dialog (GOA's password). It can also get around or forge it:
   point the service or the shell at other settings, accounts or a proxy, so that
   a dialog says something false.
 
-[ADR 0010](0010-same-uid-trusted-identity.md), still Proposed, puts such
+[ADR 0010](0010-same-uid-trusted-identity.md), accepted for v1, puts such
 programs out of scope. The [security reviews](#security-review) accept that for
 this design. Such programs include coding agents that run as the user.
 `tuna-mcp` must not get a tool that requests or confirms shares. A program that controls remote input with the person's consent can

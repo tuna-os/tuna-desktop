@@ -2710,7 +2710,7 @@ fn execute(core: &Shared, cmd: Cmd) {
             control.set_overview_search(active).map(drop)
         }
         (Cmd::Launcher(what), control) => {
-            let done = c.launcher.run(what, &mut c.session, control);
+            let done = c.launcher.run(what, &mut c.session, control, &c.own);
             if done
                 && open
                 && let Some(control) = c.control.as_mut()
@@ -3063,7 +3063,7 @@ fn execute(core: &Shared, cmd: Cmd) {
             Ok(())
         }
         (Cmd::OpenCalendar(day), _) => {
-            displays::open_calendar(day);
+            displays::open_calendar(day, &c.own);
             leave_overview(c);
             Ok(())
         }
@@ -3492,6 +3492,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
                 && let Err(e) = apps::open_new_window(entry)
             {
                 eprintln!("runa-tuna: no new window of {}: {e}", entry.app_id);
+                c.own.launch_failed(&entry.name, &e);
             }
         }
         Does::ShowAll => {
@@ -4344,7 +4345,10 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
                 let control = c.control.as_mut();
                 _ = control.map(|control| control.begin_startup_sequence(id));
             }
-            Err(e) => eprintln!("runa-tuna: {id} did not start: {e}"),
+            Err(e) => {
+                eprintln!("runa-tuna: {id} did not start: {e}");
+                c.own.launch_failed(&entry.name, &e);
+            }
         }
     } else {
         eprintln!("runa-tuna: {id} is not installed");

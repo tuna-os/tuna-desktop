@@ -284,10 +284,30 @@ installed unmodified as
 "Icons"). Running under another operator still shows the logo, as
 upstream's `running` doesn't depend on the operator.
 Capabilities: `add-indicator`, `add-quick-settings-toggle`,
-`send-notification`, `set-clipboard` and `supersede-tray-items`. The manifest supersedes
+`add-search-provider`, `send-notification`, `set-clipboard` and
+`supersede-tray-items`. The manifest supersedes
 `tailscale systray`'s StatusNotifier item (`Id` `tailscale`, process
 `tailscale`). Hiding it needs no change to the systray process, and the
 icon returns when the extension is off or crashes.
+
+#### Device search
+
+Typing `ts` and part of a device's name in the overview lists the tailnet's
+online devices that match (`crates/extension-ports/src/tailscale/search.rs`,
+#1911). Every word must be in the MagicDNS name or the device's own name; at
+most five are listed. Choosing one asks the file manager
+(`org.freedesktop.FileManager1.ShowFolders`) to open `sftp://<address>/`, so
+the device must run an SSH server that allows SFTP and the file manager asks
+for the sign-in. If it can't connect, the file manager says why.
+
+Not listed: offline devices, Mullvad's servers, and phones and TVs, which
+serve no SFTP. Nothing is listed while Tailscale is off.
+
+`add-search-provider` is a sensitive permission: the extension sees what is
+typed after `ts `, and nothing of any other search
+([security model](security-model.md#extension-search)). It matches the words
+against the devices it already knows and sends them nowhere. Taking the
+permission back in Extensions leaves the rest of the extension working.
 
 #### Tailnet files
 

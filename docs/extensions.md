@@ -61,6 +61,9 @@ a typo can never silently grant something. A system manifest needs an
 absolute `exec`. A user manifest may name a binary relative to its own
 directory. `gnome-uuid` lists the GNOME Shell extensions this one
 replaces, for [settings migration](#settings-and-the-extensions-window).
+`icon` (optional) is the themed icon name shown beside the extension's
+[search results](#answering-searches); without it they have the icon for any
+extension.
 
 ### Capabilities
 
@@ -666,7 +669,7 @@ search-prefix = "ts "
   themed icon name) are optional. The first answer to the newest search is
   shown. Answers to older searches and second answers are dropped, so an
   extension may answer late. No results is an empty list.
-- The rows are listed under the extension's name, ahead of the apps'
+- The rows are listed under the extension's name and icon, ahead of the apps'
   search providers. Choosing one closes the overview and sends
   `activate-result {id}`.
 - Extensions that declare the same prefix are each asked.
