@@ -1584,7 +1584,7 @@ def select(event, run_number, size, changed, wf_lanes=None, push_battery="full")
 def vm_matrix(event, sound_gates_only=False):
     """The marlin-vm strategy matrix for this event."""
     if sound_gates_only:
-        return {"include": [leg for leg in VM_PRIMARY if leg["profile"] == "lifecycle"]}
+        return {"include": [leg for leg in VM_PRIMARY if leg["profile"] == "runa"]}
     legs = list(VM_PRIMARY)
     if event != "pull_request":
         legs += VM_REFERENCES
