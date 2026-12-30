@@ -18,6 +18,7 @@ use crate::direction;
 use crate::input::Request;
 use crate::keyboard;
 use crate::mount_rules::BAD_PIM;
+use crate::notices::Icon;
 use crate::secret::Entry;
 use crate::session::{Answer, Cmd, Cmds, FieldKind, Needs, Prompt, PromptField, Session};
 use crate::words::{tr, trs};
@@ -27,6 +28,8 @@ const WIDTH: f32 = 363.0;
 /// With a check box, whose label is long.
 const WIDE: f32 = 434.0;
 const FIELD: f32 = 293.0;
+/// The colour of an administrator's name in [`shell::modal_user`].
+const ADMINISTRATOR: u32 = 0xcd9309;
 /// The icons of the apps a question is about.
 const APP: f32 = 48.0;
 
@@ -269,6 +272,23 @@ fn apps(p: &PromptUi) -> El {
     shell::scrolling(list.max_h(200.0), "apps", 0.0)
 }
 
+/// [`shell::modal_user`] with the account's picture in place of the symbol.
+fn user(name: &str, administrator: bool, picture: &Pixels) -> El {
+    let color = match administrator {
+        true => Color::srgb(ADMINISTRATOR),
+        false => shell::tint(1.0),
+    };
+    let name = shell::line(name, shell::type_scale(1.182, 400.0)).color(color);
+    col()
+        .w_full()
+        .mt(18.0)
+        .mb(6.0)
+        .gap(8.0)
+        .items_center()
+        .child(shell::avatar_of(Some(picture), 96.0))
+        .child(name)
+}
+
 pub fn view(p: &PromptUi, cx: &mut Cx<PromptUi>) -> El {
     shell::focus_ring(cx);
     if !p.shown {
@@ -290,7 +310,10 @@ pub fn dialog<S: AsMut<PromptUi> + 'static>(p: &PromptUi, (w, h): (f32, f32)) ->
         card = card.child(shell::modal_text(&q.body, shell::body()).px(0.0));
     }
     if let Some((name, administrator)) = &q.user {
-        card = card.child(shell::modal_user(name, *administrator));
+        card = card.child(match &q.picture {
+            Icon::Picture(picture) => user(name, *administrator, picture),
+            _ => shell::modal_user(name, *administrator),
+        });
     }
     if !q.apps.is_empty() {
         card = card.child(apps(p));
