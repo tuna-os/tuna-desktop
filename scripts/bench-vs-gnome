@@ -126,8 +126,8 @@ cmd_install() {
 }
 
 # Offline, on the installed disk: the bench user, GDM automatic login for it,
-# sshd, and initial setup marked done so neither desktop starts its first-run
-# assistant. After scripts in tuna-os/ohio desktop-proof-prepare.sh.
+# sshd, and initial setup marked done and masked so neither desktop starts its
+# first-run assistant. After scripts in tuna-os/ohio desktop-proof-prepare.sh.
 cmd_prepare() {
 	local disk=${1:?DISK}
 	key
@@ -186,6 +186,10 @@ cmd_prepare() {
 	home="$var/home/$BENCH_USER"
 	mkdir -p "$home/.config"
 	echo yes > "$home/.config/gnome-initial-setup-done"
+	# TunaOS images start the assistant again for pages with stamps of their
+	# own (AI Assistant, Online Accounts), so the stamp above isn't enough.
+	mkdir -p "$home/.config/systemd/user"
+	ln -sfn /dev/null "$home/.config/systemd/user/gnome-initial-setup-first-login.service"
 	chown -R 1000:1000 "$home"
 	chmod 700 "$home"
 	EOF

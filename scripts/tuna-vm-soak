@@ -15,8 +15,10 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
 
-CRITICAL = ('tuna-compositor', 'tuna-shell-gtk')
-BINARIES = CRITICAL + ('tuna-session', 'tuna-ibus-bridge')
+COMPOSITOR = 'tuna-compositor'
+# Runa, or the GTK shell where Runa can't draw or TUNA_SHELL_BIN asks for it (ADR 0027).
+SHELLS = ('runa-tuna', 'tuna-shell-gtk')
+BINARIES = (COMPOSITOR, 'tuna-session', 'tuna-ibus-bridge')
 QUALIFICATION_S = 86400
 # The native workload is installed beside the observer, wherever that is.
 FRAME_PACER = Path(__file__).resolve().parent / 'tuna-frame-pacer'
@@ -43,7 +45,7 @@ def is_departed(proc):
 
 def sample(uid, proc_root=Path('/proc')):
     totals = dict(pss_kib=0, rss_kib=0, fds=0, processes=0)
-    critical = {name: [] for name in CRITICAL}
+    critical = {name: [] for name in (COMPOSITOR, *SHELLS)}
     for proc in proc_root.iterdir():
         if not proc.name.isdigit():
             continue
@@ -77,8 +79,10 @@ def sample(uid, proc_root=Path('/proc')):
             if is_departed(proc):
                 continue
             raise
-    if any(len(value) != 1 for value in critical.values()):
-        raise RuntimeError(f'expected one of each critical session process: {critical}')
+    if len(critical[COMPOSITOR]) != 1 or sum(len(critical[name]) for name in SHELLS) != 1:
+        raise RuntimeError(f'expected one compositor and one shell as critical session process: {critical}')
+    # Only what runs, so a shell that gives way to the other counts as a restart.
+    critical = {name: value for name, value in critical.items() if value}
     return totals | {'critical': critical}
 
 
@@ -161,7 +165,7 @@ def main(args):
         raise RuntimeError('artifact directory must be fresh and empty')
     boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
     binaries = {name: hashlib.sha256(Path('/usr/bin', name).read_bytes()).hexdigest()
-                for name in BINARIES}
+                for name in BINARIES + tuple(name for name in SHELLS if Path('/usr/bin', name).exists())}
     provenance = {'user': args.user, 'uid': uid, 'source_revision': args.source_revision,
                   'boot_id': boot, 'binaries_sha256': binaries,
                   'kernel': os.uname().release, 'cpu_count': os.cpu_count(),

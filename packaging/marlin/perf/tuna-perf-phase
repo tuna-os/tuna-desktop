@@ -491,6 +491,27 @@ def tuna_input_thread():
     raise RuntimeError('measured tuna-compositor has no tuna-input thread')
 
 
+def tuna_shell():
+    """The program the compositor runs as its shell, by its executable: Runa
+    becomes the GTK shell in the same process when it can't draw."""
+    compositor = str(tuna_process()['pid'])
+    found = []
+    for root in Path('/proc').iterdir():
+        if not root.name.isdecimal():
+            continue
+        try:
+            name = os.path.basename(os.readlink(root / 'exe'))
+            # The command field can contain spaces and closing parentheses.
+            parent = (root / 'stat').read_text().rsplit(')', 1)[1].split()[1]
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if parent == compositor and name in ('runa-tuna', 'tuna-shell-gtk'):
+            found.append(name)
+    if len(found) != 1:
+        raise RuntimeError(f'expected one shell below the measured tuna-compositor, found {found}')
+    return found[0]
+
+
 def tuna_journal(identity, cursor=None):
     from tuna_overview_receipts import journal_rows, MAX_BYTES
     import tempfile
@@ -540,7 +561,7 @@ def main():
                                           "gnome-trace-start", "gnome-trace-stop", "gnome-trace-read",
                                           "gnome-trace-failed-stop", "gnome-trace-failed-stop-read",
                                            "kernel-trace-stop", "kernel-trace-read", "kernel-formats-read", "kernel-discovery-read",
-                                          "tuna-overview-start", "tuna-overview-stop", "tuna-input-thread"))
+                                          "tuna-overview-start", "tuna-overview-stop", "tuna-input-thread", "tuna-shell"))
     parser.add_argument("--index", type=int, default=0)
     parser.add_argument("--supervised-start", action="store_true")
     args = parser.parse_args()
@@ -579,6 +600,8 @@ def main():
         result["tuna_overview"] = tuna_overview(args.action.removeprefix("tuna-overview-"))
     if args.action == "tuna-input-thread":
         result["input_thread"] = tuna_input_thread()
+    if args.action == "tuna-shell":
+        result["shell"] = tuna_shell()
     result["boottime_s"] = time.clock_gettime(time.CLOCK_BOOTTIME)
     print(json.dumps(result))
 
