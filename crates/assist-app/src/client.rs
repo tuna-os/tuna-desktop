@@ -50,6 +50,8 @@ impl Client {
             Call::CancelInvitation => "CancelInvitation",
             Call::Allow => "Allow",
             Call::Refuse => "Refuse",
+            Call::AnswerControl(_) => "AnswerControl",
+            Call::StopControl => "StopControl",
             Call::End => "End",
             Call::StartBrowsing => "StartBrowsing",
             Call::StopBrowsing => "StopBrowsing",
@@ -67,6 +69,7 @@ impl Client {
                 .interface(NAME);
             let message = match &call {
                 Call::Pair { id, code } => builder.build(&(id.as_str(), code.as_str()))?,
+                Call::AnswerControl(allow) => builder.build(allow)?,
                 _ => builder.build(&())?,
             };
             connection.send(&message).await?;
@@ -155,6 +158,10 @@ impl Client {
                     "SessionEnded" => {
                         let (side, reason) = body.deserialize().ok()?;
                         Signal::SessionEnded { side, reason }
+                    }
+                    "ControlChanged" => {
+                        let (side, state) = body.deserialize().ok()?;
+                        Signal::ControlChanged { side, state }
                     }
                     "HostsChanged" => {
                         let hosts = body.deserialize::<Vec<(String, String, bool)>>().ok()?;

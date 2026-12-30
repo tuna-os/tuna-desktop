@@ -37,6 +37,9 @@ pub enum Press {
     Cancel,
     ViewOnly,
     Refuse,
+    /// "Allow control", on the second prompt.
+    AllowControl,
+    StopControl,
     End,
     /// Pairs with the host the helper chose, with the code they typed.
     Connect {
@@ -52,12 +55,18 @@ pub enum Call {
     CancelInvitation,
     Allow,
     Refuse,
+    /// The host's answer to a request for control.
+    AnswerControl(bool),
+    StopControl,
     End,
     StartBrowsing,
     StopBrowsing,
     ListHosts,
     OpenFrames,
-    Pair { id: String, code: Code },
+    Pair {
+        id: String,
+        code: Code,
+    },
 }
 
 /// A host that waits for a helper, as `ListHosts` gives it.
@@ -104,6 +113,10 @@ pub enum Signal {
         reason: String,
     },
     HostsChanged(Vec<Host>),
+    ControlChanged {
+        side: String,
+        state: String,
+    },
 }
 
 /// Who asks to help, as ADR 0028 decision 2 shows them.
@@ -155,6 +168,14 @@ pub enum Screen {
     Refusing,
     /// The person allowed viewing.
     Session(Helper),
+    /// The second prompt: the helper asks for control.
+    ControlPrompt(Helper),
+    /// The person allowed control; the system has yet to grant it.
+    AllowingControl(Helper),
+    /// Control is on.
+    Controlled(Helper),
+    /// Control is on until the service says it has stopped.
+    StoppingControl(Helper),
     Ending,
     /// The helper's search is starting.
     Searching,
@@ -188,6 +209,10 @@ impl fmt::Debug for Screen {
             Self::Allowing(helper) => write!(f, "Allowing({helper:?})"),
             Self::Refusing => f.write_str("Refusing"),
             Self::Session(helper) => write!(f, "Session({helper:?})"),
+            Self::ControlPrompt(helper) => write!(f, "ControlPrompt({helper:?})"),
+            Self::AllowingControl(helper) => write!(f, "AllowingControl({helper:?})"),
+            Self::Controlled(helper) => write!(f, "Controlled({helper:?})"),
+            Self::StoppingControl(helper) => write!(f, "StoppingControl({helper:?})"),
             Self::Ending => f.write_str("Ending"),
             Self::Searching => f.write_str("Searching"),
             Self::Browsing { hosts, note } => write!(f, "Browsing({hosts:?}, {note:?})"),
@@ -218,6 +243,9 @@ pub const VIDEO_ENDED: &str = "The video of the other screen ended.";
 pub const REFUSED: &str = "You refused the request.";
 pub const CLOSED: &str = "Remote help is not working in this window. Close it and open it again.";
 pub const UNDONE: &str = "That did not work. Close this window to make sure nothing stays open.";
+
+/// The service's answer that there was nothing to do: it did not act.
+const NOTHING_TO_DO: &str = "org.tunaos.Assist1.Error.Failed";
 
 /// Why a session ended, for `SessionEnded`'s reason.
 pub fn ending(reason: &str) -> &'static str {
@@ -302,7 +330,26 @@ impl Model {
                 (Screen::Allowing(helper.clone()), Call::Allow)
             }
             (Press::Refuse, Screen::Prompt(_)) => (Screen::Refusing, Call::Refuse),
-            (Press::End, Screen::Session(_) | Screen::Viewing(_)) => (Screen::Ending, Call::End),
+            // The only place `AnswerControl(true)` comes from.
+            (Press::AllowControl, Screen::ControlPrompt(helper)) => (
+                Screen::AllowingControl(helper.clone()),
+                Call::AnswerControl(true),
+            ),
+            // The view goes on.
+            (Press::Refuse, Screen::ControlPrompt(helper)) => {
+                (Screen::Session(helper.clone()), Call::AnswerControl(false))
+            }
+            (Press::StopControl, Screen::Controlled(helper)) => {
+                (Screen::StoppingControl(helper.clone()), Call::StopControl)
+            }
+            (
+                Press::End,
+                Screen::Session(_)
+                | Screen::AllowingControl(_)
+                | Screen::Controlled(_)
+                | Screen::StoppingControl(_)
+                | Screen::Viewing(_),
+            ) => (Screen::Ending, Call::End),
             _ => return None,
         };
         self.screen = next;
@@ -384,6 +431,17 @@ impl Model {
                 self.screen = Screen::Ending;
                 return Some(Call::End);
             }
+            // `Done` says only that the answer was taken: the signal says
+            // whether control is on.
+            (Call::AnswerControl(true), Screen::AllowingControl(helper), Reply::Error(name)) => {
+                return self.control_failed(helper.clone(), &name);
+            }
+            (Call::StopControl, Screen::StoppingControl(helper), Reply::Done) => {
+                self.screen = Screen::Session(helper.clone());
+            }
+            (Call::StopControl, Screen::StoppingControl(helper), Reply::Error(name)) => {
+                return self.control_failed(helper.clone(), &name);
+            }
             (Call::Refuse, Screen::Refusing, Reply::Done) => self.screen = Screen::Over(REFUSED),
             (Call::End, Screen::Ending, Reply::Done) => self.screen = Screen::Over(ending("ended")),
             (Call::Refuse, Screen::Refusing, Reply::Error(_))
@@ -440,6 +498,8 @@ impl Model {
                 self.screen = Screen::Over(ending(&reason));
             }
             Signal::SessionEnded { .. } | Signal::HostsChanged(_) => {}
+            Signal::ControlChanged { side, state } if side == "host" => self.controlled(&state),
+            Signal::ControlChanged { .. } => {}
             Signal::StateChanged {
                 state,
                 peer_key,
@@ -466,6 +526,35 @@ impl Model {
             },
         }
         None
+    }
+
+    /// Follows the host's control state. A request counts only while the
+    /// helper views, and a grant only after the person's own press.
+    fn controlled(&mut self, state: &str) {
+        let next = match (state, &self.screen) {
+            ("requested", Screen::Session(helper)) => Screen::ControlPrompt(helper.clone()),
+            ("granted", Screen::AllowingControl(helper)) => Screen::Controlled(helper.clone()),
+            (
+                "refused" | "ended",
+                Screen::ControlPrompt(helper)
+                | Screen::AllowingControl(helper)
+                | Screen::Controlled(helper)
+                | Screen::StoppingControl(helper),
+            ) => Screen::Session(helper.clone()),
+            _ => return,
+        };
+        self.screen = next;
+    }
+
+    /// A control call failed. Unless the service says it did nothing, whether
+    /// the helper has control is not known: the session ends.
+    fn control_failed(&mut self, helper: Helper, name: &str) -> Option<Call> {
+        if name == NOTHING_TO_DO {
+            self.screen = Screen::Session(helper);
+            return None;
+        }
+        self.screen = Screen::Ending;
+        Some(Call::End)
     }
 
     /// The service left the bus.

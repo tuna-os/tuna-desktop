@@ -2925,6 +2925,38 @@ jobs:
             cat "$RUNNER_TEMP"/assist/app*.log
             exit 1
           fi
+      # Control in the host's app (#1825, ADR 0030 step 4a): the second
+      # prompt, the line and Stop control, against the same stand-in. The
+      # G-ASSIST-CONTROL-HOST-APP journey is in gtk-shell.
+      - name: Verify the attended-help host app's control logic
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assist-app --lib -- --exact \
+            model::tests::only_the_allow_control_press_answers_yes \
+            model::tests::refusing_control_keeps_the_view \
+            model::tests::stop_control_keeps_the_line_until_it_has_stopped_and_keeps_the_view \
+            model::tests::a_refusal_a_timeout_or_an_end_of_control_clears_the_prompt_and_the_line \
+            model::tests::a_session_that_ends_clears_control \
+            model::tests::end_is_offered_while_control_is_allowed_on_or_stopping \
+            model::tests::a_late_control_signal_or_reply_brings_nothing_back \
+            model::tests::a_control_call_that_fails_leaves_no_doubt > "$RUNNER_TEMP/assist/control-app.log" 2>&1 \
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/control-app.log" \
+            && cargo test --locked -p tuna-assist-app --test bus -- --exact \
+            control_is_answered_and_stopped_only_on_a_press_over_one_connection \
+            another_connections_control_signals_bring_no_prompt > "$RUNNER_TEMP/assist/control-app-bus.log" 2>&1 \
+            && grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/assist/control-app-bus.log" \
+            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+              cargo test --locked -p tuna-assist-app --test control -- --exact \
+              the_control_prompt_is_click_protected_and_the_line_shows_while_control_is_on > "$RUNNER_TEMP/assist/control-app-window.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/control-app-window.log"; then
+            cat "$RUNNER_TEMP"/assist/control-app*.log
+          else
+            cat "$RUNNER_TEMP"/assist/control-app*.log
+            exit 1
+          fi
       # The helper's side of that app (#1825, ADR 0028 step 6c): its state
       # logic, its client and decoder against a stand-in org.tunaos.Assist1
       # that sends vp8enc frames over a real pipe, and its widgets under X11.
@@ -3781,7 +3813,8 @@ jobs:
           grep -qF 'SHARE-A11Y ran' "$out/a11y.txt"
           printf '%s\n' 'G-CLOUDDRIVE-SHARE-A11Y pass On real GTK widgets under Xvfb, a client behind xdg-dbus-proxy with the accessibility rules of Flatpak cannot list the applications, read the share confirmation dialog or invoke an action on its confirming button, which a client on the accessibility bus itself finds' >>"$out/assertions.txt"
       # The attended-help host app's consent prompt (#1825, ADR 0028 step
-      # 5b): the built app, driven through AT-SPI against a stand-in
+      # 5b), and its control prompt, line and Stop control (ADR 0030 step
+      # 4a): the built app, driven through AT-SPI against a stand-in
       # org.tunaos.Assist1, not the real tuna-assisted.
       - name: Prove the attended-help consent prompt through accessibility
         if: matrix.shard == 1
