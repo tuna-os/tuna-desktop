@@ -186,6 +186,7 @@ fn a_list_goes_from_the_old_computer_to_the_new_one() {
     a_hostile_list_changes_nothing(&bin, &list);
     a_title_bar_without_a_close_button_is_said(&list);
     gnome_extensions_turn_on_tunas(&list);
+    a_sandbox_opens_no_list(&list);
 }
 
 const GNOME_SHELL: &str = r#"<schemalist>
@@ -220,11 +221,14 @@ fn schemas(folder: &Path) -> std::path::PathBuf {
 fn gnome_extensions_turn_on_tunas(list: &Path) {
     let text = r#"{"format": "org.tunaos.TransferList", "version": 1,
       "extensions": ["ubuntu-dock@ubuntu.com", "ubuntu-appindicators@ubuntu.com",
-        "caffeine@patapon.info", "gsconnect@andyholmes.github.io", "ding@rastersoft.com"],
+        "caffeine@patapon.info", "gsconnect@andyholmes.github.io", "ding@rastersoft.com",
+        "valent@andyholmes.ca", "BudsLink-Companion@maniacx.github.com",
+        "tailscale-gnome-qs@tailscale-qs.github.io"],
       "settings": [
         {"schema": "org.gnome.shell", "key": "favorite-apps",
           "value": ["org.gnome.Maps.desktop"]},
-        {"schema": "org.tuna.shell.dock", "key": "dock-position", "value": "LEFT"}]}"#;
+        {"schema": "org.tuna.shell.dock", "key": "dock-position", "value": "LEFT"},
+        {"schema": "org.gnome.desktop.wm.preferences", "key": "num-workspaces", "value": 4}]}"#;
     std::fs::write(list, text).unwrap();
     let dock = gio::Settings::new("org.tuna.shell.dock");
     let tray = gio::Settings::new("org.tuna.shell.tray");
@@ -234,6 +238,12 @@ fn gnome_extensions_turn_on_tunas(list: &Path) {
     let (opening, path) = (view.clone(), list.to_owned());
     glib::spawn_future_local(async move { opening.open(path).await });
     let review = page(&view, "Review the List");
+    let shown = rows(&review);
+    // Two names of one equivalent, and its app: one row each.
+    result(&shown, "Phone connection (Valent)");
+    result(&shown, "org.tunaos.valent");
+    assert!(result(&shown, "Tailscale").contains("sensitive permission"));
+    assert_eq!(result(&shown, "Number of workspaces"), "4");
     assert_eq!(result(&rows(&review), "ding@rastersoft.com"), "");
     assert!(!dock.boolean("enabled") && !tray.boolean("enabled"));
     // GSConnect's equivalent needs an app from a remote this computer lacks.
@@ -243,11 +253,23 @@ fn gnome_extensions_turn_on_tunas(list: &Path) {
     );
     leave_out(&review, "Caffeine");
     leave_out(&review, "Phone connection (Valent)");
+    // Its app goes with it.
+    leave_out(&review, "BudsLink");
     press(&review, "Apply");
     let results = finished(&view);
     assert_eq!(result(&results, "Dock"), "Done");
     assert_eq!(result(&results, "Tray icons"), "Done");
     assert_eq!(result(&results, "Caffeine"), "You left this out");
+    // Not ticked by us, so not turned on.
+    assert_eq!(result(&results, "Tailscale"), "You left this out");
+    assert_eq!(
+        result(&results, "io.github.maniacx.BudsLink"),
+        "You left this out"
+    );
+    assert!(
+        !list.with_file_name("bin").join("log").exists(),
+        "installed"
+    );
     assert_eq!(
         result(&results, "ding@rastersoft.com"),
         "Not available: Tuna has no equivalent"
@@ -257,6 +279,29 @@ fn gnome_extensions_turn_on_tunas(list: &Path) {
     assert_eq!(dock.string("dock-position"), "LEFT");
     let pinned = gio::Settings::new("org.gnome.shell").value("favorite-apps");
     assert_eq!(pinned, ["org.gnome.Maps.desktop"].to_variant());
+    view.window.destroy();
+}
+
+/// The Flatpak only saves: a list given to it is not read, so nothing is applied.
+fn a_sandbox_opens_no_list(list: &Path) {
+    let view = View::with(true);
+    view.window.present();
+    let opened = Rc::new(Cell::new(false));
+    let (opening, done, path) = (view.clone(), opened.clone(), list.to_owned());
+    glib::spawn_future_local(async move {
+        opening.open(path).await;
+        done.set(true);
+    });
+    until("the list to be refused", || opened.get().then_some(()));
+    let start = page(&view, "Move to a New Computer");
+    let labels: Vec<_> = widgets(&start)
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk4::Button>().ok()?.label())
+        .collect();
+    assert!(
+        !labels.iter().any(|label| label.starts_with("Open")),
+        "{labels:?}"
+    );
     view.window.destroy();
 }
 

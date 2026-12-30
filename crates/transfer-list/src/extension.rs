@@ -28,6 +28,9 @@ pub struct Equivalent {
     pub note: &'static str,
     /// The Flatpak it needs, `(ID, remote)`, on the `stable` branch.
     pub app: Option<(&'static str, &'static str)>,
+    /// A sensitive permission turning it on grants, which the person must be
+    /// told of and choose; empty for none.
+    pub consent: &'static str,
 }
 
 const fn stand_in(
@@ -42,7 +45,13 @@ const fn stand_in(
         on,
         note,
         app: None,
+        consent: "",
     }
+}
+
+const fn asking(mut found: Equivalent, consent: &'static str) -> Equivalent {
+    found.consent = consent;
+    found
 }
 
 const fn with_app(mut found: Equivalent, id: &'static str, remote: &'static str) -> Equivalent {
@@ -145,11 +154,15 @@ pub static EQUIVALENTS: [Equivalent; 16] = [
         On::Port("org.tuna.extensions.Syncthing"),
         "",
     ),
-    stand_in(
-        &["tailscale-gnome-qs@tailscale-qs.github.io"],
-        "Tailscale",
-        On::Port("org.tuna.extensions.Tailscale"),
-        "",
+    asking(
+        stand_in(
+            &["tailscale-gnome-qs@tailscale-qs.github.io"],
+            "Tailscale",
+            On::Port("org.tuna.extensions.Tailscale"),
+            "",
+        ),
+        "Has a sensitive permission: it sees what you type after its search prefix. \
+         Tick it to turn it on.",
     ),
     stand_in(
         &["power-status-color@projectbluefin.io"],

@@ -661,6 +661,12 @@ fn every_port_is_in_the_table() {
                 "{uuid}"
             );
         }
+        // What the Extensions window asks about is asked about here too.
+        let sensitive = manifest.contains("add-search-provider");
+        for uuid in line.split('"').skip(1).step_by(2) {
+            let found = Extension::new(uuid).unwrap().equivalent().unwrap();
+            assert_eq!(!found.consent.is_empty(), sensitive, "{uuid}");
+        }
         ports += 1;
     }
     assert!(ports > 0);

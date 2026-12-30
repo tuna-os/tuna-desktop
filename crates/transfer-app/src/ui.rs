@@ -12,7 +12,7 @@ use gtk4::{accessible, gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use tuna_transfer_list::{
-    read, write, Account, App, Extension, Installed, List, On, Setting, Source, Value,
+    read, write, Account, App, Equivalent, Extension, Installed, List, On, Setting, Source, Value,
 };
 
 use crate::file;
@@ -54,6 +54,8 @@ pub struct View {
     pub window: adw::ApplicationWindow,
     pages: adw::NavigationView,
     toasts: adw::ToastOverlay,
+    /// On the old computer in a sandbox: it can save a list and open none.
+    save_only: bool,
 }
 
 impl Default for View {
@@ -64,6 +66,11 @@ impl Default for View {
 
 impl View {
     pub fn new() -> Self {
+        Self::with(sandbox::sandboxed())
+    }
+
+    /// The window, which opens no list where `save_only`.
+    pub fn with(save_only: bool) -> Self {
         let pages = adw::NavigationView::new();
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&pages));
@@ -77,6 +84,7 @@ impl View {
             window,
             pages,
             toasts,
+            save_only,
         };
         view.start();
         view
@@ -104,7 +112,7 @@ impl View {
         });
         buttons.append(&save);
         // A sandbox can't install apps: it is for the old computer only.
-        if !sandbox::sandboxed() {
+        if !self.save_only {
             buttons.append(&open);
         }
         let status = adw::StatusPage::builder()
@@ -287,6 +295,10 @@ impl View {
 
     /// Reads and checks the list at `path`, and shows it for the person to confirm.
     pub async fn open(&self, path: PathBuf) {
+        // Nothing can be installed or set from a sandbox, so nothing may say it was.
+        if self.save_only {
+            return self.say("Open the list on the new computer. This one can only save.");
+        }
         let source = path.clone();
         let bytes = match gio::spawn_blocking(move || file::load(&source)).await {
             Ok(Ok(bytes)) => bytes,
@@ -326,6 +338,9 @@ impl View {
         let extensions = group("Extensions", "Turns on Tuna's equivalent of each.");
         let unmatched = group("No Tuna Equivalent", "These are left behind.");
         let (mut any_extension, mut any_unmatched) = (false, false);
+        // Each equivalent once, and the choice that turns it on.
+        let mut shown: Vec<(On, Option<gtk4::CheckButton>)> = Vec::new();
+        let mut needed: Vec<(&Equivalent, Option<usize>)> = Vec::new();
         for extension in &list.extensions {
             let Some(found) = extension.equivalent() else {
                 unmatched.add(&row(extension.uuid(), ""));
@@ -336,17 +351,26 @@ impl View {
                 any_unmatched = true;
                 continue;
             };
-            let row = row(found.title, &format!("{} {}", extension.uuid(), found.note));
+            if found.on != On::Already && shown.iter().any(|(on, _)| *on == found.on) {
+                continue;
+            }
+            let mut about = format!("{} {}", extension.uuid(), found.note);
+            if !found.consent.is_empty() {
+                about = format!("{about}\n{}", found.consent);
+            }
+            let row = row(found.title, &about);
             if found.on == On::Already {
                 known.push(Task::Known {
                     title: found.title.to_owned(),
                     result: format!("Built into Tuna. {}", found.note),
                 });
-            } else if !choices
-                .iter()
-                .any(|c| matches!(c.item, Task::TurnOn(_, on) if on == found.on))
-            {
-                choices.push(choice(&row, Task::TurnOn(found.title, found.on)));
+            } else {
+                let turn_on = choice(&row, Task::TurnOn(found.title, found.on));
+                // A permission is granted only by the person's own tick.
+                turn_on.check.set_active(found.consent.is_empty());
+                needed.push((found, Some(choices.len())));
+                shown.push((found.on, Some(turn_on.check.clone())));
+                choices.push(turn_on);
             }
             extensions.add(&row);
             any_extension = true;
@@ -369,6 +393,7 @@ impl View {
             "This computer doesn't have their app source.",
         );
         let (mut any_app, mut any_missing) = (false, false);
+        let named: Vec<String> = list.apps.iter().map(|app| app.id().to_owned()).collect();
         for app in list.apps {
             let from = format!("From {}, version {}", app.remote(), app.branch());
             if flatpaks.has(&app) {
@@ -393,24 +418,32 @@ impl View {
                 any_missing = true;
             }
         }
-        // The apps Tuna's equivalents need, which the list does not name.
-        for extension in &list.extensions {
-            let Some(found) = extension.equivalent() else {
-                continue;
-            };
+        // The apps Tuna's equivalents need, which the list does not name. Each
+        // goes with its extension: unticking that one leaves the app out too.
+        let mut with: Vec<(usize, usize)> = Vec::new();
+        for (found, turn_on) in needed {
             let Some((id, remote)) = found.app else {
                 continue;
             };
             let Ok(app) = App::new(id, remote, "stable") else {
                 continue;
             };
-            if flatpaks.has(&app) {
+            if flatpaks.has(&app) || named.iter().any(|name| name == id) {
                 continue;
             }
             let from = format!("{}: needs this app, from {remote}", found.title);
             if let Some(scope) = flatpaks.scope(&app) {
                 let row = row(id, &from);
-                choices.push(choice(&row, Task::Install(app, scope)));
+                let install = choice(&row, Task::Install(app, scope));
+                if let Some(turn_on) = turn_on {
+                    choices[turn_on]
+                        .check
+                        .bind_property("active", &install.check, "sensitive")
+                        .sync_create()
+                        .build();
+                    with.push((choices.len(), turn_on));
+                }
+                choices.push(install);
                 apps.add(&row);
                 any_app = true;
             } else {
@@ -459,8 +492,11 @@ impl View {
             // Once: the results take this page's place.
             apply.set_sensitive(false);
             let mut tasks: Vec<Task> = Vec::new();
-            for choice in &choices {
-                tasks.push(if choice.check.is_active() {
+            for (index, choice) in choices.iter().enumerate() {
+                let without = with
+                    .iter()
+                    .any(|(app, turn_on)| *app == index && !choices[*turn_on].check.is_active());
+                tasks.push(if choice.check.is_active() && !without {
                     choice.item.clone()
                 } else {
                     Task::Known {
@@ -541,6 +577,7 @@ impl View {
             window: self.window.downgrade(),
             pages: self.pages.downgrade(),
             toasts: self.toasts.downgrade(),
+            save_only: self.save_only,
         }
     }
 }
@@ -550,6 +587,7 @@ struct WeakView {
     window: glib::WeakRef<adw::ApplicationWindow>,
     pages: glib::WeakRef<adw::NavigationView>,
     toasts: glib::WeakRef<adw::ToastOverlay>,
+    save_only: bool,
 }
 
 impl WeakView {
@@ -558,6 +596,7 @@ impl WeakView {
             window: self.window.upgrade()?,
             pages: self.pages.upgrade()?,
             toasts: self.toasts.upgrade()?,
+            save_only: self.save_only,
         })
     }
 }
@@ -678,7 +717,10 @@ fn describe(setting: &Setting, installed: &Installed) -> String {
             text => text.to_owned(),
         },
         Value::Real(real) => format!("{:.0}%", real * 100.0),
-        Value::Whole(whole) => format!("{whole} pixels"),
+        Value::Whole(whole) => match setting.key().name {
+            "cursor-size" | "dash-max-icon-size" => format!("{whole} pixels"),
+            _ => whole.to_string(),
+        },
         Value::Switch(true) => "On".to_owned(),
         Value::Switch(false) => "Off".to_owned(),
         Value::Texts(texts) if texts.is_empty() => "None".to_owned(),
