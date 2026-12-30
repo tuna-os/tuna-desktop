@@ -394,6 +394,9 @@ notify_lock_proof() {
     gdbus monitor --session --dest org.gnome.ScreenSaver >"$ARTIFACTS/notify-wake-dbus.log" 2>&1 &
     nl_monitor=$!
     tuna_gsettings_set org.gnome.desktop.session idle-delay 3
+    # Earlier arrivals woke the screen (WakeUpScreen), and only real input
+    # lets it idle-blank again: move the pointer, off where it is.
+    xdotool mousemove --window "$WID" 60 100
     cstate '.locked and .idle_blank_alpha == 1' "locked screen blanked" 30 ||
         fail G-NOTIFY-WAKE "the locked screen did not blank"
     # Banners off (GNOME's NotificationsBox reads show-banners): the
