@@ -40,6 +40,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use tuna_shell_control::features::floating_windows::FloatingWindows;
+use tuna_shell_control::features::overview_preview_glide::{OverviewPreviewGlide, PreviewGlide};
 use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities;
 use tuna_shell_control::{
     features, framing, ActivationToken, CommandKind, CommandStatus, ErrorKind, Feature, Message,
@@ -408,6 +409,7 @@ pub struct ControlClient {
     /// Overview previews and the hovered one, from the compositor.
     overview_previews: (Vec<tuna_shell_control::PreviewInfo>, Option<u64>),
     overview_preview_opacities: Vec<(u64, u8)>,
+    overview_preview_glide: Option<PreviewGlide>,
     connection_generation: u64,
     /// The minor the compositor's compatible `Hello` offered on this
     /// connection; `None` until it arrives.
@@ -476,6 +478,7 @@ impl ControlClient {
             environment: Vec::new(),
             overview_previews: (Vec::new(), None),
             overview_preview_opacities: Vec::new(),
+            overview_preview_glide: None,
             connection_generation: 0,
             peer_minor: None,
             peer_features: None,
@@ -592,6 +595,12 @@ impl ControlClient {
     /// with a compositor that does not send `overview_preview_opacities`.
     pub fn overview_preview_opacities(&self) -> &[(u64, u8)] {
         &self.overview_preview_opacities
+    }
+
+    /// Where the preview gliding back to its slot is drawn; `None` with a
+    /// compositor that does not send `overview_preview_glide`.
+    pub fn overview_preview_glide(&self) -> Option<PreviewGlide> {
+        self.overview_preview_glide
     }
 
     /// Output inventory from the latest `Outputs` message (empty
@@ -1904,6 +1913,11 @@ impl ControlClient {
                             .map(|value| value.windows)
                             .unwrap_or_default(),
                     );
+                } else if name == OverviewPreviewGlide::NAME {
+                    // An undecodable one leaves the icon in the slot.
+                    self.overview_preview_glide = features::decode::<OverviewPreviewGlide>(&body)
+                        .ok()
+                        .and_then(|value| value.glide);
                 }
                 Ok(Handled::Feature { name, body })
             }
@@ -2132,6 +2146,7 @@ impl ControlClient {
         self.peer_features = None;
         self.overview_preview_opacities.clear();
         self.model.set_floating_windows(Vec::new());
+        self.overview_preview_glide = None;
         self.features_sent = false;
         self.closed = false;
         self.auth_needs_snapshot = true;
@@ -2986,6 +3001,45 @@ mod tests {
         assert!(matches!(client.poll(), Err(ControlError::WouldBlock)));
         let _server2 = listener.accept().expect("idle reconnect");
         assert_eq!(client.overview_preview_opacities(), []);
+    }
+
+    /// The gliding preview's place is the latest payload, dropped by an
+    /// undecodable one and with the connection.
+    #[test]
+    fn overview_preview_glide_holds_the_latest_payload_and_is_dropped_on_reconnect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).expect("connect");
+        let (mut server, _) = listener.accept().expect("accept one");
+        assert_eq!(client.overview_preview_glide(), None);
+        let glide = PreviewGlide {
+            window: 3,
+            x: -8.5,
+            y: 610.25,
+            width: 256.0,
+            height: 179.5,
+            scale: 0.5,
+        };
+        let body = |glide| features::encode(&OverviewPreviewGlide { glide }).unwrap();
+        for (body, held) in [
+            (body(Some(glide)), Some(glide)),
+            (body(None), None),
+            (body(Some(glide)), Some(glide)),
+            (features::FeatureBody::new(vec![1]), None),
+            (body(Some(glide)), Some(glide)),
+        ] {
+            let name = OverviewPreviewGlide::NAME.into();
+            server_write(&mut server, &Message::Feature { name, body });
+            assert!(matches!(client.poll().unwrap(), Handled::Feature { .. }));
+            assert_eq!(client.overview_preview_glide(), held);
+        }
+        server
+            .shutdown(std::net::Shutdown::Both)
+            .expect("peer shutdown");
+        drop(server);
+        assert!(matches!(client.poll(), Err(ControlError::WouldBlock)));
+        let _server = listener.accept().expect("idle reconnect");
+        assert_eq!(client.overview_preview_glide(), None);
     }
 
     #[test]

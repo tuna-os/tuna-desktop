@@ -1816,7 +1816,8 @@ fn overview_preview_base_ready(
 }
 
 /// Publish overview preview geometry, hovered window, the opacity of a
-/// preview fading after a drag (revert or snap-back) and window-drag state
+/// preview fading after a drag (revert or snap-back), where a snapping-back
+/// one is drawn and window-drag state
 /// into `control` (#499).
 fn publish_overview_previews_into(
     control: &mut ControlHub,
@@ -1825,6 +1826,8 @@ fn publish_overview_previews_into(
     dragged: Option<(u64, Point<f64, Logical>)>,
     pointer: Point<f64, Logical>,
 ) {
+    let glide = (base.as_ref()).and_then(|base| overview_motion.snap_back_glide(base));
+    control.set_overview_preview_glide(glide);
     let (previews, hovered) = if let Some(mut scene) = base {
         match dragged {
             Some((id, _)) => scene.previews.retain(|p| p.id != id),
@@ -18975,6 +18978,28 @@ mod overview_revert_publish_tests {
             if was_fading {
                 assert_eq!(hub.overview_previews().0.len(), 1, "{ms} ms");
             }
+            // The icon's place goes with it, and the preview list keeps the
+            // slot's.
+            let glide = hub.overview_preview_glide();
+            assert_eq!(glide, motion.snap_back_glide(&base), "{ms} ms");
+            assert_eq!(glide.map(|g| g.window), gnome.map(|_| 1), "{ms} ms");
+            let slot = base.previews[0].rect;
+            for p in hub.overview_previews().0 {
+                assert_eq!((p.x, p.y), (slot.loc.x, slot.loc.y), "{ms} ms");
+            }
+        }
+
+        // Search takes the previews away mid-glide, and the icon with them.
+        motion.drag_begin(MotionPolicy::default());
+        motion.step_scene(DRAG_SCALE_MS, &base, cues, Some((1, start)), away);
+        motion.drag_snap_back(MotionPolicy::default());
+        for (search, gliding) in [(false, true), (true, false)] {
+            let build = || base.clone();
+            publish_overview_previews_when_ready(
+                &mut hub, &motion, search, false, build, None, away,
+            );
+            let glide = hub.overview_preview_glide();
+            assert_eq!(glide.is_some(), gliding, "search {search}");
         }
     }
 

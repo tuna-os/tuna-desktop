@@ -356,6 +356,13 @@ class Desktop:
         except OSError:
             raise AgentError("references come from a snapshot; take one first") from None
 
+    def _undrawn(self, node):
+        """Whether an app's window isn't on the screen yet in the size its widgets are for."""
+        top = node.toplevel
+        if top is None or top.parent.name.startswith(SHELL_APPS):
+            return False
+        return top.key not in self.surfaces(top.parent.parent, self.session.state())
+
     def point(self, node):
         """A pixel surely inside the node, or None when its position is too uncertain."""
         top = node.toplevel
@@ -482,6 +489,12 @@ class Desktop:
     def click(self, target, button="left", count=1, app=None, pointer=False, timeout=TIMEOUT):
         """Click with the pointer; fall back to the widget's own action when it cannot be aimed at."""
         point, node, words = self._aim(target, app, timeout)
+        # GTK lists a new window's widgets before it draws them. Their action is no click: a text
+        # field wouldn't ask for the on-screen keyboard.
+        end = time.monotonic() + 2
+        while point is None and self._undrawn(node) and time.monotonic() < end:
+            time.sleep(0.1)
+            point, node, words = self._aim(target, app, timeout)
         if node is not None and role_of(node.role) in ACTIONABLE and "sensitive" not in node.states:
             raise AgentError(f"{words} is disabled")
         code = {"left": 1, "middle": 2, "right": 3}[button]

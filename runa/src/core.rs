@@ -4029,7 +4029,9 @@ fn serve_requests(core: &Shared) {
         }
         // One that is open already answers this too, as in GNOME.
         asked.add(done);
+        pictures_only(&asked, &mut own.borrow_mut().session.shot);
         open_screenshot(&own, Opens::Picture);
+        refresh(&own);
     }));
     let own = core.clone();
     let color = ColorPicker(Box::new(move |done| {
@@ -4044,6 +4046,13 @@ fn serve_requests(core: &Shared) {
         open_screenshot(&own, Opens::Color);
     }));
     screenshot_request::serve(&Rc::new(picture), &Rc::new(color));
+}
+
+/// While an app waits for a picture, the tool doesn't record.
+fn pictures_only(asked: &Requests, tool: &mut capture::Tool) {
+    if !asked.0.borrow().is_empty() {
+        (tool.records, tool.record) = (false, false);
+    }
 }
 
 /// Tells the apps that still wait that there is nothing.
@@ -4083,6 +4092,8 @@ fn open_screenshot(core: &Shared, opens: Opens) {
                 shot.records = matches!(opens, Opens::Tool | Opens::Recording)
                     && screencast_recorder::supported();
                 shot.record = opens == Opens::Recording && shot.records;
+                // An app may have asked while the screen was being frozen.
+                pictures_only(&c.asked, shot);
                 shot.pick = (opens == Opens::Color).then(color_picker::pointer_size);
                 shot.sources = ShotSources {
                     camera: shot_setting(screencast_sources::CAMERA_KEY),
@@ -4726,6 +4737,21 @@ mod tests {
     fn labels(menu: &WindowMenu) -> Vec<&str> {
         let label = |row: &Option<WindowRow>| row.as_ref().map_or("", |r| r.label);
         menu.rows.iter().map(label).collect()
+    }
+
+    #[test]
+    fn an_apps_request_leaves_the_tool_without_its_video_switch() {
+        let asked = Requests::default();
+        let mut tool = capture::Tool {
+            records: true,
+            record: true,
+            ..Default::default()
+        };
+        pictures_only(&asked, &mut tool);
+        assert_eq!((tool.records, tool.record), (true, true), "nobody waits");
+        asked.add(Box::new(|_| {}));
+        pictures_only(&asked, &mut tool);
+        assert_eq!((tool.records, tool.record), (false, false));
     }
 
     #[test]

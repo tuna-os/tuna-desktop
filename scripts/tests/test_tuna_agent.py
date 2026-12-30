@@ -157,6 +157,15 @@ class Targets(unittest.TestCase):
         self.desktop.click("button:Save")
         self.assertEqual(self.moves(), [("160", "75")])
 
+    def test_a_click_waits_for_a_new_window_to_be_drawn(self):
+        window = self.desktop.session.doc["windows"][0]
+        drawn, window["rect"] = window["rect"], [240, 116, 800, 600]
+        with mock.patch("tuna_agent.desktop.time.sleep",
+                        side_effect=lambda _: window.update(rect=drawn)):
+            self.desktop.click("button:Save", pointer=True)
+        self.assertIn(["xdotool", "click", "--repeat", "1", "--delay", "80", "1"],
+                      self.desktop.session.sent)
+
     def test_clicks_are_in_pixels_on_a_scaled_screen(self):
         desktop = self.make(self.desktop.session.dir, scale=1.5)
         desktop.click("button:Save")
