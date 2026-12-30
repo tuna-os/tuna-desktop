@@ -12,6 +12,10 @@ name: Runa on a GPU
 # dispatch of this file from main or Runa's branch, so a pull request's code never gets there:
 #
 #   gh workflow run runa-gpu.yml --ref main
+#
+# By hand, the merge queue's part on any branch, before it is queued:
+#
+#   gh workflow run runa-gpu.yml --ref BRANCH -f called=true
 on:
   push:
     branches: [claude/upbeat-dirac-m6jn8d]
@@ -33,6 +37,11 @@ on:
         required: false
         type: string
         default: '1,2'
+      called:
+        description: Run what the merge queue runs (card, session and speech), not the GPU. Any branch will do.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
