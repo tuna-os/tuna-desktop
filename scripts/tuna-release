@@ -96,6 +96,10 @@ install -d -m0755 "$STAGE/DEBIAN" "$STAGE/usr" "$STAGE/usr/bin" \
 for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
     install -m0755 "target/release/$bin" "$STAGE/usr/bin/$bin"
 done
+# Without it Runa has no Settings in the app grid or quick settings, unless
+# GNOME Settings is installed. runa/setup fetched it.
+install -Dm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop \
+    "$STAGE/usr/share/applications/org.tunaos.Settings.desktop"
 # The Extensions window (docs/extensions.md), for every shell.
 install -m0755 target/release/tuna-extensions "$STAGE/usr/bin/tuna-extensions"
 install -Dm0644 share/applications/org.tuna.Extensions.desktop \

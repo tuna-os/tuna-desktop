@@ -220,6 +220,10 @@ package() {
         "$pkgdir/usr/share/dbus-1/services/org.tuna.ReadAloud.service"
     install -Dm0644 "$root/share/glib-2.0/schemas/org.tuna.speech.gschema.xml" \
         "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.speech.gschema.xml"
+    # Without it Runa has no Settings in the app grid or quick settings, unless
+    # GNOME Settings is installed. runa/setup fetched it.
+    install -Dm0644 "$root/runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop" \
+        "$pkgdir/usr/share/applications/org.tunaos.Settings.desktop"
     install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
     install -Dm0644 "$root/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg" \

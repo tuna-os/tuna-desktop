@@ -111,6 +111,8 @@ install -Dm0755 target/release/tuna-session   "$DESTDIR$PREFIX/bin/tuna-session"
 install -Dm0755 target/release/tuna-x11-frames "$DESTDIR$PREFIX/bin/tuna-x11-frames"
 install -Dm0644 share/wayland-sessions/tuna.desktop \
   "$DESTDIR$PREFIX/share/wayland-sessions/tuna.desktop"
+install -Dm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop \
+  "$DESTDIR$PREFIX/share/applications/org.tunaos.Settings.desktop"
 ```
 
 Keep the binaries side by side: `tuna-session` finds its

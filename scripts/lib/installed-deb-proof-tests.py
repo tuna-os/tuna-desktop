@@ -295,6 +295,10 @@ class PackagePolicy(unittest.TestCase):
         helper.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'packaging/marlin/tuna-geoclue-agent-policy', helper)
         helper.chmod(0o755)
+        # Tuna Settings' entry, which runa/setup fetches; no network here.
+        settings = self.stage / 'usr/share/applications/org.tunaos.Settings.desktop'
+        settings.write_text('[Desktop Entry]\nType=Application\nName=Settings\nExec=tuna-settings\nIcon=org.gnome.Settings\n')
+        settings.chmod(0o644)
         # The opt-in dictation engine (#1915) that the IBus component execs.
         engine = self.stage / 'usr/libexec/tuna-dictation-engine'
         engine.write_text('#!/bin/sh\nexit 0\n')
@@ -331,6 +335,10 @@ esac''')
 
     def check(self):
         return subprocess.run(['sh', str(ROOT / 'scripts/check-release-package'), 'controlled.deb'], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10).returncode
+
+    def test_missing_settings_launcher_rejected(self):
+        (self.stage / 'usr/share/applications/org.tunaos.Settings.desktop').unlink()
+        self.assertNotEqual(self.check(), 0)
 
     def test_positive_controlled_tool_policy(self):
         self.assertEqual(self.check(), 0)
@@ -687,6 +695,7 @@ assert_mode 755 "$3/usr/bin/tuna-clouddrive"
 assert_mode 755 "$3/usr/bin/tuna-assisted"
 assert_mode 755 "$3/usr/bin/tuna-assist-app"
 assert_mode 644 "$3/usr/share/applications/org.tunaos.AssistApp.desktop"
+assert_mode 644 "$3/usr/share/applications/org.tunaos.Settings.desktop"
 for path in usr/lib/systemd/user/tuna-assisted.service usr/share/dbus-1/services/org.tunaos.Assist1.service; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
@@ -712,7 +721,12 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
             # its own.
             setup = root / 'runa/setup'
             setup.parent.mkdir()
-            setup.write_text('#!/bin/sh\n')
+            setup.write_text('''#!/bin/sh
+set -eu
+data=runa/.deps/rune-adwaita/apps/tuna-settings/data
+mkdir -p "$data"
+printf '%s\\n' '[Desktop Entry]' Type=Application Name=Settings Exec=tuna-settings Icon=org.gnome.Settings >"$data/org.tunaos.Settings.desktop"
+''')
             setup.chmod(0o755)
             for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-extensions', 'tuna-dictation-engine'):
                 # Runa is a workspace of its own, built beside the others.
