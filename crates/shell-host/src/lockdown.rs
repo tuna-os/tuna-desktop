@@ -73,34 +73,197 @@ impl std::fmt::Debug for Staged {
 /// Standard access-dialog interface (`org.freedesktop.impl.portal.Access`).
 pub const ACCESS_IFACE: &str = "org.freedesktop.impl.portal.Access";
 
-/// The `Access` object, served beside [`Lockdown`] at the same
-/// path: `xdg-desktop-portal` only exports its Camera (and Device)
-/// portals when an Access backend is configured, so a backend that
-/// publishes Lockdown alone would leave Camera unexported. This
-/// implementation answers every permission question fail-closed
-/// (cancelled): the portal records the denial and the app is
-/// refused without ever prompting. A prompting UI belongs to the
-/// desktop backend (GTK/GNOME) in production; this edge only keeps
-/// minimal sessions safe.
-#[derive(Debug)]
-struct Access;
+/// The GTK backend, which draws the permission question of this shell.
+const GTK_ACCESS_NAME: &str = "org.freedesktop.impl.portal.desktop.gtk";
+const REQUEST_IFACE: &str = "org.freedesktop.impl.portal.Request";
+/// Whose questions are passed on: the portal frontend's and the Accounts portal's.
+const CALLERS: [&str; 2] = [
+    "org.freedesktop.portal.Desktop",
+    "org.tunaos.portal.Accounts",
+];
+
+/// How often a `Close` is passed on, 50 ms apart, while its call stays open.
+const CLOSE_TRIES: u32 = 100;
+
+/// A call that is open: who made it and at which handle.
+type CallKey = (String, String);
+/// Whether each open call was closed.
+type Calls = Arc<Mutex<HashMap<CallKey, bool>>>;
+
+fn open_calls(calls: &Calls) -> std::sync::MutexGuard<'_, HashMap<CallKey, bool>> {
+    calls
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn sender(header: &zbus::message::Header<'_>) -> String {
+    header.sender().map(ToString::to_string).unwrap_or_default()
+}
+
+fn no_answer(why: impl std::fmt::Display) -> zbus::fdo::Error {
+    zbus::fdo::Error::Failed(format!("the question ended without an answer: {why}"))
+}
+
+/// The `Access` object, served beside [`Lockdown`] at the same path
+/// (ADR 0034). The GTK shell has no dialog of its own: a question of
+/// the portals is passed on to the GTK backend. Only its answers 0 and
+/// 1 come back as answers. Everything else is a D-Bus error, so that no
+/// refusal is saved that nobody made.
+#[derive(Debug, Default)]
+struct Access {
+    calls: Calls,
+}
+
+impl Access {
+    /// Whether `sender` owns one of [`CALLERS`].
+    async fn may_ask(conn: &zbus::Connection, sender: &str) -> bool {
+        let Ok(bus) = zbus::fdo::DBusProxy::new(conn).await else {
+            return false;
+        };
+        for name in CALLERS {
+            let Ok(name) = zbus::names::BusName::try_from(name) else {
+                continue;
+            };
+            if bus
+                .get_name_owner(name)
+                .await
+                .is_ok_and(|owner| owner.as_str() == sender)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Forget a call, and take its request object away with the last one at its handle.
+    async fn forget(&self, server: &zbus::ObjectServer, key: &CallKey) {
+        let last = {
+            let mut calls = open_calls(&self.calls);
+            calls.remove(key);
+            !calls.keys().any(|(_, handle)| *handle == key.1)
+        };
+        if last {
+            let _ = server.remove::<Request, _>(key.1.as_str()).await;
+        }
+    }
+}
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Access")]
 impl Access {
-    /// Answer a deny/grant permission question fail-closed: 1
-    /// (cancelled) with no results, so the requester is refused.
+    /// Pass a permission question on to the GTK backend. zbus puts no
+    /// time limit on the call: it stays open as long as the dialog.
     #[allow(clippy::too_many_arguments)]
-    fn access_dialog(
+    async fn access_dialog(
         &self,
-        _handle: zbus::OwnedObjectPath,
-        _app_id: String,
-        _parent_window: String,
-        _title: String,
-        _subtitle: String,
-        _body: String,
-        _options: HashMap<String, zbus::OwnedVariant>,
-    ) -> (u32, HashMap<String, zbus::OwnedVariant>) {
-        (1, HashMap::new())
+        handle: zbus::OwnedObjectPath,
+        app_id: String,
+        parent_window: String,
+        title: String,
+        subtitle: String,
+        body: String,
+        options: HashMap<String, zbus::OwnedVariant>,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(object_server)] server: &zbus::ObjectServer,
+    ) -> zbus::fdo::Result<(u32, HashMap<String, zbus::OwnedVariant>)> {
+        let key = (sender(&header), handle.to_string());
+        match open_calls(&self.calls).entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(_) => {
+                return Err(no_answer("this handle is open already"));
+            }
+            std::collections::hash_map::Entry::Vacant(free) => {
+                free.insert(false);
+            }
+        }
+        // Before anything is awaited, so that a `Close` finds it.
+        let request = Request {
+            calls: self.calls.clone(),
+        };
+        if let Err(e) = server.at(&handle, request).await {
+            self.forget(server, &key).await;
+            return Err(no_answer(e));
+        }
+        let reply = if !Self::may_ask(conn, &key.0).await {
+            Err(zbus::fdo::Error::AccessDenied(
+                "only the portals may ask".into(),
+            ))
+        } else if open_calls(&self.calls).get(&key) != Some(&false) {
+            Err(no_answer("closed"))
+        } else {
+            let question = (
+                &handle,
+                app_id,
+                parent_window,
+                title,
+                subtitle,
+                body,
+                options,
+            );
+            conn.call_method(
+                Some(GTK_ACCESS_NAME),
+                LOCKDOWN_PATH,
+                Some(ACCESS_IFACE),
+                "AccessDialog",
+                &question,
+            )
+            .await
+            .and_then(|reply| {
+                reply
+                    .body()
+                    .deserialize::<(u32, HashMap<String, zbus::OwnedVariant>)>()
+            })
+            .map_err(no_answer)
+        };
+        let closed = open_calls(&self.calls).get(&key) != Some(&false);
+        self.forget(server, &key).await;
+        match reply? {
+            (response @ (0 | 1), results) if !closed => Ok((response, results)),
+            (response, _) => Err(no_answer(format_args!("response {response}"))),
+        }
+    }
+}
+
+/// `org.freedesktop.impl.portal.Request` at the handle of an open call.
+struct Request {
+    calls: Calls,
+}
+
+#[zbus::interface(name = "org.freedesktop.impl.portal.Request")]
+impl Request {
+    /// Close the caller's own question in the GTK backend.
+    async fn close(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<()> {
+        let handle = header.path().map(ToString::to_string).unwrap_or_default();
+        let key = (sender(&header), handle);
+        match open_calls(&self.calls).get_mut(&key) {
+            Some(closed) => *closed = true,
+            None => {
+                return Err(zbus::fdo::Error::AccessDenied(
+                    "only the caller may close its request".into(),
+                ));
+            }
+        }
+        // GTK has no such object until it has taken the question, so this asks again for as
+        // long as the call is open: else its dialog would stay.
+        for _ in 0..CLOSE_TRIES {
+            let closed = conn
+                .call_method(
+                    Some(GTK_ACCESS_NAME),
+                    key.1.as_str(),
+                    Some(REQUEST_IFACE),
+                    "Close",
+                    &(),
+                )
+                .await;
+            if closed.is_ok() || !open_calls(&self.calls).contains_key(&key) {
+                break;
+            }
+            async_io::Timer::after(std::time::Duration::from_millis(50)).await;
+        }
+        Ok(())
     }
 }
 
@@ -250,7 +413,7 @@ impl LockdownBus {
         };
         let builder = builder
             .serve_at(LOCKDOWN_PATH, lockdown)
-            .serve_at(LOCKDOWN_PATH, Access);
+            .serve_at(LOCKDOWN_PATH, Access::default());
         let conn = match zbus::block_on(builder.build()) {
             Ok(conn) => conn,
             Err(e) => {
@@ -610,35 +773,6 @@ mod tests {
                 introspect.contains("name=\"AccessDialog\""),
                 "introspection publishes AccessDialog"
             );
-
-            // The access dialog answers fail-closed, promptly.
-            let access = zbus::block_on(zbus::Proxy::new(
-                &client,
-                LOCKDOWN_NAME,
-                LOCKDOWN_PATH,
-                ACCESS_IFACE,
-            ))
-            .expect("access proxy");
-            let options = std::collections::HashMap::<String, zbus::OwnedVariant>::new();
-            let (response, results): (u32, std::collections::HashMap<String, zbus::OwnedVariant>) =
-                zbus::block_on(access.call::<&str, _, (
-                    u32,
-                    std::collections::HashMap<String, zbus::OwnedVariant>,
-                )>(
-                    "AccessDialog",
-                    &(
-                        zbus::ObjectPath::from_str_unchecked("/org/test/request"),
-                        "com.example.app",
-                        "",
-                        "Title",
-                        "Subtitle",
-                        "Body",
-                        options,
-                    ),
-                ))
-                .expect("stub AccessDialog reaches the backend");
-            assert_eq!(response, 1, "access dialog denies fail-closed");
-            assert!(results.is_empty());
 
             // Settings flip -> poll -> portal-visible change signal.
             let mut changed = subscribe_changed(&client);

@@ -87,7 +87,7 @@ refusing dialog and poll are the GTK application's.
 
 Runa serves the same interface from `runa/src/portal_lockdown.rs`, on
 the connection that also serves its
-[permission dialog](spec/runa/prompts.md#the-accounts-portals-question)
+[permission dialog](spec/runa/prompts.md#the-portals-permission-question)
 instead of the refusing object. Anybody may read the properties, but only
 the current owner of `org.freedesktop.portal.Desktop` may set one: that
 connection also owns names that sandboxed apps may talk to. A set is
@@ -163,12 +163,15 @@ Committed tests (all in-repo, `cargo test -p tuna-shell-host
   installed schema; read-only).
 - `lockdown::tests::*`: poll sync/write-back/refusal-retry;
   private-bus stub portal proving hyphenated wire names,
-  introspection, `PropertiesChanged` content, fail-closed
-  `AccessDialog`, and name contention; and
+  introspection, `PropertiesChanged` content and name contention; and
   `real_portal_denies_camera_while_disabled_and_readmits_on_restore`,
   which drives the real `xdg-desktop-portal` daemon: allowed
   (past the gate), disabled (exact `NOT_ALLOWED` denial), restored
   (past the gate again). Skips without the daemon or `dbus-daemon`.
+- `tests/access_portal.rs`: the GTK shell passes permission questions on
+  to the GTK backend and turns every ending but 0 and 1 into an error, also
+  through the real frontend with the shipped routing. A background question
+  that ends without Allow can turn off an app's existing autostart.
 - Runa's `portal_lockdown::tests::*`: the switches read before the
   name is taken, sets written and followed, sets refused to anyone but
   the portal frontend, and name contention.

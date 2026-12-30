@@ -1178,8 +1178,10 @@ class Desktop(NativeDesktop):
             raise ValueError('unknown actual portal UI control')
         dialog = self.guest('desktop', 'portal', actor=actor, interface=interface)
         before = self.observe('camera-consent-original-provider', dialog)
-        # xdg-desktop-portal-gtk's default access-dialog labels (access.c
-        # handle_access_dialog), as run 46251591807's Camera prompt showed.
+        # Runa's labels for a question without its own (runa/src/access.rs), which are also
+        # xdg-desktop-portal-gtk's (access.c handle_access_dialog), as run 46251591807's Camera
+        # prompt showed. Runa's buttons count only once the question has been seen for a second.
+        time.sleep(2)
         self.press(dialog, 'Deny Access' if response == 'deny' else 'Grant Access')
         after = self.await_state('camera-native-consent-completed', self.state,
                                  lambda value: value['focused'] == actor['window_id'])

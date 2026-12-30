@@ -1,7 +1,7 @@
 //! The consent question of Tuna's portals, asked in the shell's own dialog: the standard
-//! `org.freedesktop.impl.portal.Access` under two names: `org.tuna.Shell.Access`, where the
-//! Accounts portal calls, and the Tuna backend's (`portal_lockdown.rs` takes it, ADR 0034). The
-//! desktop's portal routing does not send `Access` there yet.
+//! `org.freedesktop.impl.portal.Access` under the Tuna backend's name (`portal_lockdown.rs` takes
+//! it, ADR 0034), which the desktop's portal routing sends `Access` to and where the Accounts
+//! portal calls.
 //!
 //! Only the owners of [`CALLERS`], the portal frontend and the Accounts portal, may ask. When one
 //! leaves the bus, its questions end. A press of Allow answers 0 and one of Deny 1, which the
@@ -34,10 +34,9 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 
-use crate::bus_names::{own_name, watch_name};
+use crate::bus_names::watch_name;
 use crate::consent::{Choice, OnChoice};
 
-pub const BUS_NAME: &str = "org.tuna.Shell.Access";
 pub const OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 /// The portal frontend's name.
 pub const FRONTEND: &str = "org.freedesktop.portal.Desktop";
@@ -737,7 +736,7 @@ where
     Ok(())
 }
 
-/// Serves `access` on `bus` and takes its name.
+/// Serves `access` on `bus`, whose names `portal_lockdown.rs` takes.
 pub fn serve(access: &Rc<Access>, bus: &gio::DBusConnection) {
     if let Err(e) = export(access, bus, may_ask) {
         eprintln!("runa-tuna: the portals' dialog: {e}");
@@ -752,13 +751,6 @@ pub fn serve(access: &Rc<Access>, bus: &gio::DBusConnection) {
             }
         });
     }
-    own_name(
-        bus,
-        BUS_NAME,
-        gio::BusNameOwnerFlags::DO_NOT_QUEUE,
-        || {},
-        || eprintln!("runa-tuna: {BUS_NAME} is not ours; portals ask with another dialog"),
-    );
 }
 
 #[cfg(test)]
@@ -1250,7 +1242,7 @@ mod tests {
                         )
                         .is_ok_and(|reply| reply.child_value(0).get() == Some(true))
                 };
-                turn(&|| owned(BUS_NAME) && owned(LOCKDOWN_NAME));
+                turn(&|| owned(LOCKDOWN_NAME));
                 let ends = Ends::default();
                 ask_on(&stranger, LOCKDOWN_NAME, "stranger", &ends);
                 turn(&|| !ends.borrow().is_empty());
@@ -1262,7 +1254,7 @@ mod tests {
                 // The frontend's is on the screen, the Accounts portal's waits.
                 ask_on(&frontend, LOCKDOWN_NAME, "frontend", &ends);
                 turn(&|| f.visible().as_deref() == Some("frontend"));
-                ask_on(&accounts, BUS_NAME, "accounts", &ends);
+                ask_on(&accounts, LOCKDOWN_NAME, "accounts", &ends);
                 turn(&|| f.access.waiting.borrow().len() == 2);
                 dbus_call(&accounts, "ReleaseName", (CALLERS[1],).to_variant());
                 turn(&|| !ends.borrow().is_empty());

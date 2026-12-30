@@ -55,10 +55,11 @@ class PortalProofTests(unittest.TestCase):
         portal = (ROOT / 'share/xdg-desktop-portal/portals/tuna.portal').read_text()
         config = (ROOT / 'packaging/marlin/tuna-portals.conf').read_text()
         fixture = proof.metadata(portal, config)
-        self.assertEqual(fixture.replace('Access=proof-access;', 'Access=gtk;'), config)
+        self.assertEqual(fixture.replace('Access=proof-access;', 'Access=tuna;'), config)
         for bad_portal, bad_config in ((portal.replace('Lockdown', 'Camera'), config),
                                        (portal, config.replace('Lockdown=tuna', 'Lockdown=gnome')),
-                                       (portal, config.replace('Access=gtk', 'Access=tuna'))):
+                                       (portal, config.replace('Access=tuna', 'Access=gtk')),
+                                       (portal.replace('org.freedesktop.impl.portal.Access;', ''), config)):
             with self.assertRaises(RuntimeError):
                 proof.metadata(bad_portal, bad_config)
 

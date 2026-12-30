@@ -3,6 +3,10 @@ set -euo pipefail
 if [ "$(id -u)" -eq 0 ]; then
     # Root prepares the bind-mounted evidence directory, then the complete
     # desktop/portal journey runs as the same ordinary user as Nautilus.
+    # The routing sends Access to the GTK shell's Tuna backend, which passes it on to the GTK
+    # backend (ADR 0034), so the dialogs answered below are still GTK's.
+    install -Dm0644 /repo/share/xdg-desktop-portal/portals/tuna.portal \
+        /usr/share/xdg-desktop-portal/portals/tuna.portal
     chown -R --no-dereference tuna-proof:tuna-proof /out
     # The color picker's lock journey unlocks again, through the real PAM
     # stack: the fixture user's password is "portalproof" (SHA-512 crypt).
