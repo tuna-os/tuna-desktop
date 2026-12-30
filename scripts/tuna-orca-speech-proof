@@ -80,13 +80,21 @@
 #   G-ORCA-SPEECH-DIALOG-SECRET a real gnome-keyring unlock prompt names its
 #                         password entry, and typing speaks neither the
 #                         password nor any of its characters
-#   G-ORCA-SPEECH-MOUSE-REVIEW with Orca mouse review enabled, moving the
-#                         pointer onto the separate tuna-shell-gtk top bar's
-#                         Activities button and then onto Gamma's button
-#                         speaks each target; the same moves with mouse review
-#                         off, before and after, speak neither. Orca is
-#                         restarted to switch it on and reloaded to switch
-#                         it off
+#   G-ORCA-MOUSE-REVIEW-DELIVERY with Orca mouse review enabled, moving
+#                         the pointer onto the separate tuna-shell-gtk top
+#                         bar's Activities button and then onto Gamma's
+#                         button reaches Orca: each target is spoken, or
+#                         Orca's debug log shows the pointer event, the
+#                         target's frame refusing the point and no window
+#                         found. The same moves with mouse review off, before
+#                         and after, speak neither. Orca is restarted to
+#                         switch it on and reloaded to switch it off
+#   G-ORCA-SPEECH-MOUSE-REVIEW the same, only when both targets were spoken.
+#                         Mouse review speech over GTK 4 windows is not
+#                         proven and does not work now: GTK's AT-SPI Contains
+#                         compares the point with the widget's origin instead
+#                         of its size (gtk/a11y/gtkatspicomponent.c, 4.22.5
+#                         and main), and Orca picks the window with it (#3641)
 # The top bar, search, window previews, app grid tiles, quick settings,
 # Alt+Tab and notification gates were compared with a recorded GNOME 51 Orca
 # session (gnome-shell 51.2, Orca 51.2, gnome-orca-reference run
@@ -127,7 +135,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,87p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,97p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -1011,7 +1019,8 @@ pass G-ORCA-SPEECH-DIALOG-SECRET "gnome-keyring's unlock prompt: 'Password', 'pa
 
 # ---- G-ORCA-SPEECH-MOUSE-REVIEW: Orca's mouse review reads both an
 # ordinary client window and the separate tuna-shell-gtk top bar through
-# PointerLocator.
+# PointerLocator. GTK's Contains keeps it silent now (see the header), which
+# only G-ORCA-MOUSE-REVIEW-DELIVERY accepts.
 cstate ".focused_app_id == \"org.tuna.ProbeGamma\" and .focused_rect != null
     and .screen_reader_state == \"active\" and .screen_reader_pid == $READER_PID" \
     "Gamma focused and Orca active" ||
@@ -1031,6 +1040,8 @@ panel_xy="$(jq -er '[.layers[] | select(.namespace == "tuna-panel")][0].rect | "
 read -r panel_x panel_y <<EOF_PANEL
 $panel_xy
 EOF_PANEL
+gamma_left="$(jq -r '.focused_rect[0]' "$CSTATE")"
+gamma_top="$(jq -r '.focused_rect[1]' "$CSTATE")"
 activities_xy="$(jq -er --argjson px "$panel_x" --argjson py "$panel_y" \
     '[.[] | select(.name == "Activities" and .showing and .bounds != null)][0].bounds | "\($px + .[0] + .[2] / 2 | floor) \($py + .[1] + .[3] / 2 | floor)"' \
     "$ARTIFACTS/a11y-mouse-review.json")" ||
@@ -1067,18 +1078,31 @@ mouse_review_write() {
 # logs what it did with the pointer (orca-mouse-debug.log).
 MOUSE_DEBUG="$ARTIFACTS/orca-mouse-debug.log"
 mouse_customizations="$DATA_PRIV/orca/orca-customizations.py"
-# mouse_hear STEP X Y LINE...: move the pointer to X,Y and require every LINE
-# as `said` does; a failure records what was at that point and what Orca did.
+# mouse_hear STEP X Y FRAME LEFT TOP MARGIN LINE...: move the pointer to X,Y
+# and set mouse_outcome: "spoken" when Orca says every LINE, as `said` asks,
+# or "blocked by GTK Contains" when its log shows FRAME, the toplevel whose
+# surface starts at LEFT,TOP (or up to MARGIN before it: a client-side
+# shadow), refusing the point. Any other silence fails and records what was
+# at that point and what Orca did.
 mouse_hear() {
     mouse_step="$1"
     mouse_x="$2"
     mouse_y="$3"
-    shift 3
+    mouse_frame="$4"
+    mouse_left="$5"
+    mouse_top="$6"
+    mouse_margin="$7"
+    shift 7
     mouse_skip=0
     [ ! -f "$MOUSE_DEBUG" ] || mouse_skip="$(wc -l <"$MOUSE_DEBUG")"
     mark "$mouse_step"
     xdotool mousemove --window "$WID" "$mouse_x" "$mouse_y"
-    if ! "$PY" "$LIB" expect "$SPOKEN" "$mouse_step" 30 "$@" >/dev/null 2>"$ARTIFACTS/said.err"; then
+    if "$PY" "$LIB" expect "$SPOKEN" "$mouse_step" 30 "$@" >/dev/null 2>"$ARTIFACTS/said.err"; then
+        mouse_outcome="spoken"
+    elif "$PY" "$LIB" mouse-blocked "$MOUSE_DEBUG" "$mouse_skip" "$mouse_frame" \
+        "$((mouse_x - mouse_left))" "$((mouse_y - mouse_top))" "$mouse_margin"; then
+        mouse_outcome="blocked by GTK Contains"
+    else
         mouse_why="$("$PY" "$LIB" mouse-record "$CSTATE" "$ARTIFACTS/a11y-mouse-review.json" \
             "$MOUSE_DEBUG" "$mouse_skip" "$mouse_x" "$mouse_y" "$ARTIFACTS/mouse-review-failure.json" 2>&1 || true)"
         fail G-ORCA-SPEECH-MOUSE-REVIEW "$(tr '\n' ' ' <"$ARTIFACTS/said.err") $mouse_why"
@@ -1120,8 +1144,14 @@ cstate ".focused_app_id == \"org.tuna.ProbeGamma\" and .screen_reader_pid == $RE
     fail G-ORCA-SPEECH-MOUSE-REVIEW "Gamma lost the keyboard while Orca restarted"
 xdotool mousemove --window "$WID" 10 400
 sleep 1
-mouse_hear mouse-activities "$activities_x" "$activities_y" "Activities" "toggle button not pressed."
-mouse_hear mouse-gamma "$gamma_x" "$gamma_y" "Gamma button" "button."
+# The top bar is a layer surface, at its rect. Gamma's surface starts its
+# GTK shadow, under 64 px, before focused_rect.
+mouse_hear mouse-activities "$activities_x" "$activities_y" "Top Bar" "$panel_x" "$panel_y" 0 \
+    "Activities" "toggle button not pressed."
+activities_outcome="$mouse_outcome"
+mouse_hear mouse-gamma "$gamma_x" "$gamma_y" Gamma "$gamma_left" "$gamma_top" 64 \
+    "Gamma button" "button."
+gamma_outcome="$mouse_outcome"
 mouse_review_write false
 # Orca hears of the write from the keyfile's monitor, before the signal.
 sleep 1
@@ -1135,7 +1165,10 @@ if ! kill -0 "$READER_PID" 2>/dev/null ||
     ! cstate ".screen_reader_state == \"active\" and .screen_reader_pid == $READER_PID" "the same Orca still active"; then
     fail G-ORCA-SPEECH-MOUSE-REVIEW "Orca (pid $READER_PID) did not stay active through the check with mouse review off"
 fi
-pass G-ORCA-SPEECH-MOUSE-REVIEW "mouse review read Gamma ('Gamma button', 'button.') and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator, and the same moves with mouse review off spoke neither"
+if [ "$activities_outcome" = spoken ] && [ "$gamma_outcome" = spoken ]; then
+    pass G-ORCA-SPEECH-MOUSE-REVIEW "mouse review read Gamma ('Gamma button', 'button.') and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator, and the same moves with mouse review off spoke neither"
+fi
+pass G-ORCA-MOUSE-REVIEW-DELIVERY "mouse review's two moves: Activities on tuna-shell-gtk's top bar $activities_outcome, Gamma's button $gamma_outcome; the same moves with mouse review off spoke neither"
 
 # ---- G-ORCA-SPEECH-TOGGLE (off)
 step toggle-off super+alt+s
