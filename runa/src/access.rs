@@ -11,7 +11,8 @@
 //!
 //! The caller's `choices` are check boxes, or one of several options. The values shown or picked
 //! come back with Allow and Deny. A label or a choice of the wrong type, an id that comes twice, and
-//! more or longer text than [`LABEL`], [`TEXT`] and [`ROWS`] let fit end the call with an error.
+//! more or longer text than [`LABEL`], [`TEXT`] and [`ROWS`] let fit end the call with an error,
+//! as does a label with nothing to see.
 //!
 //! Allow and Deny count only once the question has been on the screen for [`ARM`], so that a click
 //! or an Enter that was meant for something else decides nothing; nor do the choices change before
@@ -101,9 +102,16 @@ impl Control {
     }
 }
 
-/// Whether `text` is all there when shown in at most `length` characters.
+/// Whether `text` is all there, and there to see, when shown in at most `length` characters.
 fn shows(text: &str, length: usize) -> bool {
-    !text.is_empty() && text.chars().count() <= length && !text.contains(char::is_control)
+    // Spaces and what has no width of its own.
+    let unseen = |c: char| {
+        c.is_whitespace()
+            || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    // These make a text read as another one.
+    let turns = |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}');
+    !text.chars().all(unseen) && text.chars().count() <= length && !text.contains(turns)
 }
 
 /// Without GTK's mnemonic underscores; two stand for one.
@@ -1184,6 +1192,10 @@ mod tests {
             ("deny_label", value(true)),
             ("grant_label", value("")),
             ("grant_label", value("_")),
+            ("deny_label", value("  ")),
+            ("deny_label", value("\u{200b}\u{2066}\u{2069}")),
+            ("grant_label", value("\u{202e}wollA")),
+            rows(vec![row("a", " ", &[], "")]),
             ("deny_label", value(long.as_str())),
             ("grant_label", value("two\nlines")),
             ("choices", value("none")),
