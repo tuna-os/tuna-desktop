@@ -1410,6 +1410,14 @@ class Selection(unittest.TestCase):
         # Control: another portal helper still rotates.
         self.assertIn("gtk-shell", pr("scripts/lib/tuna-portal-consent.py", run=0))
 
+    def test_portal_window_proof_inputs_always_run_portal_security(self):
+        for path in ("tests/portal-reference/window_frame.py",
+                     "scripts/lib/tuna-portal-capture-client.py",
+                     "scripts/lib/tuna-portal-consent.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("portal-security", pr(path, run=run))
+
     def test_uinput_emulators_run_drm_smoke_without_rotation(self):
         # Only tuna-drm-smoke drives them; as code paths they rotated lanes
         # and could skip drm-smoke.

@@ -289,7 +289,9 @@ CODE_OWNED = [
     # V-PORTAL52-SCREENCAST: a cast through xdg-desktop-portal-gnome 52,
     # which only portal-security runs (#1636).
     ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
+    # V-PORTAL-WINDOW-CAST (#590): its caller and the picker's driver.
     ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
+    ("scripts/lib/tuna-portal-consent.py", ["portal-security"]),
     ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
     # V-STOCK-SOUND-* (#1733, #2441): the shell slider and the alert players
     # following stock Settings.

@@ -589,6 +589,8 @@ jobs:
       - run: python3 scripts/tests/test_toplevel_drag_proof.py
       - run: python3 scripts/tests/test_toplevel_drag_firefox_proof.py
       - run: python3 scripts/tests/test_portal_area.py
+      # V-PORTAL-WINDOW-CAST's frame check rejects any other window's pixels.
+      - run: python3 tests/portal-reference/test_window_frame.py
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
       # The bare-metal qualification recorder (#1049, #2295); resets no GPU.
