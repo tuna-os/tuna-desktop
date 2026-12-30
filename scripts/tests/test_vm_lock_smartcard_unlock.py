@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -194,6 +195,29 @@ class Judgement(unittest.TestCase):
         self.assertIn("malformed", detail)
 
 
+class RunaTrace(unittest.TestCase):
+    LINES = [line.replace("tuna-shell-gtk:", "runa-tuna:") for line in GOOD_TRACE]
+
+    def test_judges_runas_trace_lines(self):
+        report = good_report()
+        report["trace"] = gate.conversation(self.LINES, "runa-tuna")
+        ok, detail = gate.judge(report)
+        self.assertTrue(ok, detail)
+
+    def test_the_other_shells_lines_are_not_evidence(self):
+        report = good_report()
+        report["trace"] = gate.conversation(self.LINES)
+        ok, detail = gate.judge(report)
+        self.assertFalse(ok)
+        self.assertIn("Smartcard was not selected", detail)
+
+
+    def test_the_serial_reader_keeps_runas_lines_apart_from_the_compositors(self):
+        lane = runpy.run_path(str(ROOT / "scripts/tuna-vm-lane"), run_name="tuna_vm_lane")
+        serial = "".join(f"[ 1.0] gdm-wayland-session[42]: {line}\n" for line in self.LINES)
+        self.assertEqual(lane["session_records"](serial), self.LINES)
+
+
 class EmulatedCardCreation(unittest.TestCase):
     def test_creates_three_certs_in_nss_db_with_only_one_client_auth(self):
         calls = []
@@ -264,19 +288,7 @@ class Drive(unittest.TestCase):
                 tabs = sum(1 for k in self.sent if k == ("keys", ("tab",)))
                 if tabs != 4:
                     return
-                question = gate.INSERT_CARD if self.drive.insert_card_prompt else "PIN for tuna-test"
-                self.drive.rows.extend([
-                    "tuna-shell-gtk: lock auth select service=smartcard",
-                    'tuna-compositor: lock conversation {"event": "retired", "service": "password", "authenticated": false, "canceled": true}',
-                    'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
-                    'tuna-compositor: lock verification backend {"service": "gdm-smartcard", "backend": "gdm"}',
-                    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "sequence": 1, "secret": true}',
-                ])
-                asked_line = f"tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question={question}"
-                if self.drive.delay_asked_polls:
-                    self.drive.pending_asked.append((self.drive.delay_asked_polls, asked_line))
-                else:
-                    self.drive.rows.append(asked_line)
+                self.select()
             elif keys == ("ret",):
                 if self.drive.last_text == gate.WRONG_PIN:
                     self.drive.rows.extend([
@@ -284,13 +296,28 @@ class Drive(unittest.TestCase):
                         'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": false, "canceled": false}',
                         'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
                         'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "sequence": 1, "secret": true}',
-                        "tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test",
+                        f"{self.drive.shell}: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test",
                     ])
                 elif self.drive.last_text == gate.CARD_PIN and not self.drive.fail_correct_pin:
                     self.drive.locked = False
                     self.drive.rows.append(
                         'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": true, "canceled": false}'
                     )
+
+        def select(self):
+            question = gate.INSERT_CARD if self.drive.insert_card_prompt else "PIN for tuna-test"
+            self.drive.rows.extend([
+                f"{self.drive.shell}: lock auth select service=smartcard",
+                'tuna-compositor: lock conversation {"event": "retired", "service": "password", "authenticated": false, "canceled": true}',
+                'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
+                'tuna-compositor: lock verification backend {"service": "gdm-smartcard", "backend": "gdm"}',
+                'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "sequence": 1, "secret": true}',
+            ])
+            asked_line = f"{self.drive.shell}: lock auth query service=smartcard step=1 secret=true question={question}"
+            if self.drive.delay_asked_polls:
+                self.drive.pending_asked.append((self.drive.delay_asked_polls, asked_line))
+            else:
+                self.drive.rows.append(asked_line)
 
         def type_text(self, text):
             self.drive.last_text = text
@@ -318,7 +345,9 @@ class Drive(unittest.TestCase):
                 return {"state": {"locked": self.drive.locked}}
             raise AssertionError(f"unexpected action {action}")
 
-    def _run_drive(self, *, fail_correct_pin=False, insert_card_prompt=False, delay_asked_polls=0):
+    def _run_drive(self, *, fail_correct_pin=False, insert_card_prompt=False, delay_asked_polls=0, shell="tuna-shell-gtk",
+                   gate_name=None, by_name=False):
+        self.shell = shell
         self.locked = False
         self.last_text = None
         self.fail_correct_pin = fail_correct_pin
@@ -341,6 +370,11 @@ class Drive(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             qmp = self.FakeQmp(self)
             agent = self.FakeAgent(self)
+            options = {}
+            if gate_name:
+                options = {"gate": gate_name, "shell": shell}
+            if by_name:
+                options["choose"] = qmp.select
             card = {
                 "db_dir": tmp,
                 "cert1": "tuna-test",
@@ -360,6 +394,7 @@ class Drive(unittest.TestCase):
                     lambda mark: self.rows[mark:],
                     pw_unlock,
                     card,
+                    **options,
                 )
             artifact = json.loads((pathlib.Path(tmp) / "lock-smartcard-unlock.json").read_text())
         return records, pw_calls, qmp, agent, card, artifact
@@ -383,6 +418,16 @@ class Drive(unittest.TestCase):
         self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
         self.assertNotIn(gate.CARD_PIN, json.dumps(artifact))
         self.assertEqual(artifact["start"]["tested_package"], "tuna-desktop 1.0.0beta.5-1")
+
+    def test_drive_runa_chooses_by_name_and_reports_its_own_gate(self):
+        name = "V-RUNA-LOCK-SMARTCARD-UNLOCK"
+        records, pw_calls, qmp, _agent, _card, artifact = self._run_drive(
+            shell="runa-tuna", gate_name=name, by_name=True)
+        self.assertEqual([(g, ok) for g, ok, _ in records], [(name, True)], records[0][2])
+        self.assertEqual(artifact["gate"], name)
+        self.assertEqual(pw_calls, [])
+        # No Tab path: the menu's rows are chosen by their names.
+        self.assertEqual([item for item in qmp.sent if item == ("keys", ("tab",))], [])
 
     def test_drive_falls_back_to_password_cleanup_if_still_locked(self):
         records, pw_calls, _qmp, agent, _card, _artifact = self._run_drive(fail_correct_pin=True)
@@ -614,6 +659,19 @@ class ContainerfileAndLaneContract(unittest.TestCase):
         unconfigured = (ROOT / "scripts/lib/vm_lock_smartcard.py").read_text()
         self.assertIn('GATE = "V-LOCK-SMARTCARD-UNCONFIGURED"', unconfigured)
         self.assertIn("from vm_lock_smartcard import run as prove_lock_smartcard", lane)
+
+    def test_runa_fixture_starts_the_packages_own_shell(self):
+        cf = (ROOT / "runa/vm/Containerfile.smartcard").read_text()
+        self.assertIn("rm -f /usr/lib/environment.d/90-tuna-vm-shell.conf", cf)
+        self.assertNotIn("TUNA_SHELL_BIN=", cf)
+        self.assertIn("runa/vm/guest /usr/libexec/runa-vm", cf)
+
+    def test_ci_runs_the_runa_leg_and_the_ledger_reads_it(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("-f runa/vm/Containerfile.smartcard", ci)
+        self.assertIn("runa/vm/drive --smartcard /mnt/vm/disk.raw vm-lane-artifacts", ci)
+        self.assertIn("--assertions ledger-in/marlin-vm-smartcard-runa/assertions.txt", ci)
+        self.assertIn('"V-RUNA-LOCK-SMARTCARD-UNLOCK"', (ROOT / "runa/vm/drive").read_text())
 
 
 if __name__ == "__main__":
