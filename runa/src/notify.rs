@@ -136,6 +136,13 @@ impl NotifyUi {
         of.push((action.to_owned(), does));
     }
 
+    /// Whether choosing `action` of this one would still do something.
+    pub fn runs(&self, id: u64, action: &str) -> bool {
+        let all = self.does.borrow();
+        let of = all.get(&id);
+        of.is_some_and(|of| of.iter().any(|(key, _)| key == action))
+    }
+
     pub fn drop_notification_actions(&self, id: u64) {
         self.does.borrow_mut().remove(&id);
     }
