@@ -844,6 +844,12 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             Some((_, id)) => p.host.forward_key(id, key),
             None => key.key == Key::Escape && p.leave(tx),
         })
+        // To a window that was clicked, say. Its own menus only borrow it.
+        .on_window_focus(|p: &mut Panel, on, tx| {
+            if !on && p.open.is_none() {
+                p.leave(tx);
+            }
+        })
         .on_wheel(Panel::wheel)
         .directional_focus();
     let mut parts = BTreeMap::from([

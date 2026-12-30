@@ -35,6 +35,7 @@ line() { local all; all=$(agent snapshot) && grep -- "\[id=$1\]" <<<"$all"; }
 there() { line "$1" >/dev/null; }
 gone() { hides "[id=$1]"; }
 focused() { local all; all=$(line "$1") && grep -q "\[focused\]" <<<"$all"; }
+unfocused() { local all; all=$(line "$1") && ! grep -q "\[focused\]" <<<"$all"; }
 on() { local all; all=$(line "$1") && grep -q "\[checked\]" <<<"$all"; }
 scheme() { [ "$(agent run gsettings get org.gnome.desktop.interface color-scheme)" = "'$1'" ]; }
 
@@ -168,6 +169,15 @@ check "a click on the window hides it too" gone show-apps
 agent key a >/dev/null
 check "and gives the keyboard back" got 38 3
 agent run gsettings set org.tuna.shell.dock enabled false >/dev/null
+# The top bar as well.
+agent key ctrl+alt+Tab >/dev/null
+check "the top bar gets the keyboard from a window" focused activities
+agent key a >/dev/null
+agent click 640,300 >/dev/null
+sleep 0.5
+agent key a >/dev/null
+check "a click on the window takes it back" got 38 4
+check "and leaves nothing marked in the bar" unfocused activities
 agent key alt+F4 >/dev/null
 
 agent click id:activities >/dev/null

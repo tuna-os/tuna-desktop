@@ -1044,10 +1044,15 @@ impl State {
         })
     }
 
-    /// Whether `surface` is the shell's dash, which is the dock as well.
-    pub fn is_dash_surface(&self, surface: &WlSurface) -> bool {
+    /// Whether `surface` is the shell's top bar or its dash, which is the
+    /// dock as well: a click on a window takes the keyboard from these.
+    pub fn yields_keyboard_to_windows(&self, surface: &WlSurface) -> bool {
         self.panel_surfaces.iter().any(|record| {
-            &record.surface == surface && record.namespace == tuna_shell_control::DASH_NAMESPACE
+            &record.surface == surface
+                && matches!(
+                    record.namespace.as_str(),
+                    tuna_shell_control::DASH_NAMESPACE | tuna_shell_control::GTK_PANEL_NAMESPACE
+                )
         })
     }
 
