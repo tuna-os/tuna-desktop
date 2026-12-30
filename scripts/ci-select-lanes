@@ -134,7 +134,7 @@ NEEDS = {
 CORE_APPS_ONLY = ["arch-package", "marlin-vm"]
 # A sound_gates_only dispatch (tuna-desktop#2367): the lifecycle leg, which
 # runs the sound gates, and the package its image installs.
-SOUND_GATES_ONLY = ["arch-package", "marlin-vm"]
+SOUND_GATES_ONLY = ["nix-package"]
 
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
 # `artifact`. A marlin-vm run always has the primary lifecycle leg, the
