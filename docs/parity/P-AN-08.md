@@ -9,6 +9,7 @@
 **Tests:**
 
 - proof:G-GRID-PAGE-ANIM
+- proof:G-GRID-PAGE-REDUCED
 - proof:G-FOLDER-ZOOM
 - proof:G-LAUNCH-ZOOM
 - proof:G-GRID-ACTIVATE-RUNNING
@@ -56,6 +57,7 @@ Arrows fade 200 ms;
 swipes settle on SwipeTracker's projected page and duration (unit-tested only, no CI swipe gate).
 Not frozen-clock: GTK shell animations run on the GDK frame clock, not `TUNA_ANIMATION_CLOCK`.
 Reduced Motion keeps only fades per Tuna's shared motion policy (GNOME 51's appDisplay.js does not consult reduced-motion).
+G-GRID-PAGE-REDUCED turns the page both ways under Reduced Motion: the pages and dots jump, the 200 ms arrow fades finish and the right arrows show.
 Not matched in activation, for want of what ShellApp tracks: a running app's exported `app.new-window` D-Bus action and the unique-GtkApplication test are not asked (such apps count as able to open a window), and bus activation of `app.new-window` and of DBusActivatable apps is not used (Tuna runs the `Exec` lines);
 `shell_app_activate_window` raises the app's most recently used window (and its other windows on that workspace) where Tuna raises its lowest-id window;
 GNOME's STARTING state (a click on a launched app with no window yet does nothing) is not tracked, so it launches again;
