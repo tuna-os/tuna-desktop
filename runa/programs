@@ -5,7 +5,7 @@
 #
 # The GTK shell's proof G-ACCEL with the same stand-in for GNOME's settings daemon, the keys for
 # the app grid and the list of shortcuts, a search typed at once, who may ask the shell for what, a count on an app's icon,
-# a submenu in the tray and a Thunderbolt device. Takes a minute.
+# a submenu in the tray, an app that comes to the front from there and a Thunderbolt device. Takes a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -139,6 +139,34 @@ check "in again" row '"Inner Probe"'
 agent key Return >/dev/null
 chosen() { grep -q "clicked 2" "$bins/tray"; }
 check "Enter chooses there" chosen
+
+# An app that comes to the front from the tray, although another one is in front of it.
+pkill -f "tuna-tray-item-stub.py $bins/tray submenu" || true
+check "the program leaves the tray" hides '"Tuna Desktop Tray Probe"'
+agent run "$python" "$root/scripts/lib/tuna-tray-item-stub.py" "$bins/window" window >/dev/null 2>&1 &
+children+=($!)
+check "one with a window is in the tray" shows '"Tuna Desktop Tray Probe"'
+in_front() { local all; all=$(agent snapshot) && head -1 <<<"$all" | grep -qF "focused: $1"; }
+agent open gnome-calculator >/dev/null
+check "another window is in front of it" in_front org.gnome.Calculator
+agent click "Tuna Desktop Tray Probe" --button middle >/dev/null
+check "a middle click brings it to the front" in_front org.tuna.TrayProbe
+agent key alt+Tab >/dev/null
+check "the other goes in front again" in_front org.gnome.Calculator
+agent click "Tuna Desktop Tray Probe" --double >/dev/null
+check "a double click brings it to the front" in_front org.tuna.TrayProbe
+agent key alt+Tab >/dev/null
+check "and the other once more" in_front org.gnome.Calculator
+agent click "Tuna Desktop Tray Probe" >/dev/null
+check "its menu opens" shows '"Open Probe"'
+agent click "Open Probe" >/dev/null
+check "a row of the menu brings it to the front" in_front org.tuna.TrayProbe
+hides 'is ready' || fail "a notice that it is ready"
+pkill -f "tuna-tray-item-stub.py $bins/window" || true
+check "the app leaves the tray" hides '"Tuna Desktop Tray Probe"'
+check "the other window is left" in_front org.gnome.Calculator
+agent key alt+F4 >/dev/null
+check "and closes" in_front none
 
 # A pinned app, from the menu of its icon.
 pins() { local all; all=$(agent run gsettings get org.gnome.shell favorite-apps) && grep -qF -- "$1" <<<"$all"; }
