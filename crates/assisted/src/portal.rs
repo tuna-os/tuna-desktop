@@ -16,6 +16,8 @@
 use std::collections::HashMap;
 use std::future::{pending, Future};
 use std::os::fd::{OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use gstreamer as gst;
@@ -26,7 +28,9 @@ use zbus::fdo::{DBusProxy, NameOwnerChangedStream};
 use zbus::proxy::{MethodFlags, SignalStream};
 use zbus::{Connection, OwnedVariant, Proxy, Variant};
 
+use crate::eis::{self, Monitor};
 use crate::encoder::EncodeError;
+use crate::input::InputSink;
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -89,12 +93,14 @@ struct Opened {
 
 /// The screen of one host session, from the claim until `stop` is sent or
 /// dropped. The portal is asked only once `allowed` is sent, and `granted` is
-/// given what it grants. When the session is to end, `ended` is told why.
+/// given what it grants, after `shared` is given the stream's place in the
+/// layout, if the portal says it. When the session is to end, `ended` is told why.
 pub(crate) async fn screen<C: Future<Output = zbus::Result<Connection>>>(
     connect: impl Fn() -> C,
     allowed: oneshot::Receiver<()>,
     granted: oneshot::Sender<Grant>,
     ended: oneshot::Sender<&'static str>,
+    shared: Arc<OnceLock<Monitor>>,
     stop: oneshot::Receiver<()>,
 ) {
     let mut connection = None;
@@ -102,7 +108,7 @@ pub(crate) async fn screen<C: Future<Output = zbus::Result<Connection>>>(
     let why = tokio::select! {
         biased;
         _ = stop => None,
-        why = run(connect, allowed, granted, &mut connection, &mut opened) => Some(why),
+        why = run(connect, allowed, granted, &shared, &mut connection, &mut opened) => Some(why),
     };
     // First, so that the session does not wait for the portal.
     if let Some(why) = why {
@@ -118,6 +124,7 @@ async fn run<C: Future<Output = zbus::Result<Connection>>>(
     connect: impl Fn() -> C,
     mut allowed: oneshot::Receiver<()>,
     granted: oneshot::Sender<Grant>,
+    shared: &OnceLock<Monitor>,
     kept: &mut Option<Connection>,
     opened: &mut Opened,
 ) -> &'static str {
@@ -154,7 +161,7 @@ async fn run<C: Future<Output = zbus::Result<Connection>>>(
         // The lock first: with the screen locked, nothing is asked.
         biased;
         why = lock.ended() => why,
-        _ = share(&connection, opened, granted) => REFUSED_BY_PORTAL,
+        _ = share(&connection, opened, granted, shared) => REFUSED_BY_PORTAL,
     }
 }
 
@@ -326,16 +333,26 @@ async fn create_session<'a>(
     zbus::ObjectPath::try_from(session)
 }
 
-/// The node of the one monitor `Start` granted. Anything else is refused. A
-/// stream that does not say what it is was still asked for as a monitor.
-fn monitor(results: &HashMap<String, OwnedVariant>) -> zbus::Result<u32> {
+/// The node of the one monitor `Start` granted, and its place in the layout
+/// if the stream says it. Anything else is refused. A stream that does not say
+/// what it is was still asked for as a monitor.
+fn monitor(results: &HashMap<String, OwnedVariant>) -> zbus::Result<(u32, Option<Monitor>)> {
     let streams = results.get("streams").ok_or(zbus::Error::InvalidReply)?;
     let streams = <Vec<(u32, HashMap<String, OwnedVariant>)>>::try_from(streams.try_clone()?)?;
     let [(node, stream)] = streams.as_slice() else {
         return Err(zbus::Error::InvalidReply);
     };
     match stream.get("source_type").map(|kind| u32::try_from(&**kind)) {
-        None | Some(Ok(1)) => Ok(*node),
+        None | Some(Ok(1)) => {
+            let pair = |key| {
+                let value = stream.get(key)?.try_clone().ok()?;
+                <(i32, i32)>::try_from(value).ok()
+            };
+            let place = pair("position")
+                .zip(pair("size"))
+                .map(|(position, size)| Monitor { position, size });
+            Ok((*node, place))
+        }
         _ => Err(zbus::Error::InvalidReply),
     }
 }
@@ -346,6 +363,7 @@ async fn share(
     connection: &Connection,
     opened: &mut Opened,
     granted: oneshot::Sender<Grant>,
+    shared: &OnceLock<Monitor>,
 ) -> zbus::Result<()> {
     let session = path(connection, "session", "tuna_session")?;
     let mut watch = SessionWatch::new(connection, &session).await?;
@@ -377,7 +395,10 @@ async fn share(
             &start,
         )
         .await?;
-        let node = monitor(&results)?;
+        let (node, place) = monitor(&results)?;
+        if let Some(place) = place {
+            let _ = shared.set(place);
+        }
         // Not a request: its reply is the descriptor.
         let remote = {
             let options = HashMap::<&str, Variant<'_>>::new();
@@ -405,13 +426,16 @@ async fn share(
 }
 
 /// Separate RemoteDesktop portal session for control without a linked
-/// ScreenCast stream (ADR 0030, step 2a). Runs on its own bus connection, asks
-/// only for keyboard and pointer (`types: 3`, `persist_mode: 0`), sends `granted`
-/// once `Start` succeeds, and sends `ended` if the portal closes it or leaves
-/// the bus after that.
+/// ScreenCast stream (ADR 0030, steps 2a and 3). Runs on its own bus
+/// connection and asks only for keyboard and pointer (`types: 3`,
+/// `persist_mode: 0`). Once `Start` succeeds it calls `ConnectToEIS`, and sends
+/// `granted` the sink that writes to it, with the pointer kept on `monitor`. It
+/// sends `ended` if the portal closes the session or leaves the bus, or the EIS
+/// connection is lost.
 pub(crate) async fn remote_desktop<C: Future<Output = zbus::Result<Connection>>>(
     connect: impl Fn() -> C,
-    granted: oneshot::Sender<()>,
+    monitor: Option<Monitor>,
+    granted: oneshot::Sender<Box<dyn InputSink>>,
     ended: oneshot::Sender<()>,
     stop: oneshot::Receiver<()>,
 ) {
@@ -422,7 +446,7 @@ pub(crate) async fn remote_desktop<C: Future<Output = zbus::Result<Connection>>>
         _ = stop => false,
         () = async {
             if let Some(connection) = connected(&connect, &mut connection).await {
-                let _ = remote(&connection, &mut opened, granted).await;
+                let _ = remote(&connection, &mut opened, monitor, granted).await;
             }
         } => true,
     };
@@ -446,7 +470,8 @@ fn devices_granted(results: &HashMap<String, OwnedVariant>) -> zbus::Result<()> 
 async fn remote(
     connection: &Connection,
     opened: &mut Opened,
-    granted: oneshot::Sender<()>,
+    monitor: Option<Monitor>,
+    granted: oneshot::Sender<Box<dyn InputSink>>,
 ) -> zbus::Result<()> {
     let session = path(connection, "session", "tuna_session")?;
     let mut watch = SessionWatch::new(connection, &session).await?;
@@ -476,8 +501,21 @@ async fn remote(
         )
         .await?;
         devices_granted(&results)?;
-        let _ = granted.send(());
-        pending::<zbus::Result<()>>().await
+        // Not a request: its reply is the socket.
+        let options = HashMap::<&str, Variant<'_>>::new();
+        let reply = connection
+            .call_method(
+                Some(PORTAL),
+                PORTAL_PATH,
+                Some(REMOTE_DESKTOP),
+                "ConnectToEIS",
+                &(&handle, options),
+            )
+            .await?;
+        let socket: zbus::OwnedFd = reply.body().deserialize()?;
+        let socket = UnixStream::from(OwnedFd::from(socket));
+        let _ = eis::run(socket, connection, monitor, granted).await;
+        Ok(())
     };
     tokio::select! {
         biased;

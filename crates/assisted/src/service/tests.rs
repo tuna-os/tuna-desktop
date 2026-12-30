@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod control;
+mod eis_server;
 mod frames;
 mod screen;
 

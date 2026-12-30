@@ -372,7 +372,7 @@ jobs:
       # keyboard grab test spawns a real Xwayland.
       # python3-gi: tuna-clouddrive's contract test runs the Files plugin.
       - &check-apt
-        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev zstd libglib2.0-dev libglib2.0-bin libglib2.0-dev-bin python3-yaml python3-gi dbus gsettings-desktop-schemas libegl1 libgl1-mesa-dri libgbm1 libxkbcommon-x11-dev xvfb xdotool ffmpeg python3-pil xwayland shellcheck libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev zstd libglib2.0-dev libglib2.0-bin libglib2.0-dev-bin python3-yaml python3-gi dbus gsettings-desktop-schemas libegl1 libgl1-mesa-dri libgbm1 libxkbcommon-x11-dev xvfb xdotool ffmpeg python3-pil xwayland shellcheck libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good imagemagick
       # The GTK shell (ADR 0006) links gtk4-layer-shell, which Ubuntu
       # 24.04 does not package.
       - &check-apt-meson
@@ -557,6 +557,7 @@ jobs:
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
       - run: python3 scripts/tests/test_mosaic_tour_menu_click.py
       - run: python3 scripts/tests/test_tour_end_message.py
+      - run: python3 scripts/tests/test_tour_activities_click.py
       # Also run by gtk-shell; here a stale contract fails on the pull request.
       - run: python3 scripts/tests/test_notify_callback_contract.py
       # What G-TUNA-TOUR says when its Scrolling part fails (#3214).
@@ -2732,9 +2733,9 @@ jobs:
             cat "$RUNNER_TEMP"/assist/control-wire.log
             exit 1
           fi
-      # org.tunaos.Assist1 control consent and separate RemoteDesktop portal
-      # session (#1825, ADR 0030 step 2a), on a private bus with a stand-in
-      # portal: no libei/reis input or app UI yet.
+      # org.tunaos.Assist1 control consent, separate RemoteDesktop portal
+      # session and input path (#1825, ADR 0030 steps 2a and 3), on a private
+      # bus with a stand-in portal and EIS server: no app UI yet.
       - name: Verify the attended-help control service
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2753,10 +2754,18 @@ jobs:
             service::tests::control::portal_refusal_on_control_sends_refused_and_keeps_view \
             service::tests::control::stop_control_and_portal_close_end_only_remote_desktop_and_keep_view \
             service::tests::control::control_overrun_ends_only_remote_desktop_and_keeps_view \
-            service::tests::control::every_full_session_ending_closes_both_portal_sessions > "$RUNNER_TEMP/assist/control-service.log" 2>&1 \
-            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/assist/control-service.log"; then
+            service::tests::control::every_full_session_ending_closes_both_portal_sessions \
+            service::tests::control::a_granted_helpers_input_reaches_eis_and_is_released_when_control_is_stopped \
+            service::tests::control::held_input_is_released_when_the_session_ends_or_the_portal_closes_control \
+            service::tests::control::the_pointer_moves_only_on_the_region_of_the_shared_monitor \
+            service::tests::control::control_is_refused_when_eis_cannot_be_had \
+            eis::tests::only_the_region_with_the_streams_position_and_size_is_the_shared_one \
+            eis::tests::the_layouts_origin_is_taken_off_the_streams_position \
+            eis::tests::fractions_map_into_the_region_and_stay_on_its_pixels \
+            eis::tests::the_table_passes_no_power_or_media_key > "$RUNNER_TEMP/assist/control-service.log" 2>&1 \
+            && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/assist/control-service.log"; then
             cat "$RUNNER_TEMP/assist/control-service.log"
-            printf '%s\n' 'G-ASSIST-CONTROL-SERVICE pass On a private bus with a stand-in portal and loopback, only the session owners may call RequestControl, AnswerControl and StopControl; no RemoteDesktop portal call is made before AnswerControl(true) and only CreateSession, SelectDevices(types=3, persist_mode=0) and Start are called on a separate bus connection (no SelectSources, clipboard, Notify* or ConnectToEIS); control requests before viewing, AnswerControl(false), the 60 s answer timeout, the 10 s post-answer cooldown and portal refusals all send control-refused while keeping the ScreenCast view; StopControl, helper control-stop, ControlOverrun and RemoteDesktop Session.Closed close only the RemoteDesktop session and send control-ended while keeping ScreenCast intact and allowing re-request after cooldown; full session endings close both portal sessions. No libei/reis input or app UI is wired' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-CONTROL-SERVICE pass On a private bus with a stand-in portal and loopback, only the session owners may call RequestControl, AnswerControl and StopControl; no RemoteDesktop portal call is made before AnswerControl(true) and only CreateSession, SelectDevices(types=3, persist_mode=0), Start and ConnectToEIS are called on a separate bus connection (no SelectSources, clipboard or Notify*); control requests before viewing, AnswerControl(false), the 60 s answer timeout, the 10 s post-answer cooldown and portal refusals all send control-refused while keeping the ScreenCast view; StopControl, helper control-stop, ControlOverrun and RemoteDesktop Session.Closed close only the RemoteDesktop session and send control-ended while keeping ScreenCast intact and allowing re-request after cooldown; full session endings close both portal sessions; with a stand-in EIS server, the admitted input of the granted helper reaches it, held keys and buttons are released, and absolute motion goes only into the region that has the position and size of the shared monitor, or nowhere. No app UI is wired' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP/assist/control-service.log"
             exit 1
@@ -2914,6 +2923,38 @@ jobs:
             printf '%s\n' 'G-ASSIST-HOST-APP-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the host app calls Allow only on a press of View only and calls Refuse, End and Cancel on theirs, over one connection; signals of an earlier invitation or another connection bring no prompt; on an X display Enter and the initial focus are on Refuse, Escape refuses and closing the window presses nothing, and View only is insensitive until a second after the prompt is drawn. A Matrix ID that is not all printable ASCII is shown as the key with no mark, no hyphen is inserted where the ID, key or code wraps, and a lost bus leaves no Invite button. No real service, portal or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/app*.log
+            exit 1
+          fi
+      # Control in the host's app (#1825, ADR 0030 step 4a): the second
+      # prompt, the line and Stop control, against the same stand-in. The
+      # G-ASSIST-CONTROL-HOST-APP journey is in gtk-shell.
+      - name: Verify the attended-help host app's control logic
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assist-app --lib -- --exact \
+            model::tests::only_the_allow_control_press_answers_yes \
+            model::tests::refusing_control_keeps_the_view \
+            model::tests::stop_control_keeps_the_line_until_it_has_stopped_and_keeps_the_view \
+            model::tests::a_refusal_a_timeout_or_an_end_of_control_clears_the_prompt_and_the_line \
+            model::tests::a_session_that_ends_clears_control \
+            model::tests::end_is_offered_while_control_is_allowed_on_or_stopping \
+            model::tests::a_late_control_signal_or_reply_brings_nothing_back \
+            model::tests::a_control_call_that_fails_leaves_no_doubt > "$RUNNER_TEMP/assist/control-app.log" 2>&1 \
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/control-app.log" \
+            && cargo test --locked -p tuna-assist-app --test bus -- --exact \
+            control_is_answered_and_stopped_only_on_a_press_over_one_connection \
+            another_connections_control_signals_bring_no_prompt > "$RUNNER_TEMP/assist/control-app-bus.log" 2>&1 \
+            && grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/assist/control-app-bus.log" \
+            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+              cargo test --locked -p tuna-assist-app --test control -- --exact \
+              the_control_prompt_is_click_protected_and_the_line_shows_while_control_is_on > "$RUNNER_TEMP/assist/control-app-window.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/control-app-window.log"; then
+            cat "$RUNNER_TEMP"/assist/control-app*.log
+          else
+            cat "$RUNNER_TEMP"/assist/control-app*.log
             exit 1
           fi
       # The helper's side of that app (#1825, ADR 0028 step 6c): its state
@@ -3228,6 +3269,57 @@ jobs:
         with:
           name: clouddrive-flatpak
           path: ${{ runner.temp }}/clouddrive-flatpak/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+
+  # Runa's Alt+Tab with scroll mode's floating windows listed apart (#2012,
+  # G-SCROLL-FLOAT-SWITCHER). Part of the desktop-proofs lane, and a job of its
+  # own as only it builds Runa.
+  runa-switcher:
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    runs-on: ubuntu-26.04
+    needs: [select-lanes]
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs') }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - run: rustup toolchain install --no-self-update
+      - *desktop-ubuntu-archive
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libclang-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev libglib2.0-bin xvfb xdotool xwayland dbus dbus-x11 dconf-gsettings-backend dconf-service at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 gir1.2-adw-1 gsettings-desktop-schemas gnome-settings-daemon-common adwaita-icon-theme fonts-inter mesa-vulkan-drivers libgl1-mesa-dri
+      - *check-cache-platform
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ${{ steps.cache-platform.outputs.distro }}-runa-switcher
+          workspaces: |
+            . -> target
+            runa -> target
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      - name: Build the compositor and Runa
+        run: |
+          cargo build --locked -p tuna-compositor
+          runa/setup
+          cd runa && cargo build --locked --bin runa-tuna
+      - name: Alt+Tab lists the floating layer apart
+        timeout-minutes: 10
+        run: |
+          mkdir -p "$RUNNER_TEMP/runa-switcher"
+          s=0
+          runa/switcher-layers target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/proof.log" 2>&1 || s=$?
+          cat "$RUNNER_TEMP/runa-switcher/proof.log"
+          exit "$s"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: runa-switcher
+          path: ${{ runner.temp }}/runa-switcher/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   grid-cancel-comparison:
@@ -3721,7 +3813,8 @@ jobs:
           grep -qF 'SHARE-A11Y ran' "$out/a11y.txt"
           printf '%s\n' 'G-CLOUDDRIVE-SHARE-A11Y pass On real GTK widgets under Xvfb, a client behind xdg-dbus-proxy with the accessibility rules of Flatpak cannot list the applications, read the share confirmation dialog or invoke an action on its confirming button, which a client on the accessibility bus itself finds' >>"$out/assertions.txt"
       # The attended-help host app's consent prompt (#1825, ADR 0028 step
-      # 5b): the built app, driven through AT-SPI against a stand-in
+      # 5b), and its control prompt, line and Stop control (ADR 0030 step
+      # 4a): the built app, driven through AT-SPI against a stand-in
       # org.tunaos.Assist1, not the real tuna-assisted.
       - name: Prove the attended-help consent prompt through accessibility
         if: matrix.shard == 1
@@ -4826,7 +4919,7 @@ jobs:
     runs-on: *runner-26
     needs: [select-lanes, arch-package]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && (contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'remote-security') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'niri-parity') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')) }}
-    timeout-minutes: 150
+    timeout-minutes: 180
     outputs:
       portal-security: ${{ steps.portal-security.outcome }}
       remote-security: ${{ steps.remote-security.outcome }}
@@ -4867,10 +4960,10 @@ jobs:
       - name: Test packaged compositor with actual GNOME 51 portal consent
         id: portal-security
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') }}
-        timeout-minutes: 25
+        timeout-minutes: 30
         run: |
           trap 'podman rmi --force localhost/tuna-portal52-reference localhost/tuna-portal-reference || true' EXIT
-          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/sound-run.sh tests/portal-reference/journey-report.sh tests/portal-reference/screen-reader-run.sh tests/portal-reference/custom-shortcuts-run.sh tests/portal-reference/gnome52-screencast-run.sh tests/portal-reference/assist-consent-run.sh
+          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/sound-run.sh tests/portal-reference/journey-report.sh tests/portal-reference/screen-reader-run.sh tests/portal-reference/custom-shortcuts-run.sh tests/portal-reference/gnome52-screencast-run.sh tests/portal-reference/assist-consent-run.sh tests/portal-reference/assist-control-run.sh
           python3 scripts/lib/tuna-portal-artifact-tests.py
           python3 scripts/lib/tuna-gtk3-portal-evidence-tests.py
           python3 scripts/lib/tuna-svg-resource-tests.py
@@ -4972,6 +5065,9 @@ jobs:
       # app's windows after a SIGTERM and after the app quits, and places the
       # same app built against Fedora's GTK 4.24 (GNOME 51) as usual
       # (G-SESSION-RESTORE-GTK*).
+      # The same lane then builds GTK 4.24.1 and xdg-desktop-portal with the
+      # patches in patches/ and restores a real app with its state across
+      # logout and crash (G-RESTORE-*).
       - uses: actions/cache/restore@v6.1.0
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
         with:
@@ -4980,12 +5076,17 @@ jobs:
       - name: Restore a real GTK app's window session
         id: session-restore-gtk
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: |
           trap 'podman rmi --force localhost/tuna-session-restore-gtk || true' EXIT
           shellcheck scripts/tuna-session-restore-gtk-proof tests/session-restore-gtk/build-gtk.sh
           scripts/tuna-session-restore-gtk-proof --candidate "$RUNNER_TEMP/candidate" \
             --gtk-cache "$RUNNER_TEMP/tuna-gtk-4.23.2" --artifacts session-restore-gtk-artifacts
+          shellcheck scripts/tuna-session-restore-full-proof tests/session-restore-full/build.sh
+          scripts/tuna-session-restore-full-proof --compositor "$RUNNER_TEMP/candidate/usr/bin/tuna-compositor" \
+            --cache "$RUNNER_TEMP/tuna-session-restore-full" --artifacts session-restore-gtk-artifacts/full
+          podman rmi --force localhost/tuna-session-restore-full || true
+          rm -rf session-restore-gtk-artifacts/full/home session-restore-gtk-artifacts/full/schemas
           printf '%s\n' "$GITHUB_SHA" >session-restore-gtk-artifacts/candidate-revision.txt
       - uses: actions/cache/save@v6.1.0
         if: ${{ !cancelled() && steps.session-restore-gtk.outcome == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
@@ -6600,7 +6701,7 @@ jobs:
     # app-integration assertions it reads.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, journey, desktop-proofs, clouddrive-mount, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
+    needs: [select-lanes, check, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -6611,6 +6712,7 @@ jobs:
       && needs.check.result == 'success'
       && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
       && needs.clouddrive-mount.result == 'success'
+      && needs.runa-switcher.result == 'success'
       && needs.grid-cancel-comparison.result == 'success' && needs.gtk-shell.result == 'success'
       && needs.orca-speech.result == 'success' && needs.drm-smoke.result == 'success'
       && needs.colour-native.result == 'success' && needs.hotplug.result == 'success'
@@ -6663,6 +6765,10 @@ jobs:
         with:
           name: clouddrive-mount
           path: ledger-in/clouddrive-mount
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-switcher
+          path: ledger-in/runa-switcher
       - uses: actions/download-artifact@v8.0.2
         with:
           name: assist
@@ -6799,6 +6905,7 @@ jobs:
             --assertions ledger-in/clouddrive-mount/assertions.txt \
             --assertions ledger-in/assist/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
+            --assertions ledger-in/runa-switcher/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
             --assertions ledger-in/prompt-entries/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
@@ -6911,8 +7018,10 @@ jobs:
             --assertions ledger-in/portal-security/stock-screen-reader/assertions.txt \
             --assertions ledger-in/portal-security/stock-custom-shortcuts/assertions.txt \
             --assertions ledger-in/portal-security/assist-consent/assertions.txt \
+            --assertions ledger-in/portal-security/assist-control/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
             --assertions ledger-in/session-restore-gtk/assertions.txt \
+            --assertions ledger-in/session-restore-gtk/full/assertions.txt \
             "${core[@]}"
 
 
@@ -7067,7 +7176,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools, runa]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools, runa]
     runs-on: *runner-light
     steps:
       - env:

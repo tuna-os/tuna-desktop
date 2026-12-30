@@ -80,3 +80,7 @@ run_stage gnome52-screencast "$out/gnome52-screencast" localhost/tuna-portal52-r
 # it on every ending (#1825). NET_ADMIN, in the container's own namespace, is
 # for the veth pair its two services meet on.
 run_stage assist-consent "$out/assist-consent" localhost/tuna-portal-reference /repo/tests/portal-reference/assist-consent-run.sh --cap-add=NET_ADMIN
+
+# The helper's keys and pointer reach a window only once control is granted, and
+# what is held is released at every ending (ADR 0030 step 3).
+run_stage assist-control "$out/assist-control" localhost/tuna-portal-reference /repo/tests/portal-reference/assist-control-run.sh --cap-add=NET_ADMIN

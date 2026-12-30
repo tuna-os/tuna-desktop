@@ -48,7 +48,7 @@ bridge yet.
 |---|---|
 | Super tap | Toggle the overview |
 | Super+PgUp / Super+PgDn | Switch workspace (plus Shift: move the focused window and follow; in strip mode, move the workspace, below) |
-| Alt+Tab / Shift+Alt+Tab | Step the window switcher; Alt release commits, Escape cancels |
+| Alt+Tab / Shift+Alt+Tab | Step the window switcher; Alt release commits, Escape cancels. In scroll mode `switcher-floating-separately` lists the focused [layer](niri-parity.md#floating-layer) first (Runa) |
 | Super+Up / Super+Down | Maximize / restore the focused window |
 | Super+Left / Super+Right | Tile the focused window left / right half |
 | Alt+F4 | Ask the focused window to close |

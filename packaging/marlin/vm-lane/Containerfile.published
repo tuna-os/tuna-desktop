@@ -77,6 +77,8 @@ COPY packaging/marlin/vm-lane/tuna-vm-shell-focus /usr/libexec/tuna-vm-shell-foc
 COPY packaging/marlin/vm-lane/tuna-vm-desktop-gates /usr/libexec/tuna-vm-desktop-gates
 COPY packaging/marlin/vm-lane/tuna-vm-wm-gates /usr/libexec/tuna-vm-wm-gates
 COPY packaging/marlin/vm-lane/tuna-vm-input-aids /usr/libexec/tuna-vm-input-aids
+# V-SETTINGS-BLUETOOTH's emulated controller on /dev/vhci (#1206); idle until that gate.
+COPY packaging/marlin/vm-lane/tuna-vm-bt-emulator /usr/libexec/tuna-vm-bt-emulator
 COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
 # V-TOUCHPAD-SWIPE's emulated clickpad (drm-smoke's too); it needs python-evdev.
 COPY scripts/lib/tuna-uinput-touchpad.py /usr/libexec/tuna-uinput-touchpad.py
@@ -131,7 +133,7 @@ RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,t
     && echo 'tuna-test:tuna' | chpasswd \
     && chmod 0755 /usr/libexec/tuna-vm-lifecycle /usr/libexec/tuna-vm-input /usr/libexec/tuna-vm-shell-focus \
          /usr/libexec/tuna-vm-desktop-gates /usr/libexec/tuna-vm-wm-gates \
-         /usr/libexec/tuna-vm-input-aids \
+         /usr/libexec/tuna-vm-input-aids /usr/libexec/tuna-vm-bt-emulator \
          /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration /usr/libexec/tuna-vm-service-boundary \
          /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token \
          /usr/libexec/tuna-soak/tuna-vm-soak /usr/libexec/tuna-soak/tuna-frame-pacer \

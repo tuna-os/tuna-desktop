@@ -106,6 +106,12 @@ pub struct ShellModel {
     sandboxes: std::collections::HashMap<u64, String>,
     switcher_workspace_policy: SwitcherWorkspacePolicy,
     fixed_workspace_count: Option<u32>,
+    /// Scroll mode's floating windows and their dialogs; empty outside it.
+    floating: std::collections::HashSet<u64>,
+    /// `switcher-floating-separately`: list the focused layer first.
+    floating_separately: bool,
+    /// [`layers`](Self::layers) as the open switcher found them.
+    switcher_layers: Option<(bool, std::collections::HashSet<u64>)>,
 }
 
 /// Live GNOME app and window switcher workspace preferences.
@@ -336,16 +342,14 @@ impl ShellModel {
     pub fn switcher_items(&self) -> Vec<u64> {
         if self.switcher_all_windows {
             return self
-                .mru
-                .iter()
-                .copied()
+                .switcher_order()
+                .into_iter()
                 .filter(|id| self.switcher_window_allowed(*id, true))
                 .collect();
         }
         let mut seen: Vec<String> = Vec::new();
-        self.mru
-            .iter()
-            .copied()
+        self.switcher_order()
+            .into_iter()
             .filter(|id| {
                 if !self.switcher_window_allowed(*id, false) {
                     return false;
@@ -445,6 +449,49 @@ impl ShellModel {
         });
     }
 
+    pub fn set_floating_windows(&mut self, ids: Vec<u64>) {
+        self.floating = ids.into_iter().collect();
+    }
+
+    pub fn set_switcher_floating_separately(&mut self, on: bool) {
+        self.floating_separately = on;
+    }
+
+    /// The layers the switcher lists apart, if it does: whether the
+    /// floating one comes first, and its windows. The focused window's
+    /// layer leads, and an open switcher keeps what it opened with.
+    fn layers(&self) -> Option<(bool, &std::collections::HashSet<u64>)> {
+        if self.switcher_open {
+            let held = self.switcher_layers.as_ref();
+            return held.map(|(first, floating)| (*first, floating));
+        }
+        if !self.floating_separately || self.floating.is_empty() {
+            return None;
+        }
+        let focused = self.selected().or_else(|| self.mru.first().copied())?;
+        Some((self.floating.contains(&focused), &self.floating))
+    }
+
+    /// Call before the switcher opens.
+    fn hold_layers(&mut self) {
+        if !self.switcher_open {
+            let layers = self.layers();
+            self.switcher_layers = layers.map(|(first, floating)| (first, floating.clone()));
+        }
+    }
+
+    fn in_other_layer(&self, id: u64) -> bool {
+        self.layers()
+            .is_some_and(|(first, floating)| floating.contains(&id) != first)
+    }
+
+    /// The recency order, the focused layer's windows ahead of the other's.
+    fn switcher_order(&self) -> Vec<u64> {
+        let mut order = self.mru.clone();
+        order.sort_by_key(|id| self.in_other_layer(*id));
+        order
+    }
+
     fn switcher_window_allowed(&self, id: u64, all_windows: bool) -> bool {
         let current_only = if all_windows {
             self.switcher_workspace_policy
@@ -499,7 +546,9 @@ impl ShellModel {
             .copied()
             .filter(|w| self.app_key(*w) == key && self.switcher_window_allowed(*w, false))
             .collect();
-        self.raise_order(windows)
+        let mut windows = self.raise_order(windows);
+        windows.sort_by_key(|w| (!self.is_here(*w), self.in_other_layer(*w)));
+        windows
     }
 
     /// GNOME's `switch-group` (Alt+Above_Tab): open on the current app
@@ -510,6 +559,7 @@ impl ShellModel {
         let items = self.switcher_items();
         let first = *items.first()?;
         if !self.switcher_open {
+            self.hold_layers();
             self.switcher_open = true;
             self.switcher_index = 0;
             let n = self.app_windows(first).len();
@@ -653,6 +703,7 @@ impl ShellModel {
         // A new app takes the focus back from the thumbnails.
         self.switcher_window = None;
         if !self.switcher_open {
+            self.hold_layers();
             self.switcher_open = true;
             self.switcher_index = if !forward {
                 items.len() - 1
@@ -698,6 +749,7 @@ impl ShellModel {
         self.switcher_all_windows = all_windows;
         match (open, selection) {
             (true, Some(id)) => {
+                self.hold_layers();
                 if let Some(index) = self.switcher_items().iter().position(|known| *known == id) {
                     self.switcher_open = true;
                     self.switcher_index = index;
@@ -749,6 +801,90 @@ mod tests {
             vec![0, 1],
         );
         model
+    }
+
+    /// Focus order 1, 2, 3, 4; windows 2 and 4 float.
+    fn layered_model() -> ShellModel {
+        let mut model = ShellModel::new();
+        let window =
+            |id, app: &str| WindowEntry::new(id, app, id == 1).with_app_id(Some(app.into()));
+        model.apply_window_list(
+            vec![
+                window(1, "editor"),
+                window(2, "browser"),
+                window(3, "terminal"),
+                window(4, "editor"),
+            ],
+            vec![0],
+        );
+        model.set_floating_windows(vec![2, 4]);
+        model
+    }
+
+    #[test]
+    fn floating_windows_stay_in_recency_order_with_the_setting_off() {
+        let mut model = layered_model();
+        assert_eq!(model.switcher_step_all_windows(true), Some(2));
+        assert_eq!(model.switcher_items(), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_focused_strip_window_lists_the_strip_first() {
+        let mut model = layered_model();
+        model.set_switcher_floating_separately(true);
+        assert_eq!(model.switcher_step_all_windows(true), Some(3));
+        assert_eq!(model.switcher_items(), vec![1, 3, 2, 4]);
+        // The stored recency is left alone.
+        assert_eq!(model.mru_order(), &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_focused_floating_window_lists_the_floating_layer_first() {
+        let mut model = layered_model();
+        model.set_switcher_floating_separately(true);
+        model.select_window(2);
+        assert_eq!(model.switcher_step_all_windows(true), Some(4));
+        assert_eq!(model.switcher_items(), vec![2, 4, 1, 3]);
+    }
+
+    #[test]
+    fn apps_are_grouped_after_the_layers_are_listed() {
+        let mut model = layered_model();
+        model.set_switcher_floating_separately(true);
+        // The editor's strip window stands for it and leads its windows.
+        assert_eq!(model.switcher_items(), vec![1, 3, 2]);
+        assert_eq!(model.app_windows(4), vec![1, 4]);
+        // From a floating browser the editor's floating window stands for it.
+        model.select_window(2);
+        assert_eq!(model.switcher_items(), vec![2, 4, 3]);
+        assert_eq!(model.app_windows(1), vec![4, 1]);
+        assert_eq!(model.switcher_step(true), Some(4));
+    }
+
+    #[test]
+    fn leaving_scroll_mode_restores_the_recency_order() {
+        let mut model = layered_model();
+        model.set_switcher_floating_separately(true);
+        model.set_switcher_workspace_policy(SwitcherWorkspacePolicy::default());
+        // Outside scroll mode the compositor reports no floating window.
+        model.set_floating_windows(Vec::new());
+        model.switcher_step_all_windows(true);
+        assert_eq!(model.switcher_items(), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn the_order_holds_while_the_switcher_is_open() {
+        let mut model = layered_model();
+        model.set_switcher_floating_separately(true);
+        model.switcher_step_all_windows(true);
+        model.select_window(2);
+        model.set_floating_windows(vec![3]);
+        model.set_switcher_floating_separately(false);
+        // A focus change reorders recency, but not the layers.
+        assert_eq!(model.switcher_items(), vec![1, 3, 2, 4]);
+        model.switcher_cancel();
+        model.switcher_step_all_windows(true);
+        assert_eq!(model.switcher_items(), vec![2, 1, 3, 4]);
     }
 
     #[test]

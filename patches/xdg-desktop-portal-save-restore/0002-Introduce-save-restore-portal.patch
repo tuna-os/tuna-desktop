@@ -1,0 +1,898 @@
+From 3afc6e8896630fe2c18cefad32861b8594efab86 Mon Sep 17 00:00:00 2001
+From: Adrian Vovk <adrianvovk@gmail.com>
+Date: Mon, 22 Sep 2025 18:41:33 -0400
+Subject: [PATCH 2/3] Introduce save/restore portal
+
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ data/meson.build                              |   2 +
+ ...rg.freedesktop.impl.portal.SaveRestore.xml | 124 +++++
+ data/org.freedesktop.portal.SaveRestore.xml   | 177 +++++++
+ doc/api-reference.rst                         |   1 +
+ doc/impl-dbus-interfaces.rst                  |   1 +
+ src/meson.build                               |   1 +
+ src/save-restore.c                            | 433 ++++++++++++++++++
+ src/save-restore.h                            |  24 +
+ src/xdp-context.c                             |   2 +
+ src/xdp-types.h                               |   3 +
+ 10 files changed, 768 insertions(+)
+ create mode 100644 data/org.freedesktop.impl.portal.SaveRestore.xml
+ create mode 100644 data/org.freedesktop.portal.SaveRestore.xml
+ create mode 100644 src/save-restore.c
+ create mode 100644 src/save-restore.h
+
+diff --git a/data/meson.build b/data/meson.build
+index 9f2eaf1..131aa9d 100644
+--- a/data/meson.build
++++ b/data/meson.build
+@@ -29,6 +29,7 @@ portal_sources = files(
+   'org.freedesktop.portal.Realtime.xml',
+   'org.freedesktop.portal.RemoteDesktop.xml',
+   'org.freedesktop.portal.Request.xml',
++  'org.freedesktop.portal.SaveRestore.xml',
+   'org.freedesktop.portal.ScreenCast.xml',
+   'org.freedesktop.portal.Screenshot.xml',
+   'org.freedesktop.portal.Secret.xml',
+@@ -61,6 +62,7 @@ portal_impl_sources = files(
+   'org.freedesktop.impl.portal.Print.xml',
+   'org.freedesktop.impl.portal.RemoteDesktop.xml',
+   'org.freedesktop.impl.portal.Request.xml',
++  'org.freedesktop.impl.portal.SaveRestore.xml',
+   'org.freedesktop.impl.portal.ScreenCast.xml',
+   'org.freedesktop.impl.portal.Screenshot.xml',
+   'org.freedesktop.impl.portal.Secret.xml',
+diff --git a/data/org.freedesktop.impl.portal.SaveRestore.xml b/data/org.freedesktop.impl.portal.SaveRestore.xml
+new file mode 100644
+index 0000000..048c8c7
+--- /dev/null
++++ b/data/org.freedesktop.impl.portal.SaveRestore.xml
+@@ -0,0 +1,124 @@
++<?xml version="1.0"?>
++<!--
++ Copyright Red Hat
++
++ SPDX-License-Identifier: LGPL-2.1-or-later
++
++ This library is free software; you can redistribute it and/or
++ modify it under the terms of the GNU Lesser General Public
++ License as published by the Free Software Foundation; either
++ version 2.1 of the License, or (at your option) any later version.
++
++ This library is distributed in the hope that it will be useful,
++ but WITHOUT ANY WARRANTY; without even the implied warranty of
++ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ Lesser General Public License for more details.
++
++ You should have received a copy of the GNU Lesser General Public
++ License along with this library. If not, see <http://www.gnu.org/licenses/>.
++-->
++
++<node name="/" xmlns:doc="http://www.freedesktop.org/dbus/1.0/doc.dtd">
++  <!--
++      org.freedesktop.impl.portal.SaveRestore:
++      @short_description: Save/restore portal backend interface
++
++      The save/restore portal allows the session to coordinate with apps to
++      implement a session-wide state save/restore feature.
++
++      Portal backends that implement this interface must implement at least
++      version 2 of the :ref:`org.freedesktop.impl.portal.Session` interface.
++
++      This documentation describes version 1 of this interface.
++  -->
++  <interface name="org.freedesktop.impl.portal.SaveRestore">
++    <!--
++        Register:
++        @session_handle: Object path for the ref:`org.freedesktop.impl.portal.Session` object representing the session being created
++        @app_id: App id of the application
++        @options: Vardict with optional further information
++        @registration: Vardict directing the app how to restore its state. See :ref:`org.freedesktop.portal.SaveRestore.Register`
++
++        Registers an app with the save/restore API.
++
++        There are currently no supported keys in the @options vardict.
++
++        A note about instance IDs: the backend should make sure to incorporate
++        information about the session (i.e. the name of the session manager and/or
++        desktop environment) into the process that generates instance IDs. This
++        allows apps that use instance IDs correctly to automatically support
++        use-cases where people switch between different session types.
++    -->
++    <method name="Register">
++      <arg type="o" name="session_handle" direction="in"/>
++      <arg type="s" name="app_id" direction="in"/>
++      <annotation name="org.qtproject.QtDBus.QtTypeName.In2" value="QVariantMap"/>
++      <arg type="a{sv}" name="options" direction="in"/>
++      <annotation name="org.qtproject.QtDBus.QtTypeName.Out0" value="QVariantMap"/>
++      <arg type="a{sv}" name="registration" direction="out"/>
++    </method>
++
++    <!--
++        DiscardedInstanceIds:
++        @session_handle: Object path for the :ref:`org.freedesktop.portal.Session` object
++        @instance_ids: List of instance IDs the application discarded
++
++        Confirms that the caller has discarded the instance IDs, as requested by
++        the ``discard-instance-ids`` value returned by
++        :ref:`org.freedesktop.portal.impl.SaveRestore.Register`. The backend should
++        finish discarding its internal tracking of the instance IDs once this is
++        called.
++    -->
++    <method name="DiscardedInstanceIds">
++      <arg type="o" name="session_handle" direction="in"/>
++      <arg type="as" name="instance_ids" direction="in"/>
++    </method>
++
++    <!--
++        SaveHint:
++        @session_handle: Object path for the :ref:`org.freedesktop.portal.Session` object
++
++        The SaveHint signal is sent to an app whenever the system thinks it
++        would be a good moment for the app to save its state. The system should
++        not be sending this regularly, but only in situations that might otherwise
++        lead to data loss. For instance: this signal might be emitted before the
++        whole system suspends, or before an individual app will be frozen and
++        removed from the run queue to preserve resources, or before imminent
++        system power loss.
++
++        Apps are expected to respond to this signal by calling
++        :ref:`org.freedesktop.portal.impl.SaveRestore.SaveHintResponse` within
++        3 seconds.
++    -->
++    <signal name="SaveHint">
++      <arg type="o" name="session_handle" direction="out"/>
++    </signal>
++
++    <!--
++        SaveHintResponse:
++        @session_handle: Object path for the :ref:`org.freedesktop.portal.Session` object
++
++        Acknowledges that the caller received the :ref:`org.freedesktop.impl.portal.SaveRestore::SaveHint`
++        signal. This method should be called within 3 seconds of receiving the signal.
++    -->
++    <method name="SaveHintResponse">
++      <arg type="o" name="session_handle" direction="in"/>
++    </method>
++
++    <!--
++        Quit:
++        @session_handle: Object path for the :ref:`org.freedesktop.portal.Session` object
++
++        The Quit signal is sent to an app whenever the system decides to
++        terminate the app to free up system resources (i.e. memory). The app
++        should immediately save its state to disk and then exit cleanly, within
++        3 seconds of receiving this signal. The app may be transparently restarted
++        by the system at a later date.
++    -->
++    <signal name="Quit">
++      <arg type="o" name="session_handle" direction="out"/>
++    </signal>
++
++    <property name="version" type="u" access="read"/>
++  </interface>
++</node>
+diff --git a/data/org.freedesktop.portal.SaveRestore.xml b/data/org.freedesktop.portal.SaveRestore.xml
+new file mode 100644
+index 0000000..0196e1d
+--- /dev/null
++++ b/data/org.freedesktop.portal.SaveRestore.xml
+@@ -0,0 +1,177 @@
++<?xml version="1.0"?>
++<!--
++ Copyright Red Hat
++
++ SPDX-License-Identifier: LGPL-2.1-or-later
++
++ This library is free software; you can redistribute it and/or
++ modify it under the terms of the GNU Lesser General Public
++ License as published by the Free Software Foundation; either
++ version 2.1 of the License, or (at your option) any later version.
++
++ This library is distributed in the hope that it will be useful,
++ but WITHOUT ANY WARRANTY; without even the implied warranty of
++ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ Lesser General Public License for more details.
++
++ You should have received a copy of the GNU Lesser General Public
++ License along with this library. If not, see <http://www.gnu.org/licenses/>.
++-->
++
++<node name="/" xmlns:doc="http://www.freedesktop.org/dbus/1.0/doc.dtd">
++  <!--
++      org.freedesktop.portal.SaveRestore:
++      @short_description: Portal for coordinating app state save and restore
++
++      The SaveRestore interface allows the session to coordinate with applications
++      to implement a session-wide state save/restore feature. Apps that can save
++      their state to disk should register with this portal. In exchange, the system
++      may restore session state after the session ends (i.e. after a reboot).
++      It is not a portal in the strict sense, since it does not involve user
++      interaction. Applications are expected to use this interface indirectly,
++      via integration with their UI toolkit.
++
++      This documentation describes version 1 of this interface.
++  -->
++  <interface name="org.freedesktop.portal.SaveRestore">
++    <!--
++        Register:
++        @options: Vardict with optional further information
++        @session_handle: Object path for the created :ref:`org.freedesktop.portal.Session` object
++        @registration: Vardict directing the app how to restore its state
++
++        Registers this app with the save/restore API. If the user logs out while
++        the app is registered, the system will remember that this app was running
++        and can relaunch it on next log-in. The app can then register itself again
++        on next startup to be notified of what state (if any) it should restore.
++
++        During a clean shutdown, the app should close the created session using
++        :ref:`org.freedesktop.portal.Session.Close`. If the app disconnects from
++        the bus without closing the session first, the system will consider the
++        shutdown unclean and will report this to the app on its next startup.
++
++        Supported keys in the @options vardict include:
++
++        * ``session_handle_token`` (``s``)
++
++          A string that will be used as the last element of the session handle. Must be a valid
++          object path element. See the :ref:`org.freedesktop.portal.Session` documentation for
++          more information about the session handle.
++
++        Supported keys in the @registration vardict include:
++
++        * ``instance-id`` (``s``)
++
++          A short alphanumeric string that identifies different instances of a
++          multi-instance app. This allows multi-instance apps to keep the state
++          of each instance separated. Single-instance apps should use this as
++          well, because the system will return different identifiers when running
++          different graphical sessions. For instance: if a user switches between
++          GNOME and KDE regularly, even single-instance apps will need to save
++          and load their state under different instance IDs.
++
++        * ``restore-reason`` (``u``)
++
++          Tells the app which state it needs to restore. Supported values:
++
++          - ``PRISTINE``: 0. The app should not attempt to restore any state.
++
++          - ``LAUNCH``: 1. This is a normal launch, so the app should restore
++            some state (i.e. previous window size and position, default view on
++            the home page) but it shouldn't attempt a full state restore. The
++            exception is apps that have a preference that allows the user to
++            decide if the app should always save and restore its state: if the
++            user opts into this behavior, then it's permissible for the app to
++            treat ``LAUNCH`` as equivalent to ``RESTORE``.
++
++          - ``RECOVER``: 2. This is the first launch after the app unexpectedly
++            disconnected from the bus. The app should try to restore as much
++            state as it can, but it should be careful to avoid crash loops. Apps
++            can handle this by prompting users before attempting to restore state,
++            or by strategically throwing away some state. For instance: a web
++            browser may choose to restore open tabs but not restore the web
++            content inside of each tab, instead showing a placeholder page and
++            prompting the user to reload the tab. To support this feature
++            properly, apps should periodically save their state while taking care
++            to avoid unnecessary I/O. For instance: apps can flush their state
++            to disk every 15 seconds, but only while the app is focused.
++
++          - ``RESTORE``: 3. The app should attempt to restore as much state as
++            possible.
++
++        * ``discard-instance-ids`` (``as``)
++
++          A list of instance IDs (as above) that the system is done with and will
++          no longer return to the app. The app should clean up any state it has
++          associated with these IDs, and then report completion via
++          :ref:`org.freedesktop.portal.SaveRestore.DiscardInstanceIdsResponse`.
++    -->
++    <method name="Register">
++      <annotation name="org.qtproject.QtDBus.QtTypeName.In0" value="QVariantMap"/>
++      <arg type="a{sv}" name="options" direction="in"/>
++      <arg type="o" name="session_handle" direction="out"/>
++      <annotation name="org.qtproject.QtDBus.QtTypeName.Out1" value="QVariantMap"/>
++      <arg type="a{sv}" name="registration" direction="out"/>
++    </method>
++
++    <!--
++        DiscardedInstanceIds:
++        @session_handle: Object path for the :ref:`org.freedesktop.portal.Session` object
++        @instance_ids: List of instance IDs the application discarded
++
++        Confirms that the caller has discarded the instance IDs, as requested by
++        the ``discard-instance-ids`` value returned by
++        :ref:`org.freedesktop.portal.SaveRestore.Register`. The system will finish
++        discarding its internal tracking of the instance IDs once this is called.
++    -->
++    <method name="DiscardedInstanceIds">
++      <arg type="o" name="session_handle" direction="in"/>
++      <arg type="as" name="instance_ids" direction="in"/>
++    </method>
++
++    <!--
++        SaveHint:
++        @session_handle: Object path for the :ref:`org.freedesktop.portal.Session` object
++
++        The SaveHint signal is sent to an app whenever the system thinks it
++        would be a good moment for the app to save its state. In response, apps
++        should immediately save their state and then respond with
++        :ref:`org.freedesktop.portal.SaveRestore.SaveHintResponse`.
++
++        Note that apps should not be using this signal as the only reason to
++        save their state. This signal will be emitted relatively rarely. Each
++        app should periodically save its own state at moments where it makes
++        sense for the app.
++    -->
++    <signal name="SaveHint">
++      <arg type="o" name="session_handle" direction="out"/>
++    </signal>
++
++    <!--
++        SaveHintResponse:
++        @session_handle: Object path for the :ref:`org.freedesktop.portal.Session` object
++
++        Acknowledges that the caller received the :ref:`org.freedesktop.portal.SaveRestore::SaveHint`
++        signal. This method should be called within 3 seconds of receiving the signal.
++    -->
++    <method name="SaveHintResponse">
++      <arg type="o" name="session_handle" direction="in"/>
++    </method>
++
++    <!--
++        Quit:
++        @session_handle: Object path for the :ref:`org.freedesktop.portal.Session` object
++
++        The Quit signal is sent to an app whenever the system decides to
++        terminate the app to free up system resources (i.e. memory). The app
++        should immediately save its state to disk and then exit cleanly, within
++        3 seconds of receiving this signal. The app may be transparently restarted
++        by the system at a later date.
++    -->
++    <signal name="Quit">
++      <arg type="o" name="session_handle" direction="out"/>
++    </signal>
++
++    <property name="version" type="u" access="read"/>
++  </interface>
++</node>
+diff --git a/doc/api-reference.rst b/doc/api-reference.rst
+index fc64301..52668a8 100644
+--- a/doc/api-reference.rst
++++ b/doc/api-reference.rst
+@@ -59,6 +59,7 @@ All apps have access to the portals below:
+    doc-org.freedesktop.portal.Realtime.rst
+    doc-org.freedesktop.portal.RemoteDesktop.rst
+    doc-org.freedesktop.portal.Request.rst
++   doc-org.freedesktop.portal.SaveRestore.rst
+    doc-org.freedesktop.portal.ScreenCast.rst
+    doc-org.freedesktop.portal.Screenshot.rst
+    doc-org.freedesktop.portal.Secret.rst
+diff --git a/doc/impl-dbus-interfaces.rst b/doc/impl-dbus-interfaces.rst
+index 937d2d1..1924a89 100644
+--- a/doc/impl-dbus-interfaces.rst
++++ b/doc/impl-dbus-interfaces.rst
+@@ -25,6 +25,7 @@ accessible to sandboxed applications.
+    doc-org.freedesktop.impl.portal.Print.rst
+    doc-org.freedesktop.impl.portal.RemoteDesktop.rst
+    doc-org.freedesktop.impl.portal.Request.rst
++   doc-org.freedesktop.impl.portal.SaveRestore.rst
+    doc-org.freedesktop.impl.portal.ScreenCast.rst
+    doc-org.freedesktop.impl.portal.Screenshot.rst
+    doc-org.freedesktop.impl.portal.Secret.rst
+diff --git a/src/meson.build b/src/meson.build
+index 7e06400..2986661 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -106,6 +106,7 @@ xdg_desktop_portal_sources = files(
+   'realtime.c',
+   'registry.c',
+   'remote-desktop.c',
++  'save-restore.c',
+   'screen-cast.c',
+   'screenshot.c',
+   'secret.c',
+diff --git a/src/save-restore.c b/src/save-restore.c
+new file mode 100644
+index 0000000..e2b2246
+--- /dev/null
++++ b/src/save-restore.c
+@@ -0,0 +1,433 @@
++/*
++ * Copyright Red Hat
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "config.h"
++
++#include <gio/gio.h>
++
++#include "xdp-context.h"
++#include "xdp-dbus.h"
++#include "xdp-impl-dbus.h"
++#include "xdp-portal-config.h"
++#include "xdp-session.h"
++#include "xdp-utils.h"
++
++#include "save-restore.h"
++
++struct _XdpSaveRestore
++{
++  XdpDbusSaveRestoreSkeleton parent_instance;
++
++  XdpDbusImplSaveRestore *impl;
++  GCancellable *cancellable;
++};
++
++#define XDP_TYPE_SAVE_RESTORE (xdp_save_restore_get_type ())
++G_DECLARE_FINAL_TYPE (XdpSaveRestore,
++                      xdp_save_restore,
++                      XDP, SAVE_RESTORE,
++                      XdpDbusSaveRestoreSkeleton)
++
++static void xdp_save_restore_iface_init (XdpDbusSaveRestoreIface *iface);
++
++G_DEFINE_FINAL_TYPE_WITH_CODE (XdpSaveRestore,
++                               xdp_save_restore,
++                               XDP_DBUS_TYPE_SAVE_RESTORE_SKELETON,
++                               G_IMPLEMENT_INTERFACE (XDP_DBUS_TYPE_SAVE_RESTORE,
++                                                      xdp_save_restore_iface_init));
++
++struct _XdpSaveRestoreSession
++{
++  XdpSession parent;
++
++  gboolean closed;
++};
++
++#define XDP_TYPE_SAVE_RESTORE_SESSION (xdp_save_restore_session_get_type ())
++G_DECLARE_FINAL_TYPE (XdpSaveRestoreSession,
++                      xdp_save_restore_session,
++                      XDP, SAVE_RESTORE_SESSION,
++                      XdpSession)
++
++G_DEFINE_TYPE (XdpSaveRestoreSession,
++               xdp_save_restore_session,
++               xdp_session_get_type ())
++
++static void
++xdp_save_restore_session_close (XdpSession *session)
++{
++  XdpSaveRestoreSession *save_restore_session = XDP_SAVE_RESTORE_SESSION (session);
++
++  save_restore_session->closed = TRUE;
++  g_debug ("save/restore session owned by '%s' closed", session->sender);
++}
++
++static void
++xdp_save_restore_session_init (XdpSaveRestoreSession *session)
++{
++}
++
++static void
++xdp_save_restore_session_class_init (XdpSaveRestoreSessionClass *klass)
++{
++  XdpSessionClass *session_class;
++
++  session_class = (XdpSessionClass *)klass;
++  session_class->close = xdp_save_restore_session_close;
++}
++
++static XdpSession *
++xdp_save_restore_session_new (XdpSaveRestore         *save_restore,
++                              GDBusMethodInvocation  *invocation,
++                              GVariant               *options,
++                              GError                **error)
++{
++  XdpSaveRestoreSession *session;
++  XdpAppInfo *app_info = xdp_invocation_get_app_info (invocation);
++  GDBusProxy *impl = G_DBUS_PROXY (save_restore->impl);
++  const char *sender = g_dbus_method_invocation_get_sender (invocation);
++
++  session = g_initable_new (XDP_TYPE_SAVE_RESTORE_SESSION, NULL, error,
++                            "sender", sender,
++                            "app-id", xdp_app_info_get_id (app_info),
++                            "token", lookup_session_token (options),
++                            "connection", g_dbus_method_invocation_get_connection (invocation),
++                            "impl-connection", g_dbus_proxy_get_connection (impl),
++                            "impl-dbus-name", g_dbus_proxy_get_name (impl),
++                            NULL);
++  if (session)
++    g_debug ("save/restore session owned by '%s' created", sender);
++
++  return XDP_SESSION (session);
++}
++
++typedef struct {
++  XdpSaveRestore *save_restore;
++  GDBusMethodInvocation *invocation;
++  XdpSession *session;
++} RegisterData;
++
++static RegisterData *
++register_data_new (XdpSaveRestore        *save_restore,
++                   GDBusMethodInvocation *invocation,
++                   XdpSession            *session)
++{
++  RegisterData *data;
++
++  data = g_new0 (RegisterData, 1);
++  data->save_restore = g_object_ref (save_restore);
++  data->invocation = g_object_ref (invocation);
++  data->session = g_object_ref (session);
++
++  return data;
++}
++
++static void
++register_data_free (RegisterData *data)
++{
++  g_clear_object (&data->save_restore);
++  g_clear_object (&data->invocation);
++  g_clear_object (&data->session);
++  g_free (data);
++}
++
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (RegisterData, register_data_free)
++
++static void
++impl_register_done (GObject      *source_object,
++                    GAsyncResult *result,
++                    gpointer      user_data)
++{
++  XdpDbusImplSaveRestore *impl = XDP_DBUS_IMPL_SAVE_RESTORE (source_object);
++  g_autoptr(RegisterData) data = user_data;
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GVariant) out_restore = NULL;
++
++  if (!xdp_dbus_impl_save_restore_call_register_finish (impl, &out_restore,
++                                                        result, &error))
++    {
++      xdp_session_close (data->session, TRUE, FALSE);
++      g_dbus_method_invocation_return_gerror (data->invocation, error);
++      return;
++    }
++
++  xdp_dbus_save_restore_complete_register (XDP_DBUS_SAVE_RESTORE (data->save_restore),
++                                           data->invocation,
++                                           data->session->id,
++                                           out_restore);
++}
++
++static const XdpOptionKey register_options[] = {
++  { "session_handle_token", G_VARIANT_TYPE_STRING, NULL },
++};
++
++static gboolean
++handle_register (XdpDbusSaveRestore    *object,
++                 GDBusMethodInvocation *invocation,
++                 GVariant              *arg_options)
++{
++  XdpSaveRestore *save_restore = XDP_SAVE_RESTORE (object);
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GVariant) options = NULL;
++  g_autoptr(GVariant) impl_options = NULL;
++  GVariantBuilder options_builder;
++  XdpSession *session;
++  g_autoptr(RegisterData) data = NULL;
++
++  g_variant_builder_init (&options_builder, G_VARIANT_TYPE_VARDICT);
++  if (!xdp_filter_options (arg_options, &options_builder,
++                           register_options, G_N_ELEMENTS (register_options),
++                           NULL, &error))
++    {
++      g_dbus_method_invocation_return_gerror (invocation, error);
++      return G_DBUS_METHOD_INVOCATION_HANDLED;
++    }
++  options = g_variant_builder_end (&options_builder);
++
++  session = xdp_save_restore_session_new (save_restore, invocation, options, &error);
++  if (!session)
++    {
++      g_dbus_method_invocation_return_gerror (invocation, error);
++      return G_DBUS_METHOD_INVOCATION_HANDLED;
++    }
++
++  if (!xdp_session_export (session, &error))
++    {
++      xdp_session_close (session, FALSE, FALSE);
++      g_dbus_method_invocation_return_gerror (invocation, error);
++      return G_DBUS_METHOD_INVOCATION_HANDLED;
++    }
++
++  xdp_session_register (session);
++
++  g_variant_builder_init (&options_builder, G_VARIANT_TYPE_VARDICT);
++
++  data = register_data_new (save_restore, invocation, session);
++  xdp_dbus_impl_save_restore_call_register (save_restore->impl,
++                                            session->id,
++                                            session->app_id,
++                                            g_variant_builder_end (&options_builder),
++                                            save_restore->cancellable,
++                                            impl_register_done,
++                                            g_steal_pointer (&data));
++  return G_DBUS_METHOD_INVOCATION_HANDLED;
++}
++
++static XdpSession *lookup_save_restore_session (const char *session_id,
++                                                const char *sender);
++
++static gboolean
++handle_discarded_instance_ids (XdpDbusSaveRestore    *object,
++                               GDBusMethodInvocation *invocation,
++                               const char            *session_id,
++                               const char *const     *instance_ids)
++{
++  XdpSaveRestore *save_restore = XDP_SAVE_RESTORE (object);
++  g_autoptr(XdpSession) session =
++    lookup_save_restore_session (session_id, g_dbus_method_invocation_get_sender (invocation));
++
++  if (!session)
++    {
++      g_dbus_method_invocation_return_error (invocation,
++                                             G_DBUS_ERROR,
++                                             G_DBUS_ERROR_ACCESS_DENIED,
++                                             "Invalid session");
++      return G_DBUS_METHOD_INVOCATION_HANDLED;
++    }
++
++  xdp_dbus_impl_save_restore_call_discarded_instance_ids (save_restore->impl,
++                                                          session_id,
++                                                          instance_ids,
++                                                          save_restore->cancellable,
++                                                          NULL, NULL);
++
++  xdp_dbus_save_restore_complete_discarded_instance_ids (object, invocation);
++  return G_DBUS_METHOD_INVOCATION_HANDLED;
++}
++
++static gboolean
++handle_save_hint_response (XdpDbusSaveRestore    *object,
++                           GDBusMethodInvocation *invocation,
++                           const char            *session_id)
++{
++  XdpSaveRestore *save_restore = XDP_SAVE_RESTORE (object);
++  g_autoptr(XdpSession) session =
++    lookup_save_restore_session (session_id, g_dbus_method_invocation_get_sender (invocation));
++
++  if (!session)
++    {
++      g_dbus_method_invocation_return_error (invocation,
++                                             G_DBUS_ERROR,
++                                             G_DBUS_ERROR_ACCESS_DENIED,
++                                             "Invalid session");
++      return G_DBUS_METHOD_INVOCATION_HANDLED;
++    }
++
++  xdp_dbus_impl_save_restore_call_save_hint_response (save_restore->impl,
++                                                      session->id,
++                                                      save_restore->cancellable,
++                                                      NULL, NULL);
++
++  xdp_dbus_save_restore_complete_save_hint_response (object, invocation);
++  return G_DBUS_METHOD_INVOCATION_HANDLED;
++}
++
++/* The session behind @session_id, if it is a save/restore session owned by
++ * @sender (any owner if %NULL) */
++static XdpSession *
++lookup_save_restore_session (const char *session_id,
++                             const char *sender)
++{
++  g_autoptr(XdpSession) session = xdp_session_lookup (session_id);
++
++  if (!session || !XDP_IS_SAVE_RESTORE_SESSION (session) ||
++      XDP_SAVE_RESTORE_SESSION (session)->closed ||
++      (sender && g_strcmp0 (session->sender, sender) != 0))
++    return NULL;
++
++  return g_steal_pointer (&session);
++}
++
++/* Signals go to the application they are about, not to everyone */
++static void
++emit_to_owner (XdpSaveRestore *save_restore,
++               const char     *session_id,
++               const char     *signal_name)
++{
++  g_autoptr(XdpSession) session = lookup_save_restore_session (session_id, NULL);
++  GDBusInterfaceSkeleton *skeleton = G_DBUS_INTERFACE_SKELETON (save_restore);
++
++  if (!session)
++    return;
++
++  g_dbus_connection_emit_signal (g_dbus_interface_skeleton_get_connection (skeleton),
++                                 session->sender,
++                                 g_dbus_interface_skeleton_get_object_path (skeleton),
++                                 "org.freedesktop.portal.SaveRestore",
++                                 signal_name,
++                                 g_variant_new ("(o)", session->id),
++                                 NULL);
++}
++
++static void
++on_save_hint (XdpDbusImplSaveRestore *impl,
++              const char             *session_id,
++              gpointer                data)
++{
++  emit_to_owner (XDP_SAVE_RESTORE (data), session_id, "SaveHint");
++}
++
++static void
++on_quit (XdpDbusImplSaveRestore *impl,
++         const char             *session_id,
++         gpointer                data)
++{
++  emit_to_owner (XDP_SAVE_RESTORE (data), session_id, "Quit");
++}
++
++static void
++xdp_save_restore_iface_init (XdpDbusSaveRestoreIface *iface)
++{
++  iface->handle_register = handle_register;
++  iface->handle_discarded_instance_ids = handle_discarded_instance_ids;
++  iface->handle_save_hint_response = handle_save_hint_response;
++}
++
++static void
++xdp_save_restore_dispose (GObject *object)
++{
++  XdpSaveRestore *save_restore = XDP_SAVE_RESTORE (object);
++
++  g_cancellable_cancel (save_restore->cancellable);
++  g_clear_object (&save_restore->cancellable);
++  g_clear_object (&save_restore->impl);
++
++  G_OBJECT_CLASS (xdp_save_restore_parent_class)->dispose (object);
++}
++
++static void
++xdp_save_restore_init (XdpSaveRestore *save_restore)
++{
++}
++
++static void
++xdp_save_restore_class_init (XdpSaveRestoreClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++  object_class->dispose = xdp_save_restore_dispose;
++}
++
++static XdpSaveRestore *
++save_restore_new (XdpDbusImplSaveRestore *impl)
++{
++  XdpSaveRestore *save_restore;
++
++  save_restore = g_object_new (XDP_TYPE_SAVE_RESTORE, NULL);
++  save_restore->impl = g_object_ref (impl);
++  save_restore->cancellable = g_cancellable_new ();
++
++  g_signal_connect_object (save_restore->impl, "save-hint",
++                           G_CALLBACK (on_save_hint),
++                           save_restore,
++                           G_CONNECT_DEFAULT);
++  g_signal_connect_object (save_restore->impl, "quit",
++                           G_CALLBACK (on_quit),
++                           save_restore,
++                           G_CONNECT_DEFAULT);
++
++  xdp_dbus_save_restore_set_version (XDP_DBUS_SAVE_RESTORE (save_restore), 1);
++
++  g_dbus_proxy_set_default_timeout (G_DBUS_PROXY (save_restore->impl), G_MAXINT);
++
++  return save_restore;
++}
++
++void
++init_save_restore (XdpContext *context)
++{
++  g_autoptr(XdpSaveRestore) save_restore = NULL;
++  GDBusConnection *connection = xdp_context_get_connection (context);
++  XdpPortalConfig *config = xdp_context_get_config (context);
++  XdpImplConfig *impl_config;
++  g_autoptr(XdpDbusImplSaveRestore) impl = NULL;
++  g_autoptr(GError) error = NULL;
++
++  impl_config = xdp_portal_config_find (config, SAVE_RESTORE_DBUS_IMPL_IFACE);
++  if (impl_config == NULL)
++    return;
++
++  impl = xdp_dbus_impl_save_restore_proxy_new_sync (connection,
++                                                    G_DBUS_PROXY_FLAGS_NONE,
++                                                    impl_config->dbus_name,
++                                                    DESKTOP_DBUS_PATH,
++                                                    NULL,
++                                                    &error);
++  if (impl == NULL)
++    {
++      g_warning ("Failed to create save/restore proxy: %s", error->message);
++      return;
++    }
++
++  save_restore = save_restore_new (impl);
++
++  xdp_context_take_and_export_portal (context,
++                                      G_DBUS_INTERFACE_SKELETON (g_steal_pointer (&save_restore)),
++                                      XDP_CONTEXT_EXPORT_FLAGS_NONE);
++}
+diff --git a/src/save-restore.h b/src/save-restore.h
+new file mode 100644
+index 0000000..9856452
+--- /dev/null
++++ b/src/save-restore.h
+@@ -0,0 +1,24 @@
++/*
++ * Copyright Red Hat
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include "xdp-types.h"
++
++void init_save_restore (XdpContext *context);
+diff --git a/src/xdp-context.c b/src/xdp-context.c
+index 1a5d59b..94ec858 100644
+--- a/src/xdp-context.c
++++ b/src/xdp-context.c
+@@ -43,6 +43,7 @@
+ #include "realtime.h"
+ #include "registry.h"
+ #include "remote-desktop.h"
++#include "save-restore.h"
+ #include "screen-cast.h"
+ #include "screenshot.h"
+ #include "secret.h"
+@@ -414,6 +415,7 @@ xdp_context_register (XdpContext       *context,
+ #if HAVE_GUDEV
+   init_usb (context);
+ #endif
++  init_save_restore (context);
+   init_registry (context);
+ 
+   return TRUE;
+diff --git a/src/xdp-types.h b/src/xdp-types.h
+index c9dee7c..3cf7b67 100644
+--- a/src/xdp-types.h
++++ b/src/xdp-types.h
+@@ -120,6 +120,9 @@ typedef struct _XdpDbusImplAccess XdpDbusImplAccess;
+ #define REMOTE_DESKTOP_DBUS_IMPL_IFACE DESKTOP_DBUS_IMPL_IFACE ".RemoteDesktop"
+ #define REMOTE_DESKTOP_PERMISSION_TABLE "remote-desktop"
+ 
++#define SAVE_RESTORE_DBUS_IFACE DESKTOP_DBUS_IFACE ".SaveRestore"
++#define SAVE_RESTORE_DBUS_IMPL_IFACE DESKTOP_DBUS_IMPL_IFACE ".SaveRestore"
++
+ #define SCREEN_CAST_DBUS_IFACE DESKTOP_DBUS_IFACE ".ScreenCast"
+ #define SCREEN_CAST_DBUS_IMPL_IFACE DESKTOP_DBUS_IMPL_IFACE ".ScreenCast"
+ #define SCREEN_CAST_PERMISSION_TABLE "screencast"
+-- 
+2.56.1
+
