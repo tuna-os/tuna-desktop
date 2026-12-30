@@ -1524,6 +1524,63 @@ mod tests {
         assert!(incoming.alpha > 0.8);
     }
 
+    /// Scroll mode's key switch stepped at 60 Hz. While `step` says a
+    /// motion is drawn the loop keeps the display rate (the
+    /// `workspace_slide` motion term reads `running`), and a new alpha or
+    /// offset is what makes that tick repaint. Returns the frames drawn
+    /// before the switch ended and the time it took.
+    fn frames_at_60_hz(level: MotionLevel, slowdown: f64) -> (u32, f64) {
+        let t0 = Duration::from_secs(10);
+        let settings = crate::animation_settings::AnimationSettings::default();
+        let policy = policy(level, slowdown);
+        let mut slide = WorkspaceSlide::default();
+        slide.set_switch_animation(settings.workspace_switch, settings.time);
+        slide.observe(0, &[0, 1], STACK, policy, false, t0);
+        slide.observe(1, &[0, 1], STACK, policy, false, t0);
+        let duration = slide.record.as_ref().unwrap().duration_ms;
+        let fade = level == MotionLevel::FadeOnly;
+        let mut drawn = None;
+        let mut frames = 0;
+        loop {
+            let now = t0 + Duration::from_nanos(16_666_667) * frames;
+            if !slide.step(now) {
+                break;
+            }
+            assert!(slide.running());
+            // The incoming workspace is out of view at the very start.
+            let next = slide.frame_placement(1).map(|p| {
+                if fade {
+                    assert_eq!((p.dx, p.dy), (0, 0));
+                    f64::from(p.alpha)
+                } else {
+                    -f64::from(p.dy)
+                }
+            });
+            if fade && frames > 0 {
+                assert!(next > drawn, "frame {frames} stalls: {next:?}");
+            }
+            drawn = next;
+            frames += 1;
+        }
+        assert!(!slide.running());
+        let interval = 1000.0 / 60.0;
+        assert_eq!(f64::from(frames), (duration / interval - 1e-3).ceil());
+        (frames, duration)
+    }
+
+    #[test]
+    fn a_reduced_motion_crossfade_draws_a_new_frame_every_refresh() {
+        for slowdown in [1.0, 2.0] {
+            let (fade, fade_ms) = frames_at_60_hz(MotionLevel::FadeOnly, slowdown);
+            let (slide, slide_ms) = frames_at_60_hz(MotionLevel::Full, slowdown);
+            assert_eq!(fade_ms, 250.0 * slowdown);
+            assert_eq!(f64::from(fade), 15.0 * slowdown);
+            // As many frames per second as the slide, over its own time.
+            let rate = |frames: u32, ms: f64| f64::from(frames) / ms;
+            assert!((rate(fade, fade_ms) - rate(slide, slide_ms)).abs() < 0.004);
+        }
+    }
+
     #[test]
     fn each_output_slides_by_its_own_width_plus_spacing() {
         let t0 = Duration::from_secs(10);

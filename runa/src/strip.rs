@@ -163,7 +163,7 @@ pub fn map_size(s: &Session, map: &StripMinimap) -> (f32, f32) {
 pub fn map_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     shell::focus_ring(cx);
     let s = &*p.session;
-    let Some(map) = &s.strip.map else {
+    let Some(map) = s.strip.map.as_ref().filter(|_| p.shown) else {
         return el();
     };
     let l = laid_out(s, map);
@@ -190,12 +190,19 @@ pub fn map_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
         )
         .a11y_hidden()
     });
-    shell::strip_map(
+    let pill = shell::strip_map(
         &map_layout::name(map.view),
         (l.width as f32, l.height as f32),
         columns,
         (l.view.0 as f32, l.view.1 as f32),
-    )
+    );
+    // In a page: what leaves it fades out.
+    // With animations off it gets no transition at all.
+    let pill = match shell::look().still {
+        true => pill,
+        false => shell::fading(pill),
+    };
+    el().w_full().h_full().child(pill)
 }
 
 #[cfg(test)]
@@ -333,6 +340,73 @@ mod tests {
             Env::new(true, 1.0),
         );
         assert!(nothing.find("strip-map").is_none());
+    }
+
+    fn mapped(shown: bool) -> Surface<Popup> {
+        let mut s = scrolling();
+        s.strip.map = Some(map());
+        let size = map_size(&s, &map());
+        let popup = move |session, cmds| Popup {
+            session,
+            cmds,
+            shown,
+            alt: false,
+        };
+        Surface::new(popup, map_view, size, s)
+    }
+
+    /// Shows or hides the map and counts the frames it keeps moving.
+    fn moves(ui: &mut Surface<Popup>, shown: bool) -> u32 {
+        ui.runtime.update(|p, tx| {
+            p.shown = shown;
+            tx.animated();
+        });
+        ui.runtime.frame(0.0);
+        let mut frames = 0;
+        while frames < 120 && ui.runtime.frame(1.0 / 60.0) {
+            frames += 1;
+        }
+        assert_eq!(ui.runtime.find("strip-map").is_some(), shown);
+        frames
+    }
+
+    #[test]
+    fn the_map_has_nothing_in_it_until_it_is_shown() {
+        assert!(mapped(false).runtime.find("strip-map").is_none());
+    }
+
+    /// Reduced Motion keeps the fade; with animations off there is none. How long it takes,
+    /// slowed down or not, is `Moving`'s and `shell::tween`'s.
+    #[test]
+    fn the_map_fades_as_the_motion_policy_has_it() {
+        for (fades_only, still) in [(false, false), (true, false), (false, true)] {
+            shell::set_look(shell::Look {
+                fades_only,
+                still,
+                ..Default::default()
+            });
+            let mut ui = mapped(false);
+            // 100 ms is some six frames; a jump settles in one.
+            for shown in [true, false] {
+                let frames = moves(&mut ui, shown);
+                assert_eq!(frames > 2, !still, "{shown} {fades_only} {still}: {frames}");
+            }
+            // Super again before it is gone.
+            moves(&mut ui, true);
+            ui.runtime.update(|p, tx| {
+                p.shown = false;
+                tx.animated();
+            });
+            ui.runtime.frame(0.0);
+            ui.runtime.frame(1.0 / 60.0);
+            ui.runtime.update(|p, tx| {
+                p.shown = true;
+                tx.animated();
+            });
+            ui.settle();
+            assert!(ui.runtime.find("strip-map").is_some());
+        }
+        shell::set_look(shell::Look::default());
     }
 
     /// They stand in a column, as in the overview then.
