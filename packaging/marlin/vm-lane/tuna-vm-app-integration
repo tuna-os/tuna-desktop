@@ -3511,6 +3511,14 @@ def clouddrive_browse(key):
     return {**state, "drive_dir": str(drive), "real_drive": real_drive}
 
 
+def _clouddrive_downloads():
+    """The service's lines about each download it started or refused: who
+    asked, which the requests of the stand-in do not say."""
+    journal = as_user("journalctl", "--user", "--boot", "-u", CLOUDDRIVE_SERVICE, "--no-pager",
+                      "-o", "short-monotonic", check=False)
+    return [line[:400] for line in journal.stdout.splitlines() if "tuna-clouddrive: download " in line][-60:]
+
+
 def clouddrive_observe(key, seconds_arg, mount_count_arg):
     seconds = min(max(float(seconds_arg), 0.5), 15.0)
     mount_count = max(int(mount_count_arg), 0)
@@ -3575,6 +3583,7 @@ def clouddrive_observe(key, seconds_arg, mount_count_arg):
         "seen_processes": [{"comm": c, "exe": e, "cmd": cmd} for (c, e), cmd in sorted(seen_procs.items())],
         "open_fds_on_mount": [{"comm": c, "exe": e, "target": t} for c, e, t in sorted(open_fds)],
         "journal": journal_lines,
+        "downloads": _clouddrive_downloads(),
     }
 
 
@@ -3590,6 +3599,7 @@ def clouddrive_read(key, relpath):
         **parsed,
         "requests": clouddrive_read_requests(key),
         "content_files": _clouddrive_content_files(),
+        "downloads": _clouddrive_downloads(),
     }
 
 
