@@ -635,6 +635,14 @@ fn run(
             }
         }
     });
+    crate::switcher::watch_layers({
+        let core = core.clone();
+        move |on| {
+            if let Some(control) = core.borrow_mut().control.as_mut() {
+                control.set_switcher_floating_separately(on);
+            }
+        }
+    });
     let names = core.borrow().strip.as_ref().map(|s| s.names.clone());
     crate::background::watch(names);
     start_programs(&core);
@@ -1476,6 +1484,8 @@ fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Sess
     let (previews, hovered) = control.overview_previews();
     session.previews = previews.to_vec();
     session.hovered = hovered;
+    session.glide = control.overview_preview_glide();
+    session.faded = control.overview_preview_opacities().to_vec();
     session.switcher = Switcher::of(control);
     let outputs = control.outputs();
     if let Some(o) = outputs.iter().find(|o| o.primary).or(outputs.first()) {
@@ -2625,6 +2635,7 @@ fn execute(core: &Shared, cmd: Cmd) {
     let cmd = match (cmd, prompts) {
         (Cmd::Refuse(id), Some(p)) => return p.refuse(id),
         (Cmd::Permit(id, choice), Some(p)) => return p.permit(id, choice),
+        (Cmd::PermitPick(id, choice, value), Some(p)) => return p.pick(id, choice, &value),
         (Cmd::Pick(id, choice), Some(p)) => return p.choose(id, choice),
         (Cmd::Instead(id), Some(p)) => return p.instead(id),
         (cmd, _) => cmd,
@@ -3222,8 +3233,9 @@ fn show_dialogs(c: &mut Core) {
     if let Some(dialog) = &mut c.session.dialog
         && free
         && c.session.prompt.is_none()
-        && let Some(id) = prompts.and_then(|p| p.asker())
+        && let Some((number, question)) = prompts.and_then(|p| p.asked())
     {
+        let id = question.app_id;
         let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();
         let app = c.launcher.app_of(&id, &ids).map(str::to_owned);
         if let Some(app) = app
@@ -3237,7 +3249,13 @@ fn show_dialogs(c: &mut Core) {
             // All of it is under the title.
             dialog.title = dialog.title.replace(&id, &format!("{}…", &id[..start]));
         }
-        c.session.asker = Some(Asker { app, id });
+        c.session.asker = Some(Asker {
+            app,
+            id,
+            number,
+            labels: [question.deny_label, question.grant_label],
+            choices: question.choices,
+        });
     }
     if let Some(prompts) = prompts {
         prompts.access_on_screen(c.session.asker.is_some());
@@ -4021,7 +4039,9 @@ fn serve_requests(core: &Shared) {
         }
         // One that is open already answers this too, as in GNOME.
         asked.add(done);
+        pictures_only(&asked, &mut own.borrow_mut().session.shot);
         open_screenshot(&own, Opens::Picture);
+        refresh(&own);
     }));
     let own = core.clone();
     let color = ColorPicker(Box::new(move |done| {
@@ -4036,6 +4056,13 @@ fn serve_requests(core: &Shared) {
         open_screenshot(&own, Opens::Color);
     }));
     screenshot_request::serve(&Rc::new(picture), &Rc::new(color));
+}
+
+/// While an app waits for a picture, the tool doesn't record.
+fn pictures_only(asked: &Requests, tool: &mut capture::Tool) {
+    if !asked.0.borrow().is_empty() {
+        (tool.records, tool.record) = (false, false);
+    }
 }
 
 /// Tells the apps that still wait that there is nothing.
@@ -4075,6 +4102,8 @@ fn open_screenshot(core: &Shared, opens: Opens) {
                 shot.records = matches!(opens, Opens::Tool | Opens::Recording)
                     && screencast_recorder::supported();
                 shot.record = opens == Opens::Recording && shot.records;
+                // An app may have asked while the screen was being frozen.
+                pictures_only(&c.asked, shot);
                 shot.pick = (opens == Opens::Color).then(color_picker::pointer_size);
                 shot.sources = ShotSources {
                     camera: shot_setting(screencast_sources::CAMERA_KEY),
@@ -4718,6 +4747,21 @@ mod tests {
     fn labels(menu: &WindowMenu) -> Vec<&str> {
         let label = |row: &Option<WindowRow>| row.as_ref().map_or("", |r| r.label);
         menu.rows.iter().map(label).collect()
+    }
+
+    #[test]
+    fn an_apps_request_leaves_the_tool_without_its_video_switch() {
+        let asked = Requests::default();
+        let mut tool = capture::Tool {
+            records: true,
+            record: true,
+            ..Default::default()
+        };
+        pictures_only(&asked, &mut tool);
+        assert_eq!((tool.records, tool.record), (true, true), "nobody waits");
+        asked.add(Box::new(|_| {}));
+        pictures_only(&asked, &mut tool);
+        assert_eq!((tool.records, tool.record), (false, false));
     }
 
     #[test]

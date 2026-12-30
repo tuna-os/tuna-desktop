@@ -41,17 +41,14 @@ To measure only the installed-VM sound gates (V-SOUND-FEEDBACK,
 V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
 `gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
 `marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
-(`scripts/ci-select-lanes --sound-gates-only`), and the report job of the one
-report-only gate (`settings-bluetooth-report`). V-SETTINGS-USERS,
+(`scripts/ci-select-lanes --sound-gates-only`). V-SETTINGS-USERS,
 V-SETTINGS-REGION, V-SETTINGS-PRINTER-ADD, V-SETTINGS-UPDATES,
-V-SETTINGS-SHARING, V-SETTINGS-ONLINE-ACCOUNTS and V-SETTINGS-NETWORK are
-blocking gates with no report job: they run in the `marlin-vm` leg, and a
-failure there fails the leg.
-The four sound gates are blocking: their results show in the `marlin-vm` job
-itself. In this dispatch only, a report whose gate did not
-pass fails, and its log ends with the evidence and the verdict line. It is a
-measurement too: its gate reports as `sound-gates-gate`, never `ci-gate`, and
-does not wait for the reports, `parity-ledger` is skipped, and a run that
+V-SETTINGS-SHARING, V-SETTINGS-ONLINE-ACCOUNTS, V-SETTINGS-BLUETOOTH and
+V-SETTINGS-NETWORK are blocking gates: they run in the same leg, and a
+failure there fails it.
+The four sound gates are blocking too: their results show in the `marlin-vm`
+job itself. The dispatch is a measurement: its gate reports as
+`sound-gates-gate`, never `ci-gate`, `parity-ledger` is skipped, and a run that
 fails holds back a beta of its commit in the same way. The two inputs cannot
 be combined: `select-lanes` fails.
 
@@ -192,7 +189,7 @@ on the pull request unless the table says otherwise:
 | `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API, `crates/ipp` and the shell lifecycle registry |
 | `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
 | `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
-| `runa` | `runa-gpu.yml` | `runa/`, `crates/`, `Cargo.lock`; its `gpu` job is by hand only |
+| `runa` | `runa-gpu.yml` | `runa/`, `crates/`, `Cargo.lock`; merge group only, and its `gpu` job is by hand only |
 
 The exact paths are in `scripts/ci-select-workflows`, which `select-lanes`
 runs on the pull request's or merge group's diff. Editing that script
@@ -229,6 +226,11 @@ The cost of the choice: a pull request no longer shows a coverage floor or a
 capture failure before it is queued. Neither blocks the merge, as before.
 Coverage also runs on the push to `main`; visual capture has no push trigger,
 so look at the group's `proof-lanes` or dispatch `visual-capture.yml`.
+
+`runa` runs in the merge group for the same reason: it was about 47% of the
+runner minutes of pull request `ci` runs in a sample from 27 to 29 December
+2026. It has no push trigger on `main` either, so look at the group's
+`proof-lanes` or dispatch `runa-gpu.yml`.
 
 ## Before opening a PR
 

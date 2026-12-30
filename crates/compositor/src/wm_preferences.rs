@@ -2406,9 +2406,12 @@ mod tests {
             (KEY_DRIFT_SPEED, "5"),
             (KEY_SCRIPTING, "true"),
         ];
-        // Keys only the GTK shell reads; its `workspace_names` tests cover them.
+        // Keys only a shell reads, never the compositor. The GTK shell's
+        // `workspace_names` tests cover its keys; the `shell-host` model tests
+        // and `runa/switcher-layers` cover Runa's `switcher-floating-separately`.
         const SHELL_ONLY: &[&str] = &[
             "show-bar-indicators",
+            "switcher-floating-separately",
             "workspace-backgrounds",
             "workspace-colors",
             "workspace-directories",

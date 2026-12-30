@@ -378,7 +378,8 @@ passes; until it has passed them, they are no evidence.
   `label='smartcard-unlock'` and `require_flag=True`, so `V-DISPLAY-MANAGER`
   fails as on the `autotz` leg, and `hw-cursor.json` is the receipt. The
   smart-card gate is unchanged, and it adds no gate to `D-CURSOR-PLANE-LANES`.
-  CI has not yet confirmed this pass.
+  The `hw-cursor.json` of runs 52698903219, 52705251498 and 52725983242 shows
+  the thread and no problems.
 - `D-CURSOR-PLANE-LANES` is written by the `parity-ledger` job, the one place
   that has both lanes' artifacts, only when every gate of these passes passed
   (`scripts/lib/drm_hw_cursor.py`).

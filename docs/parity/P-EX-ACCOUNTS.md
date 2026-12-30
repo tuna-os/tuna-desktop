@@ -35,6 +35,7 @@ It answers the real xdg-desktop-portal-gtk dialog with the pointer, and Chromium
 Under Runa the question is asked in the shell's own dialog: `org.freedesktop.impl.portal.Access` under `org.tuna.Shell.Access`, so no portal routing changes.
 The portal asks it only when the compositor names that connection as its shell's and both run installed, root-owned programs (`crates/portal-accounts/src/shell.rs`); else the GTK backend is asked, as before.
 The shell takes questions only from the owner of `org.tunaos.portal.Accounts`, never while locked, and Enter denies.
+The dialog shows the caller's button labels and choices, and returns the chosen values with Allow and Deny.
 Escape, a `Request.Close`, 20 s without an answer and every other ending without a press of Allow or Deny are D-Bus errors, so nothing is remembered.
 `runa/consent` runs this in a headless session with stand-ins for the compositor's attestation and `org.tunaos.Identity1` (`runa-gpu.yml`).
 [Design](../design/accounts-collab-office.md#3-the-accounts-portal-as-a-prototype)

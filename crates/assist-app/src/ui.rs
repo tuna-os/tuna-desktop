@@ -4,7 +4,8 @@
 //! the one that allows nothing. Escape on the consent prompt refuses, and
 //! closing the window only closes it, which ends what the service holds.
 //! View only cannot be pressed until the prompt has been drawn for
-//! [`ALLOW_DELAY`].
+//! [`ALLOW_DELAY`]. The second prompt, for control, keeps all of this, and
+//! while control is on a line says so, above the button that stops it.
 //!
 //! The helper's screens are here too: the hosts that wait, with a warning on a
 //! contested one and none chosen until the person chooses, the code they type,
@@ -336,6 +337,15 @@ impl View {
         self.column.append(&status("Assist status", text));
     }
 
+    /// The line that stays while the helper has control.
+    fn control_line(&self, helper: &Helper) {
+        let line = status("Control status", "The helper can control this computer");
+        line.add_css_class("title-4");
+        line.add_css_class("warning");
+        self.column.append(&line);
+        self.helper(helper);
+    }
+
     fn helper(&self, helper: &Helper) {
         let identity = status("Helper identity", helper.name());
         identity.add_css_class("title-4");
@@ -412,6 +422,32 @@ impl View {
                     "You allowed viewing. The screen you pick in the system dialog is sent to:",
                 );
                 self.helper(helper);
+                Some(self.button("End", Press::End))
+            }
+            Screen::ControlPrompt(helper) => {
+                self.say("This person asks to control your computer:");
+                self.helper(helper);
+                self.say(
+                    "They will be able to type and click as you. \
+                     The system then asks you once more.",
+                );
+                hold_back(&self.button("Allow control", Press::AllowControl));
+                Some(self.button("Refuse", Press::Refuse))
+            }
+            Screen::AllowingControl(helper) => {
+                self.say("Waiting for the system to allow control…");
+                self.helper(helper);
+                Some(self.button("End", Press::End))
+            }
+            Screen::Controlled(helper) => {
+                self.control_line(helper);
+                let safe = self.button("Stop control", Press::StopControl);
+                self.button("End", Press::End);
+                Some(safe)
+            }
+            Screen::StoppingControl(helper) => {
+                self.control_line(helper);
+                self.say("Stopping control…");
                 Some(self.button("End", Press::End))
             }
             Screen::Ending => {

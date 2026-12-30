@@ -29,7 +29,7 @@ pub type Done = Box<dyn FnOnce(Option<PathBuf>)>;
 
 /// The requests one opening of the screenshot UI answers.
 #[derive(Default)]
-pub struct Requests(RefCell<Vec<Done>>);
+pub struct Requests(pub(crate) RefCell<Vec<Done>>);
 
 impl Requests {
     pub fn add(&self, done: Done) {

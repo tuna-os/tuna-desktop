@@ -1,6 +1,7 @@
 //! Remote control of an allowed session (ADR 0030, step 2a), against a
-//! stand-in portal on a private bus. No libei/reis input reaches any
-//! compositor yet.
+//! stand-in portal on a private bus. Input goes to the stand-in EIS server
+//! behind its `ConnectToEIS`; `G-ASSIST-CONTROL` is what shows it reaching a
+//! real compositor.
 
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use tokio::time::timeout;
 
 use super::screen::{answered, gone, hosting, remote_gone, Answer};
 use super::*;
-use crate::input::InputMessage;
+use crate::input::{InputMessage, InputSender};
 use crate::session::{Notice, SessionEvent};
 
 struct PairedDesktops {
@@ -236,7 +237,10 @@ async fn no_remote_desktop_portal_call_before_allow_and_only_devices_asked() {
     grant_control(&mut pair).await;
 
     let methods = pair.host_desktop.portal.remote_methods();
-    assert_eq!(methods, ["CreateSession", "SelectDevices", "Start"]);
+    assert_eq!(
+        methods,
+        ["CreateSession", "SelectDevices", "Start", "ConnectToEIS"]
+    );
     assert_ne!(
         pair.host_desktop.portal.remote_caller(),
         pair.host_desktop.portal.cast_caller()
@@ -588,4 +592,129 @@ async fn control_cooldown_refuses_without_prompt_until_it_passes() {
     grant_control(&mut pair).await;
     pair.host.end().await.unwrap();
     drain_pipe(pair.frames).await;
+}
+
+/// The helper, on the library, is granted control and opens its input stream.
+async fn typing(desktop: &Desktop) -> (Client, Session, InputSender) {
+    let (mut host, mut session) = answered(desktop).await;
+    assert!(session.send(Notice::ControlRequest));
+    assert_eq!(host.control_changed().await, why("host", "requested"));
+    host.answer_control(true).await.unwrap();
+    assert_eq!(host.control_changed().await, why("host", "granted"));
+    let granted = timeout(WAIT, session.event()).await.expect("an event");
+    assert_eq!(granted, SessionEvent::ControlGranted);
+    let input = session.open_input().await.expect("an input stream");
+    (host, session, input)
+}
+
+async fn press(input: &mut InputSender, messages: &[InputMessage]) {
+    for message in messages {
+        input.send(*message).await.unwrap();
+    }
+}
+
+const A_DOWN: InputMessage = InputMessage::Key {
+    code: 30,
+    pressed: true,
+};
+const LEFT_DOWN: InputMessage = InputMessage::Button {
+    code: 0x110,
+    pressed: true,
+};
+const CORNER: InputMessage = InputMessage::Motion {
+    x: u16::MAX,
+    y: u16::MAX,
+};
+const FIRST: InputMessage = InputMessage::Motion { x: 0, y: 0 };
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_granted_helpers_input_reaches_eis_and_is_released_when_control_is_stopped() {
+    let desktop = Desktop::start().await;
+    let (host, _session, mut input) = typing(&desktop).await;
+    let scroll = InputMessage::Scroll { dx: 1, dy: -2 };
+    press(&mut input, &[FIRST, CORNER, A_DOWN, LEFT_DOWN, scroll]).await;
+    let got = desktop.portal.received("scroll 120 -240").await;
+    assert_eq!(
+        got,
+        [
+            "motion 0 0",
+            "motion 1279 799",
+            "key 30 1",
+            "button 272 1",
+            "scroll 120 -240"
+        ]
+    );
+    host.stop_control().await.unwrap();
+    let got = desktop.portal.received("closed").await;
+    assert_eq!(got[5..], ["button 272 0", "key 30 0", "closed"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn held_input_is_released_when_the_session_ends_or_the_portal_closes_control() {
+    for portal_closes in [false, true] {
+        let desktop = Desktop::start().await;
+        let (host, _session, mut input) = typing(&desktop).await;
+        press(&mut input, &[A_DOWN]).await;
+        desktop.portal.received("key 30 1").await;
+        if portal_closes {
+            desktop.portal.close_remote_session().await;
+        } else {
+            host.end().await.unwrap();
+        }
+        let got = desktop.portal.received("closed").await;
+        assert_eq!(got, ["key 30 1", "key 30 0", "closed"], "{portal_closes}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pointer_moves_only_on_the_region_of_the_shared_monitor() {
+    const SIZE: (i32, i32) = (1280, 800);
+    type Case<'a> = (
+        Option<((i32, i32), (i32, i32))>,
+        Option<&'a [(i32, i32)]>,
+        Option<&'a str>,
+    );
+    let two = [(0, 0, 1280, 800), (1280, 0, 1280, 800)];
+    let cases: [Case; 5] = [
+        // The second monitor.
+        (
+            Some(((1280, 0), SIZE)),
+            Some(&[(0, 0), (1280, 0)]),
+            Some("motion 1280 0"),
+        ),
+        // A layout that does not start at zero: the same position is the
+        // first region.
+        (
+            Some(((1280, 0), SIZE)),
+            Some(&[(1280, 0), (2560, 0)]),
+            Some("motion 0 0"),
+        ),
+        // No region where the stream is, no layout, and no geometry.
+        (Some(((100, 0), SIZE)), Some(&[(0, 0)]), None),
+        (Some(((0, 0), SIZE)), None, None),
+        (None, Some(&[(0, 0)]), None),
+    ];
+    for (stream, layout, moved) in cases {
+        let desktop = Desktop::start().await;
+        desktop.portal.places(stream, layout, &two);
+        let (_host, _session, mut input) = typing(&desktop).await;
+        press(&mut input, &[FIRST, A_DOWN]).await;
+        let got = desktop.portal.received("key 30 1").await;
+        let mut expected: Vec<&str> = moved.into_iter().collect();
+        expected.push("key 30 1");
+        assert_eq!(got, expected, "{stream:?} {layout:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn control_is_refused_when_eis_cannot_be_had() {
+    let mut pair = paired_viewing(Desktop::start().await, Desktop::start().await).await;
+    pair.host_desktop
+        .portal
+        .remote_answer("ConnectToEIS", Answer::Error);
+    pair.helper.request_control().await.unwrap();
+    assert_eq!(pair.host.control_changed().await, why("host", "requested"));
+    pair.host.answer_control(true).await.unwrap();
+    assert_eq!(pair.host.control_changed().await, why("host", "refused"));
+    next_frame(&mut pair.frames).await;
 }

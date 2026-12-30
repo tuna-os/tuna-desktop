@@ -568,6 +568,24 @@ pub fn drag_preview_shrinking(
     layout.previews.push(p);
 }
 
+fn alpha_of_255(preview: &Preview) -> u8 {
+    (f64::from(preview.alpha) * 255.0).floor() as u8
+}
+
+/// `drawn`'s place and its size over that of its slot in `base`, for the
+/// app icon on it; `None` without a slot.
+fn icon_glide(drawn: &Preview, base: &OverviewLayout) -> Option<PreviewGlide> {
+    let slot = (base.previews.iter()).rfind(|p| p.active && p.id == drawn.id)?;
+    Some(PreviewGlide {
+        window: drawn.id,
+        x: drawn.exact.loc.x,
+        y: drawn.exact.loc.y,
+        width: drawn.exact.size.w,
+        height: drawn.exact.size.h,
+        scale: drawn.exact.size.w / slot.exact.size.w,
+    })
+}
+
 /// Insertion gaps before/between/after thumbnails. GNOME opens a slot
 /// when the pointer enters a gap rather than an existing thumbnail.
 pub fn insertion_target(layout: &OverviewLayout, pos: Point<f64, Logical>) -> Option<u32> {
@@ -2390,15 +2408,7 @@ impl OverviewMotion {
         for (id, tween) in &self.hover {
             grow_preview(&mut slot, *id, tween.value());
         }
-        let slot = (slot.previews.iter()).rfind(|p| p.active && p.id == drawn.id)?;
-        Some(PreviewGlide {
-            window: drawn.id,
-            x: drawn.exact.loc.x,
-            y: drawn.exact.loc.y,
-            width: drawn.exact.size.w,
-            height: drawn.exact.size.h,
-            scale: drawn.exact.size.w / slot.exact.size.w,
-        })
+        icon_glide(drawn, &slot)
     }
 
     /// The preview gliding home, as last drawn, and its opacity of 255.
@@ -2413,13 +2423,35 @@ impl OverviewMotion {
             .previews
             .iter()
             .rfind(|p| p.id == id && (held || p.active))?;
-        let alpha = (f64::from(preview.alpha) * 255.0).floor() as u8;
+        let alpha = alpha_of_255(preview);
         (alpha < u8::MAX).then_some((preview, alpha))
     }
 
-    /// The preview drawn less than opaque after a drag, for its app icon.
+    /// The preview riding the pointer, as last drawn. A drag draws it
+    /// whatever the motion policy.
+    fn held_preview(&self) -> Option<&Preview> {
+        let id = self.held.filter(|_| self.dragging)?;
+        let scene = self.last_scene.as_ref()?;
+        // The strip's miniatures of it are clipped to their thumbnails.
+        (scene.previews.iter()).rfind(|p| p.id == id && !p.active && p.clip.is_none())
+    }
+
+    /// Where the app icon of a preview off its slot goes: the held one's,
+    /// or a snap-back's ([`OverviewMotion::snap_back_glide`]).
+    pub fn preview_glide(&self, base: &OverviewLayout) -> Option<PreviewGlide> {
+        match self.held_preview() {
+            // The drag ends the hover growth, so the slot is as it rests.
+            Some(held) => icon_glide(held, base),
+            None => self.snap_back_glide(base),
+        }
+    }
+
+    /// The preview drawn less than opaque by a drag or after one, for its
+    /// app icon.
     pub fn preview_opacity(&self) -> Option<(u64, u8)> {
-        self.revert_opacity().or_else(|| self.snap_back_opacity())
+        self.revert_opacity()
+            .or_else(|| self.held_preview().map(|p| (p.id, alpha_of_255(p))))
+            .or_else(|| self.snap_back_opacity())
     }
 
     /// Whether GNOME's window drag is on, which dims the dash: a preview
@@ -8377,6 +8409,15 @@ mod tests {
             near(rect[2], gnome[2], &what);
             near(rect[3], gnome[3], &what);
             assert_eq!(opacity, 100.0, "{what}");
+            // The app icon on the held preview takes what is drawn.
+            let glide = motion.preview_glide(&base).expect("a held preview's icon");
+            assert_eq!(
+                [glide.x, glide.y, glide.width, glide.height],
+                rect,
+                "{what}"
+            );
+            near(glide.scale * w, gnome[2], &what);
+            assert_eq!(motion.preview_opacity(), Some((1, 100)), "{what}");
             before = Some(rect);
         }
 
@@ -8966,6 +9007,71 @@ mod tests {
         // Neither policy glides the preview, so neither fades the icon.
         for policy in [FADE_ONLY, OFF] {
             assert_eq!(icon(&dropped(policy)), None, "{policy:?}");
+        }
+    }
+
+    /// GNOME's icon is a child of the drag actor, so it is drawn on the
+    /// held preview wherever that is, and stops as the drag does.
+    #[test]
+    fn a_held_previews_icon_follows_it_and_is_cleared() {
+        let windows = [win(1, 0, 320, 182, 640, 420)];
+        let base = layout(output(), 32, &[0], 0, &windows);
+        let start = center_of(&base, 1);
+        let held = Some((1, start));
+        let away = Point::from((20.0, 700.0));
+        let icon = |motion: &OverviewMotion| {
+            let glide = motion.preview_glide(&base);
+            assert_eq!(
+                glide.map(|g| g.window),
+                motion.preview_opacity().map(|(id, _)| id)
+            );
+            glide
+        };
+        let dragging = |policy: MotionPolicy| {
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &base, cues(false, false), None, start);
+            motion.drag_begin(policy);
+            motion.step_scene(DRAG_SCALE_MS, &base, cues(false, false), held, away);
+            assert!(icon(&motion).is_some(), "{policy:?}");
+            motion
+        };
+        // Every motion policy draws it: the compositor draws the preview.
+        for policy in [FADE_ONLY, OFF] {
+            dragging(policy);
+        }
+        let mut motion = dragging(FULL);
+        let first = icon(&motion).unwrap();
+        let moved = Point::from((300.0, 500.0));
+        motion.step_scene(16.0, &base, cues(false, false), held, moved);
+        let second = icon(&motion).unwrap();
+        assert!((second.x - first.x - (moved.x - away.x)).abs() < 1e-9);
+        assert!((second.y - first.y - (moved.y - away.y)).abs() < 1e-9);
+        assert_eq!(second.scale, first.scale);
+        // A drop onto nothing glides on from where it was held.
+        motion.drag_snap_back(FULL);
+        assert_eq!(icon(&motion), Some(second), "as the button is let go");
+        motion.step_scene(0.0, &base, cues(false, false), None, moved);
+        let gliding = icon(&motion).expect("the snap-back's first frame");
+        assert!((gliding.x - second.x).abs() < 1e-9 && (gliding.y - second.y).abs() < 1e-9);
+        assert!((gliding.scale - second.scale).abs() < 1e-9);
+
+        let mut motion = dragging(FULL);
+        motion.drag_released();
+        assert_eq!(icon(&motion), None, "a drop that moves the window");
+        let mut motion = dragging(FULL);
+        motion.drag_revert(1, FULL);
+        assert_eq!(motion.preview_glide(&base), None, "a revert");
+        let mut motion = dragging(FULL);
+        motion.reset_scene();
+        assert_eq!(icon(&motion), None, "the overview closed");
+        let mut motion = dragging(FULL);
+        motion.drag_begin(FULL);
+        assert_eq!(icon(&motion), None, "a new drag");
+        for policy in [FADE_ONLY, OFF] {
+            let mut motion = dragging(policy);
+            motion.drag_snap_back(policy);
+            assert_eq!(icon(&motion), None, "{policy:?} drop");
         }
     }
 

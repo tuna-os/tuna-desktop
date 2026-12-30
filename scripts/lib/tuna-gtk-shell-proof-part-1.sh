@@ -2449,11 +2449,19 @@ pass G-DASH-MOTION "dash items zoom and fade in and out over 200 ms ease-out-qua
 # (`_onWindowDragBegin`/`_onWindowDragEnd`, dash.js; wire 0.67
 # `OverviewWindowDrag`, #499).
 motion_policy Full
+# The held preview is translucent: a plain window on a plain background leaves
+# its icon the only detail under it.
+drag_before_options=$(gsettings get org.gnome.desktop.background picture-options)
+drag_before_shading=$(gsettings get org.gnome.desktop.background color-shading-type)
+tuna_gsettings_set org.gnome.desktop.background picture-options none
+tuna_gsettings_set org.gnome.desktop.background color-shading-type solid
 xdotool key Super_L
 cstate '.overview_open and .overview_progress == 1' "overview for drag fade" ||
     fail G-DASH-DRAG-FADE "the overview did not open"
 sleep 0.5
+export TUNA_TEST_SOLID_BACKGROUND=1
 dash_window Zeta '#3584e4'
+unset TUNA_TEST_SOLID_BACKGROUND
 zeta_pid=$dash_pid
 cstate '.previews | any(.app_id == "tuna-test-zeta")' "Zeta preview" ||
     fail G-DASH-DRAG-FADE "no preview for Zeta"
@@ -2503,9 +2511,27 @@ icon_drawn() {
         sleep 0.2
     done
 }
+# Screenshot $1 shows the icon at $2, "x y size", on a plain preview: the
+# boxes two icons to either side of it are alike, and the icon's differs. Only
+# the upper 60% is read; the rest hangs below the preview.
+icon_box() {
+    convert "$1" -crop "$2" +repage -depth 8 rgb:- | sha256sum
+}
+icon_on_screen() {
+    icon_boxes=$(echo "$2" | awk '{
+        x = int($1); y = int($2); w = int($3); h = int($3 * 0.6)
+        printf "%dx%d+%d+%d %dx%d+%d+%d %dx%d+%d+%d",
+            w, h, x, y, w, h, x - 2 * w, y, w, h, x + 2 * w, y
+    }')
+    icon_bare=$(icon_box "$1" "$(echo "$icon_boxes" | cut -d ' ' -f 2)")
+    [ "$icon_bare" = "$(icon_box "$1" "${icon_boxes##* }")" ] &&
+        [ "$icon_bare" != "$(icon_box "$1" "${icon_boxes%% *}")" ]
+}
 cstate '.layers | any(.namespace == "tuna-shell-dash")' "dash layer for drag" ||
     fail G-DASH-DRAG-FADE "dash layer missing"
 dash_rect="$(jq -r '[.layers[] | select(.namespace == "tuna-shell-dash")][0].rect | "\(.[0] + 6) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+cstate '(.transitions.wallpaper_crossfade.active | not)' "plain backdrop for drag fade" ||
+    fail G-DASH-DRAG-FADE "the plain background did not finish fading in"
 sleep 0.5
 scrot "$ARTIFACTS/dash-drag-before.png" >/dev/null
 dash_rect_x="${dash_rect% *}"
@@ -2528,19 +2554,27 @@ log_wait "$drag_mark" "dash drag-fade frame opacity=0.6285" ||
 dash_after 63
 log_wait "$drag_mark" "dash drag-fade settle opacity=0.5020" ||
     { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "125 ms in, the dash did not settle at opacity 128/255"; }
+drag_zeta_id="$(jq -r '[.windows[] | select(.app_id == "tuna-test-zeta")][0].id' "$CSTATE")"
+# While the preview is held its app icon stays on it, at the drag actor's
+# size and opacity (windowPreview.js, dnd.js, #499). The shrink stands 125 ms
+# in, so the icon is where the drop below leaves from.
+log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=0.3922" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the held preview's icon was not at 100/255"; }
+icon_drawn "$drag_mark" 0 ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the held preview's icon was not drawn on it"; }
 sleep 0.3
 scrot "$ARTIFACTS/dash-drag-dimmed.png" >/dev/null
 dash_dim_px="$(px "$ARTIFACTS/dash-drag-dimmed.png" "$dash_rect_x" "$dash_rect_y")"
 [ "$dash_dim_px" != "$dash_before_px" ] ||
     { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the dash pixels did not dim on screen ($dash_before_px -> $dash_dim_px)"; }
-drag_zeta_id="$(jq -r '[.windows[] | select(.app_id == "tuna-test-zeta")][0].id' "$CSTATE")"
+# And it is on screen, over the preview.
+icon_on_screen "$ARTIFACTS/dash-drag-dimmed.png" "$(icon_home 0)" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the held preview's icon is not on screen"; }
 drag_mark="$(log_mark)"
 # A drop onto nothing: the app icon takes its gliding preview's opacity,
-# GNOME's 100/255 to 255 over 250 ms ease-out-quad (`overview-drag`, #499).
-xdotool mouseup 1
-log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=0.3922" ||
-    { real_clock; fail G-DASH-DRAG-FADE "the snapping-back preview's icon did not start at 100/255"; }
+# GNOME's 100/255 to 255 over 250 ms ease-out-quad (`overview-drag`, #499),
 # and its place and size: a child of GNOME's preview, it travels with it.
+xdotool mouseup 1
 icon_drawn "$drag_mark" 0 ||
     { real_clock; fail G-DASH-DRAG-FADE "the snapping-back preview's icon did not start on the preview where it was dropped"; }
 log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=full clock=manual" ||
@@ -2673,6 +2707,8 @@ log_wait "$drag_mark" "dash drag-fade restore instant opacity=1.0000 motion=off"
     { real_clock; fail G-DASH-DRAG-FADE "with animations off the dash restore did not land at once"; }
 motion_policy Full
 real_clock || fail G-DASH-DRAG-FADE "removing the clock file did not resume real time"
+tuna_gsettings_set org.gnome.desktop.background picture-options "$drag_before_options"
+tuna_gsettings_set org.gnome.desktop.background color-shading-type "$drag_before_shading"
 dash_windows=$(($(jq '.windows | length' "$CSTATE") - 1))
 dash_close "$zeta_pid"
 xdotool key Escape

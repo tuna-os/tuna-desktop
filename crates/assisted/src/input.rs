@@ -1,7 +1,7 @@
 //! Control of a session (ADR 0030, delivery step 1): the state of the control
 //! messages, and the input stream, which only a host that has granted control
-//! accepts. Nothing here is wired into the service, and nothing reaches a
-//! compositor: a host's input goes to an [`InputSink`].
+//! accepts. A host's input goes to an [`InputSink`], which the service makes
+//! the EIS sender of its control grant.
 //!
 //! The input stream is one unidirectional stream, from the helper. Each
 //! message is a two-byte big-endian length of at most [`MAX_INPUT_LEN`], then a
@@ -213,6 +213,13 @@ impl Control {
         let mut inner = self.lock();
         Self::release(&mut inner);
         inner.sink = Some(sink);
+    }
+
+    /// Releases what is held to the sink, and drops it.
+    pub(crate) fn clear_sink(&self) {
+        let mut inner = self.lock();
+        Self::release(&mut inner);
+        inner.sink = None;
     }
 
     /// Messages dropped for a code outside the tables, a press over the held

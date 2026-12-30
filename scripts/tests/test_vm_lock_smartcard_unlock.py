@@ -610,7 +610,7 @@ class ContainerfileAndLaneContract(unittest.TestCase):
         self.assertIn("smartcard-unlock", lane)
         self.assertIn("qemu_card_args(smartcard)", lane)
         self.assertIn("vm_lock_smartcard_unlock", lane)
-        # V-LOCK-SMARTCARD-UNCONFIGURED stays intact in lifecycle until CI confirms unlock.
+        # V-LOCK-SMARTCARD-UNCONFIGURED stays in lifecycle as the separate fail-closed test.
         unconfigured = (ROOT / "scripts/lib/vm_lock_smartcard.py").read_text()
         self.assertIn('GATE = "V-LOCK-SMARTCARD-UNCONFIGURED"', unconfigured)
         self.assertIn("from vm_lock_smartcard import run as prove_lock_smartcard", lane)

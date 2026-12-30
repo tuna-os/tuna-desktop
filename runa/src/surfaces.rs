@@ -1121,7 +1121,7 @@ pub fn run() {
         }
         grid.set(grid_on);
         let pickable = open && !s.searching && !s.previews.is_empty();
-        previews.set(pickable);
+        previews.set(overview::drawn_over_previews(&s));
         if asked_for.replace(s.go_to.0) != s.go_to.0 {
             going.set(s.go_to.1);
         }

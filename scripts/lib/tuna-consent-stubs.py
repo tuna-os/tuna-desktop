@@ -3,6 +3,7 @@
 
 Usage: tuna-consent-stubs.py LOG
        tuna-consent-stubs.py --ask LOG
+       tuna-consent-stubs.py --choices LOG
 
 org.tunaos.Identity1 (WhoAmI), the compositor's org.tuna.Shell.Identity, which
 a headless compositor doesn't take and which names the owner of
@@ -14,6 +15,10 @@ With --ask it instead stands in for the Accounts portal: it owns its name, asks
 three questions that it closes without waiting, records that all ended so, then
 asks one more, closes it once LOG.close is there, records how the call ended and
 whether the request object is gone, and exits.
+
+With --choices it stands in for the portal too: it records how a question with
+malformed choices ends, then asks one with labels of its own and a check box,
+and one without either, records the answer of each, and exits.
 """
 import os
 import sys
@@ -111,6 +116,44 @@ def ask():
     loop.run()
 
 
+def ask_choices():
+    def options(**values):
+        return {name: GLib.Variant(kind, value) for name, (kind, value) in values.items()}
+
+    questions = [
+        ("malformed", options(choices=("s", "none"))),
+        ("labelled", options(grant_label=("s", "_Turn On"), deny_label=("s", "Not Now"),
+                             choices=("a(ssa(ss)s)", [("remember", "Remember", [], "false")]))),
+        ("plain", {}),
+    ]
+    loop = GLib.MainLoop()
+
+    def ask_next(*_):
+        if not questions:
+            loop.quit()
+            return False
+        name, asked = questions.pop(0)
+        question = (f"/org/freedesktop/portal/desktop/request/stub/{name}",
+                    f"org.example.{name}", "", f"A {name} question?", "", "Body", asked)
+
+        def answered(_bus, result):
+            try:
+                print(f"{name}:", bus.call_finish(result).unpack(), file=log)
+            except GLib.Error as error:
+                print(f"{name}:", Gio.DBusError.get_remote_error(error), file=log)
+            ask_next()
+
+        bus.call("org.tuna.Shell.Access", "/org/freedesktop/portal/desktop",
+                 "org.freedesktop.impl.portal.Access", "AccessDialog",
+                 GLib.Variant("(osssssa{sv})", question), None, Gio.DBusCallFlags.NONE,
+                 60000, None, answered)
+        return False
+
+    Gio.bus_own_name_on_connection(bus, "org.tunaos.portal.Accounts",
+                                   Gio.BusNameOwnerFlags.DO_NOT_QUEUE, ask_next, None)
+    loop.run()
+
+
 def call(_bus, _sender, _path, _interface, method, _parameters, invocation):
     print(method, file=log)
     if method == "ListShellNames":
@@ -130,6 +173,9 @@ def call(_bus, _sender, _path, _interface, method, _parameters, invocation):
 
 if sys.argv[1] == "--ask":
     ask()
+    sys.exit()
+if sys.argv[1] == "--choices":
+    ask_choices()
     sys.exit()
 
 for name, (path, xml) in SERVICES.items():
