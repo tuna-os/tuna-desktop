@@ -295,6 +295,8 @@ SESSIONS = [
 ACCOUNTS = [
     ("/org/freedesktop/Accounts/User" + str(os.getuid()), ME, "Proof Person"),
     ("/org/freedesktop/Accounts/User1002", "bob", "Bob Builder"),
+    # In every password file, so polkit can ask for this one's password.
+    ("/org/freedesktop/Accounts/User1", "daemon", "Dana Admin"),
 ]
 
 # (path, interface) -> {property: GLib.Variant}

@@ -199,6 +199,7 @@ impl polkit::Surface for PolkitView {
                     },
                     view.root,
                 )),
+                login: view.login.clone(),
                 fields: vec![PromptField {
                     label: tr("Password"),
                     needs: Needs::Something,
@@ -955,6 +956,7 @@ pub(crate) mod tests {
             request: 1,
             message: "Change the time".into(),
             user: "Ada".into(),
+            login: "ada".into(),
             root: false,
         });
         view.reopen();

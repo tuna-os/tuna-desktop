@@ -94,7 +94,8 @@ switch is off.
 ### Window previews
 
 The `*previews` click actions open Dash to Dock's window-preview menu
-(`crates/shell-gtk/src/dock_previews.rs`) beside the app's icon, toward the
+(`runa/src/dock_previews.rs`, and `crates/shell-gtk/src/dock_previews.rs` in
+the GTK shell) beside the app's icon, toward the
 inside of the screen, on any monitor's dock:
 
 - `previews`: a plain click on an app with one window, or with one that
