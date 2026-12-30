@@ -4627,10 +4627,29 @@ PLACE
     done
     mtp_recorded_click "$1"
 }
+# Click Activities in the panel. In scroll mode the workspace rows in it are a
+# scrollbar, and only the space before them opens the overview.
+mtp_activities_click() {
+    mtp_dump="$ARTIFACTS/a11y-$mtp_gate-click.json"
+    jq -e '.session_mode == "scroll"' "$CSTATE" >/dev/null || {
+        mtp_layer_click tuna-panel Activities
+        return
+    }
+    MTP_ROWS='. as $all | [range(length) | select($all[.] | .showing and .name == "Activities" and .bounds[2] > 0)][0] as $i
+        | select($i != null)
+        | [$all[$i + 1:][] | select(.showing and .role == "slider" and (.name | startswith("Workspace ")))][0].bounds as $rows
+        | select($rows != null) | $rows[0] - $all[$i].bounds[0]'
+    a11y_until "$mtp_dump" "$MTP_ROWS" || mtp_fail "no workspace rows in Activities on screen"
+    mtp_point="$(jq -er --slurpfile state "$CSTATE" "($MTP_ROWS) as \$space"'
+        | ([$state[0].layers[] | select(.namespace == "tuna-panel") | .rect][0]) as $at
+        | "\($at[0] + $space / 2 | floor) \($at[1] + $at[3] / 2 | floor)"' "$mtp_dump")" ||
+        mtp_fail "Activities has no place on screen"
+    xdotool mousemove --window "$WID" "${mtp_point% *}" "${mtp_point#* }" click 1
+}
 # Open the app $1 as the card says: Activities, then its icon in the dash.
 mtp_open_app() {
     mtp_windows="$(jq '.windows | length' "$CSTATE")"
-    mtp_layer_click tuna-panel Activities
+    mtp_activities_click
     cstate '.overview_open' "overview for $1" || mtp_fail "clicking Activities did not open the overview"
     # Time for the dash to slide into place.
     sleep 1
@@ -4816,7 +4835,7 @@ sp_under() {
 # Activities opens or closes the overview: $1 is true or false.
 sp_overview() {
     jq -e ".overview_open == $1" "$CSTATE" >/dev/null && return 0
-    mtp_layer_click tuna-panel Activities
+    mtp_activities_click
     cstate ".overview_open == $1" "overview open: $1" || mtp_fail "clicking Activities did not set the overview open: $1"
     # Time for the overview to settle.
     sleep 1
@@ -4892,12 +4911,14 @@ read -r sp_x sp_y sp_way <<EOF2
 $(sp_edge)
 EOF2
 [ -n "$sp_way" ] || mtp_fail "neither side edge of the widened window is on screen"
-# The compositor's own resize cursor shows beside a full-width column.
+# The double click made a full-width column. Its window is not told it is
+# maximized, so it keeps its resize border and shows its own cursor there, as
+# a picture without a name or as a named shape.
 sp_cursor=e-resize
 [ "$sp_way" = 1 ] || sp_cursor=w-resize
 xdotool mousemove --window "$WID" "$sp_x" "$sp_y"
-cstate ".cursor.source == \"grab\" and .cursor.name == \"$sp_cursor\"" "resize cursor beside the column" ||
-    mtp_fail "no $sp_cursor cursor at $sp_x,$sp_y beside the column: $(jq -c .cursor "$CSTATE"); under the pointer there: $(sp_under "$sp_x" "$sp_y")"
+cstate ".cursor.source == \"client\" and (.cursor.kind == \"surface\" or .cursor.name == \"$sp_cursor\")" "resize cursor beside the column" ||
+    mtp_fail "the window shows no $sp_cursor cursor at $sp_x,$sp_y beside the column: $(jq -c .cursor "$CSTATE"); under the pointer there: $(sp_under "$sp_x" "$sp_y")"
 drag "$sp_x" "$sp_y" $((sp_x - sp_way * 200)) "$sp_y"
 cstate ".focused_rect[2] < $sp_width" "column narrowed by its edge" || {
     sp_side=right
