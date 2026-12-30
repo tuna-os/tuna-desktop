@@ -870,7 +870,7 @@ fn may_while_locked(c: &Core, cmd: &Cmd) -> bool {
         LockAgain | Displays | Screens(_) | Alive | ActivitiesAt(..) | RecordingShown => true,
         // What was open closes.
         CloseOverview | CloseShortcuts | CloseRun | CloseWindowMenu(None) | QuickClosed => true,
-        AppGrid(on) | Searching(on) | ListOpen(on) => !on,
+        AppGrid(on) | Searching(on) | ListOpen(on) | Ask(crate::services::Ask::WifiMenu(on)) => !on,
         HideBanner(_) | KeepBanner(_) | LeaveBanner => true,
         _ => false,
     }

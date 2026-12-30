@@ -131,6 +131,8 @@ pub struct QuickMenu {
     pub settings: Option<(&'static str, &'static str)>,
     /// Asked for when it opens.
     pub opening: Option<Cmd>,
+    /// Asked for when it closes, however that happens.
+    pub closing: Option<Cmd>,
 }
 
 /// A slider in a menu, from 0 to 100.
