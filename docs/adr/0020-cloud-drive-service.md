@@ -2184,7 +2184,7 @@ the evidence.
 - To register a chosen file the portal frontend *opens* it
   ([`xdp-documents.c`](https://github.com/flatpak/xdg-desktop-portal/blob/main/desktop-portal/xdp-documents.c)).
   That was expected to download an online-only file, and to make the choice
-  fail offline. On CI (Ubuntu 26.04, run 52769660712) it does neither: the
+  fail offline. On CI (Ubuntu 24.04, run 52769660712) it does neither: the
   chooser gives the file without a download, and the app's first read
   downloads it, or fails offline. `G-CLOUDDRIVE-MOUNT-FLATPAK` accepts both,
   and looks for a file left behind by the failed try.
