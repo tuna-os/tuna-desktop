@@ -12,8 +12,9 @@
 
 This is slice 4 of the design: attended help between two machines that are not on the same LAN.
 Unattended access, files and clipboard are not part of it. Facts about p2panda-net 0.8.3,
-p2panda-discovery 0.8.3 and iroh 1.7.0 were read from the published crate source on 2026-12-30.
-*(to verify)* marks what was not checked. Nothing was run over a network for this record.
+p2panda-discovery 0.8.3 and iroh, iroh-relay and iroh-dns 1.7.0 were read from the published crate
+source on 2026-12-30. *(to verify)* marks what was not checked. Nothing was run over a network for
+this record.
 
 ## Context
 
@@ -71,6 +72,15 @@ bytes) and the code.
 
 - The setting holds one relay URL and an optional access token. TunaOS runs and pays for no relay,
   ships none, and this record chooses no public relay service.
+- **The URL must be `https`.** The setting refuses every other scheme, with no exception for tests.
+  iroh-relay also accepts `http` and `ws`, and would then send the access token and everything
+  meant for the relay without TLS. The certificate must chain to the Mozilla roots that iroh
+  compiles in, so a relay with a self-signed or private-CA certificate does not work. Verification
+  is never turned off.
+- Two iroh defaults are turned off for internet sessions. The captive portal check asks the relay
+  host for `/generate_204` over plain `http`, whatever the URL says (`NetReportConfig`). The DNS
+  resolver falls back to public resolvers when the system's fail, so it is built without that
+  fallback (`Builder::dns_resolver`).
 - **With no relay set, behaviour stays LAN-only as today**: the same endpoints, subnets, path check
   and mDNS. The app does not offer internet help.
 - With a relay set, internet help is still off by default. The person chooses it for one invitation,
@@ -130,7 +140,7 @@ What is new on the internet:
 | Subject | What happens |
 |---|---|
 | What the relay learns | Both sides' public addresses and endpoint keys, when they connect, how long, and how much traffic flows through it. The session is encrypted end to end. The outer layer of a QUIC handshake can be read by whoever carries it, the ALPN included, so the relay can tell that this is remote help. It can drop or delay everything. What else iroh sends it, such as its address and reachability probes, is *(to verify)* |
-| What a network observer learns | That a machine talks to the relay, found through its DNS lookup and address, and, on a direct path, both public addresses, timing and volume. The ALPN is readable from a direct path's first packets. No screen, input, code or identity key |
+| What a network observer learns | That a machine talks to the relay: its DNS lookup, its address and the server name in the TLS setup. The first packets of iroh's address discovery with the relay name iroh (ALPN `/iroh-qad/0`). On a direct path: both public addresses, timing and volume, but not the session's ALPN, because the handshake goes through the relay and direct paths are added to the established connection. This relies on TLS to the relay: without it an observer would read what the relay reads, and the access token. No screen, input, code or identity key |
 | Online guessing | A run is counted only for the right invitation identifier (`pairing.rs` checks it first), so guessing needs the endpoint key and the identifier: in practice, having seen the invitation. Five attempts against 50 bits, about 1 in 2^47.7, then it ends, and the same person can end it on purpose. The relay operator learns the key and not the identifier, so cannot spend attempts, but can connect and hold the few places for unstarted connections |
 | Path check | It no longer limits where a session goes. The protection that remains is the authenticated connection and the consent prompts. The migration limit of ADR 0028 no longer matters |
 | Unaudited crates | `pakery-cpace`, `pakery-core` and `pakery-crypto` were **accepted for LAN only**. The mDNS crates are not used on this path. Of iroh, only the TLS setup was reviewed, and the relay and hole-punching code now faces the internet |
@@ -146,8 +156,8 @@ the [ledger row](../parity/P-EX-ASSIST.md).
 | Step | Content and tests | Gate and lane | Security review |
 |---|---|---|---|
 | 1 | No new behaviour. The built `tuna-assist-app`, as host and as helper, each against the real `tuna-assisted`, which no lane does today: pair, consent, a frame shown, control asked, granted and its input received, stop, end. Two network namespaces as in `scripts/tuna-assist-net-proof`, Xvfb and AT-SPI; identity and portal are stand-ins | `G-ASSIST-APPS-JOINED`, `desktop-proofs`. That the lane's GTK and libadwaita can run the app is *(to verify)* | No: test only |
-| 2 | The invitation text and the relay setting, as library code with no network use. Cargo tests: round trip, every malformed input, no code in errors or debug output, no relay means LAN only | `G-ASSIST-INTERNET-TICKET`, `desktop-proofs` | Yes |
-| 3 | The internet endpoint and path rule. A local test relay and two namespaces behind separate NATs: a direct path, a relay-only path, a wrong code, no relay set. A capture shows no traffic to any other server, and a hostile peer's probes are counted. Silence limit and send window measured with added delay | `G-ASSIST-INTERNET-NAT`, `desktop-proofs` | Yes |
+| 2 | The invitation text and the relay setting, as library code with no network use. Cargo tests: round trip, every malformed input, an `http`, `ws` or other non-`https` relay URL refused, no code or access token in errors or debug output, no relay means LAN only | `G-ASSIST-INTERNET-TICKET`, `desktop-proofs` | Yes |
+| 3 | The internet endpoint and path rule. A local test relay, with TLS from a test root that only the test trusts, and two namespaces behind separate NATs: a direct path, a relay-only path, a wrong code, no relay set. A capture shows no traffic to any other server, no plain `http` to the relay and no session ALPN on the direct path, and a hostile peer's probes are counted. Silence limit and send window measured with added delay | `G-ASSIST-INTERNET-NAT`, `desktop-proofs` | Yes |
 | 4 | `org.tunaos.Assist1`: invite and join over the internet, off unless chosen. Private-bus tests: the LAN path is unchanged, no mDNS announcement, `control-request` is refused in an internet session | `G-ASSIST-INTERNET-SERVICE`, `desktop-proofs` | Yes |
 | 5 | The apps: the relay setting, the choice on the host, the warning, the field for the invitation. State tests and AT-SPI journeys; step 1's test gains an internet run | `G-ASSIST-INTERNET-APPS`, `gtk-shell` and `desktop-proofs` | Yes, the prompts |
 | 6 | The two-VM run across NAT: two installed images behind separate NATs, a relay between them, one direct and one relay-only run. **Connect time** is measured from the helper's press to the first frame shown, over several runs, and kept with the captures in a dated directory. No threshold until there are numbers | `G-ASSIST-INTERNET-VM`, `marlin-vm`. That its runners can boot two guests at once is *(to verify)* | No new code path; the results are reviewed |
