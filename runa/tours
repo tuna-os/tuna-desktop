@@ -174,6 +174,19 @@ agent click "button:Skip the Mosaic Tour" >/dev/null
 check "leaving it closes them" has "not layer('$tour') and len(s['windows']) == 1"
 check "and restores the rest" as_before
 
+agent key super+question >/dev/null
+check "the whole tour again" shows 'button "Take the Tuna Tour"'
+agent click "button:Take the Tuna Tour" >/dev/null
+step 'Part 1 of 3: Desktop, step 1 of 4'
+agent click "button:Skip This Part" >/dev/null
+step 'Part 2 of 3: Scrolling'
+agent click "button:Skip This Part" >/dev/null
+step 'Part 3 of 3: Mosaic'
+check "skipping the Scrolling offer offers Mosaic" shows 'button "Start the Mosaic Tour"'
+agent click "button:End Tour" >/dev/null
+check "End Tour takes the offer away" has "not layer('$tour') and len(s['windows']) == 1"
+check "in the layout from before" is_set $wm layout-mode "'windowed'"
+
 agent run gsettings reset $wm mosaic-tour-offer >/dev/null
 set_key $wm layout-mode mosaic
 check "turning Mosaic on offers its tour" shows 'button "Start the Mosaic Tour"'
