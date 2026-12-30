@@ -1,6 +1,8 @@
 """V-SWITCH-MONITOR gate logic on a simulated guest; no VM or QEMU."""
 import base64
 import copy
+import errno
+import functools
 import hashlib
 import json
 import os
@@ -6183,6 +6185,146 @@ class CloudDriveMount(unittest.TestCase):
 
         probe['as_user'] = lambda *args, **kwargs: mock.Mock(returncode=1, stdout='')
         self.assertIsNone(probe['_goa_bus_owner']())
+
+    def test_guest_clouddrive_observe_looks_for_nomedia_as_the_session_user(self):
+        # Root cannot look into the user's FUSE mount, so exists() in the
+        # root action says False for a file that the mount lists.
+        probe = CaptureLock.probe(self)
+        calls = []
+
+        def fake_as_user(*args, **kwargs):
+            calls.append(args)
+            return mock.Mock(returncode=0, stdout='')
+
+        probe['as_user'] = fake_as_user
+        probe['OWNER'] = mock.Mock(pw_dir='/nonexistent/tuna-test', pw_uid=-1)
+        probe['clouddrive_read_requests'] = lambda _key: []
+        probe['_nautilus_state'] = lambda: {'windows': [], 'locations': []}
+        probe['_clouddrive_thumbnailers'] = lambda: []
+        observed = probe['clouddrive_observe']('0' * 16, '0.5', '0')
+        self.assertIs(observed['localsearch']['nomedia_present'], True)
+        self.assertIn(('test', '-e', '/nonexistent/tuna-test/Nextcloud/.nomedia'), calls)
+
+    @staticmethod
+    def fake_process(proc, pid, parent, comm, exe, threads, uid=1000):
+        """A /proc entry; exe None is one that the reader may not inspect."""
+        base = proc / str(pid)
+        base.mkdir()
+        (base / 'stat').write_text(f'{pid} ({comm}) S {parent} 1 1\n')
+        (base / 'status').write_text(f'Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
+        (base / 'comm').write_text(comm + '\n')
+        (base / 'cmdline').write_bytes((exe or comm).encode() + b'\0--flag\0')
+        if exe:
+            os.symlink(exe, base / 'exe')
+        for tid, wchan in threads.items():
+            task = base / 'task' / str(tid)
+            task.mkdir(parents=True)
+            (task / 'wchan').write_text(wchan)
+            (task / 'stat').write_text(f'{tid} ({comm}) S {parent} 1 1\n')
+
+    @staticmethod
+    def unreadable_exe(readlink=os.readlink):
+        """What the kernel answers for the exe link of a non-dumpable process."""
+        def fake(path, *args, **kwargs):
+            if Path(path).name == 'exe' and not os.path.lexists(path):
+                raise PermissionError(errno.EACCES, 'Permission denied')
+            return readlink(path, *args, **kwargs)
+        return fake
+
+    def test_guest_clouddrive_blocked_openers_name_the_waiting_process_and_its_parents(self):
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as temporary:
+            proc = Path(temporary)
+            process = functools.partial(self.fake_process, proc)
+            process(1, 0, 'systemd', '/usr/lib/systemd/systemd', {1: 'ep_poll'})
+            process(20, 1, 'nautilus', '/usr/bin/nautilus', {20: 'do_poll', 21: '0'})
+            process(30, 20, 'loader (x) y', '/usr/bin/loader',
+                    {30: 'futex_wait', 31: 'request_wait_answer'})
+            process(40, 1, 'other', '/usr/bin/other', {40: '__fuse_simple_request'})
+            (proc / 'self').mkdir()
+            found = probe['_clouddrive_blocked_openers'](proc, skip=40, uid=1000)
+
+        self.assertEqual(found, {'uninspected': [], 'openers': [{
+            'pid': 30, 'tid': 31, 'wchan': 'request_wait_answer', 'comm': 'loader (x) y',
+            'exe': '/usr/bin/loader', 'cmd': '/usr/bin/loader --flag',
+            'parents': [
+                {'pid': 20, 'comm': 'nautilus', 'exe': '/usr/bin/nautilus', 'cmd': '/usr/bin/nautilus --flag'},
+                {'pid': 1, 'comm': 'systemd', 'exe': '/usr/lib/systemd/systemd',
+                 'cmd': '/usr/lib/systemd/systemd --flag'},
+            ],
+        }]})
+
+    def test_guest_clouddrive_blocked_openers_keep_processes_they_may_not_inspect(self):
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as temporary:
+            proc = Path(temporary)
+            process = functools.partial(self.fake_process, proc)
+            process(20, 0, 'nautilus', '/usr/bin/nautilus', {20: 'do_poll'})
+            # The kernel reports wchan 0, not an error, when it denies the read.
+            process(30, 20, 'sandboxed', None, {30: '0', 31: '0'})
+            process(40, 0, 'root-daemon', None, {40: '0'}, uid=0)
+            with mock.patch.object(os, 'readlink', self.unreadable_exe()):
+                found = probe['_clouddrive_blocked_openers'](proc, skip=1, uid=1000)
+
+        self.assertEqual(found['openers'], [])
+        self.assertEqual(found['uninspected'], [{
+            'pid': 30, 'comm': 'sandboxed', 'exe': 'unreadable: Permission denied',
+            'cmd': 'sandboxed --flag',
+            'threads': [{'tid': 30, 'state': 'S'}, {'tid': 31, 'state': 'S'}],
+            'parents': [{'pid': 20, 'comm': 'nautilus', 'exe': '/usr/bin/nautilus',
+                         'cmd': '/usr/bin/nautilus --flag'}],
+        }])
+
+    def test_guest_clouddrive_blocked_openers_drop_nothing_past_a_limit_or_a_failed_read(self):
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as temporary:
+            proc = Path(temporary)
+            for pid in range(100, 140):
+                self.fake_process(proc, pid, 0, 'reader', '/usr/bin/reader', {pid: 'request_wait_answer'})
+            (proc / '100' / 'cmdline').unlink()
+            found = probe['_clouddrive_blocked_openers'](proc, skip=1, uid=1000)['openers']
+
+        self.assertEqual([entry['pid'] for entry in found], list(range(100, 140)))
+        self.assertEqual((found[0]['comm'], found[0]['cmd']), ('reader', ''))
+
+    def test_guest_webdav_server_records_who_waits_for_a_download(self):
+        import urllib.request
+
+        probe = CaptureLock.probe(self)
+        waiting = [{'pid': 30, 'exe': '/usr/bin/loader'}]
+        hidden = [{'pid': 31, 'comm': 'sandboxed'}]
+        probe['_clouddrive_blocked_openers'] = lambda *_args, **_kwargs: {
+            'openers': waiting, 'uninspected': hidden}
+        with tempfile.TemporaryDirectory() as runtime:
+            log_path = Path(runtime) / 'requests.jsonl'
+            server = probe['CloudDriveDavServer']('pw', log_path)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = f'http://127.0.0.1:{server.server_port}/cloud/remote.php/webdav/picture.png'
+                auth = {'Authorization': 'Basic ' + base64.b64encode(b'alice:pw').decode()}
+                for method in ('HEAD', 'GET'):
+                    request = urllib.request.Request(url, method=method, headers=auth)
+                    with urllib.request.urlopen(request, timeout=5) as response:
+                        response.read()
+            finally:
+                server.shutdown()
+                server.server_close()
+            head, get = [json.loads(line) for line in log_path.read_text().splitlines()]
+        self.assertNotIn('openers', head)
+        self.assertNotIn('uninspected', head)
+        self.assertEqual(get['openers'], waiting)
+        self.assertEqual(get['uninspected'], hidden)
+
+    def test_clouddrive_browse_problem_leaves_openers_to_the_evidence(self):
+        request = {'method': 'GET', 'path': 'picture.png', 'openers': [{'cmd': 'x' * 2000}],
+                   'uninspected': [{'cmd': 'y' * 2000}]}
+        problems = app.clouddrive_browse_problems(
+            {'nautilus_saw_drive': True, 'locations': ['x-nautilus-search://0/'],
+             'browse_requests': [request]})
+        self.assertEqual(problems, [
+            "listing/browsing/search sent GET requests without opening a file: "
+            "[{'method': 'GET', 'path': 'picture.png'}]"])
 
     def test_guest_clouddrive_browse_requires_nextcloud_location_not_window_count(self):
         probe = CaptureLock.probe(self)
