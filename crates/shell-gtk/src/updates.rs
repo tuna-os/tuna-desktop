@@ -18,7 +18,7 @@
 //! - `image`: on an image-based system, a staged deployment (restart to
 //!   finish) or a cached update the system found. On composefs only root
 //!   may run `bootc status`, so a privileged service publishes `bootc status
-//!   --json`, world-readable, in `/run/tuna/bootc-status.json` (write it
+//!   --json`, world-readable, in `/run/tuna-update/bootc-status.json` (write it
 //!   aside and rename); `/run/composefs/staged-deployment` also says staged.
 //!   Without the file, ostree (`/run/ostree-booted`) is asked directly:
 //!   `bootc status --json`, else `rpm-ostree status --json`.
@@ -177,7 +177,7 @@ impl ImagePaths {
     pub fn under(root: &Path) -> Self {
         Self {
             ostree_booted: root.join("run/ostree-booted"),
-            published: root.join("run/tuna/bootc-status.json"),
+            published: root.join("run/tuna-update/bootc-status.json"),
             composefs_staged: root.join("run/composefs/staged-deployment"),
         }
     }
@@ -378,7 +378,7 @@ mod tests {
     fn root(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("tuna-updates-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("run/tuna")).unwrap();
+        std::fs::create_dir_all(dir.join("run/tuna-update")).unwrap();
         std::fs::create_dir_all(dir.join("run/composefs")).unwrap();
         dir
     }
@@ -390,7 +390,7 @@ mod tests {
             .to_vec();
         for marker in [
             "run/ostree-booted",
-            "run/tuna/bootc-status.json",
+            "run/tuna-update/bootc-status.json",
             "run/composefs/staged-deployment",
         ] {
             let dir = root("present");
@@ -411,7 +411,7 @@ mod tests {
         let dir = root("composefs");
         let paths = ImagePaths::under(&dir);
         let ask = || panic!("only root may ask bootc on composefs");
-        let published = dir.join("run/tuna/bootc-status.json");
+        let published = dir.join("run/tuna-update/bootc-status.json");
         std::fs::write(
             &published,
             r#"{"status":{"staged":null,"booted":{"image":{"imageDigest":"sha256:a"},"cachedUpdate":{"imageDigest":"sha256:b"}}}}"#,

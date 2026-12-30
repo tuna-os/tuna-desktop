@@ -685,8 +685,8 @@ updates_indicator_proof() {
     # composefs: only root may ask bootc, so the image's state is the
     # status file a privileged service publishes, watched by the shell.
     upd_label="Updates available: 2 apps, 1 runtime, system restart"
-    mkdir -p "$TUNA_SYSTEM_STATUS_ROOT/run/tuna"
-    echo '{"status":{"staged":{},"booted":{}}}' >"$TUNA_SYSTEM_STATUS_ROOT/run/tuna/bootc-status.json"
+    mkdir -p "$TUNA_SYSTEM_STATUS_ROOT/run/tuna-update"
+    echo '{"status":{"staged":{},"booted":{}}}' >"$TUNA_SYSTEM_STATUS_ROOT/run/tuna-update/bootc-status.json"
     am_try=0
     until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/upd-image.json" 20 >/dev/null &&
         showing "$ARTIFACTS/upd-image.json" "$upd_label" || [ "$am_try" -gt 40 ]; do
@@ -713,7 +713,7 @@ updates_indicator_proof() {
     hidden "$ARTIFACTS/upd-off.json" "$upd_label" || fail G-UPDATES "the icon stayed after the indicator was turned off"
     tuna_gsettings_reset org.tuna.shell.updates enabled
     tuna_gsettings_reset org.tuna.shell.app-menu store-app-id
-    rm -f "$TUNA_SYSTEM_STATUS_ROOT/run/tuna/bootc-status.json"
+    rm -f "$TUNA_SYSTEM_STATUS_ROOT/run/tuna-update/bootc-status.json"
     pass G-UPDATES "the update indicator shows Flatpak and published system-image updates in the top bar and Quick Settings, its tile opens the store, and it hides when turned off"
 }
 
