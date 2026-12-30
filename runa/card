@@ -11,7 +11,10 @@ Then the compositor is told twice that the card was reset, which makes it draw w
 from what the shell gives it: on the desktop, and while the screen is locked. Everything has to be
 there again. No call to the driver fails in that, and Runa's own device stays.
 
-Mesa draws with the CPU, so this says nothing about speed. Its Vulkan driver hands windows over in
+It also tells how long the top bar stands still as the overview opens, and how much of that is waiting for
+the compositor. runa/gpu does so in a window, whose compositor waits for the X server in each frame.
+
+Mesa draws with the CPU, so this says nothing about the speed of drawing. Its Vulkan driver hands windows over in
 ordinary memory, so it says nothing either about frames that stay on a GPU: only runa/gpu on a real
 one does.
 
@@ -21,6 +24,8 @@ input devices. Needs ffmpeg, seatd, python3-evdev and python3-pil.
 import argparse
 import contextlib
 import grp
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pwd
@@ -37,6 +42,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # A missing bar or menu is more than this; other letters and edges are less.
 MOST_OFF = 2
 SEATD = Path("/run/seatd.sock")
+
+
+loader = importlib.machinery.SourceFileLoader("runa_gpu", str(ROOT / "runa/gpu"))
+gpu = importlib.util.module_from_spec(importlib.util.spec_from_loader("runa_gpu", loader))
+loader.exec_module(gpu)
 
 
 def sudo(*command, **options):
@@ -204,6 +214,27 @@ def reset(name, compositor, shell, card, out, locked):
         return shots
 
 
+def pauses(name, compositor, shell, card, out):
+    """How the bar moves as the overview opens and closes, as runa/gpu tells it, but on a display. With animations,
+    which a session that draws with the CPU leaves out."""
+    said = out / f"{name}-frames.log"
+    logging = out / f"{name}-logging"
+    logging.write_text(f'#!/bin/sh\nexport WAYLAND_DEBUG=client\nexec "{shell}" "$@" 2>"{said}"\n')
+    logging.chmod(0o755)
+    with session_on(card, f"{name}-pauses", compositor, logging, out,
+                    TUNA_FORCE_ANIMATIONS="1") as (seat, state, _, _):
+        if state().get("overview_open"):
+            seat("tap KEY_LEFTMETA")
+            time.sleep(1)
+        pressed = []
+        for _ in range(2 * gpu.ROUNDS):
+            pressed.append(gpu.clock())
+            seat("tap KEY_LEFTMETA")
+            time.sleep(1)
+    log = said.read_text(errors="replace")
+    return gpu.presses(pressed, gpu.bar_frames(log)), gpu.round_trips(pressed, log)
+
+
 def unlike(a, b):
     """The share of pixels, in %, that clearly differ."""
     off = ImageChops.difference(a, b).convert("L").point(lambda v: 255 * (v > 32))
@@ -229,6 +260,9 @@ def main():
         sudo("chmod", "a+rw", card)
         gtk, _ = visit("gtk", compositor, (args.gtk / "tuna-shell-gtk").resolve(strict=True), card, out)
         runa, redraws = visit("runa", compositor, args.runa.resolve(strict=True), card, out)
+        for name, shell in (("gtk", args.gtk / "tuna-shell-gtk"), ("runa", args.runa)):
+            moved, waited = pauses(name, compositor, shell.resolve(strict=True), card, out)
+            print(f"{name}'s bar: {moved}\n  waits for the compositor per opening: {waited}")
         reset_shots = reset("reset", compositor, args.runa.resolve(strict=True), card, out, False)
         locked_shots = reset("reset-locked", compositor, args.runa.resolve(strict=True), card, out, True)
     finally:
