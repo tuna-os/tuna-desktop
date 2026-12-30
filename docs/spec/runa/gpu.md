@@ -1,9 +1,49 @@
 # Runa Tuna: on a real GPU
 
-Everything else about Runa was drawn by Mesa's software Vulkan. `runa/gpu` measures both shells
-with a real driver ([#2564](https://github.com/tuna-os/tuna-desktop/issues/2564)).
+Everything else about Runa was drawn by Mesa's software Vulkan. `runa/gpu` measures both shells,
+and GNOME Shell, with a real driver ([#2564](https://github.com/tuna-os/tuna-desktop/issues/2564)).
 
 ## Result
+
+2026-12-30, on a Radeon 8060S (integrated, RADV), 1920×1080, release builds, at `90cf84647`,
+[one run](https://github.com/tuna-os/tuna-desktop/actions/runs/52775091331). Seconds of CPU / GPU over ten
+openings and closings of the overview, and what the top bar did after each press of Super (medians, and the
+longest pause of all in brackets):
+
+| Shell | Scale | Ready | Memory | Shell, overview | Compositor, overview | Opening: bar's frames | Longest pause | Closing: longest pause |
+|---|---|---|---|---|---|---|---|---|
+| GTK | 1 | 1.16 s | 187 MiB | 0.22 / 0.027 | 0.81 / 0.055 | 16 | 18 (33) ms | 18 (33) ms |
+| Runa | 1 | 1.06 s | 99 MiB | 0.41 / 0.042 | 0.96 / 0.045 | 7 | 154 (180) ms | 19 (33) ms |
+| GTK | 2 | 0.86 s | 188 MiB | 0.25 / 0.033 | 0.93 / 0.050 | 16 | 22 (600) ms | 19 (22) ms |
+| Runa | 2 | 1.47 s | 98 MiB | 0.40 / 0.045 | 0.87 / 0.049 | 7 | 155 (185) ms | 20 (76) ms |
+
+**Runa is not yet as smooth as the GTK shell.** Its bar still stands still for about 154 ms when the overview
+opens, in each of five measurements of that run
+([why](#the-bar-stood-still-while-the-overview-opened)). Closing is as smooth. Its shell takes 1.6 to 1.9 times
+GTK's CPU time and about half its memory. The 600 ms is one press of ten after which GTK's bar drew at most one frame.
+
+### Against GNOME Shell
+
+The same run, the same ten openings and closings, at scale 1. CPU / GPU time and memory are those of shell and
+compositor together, as GNOME has both in one process:
+
+| Desktop | Idle, 10 s | Overview | Memory |
+|---|---|---|---|
+| GTK | 0.60 / 0.00 | 1.03 / 0.08 | 332 MiB |
+| Runa | 0.60 / 0.00 | 1.37 / 0.09 | 231 MiB |
+| GNOME Shell 46 | 0.04 / 0.00 | 0.42 / 0.06 | 243 MiB |
+
+**GNOME takes less CPU time than either shell here:** a third of Runa's for the overview. Runa takes a little less
+memory than GNOME. Three things limit the comparison:
+
+- GNOME draws to a virtual monitor, and Tuna Desktop in a window of an X server, which it also has to talk to.
+  How much of its CPU time that is, idle above all, was not measured. The X server's own isn't counted.
+- **Smoothness can't be compared.** Nothing holds GNOME's virtual monitor to 60 Hz: its 17 frames of an opening came
+  within about 60 ms, so the times between them say nothing. It draws about as many frames per opening as the GTK
+  shell's bar, 16, so the CPU time is for about the same work.
+- The runner has GNOME Shell 46, not 51, the version that Tuna Desktop is held to.
+
+### The first runs
 
 2026-12-25, on a Radeon 8060S (integrated, RADV), 1920×1080, release builds, at `2ec6e0240`,
 [one run](https://github.com/tuna-os/tuna-desktop/actions/runs/51791245116). Seconds of CPU / GPU for the shell, and for the compositor under it,
@@ -49,6 +89,8 @@ Two changes in the compositor got it there:
   (`crates/compositor/src/shell_turn.rs`), which helps GTK too.
 
 What is still late is probably mostly frames that took Runa 3 ms or more, as when a surface opens.
+A [run of 2026-12-30](https://github.com/tuna-os/tuna-desktop/actions/runs/52664472793) at scale 1 had 1.7 %
+late for GTK and 6.5 % for Runa, but [these shares leave out the longest pauses](#the-bar-stood-still-while-the-overview-opened).
 
 ### Before and after
 
@@ -82,11 +124,46 @@ Found with software rendering, five openings and closings of the overview:
   previews.
 - **Later starts are quick, the first isn't.** Mesa compiles Rune's shaders once and keeps them:
   2.1 s to the first top bar without its cache, 0.9 s with it, against 0.7 s for GTK.
-- **Not fixed: a surface that opens holds up the bar.** Before a surface has shown anything, Mesa
-  asks the compositor for its globals again for each question Rune has about it, about 22 times for
-  the search field and the dash. The bar's fade stands still meanwhile when the compositor is busy.
-  `optional/rune-wayland-surface-facts.patch` in rune-adwaita asks once. Runa doesn't use it, as the frames
-  that are no longer lost cost CPU time: 972 ms instead of 737.
+
+### The bar stood still while the overview opened
+
+Runa makes the search field and the dash anew for each opening. Before such a surface has shown
+anything, Mesa asks the compositor for its globals again for each question that Rune has about it,
+44 round trips for the two, on the thread that also draws the bar. The bar's fade stands still meanwhile.
+`optional/rune-wayland-surface-facts.patch` in rune-adwaita shares the answers, which leaves 4,
+and `runa/setup` now applies it.
+
+2026-12-30, software rendering, 1280×720, with a compositor held to 60 Hz, eight openings and
+closings. Medians per press of Super, and the longest pause of all in brackets:
+
+| Shell | Opening: bar's frames | Longest pause | Closing: bar's frames | Longest pause |
+|---|---|---|---|---|
+| GTK | 16 | 24 (29) ms | 17 | 17 (20) ms |
+| Runa before | 2 | 303 (310) ms | 16.5 | 18 (37) ms |
+| Runa after | 11 | 87 (102) ms | 16 | 18 (35) ms |
+
+The search field and the dash were first drawn 52 ms after the press instead of 291 ms.
+
+- **"Late" could not see this.** It leaves out every gap over 250 ms, as the end of a motion. The
+  bar's freeze was longer than that, so it was not counted, and a pause of 87 ms is. In the same runs the
+  share of late frames rose, from 8 to 9 % to 16 %. The patch had been left out because of that share and of
+  its CPU time. `runa/gpu` now also tells the longest pause after each press.
+- **It costs CPU time,** as the bar now draws the frames that it had skipped: 0.69 s instead of 0.56 to
+  0.58 for ten openings and closings, in the same session.
+- **On the real GPU it helped less.** There the bar now stands still for about 154 ms and draws 7 frames of an
+  opening. The pause before was not measured, but it was probably longer than 250 ms:
+  [the run before](https://github.com/tuna-os/tuna-desktop/actions/runs/52664472793) had 199 frames in all where
+  there are 259 now, and only 2 gaps of 50 to 250 ms, where there are 21 now. The share of late frames rose there as
+  well, from 6.5 to 16.2 %.
+- **What is left** is four round trips to make two swapchains, those to set up the two surfaces, and the first frame
+  of each. In a session in a window the compositor waits for the X server in each frame, for 11 to 15 ms in the
+  run's trace, and answers nobody meanwhile. That would make a round trip last a refresh or more, and may be most of
+  the 154 ms. On a monitor of its own it doesn't wait like that, so the pause may be shorter there. Neither was
+  measured. Without the round trips the surfaces would have to outlive the closing of the overview. That is Rune's
+  decision: on Wayland it destroys a surface that is hidden.
+- **Another lead for the CPU time:** Runa makes its hosts for eight monitors at the start, about 75, and Rune goes
+  through all of them on every turn. With one monitor's, the same overviews took about 10 % less, in
+  runs that differ by nearly as much among themselves. Not done.
 
 ### Scrolling the date menu
 
@@ -121,14 +198,15 @@ coasting is checked by the patch's tests only.
 ## Running it
 
 ```sh
-runa/gpu GTK_BIN_DIR RUNA_BINARY --out DIR      # release builds; fails without a GPU
+runa/gpu GTK_BIN_DIR RUNA_BINARY --gnome --out DIR  # release builds; fails without a GPU
 runa/menu-frames BIN_DIR                        # the date menu's frames while its list scrolls
 ```
 
 It needs no monitor: the test session's X server is an Xwayland inside a headless sway. At scale 1
 and 2 it notes, for each shell, the time to start, memory, the CPU time (and the GPU time, where
 the driver tells) while idle and for ten openings of the overview, which driver drew, and
-screenshots. `DIR/report.md` has the table.
+screenshots. `DIR/report.md` has the table. With `--gnome` it measures the installed GNOME Shell as
+well, at scale 1, headless and on buses of its own. `scripts/lib/runa-gpu-tests.py` tests how it reads the logs.
 
 The frame times are those of a session in a window, whose compositor waits for the X server. On a
 monitor of its own it waits for the page flip instead, which wasn't measured. More than one monitor,

@@ -10,11 +10,11 @@
 
 - proof:G-BRIGHTNESS-FLOOR
 - cargo:floors_follow_gnome_then_lower_to_one_then_zero
-- cargo:slider_zero_and_keys_reach_each_floor
-- cargo:user_zero_is_refused_unless_the_floor_allows_it
-- cargo:dimming_and_auto_never_go_black_implicitly
-- cargo:a_rising_floor_lifts_black_and_does_not_drop_back
-- cargo:brightness_value_reaches_each_floor_and_steps_back_up
+- runa:slider_zero_and_keys_reach_each_floor
+- runa:user_zero_is_refused_unless_the_floor_allows_it
+- runa:dimming_and_auto_never_go_black_implicitly
+- runa:a_rising_floor_lifts_black_and_does_not_drop_back
+- runa:brightness_value_reaches_each_floor_and_steps_back_up
 
 **Evidence:**
 

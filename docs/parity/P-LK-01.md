@@ -26,7 +26,7 @@
 - cargo:consumed_release_is_absent_from_the_next_keyboard_enter
 - cargo:consumed_modifier_release_updates_the_next_forwarded_key_without_focus_change
 - cargo:idle_fade_then_activity_cancels_without_unlocking_a_lock
-- cargo:idle_lock_follows_gnome_keys
+- runa:idle_lock_follows_gnome_keys
 - proof:G-LOCK-KEY
 - proof:G-LOCK-KEY-SHELL-BUSY
 - proof:G-LOCK-KEY-SETTING

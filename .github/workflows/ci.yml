@@ -1860,6 +1860,18 @@ jobs:
           name: accounts-portal
           path: ${{ runner.temp }}/accounts-portal/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      - name: Agent screen sandbox from the inside
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: scripts/tuna-agent-screen-proof --artifacts "$RUNNER_TEMP/agent-screen"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: agent-screen
+          path: ${{ runner.temp }}/agent-screen/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # The signed identity binding (P-EX-IDENTITY, #1547): the built
       # tuna-identityd on a private dbus-daemon, with stand-ins for Online
       # Accounts, the Secret Service and the homeserver.
@@ -2987,7 +2999,11 @@ jobs:
           ref: ${{ github.sha }}
       - run: rustup toolchain install --no-self-update
       - *desktop-ubuntu-archive
+<<<<<<< HEAD
       - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libclang-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev libglib2.0-bin xvfb xdotool xwayland dbus dbus-x11 dconf-gsettings-backend dconf-service at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 gir1.2-adw-1 gsettings-desktop-schemas gnome-settings-daemon-common adwaita-icon-theme fonts-inter mesa-vulkan-drivers libgl1-mesa-dri jq xdg-dbus-proxy gnome-calculator
+=======
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libclang-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev libglib2.0-bin xvfb xdotool scrot xwayland dbus dbus-x11 dconf-gsettings-backend dconf-service at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 gir1.2-adw-1 gsettings-desktop-schemas gnome-settings-daemon-common adwaita-icon-theme fonts-inter mesa-vulkan-drivers libgl1-mesa-dri
+>>>>>>> origin/main
       - *check-cache-platform
       - uses: Swatinem/rust-cache@v2.9.3
         with:
@@ -4825,7 +4841,7 @@ jobs:
     timeout-minutes: 75
     container: archlinux:latest # zizmor: ignore[unpinned-images] lane tests the current rolling Arch release on purpose
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire fontconfig adwaita-fonts xdg-dbus-proxy namcap vulkan-icd-loader
+      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire fontconfig adwaita-fonts xdg-dbus-proxy namcap vulkan-icd-loader vulkan-swrast
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -4981,9 +4997,11 @@ jobs:
   nix-package:
     # The Nix flake (#1365): build `nix run .#nested` from the committed
     # lock and drive it with the nested smoke proof, so a flake that does
-    # not evaluate, build or start a session never ships. The proof's own
+    # not evaluate, build or start a session never ships. The proof drives
+    # the GTK shell; runa/nix checks Runa, which the package starts. Their
     # tools and test windows are the runner's, from gtk-shell's apt steps;
-    # the compositor, its shell and their libraries come from Nix alone.
+    # the compositor, its shells, their libraries and the Vulkan driver come
+    # from Nix alone.
     # Always hosted: installing Nix creates /nix and its build users.
     runs-on: ubuntu-24.04
     needs: [select-lanes]
@@ -5006,10 +5024,11 @@ jobs:
           "$NIX_RELEASE/install" --daemon --yes --no-channel-add --nix-extra-conf-file "$PWD/nix-extra.conf"
           echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
       - name: Build the flake's nested app
+        id: nix-build
         run: |
           nix build --no-update-lock-file --print-build-logs --out-link nix-package .#tuna-desktop
           nested=$(nix build --no-update-lock-file --no-link --print-out-paths .#nested)
-          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "nix-package/bin/$bin" --version; done
+          for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "nix-package/bin/$bin" --version; done
           # The proof starts `tuna-compositor`: give it the launcher that
           # `nix run .#nested` runs, beside the package's other binaries.
           mkdir nix-proof-bin
@@ -5023,6 +5042,13 @@ jobs:
           TUNA_REQUIRE_PAM_WRAPPER: "1"
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/nix-proof-bin
         run: scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts
+      - name: Runa starts by default, and the GTK shell without Vulkan
+        if: ${{ !cancelled() && steps.nix-build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          mkdir -p nix-package-artifacts; s=0
+          /usr/bin/python3 runa/nix nix-proof-bin/tuna-compositor --screenshot nix-package-artifacts/runa.png >nix-package-artifacts/runa.log 2>&1 || s=$?
+          cat nix-package-artifacts/runa.log; exit "$s"
       - if: always()
         run: scripts/ci-prepare-artifacts nix-package-artifacts
       - uses: actions/upload-artifact@v7.0.2
@@ -5069,6 +5095,9 @@ jobs:
         run: |
           # The source RPM is in there too.
           dnf -y install fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm
+          # Runa draws with Vulkan, in software where the graphics card can't.
+          rpm -q --requires tuna-desktop | grep -x mesa-vulkan-drivers
+          ls /usr/share/vulkan/icd.d/lvp_icd*.json
           for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
             test "$("/usr/bin/$bin" --version | awk '{print $NF}')" = "$SEMVER"
           done
@@ -6424,7 +6453,7 @@ jobs:
     # app-integration assertions it reads.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
+    needs: [select-lanes, check, runa-tests, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -6433,6 +6462,7 @@ jobs:
       ${{ !cancelled()
       && needs.select-lanes.result == 'success'
       && needs.check.result == 'success'
+      && needs.runa-tests.result == 'success'
       && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
       && needs.clouddrive-mount.result == 'success'
       && needs.runa-switcher.result == 'success'
@@ -6453,6 +6483,10 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: test-list
+          path: ledger-in
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-test-list
           path: ledger-in
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -6508,6 +6542,10 @@ jobs:
         with:
           name: agent-proof
           path: ledger-in/agent-proof
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: agent-screen
+          path: ledger-in/agent-screen
       - uses: actions/download-artifact@v8.0.2
         with:
           name: prompt-entries
@@ -6626,6 +6664,7 @@ jobs:
             core=(--assertions ledger-in/native-core-apps/assertions.txt)
           fi
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
+            --runa-tests ledger-in/runa-test-list.txt \
             --assertions ledger-in/journey/assertions.txt \
             --assertions ledger-in/installed/controls/assertions.txt \
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
@@ -6639,6 +6678,7 @@ jobs:
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/runa-switcher/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
+            --assertions ledger-in/agent-screen/assertions.txt \
             --assertions ledger-in/prompt-entries/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
             --assertions ledger-in/accounts-flatpak/assertions.txt \
@@ -6892,9 +6932,10 @@ jobs:
   # All of Runa's unit tests, once per queued pull request, and pr-gate holds the merge for them.
   # runa-gpu.yml runs a few of them, and runa.yml runs them only after the merge, when main is
   # already red (as from 2026-12-29). It runs beside check and is shorter.
+  # And wherever parity-ledger runs, which resolves its runa:<name> references against runa-test-list.
   runa-tests:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && ((github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa')) || contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')) }}
     # As runa.yml, whose build cache this restores. The tests also read GNOME 51's words, which
     # 24.04 does not have.
     runs-on: ubuntu-26.04
@@ -6921,6 +6962,18 @@ jobs:
       - name: Test
         working-directory: runa
         run: cargo test --locked
+      # Without the ignored tests, which did not run: every test listed has just passed.
+      - name: List the tests that passed
+        working-directory: runa
+        run: |
+          cargo test --locked -- --list --format terse >"$RUNNER_TEMP/all.txt"
+          cargo test --locked -- --list --ignored --format terse >"$RUNNER_TEMP/ignored.txt"
+          grep -vxFf "$RUNNER_TEMP/ignored.txt" "$RUNNER_TEMP/all.txt" >runa-test-list.txt
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: runa-test-list
+          path: runa/runa-test-list.txt
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   ci-gate:
     # Every job's verdict. Push, schedule and dispatch report it as the

@@ -13,10 +13,10 @@
 - cargo:offsets_read_as_gnome_writes_them
 - cargo:clocks_sort_by_standard_offset_and_keep_ties_in_settings_order
 - cargo:clocks_own_setting_yields_each_location
-- cargo:time_only_follows_format_time
-- cargo:auto_location_needs_the_request_the_switch_and_the_grant
-- cargo:a_recent_valid_forecast_refreshes_without_loading
-- cargo:fixture_states_map_to_the_client_states
+- runa:time_only_follows_format_time
+- runa:auto_location_needs_the_request_the_switch_and_the_grant
+- runa:a_recent_valid_forecast_refreshes_without_loading
+- runa:fixture_states_map_to_the_client_states
 - cargo:fades_are_68px_deep_and_shrink_to_the_hidden_content
 
 **Evidence:**

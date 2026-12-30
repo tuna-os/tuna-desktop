@@ -174,7 +174,7 @@ Each session has its own X server, Wayland socket, session and accessibility
 buses, runtime directory, home and settings, so several run side by side
 (`--name`, or `TUNA_AGENT_SESSION`). It never sends input to your desktop.
 It is not a sandbox: apps and `run` commands have your user's rights, files and
-network.
+network. A [sandbox for them](agent-screens.md) exists and is not wired in yet.
 
 A session's files are in `~/.local/state/tuna-agent/<name>/` (`TUNA_AGENT_HOME`
 moves them): `state.json` is the compositor's own account of windows, layers and

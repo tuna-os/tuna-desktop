@@ -1,0 +1,17 @@
+[package]
+name = "tuna-agent-screen"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "The sandbox launcher for agent screens (ADR 0035): runs a screen's apps and commands without the user's files, buses, secrets or network. Off by default and not installed"
+
+# No toolkit, no IPC and no `unsafe`: this crate decides what a sandboxed
+# process can reach (.crate-boundaries.toml "agent-screen-sandbox").
+[dependencies]
+libc = "0.2"
+rustix = { workspace = true, features = ["fs", "pipe", "process", "rand"] }
+serde_json.workspace = true
+signal-hook.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

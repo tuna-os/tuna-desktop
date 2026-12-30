@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 use std::time::Instant;
+
+use adw::shell::{self, Look};
 use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 
 use rune::edit::{Key, KeyEvent};
@@ -1141,15 +1143,97 @@ fn a_long_check_box_wraps_inside_the_card() {
     let labels = [
         "Remember this for all of the apps that ask for the camera ok".to_owned(),
         "W".repeat(60),
+        "https://accounts.example.org/oauth2/authorize/camera/always".to_owned(),
     ];
     for label in labels {
         let check = control("box", &label, &[], "false");
-        let dialog = over_the_screen(dialogs::dialog, portal_question(["", ""], 40, vec![check]));
+        let group = control("cam", &label, &[("f", "Front")], "f");
+        let shown = portal_question(["", ""], 40, vec![check, group]);
+        let dialog = over_the_screen(dialogs::dialog, shown);
         let card = dialog.drawn("dialog").unwrap();
         let check = dialog.drawn("choice-0").unwrap();
         assert!(inside(check, card), "{check:?} in {card:?}");
-        assert!(check[3] > 30.0, "it has more than one line: {check:?}");
+        // The check box's words and those over the options.
+        let words = heights(&dialog, &label);
+        assert_eq!(words.len(), 2);
+        assert!(words.iter().all(|h| *h > 30.0), "one line: {words:?}");
     }
+}
+
+/// How high each text that says this is.
+fn heights(dialog: &Surface<Popup>, text: &str) -> Vec<f32> {
+    let all = dialog.runtime.elements().into_iter();
+    let said = all.filter(|e| e.text.as_deref() == Some(text));
+    said.map(|e| e.rect[3]).collect()
+}
+
+#[test]
+fn a_long_app_id_and_title_are_all_there() {
+    let id = "org.example.averyveryverylongorganisation.ApplicationWithAVeryLongName.Development";
+    let mut shown = portal_question(["", ""], 40, Vec::new());
+    shown.asker.as_mut().unwrap().id = id.into();
+    shown.dialog.as_mut().unwrap().title = id.into();
+    let dialog = over_the_screen(dialogs::dialog, shown);
+    let words = heights(&dialog, id);
+    assert_eq!(words.len(), 2);
+    // The id's small text has lines of 15.
+    assert!(words.iter().all(|h| *h > 20.0), "one line: {words:?}");
+}
+
+#[test]
+fn the_next_question_starts_at_its_top() {
+    let option = "W".repeat(20);
+    let ids = ["a", "b", "c", "d", "e"].map(|id| (id, option.as_str()));
+    let question = |number| {
+        let choices = vec![control("g", "G", &ids, "a")];
+        let mut s = portal_question([&option, &option], 120, choices);
+        s.screen = (1024.0, 600.0);
+        s.asker.as_mut().unwrap().number = number;
+        s
+    };
+    let mut dialog = over_the_screen(dialogs::dialog, question(1));
+    let text = |d: &Surface<Popup>| {
+        let body = question(1).dialog.unwrap().body;
+        let mut all = d.runtime.elements().into_iter();
+        all.find(|e| e.text.as_ref() == Some(&body)).unwrap().rect
+    };
+    let top = text(&dialog);
+    for _ in 0..6 {
+        dialog.press(Key::Tab);
+    }
+    assert!(text(&dialog)[1] < top[1], "the first is scrolled");
+    let second = Arc::new(question(2));
+    dialog.runtime.update(|p, _| p.session = second);
+    dialog.settle();
+    assert_eq!(text(&dialog), top);
+}
+
+#[test]
+fn the_longest_title_leaves_the_buttons_on_the_screen() {
+    let option = "W".repeat(20);
+    for (size, scale) in [((1280.0, 720.0), 1.0), ((1920.0, 1080.0), 2.0)] {
+        shell::set_look(Look {
+            text_scale: scale,
+            ..Look::default()
+        });
+        for labels in [["", ""], [option.as_str(), option.as_str()]] {
+            let mut shown = portal_question(labels, 600, Vec::new());
+            shown.screen = size;
+            shown.dialog.as_mut().unwrap().title = "Allow this app? ".repeat(23)[..360].into();
+            let make = |session, cmds| Popup {
+                session,
+                cmds,
+                shown: true,
+                alt: false,
+            };
+            let dialog = Surface::new(make, dialogs::dialog, size, shown);
+            for key in ["answer-0", "answer-1"] {
+                let button = dialog.drawn(key).unwrap();
+                assert!(button[1] + button[3] <= size.1, "{scale} {button:?}");
+            }
+        }
+    }
+    shell::set_look(Look::default());
 }
 
 #[test]

@@ -289,7 +289,7 @@ class Selection(unittest.TestCase):
         # and never evaluated; only nix-package builds it. No rotation: the
         # lane is a release build from scratch.
         for run in range(len(m.ROTATION)):
-            self.assertEqual(pr("flake.nix", "flake.lock", run=run), ["nix-package"])
+            self.assertEqual(pr("flake.nix", "flake.lock", "runa/nix", run=run), ["nix-package"])
         self.assertNotIn("nix-package", m.ROTATION)
 
     def test_the_copr_spec_runs_the_fedora_package_lane(self):
@@ -1347,6 +1347,14 @@ class Selection(unittest.TestCase):
                       "scripts/lib/playwright-requirements.txt"):
             self.assertEqual(pr(proof), ["desktop-proofs"])
 
+    def test_the_agent_screen_sandbox_runs_in_desktop_proofs(self):
+        # ADR 0035: G-AGENT-SCREEN-* try the sandbox from inside.
+        for path in ("crates/agent-screen/src/lib.rs", "crates/agent-screen/tests/isolation.rs",
+                     "scripts/tuna-agent-screen-proof"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("desktop-proofs", pr(path, run=run))
+
     def test_cloud_drive_flatpak_proof_runs_in_desktop_proofs(self):
         # ADR 0020 3g-1: G-CLOUDDRIVE-MOUNT-FLATPAK, and its helpers.
         for path in ("scripts/tuna-clouddrive-flatpak-proof", "scripts/lib/clouddrive_flatpak.py",
@@ -2158,6 +2166,8 @@ class WorkflowSync(unittest.TestCase):
         self.assertEqual(steps[proof]["env"]["TUNA_PROOF_BIN_DIR"], "${{ github.workspace }}/nix-proof-bin")
         self.assertEqual(steps[proof]["env"]["TUNA_REQUIRE_PAM_WRAPPER"], "1")
         self.assertFalse(any("cargo build" in run for run in runs))
+        # That proof names the GTK shell; the launcher's own choice is Runa.
+        self.assertTrue(any("runa/nix nix-proof-bin/tuna-compositor" in run for run in runs[build:]))
         # The Nix release is checked against a digest before it runs as root.
         install = next(run for run in runs if "releases.nixos.org" in run)
         self.assertLess(install.index("sha256sum -c"), install.index("--daemon"))
@@ -2707,6 +2717,16 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         self.assertTrue(any("--assertions ledger-in/identity/assertions.txt" in str(s.get("run", ""))
                             for s in ledger))
 
+    def test_the_agent_screen_sandbox_reaches_the_ledger(self):
+        job = self.jobs["desktop-proofs"]
+        step = next(s for s in job["steps"] if "tuna-agent-screen-proof" in str(s.get("run", "")))
+        self.assertIn("accounts-deps", step["if"])  # which installs bubblewrap
+        self.assertIn("agent-screen", m._upload_names(job))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("agent-screen", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/agent-screen/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
+
     def test_the_accounts_portal_proof_reaches_the_ledger(self):
         job = self.jobs["desktop-proofs"]
         step = next(s for s in job["steps"] if "tuna-accounts-portal-proof" in str(s.get("run", "")))
@@ -3006,6 +3026,23 @@ class FastRequiredGate(unittest.TestCase):
                 with self.subTest(event=event, workflows=workflows, result=result):
                     self.assertEqual(passed, result == "success" or (result == "skipped" and not must))
 
+    def test_the_ledger_reads_runas_tests_wherever_it_runs(self):
+        # Its runa:<name> references resolve against what runa-tests lists.
+        ran = "contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')"
+        self.assertIn(f"|| {ran}", self.jobs["runa-tests"]["if"])
+        self.assertIn("runa-tests", self.jobs["parity-ledger"]["needs"])
+        steps = self.jobs["runa-tests"]["steps"]
+        runs = [str(step.get("run", "")) for step in steps]
+        # Listed only after they passed, and without those that did not run.
+        listing = next(index for index, run in enumerate(runs) if "--list --ignored" in run)
+        self.assertGreater(listing, runs.index("cargo test --locked"))
+        self.assertTrue(all("continue-on-error" not in step and "if" not in step for step in steps))
+        upload = next(step["with"] for step in steps if "upload-artifact" in step.get("uses", ""))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        path = next(step["with"]["path"] for step in ledger if step.get("with", {}).get("name") == upload["name"])
+        command = next(step["run"] for step in ledger if "tuna-ledger check" in str(step.get("run", "")))
+        self.assertIn(f"--runa-tests {path}/{Path(upload['path']).name} ", command)
+
     def test_runas_tests_restore_the_cache_that_runa_yml_saves(self):
         # The paths are part of a cache's identity, in their order.
         def cache(job, action):
@@ -3191,6 +3228,7 @@ class ScheduleGate(unittest.TestCase):
         # each job's own needs.
         consumers = {
             "check": {"grid-cancel-comparison", "parity-ledger"},
+            "runa-tests": {"parity-ledger"},
             "arch-package": {"package-proofs", "marlin-image", "marlin-vm", "core-apps-image", "core-apps-leg"},
             "gdm51-native-package": {"marlin-vm", "core-apps-image", "core-apps-leg"},
             "core-apps-image": {"core-apps-leg"},
