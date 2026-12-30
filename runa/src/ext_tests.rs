@@ -149,6 +149,15 @@ fn a_decoration_takes_the_items_place() {
 }
 
 #[test]
+fn an_extensions_own_icon_is_drawn_beside_what_it_found() {
+    let ours = concat!(env!("CARGO_MANIFEST_DIR"), "/../share/tuna/extensions");
+    let has = |name| icon(name, 48, [(PathBuf::from(ours), ())]).is_some();
+    assert!(has("tailscale-symbolic"));
+    assert!(!has("no-such-icon-symbolic"));
+    assert!(icon("tailscale-symbolic", 48, [(PathBuf::from("/nowhere"), ())]).is_none());
+}
+
+#[test]
 fn answers_that_come_too_late_are_not_shown() {
     let model = model();
     let hit = || {
@@ -163,7 +172,7 @@ fn answers_that_come_too_late_are_not_shown() {
     let ask = |turn| {
         let mut search = model.search.borrow_mut();
         search.turn = turn;
-        search.asked = vec![("a".into(), "A".into())];
+        search.asked = vec![("a".into(), "A".into(), String::new())];
         search.found.clear();
     };
     ask(1);
