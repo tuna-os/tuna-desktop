@@ -405,6 +405,9 @@ mod runtime {
     /// mount needs; the dialog is the one a refused passphrase left open.
     type NewOperation = dyn Fn(&gio::Volume, Option<Rc<PasswordDialog>>) -> Rc<ShellMountOperation>;
 
+    /// Gets the root of a volume the user asked for.
+    type Opened = Box<dyn FnOnce(&str)>;
+
     pub struct RemovableMedia {
         operation: Box<NewOperation>,
         monitor: gio::VolumeMonitor,
@@ -414,6 +417,9 @@ mod runtime {
         cancellable: RefCell<gio::Cancellable>,
         startup: RefCell<Option<glib::SourceId>>,
         operations: RefCell<HashMap<gio::Volume, Option<Rc<ShellMountOperation>>>>,
+        /// Runs once with the root of a volume the user asked for, when it
+        /// is mounted.
+        asked: RefCell<HashMap<gio::Volume, Opened>>,
         notices: RefCell<HashMap<gio::Mount, u64>>,
         notify: Rc<NotifyUi>,
         /// The `IsInhibited` answer last asked for (older replies lose).
@@ -441,6 +447,7 @@ mod runtime {
                 cancellable: RefCell::new(gio::Cancellable::new()),
                 startup: RefCell::new(None),
                 operations: RefCell::new(HashMap::new()),
+                asked: RefCell::default(),
                 notices: RefCell::new(HashMap::new()),
                 notify,
                 inhibit_query: Cell::new(0),
@@ -664,6 +671,24 @@ mod runtime {
             }
         }
 
+        /// Mounts a volume for the user, who picked it, and gives its root to
+        /// `opened`. Whether it is offered as a new one is up to autorun, as
+        /// for a volume that any other program mounts.
+        #[allow(dead_code)] // Runa's dock; the GTK shell's leaves those out.
+        pub fn open(self: &Rc<Self>, volume: &gio::Volume, opened: impl FnOnce(&str) + 'static) {
+            if !self.core.borrow().enabled() {
+                return;
+            }
+            self.asked
+                .borrow_mut()
+                .insert(volume.clone(), Box::new(opened));
+            // One that is being mounted opens when it is.
+            if !self.operations.borrow().contains_key(volume) {
+                let operation = (self.operation)(volume, None);
+                self.mount_volume(volume, Some(operation));
+            }
+        }
+
         /// `_mountVolume` (the autorun grant is already recorded).
         fn mount_volume(
             self: &Rc<Self>,
@@ -709,12 +734,17 @@ mod runtime {
                     volume.name()
                 );
                 self.close_operation(volume);
+                let opened = self.asked.borrow_mut().remove(volume);
+                if let Some((opened, mount)) = opened.zip(volume.get_mount()) {
+                    opened(&mount.root().uri());
+                }
                 return;
             };
             if needs_password_again(e.message()) {
                 self.reask_password(volume);
                 return;
             }
+            self.asked.borrow_mut().remove(volume);
             if pim_unsupported(e.message()) {
                 self.notify.post(
                     SYSTEM_SOURCE,

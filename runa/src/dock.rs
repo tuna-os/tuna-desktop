@@ -100,6 +100,8 @@ pub struct Prefs {
     pub trash: bool,
     pub mounts: bool,
     pub network: bool,
+    /// Those that can be mounted too.
+    pub unmounted: bool,
     pub click: Action,
     pub shift_click: Action,
     pub middle_click: Action,
@@ -135,6 +137,7 @@ impl Default for Prefs {
             trash: true,
             mounts: true,
             network: false,
+            unmounted: false,
             click: Action::CycleWindows,
             shift_click: Action::Minimize,
             middle_click: Action::Launch,
@@ -225,6 +228,7 @@ impl Prefs {
             trash: flag("show-trash", d.trash),
             mounts: flag("show-mounts", d.mounts),
             network: flag("show-mounts-network", d.network),
+            unmounted: !flag("show-mounts-only-mounted", !d.unmounted),
             click: click("click-action", d.click),
             shift_click: click("shift-click-action", d.shift_click),
             middle_click: click("middle-click-action", d.middle_click),
@@ -290,7 +294,7 @@ impl Prefs {
 /// The trash, or a volume.
 pub struct Place {
     pub name: String,
-    pub uri: String,
+    pub open: Do,
     pub icon: Option<rune::Pixels>,
 }
 
@@ -347,6 +351,8 @@ pub enum Do {
         down: bool,
     },
     Open(String),
+    /// Mounts the volume of this [`volume_id`] and opens it.
+    Mount(String),
 }
 
 /// What a press does.
@@ -784,11 +790,30 @@ impl State {
     }
 }
 
-/// The volumes that can be taken out, and the trash.
+/// What tells a volume from the others while it is there.
+fn volume_id(volume: &gio::Volume) -> String {
+    let known = ["unix-device", "uuid"].map(|kind| volume.identifier(kind));
+    let known = known.into_iter().flatten().next();
+    known.unwrap_or_else(|| volume.name()).into()
+}
+
+/// The volume of this id.
+pub fn volume(id: &str) -> Option<gio::Volume> {
+    let volumes = gio::VolumeMonitor::get().volumes();
+    volumes.into_iter().find(|v| volume_id(v) == id)
+}
+
+/// The volumes that can be taken out, those that can be mounted, and the trash.
 pub fn places(p: Prefs, picture: impl Fn(&str) -> Option<rune::Pixels>) -> Vec<Place> {
+    let monitor = gio::VolumeMonitor::get();
     let mut places = Vec::new();
+    let drive = |icon: gio::Icon| {
+        let names = icon.downcast_ref::<gio::ThemedIcon>().map(|i| i.names());
+        let name = names.and_then(|n| n.first().map(|n| n.to_string()));
+        picture(name.as_deref().unwrap_or("drive-harddisk"))
+    };
     let mounts = match p.mounts {
-        true => gio::VolumeMonitor::get().mounts(),
+        true => monitor.mounts(),
         false => Vec::new(),
     };
     for mount in mounts {
@@ -797,14 +822,25 @@ pub fn places(p: Prefs, picture: impl Fn(&str) -> Option<rune::Pixels>) -> Vec<P
         if mount.is_shadowed() || !own || (!uri.starts_with("file://") && !p.network) {
             continue;
         }
-        let icon = mount.icon();
-        let names = icon.downcast_ref::<gio::ThemedIcon>().map(|i| i.names());
-        let name = names.and_then(|n| n.first().map(|n| n.to_string()));
         places.push(Place {
             name: mount.name().into(),
-            icon: picture(name.as_deref().unwrap_or("drive-harddisk")),
-            uri,
+            icon: drive(mount.icon()),
+            open: Do::Open(uri),
         });
+    }
+    let volumes = match p.mounts && p.unmounted {
+        true => monitor.volumes(),
+        false => Vec::new(),
+    };
+    for volume in volumes {
+        let network = volume.identifier("class").is_some_and(|c| c == "network");
+        if volume.get_mount().is_none() && volume.can_mount() && (p.network || !network) {
+            places.push(Place {
+                name: volume.name().into(),
+                icon: drive(volume.icon()),
+                open: Do::Mount(volume_id(&volume)),
+            });
+        }
     }
     if p.trash {
         const COUNT: &str = "trash::item-count";
@@ -814,7 +850,7 @@ pub fn places(p: Prefs, picture: impl Fn(&str) -> Option<rune::Pixels>) -> Vec<P
         let full = info.is_ok_and(|i| i.attribute_uint32(COUNT) > 0);
         places.push(Place {
             name: "Trash".into(),
-            uri: "trash:///".into(),
+            open: Do::Open("trash:///".into()),
             icon: picture(if full {
                 "user-trash-full"
             } else {
@@ -828,9 +864,10 @@ pub fn places(p: Prefs, picture: impl Fn(&str) -> Option<rune::Pixels>) -> Vec<P
 /// Has `changed` run when the trash or a volume changes. It stops with what is returned.
 pub fn watch_places(changed: impl Fn() + Clone + 'static) -> Option<gio::FileMonitor> {
     let volumes = gio::VolumeMonitor::get();
-    for signal in ["mount-added", "mount-removed", "mount-changed"] {
+    let signals = ["added", "removed", "changed"].into_iter();
+    for signal in signals.flat_map(|s| [format!("mount-{s}"), format!("volume-{s}")]) {
         let changed = changed.clone();
-        volumes.connect_local(signal, false, move |_| {
+        volumes.connect_local(&signal, false, move |_| {
             changed();
             None
         });
@@ -992,6 +1029,20 @@ mod tests {
         d.place(&[], &[], (800.0, 600.0));
         assert_eq!(d.docks.len(), 1);
         assert_eq!(d.docks[0].on, Spot::primary((800.0, 600.0)));
+    }
+
+    #[test]
+    fn unmounted_volumes_are_only_for_who_asks_for_them() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = crate::test_settings::SettingsFixture::new(include_str!(
+            "../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let own = fixture.settings("org.tuna.shell.dock");
+        own.set_boolean("enabled", true).unwrap();
+        let wants = || Prefs::read(Some(&own), None).unwrap().unmounted;
+        assert!(!wants());
+        own.set_boolean("show-mounts-only-mounted", false).unwrap();
+        assert!(wants());
     }
 
     #[test]

@@ -73,5 +73,6 @@ An app's windows share one icon: they are matched to its desktop file by name, `
 Multi-monitor and preferred-monitor docks and the pressure barrier are proven on vkms (`scripts/tuna-dock-monitors-proof`);
 `scripts/tuna-dock-hardware-check` repeats them on a laptop with an external monitor.
 `disable-overview-on-startup` starts the session on the desktop while the dock is on (`crates/compositor/src/dock_startup.rs`).
-Not yet: unmounted volumes, Super+D dock focus outside the overview;
+Runa also shows volumes that are not mounted, with `show-mounts-only-mounted` off: a click mounts one, asks for its passphrase where it has one, and opens it (`runa/notices`, with a stand-in for the volume monitor; run by `runa-gpu.yml`, so not cited above). The GTK shell does not.
+Not yet: Super+D dock focus outside the overview;
 the Extensions app (`tuna-extensions`, #1573) turns the dock on and edits its main keys under Built-in Features, writing the same keys (`crates/extensions-app/src/extension_settings.rs`, gtk-shell step "Prove the Extensions window's settings rows write their keys")

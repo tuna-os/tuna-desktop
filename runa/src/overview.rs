@@ -671,10 +671,10 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
             all.push(shell::dash_separator(look));
         }
         let picture = shell::app_icon(place.icon.as_ref().or(s.no_icon.as_ref()), look.icon);
-        let uri = place.uri.clone();
+        let open = place.open.clone();
         let key = format!("place-{i}");
         let item = shell::dash_item(look, &key, &place.name, picture, (Mark::Dot, 0), false)
-            .on_press(move |d: &mut Dash| d.cmds.send(Cmd::Dock(dock::Do::Open(uri.clone()))));
+            .on_press(move |d: &mut Dash| d.cmds.send(Cmd::Dock(open.clone())));
         all.push(dash::named(item, &place.name, Some(count + i)));
     }
     if l.show_apps {

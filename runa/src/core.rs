@@ -1489,6 +1489,13 @@ fn tell_icons(c: &mut Core) {
     }
 }
 
+/// Opens the trash or a volume in the file manager.
+fn open_place(uri: &str) {
+    if let Err(e) = gio::AppInfo::launch_default_for_uri(uri, gio::AppLaunchContext::NONE) {
+        eprintln!("runa-tuna: {uri} did not open: {e}");
+    }
+}
+
 /// A setting of the dock has changed, or one of its places.
 fn read_dock(core: &Shared) {
     {
@@ -4541,9 +4548,13 @@ fn use_dock(c: &mut Core, what: dock::Do) {
         dock::Do::Over(on, over) => c.dock.point(&on, over),
         dock::Do::AtEdge(on, over) => c.dock.point_at_edge(&on, over),
         dock::Do::Open(uri) => {
-            let none = gio::AppLaunchContext::NONE;
-            if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, none) {
-                eprintln!("runa-tuna: {uri} did not open: {e}");
+            open_place(&uri);
+            leave_overview(c);
+        }
+        dock::Do::Mount(id) => {
+            // It may ask for a passphrase, which needs `core`.
+            if let Some((media, volume)) = c.media.clone().zip(dock::volume(&id)) {
+                glib::idle_add_local_once(move || media.open(&volume, open_place));
             }
             leave_overview(c);
         }
