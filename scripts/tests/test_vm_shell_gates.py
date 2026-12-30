@@ -1877,7 +1877,7 @@ class World:
         items = ["Previous month", "Next month"]
         if len(listed) > 1:
             items += [self.APP] + (["Collapse"] if self.expanded else [])
-        items.append("Clear")
+        items.append("Clear all notifications")
         return items
 
     def qs_items(self):
@@ -1916,10 +1916,10 @@ class World:
             elif item == self.APP:
                 self.expanded = True
                 self.ui_focus = self.date_items().index("Collapse")
-            elif item == "Clear":
+            elif item == "Clear all notifications":
                 for note in self.listed():
                     note["state"] = "closed"
-                self.ui_focus = self.date_items().index("Clear")
+                self.ui_focus = self.date_items().index("Clear all notifications")
         elif names == ("esc",):
             if self.date and self.expanded:
                 self.expanded = False
@@ -1986,7 +1986,7 @@ class World:
                 add("Top Bar", "label", listed[0]["title"])
             else:
                 add("Top Bar", "label", "No Notifications")
-            add("Top Bar", "button", "Clear", focused=items[self.ui_focus] == "Clear")
+            add("Top Bar", "button", "Clear all notifications", focused=items[self.ui_focus] == "Clear all notifications")
         if self.overview:
             hovered = any(inside(self.pointer, p["rect"]) for p in self.previews())
             for frame in ("Search", "Dash") + (("Window Previews",) if hovered else ()):

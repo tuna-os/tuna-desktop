@@ -360,7 +360,7 @@ jobs:
         env: *programs
         run: |
           mkdir -p session-report; s=0
-          runa/motion bin bin/runa-tuna >session-report/motion.log 2>&1 || s=$?
+          runa/motion bin bin/runa-tuna --out session-report/motion >session-report/motion.log 2>&1 || s=$?
           cat session-report/motion.log; exit "$s"
       - name: Screen time, breaks, and the microphone and camera switches
         if: '!cancelled()'

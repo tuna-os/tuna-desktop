@@ -84,7 +84,8 @@ EOF
 hasnt() { local said=0; has "$@" || said=$?; [ "$said" = 1 ]; }
 # Show Apps, last in the first monitor's dock, is drawn as its grid: nine dots apart from one
 # another, on less than a quarter of the icon's 48 pixels square (#3727). `grid` finds it, at rest;
-# `grid hovered` and `grid checked` look there again, where its tile has to be lighter than then.
+# `grid hovered` looks there again, where its tile has to be lighter than at rest, and then
+# `grid checked`, where it has to be lighter than hovered: a frame left over from the hover isn't.
 grid() {
     timeout 4 grim -o HEADLESS-1 "$dir/grid.png" 2>/dev/null || return 2
     python3 - "$dir" "${1:-}" <<'EOF'
@@ -102,12 +103,16 @@ else:
     if not os.path.exists(f"{folder}/show-apps"):
         sys.exit(f"Show Apps: not found at rest, so not looked at {state}")
     # A tooltip may be wider than the dock, so it isn't looked for again.
-    x, y, rest = map(int, open(f"{folder}/show-apps").read().split())
+    x, y, before = map(int, open(f"{folder}/show-apps").read().split())
+    if state == "checked":
+        if not os.path.exists(f"{folder}/show-apps-hovered"):
+            sys.exit("Show Apps: not seen hovered, so not looked at checked")
+        before = int(open(f"{folder}/show-apps-hovered").read())
 # The tile, above the icon.
 tile = sum(image.getpixel((x, y - 29)))
 if not state:
     print(x, y, tile, file=open(f"{folder}/show-apps", "w"))
-elif tile <= rest:
+elif tile <= before:
     sys.exit(f"Show Apps: its tile does not look {state}")
 # The icon is white, the dock under it dark.
 lit = {(i, j) for i in range(48) for j in range(48)
@@ -124,6 +129,8 @@ while lit:
                 next_to.append(near)
 if blobs != 9 or share >= 0.25:
     sys.exit(f"Show Apps {state}: {blobs} blobs on {share:.0%} of its box")
+if state == "hovered":
+    print(tile, file=open(f"{folder}/show-apps-hovered", "w"))
 EOF
 }
 # room NUMBER Y: windows on monitor NUMBER have room down to Y. Sway keeps the bar where it was once

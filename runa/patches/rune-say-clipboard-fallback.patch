@@ -1,0 +1,43 @@
+Say why a copy did not go to the Wayland data device.
+
+The other backends report success too, so a copy that fell back could not be told from one the
+compositor refused (tuna-desktop#3671).
+
+--- a/crates/rune-host/src/platform/wayland/drop/wire/clipboard.rs
++++ b/crates/rune-host/src/platform/wayland/drop/wire/clipboard.rs
+@@ -223,7 +223,8 @@ fn has_data_control(display_ptr: usize) -> Option<bool> {
+ /// caller falls back to the clipboard worker when off Wayland, unfocused, or on a dead display.
+ #[doc(hidden)] pub fn try_write_focused(offer: &ClipboardOffer, secret: bool) -> bool {
+     crate::overlay::runtime_hooks::shell_presenters::clipboard_ensure_host_hooks();
+-    CONTROLLERS.try_with(|map| {
++    let mut why = "no live Wayland data device";
++    let written = CONTROLLERS.try_with(|map| {
+         let Ok(mut map) = map.try_borrow_mut() else { return false };
+         for controller in map.values_mut() {
+             if controller.is_dead() {
+@@ -237,17 +238,24 @@ fn has_data_control(display_ptr: usize) -> Option<bool> {
+                 continue;
+             }
+             let Some(input) = serial::wire::latest_selection(controller.display_ptr) else {
++                why = "no input serial";
+                 continue;
+             };
+             if controller.state.manager.is_none() || !controller.state.seats.contains_key(&input.seat) {
++                why = "no data device for the input's seat";
+                 continue;
+             }
+             if controller.write_clipboard_focused(offer.clone(), secret, input) {
+                 return true;
+             }
++            why = "the write to it failed";
+         }
+         false
+-    }).unwrap_or(false)
++    }).unwrap_or(false);
++    if !written {
++        eprintln!("rune: the clipboard was not set on the Wayland data device ({why}); left to another backend");
++    }
++    written
+ }
+ 
+ /// Non-blocking dispatch of all shared Wayland data-device controllers on the UI thread, called at
