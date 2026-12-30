@@ -2481,17 +2481,16 @@ icon_home() {
 # rests on the slot, whose hover moves the icon up to 5 px down (and may have
 # grown drag_rect as much); its size does not change with that.
 icon_drawn() {
-    # shellcheck disable=SC2046
-    set -- "$1" $(icon_home "$2")
+    read -r icon_x icon_y icon_size <<<"$(icon_home "$2")"
     icon_end=$(($(date +%s) + 6))
     until tail -c +"$(($1 + 1))" "$LOG" |
         sed -n "s/.*grid-anim preview-icon-place window=$drag_zeta_id at=\([-0-9.]*\),\([-0-9.]*\) size=\([0-9.]*\).*/\1 \2 \3/p" |
-        awk -v x="$2" -v y="$3" -v s="$4" '
+        awk -v x="$icon_x" -v y="$icon_y" -v s="$icon_size" '
             function off(a, b) { return a > b ? a - b : b - a }
             off($1, x) <= 2 && $2 >= y - 5 && $2 <= y + 7 && off($3, s) <= 1 { found = 1 }
             END { exit !found }'; do
         [ "$(date +%s)" -le "$icon_end" ] || {
-            echo "tuna-gtk-shell-proof: no icon near $2,$3 size $4; drawn:" >&2
+            echo "tuna-gtk-shell-proof: no icon near $icon_x,$icon_y size $icon_size; drawn:" >&2
             tail -c +"$(($1 + 1))" "$LOG" | grep "preview-icon-place" >&2
             return 1
         }
