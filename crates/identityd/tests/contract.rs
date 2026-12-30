@@ -27,7 +27,8 @@ use tuna_identityd::binding::{canonical_json, Binding, DeviceSigner, PROFILE_FIE
 use tuna_identityd::{
     CallerPolicy, Callers, ASSIST_BUS_NAME, BUS_NAME, INTERFACE, OBJECT_PATH, PORTAL_BUS_NAME,
 };
-use zbus::{ObjectServer, OwnedObjectPath, OwnedVariant};
+use zbus::object_server::SignalEmitter;
+use zbus::{ObjectServer, OwnedObjectPath, OwnedVariant, Variant};
 
 const ALICE: &str = "@alice:example.org";
 const BOB: &str = "@bob:example.org";
@@ -253,6 +254,10 @@ fn route(
             state
                 .profiles
                 .insert(user_id.to_owned(), body[*field].clone());
+            (200, json!({}))
+        }
+        ("DELETE", ["profile", user, field]) if *user == user_id && *field == PROFILE_FIELD => {
+            state.profiles.remove(*user);
             (200, json!({}))
         }
         // No secret storage, so no backup to restore before making a key.
@@ -881,6 +886,275 @@ fn an_apps_key_is_published_resolved_and_removed() {
     assert_eq!(resolve("ResolveKey", &key), (String::new(), false));
 }
 
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.portal.Error")]
+enum StoreError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    NotFound(String),
+}
+
+type PermissionTables = HashMap<(String, String), HashMap<String, Vec<String>>>;
+
+#[derive(Clone, Default)]
+struct ContractPermissionStore {
+    tables: Arc<Mutex<PermissionTables>>,
+}
+
+#[zbus::interface(name = "org.freedesktop.impl.portal.PermissionStore")]
+impl ContractPermissionStore {
+    fn lookup(
+        &self,
+        table: String,
+        id: String,
+    ) -> Result<(HashMap<String, Vec<String>>, OwnedVariant), StoreError> {
+        let tables = self.tables.lock().unwrap();
+        let Some(rows) = tables.get(&(table.clone(), id.clone())) else {
+            return Err(StoreError::NotFound(format!("no {table}/{id}")));
+        };
+        let data = OwnedVariant::try_from(Variant::from(0u8)).unwrap();
+        Ok((rows.clone(), data))
+    }
+
+    async fn set_permission(
+        &self,
+        table: String,
+        _create: bool,
+        id: String,
+        app: String,
+        permissions: Vec<String>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) {
+        let snapshot = {
+            let mut tables = self.tables.lock().unwrap();
+            let entry = tables.entry((table.clone(), id.clone())).or_default();
+            entry.insert(app, permissions);
+            entry.clone()
+        };
+        let _ = Self::changed(&emitter, &table, &id, false, Variant::from(0u8), snapshot).await;
+    }
+
+    async fn delete_permission(
+        &self,
+        table: String,
+        id: String,
+        app: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) {
+        let snapshot = {
+            let mut tables = self.tables.lock().unwrap();
+            let Some(rows) = tables.get_mut(&(table.clone(), id.clone())) else {
+                return;
+            };
+            rows.remove(&app);
+            rows.clone()
+        };
+        let _ = Self::changed(&emitter, &table, &id, false, Variant::from(0u8), snapshot).await;
+    }
+
+    #[zbus(signal)]
+    async fn changed(
+        emitter: &SignalEmitter<'_>,
+        table: &str,
+        id: &str,
+        deleted: bool,
+        data: Variant<'_>,
+        permissions: HashMap<String, Vec<String>>,
+    ) -> zbus::Result<()>;
+}
+
+/// Copies the p2panda identity secret item from `source` to `target` so
+/// two contract-test machines share the same person's p2panda identity.
+fn copy_p2panda_identity(source: &Machine, target: &Machine) {
+    const SCHEMA: &str = "org.tunaos.Identity1.P2pandaKey";
+    let identity_item = source
+        .items
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(_, item)| item.attributes.get("xdg:schema").map(String::as_str) == Some(SCHEMA))
+        .map(|(_, item)| item.clone())
+        .expect("source holds a p2panda identity item");
+    let mut items = target.items.lock().unwrap();
+    let slot = items
+        .iter_mut()
+        .find(|(_, item)| item.attributes.get("xdg:schema").map(String::as_str) == Some(SCHEMA))
+        .expect("target holds a p2panda identity item");
+    slot.1 = identity_item;
+}
+
+#[test]
+fn app_keys_merge_across_machines_reconcile_permissions_and_scope_removal() {
+    const PERM_STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
+    const PERM_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
+    const SECOND_DEVICE: &str = "TUNAALICE2";
+
+    let homeserver = Homeserver::start();
+    let mut alice_a = Machine::start(&homeserver, ALICE, ALICE_DEVICE);
+    let mut alice_b = Machine::start(&homeserver, ALICE, SECOND_DEVICE);
+    alice_a.who_am_i();
+    alice_b.who_am_i();
+    copy_p2panda_identity(&alice_a, &alice_b);
+    alice_a.serve_library(admits_this_process());
+    zbus::block_on(alice_a.client.request_name(PORTAL_BUS_NAME)).unwrap();
+
+    let cs = CrossSigning::publish(&homeserver, &alice_a, ALICE, ALICE_DEVICE);
+    cs.sign_device(&homeserver, &alice_b, SECOND_DEVICE);
+
+    let perm_store_a = ContractPermissionStore::default();
+    for id in ["identity", "app-key"] {
+        perm_store_a.tables.lock().unwrap().insert(
+            ("accounts".into(), id.into()),
+            HashMap::from([("org.example.A".into(), vec!["yes".into()])]),
+        );
+    }
+    let perm_conn_a = zbus::block_on(
+        zbus::connection::Builder::address(alice_a.address.as_str())
+            .name(PERM_STORE)
+            .serve_at(PERM_PATH, perm_store_a.clone())
+            .build(),
+    )
+    .unwrap();
+
+    // 1. Two cross-signed machines merge their app keys and report published.
+    let key_a = SigningKey::generate();
+    let key_b = SigningKey::generate();
+    let published_a: bool = alice_a
+        .call("AddAppKey", &app_key(&key_a, ALICE, "org.example.A"))
+        .body()
+        .deserialize()
+        .unwrap();
+    assert!(!published_a);
+    alice_a.call("SetPublished", &(true,));
+    assert!(flag(&alice_a.who_am_i(), "published"));
+
+    // B's service starts now, so its first refresh sees what A published. (A
+    // library service cannot be restarted: it holds the name until its bus
+    // stops.)
+    alice_b.serve_library(admits_this_process());
+    zbus::block_on(alice_b.client.request_name(PORTAL_BUS_NAME)).unwrap();
+    let answer_b = alice_b.who_am_i();
+    assert_eq!(
+        text(&alice_a.who_am_i(), "p2panda-key"),
+        text(&answer_b, "p2panda-key")
+    );
+    assert!(flag(&answer_b, "published"));
+
+    let published_b: bool = alice_b
+        .call("AddAppKey", &app_key(&key_b, ALICE, "org.example.B"))
+        .body()
+        .deserialize()
+        .unwrap();
+    assert!(published_b);
+    assert!(flag(&alice_b.who_am_i(), "published"));
+    let profile = homeserver.profile(ALICE).unwrap();
+    let binding = Binding::from_value(profile).unwrap();
+    let apps: Vec<&str> = binding.app_keys().iter().map(|k| k.app_id()).collect();
+    assert_eq!(apps, ["org.example.A", "org.example.B"]);
+
+    // 2. Revoking org.example.A in PermissionStore removes it and republishes,
+    //    preserving org.example.B from the other machine.
+    let perm_proxy_a = zbus::block_on(zbus::Proxy::new(
+        &perm_conn_a,
+        PERM_STORE,
+        PERM_PATH,
+        PERM_STORE,
+    ))
+    .unwrap();
+    zbus::block_on(perm_proxy_a.call::<_, _, ()>(
+        "SetPermission",
+        &("accounts", true, "app-key", "org.example.A", vec!["no"]),
+    ))
+    .unwrap();
+    eventually(
+        "org.example.A removed after PermissionStore revocation",
+        || {
+            let listed: Vec<(String, String, u64)> = alice_a
+                .call("ListAppKeys", &())
+                .body()
+                .deserialize()
+                .unwrap();
+            let field = homeserver.profile(ALICE)?;
+            let binding = Binding::from_value(field).ok()?;
+            let apps: Vec<&str> = binding.app_keys().iter().map(|k| k.app_id()).collect();
+            (listed.is_empty() && apps == ["org.example.B"]).then_some(())
+        },
+    );
+
+    // 3. RemoveAppKey scopes to the active account and keeps the grant while
+    //    another account on the machine still holds an entry.
+    let multi_homeserver = Homeserver::start();
+    let mut multi = Machine::start_with(&multi_homeserver, &[(ALICE, "MULTI_A"), (BOB, "MULTI_B")]);
+    multi.serve_library(admits_this_process());
+    zbus::block_on(multi.client.request_name(PORTAL_BUS_NAME)).unwrap();
+    let perm_store_m = ContractPermissionStore::default();
+    for id in ["identity", "app-key"] {
+        perm_store_m.tables.lock().unwrap().insert(
+            ("accounts".into(), id.into()),
+            HashMap::from([("org.example.Shared".into(), vec!["yes".into()])]),
+        );
+    }
+    let _perm_conn_m = zbus::block_on(
+        zbus::connection::Builder::address(multi.address.as_str())
+            .name(PERM_STORE)
+            .serve_at(PERM_PATH, perm_store_m.clone())
+            .build(),
+    )
+    .unwrap();
+
+    let alice_shared = SigningKey::generate();
+    let bob_shared = SigningKey::generate();
+    multi.call(
+        "AddAppKey",
+        &app_key(&alice_shared, ALICE, "org.example.Shared"),
+    );
+    multi.call("SetAccount", &(BOB,));
+    multi.call(
+        "AddAppKey",
+        &app_key(&bob_shared, BOB, "org.example.Shared"),
+    );
+    multi.call("SetPublished", &(true,));
+    assert!(multi
+        .call("RemoveAppKey", &("org.example.Shared",))
+        .body()
+        .deserialize::<bool>()
+        .unwrap());
+    assert!(Binding::from_value(multi_homeserver.profile(BOB).unwrap())
+        .unwrap()
+        .app_keys()
+        .is_empty());
+    assert_eq!(
+        perm_store_m
+            .tables
+            .lock()
+            .unwrap()
+            .get(&("accounts".into(), "app-key".into()))
+            .and_then(|rows| rows.get("org.example.Shared")),
+        Some(&vec!["yes".to_owned()])
+    );
+
+    multi.call("SetPublished", &(false,));
+    multi.call("SetAccount", &(ALICE,));
+    let alice_keys: Vec<(String, String, u64)> =
+        multi.call("ListAppKeys", &()).body().deserialize().unwrap();
+    assert_eq!(alice_keys.len(), 1);
+    assert_eq!(alice_keys[0].0, "org.example.Shared");
+    assert!(multi
+        .call("RemoveAppKey", &("org.example.Shared",))
+        .body()
+        .deserialize::<bool>()
+        .unwrap());
+    assert_eq!(
+        perm_store_m
+            .tables
+            .lock()
+            .unwrap()
+            .get(&("accounts".into(), "app-key".into()))
+            .and_then(|rows| rows.get("org.example.Shared")),
+        None
+    );
+}
+
 /// The shipped daemon admits only the installed portal.
 #[test]
 fn the_built_daemon_refuses_an_app_key_from_another_executable() {
@@ -1071,6 +1345,7 @@ struct CrossSigning {
     user_id: &'static str,
     device_id: &'static str,
     master: SigningKey,
+    self_signing: SigningKey,
     user_signing: SigningKey,
 }
 
@@ -1086,6 +1361,44 @@ fn matrix_signature(key: &SigningKey, object: &Value) -> String {
     fields.remove("unsigned");
     let signature = key.sign(canonical_json(&signed).unwrap().as_bytes());
     STANDARD_NO_PAD.encode(signature.to_bytes())
+}
+
+fn sign_master_and_device(
+    homeserver: &Homeserver,
+    machine: &Machine,
+    user_id: &str,
+    device_id: &str,
+    self_signing: &SigningKey,
+) {
+    let account = machine
+        .items
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(_, item)| item.attributes["xdg:schema"] == "org.tunaos.Identity1.MatrixDevice")
+        .map(|(_, item)| serde_json::from_slice::<PickledAccount>(&item.value).unwrap())
+        .map(|pickle| Account::from_pickle(pickle).unwrap())
+        .expect("the daemon stored its device account");
+    let mut state = homeserver.state.lock().unwrap();
+    let master_key = state
+        .cross_signing
+        .get_mut("master_keys")
+        .unwrap()
+        .get_mut(user_id)
+        .unwrap();
+    let mut unsigned_master = master_key.clone();
+    if let Some(map) = unsigned_master.as_object_mut() {
+        map.remove("signatures");
+        map.remove("unsigned");
+    }
+    let canonical = canonical_json(&unsigned_master).unwrap();
+    master_key["signatures"][user_id][format!("ed25519:{device_id}")] =
+        json!(account.sign(&canonical).to_base64());
+
+    let devices = state.device_keys.get_mut(user_id).unwrap();
+    let device = devices.get_mut(device_id).unwrap();
+    let self_signing_id = format!("ed25519:{}", public(self_signing));
+    device["signatures"][user_id][self_signing_id] = json!(matrix_signature(self_signing, device));
 }
 
 impl CrossSigning {
@@ -1110,48 +1423,42 @@ impl CrossSigning {
             object
         };
 
-        // The device's Olm account is in the keyring, where its daemon put it.
-        let account = machine
-            .items
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(_, item)| item.attributes["xdg:schema"] == "org.tunaos.Identity1.MatrixDevice")
-            .map(|(_, item)| serde_json::from_slice::<PickledAccount>(&item.value).unwrap())
-            .map(|pickle| Account::from_pickle(pickle).unwrap())
-            .expect("the daemon stored its device account");
-        let mut master_key = key("master", &master);
-        let canonical = canonical_json(&master_key).unwrap();
-        master_key["signatures"][user_id][format!("ed25519:{device_id}")] =
-            json!(account.sign(&canonical).to_base64());
-
-        let mut state = homeserver.state.lock().unwrap();
-        for (field, value) in [
-            ("master_keys", master_key),
-            (
-                "self_signing_keys",
-                by_master(key("self_signing", &self_signing)),
-            ),
-            (
-                "user_signing_keys",
-                by_master(key("user_signing", &user_signing)),
-            ),
-        ] {
-            let users = state.cross_signing.entry(field).or_default();
-            users.insert(user_id.to_owned(), value);
+        {
+            let mut state = homeserver.state.lock().unwrap();
+            for (field, value) in [
+                ("master_keys", key("master", &master)),
+                (
+                    "self_signing_keys",
+                    by_master(key("self_signing", &self_signing)),
+                ),
+                (
+                    "user_signing_keys",
+                    by_master(key("user_signing", &user_signing)),
+                ),
+            ] {
+                let users = state.cross_signing.entry(field).or_default();
+                users.insert(user_id.to_owned(), value);
+            }
         }
-        let devices = state.device_keys.get_mut(user_id).unwrap();
-        let device = devices.get_mut(device_id).unwrap();
-        let self_signing_id = format!("ed25519:{}", public(&self_signing));
-        device["signatures"][user_id][self_signing_id] =
-            json!(matrix_signature(&self_signing, device));
-        drop(state);
+        sign_master_and_device(homeserver, machine, user_id, device_id, &self_signing);
         Self {
             user_id,
             device_id,
             master,
+            self_signing,
             user_signing,
         }
+    }
+
+    /// Signs one more of the same person's devices under this cross-signing key.
+    fn sign_device(&self, homeserver: &Homeserver, machine: &Machine, device_id: &str) {
+        sign_master_and_device(
+            homeserver,
+            machine,
+            self.user_id,
+            device_id,
+            &self.self_signing,
+        );
     }
 
     /// Verifies `peer`: signs their master key with our user-signing key.
