@@ -1265,6 +1265,20 @@ jobs:
           name: journey-shots
           path: journey-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The journey frames a release's visual review compares (#1762).
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        timeout-minutes: 5
+        with:
+          name: visual-review-journey
+          path: |
+            journey-artifacts/assertions.txt
+            journey-artifacts/04-after-enter.png
+            journey-artifacts/shards/*/04-after-enter.png
+            journey-artifacts/04b-probe-window.png
+            journey-artifacts/shards/*/04b-probe-window.png
+          if-no-files-found: warn
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
 
       - uses: actions/upload-artifact@v7.0.2
@@ -4411,6 +4425,37 @@ jobs:
           name: walkthrough
           path: walkthrough/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
+      # Only the frames a release's visual review compares (#1762): the
+      # gtk-shell artifact is too large to hand to a reviewer.
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        timeout-minutes: 5
+        with:
+          name: visual-review-gtk-shell
+          path: |
+            gtk-shell-artifacts/assertions.txt
+            gtk-shell-artifacts/03-quick-settings.png
+            gtk-shell-artifacts/shards/*/03-quick-settings.png
+            gtk-shell-artifacts/08-tile-preview.png
+            gtk-shell-artifacts/shards/*/08-tile-preview.png
+            gtk-shell-artifacts/08b-switcher.png
+            gtk-shell-artifacts/shards/*/08b-switcher.png
+            gtk-shell-artifacts/08d-window-switcher-all-workspaces.png
+            gtk-shell-artifacts/shards/*/08d-window-switcher-all-workspaces.png
+            gtk-shell-artifacts/09-overview-shell.png
+            gtk-shell-artifacts/shards/*/09-overview-shell.png
+            gtk-shell-artifacts/10-search.png
+            gtk-shell-artifacts/shards/*/10-search.png
+            gtk-shell-artifacts/12-banner.png
+            gtk-shell-artifacts/shards/*/12-banner.png
+            gtk-shell-artifacts/23b-lock-background.png
+            gtk-shell-artifacts/shards/*/23b-lock-background.png
+            gtk-shell-artifacts/24-unlock-prompt.png
+            gtk-shell-artifacts/shards/*/24-unlock-prompt.png
+            gtk-shell-artifacts/24f-workspace-popup.png
+            gtk-shell-artifacts/shards/*/24f-workspace-popup.png
+          if-no-files-found: warn
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Shard 1's binaries and the admitted GTK test executable, detached
       # from the evidence as the single job did.
       - uses: actions/download-artifact@v8.0.2
