@@ -14,6 +14,8 @@ use adw::shell;
 use rune::edit::{Key, KeyEvent};
 use rune::*;
 
+use crate::input::Request;
+use crate::keyboard;
 use crate::mount_rules::BAD_PIM;
 use crate::secret::Entry;
 use crate::session::{Answer, Cmd, Cmds, FieldKind, Needs, Prompt, PromptField, Session};
@@ -121,6 +123,15 @@ impl PromptUi {
         }
     }
 
+    /// How much of the screen the on-screen keyboard takes. The lock screen has one of its own.
+    fn keys(&self) -> f32 {
+        let s = &self.session;
+        match !s.locked && s.input.keyboard.visible {
+            true => keyboard::height(s.screen),
+            false => 0.0,
+        }
+    }
+
     /// There is nothing to type here with the last option checked.
     fn elsewhere(&self) -> Option<&(String, Option<String>)> {
         let last = self.options.last() == Some(&true);
@@ -200,6 +211,12 @@ fn field<S: AsMut<PromptUi> + 'static>(p: &PromptUi, i: usize, f: &PromptField) 
         .grow(1.0)
         .color(shell::tint(0.98))
         .disabled(!p.prompt.open || f.fixed || p.elsewhere().is_some())
+        // It brings the on-screen keyboard back, and is pressed as ever.
+        .on_input_press(|s: &mut S, _, _| {
+            let p = s.as_mut();
+            p.cmds.send(Cmd::Input(Request::ShowKeyboard));
+            false
+        })
         // The field would only let go of the keys.
         .on_input_key(|s: &mut S, key, _| {
             let close = key.key == Key::Escape;
@@ -343,7 +360,7 @@ pub fn dialog<S: AsMut<PromptUi> + 'static>(p: &PromptUi, (w, h): (f32, f32)) ->
     let card = card
         .child(shell::modal_buttons(buttons))
         .modal(false, refuse);
-    crate::dialogs::over((w, h), shell::modal_shade(w, h), card)
+    crate::dialogs::over_keys((w, h), p.keys(), shell::modal_shade(w, h), card)
 }
 
 /// Escape says no, wherever the keys are.

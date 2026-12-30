@@ -565,11 +565,14 @@ fn layer_order(layer: Layer) -> u8 {
 /// not the date menu or quick settings hanging off the bar, were drawn
 /// on top. Popups draw with their parent ([`layer_layout`]'s callers),
 /// so raising the bar raises its menus too.
+/// The on-screen keyboard goes over the dialogs of its layer, as GNOME's
+/// `keyboardBox` over its modal dialogs: a password question that opens
+/// while the keyboard is up would hide it.
 fn stack_rank(layer: Layer, namespace: &str, has_menu: bool) -> (u8, u8) {
     let within = match namespace {
         _ if is_top_bar_namespace(namespace) => 3,
         _ if has_menu => 2,
-        tuna_shell_control::DASH_NAMESPACE => 1,
+        tuna_shell_control::DASH_NAMESPACE | tuna_shell_control::OSK_NAMESPACE => 1,
         _ => 0,
     };
     (layer_order(layer), within)
@@ -1264,6 +1267,14 @@ mod tests {
                 stack_rank(Layer::Top, bar, false) < stack_rank(Layer::Overlay, "other", false)
             );
         }
+    }
+
+    #[test]
+    fn the_on_screen_keyboard_stacks_above_a_dialog_that_opens_later() {
+        let rank = |namespace| stack_rank(Layer::Overlay, namespace, false);
+        let keyboard = rank(tuna_shell_control::OSK_NAMESPACE);
+        assert!(keyboard > rank(tuna_shell_control::POLKIT_NAMESPACE));
+        assert!(keyboard > rank(tuna_shell_control::END_SESSION_NAMESPACE));
     }
 
     #[test]

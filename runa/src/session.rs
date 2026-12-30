@@ -798,6 +798,13 @@ pub enum Needs {
     },
 }
 
+impl Prompt {
+    /// There is something to type.
+    pub fn types(&self) -> bool {
+        self.fields.iter().any(|f| !f.fixed)
+    }
+}
+
 impl PromptField {
     pub fn takes(&self, text: &str) -> bool {
         match &self.needs {
