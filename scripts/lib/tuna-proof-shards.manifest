@@ -106,6 +106,7 @@ gtk-shell	assertions.txt	G-EXTENSIONS-CRASH-GUARD
 gtk-shell	assertions.txt	G-FOCUS-AUTORAISE
 gtk-shell	assertions.txt	G-FOCUS-MODIFIER
 gtk-shell	assertions.txt	G-FOCUS-MOUSE
+gtk-shell	assertions.txt	G-FOCUS-NEW-WINDOWS
 gtk-shell	assertions.txt	G-FOCUS-RAISE-ON-CLICK
 gtk-shell	assertions.txt	G-FOCUS-RING
 gtk-shell	assertions.txt	G-FOCUS-RING-TIMEOUT
@@ -1137,6 +1138,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-EXT-RESTORE
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-AUTORAISE
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-MODIFIER
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-MOUSE
+tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-NEW-WINDOWS
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-RAISE-ON-CLICK
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-RING-TIMEOUT
