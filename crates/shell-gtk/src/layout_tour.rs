@@ -158,10 +158,10 @@ pub fn event(name: &str, body: &FeatureBody) -> Option<Reported> {
     }
 }
 
-/// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. The
-/// shortcuts overlay lists GNOME's, which differ: in scroll mode three
-/// fingers move the strip and switch workspaces up and down. "Up" is with
-/// natural scrolling, the touchpad's default, as it is in the overlay.
+/// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. They
+/// differ from GNOME's: in scroll mode three fingers move the strip and switch
+/// workspaces up and down. "Up" is with natural scrolling, the touchpad's
+/// default. The shortcuts overlay lists them too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Swipes {
     /// The fingers that slide the view sideways, if any do.
@@ -201,6 +201,18 @@ impl Swipes {
             workspace: fingers("workspace-swipe-fingers"),
             gnome_mapping: false,
         }
+    }
+
+    /// The fingers of each swipe the shortcuts overlay lists in scroll mode,
+    /// as ADR 0016 gives them: `[overview, workspaces sideways, view sideways,
+    /// workspaces up and down]`.
+    pub fn fingers(self) -> [Option<u32>; 4] {
+        [
+            Some(gnome_fingers(self.workspace)),
+            Some(gnome_fingers(self.strip)),
+            self.strip,
+            self.workspace,
+        ]
     }
 
     /// The swipe that makes `event` happen, if one does. A swipe scroll mode
