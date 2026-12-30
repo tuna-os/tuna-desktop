@@ -844,6 +844,8 @@
 #   G-FOCUS-RAISE-ON-CLICK raise-on-click false focuses without raising
 #   G-FOCUS-MODIFIER mouse-button-modifier <Alt> moves windows, Super no
 #                  longer does; resize-with-right-button swaps resize/menu
+#   G-FOCUS-NEW-WINDOWS focus-new-windows strict maps an unrelated window
+#                  unfocused beneath the focus window; smart focuses it
 #   G-SIZE-CHANGE-ANIM maximize, unmaximize, half-tiling and a client's
 #                  fullscreen ease 250 ms from the old frame (#496), never
 #                  stretching new content; fade-only under Reduced Motion,
@@ -1212,6 +1214,8 @@
 #   G-SCROLL-FLOAT   Super+Ctrl+V and the window menu move a window between
 #                    the strip and the floating layer above it, as does a
 #                    right click during a Super+drag (#1668)
+#   G-SCROLL-FLOAT-HIDE keys bound live hide the floating windows, which
+#                    take no focus then, and bring them back (#2012)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
 #                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
 #                    column, Super+Ctrl+C centers the whole columns,

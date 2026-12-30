@@ -16,9 +16,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gtk4::gio;
-use gtk4::glib;
-use gtk4::prelude::*;
+use gio::prelude::*;
 use tuna_shell_control::screenshot_ui::{
     COMPOSITOR_NAME, INTERACTIVE_SCREENSHOT, INTERFACE, PATH, PICK_COLOR,
 };

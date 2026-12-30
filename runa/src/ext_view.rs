@@ -581,9 +581,10 @@ fn switch(on: bool, accent: Option<Color>) -> El {
     let knob = el().size(14.0, 14.0).radius(7.0).fill(Color::WHITE);
     let track = row_of().size(30.0, 18.0).padding(2.0).radius(9.0);
     let track = track.fill(fill).a11y_hidden();
+    let shape = shell::switch_shape(on, 12.0);
     match on {
-        true => track.justify_end().child(knob),
-        false => track.child(knob),
+        true => track.child(shape).child(knob),
+        false => track.child(knob).child(shape),
     }
 }
 

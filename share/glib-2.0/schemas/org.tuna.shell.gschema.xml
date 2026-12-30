@@ -1418,6 +1418,24 @@
         fullscreen or tiled to an edge.
       </description>
     </key>
+    <key name="toggle-floating-layer" type="as">
+      <default>[]</default>
+      <summary>Hide or show the floating windows</summary>
+      <description>
+        Hide every floating window of scroll mode's floating layer on the
+        current workspace, or show them again where they were. Unbound by
+        default; does nothing outside scroll mode.
+      </description>
+    </key>
+    <key name="toggle-recent-floating-window" type="as">
+      <default>[]</default>
+      <summary>Hide or recall a floating window</summary>
+      <description>
+        Hide the focused window of scroll mode's floating layer, or bring
+        back and focus the floating window used last. Unbound by default;
+        does nothing outside scroll mode.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->

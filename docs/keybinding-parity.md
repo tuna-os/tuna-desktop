@@ -96,7 +96,8 @@ them back: on himachal (Utah → Ohio) Tiling Shell had left `maximize`,
 the originals in `/org/gnome/shell/extensions/tilingshell/overridden-settings`.
 
 At session start, before grabbing anything, the shell restores them once
-(`crates/shell-gtk/src/extension_restore.rs`):
+(`crates/shell-gtk/src/extension_restore.rs`, which Runa Tuna runs too, checked by
+`runa/requests`):
 
 - Sources: Tiling Shell's `overridden-settings` (`{schema: {key:
   "gvariant"}}`); PaperWM's `restore-keybinds` (`{key: {bind, schema_id}}`)

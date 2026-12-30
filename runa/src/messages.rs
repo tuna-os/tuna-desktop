@@ -57,7 +57,11 @@ pub fn notice(
         (None, None) => None,
     };
     let actions = n.actions();
-    let replies = |id: &str| id == INLINE_REPLY && n.gtk().is_none();
+    let replies = |id: &str| match n.gtk() {
+        Some(gtk) => gtk.takes_reply(id),
+        None => id == INLINE_REPLY,
+    };
+    // One field is all a banner has: buttons for more replies are left out.
     let reply = actions.iter().find(|a| replies(&a.id));
     let others = actions
         .iter()
@@ -81,8 +85,8 @@ pub fn notice(
         actions: shown,
         has_default: actions.iter().any(|a| a.id == "default"),
         reply: reply.map(|a| match a.label.as_str() {
-            "" => "Reply".to_owned(),
-            label => label.to_owned(),
+            "" => (a.id.clone(), "Reply".to_owned()),
+            label => (a.id.clone(), label.to_owned()),
         }),
         expanded: center.banner_opens_expanded(n.id),
     }
@@ -231,7 +235,7 @@ pub fn watch_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tuna_shell_host::notifications::{Incoming, NotificationAction};
+    use tuna_shell_host::notifications::{GtkButton, GtkOrigin, Incoming, NotificationAction};
 
     fn arrive(center: &mut NotificationCenter, title: &str, urgency: Urgency) -> u64 {
         let action = |id: &str, label: &str| NotificationAction {
@@ -325,10 +329,48 @@ mod tests {
         assert_eq!((n.app.as_str(), n.source.as_str()), ("chat", "chat"));
         assert_eq!(n.body.text, "a bold word");
         assert_eq!(n.actions, [("mute".to_owned(), "Mute".to_owned())]);
-        assert_eq!(n.reply.as_deref(), Some("Answer"));
+        assert_eq!(n.reply, Some((INLINE_REPLY.into(), "Answer".into())));
         assert!(n.has_default && n.expanded);
         // What it says stays out of logs.
         assert!(!format!("{n:?}").contains("Ada"));
+    }
+
+    #[test]
+    fn a_gtk_button_for_a_reply_is_answered_in_place() {
+        let sent = |buttons: &[(&str, bool)]| {
+            let actions = buttons.iter().enumerate();
+            let actions = actions.map(|(at, (label, _))| NotificationAction {
+                id: format!("button-{at}"),
+                label: (*label).into(),
+            });
+            let origins = buttons.iter().map(|(_, reply)| GtkButton {
+                action: "app.reply".into(),
+                reply: *reply,
+                ..Default::default()
+            });
+            let mut center = NotificationCenter::new();
+            center.deliver(Incoming {
+                title: "Ada".into(),
+                actions: actions.collect(),
+                gtk: Some(GtkOrigin {
+                    app_id: "org.example.Chat".into(),
+                    id: "room-7:1".into(),
+                    buttons: origins.collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            notice(&center.history()[0], &center, &Rc::default(), |_| false)
+        };
+        let n = sent(&[("Mute", false), ("Answer", true), ("Again", true)]);
+        assert_eq!(n.reply, Some(("button-1".into(), "Answer".into())));
+        // Pressed as plain ones, they would tell the app of a reply without its text.
+        let mute = [("button-0".to_owned(), "Mute".to_owned())];
+        assert_eq!((&n.actions[..], &n.listed[..]), (&mute[..], &mute[..]));
+        // It may come without a name.
+        let n = sent(&[("", true)]);
+        assert_eq!(n.reply, Some(("button-0".into(), "Reply".into())));
+        assert_eq!(sent(&[("Reply", false)]).reply, None);
     }
 
     #[test]

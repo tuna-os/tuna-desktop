@@ -460,7 +460,7 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let words = switcher.chosen.map_or("", |id| title(s, id));
     let words = shell::switcher_title(words, at.view());
     let content = col().gap(12.0).child(row).child(words);
-    card(p, shell::window_switcher, at, shell::fading_out, content)
+    card(p, shell::switcher, at, shell::fading_out, content)
 }
 
 fn app_icon(s: &Session, window: u64) -> Option<&Pixels> {

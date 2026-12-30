@@ -138,6 +138,18 @@ agent click 640,85 >/dev/null
 check "a click goes to it" in_front org.tuna.Ready
 check "and takes the notification away" hides "“Long Task” is ready"
 
+# As xdg-desktop-portal-gnome passes on a chat app's message.
+agent run "$python" "$root/scripts/lib/tuna-gtk-notify-portal51.py" add-reply \
+    org.tuna.Ready chat-1 "Grace writes" "$dir/replies" >/dev/null 2>&1 &
+children+=($!)
+check "an app's message can be answered" shows 'button "Reply"'
+agent click button:Reply >/dev/null
+check "in a field" shows 'button "Send"'
+! grep -q '"action"' "$dir/replies" || fail "the app heard of an answer before there was one"
+agent type "on my way" >/dev/null; agent key Return >/dev/null
+check "the app gets the text" grep -q '"action": "reply", "parameter": \["thread-7", .*"on my way"\]' "$dir/replies"
+check "and the banner goes" hides 'button "Send"'
+
 notify() {
     agent run gdbus call --session --dest org.freedesktop.Notifications \
         --object-path /org/freedesktop/Notifications \

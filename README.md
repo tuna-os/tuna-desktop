@@ -3,8 +3,8 @@
 Tuna Desktop is a slop reimplementation of GNOME Shell for
 [TunaOS](https://github.com/tuna-os/tunaOS): the shell only, not the apps.
 A Rust compositor built on
-[Smithay](https://github.com/Smithay/smithay) supervises a GTK4/libadwaita
-shell: overview, app grid and search, quick settings, notifications,
+[Smithay](https://github.com/Smithay/smithay) supervises its
+shell, [drawn with Rune](docs/adr/0027-rune-shell.md): overview, app grid and search, quick settings, notifications,
 calendar, lock screen, portals and accessibility. Apps are stock GNOME/GTK
 apps run unchanged; Tuna does not reimplement them. The goal is to do
 everything GNOME 51's shell does and respond faster at the same CPU and memory
@@ -33,10 +33,9 @@ Frames from the TunaOS Marlin image booted in a CI virtual machine. The
 and the [walkthrough](docs/walkthrough.md) show every feature as it looks
 today.
 
-The GTK4/libadwaita shell is deprecated: it is still what starts by default,
-but it takes fixes only. New shell features go to its replacement,
-[Runa](runa/README.md), which is opt-in and experimental until the switch
-([ADR 0027](docs/adr/0027-rune-shell.md)).
+The shell that starts by default is [Runa](runa/README.md). The GTK4/libadwaita
+shell is deprecated: it starts where Runa can't draw, and takes fixes only. New
+shell features go to Runa ([ADR 0027](docs/adr/0027-rune-shell.md)).
 
 ## How it compares with GNOME Shell
 

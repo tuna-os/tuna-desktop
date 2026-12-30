@@ -111,7 +111,7 @@ impl WindowManager {
         let Some(window) = self.windows.get(&id) else {
             return true;
         };
-        if !on_active(id) || self.hidden_by_minimize().contains(&id) {
+        if !on_active(id) || self.hidden_windows().contains(&id) {
             return true;
         }
         let Some(shown) = self.shown_in(id, window.geometry) else {

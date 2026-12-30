@@ -201,6 +201,10 @@ struct ManagedWindow {
     /// mode's floating layer (#1668). Kept in GNOME mode, for the next
     /// scroll mode; the layout is then any of GNOME's.
     strip_floating: bool,
+    /// Put out of sight with the floating layer (#2012): not minimized, it
+    /// keeps its place for when it is shown again. Counts only while the
+    /// window floats over the strip.
+    float_hidden: bool,
     /// Always on Top: stacked above every window without it.
     above: bool,
     /// Always on Visible Workspace: shown on every workspace.
@@ -279,6 +283,8 @@ struct Opening {
     /// between them is final.
     output_before: Option<String>,
     output_opened: Option<String>,
+    /// Its session put it back in its place.
+    restored: bool,
 }
 
 /// The strip as it was before a window opened in it as a column. When that
@@ -1458,6 +1464,10 @@ pub struct WindowManager {
     edge_visit: Option<edge_preview::EdgeVisit>,
     /// `org.tuna.shell.strip edge-preview-*`.
     edge_previews: EdgePreviewSettings,
+    /// Windows denied focus as they mapped (`focus-new-windows` strict)
+    /// that wait for their first size to be placed and stacked against the
+    /// focus window ([`Self::settle_denied_focus`]).
+    denied_focus: HashSet<u64>,
     cascade: i32,
     keyboard: Option<KeyboardHandle<State>>,
     pointer: Option<PointerHandle<State>>,
@@ -2287,6 +2297,7 @@ impl WindowManager {
             edge_hover: None,
             edge_visit: None,
             edge_previews: EdgePreviewSettings::default(),
+            denied_focus: HashSet::new(),
             cascade: 0,
             keyboard,
             pointer,
@@ -2700,6 +2711,7 @@ impl WindowManager {
         check("stacking", self.stacking.contains(&id));
         check("focus_history", self.focus_history.contains(&id));
         check("strip_preview", self.strip_preview.contains(&id));
+        check("denied_focus", self.denied_focus.contains(&id));
         check(
             "focus_awaits_surface",
             self.focus_awaits_surface == Some(id),
@@ -2904,6 +2916,8 @@ impl WindowManager {
                 window.preferred_output = home;
             }
             window.strip_floating = floating;
+            // A window that newly floats, or is tiled, is in sight.
+            window.float_hidden = false;
         }
     }
 
@@ -3043,6 +3057,97 @@ impl WindowManager {
         self.finish_layer_change(state, id);
     }
 
+    /// PaperWM's scratch layer on the floating layer (#2012): hide and
+    /// recall the floating windows of the active workspace. False outside
+    /// scroll mode, in the overview and with no floating window there.
+    pub fn floating_layer(
+        &mut self,
+        state: &mut State,
+        toggle: tuna_shell_control::features::floating_layer::FloatingLayer,
+    ) -> bool {
+        use tuna_shell_control::features::floating_layer::FloatingLayer;
+        if self.mode != SessionMode::Scroll || self.overview_open {
+            return false;
+        }
+        // Most recently focused first. A dialog counts for its parent's
+        // window; scratch overlays always stay in sight.
+        let mut seen = HashSet::new();
+        let floating: Vec<u64> = self
+            .focus_history
+            .iter()
+            .chain(self.stacking.iter().rev())
+            .map(|id| self.strip_anchor(*id))
+            .filter(|id| {
+                seen.insert(*id)
+                    && self.strip_floated(*id) == Some(true)
+                    && !self.is_scratch_overlay(*id)
+                    && self.on_active_workspace(*id)
+                    && !self.is_minimized(*id)
+            })
+            .collect();
+        let Some(&recent) = floating.first() else {
+            return false;
+        };
+        // The one of its family used last takes the focus back.
+        let unminimized = self.hidden_by_minimize();
+        let last = self
+            .focus_history
+            .iter()
+            .copied()
+            .find(|id| !unminimized.contains(id) && self.strip_anchor(*id) == recent)
+            .unwrap_or(recent);
+        let hidden = self.hidden_windows();
+        let focused = self.model.focused();
+        let hide = match toggle {
+            FloatingLayer::ToggleLayer => floating.iter().any(|id| !hidden.contains(id)),
+            FloatingLayer::ToggleRecent => {
+                focused.is_some_and(|id| floating.contains(&self.strip_anchor(id)))
+            }
+        };
+        let targets = match (toggle, focused) {
+            (FloatingLayer::ToggleLayer, _) => floating,
+            (FloatingLayer::ToggleRecent, Some(id)) if hide => vec![self.strip_anchor(id)],
+            (FloatingLayer::ToggleRecent, _) => vec![recent],
+        };
+        // The strip that takes the focus over, read while its window has it.
+        let strip = focused.map_or_else(
+            || self.active_strip_key(),
+            |id| self.strip_key_on(id, self.model.active_workspace()),
+        );
+        for id in &targets {
+            if let Some(window) = self.windows.get_mut(id) {
+                window.float_hidden = hide;
+            }
+        }
+        self.pointer_scene_dirty.set(true);
+        if hide {
+            let hidden = self.hidden_windows();
+            self.cancel_strip_pointer(state);
+            if self.grab_window().is_some_and(|id| hidden.contains(&id)) {
+                self.grab = None;
+                self.touch_grab = None;
+                self.grab_raise = None;
+                self.move_edges = None;
+                self.move_snapping = false;
+            }
+            if focused.is_some_and(|id| hidden.contains(&id)) {
+                let next = self.strip_last_focused(&strip);
+                self.apply_focus(state, next);
+            }
+        } else if toggle == FloatingLayer::ToggleRecent {
+            self.raise_family(recent);
+            self.focus(state, Some(last));
+        } else if focused.is_none() {
+            self.apply_focus_raise(state, Some(last), false);
+        }
+        // Greppable end-to-end signal for the CI proof.
+        eprintln!(
+            "tuna-compositor: floating windows {targets:?} {}",
+            if hide { "hidden" } else { "shown" }
+        );
+        true
+    }
+
     /// niri's `switch-focus-between-floating-and-tiling`: focus the window
     /// focused last in the other layer. False when that has none.
     fn switch_strip_layer(&mut self, state: &mut State) -> bool {
@@ -3051,7 +3156,7 @@ impl WindowManager {
             .is_some_and(|id| self.floats_over_strip(id));
         // In scroll mode, on the focused output only.
         let output = self.active_strip_output();
-        let hidden = self.hidden_by_minimize();
+        let hidden = self.hidden_windows();
         let target = self
             .focus_history
             .iter()
@@ -3253,10 +3358,26 @@ impl WindowManager {
     /// Logical hiding follows every transient ancestor, while own minimize
     /// flags remain independent for restore and lifecycle transitions.
     pub fn hidden_by_minimize(&self) -> HashSet<u64> {
+        self.with_dialogs(|_, window| window.minimized)
+    }
+
+    /// The windows out of sight on their workspace: minimized or hidden
+    /// with the floating layer, each with its dialogs.
+    pub fn hidden_windows(&self) -> HashSet<u64> {
+        let mut hidden = self
+            .with_dialogs(|id, window| window.float_hidden && self.strip_floated(id) == Some(true));
+        // A scratch overlay stays in sight, whatever its parent does.
+        hidden.retain(|id| !self.is_scratch_overlay(*id));
+        hidden.extend(self.hidden_by_minimize());
+        hidden
+    }
+
+    /// The windows `flag` holds for, and their dialogs.
+    fn with_dialogs(&self, flag: impl Fn(u64, &ManagedWindow) -> bool) -> HashSet<u64> {
         let flags = self
             .windows
             .iter()
-            .filter_map(|(id, w)| w.minimized.then_some(*id))
+            .filter_map(|(id, w)| flag(*id, w).then_some(*id))
             .collect();
         crate::transient_family::inherit_flags(
             &self.transient_parents(),
@@ -3270,12 +3391,14 @@ impl WindowManager {
         for id in crate::transient_family::ancestors(requested, &parents) {
             if let Some(window) = self.windows.get_mut(&id) {
                 window.minimized = false;
+                window.float_hidden = false;
             }
         }
         let target = self.modal_target(requested);
         for id in crate::transient_family::ancestors(target, &parents) {
             if let Some(window) = self.windows.get_mut(&id) {
                 window.minimized = false;
+                window.float_hidden = false;
             }
         }
         self.sync_x11_iconic();
@@ -3737,7 +3860,7 @@ impl WindowManager {
     }
 
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
-        let mut hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_windows();
         hidden.extend(self.hidden_by_tabs());
         hidden.extend(self.mosaic_hidden_dialogs());
         self.presentation_order()
@@ -4154,7 +4277,7 @@ impl WindowManager {
     /// Visible windows bottom-to-top with their ids and target geometry.
     fn visible_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let active = self.model.active_workspace();
-        let mut hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_windows();
         hidden.extend(self.hidden_by_tabs());
         self.presentation_order()
             .into_iter()
@@ -4498,7 +4621,7 @@ impl WindowManager {
         // refocuses the new topmost here, converging seat focus and
         // Activated states on the next tick.
         let active = self.model.active_workspace();
-        let hidden = self.hidden_by_minimize();
+        let hidden = self.hidden_windows();
         let stranded = self.model.focused().is_some_and(|id| {
             hidden.contains(&id)
                 || (!self.on_all_workspaces(id)
@@ -4778,6 +4901,7 @@ impl WindowManager {
                 minimized: false,
                 windowed_fullscreen: false,
                 strip_floating: false,
+                float_hidden: false,
                 above: false,
                 sticky: false,
                 scratch_overlay: false,
@@ -4975,8 +5099,12 @@ impl WindowManager {
                 .model
                 .window(id)
                 .is_some_and(|entry| entry.workspace != self.model.active_workspace());
-        if elsewhere || self.hidden_by_minimize().contains(&id) {
+        if elsewhere || self.hidden_windows().contains(&id) {
             self.configure(id, false);
+            return;
+        }
+        if !self.new_window_takes_focus(id) {
+            self.deny_focus_on_map(state, id);
             return;
         }
         self.configure(id, true);
@@ -5229,6 +5357,165 @@ impl WindowManager {
         self.activate(state, Some(id), self.focus_policy.raise_on_click);
     }
 
+    /// Mutter's `display->focus_window`: the model focus, or while the
+    /// overview parks the keyboard the window it parked from (Mutter keeps
+    /// its focus window while the stage holds the keys). A launcher stands
+    /// where GNOME has its overview, so the window focused before it counts.
+    fn wm_focus_window(&self) -> Option<u64> {
+        let focus = if self.overview_held.is_some() {
+            self.pre_overview_focus
+        } else {
+            self.model.focused()
+        }?;
+        if !self.is_launcher(focus) {
+            return Some(focus);
+        }
+        let hidden = self.hidden_by_minimize();
+        self.focus_history
+            .iter()
+            .copied()
+            .find(|id| self.on_active_workspace(*id) && !hidden.contains(id))
+    }
+
+    /// `window_state_on_map`'s `focus-new-windows` rule for `id`: with
+    /// strict, only a transient of the focus window, at any depth, takes
+    /// focus as it maps. A launcher is shell UI and always does.
+    fn new_window_takes_focus(&self, id: u64) -> bool {
+        let parents = self.transient_parents();
+        let focus = self.wm_focus_window();
+        let transient_of_focus = crate::transient_family::ancestors(id, &parents)
+            .into_iter()
+            .skip(1)
+            .any(|ancestor| Some(ancestor) == focus);
+        self.focus_policy.new_window_takes_focus(transient_of_focus)
+            || self.is_launcher_family(id, &parents)
+    }
+
+    /// `meta_window_show` for a window denied focus on map: it is shown
+    /// inactive. The rest waits for its first size when the client still
+    /// chooses one ([`Self::place_committed`]).
+    fn deny_focus_on_map(&mut self, state: &mut State, id: u64) {
+        self.configure(id, false);
+        if self.windows.get(&id).is_some_and(|w| w.unplaced) {
+            self.denied_focus.insert(id);
+        } else {
+            let restored = self.opening.get(&id).is_some_and(|o| o.restored);
+            self.settle_denied_focus(state, id, !restored);
+        }
+    }
+
+    /// `meta_window_show`'s `needs_stacking_adjustment`, against the window
+    /// that has focus now: next after it in MRU order, out of its way where
+    /// possible (`place`: automatic placement chose the position, not a
+    /// session or the user), then on the floating desktop just below it when
+    /// they overlap or click focus raises on click. An overlapped window
+    /// demands attention. The strip keeps its column order, and the mosaic
+    /// lays its windows out side by side itself.
+    fn settle_denied_focus(&mut self, state: &mut State, id: u64, place: bool) {
+        if !self.on_active_workspace(id) || self.hidden_by_minimize().contains(&id) {
+            return;
+        }
+        let Some(focus) = self.wm_focus_window().filter(|focus| *focus != id) else {
+            return;
+        };
+        if self.new_window_takes_focus(id) {
+            // Its parent was named, or took focus, after it mapped.
+            self.focus_opened(state, id);
+            return;
+        }
+        // ensure_mru_position_after: Alt+Tab reaches it next.
+        self.focus_history.retain(|other| *other != id);
+        if let Some(at) = self.focus_history.iter().position(|other| *other == focus) {
+            self.focus_history.insert(at + 1, id);
+        }
+        let mosaic = self.mosaic_enabled() && self.mode == SessionMode::Gnome;
+        if place && !mosaic {
+            self.avoid_focus_window(state, id, focus);
+        }
+        let (Some(rect), Some(avoid)) = (self.geometry(id), self.geometry(focus)) else {
+            return;
+        };
+        let overlaps = !mosaic && rect.overlaps(avoid);
+        if self.mode == SessionMode::Gnome
+            && self.focus_policy.denied_window_stacks_below_focus(overlaps)
+        {
+            self.stack_just_below(id, focus);
+        }
+        if overlaps {
+            self.set_demands_attention(id);
+        }
+    }
+
+    /// place.c's `META_PLACE_FLAG_DENIED_FOCUS_AND_NOT_TRANSIENT`: a
+    /// floating window that overlaps the focus window moves to a first fit
+    /// against that window alone, else to the side of it with the most
+    /// room (`find_most_freespace`), else to the work area's corner.
+    /// Transients stay centred on their parent.
+    fn avoid_focus_window(&mut self, state: &State, id: u64, focus: u64) {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        if window.layout != WindowLayout::Floating || self.transient_parent(id).is_some() {
+            return;
+        }
+        let rect = window.geometry;
+        let Some(avoid) = self.geometry(focus) else {
+            return;
+        };
+        if !rect.overlaps(avoid) {
+            return;
+        }
+        let output_at = |loc: Point<i32, Logical>| {
+            state
+                .outputs
+                .iter()
+                .find(|entry| Rectangle::new(entry.loc.into(), entry.size).contains(loc))
+                .map(|entry| Rectangle::new(entry.loc.into(), entry.size))
+        };
+        let work = Self::placement_work_area(state, output_at(rect.loc));
+        if work.size.w <= 0 || work.size.h <= 0 {
+            return;
+        }
+        let loc = first_fit(rect.size, &[avoid], work, self.right_to_left)
+            .or_else(|| {
+                let work = Self::placement_work_area(state, output_at(avoid.loc));
+                let loc = most_freespace(rect, avoid, work)?;
+                // constrain_fully_onscreen: level with the focus window, it
+                // may reach past the far edge.
+                let end = work.loc + work.size - rect.size;
+                let x = loc.x.min(end.x).max(work.loc.x);
+                let y = loc.y.min(end.y).max(work.loc.y);
+                Some((x, y).into())
+            })
+            .unwrap_or(work.loc);
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.geometry.loc = loc;
+        }
+        self.pointer_scene_dirty.set(true);
+    }
+
+    /// `meta_window_stack_just_below`: `id` directly beneath `below` when
+    /// it is above it, though never below its own parent; Always on Top
+    /// windows keep their partition.
+    fn stack_just_below(&mut self, id: u64, below: u64) {
+        let (Some(from), Some(at)) = (
+            self.stacking.iter().position(|other| *other == id),
+            self.stacking.iter().position(|other| *other == below),
+        ) else {
+            return;
+        };
+        if from < at {
+            return;
+        }
+        let parent = self
+            .transient_parent(id)
+            .and_then(|parent| self.stacking.iter().position(|other| *other == parent));
+        let at = parent.map_or(at, |parent| at.max(parent + 1));
+        self.stacking.remove(from);
+        self.stacking.insert(at.min(from), id);
+        self.keep_above_on_top();
+    }
+
     /// Where a new floating window goes. With a real output this follows
     /// mutter's automatic placement (`meta_window_place`): with
     /// `center-new-windows` (GNOME's default) the first window on an
@@ -5442,6 +5729,7 @@ impl WindowManager {
                     })
                 };
                 let centered = self.center_new_windows;
+                let mut automatic = true;
                 // A window shown during its toplevel drag goes under the
                 // pointer (calc_origin_for_dragged_window).
                 let geometry = if launcher {
@@ -5457,7 +5745,10 @@ impl WindowManager {
                     }
                 } else {
                     match self.place_toplevel_dragged(state, id) {
-                        Some(loc) => Rectangle::new(loc, size),
+                        Some(loc) => {
+                            automatic = false;
+                            Rectangle::new(loc, size)
+                        }
                         None => self.placement_on(state, Some(size), target, centered),
                     }
                 };
@@ -5467,6 +5758,7 @@ impl WindowManager {
                     .get_mut(&id)
                     .and_then(|window| window.float_drop.take())
                     .map(|drop| drop.at(size));
+                automatic &= dropped.is_none();
                 let geometry = dropped.unwrap_or(geometry);
                 let work = Self::placement_work_area(state, target);
                 let maximize = dropped.is_none() && self.auto_maximizes(id, size, work);
@@ -5483,6 +5775,9 @@ impl WindowManager {
                 if maximize {
                     self.auto_maximize_now(state, id, size, work);
                 }
+                if self.denied_focus.remove(&id) {
+                    self.settle_denied_focus(state, id, automatic);
+                }
                 let focused = self.model.focused() == Some(id);
                 self.configure(id, focused);
                 self.start_placed_toplevel_drag(state, id);
@@ -5491,6 +5786,18 @@ impl WindowManager {
                 window.awaits_own_size = false;
                 self.start_placed_toplevel_drag(state, id);
             }
+        }
+        // Placed by something else since they mapped: a session restore, or
+        // a layout they got before their first size.
+        let placed: Vec<u64> = self
+            .denied_focus
+            .iter()
+            .copied()
+            .filter(|id| self.windows.get(id).is_none_or(|w| !w.unplaced))
+            .collect();
+        for id in placed {
+            self.denied_focus.remove(&id);
+            self.settle_denied_focus(state, id, false);
         }
     }
 
@@ -5752,6 +6059,9 @@ impl WindowManager {
         if let (Some(rect), Some(window)) = (floating, self.windows.get_mut(&id)) {
             window.geometry = rect;
             window.unplaced = false;
+            if let Some(opening) = self.opening.get_mut(&id) {
+                opening.restored = true;
+            }
         }
         match saved.state {
             WindowState::None | WindowState::Floating => {}
@@ -5901,6 +6211,7 @@ impl WindowManager {
                 minimized: false,
                 windowed_fullscreen: false,
                 strip_floating: false,
+                float_hidden: false,
                 above: false,
                 sticky: false,
                 scratch_overlay: false,
@@ -6507,6 +6818,7 @@ impl WindowManager {
         self.focus_history.retain(|other| *other != id);
         let was_selected = self.strip_preview.first() == Some(&id);
         self.strip_preview.retain(|other| *other != id);
+        self.denied_focus.remove(&id);
         self.icon_geometries.remove(&id);
         // An unmanaged window drops its auto-raise and pointer-rest check,
         // and stops being the pointer window: the next repick crosses into
@@ -6952,6 +7264,7 @@ impl WindowManager {
             // Activating a hidden window brings it back (GNOME).
             if let Some(window) = self.windows.get_mut(&id) {
                 window.minimized = false;
+                window.float_hidden = false;
             }
             // Floating stacks raise focus to the top; the strip keeps
             // column order independent of focus (niri shape), so focus
@@ -8801,15 +9114,17 @@ impl WindowManager {
         let order = self.presentation_order();
         let hidden = self.mosaic_hidden_dialogs();
         let lifted = self.toplevel_strip_dragged();
+        let unseen = self.hidden_windows();
         let eligible = |id: &u64| {
             !self.toplevel_dragged(*id)
                 && lifted != Some(self.strip_anchor(*id))
                 && !hidden.contains(id)
                 && self.inside_strip_clip(*id, pos)
-                && self.model.window(*id).is_some_and(|entry| {
-                    (entry.workspace == active || self.on_all_workspaces(*id))
-                        && self.windows.get(id).is_some_and(|w| !w.minimized)
-                })
+                && !unseen.contains(id)
+                && self
+                    .model
+                    .window(*id)
+                    .is_some_and(|entry| entry.workspace == active || self.on_all_workspaces(*id))
         };
         order
             .iter()
@@ -9277,8 +9592,9 @@ impl WindowManager {
             return;
         }
         eprintln!(
-            "tuna-compositor: focus policy mode={} auto_raise={} delay_ms={} raise_on_click={} modifier={} resize_with_right_button={} pointer_rest={}",
+            "tuna-compositor: focus policy mode={} new_windows={} auto_raise={} delay_ms={} raise_on_click={} modifier={} resize_with_right_button={} pointer_rest={}",
             policy.mode.as_str(),
+            policy.focus_new_windows.as_str(),
             policy.auto_raise,
             policy.auto_raise_delay.as_millis(),
             policy.raise_on_click,
@@ -11168,6 +11484,7 @@ impl WindowManager {
                 return false;
             }
             window.scratch_overlay = matched;
+            window.float_hidden = false;
             if matched {
                 window.above = true;
                 window.sticky = true;
@@ -11462,7 +11779,7 @@ impl WindowManager {
             return false;
         };
         let shown = self.shown_in(id, geometry);
-        let hidden = self.hidden_by_minimize();
+        let hidden = self.hidden_windows();
         let active = self.model.active_workspace();
         let position = self.stacking.iter().position(|w| *w == id);
         let obscured = position.is_some_and(|at| {
@@ -13498,7 +13815,7 @@ impl WindowManager {
     /// passing over minimized ones.
     fn strip_last_focused(&self, key: &StripKey) -> Option<u64> {
         let columns = self.strip_columns_on(key);
-        let hidden = self.hidden_by_minimize();
+        let hidden = self.hidden_windows();
         let last = columns.iter().rev();
         // A dialog counts for its parent's column, and stays itself.
         self.strip_recent()
@@ -14699,7 +15016,7 @@ impl WindowManager {
             return marks;
         }
         let active = self.model.active_workspace();
-        let hidden = self.hidden_by_minimize();
+        let hidden = self.hidden_windows();
         for &workspace in self.model.workspaces() {
             if workspace == active {
                 continue;
@@ -16784,6 +17101,9 @@ impl WindowManager {
             self.center_scroll_dialogs(state);
             self.strip_hints = self.current_strip_hints();
         } else {
+            for window in self.windows.values_mut() {
+                window.float_hidden = false;
+            }
             let ids: Vec<u64> = self.windows.keys().copied().collect();
             for id in ids {
                 if self.window_layout(id) == Some(WindowLayout::Strip) {
@@ -17850,7 +18170,7 @@ impl WindowManager {
     /// never restacks the strip, so scroll mode takes the window focused
     /// last instead.
     fn focus_topmost(&mut self, state: &mut State, workspace: u32) {
-        let topmost = self.topmost_on(workspace, &self.hidden_by_minimize());
+        let topmost = self.topmost_on(workspace, &self.hidden_windows());
         // In the overview a workspace switch moves the activated look
         // and the window restored on close; the keys stay with the
         // overview.
@@ -20913,6 +21233,50 @@ fn first_fit(
         .find(|loc| fits(*loc))
 }
 
+/// Mutter's `find_most_freespace` (place.c): `window` beside `avoid` (the
+/// focus window) on the side that shows the most of it within `work`,
+/// left, right, top then bottom winning ties; adjacent when the whole
+/// window fits on that side, else against the work area's far edge.
+/// `None` when no side has room (a maximized focus window).
+fn most_freespace(
+    window: Rectangle<i32, Logical>,
+    avoid: Rectangle<i32, Logical>,
+    work: Rectangle<i32, Logical>,
+) -> Option<Point<i32, Logical>> {
+    let max_width = avoid.size.w.min(window.size.w);
+    let max_height = avoid.size.h.min(window.size.h);
+    let left_space = avoid.loc.x - work.loc.x;
+    let right_space = work.size.w - (avoid.loc.x + avoid.size.w - work.loc.x);
+    let top_space = avoid.loc.y - work.loc.y;
+    let bottom_space = work.size.h - (avoid.loc.y + avoid.size.h - work.loc.y);
+    let sides = [
+        left_space.min(window.size.w) * max_height,
+        right_space.min(window.size.w) * max_height,
+        top_space.min(window.size.h) * max_width,
+        bottom_space.min(window.size.h) * max_width,
+    ];
+    let mut side = 0;
+    for (index, area) in sides.iter().enumerate().skip(1) {
+        if *area > sides[side] {
+            side = index;
+        }
+    }
+    if sides[side] == 0 {
+        return None;
+    }
+    let loc = match side {
+        0 if left_space > window.size.w => (avoid.loc.x - window.size.w, avoid.loc.y),
+        0 => (work.loc.x, avoid.loc.y),
+        1 if right_space > window.size.w => (avoid.loc.x + avoid.size.w, avoid.loc.y),
+        1 => (work.loc.x + work.size.w - window.size.w, avoid.loc.y),
+        2 if top_space > window.size.h => (avoid.loc.x, avoid.loc.y - window.size.h),
+        2 => (avoid.loc.x, work.loc.y),
+        _ if bottom_space > window.size.h => (avoid.loc.x, avoid.loc.y + avoid.size.h),
+        _ => (avoid.loc.x, work.loc.y + work.size.h - window.size.h),
+    };
+    Some(loc.into())
+}
+
 /// Mutter's `find_next_cascade` without centering (place.c): cascade
 /// from the work area's top corner (top-right right-to-left), windows
 /// taken nearest that corner first; each window within 15px of the
@@ -21334,6 +21698,27 @@ mod tests {
         // Off the bottom: a new cascade 50px further in.
         let full: Vec<_> = (0..7).map(|n| rect(50 * n, 32 + 50 * n)).collect();
         assert_eq!(origin_cascade(size, &full, work, false), (50, 32).into());
+    }
+
+    /// A window denied focus that finds no first fit beside the focus
+    /// window: mutter's `find_most_freespace` (place.c, mutter 51.0).
+    #[test]
+    fn denied_focus_placement_takes_the_side_of_the_focus_window_with_most_room() {
+        let work = Rectangle::new((0, 32).into(), (1280, 768).into());
+        let size: Size<i32, Logical> = (640, 420).into();
+        // Centred focus window: the bottom shows the most (233 x 640) but
+        // the window does not fit there whole, so it sits on the bottom edge.
+        let centred = Rectangle::new((319, 147).into(), size);
+        let window = Rectangle::new((319, 147).into(), size);
+        assert_eq!(
+            most_freespace(window, centred, work),
+            Some((319, 380).into())
+        );
+        // A narrow focus window on the left: adjacent on its right.
+        let column = Rectangle::new((0, 32).into(), (300, 768).into());
+        assert_eq!(most_freespace(window, column, work), Some((300, 32).into()));
+        // A maximized focus window leaves no side: placement gives up.
+        assert_eq!(most_freespace(window, work, work), None);
     }
 
     fn key(keycode: u32, pressed: bool) -> ManagerInput {

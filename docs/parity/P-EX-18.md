@@ -24,5 +24,6 @@
 `GetCapabilities` lists `inline-reply` and `NotificationBus::reply` emits the signal once per notification (`crates/shell-host/src/intake.rs`).
 The banner (`crates/shell-gtk/src/notify.rs`) swaps its buttons for a `GtkEntry`, so the active input method types into it, and holds the keyboard and the banner until the reply is sent or Escape collapses it;
 an update of the notification keeps the draft, and locking the session removes the field.
+Runa's banner (`runa/src/banner.rs`) has the same field for both kinds of sender; `runa/notices` types a reply to an `org.gtk.Notifications` button in a headless session and reads the text from `ActionInvoked`.
 For an `org.gtk.Notifications` reply button the text goes last in the parameter array: `ActivateAction` for an `app.` action, `ActionInvoked` (after the platform data) for any other (`crates/shell-host/src/gtk_notifications.rs`).
 The nested proofs type a reply into a banner of each kind and read the signal from the session bus; the second calls `org.gtk.Notifications` directly, so no end-to-end reply from a sandboxed app is proven: no nested proof takes a typed reply through the portal (G-GTK-NOTIFY-PORTAL goes through it for a plain button only), and the Ubuntu proof image uses a stock backend.
