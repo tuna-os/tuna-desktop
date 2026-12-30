@@ -6,6 +6,9 @@ press NAME [THEN]   Does what a click on the control of that name does; THEN: sa
 apps ID      Whether the running shell's own environment knows an app
 lid          As root: a laptop's lid, which "open" and "close" on its input move
 displays TURN SCALE   Turns and rescales the first monitor, as the settings do
+load BYTES   Fills that much memory for good and keeps every processor busy, as big builds do
+watch UID UNLOCKS SECONDS   As root: tells the host the machine's pressure, whether the session is locked, what
+             it has in swap and where it is stuck, twice a second. Ends the load after so many unlocks or seconds
 app FILE [max]   A red app over the whole screen, or under the bar, that writes what is typed into it to FILE
 """
 import sys
@@ -133,5 +136,95 @@ def app(file, size="full"):
     application.run([])
 
 
-commands = {"words": words, "press": press, "apps": apps, "lid": lid, "displays": displays, "app": app}
+def load(size):
+    """Four processes that never stop writing to all of their memory, of which no page compresses, and
+    two more for each processor that only compute."""
+    import hashlib
+    import mmap
+    import os
+    piece, writers = 1 << 20, 4
+    for number in range(writers + 2 * os.cpu_count()):
+        if os.fork():
+            continue
+        if number >= writers:
+            data = os.urandom(piece)
+            while True:
+                hashlib.sha256(data).digest()
+        length = int(size) // writers // piece * piece
+        memory = mmap.mmap(-1, length)
+        for at in range(0, length, piece):
+            memory[at:at + piece] = os.urandom(piece)
+        turn = 0
+        while True:
+            turn = (turn + 1) % 256
+            memory[::mmap.PAGESIZE] = bytes([turn]) * (length // mmap.PAGESIZE)
+    # One that is killed takes the rest with it: the load is whole or gone.
+    os.wait()
+    sys.exit("a part of the load ended")
+
+
+def watch(uid, unlocks, seconds):
+    import ctypes
+    import json
+    import os
+    import time
+    if ctypes.CDLL(None, use_errno=True).mlockall(3):  # all of it, and what comes: it has to go on
+        sys.exit(os.strerror(ctypes.get_errno()))
+    session = {}
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/comm") as comm:
+                name = comm.read().strip()
+        except OSError:
+            continue
+        if name in ("tuna-compositor", "runa-tuna", "gdm"):
+            session[name] = pid
+    end, left, locked = time.monotonic() + float(seconds), int(unlocks), False
+    # Past the guest agent, which is as slow as everything else then.
+    with open("/dev/virtio-ports/org.tuna.perf.0", "w") as out:
+        while time.monotonic() < end:
+            now = {"at": time.time()}
+            for kind in ("memory", "cpu", "io"):
+                with open(f"/proc/pressure/{kind}") as pressure:
+                    now[kind] = int(pressure.readline().rsplit("total=", 1)[1])  # "some", in microseconds
+            with open("/proc/meminfo") as info:
+                memory = {line.split(":")[0]: int(line.split()[1]) for line in info}
+            now.update({key: memory[key] for key in ("MemAvailable", "SwapTotal", "SwapFree")})
+            for name, pid in session.items():
+                try:
+                    with open(f"/proc/{pid}/status") as status:
+                        swapped = next(int(line.split()[1]) for line in status if line.startswith("VmSwap"))
+                    with open(f"/proc/{pid}/stat") as stat:
+                        now[name] = {"swapped_kib": swapped, "major_faults": int(stat.read().rsplit(")", 1)[1].split()[9])}
+                    stuck = []  # what waits in the kernel, and for what
+                    for tid in os.listdir(f"/proc/{pid}/task"):
+                        with open(f"/proc/{pid}/task/{tid}/stat") as stat:
+                            comm, rest = stat.read().split("(", 1)[1].rsplit(")", 1)
+                        if rest.split()[0] == "D":
+                            with open(f"/proc/{pid}/task/{tid}/stack") as stack:
+                                calls = [line.split()[1].split("+")[0] for line in stack]
+                            stuck.append(f"{comm}{'*' if tid == pid else ''}: {'<'.join(calls[:12])}")
+                    now[name]["stuck"] = stuck
+                except (OSError, StopIteration, IndexError) as error:
+                    now[name] = now.get(name) or str(error)  # it is gone
+            try:
+                with open(f"/run/user/{uid}/tuna-vm-state.json") as state:
+                    now["locked"] = json.load(state)["locked"]
+            except (OSError, ValueError):
+                now["locked"] = None  # it is being written
+            if now["locked"] is not None:
+                if locked and not now["locked"]:
+                    left -= 1
+                    if not left:
+                        end = min(end, time.monotonic() + 5)  # the desktop has yet to be drawn
+                locked = now["locked"]
+            print(json.dumps(now), file=out, flush=True)
+            time.sleep(0.5)
+    unit = f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/runa-vm-load.service"
+    if os.path.exists(unit):
+        with open(f"{unit}/cgroup.kill", "w") as kill:
+            kill.write("1")
+
+
+commands = {"load": load, "watch": watch, "words": words, "press": press, "apps": apps, "lid": lid, "displays": displays, "app": app}
 commands[sys.argv[1]](*sys.argv[2:])
