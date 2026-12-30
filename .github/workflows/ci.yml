@@ -7160,6 +7160,39 @@ jobs:
       contents: read
     uses: $/.github/workflows/runa-gpu.yml
 
+  # All of Runa's unit tests, once per queued pull request, and pr-gate holds the merge for them.
+  # runa-gpu.yml runs a few of them, and runa.yml runs them only after the merge, when main is
+  # already red (as from 2026-12-29). It runs beside check and is shorter.
+  runa-tests:
+    needs: select-lanes
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    # As runa.yml, whose build cache this restores. The tests also read GNOME 51's words, which
+    # 24.04 does not have.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # runa.yml saves it, on main.
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            runa/.deps
+            runa/target
+            ~/.cargo/git
+          key: runa-rune-ubuntu-26.04-${{ hashFiles('runa/Cargo.toml', 'runa/Cargo.lock', 'runa/rust-toolchain.toml', 'runa/patches/*') }}
+          restore-keys: runa-rune-ubuntu-26.04-
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libglib2.0-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libwayland-dev dbus dbus-daemon libglib2.0-bin adwaita-icon-theme fonts-adwaita-sans librsvg2-common gsettings-desktop-schemas gnome-settings-daemon-common gnome-shell-common
+      - name: Fetch Rune and Runa's toolchain
+        working-directory: runa
+        run: |
+          rustup show active-toolchain || rustup toolchain install --no-self-update
+          ./setup
+      - name: Test
+        working-directory: runa
+        run: cargo test --locked
+
   ci-gate:
     # Every job's verdict. Push, schedule and dispatch report it as the
     # check "ci-gate" (scripts/tuna-beta-plan and vm_release.py read that
@@ -7180,7 +7213,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools, runa]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools, runa, runa-tests]
     runs-on: *runner-light
     steps:
       - env:
@@ -7191,8 +7224,9 @@ jobs:
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
-    # 28229332): the lane selection, check's three jobs and Ratchet (a pull
-    # request that does not select Ratchet skips it). Nothing else, so
+    # 28229332): the lane selection, check's three jobs, Ratchet (a pull
+    # request that does not select Ratchet skips it) and, in a merge group
+    # that touches what Runa is built from, runa-tests. Nothing else, so
     # a pull request merges as soon as they are green, without waiting on the proof
     # lanes in the hosted queue. The proof lanes
     # report through ci-gate's job above as "proof-lanes". Skipped, under
@@ -7201,11 +7235,11 @@ jobs:
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'ci-gate' || 'pr-gate' }}
     timeout-minutes: 5
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-    needs: [select-lanes, check, check-scripts, check-lint, ratchet]
+    needs: [select-lanes, check, check-scripts, check-lint, ratchet, runa-tests]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and (.ratchet.result == "success" or (env.GITHUB_EVENT_NAME == "pull_request" and .ratchet.result == "skipped"))' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and (.ratchet.result == "success" or (env.GITHUB_EVENT_NAME == "pull_request" and .ratchet.result == "skipped")) and (.["runa-tests"].result == "success" or (.["runa-tests"].result == "skipped" and (env.GITHUB_EVENT_NAME == "pull_request" or (.["select-lanes"].outputs.workflows // "[]" | fromjson | index("runa")) == null)))' <<<"$RESULTS" >/dev/null

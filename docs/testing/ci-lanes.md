@@ -129,7 +129,8 @@ that a `core_apps_only` dispatch reports it as `core-apps-gate` and a
 `sound_gates_only` one as `sound-gates-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
-only for `select-lanes`, `check` and `ratchet`. A pull request therefore merges on
+only for `select-lanes`, `check`, `ratchet` and, in a merge group that
+touches Runa, [`runa-tests`](#runas-unit-tests-in-the-merge-group). A pull request therefore merges on
 `pr-gate` without waiting on
 the proof lanes in GitHub's hosted queue. A red `proof-lanes` still shows on
 the pull request. See [ci-runners.md](../ci-runners.md#the-required-ci-gate).
@@ -138,7 +139,7 @@ A dispatch on a pull request's head commit therefore reports its all-lanes
 verdict as a check named `ci-gate`, the same name as the pull request's
 required check from `pr-gate`. A red lane in that run can make the required
 check look red on the commit although `pr-gate` passed. To tell the two apart,
-open the check's log: `pr-gate` lists five jobs, the all-lanes job lists every
+open the check's log: `pr-gate` lists six jobs, the all-lanes job lists every
 lane. A new push gives the pull request a new head with its own `ci-gate`.
 
 ### Merge queue
@@ -150,7 +151,9 @@ runs a fixed fast battery: `scripts/ci-select-lanes` selects only
 `gtk-shell-smoke` (its `MERGE_QUEUE`), so the group runs `select-lanes` and
 that one GTK session, `check`, and `ratchet`, because two pull requests can
 exceed a budget together, plus `coverage` and `visual-capture` when the diff
-selects them ([why](#where-coverage-and-visual-capture-run)). `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
+selects them ([why](#where-coverage-and-visual-capture-run)), and
+`runa-tests` when it touches Runa
+([below](#runas-unit-tests-in-the-merge-group)). `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
 --smoke-only`: session start, the bar (`G-PANEL`, `A11Y-PANEL`), three app
 windows (`G-WINDOWS`), the overview (`G-OV-OPEN`, `G-OV-PICK`), locking
 over the bar's menus and unlocking through PAM (`G-LOCK-WITH-MENU-OPEN`)
@@ -229,6 +232,22 @@ The cost of the choice: a pull request no longer shows a coverage floor or a
 capture failure before it is queued. Neither blocks the merge, as before.
 Coverage also runs on the push to `main`; visual capture has no push trigger,
 so look at the group's `proof-lanes` or dispatch `visual-capture.yml`.
+
+### Runa's unit tests in the merge group
+
+`runa-tests` runs all of Runa's unit tests (`cargo test --locked` in `runa/`)
+in each merge group that touches `runa/`, `crates/` or the other paths
+`scripts/ci-select-workflows` lists for `runa`. The required `ci-gate` waits
+for it, so a red test keeps the change out of `main`. A pull request doesn't
+run it: its `runa` job runs only a few of the tests. `runa.yml` runs them all
+too, but on the push to `main`, after the merge, and not when only
+`crates/shell-gtk` changed, whose rules Runa builds in.
+
+It took 2 minutes with a current build cache and 7 with an older one
+(30 December 2026), beside `check`, which takes 12 to 15 minutes in a merge
+group, so the queue does not wait longer. The build cache is the one
+`runa.yml` saves on `main`; the longer times are for a dependency change
+that main has not built yet.
 
 ## Before opening a PR
 
