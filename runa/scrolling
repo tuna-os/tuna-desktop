@@ -149,7 +149,7 @@ agent key super+question >/dev/null
 check "the shortcuts have the column's key" says 'Focus the column on the left' 'Super+←'
 listed 'View split on left' >/dev/null && fail "nor is that key said to split the view"
 echo "ok: nor is that key said to split the view"
-listed 'Move to workspace on the left' | grep -q sideways && fail "and no sideways swipe changes workspace"
+[[ $(listed 'Move to workspace on the left') != *sideways* ]] || fail "and no sideways swipe changes workspace"
 echo "ok: and no sideways swipe changes workspace"
 agent type 'workspace above' >/dev/null
 check "three fingers up or down do" says 'Move to workspace above' 'Three-finger swipe up or down'
