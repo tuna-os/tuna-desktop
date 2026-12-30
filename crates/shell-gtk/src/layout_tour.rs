@@ -619,6 +619,41 @@ pub fn words(layout: Layout) -> Words {
     }
 }
 
+/// A tour whose last step was done, for the card that says so. Runa shows it;
+/// the GTK shell, which gets fixes only, closes its card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Completion {
+    /// The layout of the last part.
+    layout: Layout,
+    /// Whether it was the whole tour.
+    whole: bool,
+    /// The layout that is on now.
+    now: Layout,
+    /// Whether the tour turned its layout on, and that was taken back.
+    restored: bool,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Completion {
+    /// The heading of its card.
+    pub fn title(&self) -> &'static str {
+        card_title(
+            self.layout,
+            self.whole.then_some((PARTS.len(), PARTS.len())),
+        )
+    }
+
+    /// What the card says.
+    pub fn message(&self) -> String {
+        let now = self.now.label();
+        if self.restored {
+            format!("Tour complete. Your previous layout was restored: {now} is on.")
+        } else {
+            format!("Tour complete. {now} is on.")
+        }
+    }
+}
+
 /// What a practice window says.
 pub const PRACTICE_TEXT: &str = "A window to practise on. It closes when the tour ends.";
 
@@ -831,6 +866,8 @@ pub struct Guide {
     last: Cell<Layout>,
     /// Whether the offer waits for its answer.
     offering: Cell<Option<Layout>>,
+    /// The finished tour, until its card is closed.
+    completed: Cell<Option<Completion>>,
     /// The whole tour's parts still to come after `offering`'s, when the
     /// offer is one of its parts; `None` for a layout's own offer.
     offered_parts: Cell<Option<&'static [Layout]>>,
@@ -852,6 +889,7 @@ impl Guide {
             locked: Cell::default(),
             last,
             offering: Cell::default(),
+            completed: Cell::default(),
             offered_parts: Cell::default(),
             host: RefCell::default(),
             desktop: RefCell::default(),
@@ -1122,6 +1160,7 @@ impl Guide {
             return;
         }
         let tour = Tour::new(layout);
+        self.completed.set(None);
         self.offering.set(None);
         self.offered_parts.set(None);
         let before = self
@@ -1281,15 +1320,41 @@ impl Guide {
     /// is offered, and with its layout left before that the tour ends there.
     fn finish(&self, done: bool) {
         if done {
+            let ended = self.running.borrow().as_ref().and_then(|running| {
+                // With a part still to offer, the whole tour goes on.
+                let last = running.rest.is_none_or(<[Layout]>::is_empty);
+                last.then_some((running.tour.layout, running.rest, running.before))
+            });
             self.next_part();
+            if let Some((layout, rest, before)) = ended {
+                self.completed.set(Some(Completion {
+                    layout,
+                    whole: rest.is_some(),
+                    now: layout_mode::current(&self.settings),
+                    restored: before != layout,
+                }));
+            }
         } else {
             self.running.take();
             self.end_practice();
         }
     }
 
+    /// The tour that was finished, while its card is to be shown.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn completion(&self) -> Option<Completion> {
+        self.completed.get()
+    }
+
+    /// Close the card of the finished tour.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn dismiss(&self) {
+        self.completed.set(None);
+    }
+
     /// End the tour, and turn its layout off again if the tour turned it on.
     pub fn skip(&self) {
+        self.completed.set(None);
         let running = self.running.take();
         let now = layout_mode::current(&self.settings);
         let before = running
@@ -1313,6 +1378,10 @@ impl Guide {
     pub fn layout_changed(&self, may_offer: bool) {
         let now = layout_mode::current(&self.settings);
         let was = self.last.replace(now);
+        // The card names the layout that is on.
+        if self.completed.get().is_some_and(|done| done.now != now) {
+            self.completed.set(None);
+        }
         if self.tour_layout().is_some_and(|layout| layout != now) {
             // At the last step the report alone does not end the part.
             let done = self
@@ -1338,6 +1407,7 @@ impl Guide {
             && self.offering.get().is_none()
             && take_offer(&self.settings, now)
         {
+            self.completed.set(None);
             self.offering.set(Some(now));
         }
     }
@@ -2809,6 +2879,89 @@ mod tests {
             guide.layout_changed(true);
             assert_eq!(guide.offering(), None, "{layout:?}");
         }
+    }
+
+    #[test]
+    fn a_finished_tour_says_so_and_which_layout_is_on() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let scrolling = SCROLLING.map(|step| step.done);
+        for (before, says) in [
+            (
+                Layout::Windowed,
+                "Tour complete. Your previous layout was restored: Windowed is on.",
+            ),
+            // The tour did not turn Scrolling on, so there is nothing to
+            // say it took back.
+            (Layout::Scrolling, "Tour complete. Scrolling is on."),
+        ] {
+            let guide = guide(&fixture, before);
+            guide.start(Layout::Scrolling);
+            for event in scrolling {
+                assert_eq!(guide.completion(), None);
+                assert!(report(&guide, event));
+            }
+            guide.layout_changed(true);
+            let done = guide.completion().expect("a finished tour");
+            assert_eq!(done.title(), "Scrolling Tour");
+            assert_eq!(done.message(), says);
+            guide.dismiss();
+            assert_eq!(guide.completion(), None);
+        }
+    }
+
+    #[test]
+    fn only_the_last_part_of_the_whole_tour_completes_it() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = guide(&fixture, Layout::Windowed);
+        guide.start(Layout::Windowed);
+        for event in DESKTOP_EVENTS {
+            assert!(report(&guide, event));
+        }
+        guide.start(Layout::Scrolling);
+        for step in &SCROLLING {
+            assert!(report(&guide, step.done));
+        }
+        assert_eq!(guide.offering(), Some(Layout::Mosaic));
+        assert_eq!(guide.completion(), None);
+        guide.start(Layout::Mosaic);
+        for event in MOSAIC_EVENTS {
+            assert!(report(&guide, event));
+        }
+        let done = guide.completion().expect("a finished tour");
+        assert_eq!(done.title(), WHOLE_TOUR);
+        // A later switch makes it untrue, and a new tour replaces it.
+        switch(&guide, Layout::Mosaic, false);
+        assert_eq!(guide.completion(), None);
+    }
+
+    #[test]
+    fn an_unfinished_tour_says_nothing_of_completing() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = guide(&fixture, Layout::Windowed);
+        let finish = || {
+            guide.start(Layout::Scrolling);
+            for step in &SCROLLING {
+                assert!(report(&guide, step.done));
+            }
+            assert!(guide.completion().is_some());
+        };
+        finish();
+        guide.start(Layout::Scrolling);
+        assert_eq!(guide.completion(), None, "a new tour");
+        guide.skip();
+        assert_eq!(guide.completion(), None, "skipped");
+        guide.start(Layout::Windowed);
+        guide.skip();
+        assert_eq!(guide.completion(), None, "ended");
+        guide.start(Layout::Scrolling);
+        switch(&guide, Layout::Mosaic, false);
+        assert_eq!(guide.completion(), None, "left early");
+        finish();
+        guide.set_locked(true);
+        assert_eq!(guide.completion(), None, "locked");
     }
 
     #[test]

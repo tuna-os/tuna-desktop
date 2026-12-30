@@ -1,6 +1,6 @@
-//! The card of the layouts' tours: the one offer of a tour, or what to try next. When it comes, what
-//! it asks for and what it says is the GTK shell's [`layout_tour`]; the windows to practise on are in
-//! [`crate::practice`].
+//! The card of the layouts' tours: the one offer of a tour, what to try next, or that the tour is
+//! complete. When it comes, what it asks for and what it says is the GTK shell's [`layout_tour`];
+//! the windows to practise on are in [`crate::practice`].
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,8 +13,8 @@ use tuna_shell_host::model::ShellModel;
 
 use crate::layout_mode::{self, Layout};
 use crate::layout_tour::{
-    Desktop, DesktopWindow, Guide, PRACTICE_PREFIX, PRACTICE_TITLES, Reported, Request, SKIP_PART,
-    Swipes, card_title, may_offer, progress, windows_note, words,
+    Completion, Desktop, DesktopWindow, Guide, PRACTICE_PREFIX, PRACTICE_TITLES, Reported, Request,
+    SKIP_PART, Swipes, card_title, may_offer, progress, windows_note, words,
 };
 use crate::popups::Popup;
 use crate::practice::Practice;
@@ -40,6 +40,8 @@ pub enum Card {
         prompt: String,
         note: &'static str,
     },
+    /// The last step of a tour is done.
+    Done(Completion),
 }
 
 impl Card {
@@ -47,12 +49,14 @@ impl Card {
         match self {
             Self::Offer { layout, .. } => words(*layout).title,
             Self::Step { layout, part, .. } => card_title(*layout, *part),
+            Self::Done(done) => done.title(),
         }
     }
 
     fn note(&self) -> &'static str {
         match self {
             Self::Offer { note, .. } | Self::Step { note, .. } => note,
+            Self::Done(_) => "",
         }
     }
 
@@ -60,6 +64,7 @@ impl Card {
     pub fn words(&self, before: Option<&Card>) -> String {
         let (title, note) = (self.title(), self.note());
         match self {
+            Self::Done(done) => format!("{title}. {}", done.message()),
             Self::Offer { layout, .. } => format!("{title}. {} {note}", words(*layout).offer),
             Self::Step { step, prompt, .. } => {
                 let said = before.is_some_and(|b| matches!(b, Self::Step { .. }))
@@ -83,6 +88,8 @@ pub enum Answer {
     Skip,
     /// Offers the whole tour's next part.
     NextPart,
+    /// Closes the card of a finished tour.
+    Dismiss,
 }
 
 /// Sends a workspace or a window to the compositor to focus. Says the command's number.
@@ -171,6 +178,7 @@ impl Tour {
             Answer::Decline => self.guide.decline(),
             Answer::Skip => self.guide.skip(),
             Answer::NextPart => self.guide.next_part(),
+            Answer::Dismiss => self.guide.dismiss(),
         }
     }
 
@@ -225,7 +233,10 @@ impl Tour {
             let note = windows_note(&self.guide, layout);
             return Some(Card::Offer { layout, note });
         }
-        let (layout, part) = (self.guide.tour_layout()?, self.guide.part());
+        let Some(layout) = self.guide.tour_layout() else {
+            return self.guide.completion().map(Card::Done);
+        };
+        let part = self.guide.part();
         let swipes = Swipes::read(self.strip.as_ref());
         Some(Card::Step {
             layout,
@@ -275,8 +286,18 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     };
     let skip = tr("Skip");
     let body = shell::tour_card().child(shell::tour_title(card.title()));
+    let done = tr("Done");
     let note = shell::tour_note(card.note()).key("windows");
     let body = match card {
+        Card::Done(finished) => {
+            body.child(shell::tour_prompt(&finished.message()))
+                .child(shell::tour_buttons([button(
+                    "done",
+                    &done,
+                    &done,
+                    Answer::Dismiss,
+                )]))
+        }
         Card::Offer { layout, .. } => {
             let says = words(*layout);
             body.child(shell::tour_prompt(says.offer))
@@ -444,6 +465,17 @@ mod tests {
 
     /// A tour with `layout` turned on by the user.
     fn turned_on(layout: &str, class: &str, welcoming: bool, locked: bool) -> (Rc<Tour>, Asked) {
+        let (tour, asked, _) = turned_on_with(layout, class, welcoming, locked);
+        (tour, asked)
+    }
+
+    /// [`turned_on`], with the settings to switch the layout again.
+    fn turned_on_with(
+        layout: &str,
+        class: &str,
+        welcoming: bool,
+        locked: bool,
+    ) -> (Rc<Tour>, Asked, gio::Settings) {
         let fixture = SettingsFixture::new(SCHEMA);
         let settings = fixture.settings("org.tuna.shell.wm");
         let asked = Asked::default();
@@ -464,7 +496,7 @@ mod tests {
             layout_mode::current(&settings) != Layout::Windowed
         });
         tour.follow(None, locked, welcoming);
-        (tour, asked)
+        (tour, asked, settings)
     }
 
     fn says(tour: &Tour) -> String {
@@ -545,6 +577,49 @@ mod tests {
         tour.answer(Answer::Take(Layout::Mosaic));
         assert!(says(&tour).contains("Part 3 of 3: Mosaic, step 1 of 5"));
         tour.answer(Answer::NextPart);
+        assert_eq!(tour.card(Vec::new), None);
+    }
+
+    #[test]
+    fn the_last_step_leaves_a_card_that_says_so_until_done() {
+        let _guard = crate::test_dispatch_guard();
+        let (tour, _, settings) = turned_on_with("mosaic", "user", false, false);
+        tour.answer(Answer::Take(Layout::Mosaic));
+        // Nothing counts until the practice windows are up.
+        let user = (1, 0, "Text Editor");
+        tour.follow(Some(windows(&[user], 1)), false, false);
+        let [first, second] = PRACTICE_TITLES;
+        let mut open = vec![user, (2, 1, first), (3, 1, second)];
+        tour.follow(Some(windows(&open, 1)), false, false);
+        tour.result(7, true);
+        open.push((4, 1, "Terminal"));
+        tour.follow(Some(windows(&open, 1)), false, false);
+        for event in [
+            MosaicEvent::WindowOpened,
+            MosaicEvent::WindowClosed,
+            MosaicEvent::WindowOverflowed,
+            MosaicEvent::WindowDropped,
+        ] {
+            assert!(tour.guide.handle(event), "{event:?}");
+        }
+        assert_eq!(tour.guide.step(), Some((5, 5)));
+        // The last step's keys switch to Scrolling.
+        let left = settings.set_string(layout_mode::KEY, "scrolling");
+        left.expect("a setting that can be changed");
+        crate::test_settings::dispatch_until(&glib::MainContext::default(), || {
+            tour.guide.completion().is_some()
+        });
+        let shown = tour.card(Vec::new).expect("a card");
+        // The user had Mosaic on already.
+        assert_eq!(
+            shown.words(None),
+            "Mosaic Tour. Tour complete. Mosaic is on."
+        );
+        let mut ui = card(shown);
+        fits(&ui);
+        assert!(ui.read().contains("Tour complete. Mosaic is on."));
+        assert_eq!(ui.click("done"), [Cmd::LayoutTour(Answer::Dismiss)]);
+        tour.answer(Answer::Dismiss);
         assert_eq!(tour.card(Vec::new), None);
     }
 
