@@ -29,6 +29,18 @@ pub struct Coredump {
 }
 
 impl Coredump {
+    /// Whether it ran from a temporary or scratch directory: someone's
+    /// experiment, not something to diagnose.
+    pub fn throwaway(&self) -> bool {
+        ["/tmp/", "/var/tmp/", "/run/user/", "/run/flatpak/app/"]
+            .iter()
+            .any(|dir| self.exe.starts_with(dir))
+            || self
+                .exe
+                .split('/')
+                .any(|part| part == "scratch" || part == "scratchpad")
+    }
+
     /// The name the notification shows: the executable's file name, else
     /// the process name.
     pub fn app_name(&self) -> String {
@@ -163,6 +175,29 @@ mod tests {
         assert_eq!(parse_entry(l[3], 1000), None, "no COREDUMP_UID");
         assert_eq!(parse_entry("not json", 1000), None);
         assert_eq!(parse_entry("", 1000), None);
+    }
+
+    #[test]
+    fn programs_in_temporary_or_scratch_directories_are_throwaway() {
+        let at = |exe: &str| Coredump {
+            exe: exe.to_owned(),
+            ..parse_entry(lines()[0], 1000).unwrap()
+        };
+        for exe in [
+            "/tmp/repro",
+            "/var/tmp/a/repro",
+            "/run/flatpak/app/a.b.C/x/scratchpad/repro",
+            "/home/u/.tool/scratch/1/bin/shell",
+        ] {
+            assert!(at(exe).throwaway(), "{exe}");
+        }
+        for exe in [
+            "/usr/bin/gnome-text-editor",
+            "/app/bin/viewer",
+            "/home/u/tmpl/a",
+        ] {
+            assert!(!at(exe).throwaway(), "{exe}");
+        }
     }
 
     #[test]

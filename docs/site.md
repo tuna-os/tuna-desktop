@@ -1,8 +1,10 @@
 # Project site
 
-The GitHub Pages site shows Tuna Desktop beside GNOME 51. It opens with
-what GNOME cannot copy: a recorded shell crash the apps survive, the
-process architecture as a diagram, and scrollable tiling. Then come paired
+The GitHub Pages site leads with Runa Tuna, the shell built with Rune: its
+screens, which parts of the desktop are Rune and which are still GTK, its
+features and its cost against the GTK shell. Then come the architecture (a
+recorded shell crash the apps survive, a diagram and scrollable tiling) and
+the comparisons with GNOME 51, which CI runs with the GTK shell: paired
 screens with their pixel difference, window-motion curves, the paired
 benchmark with the October baseline it improved on, a stack comparison, the
 parity ledger and the sources. Every figure on it links to the CI run, the
@@ -42,6 +44,9 @@ The feature list is [`site/features.json`](../site/features.json). Each entry
 names the `runa/parity` state whose picture illustrates it. The list and the
 table of other desktops are written by hand; update them when a feature or a
 linked claim changes.
+
+Whether the page calls Runa the default shell follows the packaging: it does
+once `packaging/arch/PKGBUILD` installs `runa-tuna`.
 
 `build` writes `_site/` from the fetched data, the committed
 [parity ledger](parity-ledger.md) and the measurement tables of
