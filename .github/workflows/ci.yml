@@ -3086,33 +3086,12 @@ jobs:
           name: assist
           path: ${{ runner.temp }}/assist/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
-      # The list a person takes to a new computer (#3569, ADR 0036): the
-      # format and its checks, then the app's whole way of a list under X11,
-      # with stand-ins for flatpak and ibus and settings kept in memory.
+      # G-TRANSFER-LIST and G-TRANSFER-APP (#3569, ADR 0036).
       - name: Verify the new-computer transfer list
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          out="$RUNNER_TEMP/transfer-list"
-          mkdir -p "$out"
-          if cargo test --locked -p tuna-transfer-list > "$out/list.log" 2>&1 \
-            && grep -q '^test result: ok. 15 passed' "$out/list.log"; then
-            cat "$out/list.log"
-            printf '%s\n' 'G-TRANSFER-LIST pass A transfer list is read back as it was written, and an unknown version, oversized input, a key outside the allow-list, a keyboard layout named as a path, a remote that is a URL or a .flatpakref, an app ID that is an option, a server with credentials, a query or no https, and an address with control or direction characters are each refused without their text being shown' >> "$out/assertions.txt"
-          else
-            cat "$out/list.log"
-            exit 1
-          fi
-          if env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
-              cargo test --locked -p tuna-transfer-app > "$out/app.log" 2>&1 \
-            && grep -q '^test a_list_goes_from_the_old_computer_to_the_new_one ... ok' "$out/app.log"; then
-            cat "$out/app.log"
-            printf '%s\n' 'G-TRANSFER-APP pass On an X display, a list saved with mode 0600 through the file dialog without what the person left out is shown before anything changes and applied only on Apply: allowed settings are set, apps are installed only from a remote that is already there, one failure does not stop the rest, every item has a result and the list can be deleted; a hostile list sets nothing and starts no install. flatpak and ibus are stand-ins, settings are in memory and both computers are one process' >> "$out/assertions.txt"
-          else
-            cat "$out/app.log"
-            exit 1
-          fi
+        run: scripts/tuna-transfer-list-proof "$RUNNER_TEMP/transfer-list"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
