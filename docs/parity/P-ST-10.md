@@ -27,6 +27,7 @@
 - proof:V-SETTINGS-UPDATES
 - proof:V-SETTINGS-SHARING
 - proof:V-SETTINGS-ONLINE-ACCOUNTS
+- proof:V-RUNA-LOCATION
 
 **Evidence:**
 
@@ -57,3 +58,4 @@ The image installs `cups` with `cups.socket` enabled. The recorded printers pane
 Printer add: `V-SETTINGS-PRINTER-ADD` failed in ci runs 51782420732 and 51782434998. The evidence of run [51782434998](https://github.com/tuna-os/tuna-desktop/actions/runs/51782434998) shows that it unlocked the panel and opened Add Printer, then reported no dialog: the dialog is its own `frame` called Add Printer, not a `dialog` node.
 The gate now gives that dialog the address of a print server on the guest's loopback, adds its one queue through Settings and cups-pk-helper, checks CUPS and the shell's Printers tile, and removes the queue. In those same seven main ci runs it failed with `Settings never took the focus`. The evidence of run [51920681093](https://github.com/tuna-os/tuna-desktop/actions/runs/51920681093) shows the cause: the Add Printer dialog is a focused window of its own with app_id `gnome-control-center`, belonging to the `org.gnome.Settings` window, and the gate accepted only the latter. The gate now also accepts that dialog, and it passed report-only in ci run [52530605926](https://github.com/tuna-os/tuna-desktop/actions/runs/52530605926).
 The physical modem proof belongs to [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049).
+On the installed Marlin image: Runa asks before a sandboxed app gets the location from the real GeoClue, Deny refuses it and Allow gives it (V-RUNA-LOCATION, `runa/vm/drive`).

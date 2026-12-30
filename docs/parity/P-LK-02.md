@@ -118,6 +118,8 @@
 - proof:V-LOCK-KEYRING
 - proof:V-LOCK-USER-SWITCH
 - proof:V-LOCK-SECOND-USER
+- proof:V-RUNA-LOCK-FPRINT
+- proof:V-RUNA-LOCK-USER-SWITCH
 
 **Evidence:**
 
@@ -166,3 +168,4 @@ That is proven emulated (ADR 0008) with the same GDM mock and an emulated key, n
 SSSD's smart card is offered by the same conversation (shell protocol 0.103), while `org.gnome.login-screen enable-smartcard-authentication` is on: Login Options lists one Smartcard, SSSD's in place of `gdm-smartcard`, unless that one is in use; choosing it asks the only certificate's PIN, lists several under "Select Identity" or says "Insert Smartcard"; the PIN goes back once for the chosen certificate, a reader with its own keypad is answered empty at once and never again by itself, and only GDM's completion unlocks.
 That is proven emulated (ADR 0008) with the same GDM mock and two emulated certificates (the keypad in unit tests alone), not with a real GDM, sssd, card, reader or keypad, nor on an installed image.
 SSSD's password mechanism is not relayed on the lock screen, whose password runs on `gdm-password` ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))
+On the installed Marlin image: Runa unlocks by a finger through GDM and pam_fprintd, and Switch User returns to the same session (V-RUNA-LOCK-FPRINT, V-RUNA-LOCK-USER-SWITCH, `runa/vm/drive`).

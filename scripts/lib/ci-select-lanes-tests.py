@@ -842,7 +842,7 @@ class Selection(unittest.TestCase):
         def legs(event):
             return [leg["artifact"] for leg in m.vm_matrix(event)["include"]]
         primary = ["marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "marlin-vm-smartcard",
-                   "native-colour", "native-explicit-sync"]
+                   "native-colour", "native-explicit-sync", "marlin-vm-runa"]
         # The primary lifecycle leg carries the V-ORCA-* gates the ledger
         # cites, so a pull request running parity-ledger adds no leg; the
         # references stay off pull requests.
@@ -2276,7 +2276,7 @@ class WorkflowSync(unittest.TestCase):
         legs = {leg["artifact"] for leg in [*m.VM_PRIMARY, *m.VM_REFERENCES]}
         read = {name for name in downloads if name in legs}
         self.assertEqual(read, {"marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "marlin-vm-smartcard",
-                                "native-colour", "native-explicit-sync"})
+                                "native-colour", "native-explicit-sync", "marlin-vm-runa"})
         # The colour leg's proof writes its assertions under its own profile;
         # the integration leg's boots each have their own directory.
         nested = {"native-colour": "colour/native-colour-capture/",
