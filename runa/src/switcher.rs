@@ -14,6 +14,7 @@ use tuna_shell_host::model::SwitcherWorkspacePolicy;
 
 use crate::core::has;
 use crate::direction;
+use crate::dock_previews;
 use crate::live_settings::watch_and_apply;
 use crate::logic::switcher_icon_size;
 use crate::popups::Popup;
@@ -239,8 +240,8 @@ pub fn strip(s: &Switcher, list: &Card, screen: (f32, f32), from: f32) -> Card {
 }
 
 /// Something that goes from one number to another in GNOME's 100 ms, slowing down.
-#[derive(Clone, Copy, Debug)]
-struct Ease {
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ease {
     from: f32,
     to: f32,
     since: Option<Instant>,
@@ -255,7 +256,12 @@ impl Ease {
         }
     }
 
-    fn value(&self, now: Instant) -> f32 {
+    /// Whether it ends, or has ended, here.
+    pub fn is_at(&self, value: f32) -> bool {
+        self.to == value
+    }
+
+    pub fn value(&self, now: Instant) -> f32 {
         let Some(since) = self.since else {
             return self.to;
         };
@@ -264,7 +270,7 @@ impl Ease {
         self.to + (self.from - self.to) * left * left
     }
 
-    fn go(&mut self, to: f32, now: Instant, still: bool) {
+    pub fn go(&mut self, to: f32, now: Instant, still: bool) {
         if to != self.to {
             let from = self.value(now);
             let since = (!still).then_some(now);
@@ -272,7 +278,7 @@ impl Ease {
         }
     }
 
-    fn moves(&mut self, now: Instant) -> bool {
+    pub fn moves(&mut self, now: Instant) -> bool {
         let over = |since: Instant| now.saturating_duration_since(since).as_secs_f32();
         if self
             .since
@@ -311,6 +317,8 @@ pub struct Follow {
     /// How far the list and what is below it are scrolled.
     scrolls: (f32, f32),
     pictures: Option<Pictures>,
+    /// The menu of the dock whose windows are drawn while the switcher's aren't.
+    pub dock: dock_previews::Follow,
     sent: Vec<SwitcherThumbnail>,
 }
 
@@ -324,6 +332,7 @@ impl Follow {
             *self = Self::default();
             return None;
         }
+        self.dock.follow(s.launcher.previews.as_ref(), now, still);
         let Some(switcher) = &mut s.switcher else {
             self.since = None;
             self.scrolls = (0.0, 0.0);
@@ -381,21 +390,24 @@ impl Follow {
 
     /// Whether anything moves, now that it is this late.
     pub fn moves(&mut self, now: Instant) -> bool {
+        let docks = self.dock.moves(now);
         let Some(p) = &mut self.pictures else {
-            return false;
+            return docks;
         };
         // Both, as this also ends them.
         let moves = p.opacity.moves(now) | p.scroll.moves(now);
         if !moves && p.opacity.to == 0.0 {
             self.pictures = None;
         }
-        moves
+        moves || docks
     }
 
     /// The windows to draw now.
     fn frames(&self, now: Instant) -> Vec<SwitcherThumbnail> {
-        let frames = self.pictures.as_ref().map(|p| p.frames(now));
-        frames.unwrap_or_default()
+        match &self.pictures {
+            Some(pictures) => pictures.frames(now),
+            None => self.dock.frames(now),
+        }
     }
 
     /// Tells the compositor which windows to draw where, when that has changed.

@@ -7,7 +7,7 @@ use std::time::Duration;
 use adw::shell::{self, DashLook};
 use rune::*;
 
-use crate::app_menu::Side;
+use crate::app_menu::{Anchor, Side};
 use crate::direction;
 use crate::dock::{Do, Scroll};
 use crate::drag::{self, Target};
@@ -341,15 +341,31 @@ impl Dash {
             tx,
         );
         let app = app.to_owned();
-        self.cmds.send(match (self.session.dock.is_some(), middle) {
-            (true, _) => Cmd::Dock(Do::Click {
+        if self.session.dock.is_none() {
+            return self.cmds.send(match middle {
+                true => Cmd::LaunchApp(app),
+                false => Cmd::OpenApp(app),
+            });
+        }
+        let keyboard = tx.focus_visible();
+        // Its windows may show beside it, wherever the dock is scrolled to.
+        tx.read_presented(format!("dash-{app}"), move |d: &mut Self, drawn, _| {
+            let l = d.layout();
+            let [left, top, ..] = l.at;
+            let icon = drawn.map_or(l.at, |([x, y, w, h], _)| [x + left, y + top, w, h]);
+            d.cmds.send(Cmd::Dock(Do::Click {
                 app,
                 middle,
                 shift: mods.shift,
                 plain: !middle && !mods.shift && !mods.ctrl,
-            }),
-            (false, true) => Cmd::LaunchApp(app),
-            (false, false) => Cmd::OpenApp(app),
+                at: Anchor {
+                    on: d.on(),
+                    icon,
+                    what: zoom::What::Icon(l.look.icon),
+                    side: menu_side(l.look.edge),
+                    keyboard,
+                },
+            }));
         });
     }
 
@@ -407,7 +423,7 @@ pub fn named(item: El, name: &str, at: Option<usize>) -> El {
                 false => direction::place(middle, 0.0, width),
             };
             let [x, y] = [x + l.at[0], y + l.at[1]];
-            let shown = on && d.drag.held.is_none() && d.session.launcher.menu.is_none();
+            let shown = on && d.drag.held.is_none() && d.session.launcher.anchor().is_none();
             let named = Named {
                 name: name.clone(),
                 on: d.on(),

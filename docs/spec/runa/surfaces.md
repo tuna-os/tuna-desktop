@@ -8,7 +8,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, the buttons and menus of [extensions](#extensions), what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the recording that goes on, a Thunderbolt device that is looked at, the battery with its percentage or as a [gauge](#battery-gauge), the kinds of hover click, and the smaller indicators | |
 | Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness with Automatic Screen Brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, Auto Rotate, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu with [Switch User…](#leaving); the user's own order and hidden toggles, edited in place by [dragging](#quick-settings); the toggles of [extensions](#extensions) | |
 | Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
-| Banners | Text with markup and links, picture, actions, [inline reply](../../notifications.md#inline-reply) to senders of both interfaces, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | The GTK shell's wider shadow since #3550 ([#3616](https://github.com/tuna-os/tuna-desktop/issues/3616)) |
+| Banners | Text with markup and links, picture, actions, [inline reply](../../notifications.md#inline-reply) to senders of both interfaces, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
 | Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; GNOME's system actions (`system_actions.rs`: Power Off, Restart, Lock Screen, Log Out, Suspend, Switch User, Lock Screen Rotation, Take a Screenshot), in its words, where the power menu, the lock button and Auto Rotate offer them; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
 | Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin, [counts and progress](#counts-on-icons) of apps; as a [dock](#dock); [store pages and Uninstall](#apps-from-the-store) for Flatpak apps | |
 | App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad or a [touch screen](#touch-screens); folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash. Other monitors take no drop, in the GTK shell neither | |
@@ -29,7 +29,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor, what the engine offers in the input source menu and its mode in the top bar | |
 | On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe; [word suggestions](#word-suggestions), which the GTK shell doesn't have; on the [lock screen](lock-screen.md#what-is-on-it) without them | |
 | Lock screen | Clock, password and [the other ways to log in](lock-screen.md#what-is-on-it), messages, notifications, players, the bar with its menus, swiping, the on-screen keyboard, one per monitor, [the time a parent allows](#screen-time-and-breaks), [Log in as another user](#leaving) | |
-| Passwords and permission | polkit, networks, keyrings, encrypted drives and mounts, location, shortcuts | The user's picture |
+| Passwords and permission | polkit, with the [picture](prompts.md#whose-password-it-is) of the account, which the GTK shell doesn't show; networks, keyrings, encrypted drives and mounts, location, shortcuts | |
 
 While IBus runs, characters that the current layout has no key for (accented letters under a key,
 emoji) don't arrive from the on-screen keyboard of either shell: IBus hands them back to the
@@ -167,7 +167,10 @@ monitors, windows and pushes: Tuna's has only one monitor in a window.
 
 - Neither shell opens an app by dropping it on a workspace or on another monitor, as GNOME does: it
   can be dropped only on the dash, on Show Apps and in the grid.
-- The click actions that show an app's windows in the GTK shell's popup open the overview.
+- The click actions with previews show the app's windows beside its icon, as in the GTK shell
+  ([the rules](../../dock-and-blur.md#window-previews)): a live picture of each over its title, with
+  a close button (`runa/src/dock_previews.rs`). The arrow keys go from window to window, and Tab
+  through the close buttons too. `runa/previews` checks this.
 
 ## Blur
 
@@ -538,6 +541,8 @@ The GTK shell's own files say when (`runa/src/notify.rs` stands in for its `noti
 - An app that didn't start, from the overview, the dock, its menu, a key or the calendar, and why, in
   GNOME's words. It goes with its banner. An app that starts and then ends by itself isn't told of,
   as in GNOME.
+- A screen reader that is on and can't start, once however often the compositor tries. It goes when
+  Orca runs after all or is turned off.
 - The welcome, once for a user who isn't root and not on a live medium. It offers the
   [tour](#tours) (`welcome_offers.rs`), which takes the dialog away until it ends and returns it as
   a window (`runa/src/welcome.rs`). Online accounts and AI agent setup are GNOME Initial Setup's.

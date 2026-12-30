@@ -177,6 +177,7 @@ mod dialogs;
 mod direction;
 mod displays;
 mod dock;
+mod dock_previews;
 mod dots;
 mod drag;
 mod engine_menu;
