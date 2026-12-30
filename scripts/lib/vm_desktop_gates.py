@@ -560,6 +560,17 @@ def corner_points(scene):
             "bottom-right": clear_point(scene, right, bottom)}
 
 
+def cursor_visible(frame, region, tolerance=3):
+    """Whether any pixel of a cursor sample differs from its background."""
+    pixels = _PixelFrame(frame)
+    x, y, w, h = region["rect"]
+    return any(
+        max(abs(channel - expected)
+            for channel, expected in zip(pixels.getpixel((column, row)), region["background"])) > tolerance
+        for row in range(y, y + h)
+        for column in range(x, x + w))
+
+
 def night_light_pixel_problems(neutral, warm, regions, *, kelvin=2700, tolerance=3):
     """Compare installed window and cursor pixels with GNOME 51's reference."""
     if neutral[:2] != warm[:2]:
@@ -582,21 +593,13 @@ def night_light_pixel_problems(neutral, warm, regions, *, kelvin=2700, tolerance
         )
     except (AssertionError, IndexError, KeyError, TypeError, ValueError) as error:
         return [f"installed pixels differ from the GNOME 51 reference: {error!r}"]
-    pixels = _PixelFrame(neutral)
     for region in regions:
         if region["kind"] != "cursor":
             continue
         background = region.get("background")
         if not isinstance(background, (list, tuple)) or len(background) != 3:
             return ["cursor sample has no known fixture background"]
-        x, y, w, h = region["rect"]
-        visible = sum(
-            max(abs(channel - expected) for channel, expected in zip(pixels.getpixel((column, row)), background))
-            > tolerance
-            for row in range(y, y + h)
-            for column in range(x, x + w)
-        )
-        if not visible:
+        if not cursor_visible(neutral, region, tolerance):
             return ["installed framebuffer cursor sample contains no visible cursor pixels"]
     return []
 
@@ -1602,6 +1605,11 @@ class Gates:
     def night_light(self):
         original = self.guest("gates-night-light", "get")
         cursor_moved = False
+        # The untinted cursor may be on the cursor plane (#1931), which QEMU's
+        # screendump leaves out. At 6495 K the renderer draws it, with gains
+        # that change no 8-bit value by a whole level; a step under 10 K also
+        # applies at once.
+        near_neutral = 6495
         try:
             fixture = self.guest("gates-start", "night-light", self.key)
             self.guest("gates-night-light", "set", "false", "6500")
@@ -1627,7 +1635,14 @@ class Gates:
                  "rect": [round(pointer[0]) + 2, round(pointer[1]) + 2, 12, 12],
                  "background": [204, 102, 51]},
             ]
+            self.guest("gates-night-light", "set", "true", str(near_neutral))
+            self.guest("gates-night-light", "preview")
+            self.wait_night_light(True, near_neutral)
+            deadline = time.monotonic() + 5
             neutral = self.frame("night-light-neutral")
+            while not cursor_visible(neutral, regions[1]) and time.monotonic() < deadline:
+                time.sleep(0.3)
+                neutral = self.frame("night-light-neutral")
             self.guest("gates-night-light", "set", "true", "2700")
             self.guest("gates-night-light", "preview")
             self.wait_night_light(True, 2700)

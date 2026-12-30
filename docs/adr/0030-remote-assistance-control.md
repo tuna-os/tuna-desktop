@@ -1,15 +1,15 @@
 # ADR 0030: Control for remote assistance
 
-- Status: Accepted (delivery steps 1 to 3, 4a and 4b-i built), for LAN-only, attended use. The
+- Status: Accepted (delivery steps 1 to 3, 4a, 4b-i and 4b-ii built), for LAN-only, attended use. The
   acceptance is an agent's ruling on the maintainer's behalf on #1825, not an independent audit by a
   person. So are the [security review of step 1](#security-review-of-step-1) and the
   [security review of step 2a](#security-review-of-step-2a) and the
   [security review of step 2b](#security-review-of-step-2b) and the
   [security review of step 3](#security-review-of-step-3) and the
   [security review of step 4a](#security-review-of-step-4a) and the
-  [security review of step 4b-i](#security-review-of-step-4b-i). Step 3's gate has not yet run in CI,
-  step 4b-ii is not built, and each step that handles input needs a security review of its code
-  before it merges
+  [security review of step 4b-i](#security-review-of-step-4b-i) and the
+  [security review of step 4b-ii](#security-review-of-step-4b-ii). Step 3's gate has not yet run in
+  CI, and each step that handles input needs a security review of its code before it merges
 - Date: 2026-12-26
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -544,8 +544,8 @@ Tests: model, private-bus and X11 widget tests in `crates/assist-app` (`desktop-
 AT-SPI journey [`tuna-assist-host-app-proof`](../../scripts/tuna-assist-host-app-proof), gate
 `G-ASSIST-CONTROL-HOST-APP` (`gtk-shell`). The journey uses a stand-in service, so it does not show
 the app against the real `tuna-assisted`, and no input is sent. **Step 4b** (the helper's **Request
-control** and the viewer's input, `G-ASSIST-CONTROL-VIEWER`) **is not built**, so with these apps a
-helper cannot yet ask for control.
+control** and the viewer's input, `G-ASSIST-CONTROL-VIEWER`) was not built at this step, so a helper
+could not ask for control then; [it is built now](#as-built-step-4b-ii).
 
 ## Security review of step 4a
 
@@ -572,8 +572,9 @@ An agent's review of the prompt, not an independent audit by a person:
 Step 4b is split. This first half is the service handoff for the helper's input, a method the
 delivery table did not list: `org.tunaos.Assist1` had `RequestControl` and `ControlChanged` for the
 helper, and no way for its app to reach the input stream. **Step 4b-ii** (the helper's **Request
-control** button and the viewer's input, `G-ASSIST-CONTROL-VIEWER`) **is not built**, so no app
-sends input yet. The wire, the host's checks, the portal calls and both apps did not change.
+control** button and the viewer's input, `G-ASSIST-CONTROL-VIEWER`) was not built at this step, so
+no app sent input then; [it is now](#as-built-step-4b-ii). This step did not change the wire, the
+host's checks, the portal calls or either app.
 
 - **`OpenInput() -> h`** gives the write end of a new pipe. Only the connection that owns the live
   pairing may call it, only while control is on, and once in each grant.
@@ -614,3 +615,67 @@ An agent's review of the handoff, not an independent audit by a person:
   for the host's `control-ended`; it also applies to the helper's own `StopControl` sent at once
   after the first message.
 - **Not covered.** The real portal and compositor, and an app that writes to the pipe.
+
+## As built: step 4b-ii
+
+The helper's **Request control** button and the viewer's input, gate `G-ASSIST-CONTROL-VIEWER`
+(`gtk-shell`). Only `crates/assist-app` changed: not the service, the wire, the portal calls or the
+host's side of the app.
+
+- **The button** is offered once a picture has been shown, since the host refuses a request made
+  before its view is up. Only the press calls `RequestControl`, and the app never retries. While it
+  waits the button is insensitive and says "Waiting for the person". `granted` calls `OpenInput`,
+  and control is shown as on when the pipe arrives. If that fails, the app calls `StopControl`.
+- **Stop control** closes the pipe at once and waits for `ended`. A `StopControl` that fails with
+  `…Error.Failed` had nothing to stop. Any other failure ends the session.
+- **What is shown.** While control is on, the line "You are controlling the other computer", how to
+  leave the picture, and **Stop control**. The description of "Remote screen" says whether control
+  is on.
+- **What is sent** ([`input.rs`](../../crates/assist-app/src/input.rs)): the pointer's position as
+  fractions of the drawn picture, not the bars beside it, at most about 60 times a second; the left,
+  middle, right, back and forward buttons; whole scroll steps; and, while the picture has the focus,
+  one press and one release of each key. Tab, Enter and Escape then act on nothing in the app.
+  Losing the focus, an inactive window and the end of control release what is held.
+- **Escape** is held back. Released within a second, it is sent. Held for a second with nothing
+  else sent, it is not; what is held is released and the focus moves to **Stop control**. If a new
+  key, the release of a held key, a button or a scroll comes while it is down, its press is sent
+  first, so the order is kept, and that press of Escape no longer leaves the picture. Key repeats
+  and pointer motion do not do this.
+- **Order.** Motion and scroll not yet written go before a key or a button.
+- **Place.** The host's person has the same pointer and can move it at any time. So the position is
+  written before every button press, button release and scroll, also when it has not changed and
+  when the app itself releases a button. With scroll, that is at most about 120 messages a second.
+- **Never waiting.** The pipe is non-blocking. Motion that does not fit is replaced by a later one
+  or tried again, and no scroll is written before it. Scroll that does not fit is dropped. A key or
+  button that does not fit, a button whose position does not, or a broken pipe, closes it and stops
+  control.
+
+Tests: state, encoding, private-bus and X11 widget tests (`G-ASSIST-CONTROL-VIEWER-LOGIC`,
+`desktop-proofs`), and the built app driven with XTEST input, decoded from the pipe.
+
+Limits:
+
+- Every test uses a stand-in service. The app has not run against the real `tuna-assisted`.
+- The codes are those of the helper's keys, which the host's keyboard layout interprets.
+- Shortcuts that the helper's own desktop grabs never reach the app, so they are not sent.
+
+## Security review of step 4b-ii
+
+An agent's review of the app's side, not an independent audit by a person:
+
+- **When anything is sent.** Only with the pipe of a grant, which the app asks for only after its own
+  press and a `granted` signal from the service's connection. View only has no pipe.
+- **What is sent.** Events of the picture and keys while it has the focus. Nothing typed elsewhere in
+  the window, no clipboard and no text. The code of a pairing is never among them.
+- **Stuck keys.** Every way out releases what is held or closes the pipe, and the host releases on
+  every ending of control too.
+- **Leaving.** A helper who cannot use the pointer can still leave the picture with a held Escape. The
+  host's person keeps **Stop control** and **End** whatever the helper's app does.
+- **Flood.** Motion and scroll are coalesced. Keys and buttons are not limited by the app; the host's
+  limit of decision 3 applies.
+- **Order and place.** Events reach the host in the order they happened, so a shortcut or a typed
+  character is not moved across Escape, and a button press, a button release or a scroll is never
+  sent without the helper's position before it. The host's person can still move the pointer between
+  the two messages.
+- **Not covered.** The real service, portal and compositor, and input methods that compose text.
+

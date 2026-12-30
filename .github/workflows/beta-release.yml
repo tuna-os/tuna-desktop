@@ -108,7 +108,7 @@ jobs:
           \`beta-release.yml\` found $CHANGES user-facing change(s) since the last beta, green at \`$SHA\`:
           ci run [$CI_RUN]($url/actions/runs/$CI_RUN) (ci-gate) and nested stress run [$STRESS_RUN]($url/actions/runs/$STRESS_RUN).
 
-          The one missing gate is the visual review. Copy \`docs/reviews/TEMPLATE.md\` to \`docs/reviews/$TAG.md\`, compare the \`gtk-shell\` and \`journey-shots\` frames of ci run $CI_RUN with the GNOME 51 baseline bundle, and merge it with no TBD left. The next run whose candidate commit contains it cuts $TAG ([docs/release.md](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/release.md#automatic-betas)). Optional: curated notes in \`docs/releases/$TAG.md\`; otherwise the notes are generated.
+          The one missing gate is the visual review. Copy \`docs/reviews/TEMPLATE.md\` to \`docs/reviews/$TAG.md\`, compare the \`gtk-shell\` and \`journey-shots\` frames of ci run $CI_RUN with the GNOME 51 baseline bundle, and merge it with no TBD left. The frames to review are also in the small \`visual-review-gtk-shell\` and \`visual-review-journey\` artifacts of that ci run. The next run whose candidate commit contains it cuts $TAG ([docs/release.md](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/release.md#automatic-betas)). Optional: curated notes in \`docs/releases/$TAG.md\`; otherwise the notes are generated.
           EOF
           )"
           num="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \

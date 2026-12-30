@@ -338,7 +338,7 @@ fn a_pairing_gives_the_host_and_its_pipe_once_and_a_failed_one_keeps_both() {
     let mut model = paired();
     assert_eq!(
         *model.screen(),
-        Screen::Viewing(Helper::Verified("@sam:example.org".into()))
+        Screen::Viewing(Helper::Verified("@sam:example.org".into()), Control::Unseen)
     );
     assert!(model.take_frames().is_some());
     assert!(model.take_frames().is_none());
@@ -388,7 +388,7 @@ fn a_session_that_ends_while_viewed_stops_the_search_and_says_why() {
     // The host's side of an earlier invitation says nothing to the helper.
     let mut model = paired();
     assert_eq!(model.signalled(ended("lost")), None);
-    assert!(matches!(model.screen(), Screen::Viewing(_)));
+    assert!(matches!(model.screen(), Screen::Viewing(..)));
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn an_early_end_of_a_lost_search_does_not_end_the_next_one() {
         user_id: String::new(),
     };
     assert_eq!(model.replied(call, reply), None);
-    assert!(matches!(model.screen(), Screen::Viewing(_)));
+    assert!(matches!(model.screen(), Screen::Viewing(..)));
 }
 
 fn control(state: &str) -> Signal {
@@ -690,4 +690,165 @@ fn a_control_call_that_fails_leaves_no_doubt() {
     stop.press(Press::StopControl);
     assert_eq!(stop.replied(Call::StopControl, unknown()), Some(Call::End));
     assert_eq!(*stop.screen(), Screen::Ending);
+}
+
+fn helped(state: &str) -> Signal {
+    Signal::ControlChanged {
+        side: "helper".into(),
+        state: state.into(),
+    }
+}
+
+fn control_is(model: &Model) -> Control {
+    match model.screen() {
+        Screen::Viewing(_, control) => *control,
+        screen => panic!("not viewing: {screen:?}"),
+    }
+}
+
+/// A helper who sees a picture.
+fn seeing() -> Model {
+    let mut model = paired();
+    model.pictured();
+    model
+}
+
+fn requested() -> Model {
+    let mut model = seeing();
+    assert_eq!(
+        model.press(Press::RequestControl),
+        Some(Call::RequestControl)
+    );
+    model
+}
+
+fn opening() -> Model {
+    let mut model = requested();
+    assert_eq!(model.signalled(helped("granted")), Some(Call::OpenInput));
+    model
+}
+
+fn steering() -> Model {
+    let mut model = opening();
+    model.replied(Call::OpenInput, Reply::Input(pipe()));
+    model
+}
+
+fn stopping() -> Model {
+    let mut model = steering();
+    assert_eq!(model.press(Press::StopControl), Some(Call::StopControl));
+    model
+}
+
+#[test]
+fn only_the_request_press_asks_for_control_and_not_before_a_picture() {
+    let mut model = paired();
+    assert_eq!(control_is(&model), Control::Unseen);
+    assert_eq!(model.press(Press::RequestControl), None);
+    // A grant nobody asked for opens nothing.
+    assert_eq!(model.signalled(helped("granted")), None);
+    model.pictured();
+    assert_eq!(control_is(&model), Control::Off(None));
+    assert_eq!(model.signalled(helped("granted")), None);
+    assert_eq!(
+        model.press(Press::RequestControl),
+        Some(Call::RequestControl)
+    );
+    assert_eq!(control_is(&model), Control::Requested);
+    assert_eq!(model.press(Press::RequestControl), None);
+    // Another picture changes nothing.
+    model.pictured();
+    assert_eq!(control_is(&model), Control::Requested);
+}
+
+#[test]
+fn a_grant_opens_the_input_and_control_is_on_when_its_pipe_arrives() {
+    let mut model = requested();
+    assert_eq!(model.replied(Call::RequestControl, Reply::Done), None);
+    assert_eq!(model.signalled(control("granted")), None, "the host's side");
+    assert_eq!(model.signalled(helped("granted")), Some(Call::OpenInput));
+    assert_eq!(control_is(&model), Control::Opening);
+    assert!(model.take_input().is_none());
+    assert_eq!(model.signalled(helped("granted")), None);
+    model.replied(Call::OpenInput, Reply::Input(pipe()));
+    assert_eq!(control_is(&model), Control::On);
+    assert!(model.take_input().is_some());
+    assert!(model.take_input().is_none());
+}
+
+#[test]
+fn a_refusal_and_an_end_return_to_the_view_and_control_can_be_asked_again() {
+    let mut model = requested();
+    assert_eq!(model.signalled(helped("refused")), None);
+    assert_eq!(control_is(&model), Control::Off(Some(CONTROL_REFUSED)));
+    assert!(model.press(Press::RequestControl).is_some());
+
+    for mut model in [opening(), steering()] {
+        assert_eq!(model.signalled(helped("ended")), None);
+        assert_eq!(control_is(&model), Control::Off(Some(CONTROL_ENDED)));
+        assert!(model.take_input().is_none());
+        assert!(model.press(Press::RequestControl).is_some());
+    }
+}
+
+#[test]
+fn stopping_lasts_until_the_service_says_ended() {
+    let mut model = stopping();
+    assert_eq!(control_is(&model), Control::Stopping);
+    assert!(model.take_input().is_none());
+    assert_eq!(model.replied(Call::StopControl, Reply::Done), None);
+    assert_eq!(control_is(&model), Control::Stopping);
+    assert_eq!(model.press(Press::RequestControl), None);
+    assert_eq!(model.signalled(helped("ended")), None);
+    assert_eq!(control_is(&model), Control::Off(None));
+    assert!(model.press(Press::RequestControl).is_some());
+}
+
+#[test]
+fn a_control_call_of_the_helpers_that_fails_leaves_no_doubt() {
+    let mut model = requested();
+    let failed = || Reply::Error(FAILED_ERROR.into());
+    model.replied(Call::RequestControl, failed());
+    assert_eq!(control_is(&model), Control::Off(Some(CONTROL_UNASKED)));
+
+    let mut model = opening();
+    assert_eq!(
+        model.replied(Call::OpenInput, failed()),
+        Some(Call::StopControl)
+    );
+    assert_eq!(control_is(&model), Control::Stopping);
+
+    let mut model = stopping();
+    assert_eq!(model.replied(Call::StopControl, failed()), None);
+    assert_eq!(control_is(&model), Control::Off(None));
+
+    let mut model = stopping();
+    let lost = Reply::Error("org.freedesktop.DBus.Error.NoReply".into());
+    assert_eq!(model.replied(Call::StopControl, lost), Some(Call::End));
+    assert_eq!(*model.screen(), Screen::Ending);
+}
+
+#[test]
+fn a_late_reply_or_signal_brings_no_control_back() {
+    // The grant ended before its pipe arrived: the pipe is dropped.
+    let mut model = opening();
+    model.signalled(helped("ended"));
+    model.replied(Call::OpenInput, Reply::Input(pipe()));
+    assert_eq!(control_is(&model), Control::Off(Some(CONTROL_ENDED)));
+    assert!(model.take_input().is_none());
+
+    for end in [
+        |model: &mut Model| drop(model.press(Press::End)),
+        |model: &mut Model| drop(model.signalled(helper_ended("lost"))),
+        |model: &mut Model| model.lost(),
+    ] {
+        let mut model = opening();
+        end(&mut model);
+        let screen = model.screen().clone();
+        model.replied(Call::OpenInput, Reply::Input(pipe()));
+        assert_eq!(model.signalled(helped("granted")), None);
+        model.pictured();
+        assert_eq!(*model.screen(), screen);
+        assert!(model.take_input().is_none());
+    }
 }

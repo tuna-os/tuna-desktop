@@ -1577,7 +1577,7 @@ impl Wallpaper {
                 return self.hold(renderer, output, at);
             }
             // No picture to show at all: nothing to fade from later.
-            self.shown.retain(|shown| shown.size != output);
+            self.forget_shown(output);
             return Vec::new();
         };
         self.poll_cards();
@@ -1605,7 +1605,7 @@ impl Wallpaper {
                 Some(buffer) => (Some(buffer), loaded.paint.clone()),
                 // Unreadable: the clear shows, as before any picture.
                 None => {
-                    self.shown.retain(|shown| shown.size != output);
+                    self.forget_shown(output);
                     return Vec::new();
                 }
             },
@@ -1670,6 +1670,16 @@ impl Wallpaper {
             );
         }
         elements
+    }
+
+    /// `output` shows no picture any more. A fade running on it ends here:
+    /// left active, it would keep the compositor drawing for good.
+    fn forget_shown(&mut self, output: Size<i32, Logical>) {
+        self.shown.retain(|shown| shown.size != output);
+        self.fades.active = self.shown.iter().any(|s| s.fading.is_some());
+        if !self.fades.active {
+            self.fades.value = None;
+        }
     }
 
     /// The picture `output` already shows, unchanged, at each of `at`.
@@ -3435,6 +3445,41 @@ mod tests {
         }
         let retry = stills.get("a", size, look, full, &wake, |_, _| unreachable!());
         assert!(retry.is_none());
+    }
+
+    /// A plain colour chosen while a picture still fades in: the fade ends
+    /// with the picture, or the compositor would never rest again.
+    #[test]
+    fn a_fade_ends_when_its_output_stops_showing_a_picture() {
+        let buffer = || {
+            MemoryRenderBuffer::from_slice(
+                &[0; 4],
+                Fourcc::Argb8888,
+                (1, 1),
+                1,
+                Transform::Normal,
+                None,
+            )
+        };
+        let shown = |size: (i32, i32)| Shown {
+            size: size.into(),
+            picture: "new".into(),
+            key: "new".into(),
+            buffer: buffer(),
+            fading: Some((buffer(), Duration::ZERO)),
+        };
+        let mut wallpaper = Wallpaper::new();
+        wallpaper.shown = vec![shown((8, 8)), shown((16, 8))];
+        wallpaper.fades.active = true;
+        wallpaper.fades.value = Some(0.9);
+        wallpaper.forget_shown((8, 8).into());
+        assert!(
+            wallpaper.fade_stats().active,
+            "the other output still fades"
+        );
+        wallpaper.forget_shown((16, 8).into());
+        assert!(!wallpaper.fade_stats().active);
+        assert_eq!(wallpaper.fade_stats().value, None);
     }
 
     /// The static blur on the GPU: the wallpaper's stripes smooth and

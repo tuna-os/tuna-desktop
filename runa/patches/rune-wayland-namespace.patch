@@ -1,0 +1,110 @@
+Let a Wayland overlay change its layer-shell namespace.
+
+A namespace is fixed when a surface is made, and `OverlaySpec::new` takes a `&'static str`. Runa makes
+its surfaces at start, but the compositor knows which window a "not responding" dialog belongs to by
+the number in its namespace. A shown overlay gets a new surface, as it does for another display.
+
+--- a/crates/rune-host/src/overlay.rs
++++ b/crates/rune-host/src/overlay.rs
+@@ -415,6 +415,8 @@
+     #[doc(hidden)] pub pointer_edge: crate::PointerEdgePolicy,
+     #[doc(hidden)] pub canvas_size: (f32, f32),
+     #[doc(hidden)] pub name: &'static str,
++    /// The last `set_wayland_namespace`; `name` until then.
++    #[doc(hidden)] pub wayland_namespace: Option<String>,
+     #[doc(hidden)] pub at: Placement,
+     /// Where `place_window` last put the window, to carry the pointer across a move.
+     #[doc(hidden)] pub origin: Option<winit::dpi::PhysicalPosition<i32>>,
+--- a/crates/rune-host/src/overlay/handle/controls.rs
++++ b/crates/rune-host/src/overlay/handle/controls.rs
+@@ -83,6 +83,7 @@
+     }
+     fn set_outside(&self, area: Option<crate::OutsideArea>) { self.request(|q| q.outside = Some(area)); }
+     fn set_wayland_layer(&self, layer: crate::WaylandLayer) { self.request(|q| q.wayland_layer = Some(layer)); }
++    fn set_wayland_namespace(&self, namespace: String) { self.request(|q| q.wayland_namespace = Some(namespace)); }
+     fn set_exclusive_zone(&self, zone: crate::ExclusiveZone) { self.request(|q| q.exclusive_zone = Some(zone)); }
+     fn set_span_edge(&self, span: bool) { self.request(|q| q.span_edge = Some(span)); }
+     fn set_span_insets(&self, insets: Option<(f32, f32)>) {
+@@ -336,6 +337,11 @@
+     /// on other platforms.
+     #[inline(always)]
+     pub fn set_wayland_layer(&self, layer: crate::WaylandLayer) { self.shared.core.set_wayland_layer(layer); }
++    /// Changes the Wayland layer-shell namespace, which is the overlay's name until then. The
++    /// protocol fixes it when a surface is made, so a shown overlay gets a new surface; one that is
++    /// hidden has it from its next show. Ignored on other platforms.
++    #[inline(always)]
++    pub fn set_wayland_namespace(&self, namespace: impl Into<String>) { self.shared.core.set_wayland_namespace(namespace.into()); }
+     /// Changes the Wayland `zwlr_layer_surface_v1.set_exclusive_zone` policy
+     /// (`OverlaySpec::exclusive_zone`) in place without recreating the surface (for example
+     /// switching between `ExclusiveZone::Reserve(44)` and `ExclusiveZone::None` for auto-hide, or
+--- a/crates/rune-host/src/overlay/headless.rs
++++ b/crates/rune-host/src/overlay/headless.rs
+@@ -620,6 +620,7 @@
+             self.host.core.suspend_during_file_dialog = suspend;
+         }
+         if let Some(outside) = req.outside { self.host.core.outside_area = outside; }
++        if let Some(namespace) = req.wayland_namespace { self.host.core.wayland_namespace = Some(namespace); }
+         if let Some(layer) = req.wayland_layer { self.host.core.wayland_layer.layer = layer; }
+         if let Some(zone) = req.exclusive_zone { self.host.core.wayland_layer.exclusive_zone = zone; }
+         if let Some(span) = req.span_edge { self.host.core.wayland_layer.span_edge = span; }
+--- a/crates/rune-host/src/overlay/init.rs
++++ b/crates/rune-host/src/overlay/init.rs
+@@ -63,6 +63,7 @@
+             pointer_edge,
+             canvas_size: at.size,
+             name,
++            wayland_namespace: None,
+             at,
+             origin: None,
+             interactive,
+--- a/crates/rune-host/src/overlay/input/mod.rs
++++ b/crates/rune-host/src/overlay/input/mod.rs
+@@ -337,7 +337,8 @@
+             supports_set_layer,
+             &requests,
+             is_layer,
+-        );
++        ) || (is_layer
++            && requests.wayland_namespace.as_deref().is_some_and(|n| n != self.wayland_namespace.as_deref().unwrap_or(self.name)));
+         #[cfg(all(
+             unix,
+             not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+@@ -350,6 +351,9 @@
+         if recreate_layer {
+             self.hide_fading_inner(app, Duration::ZERO);
+         }
++        if let Some(namespace) = requests.wayland_namespace.take() {
++            self.wayland_namespace = Some(namespace);
++        }
+         let layer_delta = self.wayland_layer.apply_requests(
+             requests.wayland_layer,
+             requests.exclusive_zone,
+--- a/crates/rune-host/src/overlay/layer_configure.rs
++++ b/crates/rune-host/src/overlay/layer_configure.rs
+@@ -278,7 +278,7 @@
+         } else {
+             match crate::platform::layer_shell::LayerSurface::new_anchored(
+                 display,
+-                self.name,
++                self.wayland_namespace.as_deref().unwrap_or(self.name),
+                 self.at,
+                 self.interactive,
+                 &self.options,
+--- a/crates/rune-host/src/overlay/requests.rs
++++ b/crates/rune-host/src/overlay/requests.rs
+@@ -281,6 +281,7 @@
+     pub suspend_during_file_dialog: Option<bool>,
+     pub outside: Option<Option<crate::OutsideArea>>,
+     pub wayland_layer: Option<crate::WaylandLayer>,
++    pub wayland_namespace: Option<String>,
+     pub exclusive_zone: Option<crate::ExclusiveZone>,
+     pub span_edge: Option<bool>,
+     pub span_insets: Option<Option<(f32, f32)>>,
+@@ -307,6 +308,7 @@
+             || self.inhibit_idle.is_some() || self.inhibit_shortcuts.is_some()
+             || self.suspend_during_file_dialog.is_some()
+             || self.outside.is_some() || self.wayland_layer.is_some()
++            || self.wayland_namespace.is_some()
+             || self.exclusive_zone.is_some() || self.span_edge.is_some()
+             || self.span_insets.is_some() || !self.tokens.is_empty() || self.woken
+     }

@@ -29,6 +29,7 @@ use tuna_shell_host::notification_policy::GioPolicyStore;
 use tuna_shell_host::notifications::{
     NotificationAction, NotificationCenter, NotificationError, Urgency,
 };
+use tuna_shell_host::settings::{GioBackend, PRIVACY_SCHEMA};
 
 use crate::app_filter;
 use crate::app_icons;
@@ -107,8 +108,8 @@ use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{
     attention, bus_names, captive_portal, default_agent, dialogs, end_session, gradia, keybindings,
-    launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder, screencast_sources, strip,
-    tray_switch, webcam_camera,
+    launcher_entries, pad_osd, pad_osd_dbus, portal_lockdown, screencast_recorder,
+    screencast_sources, strip, tray_switch, webcam_camera,
 };
 use tuna_read_aloud::reading::State;
 
@@ -661,8 +662,6 @@ fn run(
     watch_battery(&core);
     #[cfg(not(test))]
     start_screen_time(&core);
-    // It ends with the process.
-    let _ = crate::privacy_portal::start();
     watch_shortcuts(&core);
     join_session_bus(&core);
     tick_clock(&core);
@@ -4003,6 +4002,8 @@ fn join_session_bus(core: &Shared) {
             prompts.serve_access(&bus);
             prompts.serve_matrix_setup(&bus);
         }
+        // After the dialog: whoever finds the Tuna backend's name finds all that is behind it.
+        serve_lockdown(&bus);
         let served = {
             let core = core.clone();
             EndSession::serve(&bus, move |wanted| end_session(&core, wanted))
@@ -4024,6 +4025,18 @@ fn join_session_bus(core: &Shared) {
         core.borrow_mut().session_bus = Some(bus);
         refresh(&core);
     });
+}
+
+/// The privacy switches for the portals, under the Tuna backend's name.
+fn serve_lockdown(bus: &gio::DBusConnection) {
+    match portal_lockdown::serve(bus, Rc::new(GioBackend)) {
+        Ok(lockdown) => {
+            if let Some(privacy) = settings(PRIVACY_SCHEMA) {
+                lockdown.follow(privacy);
+            }
+        }
+        Err(e) => eprintln!("runa-tuna: the portals' lockdown: {e}"),
+    }
 }
 
 /// Shows the session manager's dialog and counts down, or takes it away.

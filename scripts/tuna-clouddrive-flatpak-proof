@@ -27,8 +27,10 @@ Then the live half. The app with the home folder is started, reads a file of
 file, or fails cleanly without hanging (a sandbox that does not see the mount
 that was made after it started), is recorded in steps.json, and a fresh launch
 of the app must then read the file. Last, the chooser is asked for slow.txt,
-whose download the server holds: steps.json records whether the chooser closes
-or waits, and whether the document portal still serves a document that was
+whose download the server holds: steps.json records whether the chooser waits
+for the download or gives the file without one. In the second case the app's
+read of it starts the download. During it steps.json also records whether
+the document portal still serves a document that was
 granted before, to a running app and to a new launch. After the release the
 chooser gives slow.txt with its content, and no .xdp-* file was left or sent.
 Needs
@@ -430,6 +432,14 @@ class Proof:
     def note(self, **record):
         self.steps.append({"live": record})
 
+    def slow_document(self, picked):
+        """The document-portal path the chooser gave for slow.txt."""
+        require(picked.get("response") == 0 and len(picked.get("paths", [])) == 1,
+                f"the chooser did not give slow.txt: {picked}")
+        slow = picked["paths"][0]
+        require(helpers.is_document_path(slow, self.drive), f"not a document-portal path: {slow}")
+        return slow
+
     def live_scenario(self):
         """An app that was already running, across a kill of the service, and
         the chooser during a download that the server holds."""
@@ -479,9 +489,16 @@ class Proof:
                 f"the app did not read its document before the download: {before}")
         require("held" in self.ask("hold slow.txt"), "the server did not hold slow.txt")
         picker = self.start_app("choose-open")
-        pending = []
+        pending, reader = [], None
         try:
             self.type_into_dialog("open-slow", self.drive / "slow.txt", False)
+            # A portal that opens the chosen file downloads it, and answers
+            # only then. One that does not answers now, and the download
+            # starts when the app reads the file.
+            picked = self.finish_app(picker, ["choose-open"], 20)
+            if picked is not None:
+                slow = self.slow_document(picked)
+                reader = self.start_app("read", slow)
             require(wait_for(lambda: helpers.waiting(self.ask("waiting slow.txt")) >= 1, 60, 0.5),
                     "the download of slow.txt did not reach the server")
             closed = wait_for(lambda: self.dialog() is None, 10, 0.2)
@@ -494,6 +511,7 @@ class Proof:
             launched_outcome = helpers.read_outcome(launched, CHANGED)
             self.note(step="during the held download",
                       chooser_closed=closed,
+                      chooser_downloads=picked is None,
                       granted_document_in_the_running_app=in_app_outcome,
                       granted_document_in_a_new_launch=launched_outcome,
                       stalls_other_documents="stalled" in (in_app_outcome, launched_outcome))
@@ -511,14 +529,14 @@ class Proof:
                 late = collect()
                 require(helpers.read_outcome(late, CHANGED) == "read",
                         f"{name} did not read its document after the release: {late}")
-        picked = self.finish_app(picker, ["choose-open"], 90)
-        require(picked is not None, "the chooser did not end after the release")
-        require(picked.get("response") == 0 and len(picked.get("paths", [])) == 1,
-                f"the chooser did not give slow.txt: {picked}")
-        slow = picked["paths"][0]
-        require(helpers.is_document_path(slow, self.drive), f"not a document-portal path: {slow}")
+        if reader is None:
+            picked = self.finish_app(picker, ["choose-open"], 90)
+            require(picked is not None, "the chooser did not end after the release")
+            slow = self.slow_document(picked)
+            reader = self.start_app("read", slow)
         require(wait_for(lambda: self.dialog() is None, 30, 0.2), "the file chooser stayed open")
-        read = self.run_app("read", slow)
+        read = self.finish_app(reader, ["read", slow], 90)
+        require(read is not None, "the app's read of slow.txt did not end after the release")
         require(read.get("content") == SLOW_CONTENT, f"the app read {read} through {slow}")
         require(helpers.files_named(self.data, "slow.txt"), "the download left no slow.txt")
         require(self.ask("read slow.txt").get("content") == SLOW_CONTENT,
