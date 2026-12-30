@@ -46,6 +46,7 @@ use crate::dates::Dates;
 use crate::device_dialog::Devices;
 use crate::displays::{self, Sources};
 use crate::dock::{self, Dock, Overlap, Plan};
+use crate::dock_previews;
 use crate::ext::Extensions;
 use crate::extras::Extras;
 use crate::guard::Vital;
@@ -325,6 +326,8 @@ struct Core {
     blur: Option<Blur>,
     dock: Dock,
     dock_timer: Option<glib::SourceId>,
+    /// How often the dock has shown the windows of an app.
+    previews: u32,
     screens: Vec<Screen>,
     /// While the dock shows the trash.
     trash: Option<gio::FileMonitor>,
@@ -523,6 +526,7 @@ fn run(
         blur: None,
         dock: Dock::default(),
         dock_timer: None,
+        previews: 0,
         screens: Vec::new(),
         trash: None,
         icons: Default::default(),
@@ -1410,7 +1414,8 @@ fn follow_dock(core: &Shared, c: &mut Core) {
     }
     let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
     c.dock.place(outputs, &c.screens, c.session.screen);
-    let held = c.session.launcher.menu.as_ref().map(|m| &m.at.on);
+    follow_previews(c);
+    let held = c.session.launcher.anchor().map(|at| &at.on);
     let wait = c.dock.follow(Instant::now(), c.session.overview, held);
     if let Some(wait) = wait {
         rearm(core, &mut c.dock_timer, wait, |c| c.dock_timer = None);
@@ -1420,6 +1425,25 @@ fn follow_dock(core: &Shared, c: &mut Core) {
         && let Some(pressure) = c.dock.pressure(control.connection_generation())
     {
         let _ = control.set_dock_pressure(pressure);
+    }
+}
+
+/// Keeps the open window previews to the windows there are. They go with the last of those, for the
+/// lock screen, for Alt+Tab, whose windows the compositor draws in their place, and as the overview
+/// opens or closes.
+fn follow_previews(c: &mut Core) {
+    let s = &mut c.session;
+    let Some(open) = &mut s.launcher.previews else {
+        return;
+    };
+    open.windows = dock_previews::windows(&open.app, &s.windows);
+    let stale = open.windows.is_empty()
+        || s.locked
+        || s.switcher.is_some()
+        || s.overview != open.overview
+        || !c.dock.has(&open.at.on);
+    if stale {
+        s.launcher.previews = None;
     }
 }
 
@@ -2625,6 +2649,8 @@ fn handle(core: &Shared, message: Handled) {
             demands_attention,
             urgent,
         } => {
+            let asks = demands_attention || urgent;
+            core.borrow_mut().dock.attention(window, asks);
             if let Some(attention) = &core.borrow().attention {
                 attention.update(window, demands_attention, urgent);
             }
@@ -2832,6 +2858,17 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::Searching(active), Some(control)) => {
             c.session.searching = active;
             control.set_overview_search(active).map(drop)
+        }
+        (Cmd::Launcher(launcher::Do::PreviewsScrolled(id, to)), _) => {
+            c.switching.dock.scrolled(id, to);
+            Ok(())
+        }
+        (Cmd::Launcher(launcher::Do::Preview(window)), Some(control)) => {
+            c.session.launcher.previews = None;
+            c.dock.minimized(&[window], false);
+            let done = control.activate_window(window).map(drop);
+            leave_overview(c);
+            done
         }
         (Cmd::Launcher(what), control) => {
             let done = c.launcher.run(what, &mut c.session, control, &c.own);
@@ -4515,6 +4552,7 @@ fn use_dock(c: &mut Core, what: dock::Do) {
             middle,
             shift,
             plain,
+            at,
         } => {
             let action = match (middle, shift) {
                 (false, false) => prefs.click,
@@ -4523,8 +4561,13 @@ fn use_dock(c: &mut Core, what: dock::Do) {
                 (true, true) => prefs.shift_middle_click,
             };
             let windows = windows_of(c, &app);
-            let plan = dock::plan(action, &windows, focused, plain);
-            if !matches!(plan, Plan::Minimize(_)) {
+            let press = dock::Press {
+                plain,
+                overview: c.session.overview,
+                urgent: c.dock.urgent(&windows),
+            };
+            let plan = dock::plan(action, &windows, focused, press);
+            if !matches!(plan, Plan::Minimize(_) | Plan::Previews) {
                 c.dock.minimized(&windows, false);
             }
             match plan {
@@ -4557,6 +4600,18 @@ fn use_dock(c: &mut Core, what: dock::Do) {
                     {
                         let _ = control.toggle_overview();
                     }
+                }
+                Plan::Previews => {
+                    c.previews = c.previews.wrapping_add(1);
+                    let s = &mut c.session;
+                    s.launcher.menu = None;
+                    s.launcher.previews = Some(dock_previews::Open {
+                        id: c.previews,
+                        windows: dock_previews::windows(&app, &s.windows),
+                        app,
+                        at,
+                        overview: s.overview,
+                    });
                 }
             }
         }
