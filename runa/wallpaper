@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The menu of the wallpaper, the blur behind the bar and the overview's dash, and the size of a window
-# that is resized, in a headless session with Runa.
+# The menu of the wallpaper, the blur behind the bar, the overview's dash and Alt+Tab, and the size of
+# a window that is resized, in a headless session with Runa.
 #
 # Usage: runa/wallpaper GTK_BIN_DIR RUNA_BINARY
 #
@@ -47,6 +47,8 @@ import json, sys
 s = json.load(open(sys.argv[1]))
 def blur(name):
     return any(l["namespace"] == name and l["blur_region"] for l in s["layers"])
+def up(name):
+    return any(l["namespace"] == name for l in s["layers"])
 sys.exit(not eval(sys.argv[2]))
 END
 }
@@ -91,6 +93,21 @@ agent hover 1000,560 >/dev/null
 check "its size shows while it is resized" is 's["resize_popup"] and blur("tuna-resize-popup")'
 agent click 1000,560 >/dev/null
 check "and no longer" is 'not s["resize_popup"] and not blur("tuna-resize-popup")'
+
+# Alt+Tab, while Alt is held.
+switcher() {
+    agent run xdotool keydown alt >/dev/null
+    agent run xdotool key Tab >/dev/null
+    check "$1" is "$2"
+    agent run xdotool keyup alt >/dev/null
+    check "and goes" is 'not up("tuna-shell-switcher")'
+}
+switcher "the window switcher is blurred" 'blur("tuna-shell-switcher")'
+check "with no blur left behind" is 'not blur("tuna-shell-switcher")'
+popup=org.tuna.shell.blur-my-shell.popup
+agent run gsettings set "$popup" blur-switchers false
+sleep 1
+switcher "it isn't with its own switch off" 'up("tuna-shell-switcher") and not blur("tuna-shell-switcher")'
 
 grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

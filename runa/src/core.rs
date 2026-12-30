@@ -84,8 +84,8 @@ use crate::screenshot_ui::ScreenshotUi;
 use crate::sensors::Sensors;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
-    Answer, App, Asker, Battery, Cmd, Dialog, Ending, Level, LockView, Osd, PowerAction, Redraw,
-    RunCommand, Same, Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
+    Answer, App, Asker, Battery, Cmd, Dialog, Ending, Level, LockView, Osd, PowerAction, Prompt,
+    Redraw, RunCommand, Same, Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
 };
 use crate::share_prompt;
 use crate::share_service::Prompter;
@@ -293,6 +293,7 @@ struct Core {
     /// The file of the user's picture, and who says when it changes.
     portrait: Option<String>,
     account: Option<Rc<end_session::FollowedAccount>>,
+    asking: Asking,
     /// The seat's screen is touched.
     touch: bool,
     /// Whether a locked session may be restarted.
@@ -499,6 +500,7 @@ fn run(
         listed: Rc::new(watched_with_dictation()),
         auth: Auth::default(),
         portrait: None,
+        asking: Asking::default(),
         account: None,
         touch: false,
         restart: end_session::restart_settings(),
@@ -910,30 +912,93 @@ fn wait_for(core: &Shared, (token, ms): (u64, u64)) {
 
 /// Follows the user's picture.
 fn follow_portrait(core: &Shared) {
+    let user = glib::user_name().to_string_lossy().into_owned();
+    follow_picture(core, user, |c, _| Some((&mut c.portrait, &mut c.account)));
+}
+
+/// Another account whose password is asked for, and its picture.
+#[derive(Default)]
+struct Asking {
+    login: String,
+    picture: Option<String>,
+    account: Option<Rc<end_session::FollowedAccount>>,
+}
+
+/// Follows the picture of the account whose password is asked for, unless it is the user's, as long
+/// as it is asked for.
+fn follow_asked(core: &Shared) {
+    let c = &mut *core.borrow_mut();
+    let prompt = c.prompts.as_ref();
+    let prompt = prompt.and_then(|p| p.approval().or_else(|| p.first()));
+    let login = prompt.map(|p| p.login).unwrap_or_default();
+    if c.asking.login == login {
+        return;
+    }
+    c.asking = Asking {
+        login: login.clone(),
+        ..Default::default()
+    };
+    if !login.is_empty() && *login != *glib::user_name().to_string_lossy() {
+        follow_picture(core, login, |c, login| {
+            let asked = Some(&mut c.asking).filter(|a| a.login == login);
+            asked.map(|a| (&mut a.picture, &mut a.account))
+        });
+    }
+}
+
+/// Where the file of an account's picture is kept, and who says when it changes.
+type Followed<'a> = (
+    &'a mut Option<String>,
+    &'a mut Option<Rc<end_session::FollowedAccount>>,
+);
+
+/// Follows the picture of the account with this login name, as long as `place` has a place for it.
+fn follow_picture(
+    core: &Shared,
+    login: String,
+    place: impl for<'a> Fn(&'a mut Core, &str) -> Option<Followed<'a>> + Copy + 'static,
+) {
     let core = core.clone();
     glib::spawn_future_local(async move {
         let Ok(system) = gio::bus_get_future(gio::BusType::System).await else {
             return;
         };
         let changed = {
-            let core = core.clone();
+            let (core, login) = (core.clone(), login.clone());
             move |account: Option<end_session::Account>| {
-                let core = core.clone();
+                let (core, login) = (core.clone(), login.clone());
                 glib::idle_add_local_once(move || {
                     {
                         let c = &mut *core.borrow_mut();
-                        c.portrait = account.and_then(|a| a.icon);
+                        let picture = account.and_then(|a| a.icon);
                         // AccountsService keeps the name of the file.
-                        c.portrait.iter().for_each(|file| c.pictures.forget(file));
+                        picture.iter().for_each(|file| c.pictures.forget(file));
+                        match place(c, &login) {
+                            Some((file, _)) => *file = picture,
+                            None => return,
+                        }
                     }
                     refresh(&core);
                 });
             }
         };
-        let user = glib::user_name();
-        let account = end_session::follow_account(&system, &user.to_string_lossy(), changed);
-        core.borrow_mut().account = Some(account);
+        if let Some((_, account)) = place(&mut core.borrow_mut(), &login) {
+            *account = Some(end_session::follow_account(&system, &login, changed));
+        }
     });
+}
+
+/// The question with the picture of the account whose password it asks for.
+fn with_picture(c: &Core, mut prompt: Prompt) -> Prompt {
+    let own = *prompt.login == *glib::user_name().to_string_lossy();
+    let file = match own {
+        true => &c.portrait,
+        false if prompt.login == c.asking.login => &c.asking.picture,
+        false => &None,
+    };
+    let file = file.as_deref().unwrap_or_default();
+    prompt.picture = c.pictures.icon(file, PORTRAIT);
+    prompt
 }
 
 /// Hears of smart cards, as long as the shell runs.
@@ -1011,7 +1076,10 @@ fn refresh(core: &Shared) {
         if known {
             prompts.lock(locked, limited);
         }
-        core.borrow_mut().session.lock.approval = prompts.approval().filter(|_| locked);
+        follow_asked(core);
+        let c = &mut *core.borrow_mut();
+        let approval = prompts.approval().filter(|_| locked);
+        c.session.lock.approval = approval.map(|p| with_picture(c, p));
     }
     follow_share_prompt(core);
     follow_tour(core);
@@ -3230,7 +3298,8 @@ fn show_dialogs(c: &mut Core) {
     let prompts = c.prompts.as_ref();
     c.session.reveal = prompts.is_none_or(|p| p.may_reveal());
     let free = c.session.dialog.is_none();
-    c.session.prompt = prompts.filter(|_| free).and_then(|p| p.first());
+    let prompt = prompts.filter(|_| free).and_then(|p| p.first());
+    c.session.prompt = prompt.map(|p| with_picture(c, p));
     if free && c.session.prompt.is_none() {
         c.session.dialog = prompts.and_then(|p| p.permission());
         c.session.dialog = c.session.dialog.take().or_else(|| c.permits.dialog());

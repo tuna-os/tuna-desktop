@@ -209,9 +209,16 @@ and the compositor keeps the keyboard over it. Put away, it comes back with a pr
 - The [lock screen](lock-screen.md#what-is-on-it) draws a keyboard of its own, which edits its field
   and sends nothing anywhere. A parent's approval on the lock screen has none
 
+## Whose password it is
+
+polkit's question shows the picture AccountsService has of the account that is to authenticate, as
+GNOME's does, or a symbol without one. That can be another account than the user's, when only an
+administrator may do it. The picture is read as any other program's is, off the session's thread
+and with limits (`pictures.rs`), and one that comes or changes while the question is up leaves alone
+what is typed. `runa/prompts` checks all of that but the limits in a session.
+
 ## Not there
 
-- The user's picture, which the GTK shell doesn't show either; the disc stays a symbol
 - What the portals ask, such as sharing the screen, is not the shell's to draw
 
 ## Check release builds
