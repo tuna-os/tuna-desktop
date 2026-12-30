@@ -515,6 +515,10 @@ class GuestHelpers(unittest.TestCase):
             log_dir.mkdir(parents=True)
             scope["SSSD_LOG_DIR"] = log_dir
             scope["SSSD_LOG_TAIL"] = 64
+            opensc_conf = root / "etc/opensc.conf"
+            shipped_opensc = "app default {\n}\n"
+            opensc_conf.write_text(shipped_opensc)
+            scope["OPENSC_CONF"] = opensc_conf
 
             ca_pem = "-----BEGIN CERTIFICATE-----\nFAKECERT\n-----END CERTIFICATE-----\n"
             ca_b64 = base64.b64encode(ca_pem.encode()).decode()
@@ -531,6 +535,10 @@ class GuestHelpers(unittest.TestCase):
             self.assertIn("maprule = LDAPU1:({subject_dn_component.CN})", conf_text)
             self.assertIn("proxy_lib_name = files", conf_text)
             self.assertEqual((pki_dir / "sssd_auth_ca_db.pem").read_text(), ca_pem)
+            # QEMU's reader advertises a PIN pad it cannot run: with it on,
+            # sssd asks no PIN and C_Login fails (run 52674836701).
+            self.assertRegex(opensc_conf.read_text(), r"reader_driver pcsc \{\s*enable_pinpad = false;")
+            self.assertEqual(opensc_conf.stat().st_mode & 0o777, 0o644)
             # Without debug_level, sssd and p11_child do not say why they
             # found no usable card.
             for section in ("sssd", "pam", "domain/shadowutils"):
@@ -549,6 +557,14 @@ class GuestHelpers(unittest.TestCase):
             self.assertFalse((sssd_dir / "sssd.conf").exists())
             self.assertFalse((pki_dir / "sssd_auth_ca_db.pem").exists())
             self.assertFalse(commands.sssd_active)
+            self.assertEqual(opensc_conf.read_text(), shipped_opensc)
+
+            # An image with no opensc.conf is left without one.
+            opensc_conf.unlink()
+            scope["smartcard_unlock_start"](ca_b64)
+            self.assertTrue(opensc_conf.exists())
+            self.assertEqual(scope["smartcard_unlock_stop"]()["errors"], [])
+            self.assertFalse(opensc_conf.exists())
 
             conf_d.mkdir(parents=True, exist_ok=True)
             (conf_d / "existing.conf").write_text("[sssd]\n")
