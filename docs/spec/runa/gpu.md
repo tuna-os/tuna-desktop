@@ -1,7 +1,7 @@
 # Runa Tuna: on a real GPU
 
-Everything else about Runa was drawn by Mesa's software Vulkan. `runa/gpu` measures both shells
-with a real driver ([#2564](https://github.com/tuna-os/tuna-desktop/issues/2564)).
+Everything else about Runa was drawn by Mesa's software Vulkan. `runa/gpu` measures both shells,
+and GNOME Shell, with a real driver ([#2564](https://github.com/tuna-os/tuna-desktop/issues/2564)).
 
 ## Result
 
@@ -49,6 +49,8 @@ Two changes in the compositor got it there:
   (`crates/compositor/src/shell_turn.rs`), which helps GTK too.
 
 What is still late is probably mostly frames that took Runa 3 ms or more, as when a surface opens.
+A [run of 2026-12-30](https://github.com/tuna-os/tuna-desktop/actions/runs/52664472793) at scale 1 had 1.7 %
+late for GTK and 6.5 % for Runa, but [these shares leave out the longest pauses](#the-bar-stood-still-while-the-overview-opened).
 
 ### Before and after
 
@@ -82,11 +84,58 @@ Found with software rendering, five openings and closings of the overview:
   previews.
 - **Later starts are quick, the first isn't.** Mesa compiles Rune's shaders once and keeps them:
   2.1 s to the first top bar without its cache, 0.9 s with it, against 0.7 s for GTK.
-- **Not fixed: a surface that opens holds up the bar.** Before a surface has shown anything, Mesa
-  asks the compositor for its globals again for each question Rune has about it, about 22 times for
-  the search field and the dash. The bar's fade stands still meanwhile when the compositor is busy.
-  `optional/rune-wayland-surface-facts.patch` in rune-adwaita asks once. Runa doesn't use it, as the frames
-  that are no longer lost cost CPU time: 972 ms instead of 737.
+
+### The bar stood still while the overview opened
+
+Runa makes the search field and the dash anew for each opening. Before such a surface has shown
+anything, Mesa asks the compositor for its globals again for each question that Rune has about it,
+44 round trips for the two, on the thread that also draws the bar. The bar's fade stands still meanwhile.
+`optional/rune-wayland-surface-facts.patch` in rune-adwaita shares the answers, which leaves 4,
+and `runa/setup` now applies it.
+
+2026-12-30, software rendering, 1280×720, with a compositor held to 60 Hz, eight openings and
+closings. Medians per press of Super, and the longest pause of all in brackets:
+
+| Shell | Opening: bar's frames | Longest pause | Closing: bar's frames | Longest pause |
+|---|---|---|---|---|
+| GTK | 16 | 24 (29) ms | 17 | 17 (20) ms |
+| Runa before | 2 | 303 (310) ms | 16.5 | 18 (37) ms |
+| Runa after | 11 | 87 (102) ms | 16 | 18 (35) ms |
+
+The search field and the dash were first drawn 52 ms after the press instead of 291 ms.
+
+- **"Late" could not see this.** It leaves out every gap over 250 ms, as the end of a motion. The
+  bar's freeze was longer than that, so it was not counted, and a pause of 87 ms is. In the same runs the
+  share of late frames rose, from 8 to 9 % to 16 %. The patch had been left out because of that share and of
+  its CPU time. `runa/gpu` now also tells the longest pause after each press.
+- **It costs CPU time,** as the bar now draws the frames that it had skipped: 0.69 s instead of 0.56 to
+  0.58 for ten openings and closings, in the same session.
+- **It has not been measured on the real GPU yet.** The machine takes only runs from `main` or
+  `claude/upbeat-dirac-m6jn8d`. In the run of 2026-12-30 there Runa handed over 199 frames to GTK's 302, which
+  fits a bar that stands still, but nothing in that run measures it.
+- **What is left** is four round trips to make two swapchains, and the first frame of each surface. Without
+  them the surfaces would have to outlive the closing of the overview. That is Rune's decision:
+  on Wayland it destroys a surface that is hidden.
+- **Another lead for the CPU time:** Runa makes its hosts for eight monitors at the start, about 75, and Rune goes
+  through all of them on every turn. With one monitor's, the same overviews took about 10 % less, in
+  runs that differ by nearly as much among themselves. Not done.
+
+### Against GNOME Shell
+
+`runa/gpu --gnome` presses Super in the installed GNOME Shell too, on the same machine, and the runs
+in CI do so. No run on the real GPU has it yet. This one shows that the measurement works. It is **not** a
+verdict: 2026-12-30, llvmpipe and lavapipe draw with the CPU, 1920×1080, one run, GNOME Shell 46:
+
+| Desktop | Ready | Idle CPU | Overview CPU | Memory | Opening: longest pause | Closing |
+|---|---|---|---|---|---|---|
+| GTK | 0.96 s | 0.65 s | 10.73 s | 236 MiB | 23 (35) ms | 18 (25) ms |
+| Runa | 2.01 s | 0.49 s | 11.24 s | 359 MiB | 65 (147) ms | 12 (19) ms |
+| GNOME | 1.02 s | 0.02 s | 7.62 s | 239 MiB | 18 (23) ms | 8 (293) ms |
+
+CPU time and memory are those of shell and compositor together, as GNOME has both in one process.
+Lavapipe keeps in Runa's memory what a GPU's driver may not. GNOME draws to a virtual
+monitor, Tuna Desktop in a window of an X server, whose work isn't counted. The pauses are the
+bar's for GTK and Runa, and the whole picture's for GNOME.
 
 ### Scrolling the date menu
 
@@ -121,14 +170,15 @@ coasting is checked by the patch's tests only.
 ## Running it
 
 ```sh
-runa/gpu GTK_BIN_DIR RUNA_BINARY --out DIR      # release builds; fails without a GPU
+runa/gpu GTK_BIN_DIR RUNA_BINARY --gnome --out DIR  # release builds; fails without a GPU
 runa/menu-frames BIN_DIR                        # the date menu's frames while its list scrolls
 ```
 
 It needs no monitor: the test session's X server is an Xwayland inside a headless sway. At scale 1
 and 2 it notes, for each shell, the time to start, memory, the CPU time (and the GPU time, where
 the driver tells) while idle and for ten openings of the overview, which driver drew, and
-screenshots. `DIR/report.md` has the table.
+screenshots. `DIR/report.md` has the table. With `--gnome` it measures the installed GNOME Shell as
+well, at scale 1, headless and on buses of its own. `scripts/lib/runa-gpu-tests.py` tests how it reads the logs.
 
 The frame times are those of a session in a window, whose compositor waits for the X server. On a
 monitor of its own it waits for the page flip instead, which wasn't measured. More than one monitor,

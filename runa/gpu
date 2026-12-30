@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Measure Runa and Tuna Desktop's GTK shell on a real GPU.
+"""Measure Runa, Tuna Desktop's GTK shell and GNOME Shell on a real GPU.
 
-Usage: runa/gpu GTK_BIN_DIR RUNA_BINARY [--out DIR] [--scales 1,2] [--pacing] [--allow-software]
+Usage: runa/gpu GTK_BIN_DIR RUNA_BINARY [--out DIR] [--scales 1,2] [--pacing] [--gnome] [--allow-software]
 
 The other checks draw with the CPU, under Xvfb. Here tuna-agent's X server is an
 Xwayland inside a headless sway on the GPU, so the compositor and both shells use
@@ -12,8 +12,12 @@ script itself: its numbers then say nothing).
 For each shell and scale: the time until it is ready, its memory, the CPU and GPU
 time it and the compositor take while idle and for ten openings and closings of
 the overview, and screenshots. Then, in a session of its own as it costs time, how far
-apart the frames are that the shell hands over while the overview opens and closes. DIR gets report.md and report.json. Use release
-builds. Needs sway, Xwayland, vulkan-tools and what tuna-agent needs.
+apart the frames are that the shell hands over while the overview opens and closes, and how long its top bar
+stands still after each press of Super. DIR gets report.md and report.json. Use release builds. Needs sway,
+Xwayland, vulkan-tools and what tuna-agent needs.
+
+--gnome measures the installed GNOME Shell too, at scale 1: its headless session on the same GPU, with the same
+presses of Super. Needs gnome-shell and python3-gi.
 """
 import argparse
 import contextlib
@@ -22,6 +26,7 @@ import os
 import re
 import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -39,9 +44,13 @@ ROUNDS = 10
 # Milliseconds: a frame later than this missed its turn at 60 Hz, and after this long a motion is over.
 LATE = 25
 REST = 250
+# After a press of Super the overview has opened or closed within this, however slow the machine.
+MOTION = 600
+BAR = "tuna-panel"
 FRAME = re.compile(r"^\[ *([\d.,]+)\].*-> wl_surface[#@](\d+)\.(attach|commit)\(", re.M)
 CALLBACK = re.compile(r"^\[ *([\d.,]+)\].*?(?:wl_surface[#@](\d+)\.(attach|commit)\("
                       r"|wl_surface[#@](\d+)\.frame\(new id wl_callback[#@](\d+)|wl_callback[#@](\d+)\.(done)\()", re.M)
+LAYER = re.compile(r'get_layer_surface\(new id \S+, wl_surface[#@](\d+), .*?"([^"]*)"')
 TICK = os.sysconf("SC_CLK_TCK")
 
 # tuna-agent takes its programs from one directory, and asks Mesa for software
@@ -88,6 +97,12 @@ def vulkan_devices():
 
 
 class Process:
+    @classmethod
+    def of(cls, pid):
+        process = cls.__new__(cls)
+        process.dir = Path("/proc") / str(pid)
+        return process
+
     def __init__(self, session, program):
         self.dir = next(
             p for p in Path("/proc").iterdir()
@@ -166,6 +181,43 @@ def between(log):
     return found
 
 
+def clock():
+    """Now, as the log of WAYLAND_DEBUG says it: the milliseconds of a counter of 32 bits in microseconds."""
+    return time.time_ns() // 1000 % 2 ** 32 / 1000
+
+
+def bar_frames(log):
+    """When the shell handed over each frame of its top bar. A surface's number is used again once it is gone."""
+    name, drawn, found = {}, set(), []
+    for line in log.splitlines():
+        if made := LAYER.search(line):
+            name[made[1]] = made[2]
+        elif said := FRAME.match(line):
+            time_, surface, what = said.groups()
+            if what == "attach":
+                drawn.add(surface)
+            elif surface in drawn:
+                drawn.discard(surface)
+                if name.get(surface) == BAR:
+                    found.append(float(time_.replace(",", ".")))
+    return found
+
+
+def presses(pressed, drawn):
+    """What followed the presses of Super that open the overview, and those that close it: how many frames, and the
+    longest wait for one. `between` can't tell this: it takes a long wait for the end of a motion."""
+    found = {}
+    for way, at in (("opening", pressed[0::2]), ("closing", pressed[1::2])):
+        frames, pauses = [], []
+        for press in at:
+            after = [t for t in drawn if press < t < press + MOTION]
+            frames.append(len(after))
+            pauses.append(max((b - a for a, b in zip(after, after[1:])), default=MOTION))
+        found[way] = {"frames": statistics.median(frames), "pause": round(statistics.median(pauses), 1),
+                      "worst": round(max(pauses), 1)}
+    return found
+
+
 def turns(log):
     """How long the compositor takes to ask for another frame after one, and the shell to hand it over."""
     asked, waiting, drawn, answers, draws = {}, {}, set(), [], []
@@ -232,14 +284,30 @@ def slow(log):
     return "\n".join(lines)
 
 
+def spread(apart):
+    """How the times between frames are spread."""
+    apart = sorted(apart)
+    if len(apart) < 20:
+        raise RuntimeError(f"only {len(apart)} frames")
+    slots = [0] * 11
+    for a in apart:
+        slots[min(int(a / 5), 10)] += 1
+    return {"slots": slots, "count": len(apart), "median": round(apart[len(apart) // 2], 1),
+            "p95": round(apart[len(apart) * 95 // 100], 1),
+            "late": round(100 * sum(a > LATE for a in apart) / len(apart), 1)}
+
+
 def frames(name, compositor, shell, scale, settings="", trace=False):
     with tempfile.TemporaryDirectory() as folder:
         log = Path(folder) / "frames"
         told = f"{settings}\nexport WAYLAND_DEBUG=client\nexec 2>{shlex.quote(str(log))}"
         with started(name, compositor, shell, scale, told, "export TUNA_GRID_TRACE=1" if trace else "") as session:
             time.sleep(5)
+            closed(session)
+            pressed = []
             for _ in range(2 * ROUNDS):
                 before = log.stat().st_size
+                pressed.append(clock())
                 session.run(["xdotool", "key", "super"], check=True)
                 time.sleep(1)
             if log.stat().st_size == before:
@@ -247,15 +315,16 @@ def frames(name, compositor, shell, scale, settings="", trace=False):
             session_log = session.dir / "session.log"
             traced = slow(session_log.read_text(errors="replace")) if trace else ""
         text = log.read_text(errors="replace")
-        apart = sorted(between(text))
-    if len(apart) < 20:
-        raise RuntimeError(f"only {len(apart)} frames")
-    slots = [0] * 11
-    for a in apart:
-        slots[min(int(a / 5), 10)] += 1
-    return {**turns(text), "sample": sample(text), "slow": traced, "slots": slots, "count": len(apart), "median": round(apart[len(apart) // 2], 1),
-            "p95": round(apart[len(apart) * 95 // 100], 1),
-            "late": round(100 * sum(a > LATE for a in apart) / len(apart), 1)}
+        apart = between(text)
+    return {**spread(apart), **turns(text), **presses(pressed, bar_frames(text)), "sample": sample(text),
+            "slow": traced}
+
+
+def closed(session):
+    """Closes the overview, which a login opens."""
+    if json.loads((session.dir / "state.json").read_text()).get("overview_open"):
+        session.run(["xdotool", "key", "super"], check=True)
+        time.sleep(1)
 
 
 @contextlib.contextmanager
@@ -274,6 +343,133 @@ def started(name, compositor, shell, scale, before="", compositor_before=""):
             yield session
         finally:
             session.stop()
+
+
+class Gnome:
+    """The installed GNOME Shell, headless with a virtual monitor, on buses and in a home of its own."""
+
+    NAME = "org.gnome.Shell"
+    INPUT = "org.gnome.Mutter.RemoteDesktop"
+    SUPER = 125  # KEY_LEFTMETA
+
+    def __init__(self, folder, log):
+        from gi.repository import Gio, GLib
+        self.GLib, self.children = GLib, []
+        self.dir = Path(folder)
+        runtime = self.dir / "runtime"
+        runtime.mkdir(mode=0o700)
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("DISPLAY", "WAYLAND_DISPLAY", "LIBGL_ALWAYS_SOFTWARE") and not k.startswith("DBUS_")}
+        env.update(HOME=str(self.dir), XDG_RUNTIME_DIR=str(runtime), XDG_SESSION_TYPE="wayland",
+                   XDG_CURRENT_DESKTOP="GNOME", GSETTINGS_BACKEND="memory", RUNA_GPU=str(self.dir))
+        for kind in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+            env.pop(kind, None)
+        try:
+            # It doesn't start without a system bus; nobody is on this one.
+            env["DBUS_SYSTEM_BUS_ADDRESS"] = self.bus(env, log)
+            address = env["DBUS_SESSION_BUS_ADDRESS"] = self.bus(env, log)
+            flags = Gio.DBusConnectionFlags
+            self.connection = Gio.DBusConnection.new_for_address_sync(
+                address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
+            start = time.monotonic()
+            self.shell = subprocess.Popen(
+                ["gnome-shell", "--headless", "--unsafe-mode", "--no-x11", "--virtual-monitor", "%dx%d" % SIZE],
+                env=env, stdout=log, stderr=log)
+            self.children.append(self.shell)
+            while True:
+                with contextlib.suppress(GLib.Error, RuntimeError):
+                    self.run("Main.layoutManager._startingUp && null.x")
+                    break
+                if self.shell.poll() is not None or time.monotonic() - start > 40:
+                    raise RuntimeError("GNOME Shell did not start")
+                time.sleep(0.05)
+            self.ready = round(time.monotonic() - start, 2)
+            self.version = self.call(self.NAME, "/org/gnome/Shell", "org.freedesktop.DBus.Properties", "Get",
+                                     "(ss)", self.NAME, "ShellVersion")[0]
+            self.session, = self.call(self.INPUT, "/org/gnome/Mutter/RemoteDesktop", self.INPUT, "CreateSession")
+            self.call(self.INPUT, self.session, f"{self.INPUT}.Session", "Start")
+        except BaseException:
+            self.stop()
+            raise
+
+    def bus(self, env, log):
+        daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address"],
+                                  env=env, stdout=subprocess.PIPE, stderr=log, text=True)
+        self.children.append(daemon)
+        return daemon.stdout.readline().strip()
+
+    def call(self, name, path, interface, method, signature="()", *values):
+        return self.connection.call_sync(name, path, interface, method, self.GLib.Variant(signature, values),
+                                         None, 0, 5000, None).unpack()
+
+    def run(self, script):
+        done, said = self.call(self.NAME, "/org/gnome/Shell", self.NAME, "Eval", "(s)", script)
+        if not done:
+            raise RuntimeError(f"GNOME Shell: {said}")
+        return json.loads(said) if said else None
+
+    def super(self):
+        for down in (True, False):
+            self.call(self.INPUT, self.session, f"{self.INPUT}.Session", "NotifyKeyboardKeycode",
+                      "(ub)", self.SUPER, down)
+
+    def closed(self):
+        if self.run("Main.overview.visible"):
+            self.super()
+            time.sleep(1.5)
+
+    def stop(self):
+        for child in reversed(self.children):
+            child.terminate()
+            try:
+                child.wait(5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+def measure_gnome(out, software):
+    """As `measure` and `frames`: GNOME Shell is shell and compositor in one, so its frames are the whole picture's."""
+    with tempfile.TemporaryDirectory() as folder, (out / "gnome-1.0x.log").open("w") as log:
+        gnome = Gnome(folder, log)
+        try:
+            result = {"shell": "gnome", "version": gnome.version, "scale": 1.0, "ready": gnome.ready}
+            process = Process.of(gnome.shell.pid)
+            if software:
+                # It has none where the CPU draws.
+                gnome.run("imports.gi.St.Settings.get().uninhibit_animations(); 1")
+            time.sleep(3)
+            if not gnome.run("imports.gi.St.Settings.get().enable_animations"):
+                raise RuntimeError("GNOME Shell has its animations off")
+            # What it does for the first time, as the other shells for their screenshots.
+            for _ in range(2):
+                gnome.super()
+                time.sleep(1.5)
+            gnome.closed()
+            time.sleep(3)
+            result["idle"] = used({"shell": process}, lambda: time.sleep(IDLE))
+
+            def overview():
+                for _ in range(2 * ROUNDS):
+                    gnome.super()
+                    time.sleep(0.6)
+
+            result["overview"] = used({"shell": process}, overview)
+            result["shell_mib"], result["shell_driver"] = round(process.pss(), 1), process.driver()
+            gnome.closed()
+            gnome.run("globalThis.painted = [];"
+                      "global.stage.connect('after-paint', () => painted.push(GLib.get_real_time())); 1")
+            pressed = []
+            for _ in range(2 * ROUNDS):
+                pressed.append(time.time() * 1000)
+                gnome.super()
+                time.sleep(1)
+            drawn = [at / 1000 for at in gnome.run("painted")]
+            result["frames"] = {**spread([b - a for a, b in zip(drawn, drawn[1:]) if b - a < REST]),
+                                **presses(pressed, drawn)}
+            return result
+        finally:
+            gnome.stop()
 
 
 def measure(name, compositor, shell, scale, out):
@@ -327,8 +523,8 @@ def table(devices, results):
               "|---|---|---|---|---|---|---|---|---|"]
 
     def cost(result, when, part):
-        gpu = result[when][f"{part}_gpu"]
-        return f"{result[when][f'{part}_cpu']} / {'–' if gpu is None else gpu}"
+        cpu, gpu = (result[when].get(f"{part}_{unit}") for unit in ("cpu", "gpu"))
+        return " / ".join("–" if spent is None else str(spent) for spent in (cpu, gpu))
 
     for r in results:
         costs = " | ".join(cost(r, when, part) for when in ("idle", "overview")
@@ -341,10 +537,30 @@ def table(devices, results):
     for r in results:
         if f := r.get("frames"):
             lines.append(f"| {r['shell']} | {r['scale']} | {f['count']} | {f['median']} | {f['p95']} | {f['late']} % |")
+    lines += ["", f"The shell's top bar in the {MOTION} ms after a press of Super (medians, and the longest pause of all): "
+              "its frames, and the longest wait from one to the next, in milliseconds. For GNOME, the whole picture's.", "",
+              "| Shell | Scale | Opening: frames | Pause | Longest | Closing: frames | Pause | Longest |",
+              "|---|---|---|---|---|---|---|---|"]
+    for r in results:
+        if f := r.get("frames"):
+            ways = " | ".join(f"{f[way]['frames']:g} | {f[way]['pause']} | {f[way]['worst']}" for way in ("opening", "closing"))
+            lines.append(f"| {r['shell']} | {r['scale']} | {ways} |")
+    if gnome := next((r for r in results if r["shell"] == "gnome"), None):
+        lines += ["", f"Against GNOME Shell {gnome['version']}, whose shell and compositor are one process: seconds of CPU "
+                  "and GPU time and memory of shell and compositor together, at scale 1. GNOME draws to a virtual monitor, "
+                  "Tuna Desktop in a window of an X server, whose work isn't counted.", "",
+                  "| Desktop | Idle | Overview | Memory |", "|---|---|---|---|"]
+        for r in (r for r in results if r["scale"] == gnome["scale"]):
+            def both(when, unit):
+                spent = [r[when].get(f"{part}_{unit}") for part in ("shell", "compositor")]
+                return "–" if spent[0] is None else f"{sum(filter(None, spent)):.2f}"
+            memory = r["shell_mib"] + r.get("compositor_mib", 0)
+            lines.append(f"| {r['shell']} | {both('idle', 'cpu')} / {both('idle', 'gpu')} "
+                         f"| {both('overview', 'cpu')} / {both('overview', 'gpu')} | {memory:.0f} MiB |")
     lines += ["", "In detail: frames by the time since the last one, in steps of 5 ms, and the 10th, 50th and 90th "
               "percentile of how soon the compositor asks for the next one and how soon it is there.", ""]
     for r in results:
-        if f := r.get("frames"):
+        if (f := r.get("frames")) and "asked_after" in f:
             lines.append(f"- {r['shell']} at {r['scale']}: {f['slots']}, asked after {f['asked_after']}, "
                          f"there after {f['drawn_after']}")
     return "\n".join(lines) + "\n"
@@ -357,6 +573,7 @@ def main():
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "target/gpu")
     parser.add_argument("--scales", default="1,2")
     parser.add_argument("--pacing", action="store_true", help="print how each way to present paces the frames")
+    parser.add_argument("--gnome", action="store_true", help="measure the installed GNOME Shell too")
     parser.add_argument("--allow-software", action="store_true")
     args = parser.parse_args()
     devices = list(vulkan_devices())
@@ -381,8 +598,17 @@ def main():
             if not args.allow_software and result["shell_driver"] in ("software", "lavapipe"):
                 if name == "runa":
                     failures.append(f"runa at {scale} drew with the CPU")
+    if args.gnome:
+        try:
+            results.append(measure_gnome(out, args.allow_software))
+            if not args.allow_software and "/dev/dri/" not in results[-1]["shell_driver"]:
+                failures.append("GNOME Shell drew with the CPU")
+        except Exception as error:
+            traceback.print_exc()
+            failures.append(f"gnome: {error!r}")
     for result in results:
-        result["frames"].pop("sample")
+        for details in ("sample", "slow"):
+            result["frames"].pop(details, None)
     (out / "report.json").write_text(json.dumps({"devices": devices, "results": results}, indent=1))
     (out / "report.md").write_text(table(devices, results))
     print(table(devices, results))

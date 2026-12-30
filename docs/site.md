@@ -35,7 +35,7 @@ and that run's workflow file and artifacts are the fork's.
 | `gtk-shell` (`motion-pairing/comparison.json`) | `ci.yml`, `gtk-shell` | yes | motion charts and the per-family table |
 | `overview-demo` | `ci.yml`, `gtk-shell-shard (5)` | no | the recorded overview clip |
 | `runa-parity` (kept 7 days) | `runa.yml`, `runa` | yes | the screens beside the feature list |
-| `runa-gpu-report` | `runa-gpu.yml`, `gpu` | no | Runa against the GTK shell on a real GPU |
+| `runa-gpu-report` | `runa-gpu.yml`, `gpu` | no | Runa against the GTK shell and GNOME Shell on a real GPU |
 
 [`runa-gpu-weekly.yml`](../.github/workflows/runa-gpu-weekly.yml) asks for a
 GPU measurement every Monday.

@@ -516,7 +516,7 @@ jobs:
           pattern: runa-gpu-bin-*
           merge-multiple: true
           path: bin
-      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends sway xwayland vulkan-tools mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends gnome-shell sway xwayland vulkan-tools mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
       - name: Measure
         env:
           SCALES: ${{ inputs.scales }}
@@ -526,7 +526,7 @@ jobs:
         run: |
           chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna
           vulkaninfo --summary
-          /usr/bin/python3 runa/gpu bin bin/runa-tuna --pacing --scales "$SCALES" --out gpu-report
+          /usr/bin/python3 runa/gpu bin bin/runa-tuna --pacing --gnome --scales "$SCALES" --out gpu-report
       - if: always()
         run: if [ -f gpu-report/report.md ]; then cat gpu-report/report.md >>"$GITHUB_STEP_SUMMARY"; fi
       - if: always()

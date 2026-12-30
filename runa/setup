@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Puts Rune in .deps/rune and rune-adwaita, with Tuna Settings, in .deps/rune-adwaita, at the
 # revisions Cargo.toml names. Rune gets the patches in rune-adwaita/patches, in the order of their
-# names: a panel can open popup menus, and assistive technology hears which surface is in use.
+# names: a panel can open popup menus, and assistive technology hears which surface is in use. Of the
+# optional ones it gets the one that keeps the bar moving while the overview opens (docs/spec/runa/gpu.md).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -25,7 +26,7 @@ grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml ||
     exit 1
 }
 
-patches=("$PWD"/.deps/rune-adwaita/patches/rune-*.patch)
+patches=("$PWD"/.deps/rune-adwaita/patches/{rune-*,optional/rune-wayland-surface-facts}.patch)
 want="$rune_rev $(cat "${patches[@]}" | sha256sum | cut -d' ' -f1)"
 # What is there, down to each changed or added file: Cargo.lock says nothing of a path.
 have() {
