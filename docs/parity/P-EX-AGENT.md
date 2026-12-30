@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Tuna extra, opt-in. `set_extension_enabled`, `shell_status` and `recent_logs` are unproven in a live session; owner: project ([ADR 0013](../adr/0013-coding-agent-tools.md))
+**Owner:** Tuna extra, opt-in. `set_extension_enabled`, `shell_status` and `recent_logs` are unproven in a live session, and of agent screens ([ADR 0035](../adr/0035-agent-screens.md)) only the sandbox exists, in no package; owner: project ([ADR 0013](../adr/0013-coding-agent-tools.md))
 
 **Tests:**
 
@@ -25,8 +25,14 @@
 - proof:G-AGENT-EXPECT
 - proof:G-AGENT-FIXTURE
 - proof:G-AGENT-CLEAN
+- proof:G-AGENT-SCREEN-OFF
+- proof:G-AGENT-SCREEN-FILES
+- proof:G-AGENT-SCREEN-BUSES
+- proof:G-AGENT-SCREEN-NETWORK
+- proof:G-AGENT-SCREEN-HOME
 
 **Evidence:**
 
 Unit and binary tests against the shipped schema on GSettings' memory backend ([agent tools](../agent-tools.md));
 `scripts/tuna-agent-proof` runs `tuna-mcp` in a nested session and sees the shell's Dark Style toggle follow `set_setting` and its undo, driving the shell and an app by role and name ([agent testing](../agent-testing.md))
+`crates/agent-screen/tests/isolation.rs` tries the [agent screen sandbox](../agent-screens.md) from inside

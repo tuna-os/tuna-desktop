@@ -46,6 +46,7 @@ environment `tuna-session` or `tuna-compositor` starts from.
 | `TUNA_PAM_SMARTCARD_SERVICE` | compositor | PAM service the lock screen's smart-card conversation runs, instead of `tuna-lock-smartcard`. An empty value uses the default. | `crates/compositor/src/pam.rs` |
 | `TUNA_FPRINTD_OFF` | compositor | When set, fingerprint unlock is off: the lock screen behaves as if there is no reader and asks for the password. | `crates/compositor/src/fprintd.rs:41-44`, `crates/compositor/src/fprintd.rs:44` |
 | `TUNA_IDLE_TIMEOUT_MS` | compositor | Idle time in milliseconds before the session locks, for scripted lock tests. Zero, non-numbers and unset use the five-minute default. | `crates/compositor/src/runtime.rs:44-53`, `crates/compositor/src/lock.rs:15-16` |
+| `TUNA_AGENT_SCREENS` | `tuna-agent-screen` | `1` lets it run; otherwise it refuses. [Agent screens](agent-screens.md) are unfinished and in no package. | `crates/agent-screen/src/main.rs` |
 
 ## Set by Tuna Desktop for its own processes
 
@@ -172,6 +173,7 @@ start. They have no effect on an installed session.
 | Variable | Effect | Source |
 |---|---|---|
 | `TUNA_REQUIRE_PAM_WRAPPER` | Turns the PAM tests' "pam_wrapper not installed" skip into a failure. CI sets it; see [running tests locally](testing/ci-lanes.md#before-opening-a-pr). | `crates/compositor/tests/pam_unlock.rs:25-31`, `crates/compositor/tests/pam_helper.rs:542-548` |
+| `TUNA_REQUIRE_SANDBOX` | Fails the agent screen sandbox tests where bubblewrap makes no sandbox, instead of skipping them. CI sets it. | `crates/agent-screen/tests/isolation.rs` |
 | `TUNA_REQUIRE_LOCKDOWN_SCHEMA` | Fails the lockdown test when GNOME's lockdown schema is missing instead of skipping. | `crates/shell-gtk/tests/lockdown.rs:34-38` |
 | `TUNA_REQUIRE_AUTH_OWNER_RUNTIME` | Fails the auth-owner runtime test when there is no `DISPLAY`. | `crates/compositor/tests/auth_owner_runtime.rs:387-392` |
 | `TUNA_REQUIRE_NATIVE_PRIVACY` | Runs the PipeWire privacy tests instead of skipping them. | `crates/shell-gtk/src/privacy.rs:1845` |

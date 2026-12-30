@@ -98,6 +98,8 @@ and plans under `.spektacular/` are historical records, not current state
   [parity and frame cost](testing/parity-and-performance.md).
 - [agent-testing.md](agent-testing.md) — drive a headless session from an
   agent or a script: snapshots, clicks by name, screenshots, MCP, Playwright.
+- [agent-screens.md](agent-screens.md) — the sandbox for apps and commands on
+  an agent screen (ADR 0035): what is built, what it isolates, how to try it.
 - [test-strategy.md](test-strategy.md) — verification layers and required
   journeys. Read when deciding how a requirement is proved.
 - [requirements.md](requirements.md) — parent requirements R1–R16 used for
@@ -390,8 +392,8 @@ format. Architecture decisions are recorded there, not in other documents.
   path's gate has not yet run in CI, and the apps' control UI is not built.
 - [0035](adr/0035-agent-screens.md) — agent screens, an opt-in headless
   desktop for coding agents with sandboxed apps and a viewer in the Agents
-  app. Accepted for the design; not implemented, and waits for Runa to be
-  the default shell (#3651).
+  app. Accepted for the design; only the [sandbox](agent-screens.md) is built,
+  off by default and in no package.
 - [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
   shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 
