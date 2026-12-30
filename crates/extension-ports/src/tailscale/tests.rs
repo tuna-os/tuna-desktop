@@ -552,6 +552,8 @@ fn shipped_manifest_parses_and_supersedes_the_systray() {
     };
     assert!(m.supersedes_tray_items.iter().any(|r| r.matches(&systray)));
     assert!(m.capabilities.contains(&Capability::AddIndicator));
+    assert_eq!(m.search_prefix.as_deref(), Some("ts "));
+    assert_eq!(m.icon.as_deref(), Some(LOGO_ICON));
 }
 
 fn session() -> (Session, Instant) {
@@ -693,6 +695,20 @@ fn loop_publishes_patches_and_republishes() {
         }
         other => panic!("{other:?}"),
     }
+    // A device is found by its name, and nothing is sent without `ts `.
+    assert_eq!(s.search("homes"), None);
+    let mut search = |s: &mut Session, query: &str| {
+        write_frame(&mut out, &s.search(query).unwrap()).unwrap();
+        let frame = frames.read_frame(&mut &shell).unwrap().unwrap();
+        match s.handle_frame(&frame, Instant::now()) {
+            Ok(Outcome::SearchResults(rows)) => rows,
+            other => panic!("{other:?}"),
+        }
+    };
+    let rows = search(&mut s, "ts Homes");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, "homeserver");
+    assert!(search(&mut s, "ts nothing").is_empty());
     write_frame(&mut out, &s.press("toggle", false).unwrap()).unwrap();
     let frame = frames.read_frame(&mut &shell).unwrap().unwrap();
     assert_eq!(
@@ -708,6 +724,13 @@ fn loop_publishes_patches_and_republishes() {
     assert_eq!(
         s.handle_frame(&frame, Instant::now()),
         Ok(Outcome::Removed(LOGO_KEY.into()))
+    );
+    // And its devices leave the search.
+    write_frame(&mut out, &s.search("ts homes").unwrap()).unwrap();
+    let frame = frames.read_frame(&mut &shell).unwrap().unwrap();
+    assert_eq!(
+        s.handle_frame(&frame, Instant::now()),
+        Ok(Outcome::SearchResults(Vec::new()))
     );
     assert_eq!(
         patches.lock().unwrap().as_slice(),
