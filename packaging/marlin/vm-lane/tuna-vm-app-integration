@@ -2955,7 +2955,7 @@ class _CloudDriveDavHandler(http.server.BaseHTTPRequestHandler):
             meta = CLOUDDRIVE_FILES[relpath]
             # Before the reply: whoever opened the file is still waiting.
             self._record(decoded, relpath, 200,
-                         **({"openers": _clouddrive_blocked_openers()} if send_body else {}))
+                         **(_clouddrive_blocked_openers() if send_body else {}))
             headers = [
                 ("ETag", meta["etag"]),
                 ("Content-Type", meta["mime"]),
@@ -2997,52 +2997,91 @@ def _clouddrive_process(proc_root, pid):
     except OSError as error:
         exe = f"unreadable: {error.strerror}"
     try:
-        cmd = (base / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()[:200]
         comm = (base / "comm").read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
-        cmd = comm = ""
+        comm = ""
+    try:
+        cmd = (base / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()[:200]
+    except OSError:
+        cmd = ""
     return {"pid": pid, "comm": comm, "exe": exe, "cmd": cmd}
 
 
-def _clouddrive_parent(proc_root, pid):
+def _clouddrive_stat_fields(directory):
+    """The fields of a stat file after the name: state, parent, ..."""
     try:
-        status = (proc_root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
-        # The name, in parentheses, may hold spaces and parentheses.
-        return int(status.rsplit(")", 1)[1].split()[1])
-    except (OSError, ValueError, IndexError):
-        return 0
+        text = (directory / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    # The name, in parentheses, may hold spaces and parentheses.
+    return text.rpartition(")")[2].split()
 
 
-def _clouddrive_blocked_openers(proc_root=pathlib.Path("/proc"), skip=None):
-    """The threads that wait for a FUSE reply, with their parent processes.
+def _clouddrive_parents(proc_root, pid):
+    parents = []
+    while len(parents) < 32:
+        fields = _clouddrive_stat_fields(proc_root / str(pid))
+        pid = int(fields[1]) if len(fields) > 1 else 0
+        if pid <= 0:
+            break
+        parents.append(_clouddrive_process(proc_root, pid))
+    return parents
+
+
+def _clouddrive_may_not_inspect(entry, uid):
+    """Whether this is a process of user `uid` that we are refused to look into."""
+    try:
+        os.readlink(entry / "exe")
+        return False
+    except PermissionError:
+        pass
+    except OSError:
+        return False  # it has exited
+    try:
+        status = (entry / "status").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    # Not the owner of /proc/<pid>: that is root for a non-dumpable process.
+    return any(line.split()[:2] == ["Uid:", str(uid)] for line in status.splitlines())
+
+
+def _clouddrive_blocked_openers(proc_root=pathlib.Path("/proc"), skip=None, uid=None):
+    """Who may be waiting for the download, with their parent processes.
 
     The service replies to an open only after the download, so while the
-    server answers a GET, the thread that opened the file is among these.
+    server answers a GET, the thread that opened the file waits for FUSE.
+    "openers" are the threads seen to wait. "uninspected" are the session
+    user's processes that may not be looked into (the kernel then reports
+    wchan 0), such as a non-dumpable one: the opener may be among them.
     """
     skip = os.getpid() if skip is None else skip
-    found = []
-    for entry in sorted(proc_root.iterdir(), key=lambda path: path.name):
-        if not entry.name.isdigit() or int(entry.name) == skip:
+    uid = os.getuid() if uid is None else uid
+    openers, uninspected = [], []
+    for pid in sorted(int(entry.name) for entry in proc_root.iterdir() if entry.name.isdigit()):
+        if pid == skip:
             continue
+        entry = proc_root / str(pid)
         try:
-            tasks = sorted((entry / "task").iterdir(), key=lambda path: path.name)
+            tasks = sorted((entry / "task").iterdir(), key=lambda path: int(path.name))
         except OSError:
             continue
+        hidden = _clouddrive_may_not_inspect(entry, uid)
+        threads = []
         for task in tasks:
             try:
                 wchan = (task / "wchan").read_text(encoding="utf-8", errors="replace").strip()
             except OSError:
-                continue
-            if "fuse" not in wchan and wchan != "request_wait_answer":
-                continue
-            pid = int(entry.name)
-            parents, parent = [], _clouddrive_parent(proc_root, pid)
-            while parent > 0 and len(parents) < 8:
-                parents.append(_clouddrive_process(proc_root, parent))
-                parent = _clouddrive_parent(proc_root, parent)
-            found.append({**_clouddrive_process(proc_root, pid), "tid": int(task.name),
-                          "wchan": wchan, "parents": parents})
-    return found[:16]
+                wchan = ""
+            if "fuse" in wchan or wchan == "request_wait_answer":
+                openers.append({**_clouddrive_process(proc_root, pid), "tid": int(task.name),
+                                "wchan": wchan, "parents": _clouddrive_parents(proc_root, pid)})
+            elif hidden:
+                fields = _clouddrive_stat_fields(task)
+                threads.append({"tid": int(task.name), "state": fields[0] if fields else ""})
+        if threads:
+            uninspected.append({**_clouddrive_process(proc_root, pid), "threads": threads,
+                                "parents": _clouddrive_parents(proc_root, pid)})
+    return {"openers": openers, "uninspected": uninspected}
 
 
 class CloudDriveDavServer(socketserver.ThreadingMixIn, http.server.HTTPServer):

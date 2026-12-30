@@ -2265,9 +2265,14 @@ the evidence.
   run in `marlin-vm-integration` and fails: while Files only listed, navigated
   and searched, the service sent a `GET` for `picture.png`. That run does not
   show which process opened it, so the guard is unchanged. The gate now records,
-  for each `GET` of a file, the processes then waiting on a FUSE reply, with
+  for each `GET` of a file, the threads then waiting on a FUSE reply, with
   their program, command line and parents (`openers` in
-  `clouddrive-mount.json`); the next run on main should show the cause. The
+  `clouddrive-mount.json`). The kernel hides what a thread waits for from a
+  reader that may not inspect its process, a non-dumpable one for example, and
+  the guard does not refuse such a process. So the gate also lists the session
+  user's processes of that kind, with their threads' states and their parents
+  (`uninspected`): these are candidates, not proof that they opened the file.
+  The next run on main should show the cause or narrow it to those. The
   same run also reported `.nomedia` missing: that was the gate looking as root,
   which cannot look into the user's mount, and it now looks as the user.
 

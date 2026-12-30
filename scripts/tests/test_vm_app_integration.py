@@ -1,6 +1,8 @@
 """V-SWITCH-MONITOR gate logic on a simulated guest; no VM or QEMU."""
 import base64
 import copy
+import errno
+import functools
 import hashlib
 import json
 import os
@@ -6203,32 +6205,46 @@ class CloudDriveMount(unittest.TestCase):
         self.assertIs(observed['localsearch']['nomedia_present'], True)
         self.assertIn(('test', '-e', '/nonexistent/tuna-test/Nextcloud/.nomedia'), calls)
 
+    @staticmethod
+    def fake_process(proc, pid, parent, comm, exe, threads, uid=1000):
+        """A /proc entry; exe None is one that the reader may not inspect."""
+        base = proc / str(pid)
+        base.mkdir()
+        (base / 'stat').write_text(f'{pid} ({comm}) S {parent} 1 1\n')
+        (base / 'status').write_text(f'Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
+        (base / 'comm').write_text(comm + '\n')
+        (base / 'cmdline').write_bytes((exe or comm).encode() + b'\0--flag\0')
+        if exe:
+            os.symlink(exe, base / 'exe')
+        for tid, wchan in threads.items():
+            task = base / 'task' / str(tid)
+            task.mkdir(parents=True)
+            (task / 'wchan').write_text(wchan)
+            (task / 'stat').write_text(f'{tid} ({comm}) S {parent} 1 1\n')
+
+    @staticmethod
+    def unreadable_exe(readlink=os.readlink):
+        """What the kernel answers for the exe link of a non-dumpable process."""
+        def fake(path, *args, **kwargs):
+            if Path(path).name == 'exe' and not os.path.lexists(path):
+                raise PermissionError(errno.EACCES, 'Permission denied')
+            return readlink(path, *args, **kwargs)
+        return fake
+
     def test_guest_clouddrive_blocked_openers_name_the_waiting_process_and_its_parents(self):
         probe = CaptureLock.probe(self)
         with tempfile.TemporaryDirectory() as temporary:
             proc = Path(temporary)
-
-            def process(pid, parent, comm, exe, threads):
-                base = proc / str(pid)
-                base.mkdir()
-                (base / 'stat').write_text(f'{pid} ({comm}) S {parent} 1 1\n')
-                (base / 'comm').write_text(comm + '\n')
-                (base / 'cmdline').write_bytes(exe.encode() + b'\0--flag\0')
-                os.symlink(exe, base / 'exe')
-                for tid, wchan in threads.items():
-                    task = base / 'task' / str(tid)
-                    task.mkdir(parents=True)
-                    (task / 'wchan').write_text(wchan)
-
+            process = functools.partial(self.fake_process, proc)
             process(1, 0, 'systemd', '/usr/lib/systemd/systemd', {1: 'ep_poll'})
-            process(20, 1, 'nautilus', '/usr/bin/nautilus', {20: 'do_poll'})
+            process(20, 1, 'nautilus', '/usr/bin/nautilus', {20: 'do_poll', 21: '0'})
             process(30, 20, 'loader (x) y', '/usr/bin/loader',
                     {30: 'futex_wait', 31: 'request_wait_answer'})
             process(40, 1, 'other', '/usr/bin/other', {40: '__fuse_simple_request'})
             (proc / 'self').mkdir()
-            found = probe['_clouddrive_blocked_openers'](proc, skip=40)
+            found = probe['_clouddrive_blocked_openers'](proc, skip=40, uid=1000)
 
-        self.assertEqual(found, [{
+        self.assertEqual(found, {'uninspected': [], 'openers': [{
             'pid': 30, 'tid': 31, 'wchan': 'request_wait_answer', 'comm': 'loader (x) y',
             'exe': '/usr/bin/loader', 'cmd': '/usr/bin/loader --flag',
             'parents': [
@@ -6236,14 +6252,49 @@ class CloudDriveMount(unittest.TestCase):
                 {'pid': 1, 'comm': 'systemd', 'exe': '/usr/lib/systemd/systemd',
                  'cmd': '/usr/lib/systemd/systemd --flag'},
             ],
+        }]})
+
+    def test_guest_clouddrive_blocked_openers_keep_processes_they_may_not_inspect(self):
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as temporary:
+            proc = Path(temporary)
+            process = functools.partial(self.fake_process, proc)
+            process(20, 0, 'nautilus', '/usr/bin/nautilus', {20: 'do_poll'})
+            # The kernel reports wchan 0, not an error, when it denies the read.
+            process(30, 20, 'sandboxed', None, {30: '0', 31: '0'})
+            process(40, 0, 'root-daemon', None, {40: '0'}, uid=0)
+            with mock.patch.object(os, 'readlink', self.unreadable_exe()):
+                found = probe['_clouddrive_blocked_openers'](proc, skip=1, uid=1000)
+
+        self.assertEqual(found['openers'], [])
+        self.assertEqual(found['uninspected'], [{
+            'pid': 30, 'comm': 'sandboxed', 'exe': 'unreadable: Permission denied',
+            'cmd': 'sandboxed --flag',
+            'threads': [{'tid': 30, 'state': 'S'}, {'tid': 31, 'state': 'S'}],
+            'parents': [{'pid': 20, 'comm': 'nautilus', 'exe': '/usr/bin/nautilus',
+                         'cmd': '/usr/bin/nautilus --flag'}],
         }])
+
+    def test_guest_clouddrive_blocked_openers_drop_nothing_past_a_limit_or_a_failed_read(self):
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as temporary:
+            proc = Path(temporary)
+            for pid in range(100, 140):
+                self.fake_process(proc, pid, 0, 'reader', '/usr/bin/reader', {pid: 'request_wait_answer'})
+            (proc / '100' / 'cmdline').unlink()
+            found = probe['_clouddrive_blocked_openers'](proc, skip=1, uid=1000)['openers']
+
+        self.assertEqual([entry['pid'] for entry in found], list(range(100, 140)))
+        self.assertEqual((found[0]['comm'], found[0]['cmd']), ('reader', ''))
 
     def test_guest_webdav_server_records_who_waits_for_a_download(self):
         import urllib.request
 
         probe = CaptureLock.probe(self)
         waiting = [{'pid': 30, 'exe': '/usr/bin/loader'}]
-        probe['_clouddrive_blocked_openers'] = lambda *_args, **_kwargs: waiting
+        hidden = [{'pid': 31, 'comm': 'sandboxed'}]
+        probe['_clouddrive_blocked_openers'] = lambda *_args, **_kwargs: {
+            'openers': waiting, 'uninspected': hidden}
         with tempfile.TemporaryDirectory() as runtime:
             log_path = Path(runtime) / 'requests.jsonl'
             server = probe['CloudDriveDavServer']('pw', log_path)
@@ -6261,10 +6312,13 @@ class CloudDriveMount(unittest.TestCase):
                 server.server_close()
             head, get = [json.loads(line) for line in log_path.read_text().splitlines()]
         self.assertNotIn('openers', head)
+        self.assertNotIn('uninspected', head)
         self.assertEqual(get['openers'], waiting)
+        self.assertEqual(get['uninspected'], hidden)
 
     def test_clouddrive_browse_problem_leaves_openers_to_the_evidence(self):
-        request = {'method': 'GET', 'path': 'picture.png', 'openers': [{'cmd': 'x' * 2000}]}
+        request = {'method': 'GET', 'path': 'picture.png', 'openers': [{'cmd': 'x' * 2000}],
+                   'uninspected': [{'cmd': 'y' * 2000}]}
         problems = app.clouddrive_browse_problems(
             {'nautilus_saw_drive': True, 'locations': ['x-nautilus-search://0/'],
              'browse_requests': [request]})
