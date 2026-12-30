@@ -465,8 +465,9 @@ def measure_gnome(out, software):
                 gnome.super()
                 time.sleep(1)
             drawn = [at / 1000 for at in gnome.run("painted")]
-            result["frames"] = {**spread([b - a for a, b in zip(drawn, drawn[1:]) if b - a < REST]),
-                                **presses(pressed, drawn)}
+            # How many, and not how far apart: nothing holds a virtual monitor to 60 Hz. On a GPU its 16 frames of
+            # an opening came within 60 ms.
+            result["frames"] = {way: {"frames": found["frames"]} for way, found in presses(pressed, drawn).items()}
             return result
         finally:
             gnome.stop()
@@ -535,15 +536,16 @@ def table(devices, results):
               f"Late is over {LATE} ms.", "",
               "| Shell | Scale | Frames | Median | 95th percentile | Late |", "|---|---|---|---|---|---|"]
     for r in results:
-        if f := r.get("frames"):
+        if (f := r.get("frames")) and "count" in f:
             lines.append(f"| {r['shell']} | {r['scale']} | {f['count']} | {f['median']} | {f['p95']} | {f['late']} % |")
     lines += ["", f"The shell's top bar in the {MOTION} ms after a press of Super (medians, and the longest pause of all): "
-              "its frames, and the longest wait from one to the next, in milliseconds. For GNOME, the whole picture's.", "",
+              "its frames, and the longest wait from one to the next, in milliseconds. For GNOME, the frames of the whole "
+              "picture; how far apart they are says nothing, as its virtual monitor has no refresh.", "",
               "| Shell | Scale | Opening: frames | Pause | Longest | Closing: frames | Pause | Longest |",
               "|---|---|---|---|---|---|---|---|"]
     for r in results:
         if f := r.get("frames"):
-            ways = " | ".join(f"{f[way]['frames']:g} | {f[way]['pause']} | {f[way]['worst']}" for way in ("opening", "closing"))
+            ways = " | ".join(f"{f[way]['frames']:g} | {f[way].get('pause', '–')} | {f[way].get('worst', '–')}" for way in ("opening", "closing"))
             lines.append(f"| {r['shell']} | {r['scale']} | {ways} |")
     if gnome := next((r for r in results if r["shell"] == "gnome"), None):
         lines += ["", f"Against GNOME Shell {gnome['version']}, whose shell and compositor are one process: seconds of CPU "
