@@ -62,6 +62,8 @@
 - proof:G-SCREENSHOT-BUTTON
 - proof:G-SCREENSHOT-UI
 - proof:G-SCREENSHOT-KEYS
+- proof:G-RUNA-SCREENSHOT-COPY
+- runa:a_saved_screenshot_is_also_for_the_clipboard_and_stays
 - cargo:exclusive_overlay_receives_navigation_and_retains_popup_system_accelerators
 - cargo:exclusive_overview_keeps_overview_accelerators
 - proof:G-SCREENSHOT-UI-WINDOW
@@ -172,3 +174,4 @@ on the source-built Marlin image only, V-CAPTURE-LOCK checks that locking the se
 on the source-built Marlin image only, V-REMOTE-LOCK checks that locking the session ends a granted RemoteDesktop session's keyboard and pointer (two sessions, since the portal refuses `Notify*` on a session that uses EIS: the portal refuses the first one's `Notify*`, and the second one's EIS connection is disconnected and hung up), and that they stay ended after unlocking (#776)
 
 Runa Tuna answers the portal's interactive screenshots and `PickColor` with the same service (`crates/shell-gtk/src/screenshot_request.rs`), checked in a session with the installed portal by `runa/requests`. The tool has no video switch while an app waits, also when it was already open or opening for a recording (unit tests `an_apps_request_*`); `runa/screenshot-request` checks in a session that a caller other than the compositor is refused.
+Runa Tuna's direct screenshot keys save the PNG and offer the same bytes as `image/png` on the clipboard, as GNOME 51's `_storeScreenshot` does (G-RUNA-SCREENSHOT-COPY); the GTK fallback's direct keys do not yet copy a saved shot ([#3910](https://github.com/tuna-os/tuna-desktop/issues/3910)).

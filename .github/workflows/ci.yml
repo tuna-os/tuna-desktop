@@ -2785,6 +2785,15 @@ jobs:
           SHOTS="$RUNNER_TEMP/runa-switcher" runa/stuck target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/stuck.log" 2>&1 || s=$?
           cat "$RUNNER_TEMP/runa-switcher/stuck.log"
           exit "$s"
+      - name: The screenshot keys save and copy
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          mkdir -p "$RUNNER_TEMP/runa-switcher"
+          s=0
+          runa/screenshot-copy target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/screenshot-copy.log" 2>&1 || s=$?
+          cat "$RUNNER_TEMP/runa-switcher/screenshot-copy.log"
+          exit "$s"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
