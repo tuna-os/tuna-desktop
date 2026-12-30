@@ -150,7 +150,9 @@ impl Runtime {
         self.manager.step_osk_slide(now);
     }
 
-    /// The session keyboard's top edge and height while it is mapped.
+    /// The session keyboard's top edge and height while it is up. One on
+    /// its way out takes no touches any more: the window goes back beside
+    /// it, as `Keyboard._animateHide` starts with `_animateWindow(…, false)`.
     fn session_keyboard_box(&self) -> Option<crate::osk::KeyboardBox> {
         let surface = self
             .state
@@ -158,6 +160,9 @@ impl Runtime {
             .into_iter()
             .find(|record| record.namespace == tuna_shell_control::OSK_NAMESPACE)?
             .surface;
+        if crate::layer::takes_no_input(&surface) {
+            return None;
+        }
         let (_, (_, top), _) = crate::layer::layer_layout(&self.state)
             .into_iter()
             .find(|(placed, _, _)| *placed == surface)?;
