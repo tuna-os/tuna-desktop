@@ -47,6 +47,7 @@ for path in \
     usr/bin/tuna-assist-app \
     usr/share/applications/org.tunaos.AssistApp.desktop \
     usr/share/applications/org.tunaos.Settings.desktop \
+    usr/share/polkit-1/actions/org.tunaos.settings.disk.policy \
     usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg \
     usr/lib/systemd/user/tuna-clouddrive.service \
     usr/share/tuna-desktop/examples/tuna-clouddrive/placeholders.conf \
