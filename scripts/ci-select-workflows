@@ -85,6 +85,8 @@ WORKFLOWS = {
              "scripts/lib/runa-parity-tests.py",
              "scripts/lib/tuna-consent-stubs.py",
              "scripts/lib/tuna-matrix-stubs.py",
+             # What Runa's transition tests embed (P-AN-07).
+             "tests/gnome-reference/overview-transitions-reference.json",
              ".github/workflows/runa-gpu.yml"],
 }
 

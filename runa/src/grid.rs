@@ -40,6 +40,10 @@ const ASIDE: Duration = Duration::from_millis(200);
 /// Clutter's time for that, and by how much each starts later than the one before.
 const MOVE_TIME: f32 = 0.25;
 const MOVE_LATER: f32 = 0.01;
+/// GNOME's Show Apps slide: 250 ms of Clutter's ease-out-sine. The bezier is within 0.1 px of the
+/// sine over the whole way, where rune-adwaita's is 4 px behind.
+const SLIDE_TIME: f32 = 0.25;
+const SLIDE_EASE: Easing = Easing::cubic(0.342, 0.539, 0.645, 0.999);
 
 /// Where the grid starts on the screen, and how high it is.
 pub fn top(screen: (f32, f32)) -> f32 {
@@ -532,7 +536,14 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
     let all = all.key("pages");
     let all = match g.pull {
         Some((part, seconds)) => shell::grid_pulled(all, part, shell::settling(seconds), away),
-        None => shell::grid_moving(all, g.shown, g.way, away, g.faint),
+        None => {
+            let all = shell::grid_moving(all, g.shown, g.way, away, g.faint);
+            match g.way {
+                // With nothing to move it stays where it is, and only rune-adwaita's fade shows.
+                GridWay::Apps => all.offset_motion(shell::tween(SLIDE_TIME, SLIDE_EASE)),
+                GridWay::Search => all,
+            }
+        }
     };
     let page = direction::read(el().size(width, height).child(all));
     match g.shown || g.pull.is_some() {
