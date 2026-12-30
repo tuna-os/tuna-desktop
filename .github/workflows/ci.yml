@@ -2966,9 +2966,9 @@ jobs:
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   # Runa's Alt+Tab with scroll mode's floating windows listed apart (#2012,
-  # G-SCROLL-FLOAT-SWITCHER), and its dock's window previews
-  # (G-RUNA-DOCK-PREVIEWS). Part of the desktop-proofs lane, and a job of its
-  # own as only it builds Runa.
+  # G-SCROLL-FLOAT-SWITCHER), its dock's window previews
+  # (G-RUNA-DOCK-PREVIEWS) and its extensions (G-RUNA-EXTENSION-SEARCH). Part
+  # of the desktop-proofs lane, and a job of its own as only it builds Runa.
   runa-switcher:
     env:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -2987,7 +2987,7 @@ jobs:
           ref: ${{ github.sha }}
       - run: rustup toolchain install --no-self-update
       - *desktop-ubuntu-archive
-      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libclang-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev libglib2.0-bin xvfb xdotool xwayland dbus dbus-x11 dconf-gsettings-backend dconf-service at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 gir1.2-adw-1 gsettings-desktop-schemas gnome-settings-daemon-common adwaita-icon-theme fonts-inter mesa-vulkan-drivers libgl1-mesa-dri
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libclang-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev libglib2.0-bin xvfb xdotool xwayland dbus dbus-x11 dconf-gsettings-backend dconf-service at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 gir1.2-adw-1 gsettings-desktop-schemas gnome-settings-daemon-common adwaita-icon-theme fonts-inter mesa-vulkan-drivers libgl1-mesa-dri jq xdg-dbus-proxy gnome-calculator
       - *check-cache-platform
       - uses: Swatinem/rust-cache@v2.9.3
         with:
@@ -3000,6 +3000,7 @@ jobs:
       - name: Build the compositor and Runa
         run: |
           cargo build --locked -p tuna-compositor
+          cargo build --locked -p tuna-extension -p tuna-extension-ports --bins
           runa/setup
           cd runa && cargo build --locked --bin runa-tuna
       - name: Alt+Tab lists the floating layer apart
@@ -3018,6 +3019,15 @@ jobs:
           s=0
           SHOTS="$RUNNER_TEMP/runa-switcher" runa/previews target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/previews.log" 2>&1 || s=$?
           cat "$RUNNER_TEMP/runa-switcher/previews.log"
+          exit "$s"
+      - name: Extensions answer searches, and stay in their bounds
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          mkdir -p "$RUNNER_TEMP/runa-switcher"
+          s=0
+          SHOTS="$RUNNER_TEMP/runa-switcher" runa/extensions target/debug runa/target/debug/runa-tuna target/debug "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/extensions.log" 2>&1 || s=$?
+          cat "$RUNNER_TEMP/runa-switcher/extensions.log"
           exit "$s"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
