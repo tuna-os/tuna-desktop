@@ -9,8 +9,9 @@
 //! input, for which the host raises its stream limit by one, and which it reads
 //! into an [`InputSink`] (see [`crate::input`]). Nothing in this module
 //! captures anything, and nothing reaches a portal, libei or a compositor.
-//! `org.tunaos.Assist1` holds one for each pairing it makes (step 2), and does
-//! not use the control or the input yet (ADR 0030, steps 2a to 4).
+//! `org.tunaos.Assist1` holds one for each pairing it makes (step 2), answers
+//! its control requests and gives it the sink of a grant (ADR 0030, steps 2a
+//! and 3).
 //!
 //! An ending is told to the peer as the code the connection is closed with, so
 //! it needs no message of its own and a blocked stream cannot hold it up.
@@ -331,6 +332,12 @@ impl Session {
     /// whenever control ends.
     pub fn set_input_sink(&self, sink: Box<dyn InputSink>) {
         self.control.set_sink(sink);
+    }
+
+    /// Releases what is held to the input sink, and drops the sink: what the
+    /// helper sends after this goes nowhere.
+    pub(crate) fn clear_input_sink(&self) {
+        self.control.clear_sink();
     }
 
     /// How many input messages the host has dropped: a code outside the

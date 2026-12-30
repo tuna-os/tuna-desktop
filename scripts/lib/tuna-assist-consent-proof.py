@@ -10,8 +10,12 @@ org.tunaos.Identity1. They find each other over mDNS on the stage's veth pair.
 In the cases that grant the screen, the helper is the driver itself, which
 decodes the frames it is sent; only Cancel uses the helper's service. The
 pointer is kept moving so that the screen keeps changing. A grant is a session
-object of the compositor's Mutter interfaces. No input is sent: control is only
-asked for, granted and taken back.
+object of the compositor's Mutter interfaces. In these three gates no input is
+sent: control is only asked for, granted and taken back.
+
+With TUNA_ASSIST_GATE=control it runs G-ASSIST-CONTROL (ADR 0030 step 3)
+instead, in a session of its own: the helper sends input, the test window
+records what reaches it, and the compositor's state file counts the keys held.
 
 Usage: tuna-assist-consent-proof.py OUT TUNA_ASSISTED DRIVER
 """
@@ -43,6 +47,13 @@ LIB = Path(__file__).resolve().parent
 # answer to one.
 COOLDOWN = 11.0
 REMOTE_DESKTOP = "org.freedesktop.portal.RemoteDesktop"
+# Left Shift (evdev), which does not repeat while held, and the left button.
+SHIFT = 42
+LEFT = 0x110
+# The pointer search: a step smaller than the 640x420 window.
+STEP = 160
+# How far the pointer is then moved within the window, in pixels.
+MOVE = (40, 30)
 
 
 def check(truth, what):
@@ -90,6 +101,17 @@ def stream_geometry(log):
 
         found.append((pair("position"), pair("size")))
     return found
+
+
+def fraction(pixel, size):
+    """PIXEL of SIZE as the helper's motion message gives it."""
+    return str(round(pixel * 65535 / size))
+
+
+def motions(log):
+    """The pointer positions the test window recorded, in order."""
+    return [(float(x), float(y))
+            for x, y in re.findall(r"^motion (\S+) (\S+)$", log, re.MULTILINE)]
 
 
 def app_ids(log):
@@ -460,7 +482,8 @@ class Proof:
         self.grant_control(pair, label + "-control")
         return pair
 
-    def indicator(self, control=False):
+    def stop_sharing(self):
+        """Presses the shell's Stop Screen Sharing button."""
         import gi
         gi.require_version("Atspi", "2.0")
         from gi.repository import Atspi
@@ -479,10 +502,12 @@ class Proof:
                 pass
             return None
 
-        pair = self.session("indicator", control)
         button = until(lambda: find(Atspi.get_desktop(0)), "the Stop Screen Sharing button")
-        self.withdraws("Stop Screen Sharing", lambda: button.get_action_iface().do_action(0),
-                       pair, control)
+        button.get_action_iface().do_action(0)
+
+    def indicator(self, control=False):
+        pair = self.session("indicator", control)
+        self.withdraws("Stop Screen Sharing", self.stop_sharing, pair, control)
         check(pair.host.call("ended") == ["host", "portal"],
               "Stop Screen Sharing ends the session")
         pair.stop()
@@ -518,6 +543,152 @@ class Proof:
         who, why = pair.host.call("ended")
         check(who == "host" and why in ("portal", "locked"), "a lock ends the session: " + why)
         pair.stop()
+
+    def heard(self):
+        """What the test window has recorded."""
+        path = self.out / "window-input.log"
+        return path.read_text() if path.exists() else ""
+
+    def held(self):
+        state = Path(os.environ["TUNA_COMPOSITOR_STATE"]).read_text()
+        return json.loads(state)["seat_pressed_key_count"]
+
+    def still(self, pair):
+        """Stops the host's own pointer, which would move the one under test."""
+        pair.moving.set()
+        pair.mover.join()
+        time.sleep(1)
+
+    def type_in(self, pair, label, *words):
+        """The helper sends one input message, and the window hears it."""
+        kind, code, pressed = words
+        what = "press" if pressed == "1" else "release"
+        # GTK counts keycodes from 8 above evdev's, and the left button as 1.
+        line = f"{kind} {what} {int(code) + 8 if kind == 'key' else 1}"
+        before = self.heard().splitlines().count(line)
+        pair.helper.call(*words)
+        until(lambda: self.heard().splitlines().count(line) > before,
+              f"{label}: the window to hear {line}", 5)
+
+    def point_at(self, pair, x, y):
+        """Moves the helper's pointer to X, Y of the monitor. The position the
+        window then records, or None if the pointer is not over it."""
+        before = len(motions(self.heard()))
+        pair.helper.call("motion", fraction(x, int(MONITOR[0])), fraction(y, int(MONITOR[1])))
+        try:
+            until(lambda: len(motions(self.heard())) > before, "a motion", 0.5)
+        except TimedOut:
+            return None
+        time.sleep(0.2)
+        return motions(self.heard())[-1]
+
+    def pointer(self, pair, label):
+        width, height = (int(side) for side in MONITOR)
+        for y in range(STEP // 2, height, STEP):
+            for x in range(STEP // 2, width, STEP):
+                first = self.point_at(pair, x, y)
+                if not first:
+                    continue
+                second = self.point_at(pair, x + MOVE[0], y + MOVE[1])
+                check(second is not None
+                      and all(abs(b - a - d) <= 1.5 for a, b, d in zip(first, second, MOVE)),
+                      f"{label}: the pointer moves in the window by what was sent: "
+                      f"{first} to {second}")
+                return
+        raise RuntimeError(f"{label}: no pointer move reached the window")
+
+    def hold(self, pair, label):
+        self.type_in(pair, label, "key", str(SHIFT), "1")
+        until(lambda: self.held() == 1, f"{label}: the held key in the seat", 5)
+
+    def released(self, label, began):
+        until(lambda: self.held() == 0, f"{label}: the held key to be released",
+              WITHDRAWN + 3)
+        check(time.monotonic() - began <= WITHDRAWN,
+              f"{label}: the held key is released within two seconds")
+
+    def controlled(self, label):
+        pair = self.session(label, True)
+        self.still(pair)
+        return pair
+
+    def view_delivers_nothing(self):
+        pair = self.granted("view-only")
+        self.still(pair)
+        before = self.heard()
+        for words in (("key", str(SHIFT), "1"), ("button", str(LEFT), "1"),
+                      ("motion", "32768", "32768")):
+            sent, _ = pair.helper.ask(*words)
+            check(not sent, f"view-only: the helper has no stream for {words[0]}")
+        time.sleep(1)
+        check(self.heard() == before and self.held() == 0 and not self.remote_calls(),
+              "view-only delivers no input and asks no RemoteDesktop portal")
+        pair.stop()
+
+    def input_stopped(self):
+        """A click, a pointer move and keys, then StopControl by each side."""
+        pair = self.controlled("input")
+        # The click also gives the window the keyboard focus.
+        self.pointer(pair, "input")
+        self.type_in(pair, "input", "button", str(LEFT), "1")
+        self.type_in(pair, "input", "button", str(LEFT), "0")
+        self.type_in(pair, "input", "key", str(SHIFT), "1")
+        self.type_in(pair, "input", "key", str(SHIFT), "0")
+        check(True, "a click and a key reach the window")
+        for side in ("host", "helper"):
+            label = f"input-stop-by-{side}"
+            if side == "helper":
+                self.grant_control(pair, label)
+            self.hold(pair, label)
+            released = f"key release {SHIFT + 8}"
+            before = self.heard().splitlines().count(released)
+            began = time.monotonic()
+            getattr(pair, side).call("stop-control")
+            self.released(label, began)
+            until(lambda: self.heard().splitlines().count(released) > before,
+                  f"{label}: the window to hear the release", 5)
+            check(pair.host.call("changed") == ["host", "ended"], f"{label}: control ended")
+            self.helper_told(pair, label, "ended")
+            sent, _ = pair.helper.ask("key", str(SHIFT), "1")
+            check(not sent and self.held() == 0, f"{label}: no input after control ended")
+        pair.stop()
+
+    def input_ended(self):
+        """Every ending of the session releases what is held."""
+        endings = [
+            ("Stop Screen Sharing", lambda pair: self.stop_sharing()),
+            ("End", lambda pair: pair.host.call("end")),
+            ("caller loss", lambda pair: pair.host.stop()),
+            ("a killed service", lambda pair: pair.host_service.stop()),
+            # Last: the screen cannot be unlocked again.
+            ("lock", lambda pair: subprocess.Popen(
+                ["gdbus", "call", "--session", "--dest", "org.gnome.ScreenSaver",
+                 "--object-path", "/org/gnome/ScreenSaver",
+                 "--method", "org.gnome.ScreenSaver.SetActive", "true"],
+                stdout=subprocess.DEVNULL)),
+        ]
+        for name, act in endings:
+            label = "held-" + name.lower().replace(" ", "-")
+            pair = self.controlled(label)
+            self.pointer(pair, label)
+            self.type_in(pair, label, "button", str(LEFT), "1")
+            self.type_in(pair, label, "button", str(LEFT), "0")
+            self.hold(pair, label)
+            began = time.monotonic()
+            act(pair)
+            self.released(f"{label}: {name}", began)
+            pair.stop()
+
+    def run_input(self):
+        try:
+            self.view_delivers_nothing()
+            self.input_stopped()
+            self.input_ended()
+        finally:
+            self.monitor.kill()
+            self.monitor.wait()
+            for process in self.running:
+                process.stop()
 
     def run(self):
         try:
@@ -557,7 +728,18 @@ class Proof:
 
 def main():
     out, assisted, driver = sys.argv[1:4]
-    Proof(Path(out), assisted, driver).run()
+    proof = Proof(Path(out), assisted, driver)
+    if os.environ.get("TUNA_ASSIST_GATE") == "control":
+        proof.run_input()
+        (Path(out) / "assertions.txt").write_text(
+            "G-ASSIST-CONTROL pass Through the installed GNOME 51 portal and the compositor, "
+            "the packaged tuna-assisted delivers no input while its helper only views; after "
+            "control is granted, a click and a key of the helper reach a GTK window and a "
+            "pointer move moves in it by as many pixels as were sent; a held key is released "
+            "within two seconds of StopControl from either side, Stop Screen Sharing, End, the "
+            "caller leaving, a killed service and a lock\n")
+        return
+    proof.run()
     (Path(out) / "assertions.txt").write_text(
         "G-ASSIST-CONSENT pass Through the installed GNOME 51 portal, the packaged "
         "tuna-assisted asks for no screen before Allow; Cancel ends the session with no "

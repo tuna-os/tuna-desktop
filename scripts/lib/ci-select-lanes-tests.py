@@ -1266,7 +1266,8 @@ class Selection(unittest.TestCase):
                      "crates/assisted/examples/assist-net-proof-side.rs",
                      "scripts/lib/tuna-assist-consent-proof.py",
                      "scripts/lib/tuna-assist-consent-proof-tests.py",
-                     "tests/portal-reference/assist-consent-run.sh"):
+                     "tests/portal-reference/assist-consent-run.sh",
+                     "tests/portal-reference/assist-control-run.sh"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('portal-security', pr(path, run=run))

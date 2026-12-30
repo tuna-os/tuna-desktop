@@ -219,6 +219,19 @@ class Control(unittest.TestCase):
             proof.withdraws("End", lambda: None, pair, control=True)
 
 
+class ControlInput(unittest.TestCase):
+    """G-ASSIST-CONTROL's own judgements (ADR 0030, step 3)."""
+
+    def test_a_pixel_becomes_the_fraction_of_the_monitor(self):
+        self.assertEqual(consent.fraction(0, 1280), "0")
+        self.assertEqual(consent.fraction(640, 1280), "32768")
+        self.assertEqual(consent.fraction(1280, 1280), "65535")
+
+    def test_only_the_windows_motion_lines_are_positions(self):
+        log = "motion 1.5 2.0\nkey press 50\nbutton press 1\nmotion 41.5 32.0\n"
+        self.assertEqual(consent.motions(log), [(1.5, 2.0), (41.5, 32.0)])
+
+
 class StageScript(unittest.TestCase):
     def test_the_picture_window_is_the_only_one_so_that_nothing_covers_it(self):
         """A second window would cascade over it and leave 18/1000 magenta (#3394)."""

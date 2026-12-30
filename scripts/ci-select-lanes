@@ -974,7 +974,8 @@ OWNED = [
     # packages build and install it (step 3c-ii): journey checks the .deb
     # (G-ASSIST-INSTALL) and arch-package the Arch package.
     # portal-security runs G-ASSIST-CONSENT, the screen request after Allow
-    # against the real portal (ADR 0028 step 3).
+    # against the real portal (ADR 0028 step 3), and G-ASSIST-CONTROL, the
+    # helper's input through that portal and the compositor (ADR 0030 step 3).
     ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs", "portal-security"]),
     # The host's app for attended help (step 5): G-ASSIST-HOST-APP-LOGIC in
     # desktop-proofs, the G-ASSIST-HOST-APP journey in gtk-shell, and the
