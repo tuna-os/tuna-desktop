@@ -453,7 +453,7 @@ pub struct Session {
     pub strip_choices: BTreeMap<&'static str, String>,
     /// The tours of the desktop and its layouts: the card, and the windows to practise on.
     pub layout_tour: Option<crate::layout_guide::Card>,
-    pub practice: Vec<(u64, String)>,
+    pub practice: Vec<crate::practice::Sheet>,
     /// The list of shortcuts offers them.
     pub tours: bool,
     /// The screenshot tool.
