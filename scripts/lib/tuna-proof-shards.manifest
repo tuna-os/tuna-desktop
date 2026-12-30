@@ -958,6 +958,7 @@ gtk-shell	welcome/assertions.txt	G-WELCOME-LARGE-TEXT
 gtk-shell	welcome/assertions.txt	G-WELCOME-NO-TOUR
 gtk-shell	welcome/assertions.txt	G-WELCOME-OFFERS
 gtk-shell	welcome/assertions.txt	G-WELCOME-ONCE
+gtk-shell	welcome/assertions.txt	G-WELCOME-SETUP
 gtk-shell	welcome/assertions.txt	G-WELCOME-TOUR
 gtk-shell	window-attention/assertions.txt	G-SHELL-CAIRO
 gtk-shell	window-attention/assertions.txt	G-SHELL-STABLE

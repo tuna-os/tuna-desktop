@@ -280,6 +280,9 @@ class PackagePolicy(unittest.TestCase):
                 ('usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml',
                  'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'),
                 ('usr/share/ibus/component/tuna-dictation.xml', 'share/ibus/component/tuna-dictation.xml'),
+                ('usr/share/applications/org.tuna.Extensions.desktop', 'share/applications/org.tuna.Extensions.desktop'),
+                ('usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg',
+                 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg'),
                 ('etc/pam.d/tuna-lock', 'share/pam.d/tuna-lock'),
                 ('etc/pam.d/tuna-lock-fingerprint', 'share/pam.d/tuna-lock-fingerprint'),
                 ('etc/pam.d/roost-lock', 'share/compat/pam.d/roost-lock')):
@@ -331,6 +334,12 @@ esac''')
 
     def test_positive_controlled_tool_policy(self):
         self.assertEqual(self.check(), 0)
+
+    def test_visible_symbolic_launcher_icon_is_rejected(self):
+        launcher = self.stage / 'usr/share/applications/org.tuna.Extensions.desktop'
+        launcher.write_text(launcher.read_text().replace(
+            'Icon=org.tuna.Extensions', 'Icon=application-x-addon-symbolic'))
+        self.assertNotEqual(self.check(), 0)
 
     def test_missing_shipped_cursor_asset_is_rejected(self):
         theme = self.stage / 'usr/share/tuna-desktop/icons/Adwaita'
@@ -712,12 +721,15 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/sh\necho "' + name + ' 0.1.0"\nexit ' + str(version_exit if name == 'tuna-shell-gtk' else 0) + '\n')
                 path.chmod(0o755)
-            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-tailscale.py', 'share/nautilus-python/extensions/tuna-clouddrive.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml', 'share/systemd/user/tuna-identityd.service', 'share/dbus-1/services/org.tunaos.Identity1.service', 'share/systemd/user/tuna-assisted.service', 'share/dbus-1/services/org.tunaos.Assist1.service', 'share/applications/org.tunaos.AssistApp.desktop', 'share/systemd/user/tuna-clouddrive.service', 'share/applications/org.tuna.CloudDrive.desktop', 'share/applications/org.tuna.CloudDrive.Open.desktop', 'share/mime/packages/org.tuna.CloudDrive.xml', 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini', 'share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf'):  # tuna-rename: keep
+            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-tailscale.py', 'share/nautilus-python/extensions/tuna-clouddrive.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml', 'share/systemd/user/tuna-identityd.service', 'share/dbus-1/services/org.tunaos.Identity1.service', 'share/systemd/user/tuna-assisted.service', 'share/dbus-1/services/org.tunaos.Assist1.service', 'share/applications/org.tunaos.AssistApp.desktop', 'share/systemd/user/tuna-clouddrive.service', 'share/applications/org.tuna.CloudDrive.desktop', 'share/applications/org.tuna.CloudDrive.Open.desktop', 'share/mime/packages/org.tuna.CloudDrive.xml', 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini', 'share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf'):  # tuna-rename: keep
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, path)
                 path.chmod(0o644)
             copy_shipped_icons(root / 'share/tuna-desktop/icons')
+            launcher_check = root / 'scripts/check-launcher-icons'
+            launcher_check.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / 'scripts/check-launcher-icons', launcher_check)
             # tuna-release stages the Extensions manifests, schemas and
             # icons wholesale (incl. the extensions' own icon theme);
             # the fixture tree needs them too.

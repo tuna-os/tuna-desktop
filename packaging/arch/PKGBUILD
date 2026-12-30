@@ -222,6 +222,8 @@ package() {
         "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.speech.gschema.xml"
     install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
+    install -Dm0644 "$root/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg" \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg"
     install -Dm0644 "$root/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini" \
         "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
     install -Dm0644 "$root/share/applications/org.tuna.CloudDrive.desktop" \

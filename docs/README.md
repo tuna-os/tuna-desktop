@@ -388,6 +388,10 @@ format. Architecture decisions are recorded there, not in other documents.
   Accepted on the maintainer's behalf, not an independent audit; steps 1 and
   2a (the messages and the control consent) are built, and no input is
   delivered.
+- [0035](adr/0035-agent-screens.md) — agent screens, an opt-in headless
+  desktop for coding agents with sandboxed apps and a viewer in the Agents
+  app. Accepted for the design; not implemented, and waits for Runa to be
+  the default shell (#3651).
 - [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
   shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 
