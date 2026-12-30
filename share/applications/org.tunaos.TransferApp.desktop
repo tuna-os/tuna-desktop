@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Move to a New Computer
+Comment=Take your Flatpak apps and some of your settings to another computer in a file
+Exec=tuna-transfer-app
+Icon=org.tunaos.TransferApp
+Terminal=false
+Categories=GTK;Utility;
+Keywords=transfer;migrate;migration;move;new;computer;laptop;apps;settings;
+StartupNotify=true

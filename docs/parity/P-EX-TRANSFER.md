@@ -34,5 +34,7 @@
 
 `crates/transfer-list` has the format and the checks: a list is hostile input, each value is checked by a constructor that the writer uses too, and a refused item is named by its place and a fixed reason. `crates/transfer-app` is the window.
 `G-TRANSFER-APP` drives the window through GTK's own file dialog with stand-ins for `flatpak` and `ibus` and settings in memory, in one process. It shows neither two computers nor a real download.
-Partial: no package installs the app; accounts are checked and listed when a list has them, but the old computer does not save them, and sign-in is not prefilled; the round trip between two VMs is not tested; typed-code pairing and moving logins are not part of this.
+The round trip was also done by hand on 2026-12-30 between two QEMU virtual machines (Ubuntu 24.04, own machine IDs, disks and homes) with a FAT USB stick, the release build and real Flatpak, dconf and polkit: three settings, one system app and one per-user app arrived from signed repositories on the host, what was left out stayed out, an app from a source the new machine lacked was listed only, and the list was deleted from the stick. For a user who is not an administrator, with no polkit agent running, the system app was refused with its reason and the rest was applied. No CI lane repeats this.
+The Arch package, the `.deb` and the RPM install the app and its launcher.
+Partial: accounts are checked and listed when a list has them, but the old computer does not save them, and sign-in is not prefilled; typed-code pairing and moving logins are not part of this.
 Rules: [ADR 0036](../adr/0036-new-device-setup-threat-model.md).

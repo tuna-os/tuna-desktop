@@ -218,7 +218,7 @@ impl View {
         );
         if !private {
             text.push_str(
-                "\n\nThis drive can't keep the file private: anyone who can use the drive can read it.",
+                "\n\nThis drive can’t keep the file private: anyone who can use the drive can read it.",
             );
         }
         let page = adw::StatusPage::builder()
