@@ -434,10 +434,17 @@ class RunaSession(unittest.TestCase):
         # A called workflow sees its caller's event: ci.yml's dispatch is not this file's own.
         workflow = load("runa-gpu.yml")
         self.assertIs(triggers(workflow)["workflow_call"]["inputs"]["called"]["default"], True)
+        # card follows main's ref-based gating as well as called: a dispatch
+        # from main runs the GPU job, a dispatch from a branch runs card.
+        expected = {
+            "card": "github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main' || inputs.called",
+            "session": "github.event_name != 'workflow_dispatch' || inputs.called",
+            "speech": "github.event_name != 'workflow_dispatch' || inputs.called",
+            "gpu": "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.called",
+        }
         for name, job in workflow["jobs"].items():
             if name != "build":
-                self.assertEqual(job["if"], "github.event_name == 'workflow_dispatch' && !inputs.called" if name == "gpu"
-                                 else "github.event_name != 'workflow_dispatch' || inputs.called", name)
+                self.assertEqual(job["if"], expected[name], name)
 
     def test_what_the_checks_read_the_tree_with_is_installed(self):
         installed = next(step["run"].split() for step in self.steps

@@ -16,6 +16,7 @@ name: Runa on a GPU
 # By hand, the merge queue's part on any branch, before it is queued:
 #
 #   gh workflow run runa-gpu.yml --ref BRANCH -f called=true
+# With another branch as the ref, runa/card runs on an ordinary runner instead.
 on:
   push:
     branches: [claude/upbeat-dirac-m6jn8d]
@@ -102,7 +103,7 @@ jobs:
 
   card:
     needs: build
-    if: github.event_name != 'workflow_dispatch' || inputs.called
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main' || inputs.called
     # As drm-smoke in ci.yml, whose way to vkms this is.
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -426,7 +427,7 @@ jobs:
 
   gpu:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && !inputs.called
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.called
     runs-on: tuna-iso-gpu
     timeout-minutes: 30
     steps:
