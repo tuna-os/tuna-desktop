@@ -11,7 +11,9 @@ use gtk4::prelude::*;
 use gtk4::{accessible, gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use tuna_transfer_list::{read, write, Account, App, Installed, List, Setting, Source, Value};
+use tuna_transfer_list::{
+    read, write, Account, App, Extension, Installed, List, On, Setting, Source, Value,
+};
 
 use crate::file;
 use crate::system::{self, Flatpaks, Scope};
@@ -37,6 +39,8 @@ fn chosen<T: Clone>(choices: &[Choice<T>]) -> Vec<T> {
 enum Task {
     Install(App, Scope),
     Set(Setting),
+    /// Turn on Tuna's equivalent of an extension, by its title.
+    TurnOn(&'static str, On),
     /// Nothing to do: the result is known.
     Known {
         title: String,
@@ -103,7 +107,7 @@ impl View {
             .icon_name("computer-symbolic")
             .title("Move to a New Computer")
             .description(
-                "Take your Flatpak apps and some of your settings with you in a small file. \
+                "Take your Flatpak apps, extensions and some of your settings with you in a small file. \
                  Online accounts, passwords and your own files are not included.",
             )
             .child(&buttons)
@@ -137,7 +141,8 @@ impl View {
     pub async fn choose(&self) {
         let installed = system::installed().await;
         let flatpaks = Flatpaks::read().await;
-        let (settings, left_out) = system::settings(&installed);
+        let extensions = system::extensions();
+        let (settings, left_out) = system::settings(&installed, &extensions);
 
         let page = adw::PreferencesPage::new();
         page.add(&note(WARNING));
@@ -149,6 +154,24 @@ impl View {
             group.add(&row);
         }
         add_or_say(&page, &group, kept_settings.is_empty(), "None to save");
+
+        let mut kept_extensions = Vec::new();
+        let group = self::group(
+            "Extensions",
+            "A Tuna computer turns on its own equivalent where it has one.",
+        );
+        for extension in extensions {
+            let subtitle = match extension.equivalent() {
+                Some(found) => format!("Tuna: {}", found.title),
+                None => "Tuna has no equivalent".to_owned(),
+            };
+            let row = row(extension.uuid(), &subtitle);
+            kept_extensions.push(choice(&row, extension));
+            group.add(&row);
+        }
+        if !kept_extensions.is_empty() {
+            page.add(&group);
+        }
 
         let mut kept_apps = Vec::new();
         let group = self::group(
@@ -176,7 +199,7 @@ impl View {
 
         let save = button("Save List…", "suggested-action");
         let view = self.downgrade();
-        let kept = Rc::new((kept_apps, kept_settings));
+        let kept = Rc::new((kept_apps, kept_extensions, kept_settings));
         save.connect_clicked(move |_| {
             let Some(view) = view.upgrade() else { return };
             let kept = kept.clone();
@@ -190,7 +213,10 @@ impl View {
                     return;
                 };
                 match file.path() {
-                    Some(path) => view.save(path, &chosen(&kept.0), &chosen(&kept.1)).await,
+                    Some(path) => {
+                        let (apps, extensions) = (chosen(&kept.0), chosen(&kept.1));
+                        view.save(path, &apps, &extensions, &chosen(&kept.2)).await;
+                    }
                     None => view.say("The list can't be saved there."),
                 }
             });
@@ -199,8 +225,14 @@ impl View {
     }
 
     /// Saves the list at `path` and says where it is.
-    pub async fn save(&self, path: PathBuf, apps: &[App], settings: &[Setting]) {
-        let bytes = match write(&[], apps, settings) {
+    pub async fn save(
+        &self,
+        path: PathBuf,
+        apps: &[App],
+        extensions: &[Extension],
+        settings: &[Setting],
+    ) {
+        let bytes = match write(&[], apps, extensions, settings) {
             Ok(bytes) => bytes,
             Err(why) => return self.say(&why.to_string()),
         };
@@ -281,6 +313,35 @@ impl View {
             page.add(&group);
         }
 
+        let extensions = group("Extensions", "Turns on Tuna's equivalent of each.");
+        let unmatched = group("No Tuna Equivalent", "These are left behind.");
+        let (mut any_extension, mut any_unmatched) = (false, false);
+        for extension in &list.extensions {
+            let Some(found) = extension.equivalent() else {
+                unmatched.add(&row(extension.uuid(), ""));
+                known.push(Task::Known {
+                    title: extension.uuid().to_owned(),
+                    result: "Not available: Tuna has no equivalent".to_owned(),
+                });
+                any_unmatched = true;
+                continue;
+            };
+            let row = row(found.title, &format!("{} {}", extension.uuid(), found.note));
+            if found.on == On::Already {
+                known.push(Task::Known {
+                    title: found.title.to_owned(),
+                    result: format!("Built into Tuna. {}", found.note),
+                });
+            } else if !choices
+                .iter()
+                .any(|c| matches!(c.item, Task::TurnOn(_, on) if on == found.on))
+            {
+                choices.push(choice(&row, Task::TurnOn(found.title, found.on)));
+            }
+            extensions.add(&row);
+            any_extension = true;
+        }
+
         let settings = group("Settings", "Replaces what this computer has now.");
         let no_settings = list.settings.is_empty();
         for setting in list.settings {
@@ -325,8 +386,14 @@ impl View {
         if any_app {
             page.add(&apps);
         }
+        if any_extension {
+            page.add(&extensions);
+        }
         if !no_settings {
             page.add(&settings);
+        }
+        if any_unmatched {
+            page.add(&unmatched);
         }
         if any_missing {
             page.add(&missing);
@@ -397,6 +464,7 @@ impl View {
             let result = match task {
                 Task::Known { result, .. } => result.clone(),
                 Task::Set(setting) => outcome(system::apply(setting)),
+                Task::TurnOn(_, on) => outcome(system::turn_on(*on)),
                 Task::Install(app, scope) => {
                     row.set_subtitle("Installing…");
                     outcome(system::install(app, *scope).await)
@@ -457,6 +525,7 @@ fn title(task: &Task) -> String {
     match task {
         Task::Install(app, _) => app.id().to_owned(),
         Task::Set(setting) => setting.key().title.to_owned(),
+        Task::TurnOn(title, _) => (*title).to_owned(),
         Task::Known { title, .. } => title.clone(),
     }
 }
