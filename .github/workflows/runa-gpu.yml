@@ -70,7 +70,7 @@ jobs:
           cargo build --release --locked
           cargo build --release --locked --example lock-says
           # No other job runs Runa's unit tests (#2566); these guard what an app and a person may do.
-          cargo test --release --locked -- access:: prompts:: matrix_setup:: messages::tests::
+          cargo test --release --locked -- access:: prompts:: matrix_setup:: messages::tests:: screenshot_asked:: shared::screenshot_portal:: tests::tools::an_apps_request
           cp target/release/runa-tuna target/release/tuna-settings ../bin/
           mkdir ../bin/examples
           cp target/release/examples/lock-says ../bin/examples/
@@ -375,6 +375,13 @@ jobs:
           mkdir -p session-report; s=0
           runa/screenshot-windows bin bin/runa-tuna >session-report/screenshot-windows.log 2>&1 || s=$?
           cat session-report/screenshot-windows.log; exit "$s"
+      - name: An app's screenshot request
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/screenshot-request bin bin/runa-tuna >session-report/screenshot-request.log 2>&1 || s=$?
+          cat session-report/screenshot-request.log; exit "$s"
       - name: The tours of the desktop and its layouts
         if: '!cancelled()'
         env: *programs

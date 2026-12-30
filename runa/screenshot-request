@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Checks that Runa serves the object apps' interactive screenshot requests reach, and refuses a
+# caller that is not the compositor, in a headless session.
+#
+# Usage: runa/screenshot-request GTK_BIN_DIR RUNA_BINARY
+#
+# The compositor's own call is not made here: how Runa answers it is in unit tests.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-shot-request-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() { agent stop >/dev/null 2>&1 || true; rm -r "$dir"; }
+trap stop EXIT
+
+fail() { echo "FAIL: $1" >&2; agent logs >&2 || true; exit 1; }
+# What a call from this script, which is not the compositor, is told.
+ask() {
+    agent run gdbus call --session --timeout 10 --dest org.gnome.Shell \
+        --object-path /org/tuna/Shell/ScreenshotUi \
+        --method "org.tuna.Shell.ScreenshotUi.$1" 2>&1
+}
+refused() { local reply; reply=$(ask "$1") && return 1; [[ $reply == *AccessDenied* ]]; }
+
+agent start --bin-dir "$dir/bin" >/dev/null
+for method in InteractiveScreenshot PickColor; do
+    # Runa joins the session bus a moment after its bar is up.
+    for _ in $(seq 50); do refused $method && break; sleep 0.2; done
+    refused $method || fail "$method was not refused: $(ask $method || true)"
+    echo "ok: $method is served and refused to a caller that is not the compositor"
+done
+state=$(agent state --json) || fail "no compositor state"
+[[ $state != *tuna-screenshot-ui* ]] || fail "a refused request opened the screenshot tool"
+echo "ok: all"

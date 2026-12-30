@@ -218,6 +218,10 @@ impl Tool {
             self.opened(&frozen);
             self.record(record);
         }
+        // An app asked for a picture while the tool was open: the video switch goes.
+        if self.look.record && !self.session.shot.records {
+            self.record(false);
+        }
         if opened || self.look.open != before {
             self.tell();
         }

@@ -247,6 +247,7 @@ mod screencast;
 mod screencast_recorder;
 mod screencast_sources;
 mod screensaver;
+mod screenshot_portal;
 mod screenshot_request;
 mod screenshot_rules;
 mod screenshot_screens;

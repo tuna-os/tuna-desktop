@@ -89,6 +89,7 @@ runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks,
 runa/parent target/debug runa/target/debug/runa-tuna      # the time a parent allows, and tries to get past it
 runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout, the offer of its tour, the coding agent's key
 runa/screenshot-windows target/debug runa/target/debug/runa-tuna # the screenshot tool's Window mode lists the open windows
+runa/screenshot-request target/debug runa/target/debug/runa-tuna # apps' screenshot requests are served, and only to the compositor
 runa/tours target/debug runa/target/debug/runa-tuna       # each step of the tours, with keys and the pointer
 runa/welcome target/debug runa/target/debug/runa-tuna     # what a new user is offered, and what comes of it
 runa/cloud target/debug runa/target/debug/runa-tuna       # what cloud drives ask before they upload, remove or share files

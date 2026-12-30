@@ -85,6 +85,7 @@ mod shared {
     #[path = "screencast_sources/devices.rs"]
     pub mod screencast_sources;
     pub mod screensaver;
+    pub mod screenshot_portal;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
     pub mod screenshot_selection;
@@ -137,12 +138,12 @@ use shared::{
     monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram, pad_osd_dbus, printers,
     privacy, privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
     removable_media, rfkill, run_completion, screencast_recorder, screencast_sources, screensaver,
-    screenshot_rules, screenshot_screens, screenshot_selection, share_service, shell_callers,
-    shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_choices,
-    strip_focus_mode, strip_minimap_layout, strip_position, strip_view, switcheroo, system_actions,
-    thunderbolt, tray_identity, tray_switch, uninstall, updates, user_switch, weather,
-    webcam_camera, welcome_offers, welcome_rules, wellbeing, window_attention, workspace_names,
-    ws_grid, wwan,
+    screenshot_portal, screenshot_rules, screenshot_screens, screenshot_selection, share_service,
+    shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store,
+    strip_choices, strip_focus_mode, strip_minimap_layout, strip_position, strip_view, switcheroo,
+    system_actions, thunderbolt, tray_identity, tray_switch, uninstall, updates, user_switch,
+    weather, webcam_camera, welcome_offers, welcome_rules, wellbeing, window_attention,
+    workspace_names, ws_grid, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -325,6 +326,7 @@ mod restart;
 mod results;
 mod screen_time;
 mod screenshot;
+mod screenshot_asked;
 mod search_extras;
 mod secret;
 mod sensors;

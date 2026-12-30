@@ -1582,6 +1582,7 @@ class Selection(unittest.TestCase):
         # V-PORTAL-INTERACTIVE and V-PORTAL-PICK-COLOR (#590) run only in
         # portal-security.
         for path in ("crates/shell-gtk/src/screenshot_request.rs",
+                     "crates/shell-gtk/src/screenshot_portal.rs",
                      "crates/shell-gtk/src/color_picker.rs",
                      "crates/compositor/src/screenshot.rs",
                      "scripts/lib/tuna-portal-interactive-ui.py",

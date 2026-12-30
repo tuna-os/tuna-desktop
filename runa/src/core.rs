@@ -72,6 +72,8 @@ use crate::run_completion::{command_completion, completion_dirs, completion_pref
 #[cfg(not(test))]
 use crate::screen_time;
 use crate::screensaver;
+use crate::screenshot_asked::{self, Then};
+use crate::screenshot_portal::{self, Requests};
 use crate::sensors::Sensors;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
@@ -224,6 +226,8 @@ struct Core {
     extras: Option<Rc<Extras>>,
     /// The pictures for the screenshot tool are being taken.
     freezing: bool,
+    /// Apps waiting for the screenshot tool's picture.
+    asked: Rc<Requests>,
     light: Option<Rc<Light>>,
     sensors: Option<Rc<Sensors>>,
     monitors: Option<Rc<Monitors>>,
@@ -438,6 +442,7 @@ fn run(
         services: None,
         extras: None,
         freezing: false,
+        asked: Rc::default(),
         light: None,
         sensors: None,
         monitors: None,
@@ -1066,6 +1071,7 @@ fn refresh(core: &Shared) {
     }
     if c.session.locked {
         c.session.shot.open = None;
+        screenshot_asked::locked(&c.asked);
     }
     if c.session.locked {
         let gone = c.pads.close();
@@ -3795,7 +3801,9 @@ fn join_session_bus(core: &Shared) {
         let offered = power::offered(&bus).await;
         core.borrow_mut().power = offered;
         core.borrow_mut().launcher.connect(&bus);
-        core.borrow_mut().session_bus = Some(bus);
+        core.borrow_mut().session_bus = Some(bus.clone());
+        // Only now: a request opens the tool, which needs the bus.
+        serve_screenshot_requests(&core, &bus);
         refresh(&core);
     });
 }
@@ -3881,6 +3889,36 @@ fn complete(core: &Shared, line: String) {
     });
 }
 
+/// Answers the compositor when an app asks for an interactive screenshot. The colour picker is
+/// not here yet, so a pick is answered at once without a colour.
+fn serve_screenshot_requests(core: &Shared, bus: &gio::DBusConnection) {
+    let weak = Rc::downgrade(core);
+    let open = Rc::new(move |done: screenshot_portal::Done| {
+        let Some(core) = weak.upgrade() else {
+            return done(None);
+        };
+        request_screenshot(&core, done);
+    });
+    let enabled =
+        Rc::new(|| screenshot_portal::enabled(settings(screenshot_portal::SCHEMA).as_ref()));
+    let pick = Rc::new(|done: screenshot_portal::PickDone| done(None));
+    if let Err(e) = screenshot_portal::register(bus, enabled, open, pick) {
+        eprintln!("runa-tuna: the screenshot requests of apps: {e}");
+    }
+}
+
+fn request_screenshot(core: &Shared, done: screenshot_portal::Done) {
+    let open = {
+        let c = &mut *core.borrow_mut();
+        let locked = locked_now(c);
+        screenshot_asked::request(&c.asked, &mut c.session.shot, locked, done)
+    };
+    match open {
+        true => open_screenshot(core, false),
+        false => refresh(core),
+    }
+}
+
 /// Asks for the frozen screen, and opens the tool on it.
 /// GNOME opens the screenshot tool once the overview has hidden, so that it is not in the picture.
 fn screenshot_after_overview(core: &Shared) {
@@ -3929,6 +3967,7 @@ fn open_screenshot(core: &Shared, record: bool) {
                     ..Default::default()
                 };
                 c.session.shot.open = frozen.filter(|_| !c.session.locked).map(Same::new);
+                screenshot_asked::opened(&c.asked, &mut c.session.shot);
             }
             refresh(&core);
         };
@@ -3973,25 +4012,35 @@ fn screenshot(core: &Shared, shot: Shot) {
         }
         _ => {}
     }
-    let (open, locked) = {
+    let (open, locked, asked) = {
         let c = &mut *core.borrow_mut();
         c.session.shot.busy = false;
-        (c.session.shot.open.take(), c.session.locked)
+        (
+            c.session.shot.open.take(),
+            c.session.locked,
+            c.asked.clone(),
+        )
     };
-    if let Some(frozen) = open
-        && !locked
-        && shot != Shot::Close
-    {
-        if let Shot::Record(area, pointer, microphone, webcam) = shot {
-            let monitor = monitor_of(&frozen, area);
-            refresh(core);
-            return record(core, area, pointer, microphone, webcam, monitor);
+    if let Some(frozen) = open {
+        match screenshot_asked::chosen(&asked, &shot, locked) {
+            Then::Record => {
+                if let Shot::Record(area, pointer, microphone, webcam) = shot {
+                    let monitor = monitor_of(&frozen, area);
+                    refresh(core);
+                    return record(core, area, pointer, microphone, webcam, monitor);
+                }
+            }
+            Then::Take(waiting) => {
+                hold(core);
+                let core = core.clone();
+                glib::spawn_future_local(async move {
+                    let picture = capture::take(frozen, shot).await;
+                    waiting.finish(picture.as_ref().and_then(|p| p.file.clone()));
+                    taken(&core, picture);
+                });
+            }
+            Then::Nothing => {}
         }
-        hold(core);
-        let core = core.clone();
-        glib::spawn_future_local(async move {
-            taken(&core, capture::take(frozen, shot).await);
-        });
     }
     refresh(core);
 }
