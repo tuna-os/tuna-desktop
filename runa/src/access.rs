@@ -1,8 +1,10 @@
 //! The consent question of Tuna's portals, asked in the shell's own dialog: the standard
-//! `org.freedesktop.impl.portal.Access` under a name of the shell's, so that nothing about the
-//! desktop's portal routing changes.
+//! `org.freedesktop.impl.portal.Access` under two names: `org.tuna.Shell.Access`, where the
+//! Accounts portal calls, and the Tuna backend's (`portal_lockdown.rs` takes it, ADR 0034). The
+//! desktop's portal routing does not send `Access` there yet.
 //!
-//! Only the owner of [`CALLER`] may ask. A press of Allow answers 0 and one of Deny 1, which the
+//! Only the owners of [`CALLERS`], the portal frontend and the Accounts portal, may ask. When one
+//! leaves the bus, its questions end. A press of Allow answers 0 and one of Deny 1, which the
 //! portal remembers. Every other ending is a D-Bus error, which it doesn't: Escape, the lock screen,
 //! everything that keeps the question from being seen, a `Request.Close` of the caller's and the
 //! [`DEADLINE`]. Response 2 is never answered. Titles and texts are the caller's. So are the labels
@@ -32,8 +34,10 @@ use crate::consent::{Choice, OnChoice};
 
 pub const BUS_NAME: &str = "org.tuna.Shell.Access";
 pub const OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
-/// Whose questions are asked.
-pub const CALLER: &str = "org.tunaos.portal.Accounts";
+/// The portal frontend's name.
+pub const FRONTEND: &str = "org.freedesktop.portal.Desktop";
+/// Whose questions are asked: the portal frontend's and the Accounts portal's.
+const CALLERS: [&str; 2] = [FRONTEND, "org.tunaos.portal.Accounts"];
 const XML: &str = r#"<node><interface name="org.freedesktop.impl.portal.Access">
   <method name="AccessDialog">
     <arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -231,6 +235,8 @@ type Show = Box<dyn Fn(Option<&Question>, OnChoice)>;
 
 struct Waiting {
     id: u64,
+    /// Which of [`CALLERS`] asked, if a call did.
+    caller: Option<&'static str>,
     question: Question,
     reply: Reply,
     /// Ends the question [`DEADLINE`] after it arrived.
@@ -350,6 +356,7 @@ impl Access {
         });
         self.waiting.borrow_mut().push_back(Waiting {
             id,
+            caller: None,
             question,
             reply,
             deadline: Some(deadline),
@@ -358,6 +365,26 @@ impl Access {
             self.present();
         }
         Some(id)
+    }
+
+    /// Notes who asked question `id`.
+    fn asked_by(&self, id: u64, caller: &'static str) {
+        let mut waiting = self.waiting.borrow_mut();
+        if let Some(asked) = waiting.iter_mut().find(|w| w.id == id) {
+            asked.caller = Some(caller);
+        }
+    }
+
+    /// Ends the questions of a caller that has left.
+    fn left(self: &Rc<Self>, caller: &str) {
+        let waiting = self.waiting.borrow();
+        let its = waiting.iter().filter(|w| w.caller == Some(caller));
+        let ids: Vec<u64> = its.map(|w| w.id).collect();
+        drop(waiting);
+        // The one on the screen last, so that none of the others comes up in its place.
+        for id in ids.into_iter().rev() {
+            self.close(id);
+        }
     }
 
     /// Ends one question without a verdict, on the screen or waiting.
@@ -476,28 +503,29 @@ impl Access {
     }
 }
 
-/// Whether `sender` is the portal: whatever owns its name. A sandboxed app can't own it, and the
-/// answer goes to nobody but the one who asked.
-async fn may_ask(bus: &gio::DBusConnection, sender: Option<&str>) -> bool {
-    let Some(sender) = sender else {
-        return false;
-    };
-    let owner = bus
-        .call_future(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "GetNameOwner",
-            Some(&(CALLER,).to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            -1,
-        )
-        .await;
-    owner
-        .ok()
-        .and_then(|reply| reply.get::<(String,)>())
-        .is_some_and(|(owner,)| owner == sender)
+/// Which of [`CALLERS`] `sender` is: whatever owns its name. A sandboxed app can't own one, and
+/// the answer goes to nobody but the one who asked.
+async fn may_ask(bus: &gio::DBusConnection, sender: Option<&str>) -> Option<&'static str> {
+    let sender = sender?;
+    for caller in CALLERS {
+        let owner = bus
+            .call_future(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                Some(&(caller,).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+            )
+            .await;
+        let owner = owner.ok().and_then(|reply| reply.get::<(String,)>());
+        if owner.is_some_and(|(owner,)| owner == sender) {
+            return Some(caller);
+        }
+    }
+    None
 }
 
 fn question(params: &glib::Variant) -> Option<Question> {
@@ -613,13 +641,13 @@ fn respond(
 
 fn turn_away(invocation: gio::DBusMethodInvocation) {
     let name = "org.freedesktop.DBus.Error.AccessDenied";
-    invocation.return_dbus_error(name, "only Tuna's portal may ask");
+    invocation.return_dbus_error(name, "only the portals may ask");
 }
 
 /// Exports the dialog on `bus`, for the callers `may_ask` lets through.
 fn export<F>(access: &Rc<Access>, bus: &gio::DBusConnection, may_ask: F) -> Result<(), glib::Error>
 where
-    F: AsyncFn(&gio::DBusConnection, Option<&str>) -> bool + 'static,
+    F: AsyncFn(&gio::DBusConnection, Option<&str>) -> Option<&'static str> + 'static,
 {
     let may_ask = Rc::new(may_ask);
     let interface = gio::DBusNodeInfo::for_xml(XML)
@@ -640,8 +668,8 @@ where
             let handle = handle.as_ref().and_then(|handle| handle.str());
             let key = (sender.clone(), handle.unwrap_or_default().to_owned());
             glib::spawn_future_local(async move {
-                let allowed = may_ask(&bus, sender.as_deref()).await;
-                let Some(access) = weak.upgrade().filter(|_| allowed) else {
+                let caller = may_ask(&bus, sender.as_deref()).await;
+                let Some((access, caller)) = weak.upgrade().zip(caller) else {
                     calls.forget(&key, serial);
                     return turn_away(invocation);
                 };
@@ -658,6 +686,7 @@ where
                 let Some(id) = access.ask(question, reply) else {
                     return;
                 };
+                access.asked_by(id, caller);
                 let closed = calls.lock().get_mut(&key).map(|call| {
                     call.id = Some(id);
                     call.closed
@@ -689,12 +718,14 @@ pub fn serve(access: &Rc<Access>, bus: &gio::DBusConnection) {
         return;
     }
     // Nobody waits for the answers of a portal that is gone.
-    let weak = Rc::downgrade(access);
-    watch_name(bus, CALLER, move |running| {
-        if let Some(access) = weak.upgrade().filter(|_| !running) {
-            access.end();
-        }
-    });
+    for caller in CALLERS {
+        let weak = Rc::downgrade(access);
+        watch_name(bus, caller, move |running| {
+            if let Some(access) = weak.upgrade().filter(|_| !running) {
+                access.left(caller);
+            }
+        });
+    }
     own_name(
         bus,
         BUS_NAME,
@@ -707,6 +738,7 @@ pub fn serve(access: &Rc<Access>, bus: &gio::DBusConnection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tuna_shell_host::lockdown::LOCKDOWN_NAME;
 
     type Log<T> = Rc<RefCell<Vec<T>>>;
 
@@ -1077,7 +1109,7 @@ mod tests {
         context
             .with_thread_default(|| {
                 let (server, client) = peers();
-                export(&f.access, &server, async |_, _| true).unwrap();
+                export(&f.access, &server, async |_, _| Some(CALLERS[0])).unwrap();
                 let ends = Ends::default();
                 let wait = |count| {
                     while ends.borrow().len() < count {
@@ -1102,6 +1134,127 @@ mod tests {
                     ends.borrow_mut().clear();
                 }
                 drop((server, client));
+                while context.iteration(false) {}
+            })
+            .unwrap();
+    }
+
+    /// A connection of its own to a private bus.
+    fn connect(address: &str) -> gio::DBusConnection {
+        let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
+        gio::DBusConnection::for_address_sync(address, flags, None, gio::Cancellable::NONE).unwrap()
+    }
+
+    fn dbus_call(connection: &gio::DBusConnection, method: &str, args: glib::Variant) {
+        connection
+            .call_sync(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                method,
+                Some(&args),
+                None,
+                gio::DBusCallFlags::NONE,
+                5000,
+                gio::Cancellable::NONE,
+            )
+            .unwrap();
+    }
+
+    fn ask_on(client: &gio::DBusConnection, to: &str, title: &'static str, ends: &Ends) {
+        let handle = glib::variant::ObjectPath::try_from(format!("/r/{title}")).unwrap();
+        let options = HashMap::<String, glib::Variant>::new();
+        let args = (handle, "a.b", "", title, "", "Body", options).to_variant();
+        let ends = ends.clone();
+        client.call(
+            Some(to),
+            OBJECT_PATH,
+            "org.freedesktop.impl.portal.Access",
+            "AccessDialog",
+            Some(&args),
+            None,
+            gio::DBusCallFlags::NONE,
+            30_000,
+            gio::Cancellable::NONE,
+            move |result| {
+                let error = result.err().and_then(|e| gio::DBusError::remote_error(&e));
+                ends.borrow_mut().push((title, error.map(Into::into)));
+            },
+        );
+    }
+
+    #[test]
+    fn both_portals_may_ask_and_one_that_leaves_ends_its_own_questions_only() {
+        let bus = crate::programs::test_bus::Bus::new();
+        let f = Fixture::new();
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let server = connect(&bus.1);
+                serve(&f.access, &server);
+                let backend = Rc::new(tuna_shell_host::settings::MapBackend::default());
+                let _lockdown = crate::portal_lockdown::serve(&server, backend).unwrap();
+                let [frontend, accounts, stranger] = [(); 3].map(|()| connect(&bus.1));
+                for (client, name) in [(&frontend, CALLERS[0]), (&accounts, CALLERS[1])] {
+                    dbus_call(client, "RequestName", (name, 4u32).to_variant());
+                }
+                let turn = |done: &dyn Fn() -> bool| {
+                    let end = Instant::now() + Duration::from_secs(10);
+                    while !done() {
+                        assert!(Instant::now() < end, "it never happened");
+                        context.iteration(false);
+                        // The pause's timer is on the default one.
+                        f.context.iteration(false);
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                };
+                let owned = |name: &str| {
+                    server
+                        .call_sync(
+                            Some("org.freedesktop.DBus"),
+                            "/org/freedesktop/DBus",
+                            "org.freedesktop.DBus",
+                            "NameHasOwner",
+                            Some(&(name,).to_variant()),
+                            None,
+                            gio::DBusCallFlags::NONE,
+                            5000,
+                            gio::Cancellable::NONE,
+                        )
+                        .is_ok_and(|reply| reply.child_value(0).get() == Some(true))
+                };
+                turn(&|| owned(BUS_NAME) && owned(LOCKDOWN_NAME));
+                let ends = Ends::default();
+                ask_on(&stranger, LOCKDOWN_NAME, "stranger", &ends);
+                turn(&|| !ends.borrow().is_empty());
+                let denied = Some("org.freedesktop.DBus.Error.AccessDenied".to_owned());
+                assert_eq!(*ends.borrow(), [("stranger", denied)]);
+                ends.borrow_mut().clear();
+
+                let failed = Some("org.freedesktop.DBus.Error.Failed".to_owned());
+                // The frontend's is on the screen, the Accounts portal's waits.
+                ask_on(&frontend, LOCKDOWN_NAME, "frontend", &ends);
+                turn(&|| f.visible().as_deref() == Some("frontend"));
+                ask_on(&accounts, BUS_NAME, "accounts", &ends);
+                turn(&|| f.access.waiting.borrow().len() == 2);
+                dbus_call(&accounts, "ReleaseName", (CALLERS[1],).to_variant());
+                turn(&|| !ends.borrow().is_empty());
+                assert_eq!(*ends.borrow(), [("accounts", failed.clone())]);
+                assert_eq!(f.visible().as_deref(), Some("frontend"));
+                ends.borrow_mut().clear();
+
+                // And the other way round: the one on the screen goes, the next one shows.
+                dbus_call(&accounts, "RequestName", (CALLERS[1], 4u32).to_variant());
+                ask_on(&accounts, LOCKDOWN_NAME, "again", &ends);
+                turn(&|| f.access.waiting.borrow().len() == 2);
+                dbus_call(&frontend, "ReleaseName", (CALLERS[0],).to_variant());
+                turn(&|| f.visible().as_deref() == Some("again"));
+                turn(&|| !ends.borrow().is_empty());
+                assert_eq!(*ends.borrow(), [("frontend", failed)]);
+                f.access.end();
+                turn(&|| ends.borrow().len() == 2);
+                drop((server, frontend, accounts, stranger));
                 while context.iteration(false) {}
             })
             .unwrap();
