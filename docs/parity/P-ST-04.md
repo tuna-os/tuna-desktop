@@ -17,10 +17,10 @@
 - cargo:lockdown::tests::poll_syncs_all_three_switches_and_keeps_absent
 - cargo:privacy::tests::live_pw::live_enforcer_mutes_bypass_and_restores_devices
 - cargo:privacy::tests::live_pw::live_enforcer_cuts_apps_off_the_camera_and_keeps_it
-- cargo:audio_state::tests::privacy_scan_cuts_off_what_a_camera_feeds_but_not_screen_shares
-- cargo:audio_state::tests::privacy_scan_requires_mute_on_every_unmuted_device
-- cargo:privacy::tests::plan_restore_unmutes_only_tracked_nodes
-- cargo:privacy::tests::restore_cycle::disable_beyond_per_tick_cap_restores_every_node
+- runa:shared::audio_state::tests::privacy_scan_cuts_off_what_a_camera_feeds_but_not_screen_shares
+- runa:shared::audio_state::tests::privacy_scan_requires_mute_on_every_unmuted_device
+- runa:shared::privacy::tests::plan_restore_unmutes_only_tracked_nodes
+- runa:shared::privacy::tests::restore_cycle::disable_beyond_per_tick_cap_restores_every_node
 - cargo:privacy_screen::tests::the_setting_switches_unlocked_screens_without_writing_itself_back
 - cargo:privacy_screen::tests::the_hotkey_writes_the_setting_back
 - cargo:privacy_screen::tests::locked_and_absent_screens_are_never_written

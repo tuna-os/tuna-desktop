@@ -130,7 +130,14 @@ impl LockScreen {
             self.swipe.turned(new.prompt);
         }
         let asks = session.locked && new.prompt && new.ask.is_none();
-        let asks = asks && !new.limit && new.approval.is_none();
+        let approves = new.approval.as_ref().filter(|_| session.locked);
+        let asks = match approves {
+            Some(approval) => approval.types(),
+            None => asks && !new.limit,
+        };
+        // Nothing of the keys goes from the user's question to a parent's, or back.
+        let id = |v: &LockView| v.approval.as_ref().map(|p| p.id);
+        let opened = opened || id(old) != id(new);
         self.keys.follow(&session.input.keyboard, opened, asks);
         self.session = session;
         if !self.session.reveal {
@@ -310,7 +317,16 @@ pub fn poll(l: &mut LockScreen, _: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn view(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
-    page(l, cx).children(shield::approval(l, cx.window_size()))
+    let size = cx.window_size();
+    let page = page(l, cx).children(shield::approval(l, size));
+    // Over a parent's question, which keeps everything else from being used.
+    let keys = lock_keys::view(l, size).filter(|_| l.approval.shown);
+    page.children(keys.map(|keys| keys.modal_exempt(true)))
+}
+
+/// The keyboard under the user's own question.
+fn own_keys(l: &LockScreen, size: (f32, f32)) -> Option<El> {
+    lock_keys::view(l, size).filter(|_| !l.approval.shown)
 }
 
 fn page(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
@@ -320,7 +336,11 @@ fn page(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
     let (width, height) = cx.window_size();
     let v = l.view();
     // The keyboard takes its part of the screen.
-    let bottom = height - lock_keys::height(l, (width, height));
+    let keys = match l.approval.shown {
+        true => 0.0,
+        false => lock_keys::height(l, (width, height)),
+    };
+    let bottom = height - keys;
     let (clock_top, question_top) = logic::lock_offsets(bottom as i32);
     // Both pages, the way the GTK shell and GNOME measure them.
     let top = (clock_top - logic::LOCK_CLOCK_MARGIN) as f32;
@@ -375,7 +395,7 @@ fn page(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
         .children(lock_notices::view(l, width, bottom, notices))
         .children(beside)
         .children(corner)
-        .children(lock_keys::view(l, (width, height)))
+        .children(own_keys(l, (width, height)))
         .child(lock_bar::view(l, width))
         .children(away)
         .children(menu)

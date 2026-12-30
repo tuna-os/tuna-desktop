@@ -131,6 +131,17 @@ The amendment itself changed no session, package or image, removed no code, and
 did not change the conditions above or any security sign-off.
 [The switch](#the-switch) did the rest.
 
+## Amendment 2026-12-30: the software Vulkan driver is required
+
+The Arch, Fedora and Debian packages require Mesa's software driver, lavapipe
+(`vulkan-swrast` on Arch, part of `mesa-vulkan-drivers` on the others), which
+was optional. A computer whose graphics card has no Vulkan driver now starts
+Runa, drawn by the processor, and no longer needs the GTK shell. Rune takes
+lavapipe last, so a card with a driver still draws. `runa/fallback` checks a
+session that has only lavapipe.
+
+The GTK shell still starts when Runa fails three times before it has drawn.
+
 ## Alternatives considered
 
 - **Keep Runa an experiment** and decide again later, as ADR 0018 had it. The

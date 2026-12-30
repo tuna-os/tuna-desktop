@@ -37,23 +37,23 @@
 - cargo:media_keys::balance_tests::the_clamp_keeps_an_unbalanced_sinks_ratio
 - cargo:media_keys::balance_tests::a_cards_balance_is_written_to_its_active_route
 - cargo:media_keys::balance_tests::balanced_and_unreadable_sinks_keep_the_wpctl_path
-- cargo:logic::service_tests::amplified_slider_ceiling_matches_gnome_without_rounding_above_it
-- cargo:audio_state::tests::amplified_backend_level_is_not_silently_truncated
-- cargo:audio_state::tests::an_unbalanced_sink_reads_at_its_loudest_channel
-- cargo:audio_state::tests::a_volume_write_keeps_the_balance_of_an_unbalanced_sink
-- cargo:audio_state::tests::a_volume_write_after_zero_restores_the_balance
-- cargo:audio_state::tests::steps_through_rounded_levels_keep_the_balance
-- cargo:audio_state::tests::a_balanced_node_has_no_balance_after_zero
-- cargo:audio_state::tests::a_newer_balance_replaces_the_remembered_one
-- cargo:audio_state::tests::a_remembered_balance_stays_with_its_device
-- cargo:audio_state::tests::balanced_mono_and_silent_nodes_have_no_balance_to_keep
-- cargo:audio_state::tests::a_balanced_write_targets_the_active_route_else_the_node
-- cargo:audio_state::tests::a_microphone_write_targets_the_default_source
-- cargo:sound_feedback::tests::feedback_requires_enabled_changed_audible_idle_sink
-- cargo:sound_feedback::tests::microphone_feedback_follows_only_the_source
-- cargo:audio_state::tests::recording_state_follows_the_default_source
-- cargo:audio_state::tests::feedback_player_requires_running_stream_on_default_sink
-- cargo:logic::service_tests::slider_feedback_sounds_once_at_drag_end_and_after_other_changes
+- runa:shared::logic::service_tests::amplified_slider_ceiling_matches_gnome_without_rounding_above_it
+- runa:shared::audio_state::tests::amplified_backend_level_is_not_silently_truncated
+- runa:shared::audio_state::tests::an_unbalanced_sink_reads_at_its_loudest_channel
+- runa:shared::audio_state::tests::a_volume_write_keeps_the_balance_of_an_unbalanced_sink
+- runa:shared::audio_state::tests::a_volume_write_after_zero_restores_the_balance
+- runa:shared::audio_state::tests::steps_through_rounded_levels_keep_the_balance
+- runa:shared::audio_state::tests::a_balanced_node_has_no_balance_after_zero
+- runa:shared::audio_state::tests::a_newer_balance_replaces_the_remembered_one
+- runa:shared::audio_state::tests::a_remembered_balance_stays_with_its_device
+- runa:shared::audio_state::tests::balanced_mono_and_silent_nodes_have_no_balance_to_keep
+- runa:shared::audio_state::tests::a_balanced_write_targets_the_active_route_else_the_node
+- runa:shared::audio_state::tests::a_microphone_write_targets_the_default_source
+- runa:shared::sound_feedback::tests::feedback_requires_enabled_changed_audible_idle_sink
+- runa:shared::sound_feedback::tests::microphone_feedback_follows_only_the_source
+- runa:shared::audio_state::tests::recording_state_follows_the_default_source
+- runa:shared::audio_state::tests::feedback_player_requires_running_stream_on_default_sink
+- runa:shared::logic::service_tests::slider_feedback_sounds_once_at_drag_end_and_after_other_changes
 - cargo:bell::tests::first_bell_is_silent_until_trusted_policy_arrives
 - cargo:bell::tests::disabling_visual_policy_cancels_inflight_flash
 - cargo:bell::tests::global_rate_limit_and_double_pulse_threshold
@@ -65,7 +65,7 @@
 - cargo:the_system_bell_rings
 - cargo:runtime::scene_slot_tests::frame_bell_stays_under_higher_windows_and_only_in_its_slice
 - cargo:tests::live_bell_policy_survives_the_positional_control_wire
-- cargo:gsd_media_keys_owns_every_media_schema_key_and_nothing_else
+- runa:gsd_media_keys_owns_every_media_schema_key_and_nothing_else
 
 **Evidence:**
 

@@ -1038,6 +1038,9 @@ OWNED = [
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
     # G-SCROLL-FLOAT-SWITCHER (#2012), run by the runa-switcher job.
     ("runa/switcher-layers", ["desktop-proofs"]),
+    # The agent screens' sandbox, tried from inside (G-AGENT-SCREEN-*).
+    ("crates/agent-screen/*", ["desktop-proofs"]),
+    ("scripts/tuna-agent-screen-proof", ["desktop-proofs"]),
     # G-RUNA-DOCK-PREVIEWS, run by the same job.
     ("runa/previews", ["desktop-proofs"]),
     # The agent-driven session, its proof and the MCP server it drives live.

@@ -12,8 +12,8 @@
 - proof:G-QS-PRINTERS-ABSENT
 - cargo:client_lists_printers_over_http
 - cargo:client_lists_jobs
-- cargo:tile_subtitle_names_queue_printer_or_absence
-- cargo:row_label_names_printer_status_and_jobs
+- runa:tile_subtitle_names_queue_printer_or_absence
+- runa:row_label_names_printer_status_and_jobs
 - proof:G-QS-WWAN
 - proof:G-QS-WWAN-ABSENT
 - proof:G-QS-LOCATION

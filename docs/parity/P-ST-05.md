@@ -32,10 +32,10 @@
 - cargo:save_to_disk_lockdown_refuses_only_the_portal
 - cargo:password_peek_follows_disable_show_password_live
 - cargo:history_walks_and_keeps_the_typed_line_like_gnome
-- cargo:completion_takes_the_last_word_and_the_common_prefix
+- runa:completion_takes_the_last_word_and_the_common_prefix
 - cargo:failed_lines_fall_back_to_files_like_gnome
 - cargo:spawn_errors_read_as_gnome_shows_them
-- cargo:gnome_51_defaults_without_the_schema
+- runa:gnome_51_defaults_without_the_schema
 - proof:G-LOCKDOWN-LOG-OUT
 - proof:G-LOCKDOWN-LOCK
 - proof:G-LOCKDOWN-COMMAND-LINE

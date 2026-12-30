@@ -2,17 +2,19 @@
 """tuna-ledger — check docs/parity/<ID>.md against real test results (#66).
 
 Usage:
-  scripts/tuna-ledger check --tests LIST [--assertions FILE ...] [--ledger DIR]
+  scripts/tuna-ledger check --tests LIST [--runa-tests LIST]
+                            [--assertions FILE ...] [--ledger DIR]
                             [--require-complete]
   scripts/tuna-ledger summary [--ledger DIR]
   scripts/tuna-ledger table [--ledger DIR]
 
-LIST is `cargo test --workspace -- --list --format terse` output. Each
+LIST is `cargo test --workspace -- --list --format terse` output, and that of
+the same command in runa/, a workspace of its own, for --runa-tests. Each
 --assertions file is a journey's assertions.txt ("<ID> pass|fail <desc>").
 
 Fails (exit 1) when:
   - a row whose status starts with "pass" cites no test;
-  - a cited cargo test does not exist in LIST;
+  - a cited cargo test does not exist in LIST, or a cited runa test in Runa's;
   - a cited journey assertion is not recorded as passing;
   - a row file is malformed (scripts/lib/parity_ledger.py has the format).
 check and summary write a status summary to stdout and to
@@ -87,6 +89,7 @@ def main():
     ap.add_argument("cmd", choices=["check", "summary", "table"])
     ap.add_argument("--ledger", default=parity_ledger.DIRECTORY)
     ap.add_argument("--tests")
+    ap.add_argument("--runa-tests")
     ap.add_argument("--require-complete", action="store_true",
                     help="fail unless every row is exactly 'pass' (v1 qualification)")
     ap.add_argument("--assertions", action="append", default=[])
@@ -98,6 +101,7 @@ def main():
         if not a.tests:
             ap.error("check needs --tests")
         tests = load_tests(a.tests)
+        runa_tests = load_tests(a.runa_tests) if a.runa_tests else set()
         passed = load_assertions(a.assertions)
         for r in rows:
             if a.require_complete and r["status"] != "pass":
@@ -110,6 +114,9 @@ def main():
                 if kind == "cargo":
                     if name not in tests:
                         errors.append(f"{r['id']}: cargo test '{name}' does not exist")
+                elif kind == "runa":
+                    if name not in runa_tests:
+                        errors.append(f"{r['id']}: Runa test '{name}' does not exist")
                 elif kind in ("journey", "proof"):
                     if name not in passed:
                         errors.append(f"{r['id']}: {kind} assertion '{name}' did not pass")

@@ -340,6 +340,14 @@ shared by the shell and the crash service and must stay std-only: callers read G
 spawn, so neither drags the other's toolkit or IPC stack in."""
 
 [[rule]]
+name = "agent-screen-sandbox"
+crates = ["tuna-agent-screen"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The sandbox launcher for agent screens (ADR 0035) decides what an untrusted program reaches.
+It stays small enough to review whole: it passes a socket and paths to bubblewrap and speaks to
+no bus, display or shell itself."""
+
+[[rule]]
 name = "crash-agent-service"
 crates = ["tuna-crash-agent"]
 forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
@@ -356,7 +364,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
-          "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
+          "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-agent-screen", "tuna-crash-agent",
           "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-assisted", "tuna-assist-app",
           "tuna-transfer-list", "tuna-transfer-app",
           "tuna-extensions-app",

@@ -33,7 +33,7 @@
 - cargo:the_journals_copy_of_the_stack_trace_is_dropped
 - cargo:a_flatpak_is_known_by_its_scope
 - cargo:the_state_directory_defaults_under_home
-- cargo:the_open_agent_key_is_unbound_by_default_and_follows_the_schema
+- runa:the_open_agent_key_is_unbound_by_default_and_follows_the_schema
 
 **Evidence:**
 

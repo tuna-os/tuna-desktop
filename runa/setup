@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Puts Rune in .deps/rune and rune-adwaita, with Tuna Settings, in .deps/rune-adwaita, at the
 # revisions Cargo.toml names. Rune gets the patches in rune-adwaita/patches, in the order of their
-# names: a panel can open popup menus, and assistive technology hears which surface is in use.
+# names: a panel can open popup menus, and assistive technology hears which surface is in use. Of the
+# optional ones it gets the one that keeps the bar moving while the overview opens (docs/spec/runa/gpu.md).
 # Then it gets the patches in patches/: a copy that does not go to the Wayland data device says why.
 #
 # Usage: runa/setup [RUNE RUNE_ADWAITA]
@@ -44,7 +45,7 @@ grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml ||
 }
 
 # rune-adwaita's, then the ones kept here.
-patches=("$PWD"/.deps/rune-adwaita/patches/rune-*.patch "$PWD"/patches/rune-*.patch)
+patches=("$PWD"/.deps/rune-adwaita/patches/{rune-*,optional/rune-wayland-surface-facts}.patch "$PWD"/patches/rune-*.patch)
 if [ $# = 2 ]; then
     # Without this, Git would take the folder for a part of the repository around it and skip the files.
     export GIT_CEILING_DIRECTORIES="$PWD/.deps"
