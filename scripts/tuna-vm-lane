@@ -2728,9 +2728,84 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                         time.sleep(0.1)
                     else:
                         raise RuntimeError("actual original Disks frontend did not receive launch input focus")
+                    disks_window = agent.run("inventory")["state"]["focused"]
                     restored = restore_input()
                     record("V-ORCA-SHELL-SEARCH", True,
                            "physical Super/search/Shift+Tab/Enter: original shell focus labels spoken, actual packaged Disks frontend receives input, original client input restored; mixed-sink audio origin unproven")
+
+                    def running_session():
+                        value = agent.run("inventory")
+                        return (value["session"]["Id"],
+                                [(p["executable"], p["pid"], p["start_ticks"]) for p in value["processes"]
+                                 if p["executable"] in ("tuna-compositor", "tuna-shell-gtk")])
+
+                    # The Alt+Tab switcher (#352). Disks is focused and then the
+                    # input client again, so one Tab selects Disks whatever
+                    # order earlier gates left the windows in. Alt stays held
+                    # through the capture, so Disks cannot take the focus and
+                    # speak for the switcher. Only the app's name is asserted.
+                    switcher_held = []
+
+                    def switcher_key(name, down):
+                        if down:
+                            switcher_held.append(name)
+                        qmp.cmd("input-send-event", events=[{"type": "key", "data": {
+                            "down": down, "key": {"type": "qcode", "data": name}}}])
+                        if not down:
+                            switcher_held.remove(name)
+
+                    def release_switcher():
+                        for name in reversed(tuple(switcher_held)):
+                            switcher_key(name, False)
+
+                    def await_focused(window, timeout):
+                        deadline = time.monotonic() + timeout
+                        while time.monotonic() < deadline:
+                            if agent.run("inventory")["state"]["focused"] == window:
+                                return True
+                            time.sleep(0.1)
+                        return False
+
+                    def focus_disks():
+                        if await_focused(disks_window, 0.5):
+                            return
+                        # One more Tab each time reaches each window in turn.
+                        for tabs in range(1, 9):
+                            try:
+                                switcher_key("alt", True)
+                                for _ in range(tabs):
+                                    switcher_key("tab", True)
+                                    switcher_key("tab", False)
+                            finally:
+                                release_switcher()
+                            if await_focused(disks_window, 1):
+                                return
+                        raise RuntimeError("physical Alt+Tab did not reach the original Disks window")
+
+                    def select_disks():
+                        switcher_key("alt", True)
+                        switcher_key("tab", True)
+                        switcher_key("tab", False)
+                        return {"focused_window": agent.run("inventory")["state"]["focused"]}
+
+                    switcher_session = running_session()
+                    focus_disks()
+                    restore_input()
+                    # Let the reader finish with those focus changes first.
+                    time.sleep(2)
+                    try:
+                        public_capture("orca-switcher", "disks", select_disks)
+                        if agent.run("inventory")["state"]["focused"] != input_window:
+                            raise RuntimeError("the focus left the input client while Alt was held")
+                    finally:
+                        release_switcher()
+                    if not await_focused(disks_window, 3):
+                        raise RuntimeError("releasing Alt did not focus the selected Disks window")
+                    if running_session() != switcher_session or not same_reader(agent.run("orca-read")):
+                        raise RuntimeError("the switcher disturbed the session or reader")
+                    restore_input()
+                    record("V-ORCA-SHELL-SWITCHER", True,
+                           "physical Alt held and Tab selects Disks in the switcher: its app name in the original Orca presenter with fresh mixed-sink PCM while the input client keeps the focus; no window title or role word asserted; releasing Alt focuses Disks, same session, shell and reader")
 
                     def open_quick():
                         qmp.keys("meta_l", "s")
@@ -2834,12 +2909,6 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     # would pass for the dialog's title. Nothing is pressed in
                     # the dialog: the second capture leaves the confirm button
                     # focused, and the 60 s countdown would end the session.
-                    def running_session():
-                        value = agent.run("inventory")
-                        return (value["session"]["Id"],
-                                [(p["executable"], p["pid"], p["start_ticks"]) for p in value["processes"]
-                                 if p["executable"] in ("tuna-compositor", "tuna-shell-gtk")])
-
                     def open_logout_dialog():
                         qmp.keys("ret")
                         return public_focus("Cancel")

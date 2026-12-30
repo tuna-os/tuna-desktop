@@ -1549,6 +1549,96 @@ class PublicOrcaNavigation(unittest.TestCase):
         self.assertIsNone(module.public_node("March 2026", "push button", True, True, False))
         self.assertIsNone(module.public_node("Next month", "push button", False, True, False))
 
+    def switcher_gate(self, order=("input", "disks"), speech_fails=False, restarted=False,
+                      new_reader=False, steals_focus=False):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        names = ("running_session", "switcher_key", "release_switcher", "await_focused",
+                 "focus_disks", "select_disks")
+        helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names]
+        gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
+                    and ast.unparse(n.finalbody[0]) == "release_switcher()"
+                    and "orca-switcher" in ast.unparse(n))
+        parent = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and gate in n.body)
+        start = next(i for i, n in enumerate(parent.body)
+                     if ast.unparse(n).startswith("switcher_held = "))
+        end = next(i for i, n in enumerate(parent.body)
+                   if ast.unparse(n).startswith("record('V-ORCA-SHELL-SWITCHER'"))
+        events, clock = [], iter(tick / 10 for tick in range(10000))
+        # Most recently used first, as the compositor orders its switcher.
+        windows, keyboard, inventories = list(order), {"alt": False, "tabs": 0}, [0]
+        def cmd(command, **arguments):
+            (event,) = arguments["events"]
+            name, down = event["data"]["key"]["data"], event["data"]["down"]
+            events.append((name, down))
+            if name == "alt":
+                if not down and keyboard["tabs"]:
+                    windows.insert(0, windows.pop(keyboard["tabs"] % len(windows)))
+                keyboard.update(alt=down, tabs=0)
+            elif down and keyboard["alt"]:
+                keyboard["tabs"] += 1
+        def run(action, *arguments):
+            if action == "orca-read":
+                return "other" if new_reader else "reader"
+            inventories[0] += 1
+            captured = any(event == "captured" for event in events)
+            return {"session": {"Id": "3"}, "state": {"focused": windows[0]}, "processes": [
+                {"executable": "tuna-shell-gtk", "pid": 9,
+                 "start_ticks": 2 if restarted and captured else 1}]}
+        def public_capture(label, expected, action):
+            events.append((label, expected))
+            events.append(("receipt", action()))
+            if steals_focus:
+                windows.insert(0, windows.pop(windows.index("disks")))
+            events.append("captured")
+            if speech_fails:
+                raise RuntimeError("no speech")
+        def restore_input():
+            windows.insert(0, windows.pop(windows.index("input")))
+            events.append("restore")
+        scope = {"public_capture": public_capture, "agent": SimpleNamespace(run=run),
+                 "qmp": SimpleNamespace(cmd=cmd),
+                 "time": SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda seconds: None),
+                 "same_reader": lambda actual: actual == "reader",
+                 "disks_window": "disks", "input_window": "input", "restore_input": restore_input,
+                 "record": lambda name, ok, detail: events.append((name, ok))}
+        code = compile(ast.Module(body=helpers + parent.body[start:end + 1], type_ignores=[]),
+                       str(file), "exec")
+        return events, lambda: exec(code, scope)
+
+    SWITCHER_CAPTURE = [("orca-switcher", "disks"), ("alt", True), ("tab", True), ("tab", False),
+                        ("receipt", {"focused_window": "input"}), "captured", ("alt", False)]
+
+    def test_switcher_gate_holds_alt_through_the_capture_and_restores_input(self):
+        events, execute = self.switcher_gate()
+        execute()
+        self.assertEqual(events[events.index(("orca-switcher", "disks")):],
+                         self.SWITCHER_CAPTURE + ["restore", ("V-ORCA-SHELL-SWITCHER", True)])
+
+    def test_switcher_gate_selects_disks_whatever_order_earlier_gates_left(self):
+        for order in (("input", "files", "disks"), ("files", "monitor", "input", "disks"),
+                      ("disks", "input", "files")):
+            events, execute = self.switcher_gate(order=order)
+            with self.subTest(order=order):
+                execute()
+                self.assertEqual(events[-1], ("V-ORCA-SHELL-SWITCHER", True))
+
+    def test_switcher_gate_releases_alt_after_a_failed_capture(self):
+        events, execute = self.switcher_gate(speech_fails=True)
+        with self.assertRaisesRegex(RuntimeError, "no speech"):
+            execute()
+        self.assertEqual(events[events.index(("orca-switcher", "disks")):], self.SWITCHER_CAPTURE)
+
+    def test_switcher_gate_fails_when_focus_moves_or_the_session_or_reader_changes(self):
+        for arguments, message in (({"steals_focus": True}, "while Alt was held"),
+                                   ({"restarted": True}, "disturbed"), ({"new_reader": True}, "disturbed")):
+            events, execute = self.switcher_gate(**arguments)
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    execute()
+                self.assertIn(("alt", False), events)
+                self.assertNotIn(("V-ORCA-SHELL-SWITCHER", True), events)
+
     def panel_gate(self, speech_fails=None, stuck=False, restarted=False):
         file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
         tree = ast.parse(file.read_text())
