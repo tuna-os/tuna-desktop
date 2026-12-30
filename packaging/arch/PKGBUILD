@@ -64,15 +64,21 @@ depends=(
     'seatd'
     'sound-theme-freedesktop'
     'systemd-libs'
-    # Draws Runa, the shell, with the driver below.
+    # Draw Runa, the shell. The driver is Mesa's software one, so that a
+    # computer whose graphics card has none gets a desktop too.
     'vulkan-icd-loader'
+    'vulkan-swrast'
     'wayland'
     # Extensions that declare dbus-talk do not start without it.
     'xdg-dbus-proxy'
 )
 makedepends=('cargo' 'clang' 'git' 'pkgconf')
 optdepends=(
-    'vulkan-driver: draws the desktop (without one the deprecated GTK shell starts)'
+    # By name: vulkan-swrast provides vulkan-driver, so nothing asks for these.
+    'vulkan-radeon: draws the desktop on an AMD graphics card instead of the processor'
+    'vulkan-intel: draws the desktop on an Intel graphics card instead of the processor'
+    'vulkan-nouveau: draws the desktop on an NVIDIA graphics card instead of the processor'
+    'nvidia-utils: the same with the NVIDIA driver'
     'orca: GNOME Screen Reader activation and speech'
     'gnome-keyring: user network secret storage'
     'xdg-desktop-portal-gnome: screenshots and screen sharing for apps'
@@ -220,6 +226,10 @@ package() {
         "$pkgdir/usr/share/dbus-1/services/org.tuna.ReadAloud.service"
     install -Dm0644 "$root/share/glib-2.0/schemas/org.tuna.speech.gschema.xml" \
         "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.speech.gschema.xml"
+    # Without it Runa has no Settings in the app grid or quick settings, unless
+    # GNOME Settings is installed. runa/setup fetched it.
+    install -Dm0644 "$root/runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop" \
+        "$pkgdir/usr/share/applications/org.tunaos.Settings.desktop"
     install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
     install -Dm0644 "$root/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg" \

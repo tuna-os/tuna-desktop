@@ -4,6 +4,7 @@ resolver = "2"
 exclude = ["runa", "third-party/reis", "third-party/smithay"]
 members = [
     "crates/agent",
+    "crates/agent-screen",
     "crates/assist",
     "crates/assist-app",
     "crates/assisted",

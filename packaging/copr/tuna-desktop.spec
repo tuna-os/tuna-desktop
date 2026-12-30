@@ -72,10 +72,10 @@ Requires:       colord
 Requires:       seatd
 Requires:       pipewire
 Requires:       libcanberra-gtk3
-# Draws Runa, the shell, with a driver of the next. Without one the deprecated
-# GTK shell starts.
+# Draw Runa, the shell. The drivers include Mesa's software one, so that a
+# computer whose graphics card has none gets a desktop too.
 Requires:       vulkan-loader
-Recommends:     mesa-vulkan-drivers
+Requires:       mesa-vulkan-drivers
 # Only recommended by libcanberra since Fedora 45. Without it event sounds
 # miss the sound server and the System Sounds level in GNOME Settings.
 Requires:       libcanberra-backend-pulse
@@ -155,6 +155,9 @@ install -Dpm0644 share/systemd/user/tuna-initial-setup.service %{buildroot}%{_us
 install -Dpm0644 share/initial-setup/gnome-initial-setup.conf %{buildroot}%{_datadir}/tuna-desktop/initial-setup/gnome-initial-setup.conf
 install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buildroot}%{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
 # The Extensions window, its ports, manifests, schemas and icons (docs/extensions.md).
+# Without it Runa has no Settings in the app grid or quick settings, unless
+# GNOME Settings is installed. runa/setup fetched it.
+install -Dpm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop %{buildroot}%{_datadir}/applications/org.tunaos.Settings.desktop
 install -Dpm0644 share/applications/org.tuna.Extensions.desktop %{buildroot}%{_datadir}/applications/org.tuna.Extensions.desktop
 install -Dpm0644 share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg
 install -Dpm0644 share/applications/org.tuna.CloudDrive.desktop %{buildroot}%{_datadir}/applications/org.tuna.CloudDrive.desktop
@@ -226,6 +229,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-session.target
 %{_userunitdir}/tuna-greeter.service
 %{_userunitdir}/tuna-initial-setup.service
+%{_datadir}/applications/org.tunaos.Settings.desktop
 %{_datadir}/applications/org.tuna.Extensions.desktop
 %{_datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg
 %{_datadir}/applications/org.tuna.CloudDrive.desktop
