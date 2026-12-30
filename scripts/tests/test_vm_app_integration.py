@@ -6219,6 +6219,37 @@ class CloudDriveMount(unittest.TestCase):
         self.assertIs(observed['localsearch']['nomedia_present'], True)
         self.assertIn(('test', '-e', '/nonexistent/tuna-test/Nextcloud/.nomedia'), calls)
 
+    def test_guest_clouddrive_observe_and_read_record_the_download_decisions(self):
+        probe = CaptureLock.probe(self)
+        started = ('[1.0] marlin tuna-clouddrive[7]: tuna-clouddrive: download started: thread 41 "pool-1" '
+                   'of process 40 "nautilus", parent "python3", open flags 0o100000')
+        refused = ('[2.0] marlin tuna-clouddrive[7]: tuna-clouddrive: download refused-reader: thread 51 "x" '
+                   'of process 51 "localsearch-3", parent "systemd", open flags 0o100000')
+        asked = []
+
+        def fake_as_user(*args, **kwargs):
+            if args[0] == 'journalctl' and '-u' in args:
+                asked.append(args)
+                other = '[0.5] marlin tuna-clouddrive[7]: tuna-clouddrive: cannot open this item'
+                return mock.Mock(returncode=0, stdout=f'{other}\n{started}\n{refused}\n')
+            if args[0] == 'journalctl':
+                return mock.Mock(returncode=0, stdout='')
+            return mock.Mock(returncode=0, stdout=json.dumps({'path': 'unread.txt'}))
+
+        probe['as_user'] = fake_as_user
+        probe['OWNER'] = mock.Mock(pw_dir='/nonexistent/tuna-test', pw_uid=-1)
+        probe['clouddrive_read_requests'] = lambda _key: []
+        probe['_nautilus_state'] = lambda: {'windows': [], 'locations': []}
+        probe['_clouddrive_thumbnailers'] = lambda: []
+        probe['_clouddrive_content_files'] = lambda: []
+        observed = probe['clouddrive_observe']('0' * 16, '0.5', '0')
+        read = probe['clouddrive_read']('0' * 16, 'unread.txt')
+        self.assertEqual(observed['downloads'], [started, refused])
+        self.assertEqual(read['downloads'], [started, refused])
+        for args in asked:
+            self.assertEqual(args[args.index('-u') + 1], 'tuna-clouddrive.service')
+            self.assertIn('--boot', args)
+
     @staticmethod
     def fake_process(proc, pid, parent, comm, exe, threads, uid=1000):
         """A /proc entry; exe None is one that the reader may not inspect."""
@@ -6518,6 +6549,8 @@ class CloudDriveMount(unittest.TestCase):
         }
 
         def fake_run(cmd, **kwargs):
+            if 'journalctl' in cmd:
+                return mock.Mock(returncode=0, stdout='', stderr='')
             idx = cmd.index(probe['__file__'])
             argv = cmd[idx:]
             buf = io.StringIO()

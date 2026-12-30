@@ -2,10 +2,13 @@
 //! (ADR 0020): a limit on the downloads that opens through a mount may start,
 //! and no download at all for known background readers.
 //!
-//! Nothing here logs: names and errors may be private.
+//! Each download that an open starts or is refused is recorded with who asked,
+//! by the names of the programs and the thread. No name or path of a file and
+//! no error is logged: they may be private.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -211,13 +214,68 @@ fn program(text: &str, search: &OsStr) -> Option<PathBuf> {
     (!is_launcher(named) && !is_launcher(&found)).then_some(found)
 }
 
+/// The process that asked for a download, as `/proc` told it while it waited.
+pub(crate) struct Caller {
+    tid: u32,
+    pid: Option<u32>,
+    thread: String,
+    program: String,
+    parent: String,
+    /// The flags of the open; none for a change of size.
+    flags: Option<i32>,
+}
+
+impl Caller {
+    /// Of the thread `tid`, which FUSE gives as the process id of a request.
+    /// What cannot be read is left empty.
+    pub(crate) fn of(tid: u32, flags: Option<i32>) -> Self {
+        let status = fs::read_to_string(format!("/proc/{tid}/status")).unwrap_or_default();
+        let field = |name| {
+            let line = status.lines().find_map(|line| line.strip_prefix(name))?;
+            line.trim().parse::<u32>().ok()
+        };
+        // Only the file name: a folder above a program may be private.
+        let program = |pid| {
+            let exe = fs::read_link(format!("/proc/{pid}/exe")).ok();
+            let name = exe.as_deref().and_then(Path::file_name);
+            name.map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+        };
+        let thread = fs::read_to_string(format!("/proc/{tid}/comm")).unwrap_or_default();
+        Self {
+            tid,
+            pid: field("Tgid:"),
+            thread: thread.trim_end().to_owned(),
+            program: program(tid),
+            parent: field("PPid:").map_or_else(String::new, program),
+            flags,
+        }
+    }
+}
+
+impl fmt::Display for Caller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pid = self.pid.unwrap_or(0);
+        write!(
+            f,
+            "thread {} {:?} of process {pid} {:?}, parent {:?}, ",
+            self.tid, self.thread, self.program, self.parent
+        )?;
+        match self.flags {
+            Some(flags) => write!(f, "open flags {flags:#o}"),
+            None => f.write_str("change of size"),
+        }
+    }
+}
+
 type Notify = Box<dyn Fn() + Send + Sync>;
+type Record = Box<dyn Fn(&str) + Send + Sync>;
 
 /// What the opens through a mount are held to.
 pub struct Guard {
     limiter: Mutex<Limiter>,
     readers: Readers,
     notify: Notify,
+    record: Record,
 }
 
 impl Guard {
@@ -227,7 +285,15 @@ impl Guard {
             limiter: Mutex::new(Limiter::new(limit)),
             readers,
             notify: Box::new(notify),
+            record: Box::new(|line| eprintln!("tuna-clouddrive: {line}")),
         }
+    }
+
+    /// With `record` in place of the service's log for the line about each
+    /// download. It must not wait.
+    pub fn recording(mut self, record: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.record = Box::new(record);
+        self
     }
 
     /// The one of all drives of the process: the default limit, the installed
@@ -245,13 +311,22 @@ impl Guard {
         SHARED.get_or_init(guard).clone()
     }
 
-    /// Whether the process or thread `pid` may not start a download.
-    pub(crate) fn refuses(&self, pid: u32) -> bool {
-        self.readers.include(pid)
+    fn record(&self, decision: &str, caller: &Caller) {
+        (self.record)(&format!("download {decision}: {caller}"));
     }
 
-    /// Counts a download of `size` bytes that is about to start, if it may.
-    pub(crate) fn admit(&self, size: u64) -> bool {
+    /// Whether `caller` may not start a download.
+    pub(crate) fn refuses(&self, caller: &Caller) -> bool {
+        let refused = self.readers.include(caller.tid);
+        if refused {
+            self.record("refused-reader", caller);
+        }
+        refused
+    }
+
+    /// Counts a download of `size` bytes that `caller` is about to start, if it
+    /// may.
+    pub(crate) fn admit(&self, size: u64, caller: &Caller) -> bool {
         let admitted = {
             let mut limiter = self.limiter.lock().unwrap_or_else(PoisonError::into_inner);
             limiter.admit(size, Instant::now())
@@ -259,6 +334,12 @@ impl Guard {
         if admitted == Err(Refused { tell: true }) {
             (self.notify)();
         }
+        let decision = if admitted.is_ok() {
+            "started"
+        } else {
+            "refused-limit"
+        };
+        self.record(decision, caller);
         admitted.is_ok()
     }
 }
@@ -322,9 +403,60 @@ mod tests {
         let guard = Guard::new(limit, Readers::default(), move || {
             count.fetch_add(1, Ordering::Relaxed);
         });
-        assert!(guard.admit(1));
-        assert!(!guard.admit(1) && !guard.admit(1));
+        let caller = Caller::of(std::process::id(), None);
+        assert!(guard.admit(1, &caller));
+        assert!(!guard.admit(1, &caller) && !guard.admit(1, &caller));
         assert_eq!(told.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn each_download_is_recorded_with_who_asked_and_no_file_name() {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let kept = lines.clone();
+        let limit = Limit {
+            downloads: 1,
+            ..Limit::default()
+        };
+        let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let name = own.file_name().unwrap().to_str().unwrap().to_owned();
+        let parent = std::os::unix::process::parent_id();
+        let parent = fs::read_link(format!("/proc/{parent}/exe")).unwrap();
+        let parent = parent.file_name().unwrap().to_str().unwrap().to_owned();
+        let record = move |line: &str| kept.lock().unwrap().push(line.to_owned());
+        let guard = Guard::new(limit, Readers::default(), || {}).recording(record);
+        let refusing = Readers {
+            programs: vec![own],
+        };
+        let refusing = Guard::new(limit, refusing, || {}).recording({
+            let kept = lines.clone();
+            move |line: &str| kept.lock().unwrap().push(line.to_owned())
+        });
+        let (tid, thread) = std::thread::Builder::new()
+            .name("asking".into())
+            .spawn(move || {
+                let thread = fs::read_link("/proc/thread-self").unwrap();
+                let tid = thread.file_name().unwrap().to_str().unwrap();
+                let tid: u32 = tid.parse().unwrap();
+                let open = Caller::of(tid, Some(0o100000));
+                assert!(!guard.refuses(&open));
+                assert!(guard.admit(1, &open));
+                assert!(!guard.admit(1, &Caller::of(tid, None)));
+                assert!(refusing.refuses(&open));
+                (tid, "asking")
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let pid = std::process::id();
+        let who = format!("thread {tid} {thread:?} of process {pid} {name:?}, parent {parent:?}");
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [
+                format!("download started: {who}, open flags 0o100000"),
+                format!("download refused-limit: {who}, change of size"),
+                format!("download refused-reader: {who}, open flags 0o100000"),
+            ]
+        );
     }
 
     #[test]
