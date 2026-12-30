@@ -94,9 +94,13 @@ pub async fn complete_path(word: &str) -> Option<String> {
 }
 
 /// Opens a panel of Tuna Settings, or of GNOME Settings where that isn't installed. Both go by the
-/// same names for the panels that the shell opens.
+/// same names for the panels that the shell opens. An empty name opens the app itself.
 pub fn settings_panel(panel: &str) {
-    let args = [panel.into()];
+    let args: Vec<_> = Some(panel)
+        .filter(|p| !p.is_empty())
+        .map(OsString::from)
+        .into_iter()
+        .collect();
     let open = |program: &str| start(apps::application_command(program), &args);
     let started = open("tuna-settings").or_else(|_| open("gnome-control-center"));
     if let Err(e) = started {

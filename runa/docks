@@ -83,18 +83,37 @@ EOF
 }
 hasnt() { local said=0; has "$@" || said=$?; [ "$said" = 1 ]; }
 # Show Apps, last in the first monitor's dock, is drawn as its grid: nine dots apart from one
-# another, on less than a quarter of the icon's 48 pixels square (#3727).
+# another, on less than a quarter of the icon's 48 pixels square (#3727). `grid` finds it, at rest;
+# `grid hovered` looks there again, where its tile has to be lighter than at rest, and then
+# `grid checked`, where it has to be lighter than hovered: a frame left over from the hover isn't.
 grid() {
     timeout 4 grim -o HEADLESS-1 "$dir/grid.png" 2>/dev/null || return 2
-    python3 - "$dir/grid.png" <<'EOF'
-import sys
+    python3 - "$dir" "${1:-}" <<'EOF'
+import os, sys
 from PIL import Image, ImageChops
-image = Image.open(sys.argv[1]).convert("RGB")
-below = image.crop((0, image.height - 150, image.width, image.height))
-box = ImageChops.difference(below, Image.new("RGB", below.size, (0, 0x3A, 0x87))).getbbox()
-if box is None:
-    sys.exit("Show Apps: no dock")
-x, y = box[2] - 42, image.height - 150 + (box[1] + box[3]) // 2
+folder, state = sys.argv[1:]
+image = Image.open(f"{folder}/grid.png").convert("RGB")
+if not state:
+    below = image.crop((0, image.height - 150, image.width, image.height))
+    box = ImageChops.difference(below, Image.new("RGB", below.size, (0, 0x3A, 0x87))).getbbox()
+    if box is None:
+        sys.exit("Show Apps: no dock")
+    x, y = box[2] - 42, image.height - 150 + (box[1] + box[3]) // 2
+else:
+    if not os.path.exists(f"{folder}/show-apps"):
+        sys.exit(f"Show Apps: not found at rest, so not looked at {state}")
+    # A tooltip may be wider than the dock, so it isn't looked for again.
+    x, y, before = map(int, open(f"{folder}/show-apps").read().split())
+    if state == "checked":
+        if not os.path.exists(f"{folder}/show-apps-hovered"):
+            sys.exit("Show Apps: not seen hovered, so not looked at checked")
+        before = int(open(f"{folder}/show-apps-hovered").read())
+# The tile, above the icon.
+tile = sum(image.getpixel((x, y - 29)))
+if not state:
+    print(x, y, tile, file=open(f"{folder}/show-apps", "w"))
+elif tile <= before:
+    sys.exit(f"Show Apps: its tile does not look {state}")
 # The icon is white, the dock under it dark.
 lit = {(i, j) for i in range(48) for j in range(48)
        if min(image.getpixel((x - 24 + i, y - 24 + j))) > 180}
@@ -109,7 +128,9 @@ while lit:
                 lit.remove(near)
                 next_to.append(near)
 if blobs != 9 or share >= 0.25:
-    sys.exit(f"Show Apps: {blobs} blobs on {share:.0%} of its box")
+    sys.exit(f"Show Apps {state}: {blobs} blobs on {share:.0%} of its box")
+if state == "hovered":
+    print(tile, file=open(f"{folder}/show-apps-hovered", "w"))
 EOF
 }
 # room NUMBER Y: windows on monitor NUMBER have room down to Y. Sway keeps the bar where it was once
@@ -160,6 +181,17 @@ says mouse
 both
 check "a dock is on the first monitor" has 1
 check "with Show Apps drawn as a grid" grid
+# Nowhere, if the check above found no dock.
+apps_x=0 apps_y=0
+[ ! -e "$dir/show-apps" ] || read -r apps_x apps_y _ <"$dir/show-apps"
+pointer set "$apps_x" "$apps_y"
+check "and still with the pointer on it" grid hovered
+click "$apps_x" "$apps_y"
+pointer set 640 400
+check "and checked, with the app grid asked for" grid checked
+# The overview's end takes the app grid's with it.
+says overview open
+says overview closed
 check "and on the second" has 2
 
 says overlap HEADLESS-2 any

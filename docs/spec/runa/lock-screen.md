@@ -1,10 +1,11 @@
 # Runa Tuna: lock screen
 
-Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
-([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
-Rune is allowed with test credentials only, in nested and headless sessions
-([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)) and in a virtual machine that is thrown
-away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
+Built, the default by the owner's decision of 2026-12-26 ([ADR 0027](../../adr/0027-rune-shell.md#the-switch)), and reviewed for security by an agent on 2026-12-25
+([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). The owner approved
+real passwords in real login sessions on 2026-12-29
+([sign-off](../../adr/0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29)). The tests still use test credentials only,
+in nested and headless sessions and in a virtual
+machine that is thrown away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 ## Who does what
 
@@ -64,7 +65,10 @@ while it waits.
 
 `runa/vm/drive` uses Runa on an installed Tuna system in a virtual machine, with the real GDM, PAM,
 logind, polkit, malcontent, fprintd and Orca. The workflow "Runa in a VM" runs it when the lock screen
-or the prompts change. The accounts exist only there, with random passwords. While locked:
+or the prompts change. It first uses the rest of the desktop: the top bar, the overview, the search,
+the app grid, the menus, notifications and workspaces, and at the end it logs out, restarts and powers
+off. Each step is a `V-RUNA-*` line in its `assertions.txt`. The accounts exist only there, with
+random passwords. While locked:
 
 - a wrong password is refused, and the right one is taken by GDM's own worker
 - Runa is killed, comes back locked, and unlocks

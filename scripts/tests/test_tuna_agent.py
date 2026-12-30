@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 from tuna_agent import AgentError, Desktop, Session, mcp, remote, watch  # noqa: E402
-from tuna_agent.desktop import changes_between, render_screen  # noqa: E402
+from tuna_agent.desktop import changes_between, render_screen, split_target  # noqa: E402
 from tuna_agent.a11y import Node, Tree, is_app  # noqa: E402
 from tuna_agent.session import find_shell, process_start  # noqa: E402
 
@@ -96,6 +96,12 @@ class Targets(unittest.TestCase):
     def test_exact_name_wins_and_a_button_beats_its_own_label(self):
         self.assertIs(self.desktop.resolve("Save"), self.save)
         self.assertIs(self.desktop.resolve("button:save"), self.save)
+
+    def test_a_name_may_have_colons_in_it_with_a_role_or_without(self):
+        self.assertEqual(split_target("button:Camera: Automatic"), ("button", "Camera: Automatic"))
+        self.assertEqual(split_target("menuitem:12:30"), ("menuitem", "12:30"))
+        self.assertEqual(split_target("Camera: Automatic"), ("", "Camera: Automatic"))
+        self.assertEqual(split_target("Save"), ("", "Save"))
 
     def test_an_ambiguous_target_is_refused_with_the_candidates(self):
         with self.assertRaisesRegex(AgentError, r"matches 2 nodes(.|\n)*Save As"):

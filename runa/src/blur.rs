@@ -193,6 +193,7 @@ fn of(blurred: &Blurred, look: Look) -> Glass {
         banners: popup(popups.notifications, BANNER_TINT),
         osds: popup(popups.osds, OSD_TINT),
         switchers: popup(popups.switchers, OSD_TINT),
+        resize: popup(popups.resize, OSD_TINT),
         dialogs: popup(popups.dialogs, MENU_TINT),
         backdrops: popups.dialog_backdrops,
         candidates: popup(popups.candidates, CANDIDATE_TINT),

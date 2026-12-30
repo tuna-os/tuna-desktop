@@ -40,6 +40,7 @@ use crate::parts;
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::read_aloud;
+use crate::resize_popup::ResizeSurface;
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck, Swipe};
 use crate::share_prompt::{self, ShareUi};
 use crate::sheet::{self, Sheet};
@@ -532,6 +533,7 @@ pub fn run() {
 
     let locker = Locker::new(&mut app, &cmds);
     let labels = Labels::new(&mut app);
+    let resizing = ResizeSurface::new(&mut app);
     let pie = pie::Surface::new(&mut app);
     let keys = || OverlayOptions {
         keys: KeyPolicy::Exclusive,
@@ -690,7 +692,7 @@ pub fn run() {
             .exclusive_zone(ExclusiveZone::Ignore),
             popup(),
         ),
-        shell::FADE,
+        columns::MAP_FADE,
     );
     let start = match direction::right_to_left() {
         true => ScreenEdge::Right,
@@ -1012,6 +1014,7 @@ pub fn run() {
     let glazed = Cell::new(shell::Glass::NONE);
     // The monitor that the on-screen display was last put on, if not on the primary one.
     let osd_monitor = RefCell::new(None);
+    let menu_monitor = RefCell::new(None);
     let fonts = RefCell::new(adw::FONTS.0.to_owned());
     let said = RefCell::new(None);
     let toured = RefCell::new(None);
@@ -1217,6 +1220,7 @@ pub fn run() {
 
         locker.set(&s);
         labels.set(&s);
+        resizing.set(&s);
         pie.set(&s);
         input.set(&s);
         let over = open || brought;
@@ -1398,7 +1402,17 @@ pub fn run() {
             }
         }
         dialog.handle.resize(s.screen);
-        window_menu.handle.resize(s.screen);
+        if let Some(menu) = &s.window_menu {
+            window_menu.handle.resize(dialogs::menu_screen(&s, menu));
+            let monitor = menu.monitor.as_ref().map(|(name, _)| name.clone());
+            if menu_monitor.replace(monitor.clone()) != monitor {
+                let handle = window_menu.handle.clone();
+                // On the thread that knows the displays.
+                window_menu.handle.update(move |_: &mut Popup, _| {
+                    handle.set_display(display(monitor.as_deref(), displays()));
+                });
+            }
+        }
         // Another question must not find the keys on the button for the last one.
         let asks = s.dialog.as_ref().map(|d| d.cancel.clone());
         let other = asked.replace(asks.clone()) != asks;

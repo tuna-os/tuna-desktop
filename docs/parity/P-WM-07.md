@@ -334,6 +334,19 @@
 - proof:V-STRIP-INSTALLED
 - proof:V-STRIP-EDGE-STATIONARY
 - proof:V-STRIP-COLUMN-CHORDS
+- proof:G-SCROLL-FLOAT-HIDE
+- cargo:floating_layer_hides_and_shows_without_moving_or_restacking
+- cargo:floating_layer_with_an_empty_strip_focuses_nothing_and_comes_back
+- cargo:recent_floating_window_is_hidden_and_recalled
+- cargo:activating_a_hidden_floating_window_reveals_it_alone
+- cargo:leaving_scroll_mode_reveals_the_floating_layer
+- cargo:floating_layer_does_nothing_without_floating_windows
+- cargo:a_hidden_floating_window_tiled_and_floated_again_is_shown
+- cargo:a_hidden_floating_windows_dialog_is_hidden_with_it
+- cargo:recent_floating_window_is_recalled_when_its_dialog_was_focused_last
+- cargo:floating_layer_leaves_scratch_overlay_windows_in_sight
+- cargo:a_hidden_floating_window_that_becomes_a_scratch_overlay_is_shown
+- cargo:the_floating_layer_keys_are_unbound_by_default_and_follow_a_rebinding
 
 **Evidence:**
 
@@ -372,4 +385,4 @@ columns, widths and heights survive a Super+Shift+T round trip while floating re
 the Marlin image built from source in CI run 38878636595 drives the strip with real QMP input across 10 installed frames, including a grip resize, a title-drag reorder and a VT cancel, and a stationary edge (V-STRIP-INSTALLED, V-STRIP-EDGE-STATIONARY; `scripts/lib/vm_strip_acceptance.py`), and #812's exact-head run 40811403179 passed 11 frames with a compositor-owned Super+drag;
 main marlin-vm run 43698158084 (`30e46799e`, package `1.0.0beta.3-1`) passed V-STRIP-INSTALLED's 14 installed frames, adding a real Super+] consume, a GTK grip height resize inside the shared column and a Super+] expel, and V-STRIP-EDGE-STATIONARY;
 V-STRIP-COLUMN-CHORDS, inside the same installed strip run, walks focus with Super+Up/Down in the shared column and drives Super+Shift+[ expel, Super+I take, Super+O send and Super+Shift+] consume, each endpoint three stable compositor snapshots, which no cited run has passed yet, so the installed proof does not yet cover Super+Up/Down inside a column or Super+[ / Super+, / Super+., and the row stays nested;
-Runa Tuna shows the minimap, the name, its mark, the picture and the position bar by the same rules, checked in a session by `runa/scrolling`; Runa's minimap also fades in and out over 100 ms (`shell::FADE`, as its other popups), kept under Reduced Motion, instant with animations off and scaled by the slow-down factor, which the GTK shell's does not (#3540; `the_map_fades_as_the_motion_policy_has_it` and `the_map_has_nothing_in_it_until_it_is_shown` in `runa/src/strip.rs`)
+Runa Tuna shows the minimap, the name, its mark, the picture and the position bar by the same rules, checked in a session by `runa/scrolling`; Runa's minimap also fades in and out over 150 ms (`strip::MAP_FADE`), kept under Reduced Motion, instant with animations off and scaled by the slow-down factor, which the GTK shell's does not (#3540; `the_map_fades_as_the_motion_policy_has_it` and `the_map_has_nothing_in_it_until_it_is_shown` in `runa/src/strip.rs`; in a session, `runa/motion`'s `map` part requires pictures of the map part of the way, coming and going)
