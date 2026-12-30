@@ -1774,7 +1774,20 @@ fn start_own_notices(core: &Shared) {
     if let Some(shell) = &shell {
         let core = core.clone();
         let tour = core.borrow().layout_tour.is_some();
-        Greeter::start(shell, tour, move |greeter| {
+        let setup_core = core.clone();
+        let close_overview = move || {
+            let Ok(mut c) = setup_core.try_borrow_mut() else {
+                return false;
+            };
+            let Some(control) = c.control.as_mut() else {
+                return true;
+            };
+            if control.needs_snapshot() {
+                return false;
+            }
+            !control.model().is_overview_open() || control.toggle_overview().is_ok()
+        };
+        Greeter::start(shell, tour, close_overview, move |greeter| {
             core.borrow_mut().greeter = Some(greeter);
             refresh(&core);
         });
