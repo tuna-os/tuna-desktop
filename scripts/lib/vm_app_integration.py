@@ -322,7 +322,9 @@ def clouddrive_browse_problems(observed, *, browse=None, docs=None, back=None,
         )
     browse_gets = [r for r in observed.get("browse_requests") or () if r.get("method") == "GET"]
     if browse_gets:
-        problems.append(f"listing/browsing/search sent GET requests without opening a file: {browse_gets}")
+        # Who waited for each is long: it stays in clouddrive-mount.json.
+        shown = [{k: v for k, v in r.items() if k != "openers"} for r in browse_gets]
+        problems.append(f"listing/browsing/search sent GET requests without opening a file: {shown}")
     if observed.get("content_files"):
         problems.append(f"content folder not empty after listing/browsing/search: {observed.get('content_files')}")
     if (observed.get("localsearch") or {}).get("nomedia_present") is False:
