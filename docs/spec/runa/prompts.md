@@ -149,8 +149,10 @@ Runa serves the standard `org.freedesktop.impl.portal.Access` under two names: i
 
 `runa/src/portal_lockdown.rs` takes the Tuna name, on the connection that the compositor names as the
 shell's, and serves `org.freedesktop.impl.portal.Lockdown` there too: the camera, microphone and
-sound switches of `org.gnome.desktop.privacy`, readable and writable. A set that the settings refuse
-is an error. It waits for the name while another has it.
+sound switches of `org.gnome.desktop.privacy`. Anybody may read them. Only the current owner of
+`org.freedesktop.portal.Desktop` may set one: the connection also owns names that sandboxed apps may
+talk to, and the bus lets them call every object behind such a name. Any other set, and one that the
+settings refuse, is an error. It waits for the name while another has it.
 
 | | Checked by |
 |---|---|

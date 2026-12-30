@@ -34,11 +34,10 @@ use crate::consent::{Choice, OnChoice};
 
 pub const BUS_NAME: &str = "org.tuna.Shell.Access";
 pub const OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
+/// The portal frontend's name.
+pub const FRONTEND: &str = "org.freedesktop.portal.Desktop";
 /// Whose questions are asked: the portal frontend's and the Accounts portal's.
-const CALLERS: [&str; 2] = [
-    "org.freedesktop.portal.Desktop",
-    "org.tunaos.portal.Accounts",
-];
+const CALLERS: [&str; 2] = [FRONTEND, "org.tunaos.portal.Accounts"];
 const XML: &str = r#"<node><interface name="org.freedesktop.impl.portal.Access">
   <method name="AccessDialog">
     <arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>

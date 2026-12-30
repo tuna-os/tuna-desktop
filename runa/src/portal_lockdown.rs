@@ -4,6 +4,9 @@
 //! the compositor names as the shell's, since that name also serves the portals' questions
 //! (`access.rs`, ADR 0034).
 //!
+//! Anybody may read the switches. Only the portal frontend may set one: the connection owns names
+//! that sandboxed apps are let talk to, and the bus then lets them call every object on it.
+//!
 //! The policy and the settings are the ones both shells share. A set is written at once; one that
 //! the settings refuse is an error.
 
@@ -19,6 +22,7 @@ use tuna_shell_host::settings::{
     write_disable_sound_output,
 };
 
+use crate::access::FRONTEND;
 use crate::bus_names::own_name;
 
 const XML: &str = r#"<node><interface name="org.freedesktop.impl.portal.Lockdown">
@@ -106,6 +110,23 @@ impl Lockdown {
     }
 }
 
+/// Whether `sender` is the portal frontend: whatever owns its name now. A sandboxed app can't.
+fn is_frontend(bus: &gio::DBusConnection, sender: Option<&str>) -> bool {
+    let owner = bus.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        Some(&(FRONTEND,).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        1000,
+        gio::Cancellable::NONE,
+    );
+    let owner = owner.ok().and_then(|reply| reply.get::<(String,)>());
+    owner.is_some_and(|(owner,)| sender == Some(owner.as_str()))
+}
+
 /// Exports the object on `bus`, then takes the Tuna backend's name, or waits for its owner to
 /// free it. Whatever else the name serves has to be exported before this is called.
 pub fn serve(
@@ -133,10 +154,11 @@ pub fn serve(
                 .find(|(name, _)| *name == property);
             value.is_some_and(|(_, value)| value).to_variant()
         })
-        .set_property(move |_, _, _, _, property, value| {
-            value
-                .get::<bool>()
-                .is_some_and(|value| write.set(property, value))
+        .set_property(move |bus, sender, _, _, property, value| {
+            is_frontend(&bus, sender)
+                && value
+                    .get::<bool>()
+                    .is_some_and(|value| write.set(property, value))
         })
         .build()?;
     own_name(
@@ -216,15 +238,25 @@ mod tests {
         reply.child_value(0).as_variant().unwrap().get().unwrap()
     }
 
+    /// A call to the bus itself.
+    fn dbus(
+        context: &glib::MainContext,
+        client: &gio::DBusConnection,
+        method: &str,
+        args: glib::Variant,
+    ) -> Reply {
+        let bus = "org.freedesktop.DBus";
+        let path = "/org/freedesktop/DBus";
+        call(context, client, bus, path, (bus, method), args)
+    }
+
+    fn own(context: &glib::MainContext, client: &gio::DBusConnection, name: &str) {
+        dbus(context, client, "RequestName", (name, 4u32).to_variant()).unwrap();
+    }
+
     fn owner(context: &glib::MainContext, client: &gio::DBusConnection) -> Option<String> {
-        let reply = call(
-            context,
-            client,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            ("org.freedesktop.DBus", "GetNameOwner"),
-            (LOCKDOWN_NAME,).to_variant(),
-        );
+        let args = (LOCKDOWN_NAME,).to_variant();
+        let reply = dbus(context, client, "GetNameOwner", args);
         reply.ok()?.get::<(String,)>().map(|(owner,)| owner)
     }
 
@@ -267,6 +299,7 @@ mod tests {
                 "true",
             )]));
             let lockdown = serve(&server, backend.clone()).unwrap();
+            own(context, &client, FRONTEND);
             turn(context, || owner(context, &client).is_some());
             assert_eq!(
                 owner(context, &client),
@@ -314,6 +347,7 @@ mod tests {
         with_bus(|context, address, server| {
             let client = connect(address);
             let _lockdown = serve(&server, Rc::new(Locked)).unwrap();
+            own(context, &client, FRONTEND);
             turn(context, || owner(context, &client).is_some());
             let args = (LOCKDOWN_IFACE, DISABLE_CAMERA_KEY, true.to_variant()).to_variant();
             let method = (PROPERTIES, "Set");
@@ -324,19 +358,67 @@ mod tests {
     }
 
     #[test]
+    fn only_the_portal_frontend_may_set_a_switch() {
+        with_bus(|context, address, server| {
+            let backend = Rc::new(MapBackend::with_values(&[(
+                PRIVACY_SCHEMA,
+                DISABLE_CAMERA_KEY,
+                "true",
+            )]));
+            let _lockdown = serve(&server, backend.clone()).unwrap();
+            // A name of the same connection that sandboxed apps are let talk to: the bus lets
+            // them call every object behind it.
+            let apps = "org.gnome.ScreenSaver";
+            own(context, &server, apps);
+            let [stranger, accounts] = [(); 2].map(|()| connect(address));
+            own(context, &accounts, "org.tunaos.portal.Accounts");
+            turn(context, || owner(context, &stranger).is_some());
+            let set = |client: &gio::DBusConnection, to: &str| {
+                let off = false.to_variant();
+                let args = (LOCKDOWN_IFACE, DISABLE_CAMERA_KEY, off).to_variant();
+                call(
+                    context,
+                    client,
+                    to,
+                    LOCKDOWN_PATH,
+                    (PROPERTIES, "Set"),
+                    args,
+                )
+            };
+            for client in [&stranger, &accounts] {
+                for to in [apps, LOCKDOWN_NAME] {
+                    assert!(set(client, to).is_err(), "{to}");
+                }
+            }
+            assert_eq!(
+                backend.boolean(PRIVACY_SCHEMA, DISABLE_CAMERA_KEY),
+                Some(true)
+            );
+            assert!(switch(context, &stranger, DISABLE_CAMERA_KEY));
+            // The frontend may, until it gives its name up.
+            own(context, &stranger, FRONTEND);
+            set(&stranger, apps).unwrap();
+            assert!(!switch(context, &stranger, DISABLE_CAMERA_KEY));
+            backend.set_boolean(PRIVACY_SCHEMA, DISABLE_CAMERA_KEY, true);
+            dbus(context, &stranger, "ReleaseName", (FRONTEND,).to_variant()).unwrap();
+            assert!(set(&stranger, apps).is_err());
+            assert_eq!(
+                backend.boolean(PRIVACY_SCHEMA, DISABLE_CAMERA_KEY),
+                Some(true)
+            );
+        });
+    }
+
+    #[test]
     fn a_name_that_is_anothers_is_taken_once_it_is_free() {
         with_bus(|context, address, server| {
             let other = connect(address);
-            let take = (LOCKDOWN_NAME, 4u32).to_variant();
-            let method = ("org.freedesktop.DBus", "RequestName");
-            let dbus = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
-            call(context, &other, dbus.0, dbus.1, method, take).unwrap();
+            own(context, &other, LOCKDOWN_NAME);
             let _lockdown = serve(&server, Rc::new(MapBackend::default())).unwrap();
             let theirs = other.unique_name().map(String::from);
             assert_eq!(owner(context, &other), theirs);
-            let method = ("org.freedesktop.DBus", "ReleaseName");
             let release = (LOCKDOWN_NAME,).to_variant();
-            call(context, &other, dbus.0, dbus.1, method, release).unwrap();
+            dbus(context, &other, "ReleaseName", release).unwrap();
             let ours = server.unique_name().map(String::from);
             turn(context, || owner(context, &other) == ours);
         });
