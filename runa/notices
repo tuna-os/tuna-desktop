@@ -4,7 +4,8 @@
 # Usage: runa/notices GTK_BIN_DIR RUNA_BINARY
 #
 # The welcome and its tour, a network with a login page, removable drives, a window that is ready,
-# a volume that isn't allowed any more, and the size of the user's font. Takes a minute.
+# an app that doesn't start, a volume that isn't allowed any more, and the size of the user's font.
+# Takes a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 # The welcome isn't for root. This is another user for the programs in here.
@@ -158,6 +159,28 @@ check "the list opens" shows 'button "Next month"'
 check "with the one that stays" shows Radio
 check "and without the other" hides Ada
 agent key Escape >/dev/null
+
+told() {
+    check "the user hears that it didn't start" shows "Failed to launch “Proof Broken”"
+    check "and why" shows "No such file or directory"
+    check "over the desktop" hides '[id=search]'
+    # It stays while the pointer is on it.
+    agent hover 100,700 >/dev/null
+    check "until the banner goes" hides "Failed to launch"
+}
+agent key super >/dev/null
+check "the overview opens" shows '[id=search]'
+agent type "Proof Broken" >/dev/null
+check "it finds an app whose program is gone" shows '[id=app-org.tuna.ProofBroken]'
+agent key Return >/dev/null
+told
+agent key super+a >/dev/null
+check "the app grid has it too" shows '[id=app-org.tuna.ProofBroken]'
+sleep 1
+agent click "Proof Broken" --button right >/dev/null
+check "with what its menu offers" shows 'menu item "Try Again"'
+agent click "Try Again" >/dev/null
+told
 
 sound() { agent run gsettings set org.gnome.desktop.sound allow-volume-above-100-percent "$1"; }
 volume() { local all; all=$(agent run wpctl get-volume @DEFAULT_AUDIO_SINK@) && grep -q "$1" <<<"$all"; }

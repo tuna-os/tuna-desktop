@@ -518,6 +518,9 @@ The GTK shell's own files say when (`runa/src/notify.rs` stands in for its `noti
 - A network with a login page. A click opens GNOME's portal helper, where that is installed.
 - A drive that was mounted, with the apps for what is on it. An encrypted one [asks for its
   password](prompts.md) first.
+- An app that didn't start, from the overview, the dock, its menu, a key or the calendar, and why, in
+  GNOME's words. It goes with its banner. An app that starts and then ends by itself isn't told of,
+  as in GNOME.
 - The welcome, once for a user who isn't root and not on a live medium. It offers the
   [tour](#tours) (`welcome_offers.rs`), which takes the dialog away until it ends and returns it as
   a window (`runa/src/welcome.rs`). Online accounts and AI agent setup are GNOME Initial Setup's.
