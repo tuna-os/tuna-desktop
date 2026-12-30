@@ -12,6 +12,8 @@ name: Runa on a GPU
 # dispatch of this file from main or Runa's branch, so a pull request's code never gets there:
 #
 #   gh workflow run runa-gpu.yml --ref main
+#
+# With another branch as the ref, runa/card runs on an ordinary runner instead.
 on:
   push:
     branches: [claude/upbeat-dirac-m6jn8d]
@@ -85,7 +87,7 @@ jobs:
 
   card:
     needs: build
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main'
     # As drm-smoke in ci.yml, whose way to vkms this is.
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -527,7 +529,7 @@ jobs:
 
   gpu:
     needs: build
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: tuna-iso-gpu
     timeout-minutes: 30
     steps:

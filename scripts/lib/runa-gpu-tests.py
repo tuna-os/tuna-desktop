@@ -49,6 +49,16 @@ class Frames(unittest.TestCase):
         self.assertEqual(found["opening"], {"frames": 0, "pause": gpu.MOTION, "worst": gpu.MOTION})
 
 
+    def test_waits_for_the_compositor_are_added_up(self):
+        def wait(at, took, callback):
+            return (f"[{at:8.3f}] {{Default Queue}}  -> wl_display#1.sync(new id wl_callback#{callback})\n"
+                    f"[{at + took:8.3f}] {{Default Queue}} wl_callback#{callback}.done(0)")
+        # A frame callback is no such wait, nor is what comes with the closing.
+        log = "\n".join([wait(1010, 16, 40), "[1030.000] {Default Queue} wl_callback#50.done(99)", wait(1040, 20, 40),
+                         wait(3010, 5, 40), wait(5010, 14, 40), wait(5030, 14, 41)])
+        self.assertEqual(gpu.round_trips([1000, 3000, 5000, 7000], log), {"count": 2, "each": 15, "together": 32})
+
+
 class Report(unittest.TestCase):
     def result(self, shell, **more):
         way = {"frames": 11.5, "pause": 17.0, "worst": 20.0}
@@ -56,7 +66,7 @@ class Report(unittest.TestCase):
         return {"shell": shell, "scale": 1.0, "ready": 0.9, "shell_mib": 100.0, "compositor_mib": 50.0,
                 "shell_driver": "radv", "idle": spent, "overview": spent,
                 "frames": {"count": 200, "median": 16.7, "p95": 20.0, "late": 1.0, "slots": [], "asked_after": None,
-                           "drawn_after": None, "opening": way, "closing": way}, **more}
+                           "drawn_after": None, "round_trips": None, "opening": way, "closing": way}, **more}
 
     def test_gnome_is_compared_with_shell_and_compositor(self):
         gnome = self.result("gnome", version="51.0", shell_mib=240.0)
