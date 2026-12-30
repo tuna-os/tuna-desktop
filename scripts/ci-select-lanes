@@ -255,7 +255,8 @@ CODE_OWNED = [
     # Direct scanout (#1045): only D-DIRECT-SCANOUT and
     # D-SCANOUT-TRANCHE on vkms read it back.
     ("crates/compositor/src/drm/direct_scanout.rs", ["drm-smoke"]),
-    # KMS overlay planes (#3503, ADR 0031): D-OVERLAY-PLANES-STATE on vkms.
+    # KMS overlay planes (#3503, ADR 0031): D-OVERLAY-PLANES-STATE and
+    # D-OVERLAY-PLANES on vkms.
     ("crates/compositor/src/drm/overlay_planes.rs", ["drm-smoke"]),
     # Tearing control (#2660): D-TEARING-CONTROL.
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
