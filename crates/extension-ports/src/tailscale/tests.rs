@@ -553,6 +553,7 @@ fn shipped_manifest_parses_and_supersedes_the_systray() {
     assert!(m.supersedes_tray_items.iter().any(|r| r.matches(&systray)));
     assert!(m.capabilities.contains(&Capability::AddIndicator));
     assert_eq!(m.search_prefix.as_deref(), Some("ts "));
+    assert_eq!(m.icon.as_deref(), Some(LOGO_ICON));
 }
 
 fn session() -> (Session, Instant) {

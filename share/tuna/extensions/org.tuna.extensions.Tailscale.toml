@@ -13,6 +13,7 @@ api = 1
 # set-clipboard: choosing a device under Devices copies its address.
 capabilities = ["add-indicator", "add-quick-settings-toggle", "add-search-provider", "send-notification", "set-clipboard", "supersede-tray-items"]
 search-prefix = "ts "
+icon = "tailscale-symbolic"
 license = "GPL-3.0-or-later"
 url = "https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md#tailscale-tuna-extension"
 gnome-uuid = ["tailscale-gnome-qs@tailscale-qs.github.io"]
