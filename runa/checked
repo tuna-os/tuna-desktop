@@ -14,6 +14,7 @@ s=0
 cat "$report/$name.log"
 verdict=pass
 # A check that leaves a part out where a program is missing goes on, but proves less than it says.
-if [ "$s" != 0 ] || grep -qE '^(skipped|not checked):' "$report/$name.log"; then verdict=fail; fi
+[ "$s" = 0 ] || verdict=fail
+if grep -qE '^(skipped|not checked):' "$report/$name.log"; then verdict=fail; fi
 echo "S-RUNA-${name^^} $verdict runa/$name" >>"$report/assertions.txt"
 exit "$s"
