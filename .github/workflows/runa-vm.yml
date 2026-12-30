@@ -4,7 +4,7 @@ name: Runa in a VM
 # package's own default shell. On main and Runa's branch, and only when what it tests has changed.
 on:
   push:
-    branches: [main, claude/upbeat-dirac-m6jn8d]
+    branches: [main, claude/unlock-under-pressure-fix, claude/upbeat-dirac-m6jn8d]
     paths:
       - 'runa/vm/**'
       - 'runa/src/lock*.rs'
@@ -68,6 +68,10 @@ jobs:
     needs: build
     runs-on: ubuntu-26.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -105,6 +109,6 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: runa-vm
+          name: runa-vm-${{ matrix.round }}
           path: target/runa-vm
           retention-days: 7

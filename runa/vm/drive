@@ -670,6 +670,16 @@ def protect(system="1G", session="768M", weight="500"):
                f"MemoryMin={session} CPUWeight={weight} IOWeight={weight}")
 
 
+def gdm_too():
+    guest.sh("systemctl set-property --runtime system.slice MemoryMin=384M CPUWeight=500 IOWeight=500; "
+             "systemctl set-property --runtime gdm.service MemoryMin=256M CPUWeight=500 IOWeight=500")
+
+
+def gdm_off():
+    guest.sh("systemctl set-property --runtime system.slice MemoryMin=0 CPUWeight=100 IOWeight=100; "
+             "systemctl set-property --runtime gdm.service MemoryMin=0 CPUWeight=100 IOWeight=100")
+
+
 def unlock_under_pressure():
     """Two big builds filled memory and swap on a real machine, and it couldn't be unlocked. The image
     protects no session, so it is tried without and with what protects one on that machine."""
@@ -683,7 +693,8 @@ def unlock_under_pressure():
     guest.sh(f"swapoff -a; fallocate -l {SWAP} /var/runa-vm-swap && chmod 600 /var/runa-vm-swap && "
              "mkswap -q /var/runa-vm-swap", timeout=120)
     try:
-        for case, prepare in (("unprotected", None), ("protected", protect)):
+        print("   " + guest.sh("free -m | sed -n 2p; for p in $(pgrep -f gdm); do cat /proc/$p/comm /proc/$p/cgroup; done | paste - - ; systemctl show -p MemoryCurrent system.slice gdm.service"), flush=True)
+        for case, prepare in (("protected", protect), ("gdm-too", gdm_too), ("protected", gdm_off), ("gdm-too", gdm_too)):
             if prepare:
                 prepare()
             for ok, line in pressed(case):
@@ -1052,7 +1063,7 @@ try:
     qmp = lane.baseline.Qmp(qmp_path)
     guest = Guest(agent_path)
     if step("login", login):
-        for does in list(STEPS)[1:]:
+        for does in [unlock_under_pressure]:
             step(does.__name__, does)
     elif guest.agent:
         (out / "journal.txt").write_text(guest.sh("journalctl -b --no-pager | tail -c 3000000"), encoding="utf-8")
