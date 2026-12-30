@@ -1063,6 +1063,28 @@ mouse_review_write() {
     [ "$mouse_review_enabled" = "$1" ] ||
         fail G-ORCA-SPEECH-MOUSE-REVIEW "mouse review reads '$mouse_review_enabled' after setting it to $1"
 }
+# A silent mouse review says nothing about why: the reader restarted below
+# logs what it did with the pointer (orca-mouse-debug.log).
+MOUSE_DEBUG="$ARTIFACTS/orca-mouse-debug.log"
+mouse_customizations="$DATA_PRIV/orca/orca-customizations.py"
+# mouse_hear STEP X Y LINE...: move the pointer to X,Y and require every LINE
+# as `said` does; a failure records what was at that point and what Orca did.
+mouse_hear() {
+    mouse_step="$1"
+    mouse_x="$2"
+    mouse_y="$3"
+    shift 3
+    mouse_skip=0
+    [ ! -f "$MOUSE_DEBUG" ] || mouse_skip="$(wc -l <"$MOUSE_DEBUG")"
+    mark "$mouse_step"
+    xdotool mousemove --window "$WID" "$mouse_x" "$mouse_y"
+    if ! "$PY" "$LIB" expect "$SPOKEN" "$mouse_step" 30 "$@" >/dev/null 2>"$ARTIFACTS/said.err"; then
+        mouse_why="$("$PY" "$LIB" mouse-record "$CSTATE" "$ARTIFACTS/a11y-mouse-review.json" \
+            "$MOUSE_DEBUG" "$mouse_skip" "$mouse_x" "$mouse_y" "$ARTIFACTS/mouse-review-failure.json" 2>&1 || true)"
+        fail G-ORCA-SPEECH-MOUSE-REVIEW "$(tr '\n' ' ' <"$ARTIFACTS/said.err") $mouse_why"
+    fi
+    sleep 1
+}
 mouse_silent before
 mouse_review_write true
 old_reader="$READER_PID"
@@ -1079,23 +1101,27 @@ for _ in $(seq 1 50); do
 done
 [ "$off" = 1 ] || fail G-ORCA-SPEECH-MOUSE-REVIEW "screen-reader-enabled stayed set, so Orca cannot be restarted"
 sleep 2
+mkdir -p "${mouse_customizations%/*}"
+cat >"$mouse_customizations" <<PY
+from orca import debug
+debug.debugFile = open("$MOUSE_DEBUG", "a", encoding="utf-8", buffering=1)
+debug.debugLevel = debug.LEVEL_INFO
+PY
 step mouse-reader-on super+alt+s
 new_reader G-ORCA-SPEECH-MOUSE-REVIEW "$old_reader"
 # Active only says the process runs; learn mode shows that it listens.
 ask G-ORCA-SPEECH-MOUSE-REVIEW mouse-learn Insert+h "Entering learn mode."
 step mouse-learn-exit Escape
 said G-ORCA-SPEECH-MOUSE-REVIEW mouse-learn-exit "Exiting learn mode."
+# The new Orca has loaded it; no later one should.
+rm -f "$mouse_customizations"
 cstate ".focused_app_id == \"org.tuna.ProbeGamma\" and .screen_reader_pid == $READER_PID" \
     "Gamma focused under the new Orca" ||
     fail G-ORCA-SPEECH-MOUSE-REVIEW "Gamma lost the keyboard while Orca restarted"
 xdotool mousemove --window "$WID" 10 400
 sleep 1
-mark mouse-activities
-xdotool mousemove --window "$WID" "$activities_x" "$activities_y"
-said G-ORCA-SPEECH-MOUSE-REVIEW mouse-activities "Activities" "toggle button not pressed."
-mark mouse-gamma
-xdotool mousemove --window "$WID" "$gamma_x" "$gamma_y"
-said G-ORCA-SPEECH-MOUSE-REVIEW mouse-gamma "Gamma button" "button."
+mouse_hear mouse-activities "$activities_x" "$activities_y" "Activities" "toggle button not pressed."
+mouse_hear mouse-gamma "$gamma_x" "$gamma_y" "Gamma button" "button."
 mouse_review_write false
 # Orca hears of the write from the keyfile's monitor, before the signal.
 sleep 1
