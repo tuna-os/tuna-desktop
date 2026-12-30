@@ -2838,22 +2838,22 @@ scrollbar_drag() {
     done
 }
 scrollbar_drag
-cstate ".strip_offset > 0 and .focused == 0 and .strip_view == .strip_offset" "the view follows the dragged thumb" ||
+cstate ".strip_offset > 0 and .focused == $swipe_first and .strip_view == .strip_offset" "the view follows the dragged thumb" ||
     fail G-SCROLL-STRIP-SCROLLBAR "dragging the thumb did not move the view with the pointer: $(jq -c '[.focused, .strip_offset, .strip_view]' "$CSTATE")"
 xdotool key Escape
 sleep 0.5
 xdotool mouseup 1
-cstate ".strip_offset == 0 and .focused == 0" "escape gives the view back" ||
+cstate ".strip_offset == 0 and .focused == $swipe_first" "escape gives the view back" ||
     fail G-SCROLL-STRIP-SCROLLBAR "Escape during the drag did not give the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
 scrollbar_drag
 xdotool mouseup 1
-cstate ".focused != 0 and .strip_offset > 0 and (.strip_view == .strip_offset)" "letting go settles on a column" ||
+cstate ".focused != $swipe_first and .strip_offset > 0 and (.strip_view == .strip_offset)" "letting go settles on a column" ||
     fail G-SCROLL-STRIP-SCROLLBAR "letting go of the thumb did not focus a column: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
 strip_whole "scrollbar-focused column whole" || fail G-SCROLL-STRIP-SCROLLBAR "the column the thumb settled on is not whole"
 xdotool mousemove --window "$WID" $((position_left + 1)) "$position_y"
 sleep 0.2
 xdotool click 1
-cstate ".focused == 0 and .strip_offset == 0" "a click on the track jumps there" ||
+cstate ".focused == $swipe_first and .strip_offset == 0" "a click on the track jumps there" ||
     fail G-SCROLL-STRIP-SCROLLBAR "a click on the track's start did not bring the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
 xdotool mousemove --window "$WID" $((WIDTH - 10)) 400
 pass G-SCROLL-STRIP-SCROLLBAR "dragging the workspace indicator's thumb scrolls the view with the pointer, Escape gives it back, letting go focuses the column it settles on, and a click on the track jumps there"

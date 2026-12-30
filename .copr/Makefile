@@ -20,5 +20,5 @@ srpm: export GIT_CONFIG_VALUE_0 := $(root)
 .PHONY: srpm
 srpm:
 	@test -n "$(outdir)" || { echo "usage: make -f .copr/Makefile srpm outdir=DIR [VERSION=SEMVER]" >&2; exit 2; }
-	{ command -v git && command -v rpmbuild && command -v python3; } >/dev/null || dnf -y install git rpm-build python3
+	{ command -v git && command -v rpmbuild && command -v python3 && command -v curl; } >/dev/null || dnf -y install git rpm-build python3 curl
 	"$(root)/scripts/tuna-copr-srpm" "$(outdir)" $(if $(VERSION),--version "$(VERSION)")

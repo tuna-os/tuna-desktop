@@ -388,6 +388,7 @@ fn test_dispatch_guard() -> impl Drop {
 }
 
 fn main() {
+    guard::command_line();
     tuna_shell_agents::set_program(NAME);
     words::start();
     guard::start();
