@@ -348,6 +348,39 @@ pub struct OverviewLayout {
     pub windows: Vec<SpreadWindow>,
 }
 
+impl OverviewLayout {
+    /// Where a scroll-mode column's workspaces stop: the bottom of the top
+    /// bar, which is transparent in the overview, so the workspace above
+    /// would run through its clock (#3884). A row's neighbours never reach
+    /// the bar.
+    pub fn ceiling(&self) -> Option<i32> {
+        self.area
+            .filter(|_| self.axis == WorkspaceAxis::Column)
+            .map(|(_, work_area)| work_area.loc.y)
+    }
+
+    /// The previews as drawn: miniatures are cut at the [`Self::ceiling`],
+    /// and those wholly above it left out.
+    pub fn drawn_previews(&self) -> Vec<Preview> {
+        let ceiling = self.ceiling();
+        self.previews
+            .iter()
+            .filter_map(|preview| {
+                let (Some(top), Some(mut clip)) = (ceiling, preview.clip) else {
+                    return Some(*preview);
+                };
+                let cut = (top - clip.loc.y).max(0);
+                clip.loc.y += cut;
+                clip.size.h -= cut;
+                (clip.size.h > 0).then_some(Preview {
+                    clip: Some(clip),
+                    ..*preview
+                })
+            })
+            .collect()
+    }
+}
+
 /// A window the window picker spreads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpreadWindow {
@@ -6211,6 +6244,24 @@ mod tests {
         let mut active: Vec<_> = layout.previews.iter().filter(|p| p.active).collect();
         active.sort_by_key(|p| (p.rect.loc.y, p.rect.loc.x));
         active.iter().map(|p| p.id).collect()
+    }
+
+    /// #3884: the workspace above stops below the top bar.
+    #[test]
+    fn a_columns_workspaces_stop_below_the_top_bar() {
+        let column = arranged(SessionMode::Scroll, false);
+        let above = column.cards.iter().find(|c| c.workspace == 0).unwrap().rect;
+        assert!(above.loc.y < 32, "it reaches under the bar: {above:?}");
+        assert_eq!(column.ceiling(), Some(32));
+        let drawn = column.drawn_previews();
+        assert!(drawn.iter().filter_map(|p| p.clip).all(|c| c.loc.y >= 32));
+        assert!(drawn
+            .iter()
+            .any(|p| p.clip.is_some_and(|c| c.loc.y == 32 && c.size.h > 0)));
+
+        let row = arranged(SessionMode::Gnome, false);
+        assert_eq!(row.ceiling(), None);
+        assert_eq!(row.drawn_previews().len(), row.previews.len());
     }
 
     #[test]
