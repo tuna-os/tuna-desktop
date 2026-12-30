@@ -4,7 +4,7 @@ name: Runa in a VM
 # on it. On main and Runa's branch, and only when what it tests has changed.
 on:
   push:
-    branches: [main, claude/upbeat-dirac-m6jn8d]
+    branches: [main, claude/upbeat-dirac-m6jn8d, claude/project-thread-28vfeo]
     paths:
       - 'runa/vm/**'
       - 'runa/src/lock*.rs'
