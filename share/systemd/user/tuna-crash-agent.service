@@ -3,9 +3,8 @@
 # default): it then runs no journalctl and shows nothing. With an agent
 # chosen it follows systemd-coredump's journal entries for this user's
 # processes, offers each new crash in a notification, and on "Diagnose with
-# <Agent>" writes a brief to $XDG_RUNTIME_DIR/tuna-crash/ (never the core
-# file) and opens the agent on it in a terminal. It makes no network
-# connections itself.
+# <Agent>" writes a brief to $XDG_STATE_HOME/tuna-crash/ (never the core
+# file) and opens the agent on it. It makes no network connections itself.
 [Unit]
 Description=Tuna Desktop crash diagnosis with the default agent
 PartOf=graphical-session.target

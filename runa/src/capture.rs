@@ -41,6 +41,12 @@ impl Picture {
         })
     }
 
+    /// The same, drawn smoothly in the picker, where a window is far smaller than it is.
+    fn shrunk(mut self) -> Self {
+        self.pixels = crate::app_icons::with_mips(self.pixels);
+        self
+    }
+
     /// Takes the file away, whatever is in it.
     fn take(path: &Path) -> Option<Self> {
         let bytes = std::fs::metadata(path)
@@ -248,7 +254,7 @@ pub async fn freeze(bus: gio::DBusConnection) -> Option<Frozen> {
             .collect();
         let windows = windows
             .into_iter()
-            .filter_map(|w| Picture::take(Path::new(&w.path)).map(|p| (w, p)))
+            .filter_map(|w| Picture::take(Path::new(&w.path)).map(|p| (w, p.shrunk())))
             // One on a monitor that isn't shown couldn't be chosen.
             .filter(|(w, _)| screens.iter().any(|(o, _)| o.name == w.output))
             .collect();
