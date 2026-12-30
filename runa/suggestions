@@ -124,6 +124,11 @@ check "the question is gone" hides "Unlock Login keyring"
 
 agent key super+l >/dev/null
 check "the session locks" shows 'Click or press a key'
+# The on-screen keyboard is still there for the field after the question, so the engine is in use and
+# may have had the Super that locked.
+[ "$(cat "$work/heard")" = "$before" ] || [ "$(cat "$work/heard")" = "$before"$'\n'"key 65515" ] ||
+    fail "the engine hears no more than the Super that locks"
+before=$(cat "$work/heard")
 agent type hehe >/dev/null
 sleep 0.5
 heard_nothing "on the lock screen"

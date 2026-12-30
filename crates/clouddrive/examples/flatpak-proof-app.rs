@@ -23,13 +23,19 @@
 //! sees of a mount that was made after it started.
 
 use std::collections::HashMap;
-use std::io::BufRead;
+use std::io::{BufRead, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
+use async_io::Async;
 use futures_lite::StreamExt;
 use serde_json::{json, Value as Json};
+use zbus::connection::socket::{ReadHalf, Split, WriteHalf};
+use zbus::connection::{Builder, Socket};
 use zbus::zvariant::{OwnedVariant, Variant};
 use zbus::{Connection, Proxy};
 
@@ -56,17 +62,98 @@ fn in_the_sandbox(path: &str) -> PathBuf {
     }
 }
 
+/// The socket to the bus, both halves of which zbus reads and writes.
+#[derive(Clone, Debug)]
+struct BusSocket(Arc<Async<UnixStream>>);
+
+impl Socket for BusSocket {
+    type ReadHalf = BusSocket;
+    type WriteHalf = BusSocket;
+
+    fn split(self) -> Split<BusSocket, BusSocket> {
+        Split::new(self.clone(), self)
+    }
+}
+
+#[zbus::export::async_trait::async_trait]
+impl ReadHalf for BusSocket {
+    async fn recvmsg(&mut self, buf: &mut [u8]) -> std::io::Result<(usize, Vec<OwnedFd>)> {
+        let read = self.0.read_with(|mut stream| stream.read(buf)).await?;
+        Ok((read, Vec::new()))
+    }
+}
+
+#[zbus::export::async_trait::async_trait]
+impl WriteHalf for BusSocket {
+    async fn sendmsg(&mut self, buf: &[u8], _: &[BorrowedFd<'_>]) -> std::io::Result<usize> {
+        self.0.write_with(|mut stream| stream.write(buf)).await
+    }
+
+    async fn close(&mut self) -> std::io::Result<()> {
+        self.0.get_ref().shutdown(Shutdown::Both)
+    }
+}
+
+/// Sends one line of the D-Bus authentication and returns the bus's answer.
+fn ask_bus(stream: &mut UnixStream, line: &str) -> std::io::Result<String> {
+    stream.write_all(format!("{line}\r\n").as_bytes())?;
+    let mut answer = Vec::new();
+    let mut byte = [0];
+    while !answer.ends_with(b"\r\n") {
+        stream.read_exact(&mut byte)?;
+        answer.push(byte[0]);
+    }
+    Ok(String::from_utf8_lossy(&answer).trim_end().to_owned())
+}
+
+/// A connection to the message bus at `address`, and this client's name on it.
+///
+/// It authenticates one line at a time, as GDBus and libdbus do, and not with
+/// zbus's own handshake, which sends `BEGIN` before the bus has answered:
+/// Flatpak puts xdg-dbus-proxy between an app and the bus, and that proxy
+/// loses such a client before version 0.1.6 (Ubuntu 24.04 has 0.1.5).
+async fn connect(address: &str) -> zbus::Result<(Connection, String)> {
+    let refused = |what: String| zbus::Error::Handshake(what);
+    let path = address
+        .strip_prefix("unix:path=")
+        .and_then(|rest| rest.split([',', ';']).next())
+        .ok_or_else(|| refused(format!("not a socket path: {address}")))?;
+    let mut stream = UnixStream::connect(path)?;
+    let uid = rustix::process::getuid().as_raw().to_string();
+    let hex: String = uid.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let answer = ask_bus(&mut stream, &format!("\0AUTH EXTERNAL {hex}"))?;
+    let guid = answer
+        .strip_prefix("OK ")
+        .ok_or_else(|| refused(format!("the bus answered AUTH with {answer}")))?
+        .to_owned();
+    stream.write_all(b"BEGIN\r\n")?;
+    let socket = BusSocket(Arc::new(Async::new(stream)?));
+    let connection = Builder::authenticated_socket(socket, guid.as_str())
+        .build()
+        .await?;
+    let name: String = connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "Hello",
+            &(),
+        )
+        .await?
+        .body()
+        .deserialize()?;
+    Ok((connection, name))
+}
+
 /// The answer of a chooser: its response code and the paths of the files it
 /// gave.
 async fn choose(
     method: &str,
     options: HashMap<&str, Variant<'_>>,
 ) -> zbus::Result<(u32, Vec<String>)> {
-    let connection = Connection::session().await?;
-    let sender = connection
-        .unique_name()
-        .map(|name| name.trim_start_matches(':').replace('.', "_"))
-        .unwrap_or_default();
+    let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
+    let (connection, name) = connect(&address).await?;
+    let sender = name.trim_start_matches(':').replace('.', "_");
     let request = format!("{PORTAL}/request/{sender}/{TOKEN}");
     // The answer may come before the call returns.
     let mut answers = Proxy::new(&connection, DESTINATION, request.as_str(), REQUEST)
@@ -199,6 +286,67 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixListener;
+
+    /// The bus as xdg-dbus-proxy before 0.1.6 shows it: that proxy, which
+    /// Flatpak puts between an app and the bus, loses a client that sends
+    /// `BEGIN` before the bus has answered what came ahead of it.
+    fn behind_an_old_proxy(listener: UnixListener) {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut unread = Vec::new();
+        let more = |stream: &mut UnixStream, unread: &mut Vec<u8>| {
+            let mut bytes = [0; 4096];
+            let read = stream.read(&mut bytes).unwrap_or(0);
+            unread.extend_from_slice(&bytes[..read]);
+            read > 0
+        };
+        while !unread.starts_with(b"BEGIN\r\n") {
+            if !more(&mut stream, &mut unread) {
+                return;
+            }
+            let text = String::from_utf8_lossy(&unread).into_owned();
+            if !text.starts_with("BEGIN") && text.contains("BEGIN") {
+                return;
+            }
+            if text.ends_with("\r\n") && !text.starts_with("BEGIN") {
+                let reply = b"OK 0123456789abcdef0123456789abcdef\r\n";
+                stream.write_all(reply).unwrap();
+                unread.clear();
+            }
+        }
+        unread.drain(..b"BEGIN\r\n".len());
+        // `Hello`, the only call that the test makes.
+        while !unread.windows(5).any(|bytes| bytes == b"Hello") {
+            if !more(&mut stream, &mut unread) {
+                return;
+            }
+        }
+        // A method return with the reply serial and the signature `s`, then
+        // the name.
+        let mut reply = vec![b'l', 2, 1, 1, 9, 0, 0, 0, 1, 0, 0, 0, 15, 0, 0, 0];
+        reply.extend([5, 1, b'u', 0]);
+        reply.extend(&unread[8..12]);
+        reply.extend([8, 1, b'g', 0, 1, b's', 0, 0]);
+        reply.extend([4, 0, 0, 0]);
+        reply.extend(b":1.7\0");
+        stream.write_all(&reply).unwrap();
+        // Open until the client leaves.
+        while more(&mut stream, &mut unread) {}
+    }
+
+    #[test]
+    fn the_app_gets_its_name_through_a_proxy_that_cannot_take_a_pipelined_handshake() {
+        let dir = std::env::temp_dir().join(format!("flatpak-proof-bus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bus");
+        let listener = UnixListener::bind(&path).unwrap();
+        let bus = std::thread::spawn(move || behind_an_old_proxy(listener));
+        let address = format!("unix:path={}", path.display());
+        let name = zbus::block_on(connect(&address)).map(|(_connection, name)| name);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(name.unwrap(), ":1.7");
+        bus.join().unwrap();
+    }
 
     #[test]
     fn a_line_may_ask_for_a_longer_wait_up_to_the_ceiling() {

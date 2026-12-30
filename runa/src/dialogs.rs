@@ -309,12 +309,20 @@ pub fn default_button(dialog: &Dialog) -> String {
 }
 
 pub fn over(size: (f32, f32), shade: El, card: El) -> El {
+    over_keys(size, 0.0, shade, card)
+}
+
+/// The same, with the card in the middle of what an on-screen keyboard this high leaves. One that is
+/// higher than that starts at the top.
+pub fn over_keys(size: (f32, f32), keys: f32, shade: El, card: El) -> El {
     let page = col()
         .size(size.0, size.1)
+        .pb(keys)
         .items_center()
-        .justify_center()
         .child(shade)
-        .child(card);
+        .child(el().grow(1.0))
+        .child(card)
+        .child(el().grow(1.0));
     shell::fading(page.key("page")).hit()
 }
 

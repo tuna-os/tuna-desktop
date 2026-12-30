@@ -46,6 +46,14 @@
 - cargo:the_snap_back_icon_opacity_is_cleared
 - cargo:the_snap_back_icon_stays_faded_over_the_workspace_strip
 - cargo:a_drop_onto_nothing_publishes_the_preview_opacity_through_the_snap_back
+- cargo:a_snap_back_starts_where_it_was_dropped_all_over_the_strip
+- cargo:a_preview_gliding_over_the_strip_is_not_a_miniature
+- cargo:the_snap_back_glide_matches_the_gnome_51_capture
+- cargo:a_snap_back_glide_ends_whole_under_the_pointer
+- cargo:a_preview_glide_round_trips_and_its_geometry_is_bounded
+- cargo:overview_preview_glide_holds_the_latest_payload_and_is_dropped_on_reconnect
+- cargo:preview_chrome::tests::a_gliding_previews_icon_sits_on_it_at_its_scale
+- cargo:preview_chrome::tests::the_surface_drawn_at_the_drop_holds_the_whole_glide
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
 - cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:swipe_release_projects_velocity_like_gnome
@@ -290,7 +298,12 @@ The compositor publishes the reverting preview's opacity (`OverviewMotion::rever
 `runtime::overview_revert_publish_tests::a_drag_revert_publishes_the_preview_opacity_gnome_51_drew` holds the published values to the capture (0, 77, 141, 191, 226, 247, 254 at 749 ms, none from 750 ms), and G-OV-DRAG-REVERT-HOVER reads the GTK icon's opacity at the start, at 749 ms and after 750 ms (the `preview-icon` trace).
 A drop onto nothing fades the icon the same way: it takes its preview's opacity through the 250 ms `EASE_OUT_QUAD` snap-back, GNOME's 100, 155, 199, 216, 230, 248, 255 of 255 in the `overview-drag` capture, published through the same feature (`OverviewMotion::snap_back_opacity`).
 `the_snap_back_icon_opacity_matches_the_gnome_51_capture` holds the published opacity to those values within one byte level and to what the scene draws, `the_snap_back_icon_opacity_is_cleared` covers a new drag, another drop, a revert, a closing overview, Reduced Motion and animations off (neither of which glides the preview, so neither fades the icon), `the_snap_back_icon_stays_faded_over_the_workspace_strip` holds it to the drawn preview while the glide crosses the workspace strip, `runtime::overview_revert_publish_tests::a_drop_onto_nothing_publishes_the_preview_opacity_through_the_snap_back` covers the published values and preview list, and G-DASH-DRAG-FADE reads the GTK icon's opacity at the drop, 125 ms in and after the glide (the `preview-icon` trace).
-Still different from GNOME: Tuna's icon appears at the preview's resting slot instead of travelling with the preview, and no icon is drawn on a preview while it is held.
+`a_snap_back_starts_where_it_was_dropped_all_over_the_strip` holds the glide's first frame to the held preview's rectangle wherever it is let go around the strip, and `a_preview_gliding_over_the_strip_is_not_a_miniature` keeps a morph, the search fade and a client drag's hover from taking it for a thumbnail's window there.
+The icon also travels with that preview: GNOME's is a child of the drag actor (gnome-shell 51.0 `windowPreview.js`: centred on the window, 70% of its 64 px above the bottom edge), and `dnd.js` `_cancelDrag` eases the actor's position and scale home, so the icon takes both.
+The compositor publishes where the gliding preview is drawn and its size over its slot's (`OverviewMotion::snap_back_glide`) as the named feature `overview_preview_glide` on each frame of the snap-back, and clears it with the icon's opacity; `PreviewChrome` places and scales that preview's icon from it and puts it back in its resting place, whole, when it is cleared. The title and close button do not travel, and a shell or compositor without the feature draws the icon in the slot.
+`the_snap_back_glide_matches_the_gnome_51_capture` holds the published place to the captured `drag-cancel` rectangles within 0.15 px and the scale within 0.001 at every sample, `a_snap_back_glide_ends_whole_under_the_pointer` covers a drop with the pointer on the slot, `the_snap_back_icon_opacity_is_cleared` checks the place comes and goes with the opacity (Reduced Motion and animations off have neither), `preview_chrome::tests::a_gliding_previews_icon_sits_on_it_at_its_scale` holds the icon's place and size on each captured rectangle, and G-DASH-DRAG-FADE reads where and how large GTK draws the icon at the drop, 125 ms in and after the glide (the `preview-icon-place` trace).
+The icon's expected place and size are derived from the captured preview rectangles and GNOME's source; the capture did not record the icon itself.
+Still different from GNOME: no icon is drawn on a preview while it is held.
 Not compared: pixels.
 The dash's item and label transitions are compared too (below); paired GNOME 51 captures of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
