@@ -364,7 +364,8 @@ is in `runa/`. The `runa` workflow (`.github/workflows/runa.yml`)
 runs Runa's format check, clippy and tests, then compares its pixels with the
 GTK shell's and fails when an element is further off than `runa/parity` allows.
 The pairs are in the `runa-parity` artifact for 7 days. No pull request runs it, pushes to
-`main` that touch Runa or the crates it shares do. By hand:
+`main` that touch Runa or the crates it shares do. The merge queue runs the
+unit tests alone ([runa-tests](ci-lanes.md#runas-unit-tests-in-the-merge-group)). By hand:
 
 ```sh
 gh workflow run runa.yml --ref main

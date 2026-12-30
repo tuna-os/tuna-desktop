@@ -399,8 +399,9 @@ download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 
 Ruleset 28229332 requires `ci-gate`. On a pull request or merge group, the
 check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes`,
-`check` and `ratchet`, and all must succeed (a pull request that does not
-select Ratchet skips it). It runs on `&runner-light`, and so does Ratchet.
+`check`, `ratchet` and `runa-tests`, and all must succeed (a pull request that
+does not select Ratchet skips it, and `runa-tests` runs only in a merge group
+that touches Runa). It runs on `&runner-light`, and so does Ratchet.
 The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
 those events. On push, schedule and dispatch it reports as `ci-gate`,
 where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
@@ -444,7 +445,9 @@ uses its apt steps (YAML anchors), so it builds only the workspace crates.
 A group also calls `coverage`, `visual-capture` and `runa`, on GitHub-hosted
 runners, when its diff selects them
 ([why](testing/ci-lanes.md#where-coverage-and-visual-capture-run)). The
-required `ci-gate` does not wait for them.
+required `ci-gate` does not wait for them. It does wait for `runa-tests`, on
+a GitHub-hosted runner too, when the diff touches Runa
+([why](testing/ci-lanes.md#runas-unit-tests-in-the-merge-group)).
 
 Outside `ci`, `actions-security.yml` reports `lockfile` and `zizmor` on
 each group and each pull request, on GitHub-hosted runners.
