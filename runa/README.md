@@ -31,9 +31,10 @@ cd runa && cargo build && cd ..
 TUNA_SHELL_BIN=$PWD/runa/target/debug/runa-tuna target/debug/tuna-compositor
 ```
 
-The packages install `runa-tuna` and `tuna-settings` beside `tuna-session`, which starts them. On a
-computer without a Vulkan driver, or when Runa fails three times before it has drawn its top bar, the
-GTK shell starts in its place (`src/guard.rs`). `TUNA_SHELL_BIN=tuna-shell-gtk` asks for that shell.
+The packages install `runa-tuna` and `tuna-settings` beside `tuna-session`, which starts them. They
+require Mesa's lavapipe, which draws Runa with the processor where the graphics card has no Vulkan driver.
+When Runa fails three times before it has drawn its top bar, as without any driver, the GTK shell starts
+in its place (`src/guard.rs`). `TUNA_SHELL_BIN=tuna-shell-gtk` asks for that shell.
 
 An image whose Tuna Desktop package is older than that can add Runa as a second session with
 [`data/runa.desktop`](data/runa.desktop) in `/usr/share/wayland-sessions`, or replace the package's own with
@@ -94,7 +95,7 @@ runa/cloud target/debug runa/target/debug/runa-tuna       # what cloud drives as
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/touch target/debug runa/target/debug/runa-tuna       # a finger on the app grid and a folder
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
-runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
+runa/fallback target/debug runa/target/debug/runa-tuna    # a computer with only the software driver, and one without Vulkan
 runa/monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says       # unplugs monitors, under sway
 runa/previews target/debug runa/target/debug/runa-tuna    # an app's windows beside its icon in the dock
 runa/docks runa/target/debug/runa-tuna runa/target/debug/examples/lock-says          # a dock on every monitor or a chosen one, under sway

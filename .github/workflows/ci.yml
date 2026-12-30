@@ -1860,6 +1860,18 @@ jobs:
           name: accounts-portal
           path: ${{ runner.temp }}/accounts-portal/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      - name: Agent screen sandbox from the inside
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: scripts/tuna-agent-screen-proof --artifacts "$RUNNER_TEMP/agent-screen"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: agent-screen
+          path: ${{ runner.temp }}/agent-screen/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # The signed identity binding (P-EX-IDENTITY, #1547): the built
       # tuna-identityd on a private dbus-daemon, with stand-ins for Online
       # Accounts, the Secret Service and the homeserver.
@@ -4869,7 +4881,7 @@ jobs:
     timeout-minutes: 75
     container: archlinux:latest # zizmor: ignore[unpinned-images] lane tests the current rolling Arch release on purpose
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire fontconfig adwaita-fonts xdg-dbus-proxy namcap vulkan-icd-loader
+      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire fontconfig adwaita-fonts xdg-dbus-proxy namcap vulkan-icd-loader vulkan-swrast
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -5113,6 +5125,9 @@ jobs:
         run: |
           # The source RPM is in there too.
           dnf -y install fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm
+          # Runa draws with Vulkan, in software where the graphics card can't.
+          rpm -q --requires tuna-desktop | grep -x mesa-vulkan-drivers
+          ls /usr/share/vulkan/icd.d/lvp_icd*.json
           for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
             test "$("/usr/bin/$bin" --version | awk '{print $NF}')" = "$SEMVER"
           done
@@ -6559,6 +6574,10 @@ jobs:
           path: ledger-in/agent-proof
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: agent-screen
+          path: ledger-in/agent-screen
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: prompt-entries
           path: ledger-in/prompt-entries
       - uses: actions/download-artifact@v8.0.2
@@ -6689,6 +6708,7 @@ jobs:
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/runa-switcher/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
+            --assertions ledger-in/agent-screen/assertions.txt \
             --assertions ledger-in/prompt-entries/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
             --assertions ledger-in/accounts-flatpak/assertions.txt \

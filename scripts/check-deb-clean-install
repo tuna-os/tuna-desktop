@@ -96,6 +96,11 @@ gtk3_module="$(dpkg-query -L libcanberra-gtk3-module | grep "/libcanberra-gtk-mo
 for event in bell audio-volume-change; do
     [ -s "/usr/share/sounds/freedesktop/stereo/$event.oga" ] || fail "event sound asset $event missing"
 done
+# Runa draws with Vulkan: the software driver must be there, and load.
+lavapipe="$(find /usr/share/vulkan/icd.d -name "lvp_icd*.json" | head -n 1)"
+[ -n "$lavapipe" ] || fail "software Vulkan driver missing"
+/usr/bin/python3 -I -c "import ctypes, json, sys; ctypes.CDLL(json.load(open(sys.argv[1]))[\"ICD\"][\"library_path\"])" "$lavapipe" \
+    || fail "software Vulkan driver does not load"
 # The GeoClue agent-policy helper runs on the declared python3 alone; GeoClue
 # itself is a recommendation, absent from this no-recommends install.
 helper=/usr/libexec/tuna-geoclue-agent-policy

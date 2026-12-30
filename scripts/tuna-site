@@ -698,7 +698,7 @@ def runa_is_default():
 def shell_status(default):
     if default:
         return ("Runa Tuna is the shell that starts by default. The GTK shell is deprecated and starts only where "
-                "Runa can't draw, as on a machine without a Vulkan driver.")
+                "Runa can't draw.")
     return ("Runa Tuna is on main and gets every new feature, but installed images still start the older GTK shell "
             f"until the switch ({gh(3661, 'pull')}) is merged.")
 
