@@ -64,9 +64,10 @@ while it waits.
 
 `runa/vm/drive` uses Runa on an installed Tuna system in a virtual machine, with the real GDM, PAM,
 logind, polkit, malcontent, fprintd and Orca. The workflow "Runa in a VM" runs it when the lock screen
-or the prompts change. It first uses the rest of the desktop: the top bar, the overview, the search, the
-app grid, the menus, notifications and workspaces, and at the end it logs out, restarts and powers off.
-Each step is a `V-RUNA-*` line in its `assertions.txt`. The accounts exist only there, with random passwords. While locked:
+or the prompts change. It first uses the rest of the desktop: the top bar, the overview, the search,
+the app grid, the menus, notifications and workspaces, and at the end it logs out, restarts and powers
+off. Each step is a `V-RUNA-*` line in its `assertions.txt`. The accounts exist only there, with
+random passwords. While locked:
 
 - a wrong password is refused, and the right one is taken by GDM's own worker
 - Runa is killed, comes back locked, and unlocks

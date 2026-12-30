@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Uses Runa on an installed system: the desktop, and what runa/locks, runa/prompts and runa/parent
-check with stand-ins, here with the real services (#3197): GDM, PAM, logind, polkit, AccountsService, malcontent, Orca,
-Flatpak and GeoClue. Only the fingerprint reader and the lid are not real ones.
+check with stand-ins, here with the real services (#3197): GDM, PAM, logind, polkit,
+AccountsService, malcontent, Orca, Flatpak and GeoClue. Only the fingerprint reader and the lid are not real ones.
 
 Usage: runa/vm/drive DISK OUT
 
