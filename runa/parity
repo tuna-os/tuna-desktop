@@ -703,8 +703,6 @@ time.sleep(60)
         second.wait()
         self.until("no second window of Alpha", lambda s: len(s["windows"]) == len(WINDOWS))
         self.run("gsettings", "reset", *bindings)
-        # Runa takes all of its keys anew when one changes, and drops what is pressed meanwhile.
-        time.sleep(1)
 
     def tiling(self):
         """A window on the left half, and back where it was."""
