@@ -20,9 +20,9 @@ const OUTPUT: &str = "gl_FragColor";
 
 /// The clip's declarations and body, spliced into a texture program.
 /// The coverage is `tuna_wallpaper`'s anti-aliased rounded rectangle.
-const CLIP_UNIFORMS: &str = "uniform vec2 clip_size;\nuniform float clip_radius;\nvoid main() {";
+const CLIP_UNIFORMS: &str = "uniform vec2 clip_space;\nuniform vec2 clip_origin;\nuniform vec2 clip_size;\nuniform float clip_radius;\nvoid main() {";
 const CLIP: &str =
-    "vec2 q = abs(v_coords * clip_size - clip_size * 0.5) - (clip_size * 0.5 - vec2(clip_radius));
+    "vec2 q = abs(v_coords * clip_space - clip_origin - clip_size * 0.5) - (clip_size * 0.5 - vec2(clip_radius));
     float outside = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - clip_radius;
     color *= clamp(0.5 - outside, 0.0, 1.0);
     ";
@@ -82,6 +82,8 @@ pub fn clip_program(
     shader: &str,
     mut uniforms: Vec<UniformName<'static>>,
 ) -> Option<GlesTexProgram> {
+    uniforms.push(UniformName::new("clip_space", UniformType::_2f));
+    uniforms.push(UniformName::new("clip_origin", UniformType::_2f));
     uniforms.push(UniformName::new("clip_size", UniformType::_2f));
     uniforms.push(UniformName::new("clip_radius", UniformType::_1f));
     renderer
@@ -107,8 +109,21 @@ pub fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
 }
 
 /// The clip uniforms of a card of `size` output pixels rounded to `radius`.
-pub fn clip_uniforms(size: Size<i32, Physical>, radius: f32) -> [Uniform<'static>; 2] {
+pub fn clip_uniforms(size: Size<i32, Physical>, radius: f32) -> [Uniform<'static>; 4] {
+    part_clip_uniforms(size, Rectangle::from_size(size), radius)
+}
+
+/// The clip uniforms of a picture of `space` pixels clipped to the rounded
+/// rectangle `part` of it.
+pub fn part_clip_uniforms(
+    space: Size<i32, Physical>,
+    part: Rectangle<i32, Physical>,
+    radius: f32,
+) -> [Uniform<'static>; 4] {
+    let size = part.size;
     [
+        Uniform::new("clip_space", [space.w as f32, space.h as f32]),
+        Uniform::new("clip_origin", [part.loc.x as f32, part.loc.y as f32]),
         Uniform::new("clip_size", [size.w as f32, size.h as f32]),
         Uniform::new("clip_radius", radius),
     ]
