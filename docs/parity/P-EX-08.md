@@ -17,7 +17,7 @@
 - cargo:scroll_zoom_needs_the_magnifier_and_the_key
 - cargo:scroll_zoom_applies_at_once_and_holds_over_a_stale_snapshot
 - cargo:a_shell_that_never_answers_does_not_pin_the_zoom
-- cargo:requests_are_rounded_clamped_and_not_repeated
+- runa:requests_are_rounded_clamped_and_not_repeated
 
 **Evidence:**
 

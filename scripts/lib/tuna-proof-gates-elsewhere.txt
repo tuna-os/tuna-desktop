@@ -19,6 +19,7 @@ scripts/lib/vm_*
 scripts/tuna-accounts-flatpak-proof
 scripts/tuna-accounts-portal-proof
 scripts/tuna-agent-proof
+scripts/tuna-agent-screen-proof
 scripts/tuna-assist-control-service-proof
 scripts/tuna-assist-control-wire-proof
 scripts/tuna-assist-host-logic-proof

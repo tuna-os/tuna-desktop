@@ -12,16 +12,16 @@
 - proof:G-QS-EDIT-RESTART
 - proof:QS-DIM
 - proof:G-EXTENSIONS
-- cargo:configured_layout_reorders_known_items_and_appends_unknown_items
-- cargo:stored_layout_applies_only_while_editable
+- runa:configured_layout_reorders_known_items_and_appends_unknown_items
+- runa:stored_layout_applies_only_while_editable
 - proof:QS-TOP-ROW
-- cargo:a_move_swaps_with_the_next_shown_toggle
-- cargo:a_move_keeps_an_absent_toggles_place
-- cargo:a_move_past_either_end_changes_nothing
-- cargo:a_drop_puts_the_toggle_before_the_slot
-- cargo:a_drop_keeps_hidden_and_absent_toggles_in_place
-- cargo:a_held_toggle_sits_at_the_slot_or_leaves_over_the_tray
-- cargo:hiding_adds_once_and_showing_removes
+- runa:a_move_swaps_with_the_next_shown_toggle
+- runa:a_move_keeps_an_absent_toggles_place
+- runa:a_move_past_either_end_changes_nothing
+- runa:a_drop_puts_the_toggle_before_the_slot
+- runa:a_drop_keeps_hidden_and_absent_toggles_in_place
+- runa:a_held_toggle_sits_at_the_slot_or_leaves_over_the_tray
+- runa:hiding_adds_once_and_showing_removes
 
 **Evidence:**
 

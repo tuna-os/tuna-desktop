@@ -295,6 +295,10 @@ class PackagePolicy(unittest.TestCase):
         helper.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'packaging/marlin/tuna-geoclue-agent-policy', helper)
         helper.chmod(0o755)
+        # Tuna Settings' entry, which runa/setup fetches; no network here.
+        settings = self.stage / 'usr/share/applications/org.tunaos.Settings.desktop'
+        settings.write_text('[Desktop Entry]\nType=Application\nName=Settings\nExec=tuna-settings\nIcon=org.gnome.Settings\n')
+        settings.chmod(0o644)
         # The opt-in dictation engine (#1915) that the IBus component execs.
         engine = self.stage / 'usr/libexec/tuna-dictation-engine'
         engine.write_text('#!/bin/sh\nexit 0\n')
@@ -314,7 +318,7 @@ class PackagePolicy(unittest.TestCase):
         self.env = dict(os.environ, PATH=str(self.tools) + ':' + os.environ['PATH'], FIXTURE=str(self.stage))
         self.tool('dpkg-deb', '''case "$1" in
 -c) find "$FIXTURE" -type f | while read -r path; do echo "-rwxr-xr-x $path"; done ;;
--f) case "$3" in Version) echo 0.1.0 ;; Depends) echo 'libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.4), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, libvulkan1, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager' ;; Recommends) echo 'geoclue-2.0, ibus, gstreamer1.0-tools, fuse3' ;; Replaces|Conflicts|Provides) echo roost ;; esac ;;  # tuna-rename: keep
+-f) case "$3" in Version) echo 0.1.0 ;; Depends) echo 'libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.4), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, libvulkan1, mesa-vulkan-drivers, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager' ;; Recommends) echo 'geoclue-2.0, ibus, gstreamer1.0-tools, fuse3' ;; Replaces|Conflicts|Provides) echo roost ;; esac ;;  # tuna-rename: keep
 -x) cp -pR "$FIXTURE/." "$3/" ;;
 --ctrl-tarfile) tar --owner=0 --group=0 -C "$FIXTURE" -cf - ./conffiles ;;
 --fsys-tarfile) tar --owner=0 --group=0 -C "$FIXTURE" -cf - ./usr ./etc ;;
@@ -331,6 +335,10 @@ esac''')
 
     def check(self):
         return subprocess.run(['sh', str(ROOT / 'scripts/check-release-package'), 'controlled.deb'], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10).returncode
+
+    def test_missing_settings_launcher_rejected(self):
+        (self.stage / 'usr/share/applications/org.tunaos.Settings.desktop').unlink()
+        self.assertNotEqual(self.check(), 0)
 
     def test_positive_controlled_tool_policy(self):
         self.assertEqual(self.check(), 0)
@@ -687,6 +695,7 @@ assert_mode 755 "$3/usr/bin/tuna-clouddrive"
 assert_mode 755 "$3/usr/bin/tuna-assisted"
 assert_mode 755 "$3/usr/bin/tuna-assist-app"
 assert_mode 644 "$3/usr/share/applications/org.tunaos.AssistApp.desktop"
+assert_mode 644 "$3/usr/share/applications/org.tunaos.Settings.desktop"
 for path in usr/lib/systemd/user/tuna-assisted.service usr/share/dbus-1/services/org.tunaos.Assist1.service; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
@@ -712,7 +721,12 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
             # its own.
             setup = root / 'runa/setup'
             setup.parent.mkdir()
-            setup.write_text('#!/bin/sh\n')
+            setup.write_text('''#!/bin/sh
+set -eu
+data=runa/.deps/rune-adwaita/apps/tuna-settings/data
+mkdir -p "$data"
+printf '%s\\n' '[Desktop Entry]' Type=Application Name=Settings Exec=tuna-settings Icon=org.gnome.Settings >"$data/org.tunaos.Settings.desktop"
+''')
             setup.chmod(0o755)
             for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-extensions', 'tuna-dictation-engine'):
                 # Runa is a workspace of its own, built beside the others.
@@ -763,8 +777,10 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
             self.assertIn(field + ': roost\n', control)  # tuna-rename: keep
         depends = next(line.removeprefix('Depends: ') for line in control.splitlines() if line.startswith('Depends: ')).split(', ')
         self.assertIn('libpam0g', depends)
-        # Runa opens it by name; without a driver behind it the GTK shell starts.
+        # Runa opens it by name, and draws with a driver behind it: Mesa's software
+        # one where the graphics card has none.
         self.assertIn('libvulkan1', depends)
+        self.assertIn('mesa-vulkan-drivers', depends)
         self.assertIn('gsettings-desktop-schemas', depends)
         self.assertIn('gnome-settings-daemon-common', depends)
         self.assertNotIn('libpam0', depends)
@@ -784,7 +800,6 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
         self.assertIn('geoclue-2.0', recommends)
         # So is FUSE, which only the cloud drive's opt-in placeholders need.
         self.assertIn('fuse3', recommends)
-        self.assertIn('mesa-vulkan-drivers', recommends)
         self.assertFalse([field for field in depends if field.split()[0] == 'fuse3'])
         self.assertFalse([field for field in depends if field.split()[0].startswith('geoclue')])
 

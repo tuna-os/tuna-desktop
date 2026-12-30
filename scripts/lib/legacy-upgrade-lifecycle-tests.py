@@ -22,6 +22,7 @@ Actual GDM, old compositor unlock, pacman, and Marlin are always unqualified.
 import argparse
 import base64
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -39,6 +40,10 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location(
+    'release_deb_ownership', Path(__file__).with_name('release-deb-ownership.py'))
+_ownership = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ownership)
 OLD_PAM = 'etc/pam.d/roost-lock'
 NEW_PAM = 'etc/pam.d/tuna-lock'
 # Fingerprint unlock's own service (#1162 F5); new in the candidate, no bridge.
@@ -88,7 +93,8 @@ DesktopNames=Tuna;GNOME;
 X-GDM-SessionRegisters=true
 '''
 PINNED_BETA_SHA256 = 'b2b9ec7c9c5eb9f0e2003e48e458a440a551836d31a831972b8561a43e15ed01'
-MAX_TAR = 256 * 1024 * 1024
+# The release check's own bound: a package that passes it must fit here too.
+MAX_TAR = _ownership.MAX_TAR
 ARGS = None
 EVIDENCE = None
 

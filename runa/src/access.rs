@@ -104,13 +104,19 @@ impl Control {
 
 /// Whether `text` is all there, and there to see, when shown in at most `length` characters.
 fn shows(text: &str, length: usize) -> bool {
-    // Spaces and what has no width of its own.
+    // Spaces, what Unicode says to ignore in showing (Default_Ignorable_Code_Point) and the blank
+    // Braille pattern.
     let unseen = |c: char| {
         c.is_whitespace()
-            || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}'
+                | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+                | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
     };
     // These make a text read as another one.
-    let turns = |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}');
+    let turns =
+        |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     !text.chars().all(unseen) && text.chars().count() <= length && !text.contains(turns)
 }
 
@@ -1195,6 +1201,7 @@ mod tests {
             ("deny_label", value("  ")),
             ("deny_label", value("\u{200b}\u{2066}\u{2069}")),
             ("grant_label", value("\u{202e}wollA")),
+            ("grant_label", value("\u{2067}wollA")),
             rows(vec![row("a", " ", &[], "")]),
             ("deny_label", value(long.as_str())),
             ("grant_label", value("two\nlines")),
@@ -1213,6 +1220,13 @@ mod tests {
                 question(&params(std::slice::from_ref(&bad))).is_none(),
                 "{bad:?}"
             );
+        }
+        // Nothing of these is there to see.
+        for blank in "\u{34f}\u{61c}\u{115f}\u{1160}\u{180e}\u{2800}\u{3164}\u{fe00}\u{fe0f}\u{ffa0}\u{e0020}".chars() {
+            assert!(!shows(&blank.to_string(), LABEL), "{blank:?}");
+        }
+        for turn in '\u{2066}'..='\u{2069}' {
+            assert!(!shows(&format!("{turn}wollA"), LABEL), "{turn:?}");
         }
         // Rows take the room of a long text.
         let body = "x".repeat(BODY);

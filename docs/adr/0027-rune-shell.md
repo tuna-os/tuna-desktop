@@ -58,8 +58,9 @@ deprecated. This went before the conditions below were all met.
 - The packages keep `tuna-shell-gtk`. It starts when Runa fails three times
   before it has drawn, as without a Vulkan driver, or when `TUNA_SHELL_BIN`
   names it. It gets fixes, and no new features.
-- The Nix flake still builds the GTK shell only. Its package can't fetch and
-  patch Rune while it builds.
+- The Nix flake builds Runa too, since 2026-12-30. Its package can't fetch Rune
+  while it builds, so Nix fetches Rune and rune-adwaita first, at the revisions
+  `runa/Cargo.toml` names, and `runa/setup` patches those copies.
 - `runa.yml`, `runa-gpu.yml` and the `marlin-vm-runa` leg of `ci.yml` test Runa,
   the last one with the Arch package's own session. The other lanes still drive
   the GTK shell, by name.
@@ -129,6 +130,17 @@ The maintainer decided: "Gtk is deprecated now runa". Recorded as:
 The amendment itself changed no session, package or image, removed no code, and
 did not change the conditions above or any security sign-off.
 [The switch](#the-switch) did the rest.
+
+## Amendment 2026-12-30: the software Vulkan driver is required
+
+The Arch, Fedora and Debian packages require Mesa's software driver, lavapipe
+(`vulkan-swrast` on Arch, part of `mesa-vulkan-drivers` on the others), which
+was optional. A computer whose graphics card has no Vulkan driver now starts
+Runa, drawn by the processor, and no longer needs the GTK shell. Rune takes
+lavapipe last, so a card with a driver still draws. `runa/fallback` checks a
+session that has only lavapipe.
+
+The GTK shell still starts when Runa fails three times before it has drawn.
 
 ## Alternatives considered
 

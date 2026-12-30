@@ -138,6 +138,11 @@
 - cargo:panel_fade::tests::mid_fade_reversal_starts_from_drawn_color
 - cargo:panel_fade::tests::shaded_overview_fades_premultiplied
 - cargo:panel_fade::tests::reduced_motion_keeps_the_fade_off_lands_at_once_and_slowdown_scales
+- runa:the_app_grid_slides_as_in_the_gnome_51_capture
+- runa:search_results_fade_as_in_the_gnome_51_capture
+- runa:the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture
+- runa:the_icon_goes_with_a_preview_that_is_off_its_slot
+- runa:a_held_preview_keeps_the_surface_over_the_previews
 
 **Evidence:**
 
@@ -359,11 +364,16 @@ It also holds a moved placeholder to appearing at once, as dash.js `handleDragOv
 One difference was found and fixed: the capture's frames show nothing in the slot, and `.placeholder` in gnome-shell 51.0's `_dash.scss` has `background-image: none`, while Tuna drew a rounded 12% white box there.
 The base style no longer paints it; the Blur my Shell overview component styles (`blur.rs`), which follow that extension and were not captured, still tint it.
 Not compared: Tuna's pixels, the neighbours' own positions, the placeholder's height (nothing is drawn in it), and a dock down a side, which GNOME's dash does not have.
-Runa Tuna's app grid slide and search fades are compared with GNOME 51.2's capture (`tests/gnome-reference/overview-transitions-reference.json`) by `runa/src/tests/transitions.rs`, on what the headless runtime draws at each captured time (run by `runa-gpu.yml`, so not cited above):
+Runa Tuna's app grid slide and search fades are compared with GNOME 51.2's capture (`tests/gnome-reference/overview-transitions-reference.json`) by `runa/src/tests/transitions.rs`, on what the headless runtime draws at each captured time:
 
 - `the_app_grid_slides_as_in_the_gnome_51_capture`: `app-grid-show` and `app-grid-hide`, the grid's place within 2 px and 0.004 of the travel, opacity 255. One difference was found and fixed: the pinned `rune-adwaita` bezier for ease-out-sine drew the grid up to 4 px behind (y 469.3 for GNOME's 466.1 at 100 ms), so `runa/src/grid.rs` gives the slide its own;
 - `search_results_fade_as_in_the_gnome_51_capture`: `search-show` and `search-clear`, the results' opacity within one byte level;
 - `the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture`: `search-show`'s `app_display` opacity within one byte level. GNOME's was taken from the window picker, where its grid is below the screen; Runa's is faded from the app grid.
 
-Also in Runa, the title and close button of a hovered window both ways, the dash's return after a drag and the search entry and dash during a swipe are checked part of the way in a slowed-down session by `runa/motion`, as are the slide and fades, but those three are not compared with GNOME's capture. Neither are Runa's pixels.
+The same file also compares, on what the headless runtime draws:
+
+- `the_dash_dims_under_a_dragged_window_as_in_the_gnome_51_capture`: the overview dash's opacity at 0 to 300 ms, dimming and restoring, within one byte level (GNOME 51.2, run 51813661867);
+- `a_hovered_previews_title_and_close_button_move_as_in_the_gnome_51_capture`: the title's and close button's opacity within one byte level and travel from rest within 1 px at 0 to 250 ms, both ways, for the landscape, portrait and square previews. The rectangles are from runs 51723243515, 51956783548 and 51979835509; the opacity, sampled on the landscape preview, is held for all three.
+
+Also in Runa, the search entry and dash during a swipe are checked part of the way in a slowed-down session by `runa/motion`, as are the slide and fades, but the swipe's entry and dash are not compared with GNOME's capture. Neither are Runa's pixels or its panel.
 In Runa's dash the icon also grows and shrinks as in GNOME's frames, to a point and a frame, and a dragged app's room isn't painted (`an_icon_in_the_dash_grows_later_than_its_item_and_shrinks_sooner` in rune-adwaita).

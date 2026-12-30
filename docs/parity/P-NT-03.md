@@ -27,7 +27,7 @@
 - cargo:notifications::tests::app_identity_and_acknowledgement_survive_a_restart
 - cargo:intake::tests::hints_read_through_the_dbus_variant_layer
 - cargo:intake::tests::live_bus::notify_files_on_the_delivery_context_thread
-- cargo:sound_feedback::tests::notification_sounds_prefer_the_theme_name_like_gnome
+- runa:shared::sound_feedback::tests::notification_sounds_prefer_the_theme_name_like_gnome
 - cargo:lock_notifications::tests::detail_lines_escape_and_flatten_like_gnome
 - cargo:lock_notifications::tests::a_redacted_box_keeps_the_fill_it_was_built_with_like_gnome
 - proof:G-NOTIFY-POLICY
@@ -36,9 +36,9 @@
 - proof:G-NOTIFY-LOCK-LIVE
 - proof:G-NOTIFY-SOUND
 - proof:G-NOTIFY-RESTORE
-- cargo:logic::tests::lock_notifications_push_the_clock_up_like_unlock_dialog_layout
+- runa:shared::logic::tests::lock_notifications_push_the_clock_up_like_unlock_dialog_layout
 - proof:G-NOTIFY-LOCK-PUSH
-- cargo:mpris::tests::metadata_is_validated_like_mpris_js
+- runa:shared::mpris::tests::metadata_is_validated_like_mpris_js
 - proof:G-NOTIFY-LOCK-MEDIA
 - cargo:notifications::tests::force_expanded_is_read_as_the_banner_shows
 - cargo:notify::timer_tests::a_banner_the_pointer_left_goes_at_once
@@ -76,6 +76,9 @@
 - proof:V-NOTIFY-SOUND
 - proof:V-NOTIFY-SETTINGS
 - proof:V-RUNA-NOTIFY
+- runa:a_card_with_a_number_keeps_the_fill_it_was_built_with
+- runa:a_banners_actions_share_its_width
+- runa:the_button_that_opens_a_banner_shows_only_under_the_pointer
 
 **Evidence:**
 

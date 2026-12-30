@@ -1046,6 +1046,9 @@ OWNED = [
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
     # G-SCROLL-FLOAT-SWITCHER (#2012), run by the runa-switcher job.
     ("runa/switcher-layers", ["desktop-proofs"]),
+    # The agent screens' sandbox, tried from inside (G-AGENT-SCREEN-*).
+    ("crates/agent-screen/*", ["desktop-proofs"]),
+    ("scripts/tuna-agent-screen-proof", ["desktop-proofs"]),
     # G-RUNA-DOCK-PREVIEWS, run by the same job.
     ("runa/previews", ["desktop-proofs"]),
     # The agent-driven session, its proof and the MCP server it drives live.
@@ -1205,6 +1208,7 @@ OWNED = [
     ("scripts/tuna-aur-recipe", ["aur-package"]),
     # The Nix flake (#1365): only its own lane evaluates and builds it.
     ("flake.*", ["nix-package"]),
+    ("runa/nix", ["nix-package"]),
     # The Fedora COPR spec and the source RPM COPR rebuilds (#1365): only
     # their own lane builds the RPM.
     ("packaging/copr/*", ["fedora-package"]),

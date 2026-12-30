@@ -18,16 +18,16 @@
 - proof:V-WELCOME-DIALOG
 - cargo:the_welcome_dialog_holds_the_keyboard_over_the_startup_overview
 - cargo:a_window_mapping_over_the_welcome_dialog_leaves_it_the_keyboard
-- cargo:versions_compare_like_gnome_shell
-- cargo:dialog_is_due_until_the_shell_has_shown_it
-- cargo:welcome_offers_only_the_tour
-- cargo:welcome_stays_off_a_live_medium
+- runa:versions_compare_like_gnome_shell
+- runa:dialog_is_due_until_the_shell_has_shown_it
+- runa:welcome_offers_only_the_tour
+- runa:welcome_stays_off_a_live_medium
 - cargo:a_welcome_dialog_set_aside_is_an_ordinary_window
-- cargo:os_name_follows_os_info
-- cargo:only_a_users_own_session_is_welcomed
-- cargo:a_queued_or_running_first_login_setup_is_pending
-- cargo:systemds_reply_says_whether_setup_is_pending
-- cargo:only_setup_on_screen_closes_the_overview
+- runa:os_name_follows_os_info
+- runa:only_a_users_own_session_is_welcomed
+- runa:a_queued_or_running_first_login_setup_is_pending
+- runa:systemds_reply_says_whether_setup_is_pending
+- runa:only_setup_on_screen_closes_the_overview
 
 **Evidence:**
 

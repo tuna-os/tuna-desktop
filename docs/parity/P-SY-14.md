@@ -11,10 +11,10 @@
 - proof:G-THUNDERBOLT-UNAUTHORIZED
 - proof:G-THUNDERBOLT-ENROLL
 - proof:G-THUNDERBOLT-LOCKED
-- cargo:bolt_absent_does_nothing
-- cargo:auto_policy_enrols_when_the_user_may
-- cargo:unauthorized_device_while_locked_notifies_without_enrolling
-- cargo:failed_enrolment_stops_auto_enrolment_until_restart
+- runa:bolt_absent_does_nothing
+- runa:auto_policy_enrols_when_the_user_may
+- runa:unauthorized_device_while_locked_notifies_without_enrolling
+- runa:failed_enrolment_stops_auto_enrolment_until_restart
 
 **Evidence:**
 

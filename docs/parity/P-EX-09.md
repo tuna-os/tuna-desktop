@@ -12,12 +12,12 @@
 - proof:G-BATGAUGE-STATES
 - proof:G-BATGAUGE-A11Y
 - proof:G-BATGAUGE-PILL
-- cargo:levels_follow_the_mockup
-- cargo:colours_and_glyphs
-- cargo:charging_is_green_with_a_bolt_whatever_the_level
-- cargo:the_bar_tracks_the_charge_and_never_vanishes_early
-- cargo:the_schema_ships_the_key_off
-- cargo:high_contrast_uses_system_colours_only
+- runa:levels_follow_the_mockup
+- runa:colours_and_glyphs
+- runa:charging_is_green_with_a_bolt_whatever_the_level
+- runa:the_bar_tracks_the_charge_and_never_vanishes_early
+- runa:the_schema_ships_the_key_off
+- runa:high_contrast_uses_system_colours_only
 
 **Evidence:**
 
