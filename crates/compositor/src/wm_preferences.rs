@@ -2345,7 +2345,7 @@ mod tests {
             (KEY_STRIP_SWIPE_SENSITIVITY, "2.0"),
             (KEY_STRIP_SWIPE_FRICTION, "4.0"),
             (KEY_ANIMATION_TIME, "0.1"),
-            (KEY_WORKSPACE_SWITCH_ANIMATION, "'spring'"),
+            (KEY_WORKSPACE_SWITCH_ANIMATION, "'off'"),
             (KEY_VIEW_MOVEMENT_ANIMATION, "'off'"),
             (KEY_WINDOW_MOVEMENT_ANIMATION, "'off'"),
             (KEY_WINDOW_RESIZE_ANIMATION, "'off'"),

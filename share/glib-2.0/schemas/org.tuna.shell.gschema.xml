@@ -694,7 +694,7 @@
       </description>
     </key>
     <key name="workspace-switch-animation" type="s">
-      <default>'easing'</default>
+      <default>'spring'</default>
       <summary>Animation of a workspace switch in the scrolling layout</summary>
       <description>
         "off", "easing" or "spring", optionally followed by niri's
@@ -702,8 +702,8 @@
         linear, ease-out-quad, ease-out-expo, or a CSS curve such as
         cubic-bezier(0.25,0.1,0.25,1), without spaces: x1,y1,x2,y2 with
         x from 0 to 1 and y from -10 to 10), or "spring
-        damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default is
-        GNOME's slide; "spring" is niri's. A vertical workspace swipe
+        damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default,
+        "spring", is niri's; "easing" is GNOME's slide. A vertical workspace swipe
         follows the fingers and, with "spring" or "off", releases on
         this animation from their velocity; "easing" and sideways swipes
         keep GNOME's release timing. An invalid value acts as the default.
@@ -2373,7 +2373,9 @@
       <description>
         'flatpak': every Flatpak installation (flatpak remote-ls
         --updates). 'image': the system image on an image-based system
-        (bootc status, else rpm-ostree status); ignored elsewhere.
+        (the composefs staged marker, the published
+        /run/tuna-update/bootc-status.json, else on ostree bootc status
+        or rpm-ostree status); ignored elsewhere.
       </description>
     </key>
   </schema>

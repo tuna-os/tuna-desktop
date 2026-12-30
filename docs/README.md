@@ -68,7 +68,7 @@ and plans under `.spektacular/` are historical records, not current state
 - [suspend-resume-hardware.md](suspend-resume-hardware.md) — the real-hardware
   suspend/resume and locked-on-resume check for the daily-driver beta.
 - [dictation.md](dictation.md) — the opt-in "Dictation (Tuna)" input
-  source: speech to text through a local transcription server.
+  source: speech to text with the built-in recogniser or a local server.
 - [keymap.md](keymap.md) — every keyboard chord in the session.
 - [keybinding-parity.md](keybinding-parity.md) — every GNOME 51 and Dakota
   shortcut and what Tuna Desktop does with it.
@@ -131,6 +131,9 @@ and plans under `.spektacular/` are historical records, not current state
 - [upstream-reports/pipewire-gst-src-silent-disconnect.md](upstream-reports/pipewire-gst-src-silent-disconnect.md)
   — `pipewiresrc` stops without a bus error when the daemon goes away
   (#3289). Not filed yet.
+- [upstream-reports/taildrive-lists-peers-that-cannot-share.md](upstream-reports/taildrive-lists-peers-that-cannot-share.md)
+  — why Tailnet files lists a phone that fails with "Not Found" (#3599).
+  Filed as [tailscale/tailscale#23481](https://github.com/tailscale/tailscale/issues/23481).
 - [visual-capture-refresh.md](visual-capture-refresh.md) — how README and
   walkthrough media are produced and refreshed.
 - [visual-capture-matrix.md](visual-capture-matrix.md) — which frame
@@ -309,7 +312,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0005](adr/0005-control-socket-peer-authentication.md) — control-socket
   peer authentication. Decided.
 - [0006](adr/0006-gtk4-libadwaita-shell.md) — the shell uses GTK4 and
-  libadwaita. Decided.
+  libadwaita. Decided; that shell is now deprecated (0027).
 - [0007](adr/0007-gnome51-marlin-baseline.md) — GNOME 51 baseline on
   TunaOS Marlin. Decided.
 - [0008](adr/0008-v1-beta-track-and-release-scope.md) — beta track and v1
@@ -360,7 +363,8 @@ format. Architecture decisions are recorded there, not in other documents.
   messages are named features in their own files, not protocol minors.
 - [0027](adr/0027-rune-shell.md) — the shell moves to Rune: Runa replaces the
   GTK shell once its password handling, accessibility, coverage and performance
-  conditions hold. Decided.
+  conditions hold. Decided. Until then the GTK shell is deprecated and takes
+  fixes only.
 - [0028](adr/0028-remote-assistance-consent-and-view-only.md) — remote help
   consent and view-only: a prompt that names the helper, then the ScreenCast
   portal, and frames over the paired connection. Accepted on the maintainer's
@@ -374,13 +378,18 @@ format. Architecture decisions are recorded there, not in other documents.
   serialisation, `tuna-session` socket holding, and no live replacement
   (adopted). Declined for now (#3516), ruled on the maintainer's behalf; no
   code changes.
+- [0034](adr/0034-shell-access-backend.md) — the shell as the
+  `impl.portal.Access` backend for all permissions, so the question follows
+  Dark Style. Accepted, ruled on the maintainer's behalf; nothing is
+  implemented yet (#3589).
 - [0031](adr/0031-kms-overlay-planes.md) — KMS overlay planes for
   non-fullscreen clients extend the `GbmBufferedSurface` path, not
   `DrmCompositor`. Accepted for the first slice; the commit is not built.
 - [0030](adr/0030-remote-assistance-control.md) — remote help control: a
   second consent, then keys and pointer through the RemoteDesktop portal.
-  Accepted on the maintainer's behalf, not an independent audit; only step 1
-  (the control and input messages in `crates/assisted`) is built.
+  Accepted on the maintainer's behalf, not an independent audit; steps 1 and
+  2a (the messages and the control consent) are built, and no input is
+  delivered.
 - [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
   shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 

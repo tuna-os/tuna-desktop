@@ -58,6 +58,6 @@ RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,t
     && systemctl add-wants multi-user.target qemu-guest-agent.service \
     && systemctl mask serial-getty@ttyS0.service uupd.timer uupd.service bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service podman-auto-update.timer podman-auto-update.service \
     && systemctl --global mask podman-auto-update.timer podman-auto-update.service \
-    && sha256sum /usr/bin/tuna-compositor /usr/bin/tuna-greeter /usr/bin/tuna-auth-prompt /usr/bin/tuna-shell-gtk \
+    && sha256sum /usr/bin/tuna-compositor /usr/bin/tuna-session /usr/bin/tuna-greeter /usr/bin/tuna-shell-gtk \
          /etc/pam.d/gdm-smartcard /etc/gdm/custom.conf /usr/lib/systemd/system/gdm.service > /usr/share/tuna-vm/shipped-payload.sha256 \
     && sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256

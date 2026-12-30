@@ -21,6 +21,11 @@ use crate::layout_tour::{
 use crate::shortcuts_overlay::{entries, Watched};
 
 const WIDTH: i32 = 300;
+/// The CSS class the top bar's workspace pill carries while an overview
+/// step points at it.
+pub const WORKSPACE_PILL_HIGHLIGHT: &str = "tour-highlight";
+/// The callback that shows or hides the workspace-pill highlight.
+type HighlightChanged = Rc<dyn Fn(bool)>;
 /// Between the card and the screen's edge.
 const MARGIN: i32 = 12;
 
@@ -80,6 +85,9 @@ pub struct LayoutTourWindow {
     practice: RefCell<Vec<gtk::Window>>,
     /// Called when a Mosaic tour starts or ends.
     mosaic_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Called when the overview steps start or stop pointing at the top
+    /// bar's workspace pill.
+    workspace_pill_highlight: RefCell<Option<HighlightChanged>>,
     /// Called once, when no tour runs any more.
     ended: RefCell<Option<Box<dyn FnOnce()>>>,
 }
@@ -93,6 +101,7 @@ impl LayoutTourWindow {
             card: RefCell::default(),
             practice: RefCell::default(),
             mosaic_changed: RefCell::default(),
+            workspace_pill_highlight: RefCell::default(),
             ended: RefCell::default(),
         });
         if let Some(settings) = settings {
@@ -219,6 +228,13 @@ impl LayoutTourWindow {
         self.mosaic_changed.replace(Some(Rc::new(changed)));
     }
 
+    /// Call `changed` with whether the step under way points at the top bar's
+    /// workspace pill.
+    pub fn connect_workspace_pill_highlight(&self, changed: impl Fn(bool) + 'static) {
+        self.workspace_pill_highlight
+            .replace(Some(Rc::new(changed)));
+    }
+
     /// Tell the tour each time `popover` closes.
     pub fn watch_closed(self: &Rc<Self>, popover: &gtk::Popover, event: DesktopEvent) {
         let weak = Rc::downgrade(self);
@@ -257,8 +273,15 @@ impl LayoutTourWindow {
             )
         };
         let before = state();
+        let was_pointing = guide.points_at_workspace_pill();
         change(guide);
         let after = state();
+        let pointing = guide.points_at_workspace_pill();
+        if was_pointing != pointing {
+            if let Some(changed) = self.workspace_pill_highlight.borrow().clone() {
+                changed(pointing);
+            }
+        }
         let (offering, step, _, layout, part) = after;
         if (before.3 == Some(Layout::Mosaic)) != (layout == Some(Layout::Mosaic)) {
             if let Some(changed) = self.mosaic_changed.borrow().clone() {

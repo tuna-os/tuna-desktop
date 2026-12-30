@@ -33,10 +33,10 @@ check() {
     for i in $(seq 40); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { ! shows "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 logged() { grep -qF -- "$1" "$dir/log"; }
-in_front() { agent snapshot | head -1 | grep -q "focused: .*$1"; }
+in_front() { local all; all=$(agent snapshot) && grep -q "focused: .*$1" <<<"${all%%$'\n'*}"; }
 drive() {
     local method=$1; shift
     agent run gdbus call --session --dest org.tuna.ProofVolumes --object-path \
@@ -65,7 +65,7 @@ agent click "button:End Tour" >/dev/null
 check "until the tour ends" shows 'button "Take Tour"'
 agent click button:Skip >/dev/null
 check "and then for good" hides 'button "Take Tour"'
-agent run gsettings get org.gnome.shell welcome-dialog-last-shown-version | grep -q "'51" ||
+grep -q "'51" <<<"$(agent run gsettings get org.gnome.shell welcome-dialog-last-shown-version)" ||
     fail "the welcome would come again"
 echo "ok: it doesn't come again"
 
@@ -160,7 +160,7 @@ check "and without the other" hides Ada
 agent key Escape >/dev/null
 
 sound() { agent run gsettings set org.gnome.desktop.sound allow-volume-above-100-percent "$1"; }
-volume() { agent run wpctl get-volume @DEFAULT_AUDIO_SINK@ | grep -q "$1"; }
+volume() { local all; all=$(agent run wpctl get-volume @DEFAULT_AUDIO_SINK@) && grep -q "$1" <<<"$all"; }
 if command -v pipewire >/dev/null && command -v wireplumber >/dev/null; then
     sound true
     agent run pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=proof
@@ -186,5 +186,5 @@ check "a larger font makes it higher" eval '[ "$(height)" -gt 40 ]'
 agent run gsettings reset org.gnome.desktop.interface font-name
 check "as long as it is" eval '[ "$(height)" = 32 ]'
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

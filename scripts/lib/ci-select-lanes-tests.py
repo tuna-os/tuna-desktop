@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 import parity_ledger
@@ -523,6 +524,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_notify_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_sound.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_settings.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_orca_settings.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])
@@ -636,6 +638,10 @@ class Selection(unittest.TestCase):
         self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.lifecycle", size=0))
         # ... and in its autotz leg.
         self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.autotz", size=0))
+        # ... and in its suite-search leg.
+        self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.suite-search", size=0))
+        # ... and in its smartcard-unlock leg.
+        self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor", size=0))
         self.assertEqual(pr("scripts/lib/vm_desktop_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_wm_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),
@@ -1252,6 +1258,7 @@ class Selection(unittest.TestCase):
         for path in ("crates/assisted/src/portal.rs",
                      "crates/assisted/examples/assist-net-proof-side.rs",
                      "scripts/lib/tuna-assist-consent-proof.py",
+                     "scripts/lib/tuna-assist-consent-proof-tests.py",
                      "tests/portal-reference/assist-consent-run.sh"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
@@ -2382,8 +2389,9 @@ class WorkflowSync(unittest.TestCase):
         full = job("success", 24) + job("failure", 9) + job("skipped", 19)
         running = job("success", 7) + job(None, 27) + job("skipped", 19)
 
-        def battery(runs, broken=False):
-            """The battery a push picks after `runs`, newest first."""
+        def battery(runs, broken=False, window=None):
+            """The battery a push picks after `runs`, newest first. With
+            `window` (CI_PUSH_BATTERY_WINDOW_HOURS), also the hours it asked for."""
             with tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)
                 ids = [{"id": 100 + n} for n in range(len(runs))]
@@ -2392,6 +2400,7 @@ class WorkflowSync(unittest.TestCase):
 import json, re, subprocess, sys
 if {broken}: sys.exit(1)
 url, query = sys.argv[2], sys.argv[4]
+open({str(tmp / "urls")!r}, "a").write(url + "\\n")
 size = int(re.search(r"per_page=(\\d+)", url)[1])
 runs, jobs = json.load(open({str(tmp / "data")!r}))
 found = re.search(r"/runs/(\\d+)/jobs", url)
@@ -2401,12 +2410,20 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
 """)
                 (tmp / "gh").chmod(0o755)
                 (tmp / "data").write_text(json.dumps([ids, runs]))
+                env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_EVENT_NAME": "push",
+                       "GITHUB_RUN_ID": "1", "REPO": "o/r", "GITHUB_STEP_SUMMARY": str(tmp / "summary")}
+                env.pop("PUSH_WINDOW_HOURS", None)
+                if window is not None:
+                    env["PUSH_WINDOW_HOURS"] = window
+                started = datetime.now(timezone.utc)
                 done = subprocess.run(
                     ["bash", "-euo", "pipefail", "-c", snippet + '\necho "$PUSH_BATTERY"'],
-                    env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_EVENT_NAME": "push",
-                         "GITHUB_RUN_ID": "1", "REPO": "o/r", "GITHUB_STEP_SUMMARY": str(tmp / "summary")},
-                    capture_output=True, text=True, check=True)
-                return done.stdout.strip()
+                    env=env, capture_output=True, text=True, check=True)
+                if window is None:
+                    return done.stdout.strip()
+                since = re.search(r"created=>=([0-9T:-]+)Z", (tmp / "urls").read_text())[1]
+                since = datetime.fromisoformat(since).replace(tzinfo=timezone.utc)
+                return round((started - since).total_seconds() / 3600)
 
         self.assertEqual(battery([]), "full")
         self.assertEqual(battery([light] * 3), "full")
@@ -2415,6 +2432,13 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         # A busy three hours: the full run is far down the list.
         self.assertEqual(battery([light] * 40 + [full]), "light")
         self.assertEqual(battery([full], broken=True), "full")
+        # #3672: the window is a repository variable, 3 hours unless it is set
+        # to a number; anything else must not fail the step.
+        step = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")
+        self.assertEqual(step["env"].get("PUSH_WINDOW_HOURS"), "${{ vars.CI_PUSH_BATTERY_WINDOW_HOURS }}")
+        for window, hours in (("", 3), ("12", 12), ("0", 0), ("-1", 3), ("6h", 3), ("99999999999", 3)):
+            with self.subTest(window=window):
+                self.assertEqual(battery([], window=window), hours)
 
     def test_core_consumer_jobs_follow_one_selection_inside_the_marlin_vm_lane(self):
         consumer = ("core-apps-image", "core-apps-leg", "native-core-apps")
@@ -2565,7 +2589,7 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         # select-lanes, check, the smoke and the two gates run, and none of
         # them waits on a job
         # the group skips (a skipped need skips the job).
-        # The reusable workflows ci.yml calls run on pull requests only.
+        # The reusable workflows ci.yml calls are selected by path, not lane.
         lanes = m.select("merge_group", 0, 2, [])[0]
         pattern = r"contains\(fromJSON\(needs\.select-lanes\.outputs\.lanes\), '([^']+)'\)"
         running = set()
@@ -2574,9 +2598,9 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
                 running.add(name)  # every event (ScheduleGate)
                 continue
             if "uses" in job:
-                # Called workflows run on pull requests only (their own
-                # tests are in ci-select-workflows-tests.py).
-                self.assertIn("github.event_name == 'pull_request'", str(job.get("if", "")), name)
+                # Called workflows need only select-lanes; which events run
+                # them is in ci-select-workflows-tests.py.
+                self.assertEqual(job["needs"], "select-lanes", name)
                 continue
             gated = re.findall(pattern, str(job.get("if", "")))
             if name not in ("select-lanes", "check", "check-scripts", "check-lint", "ci-gate", "pr-gate"):

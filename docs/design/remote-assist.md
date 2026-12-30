@@ -309,7 +309,9 @@ requires.
    are built: the control messages and the input stream in `crates/assisted` (`G-ASSIST-CONTROL-WIRE`),
    and `org.tunaos.Assist1`'s `RequestControl`, `AnswerControl`, `StopControl`, `ControlChanged`, and
    separate unlinked RemoteDesktop portal session (`G-ASSIST-CONTROL-SERVICE`, on a private bus with
-   a stand-in portal). Steps 2b to 4 (real portal proof, libei/reis input, and app UI) are not. The
+   a stand-in portal). Step 2b's gate against the real portal and compositor
+   (`G-ASSIST-CONTROL-CONSENT`) is written and has not yet passed in CI. Steps 3 and 4 (libei/reis
+   input and app UI) are not built. The
    helper gets RemoteDesktop input after the second consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.
 4. **Internet use.** The relay setting, which has no default, and a two-VM

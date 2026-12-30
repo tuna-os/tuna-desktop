@@ -2838,22 +2838,22 @@ scrollbar_drag() {
     done
 }
 scrollbar_drag
-cstate ".strip_offset > 0 and .focused == 0 and .strip_view == .strip_offset" "the view follows the dragged thumb" ||
+cstate ".strip_offset > 0 and .focused == $swipe_first and .strip_view == .strip_offset" "the view follows the dragged thumb" ||
     fail G-SCROLL-STRIP-SCROLLBAR "dragging the thumb did not move the view with the pointer: $(jq -c '[.focused, .strip_offset, .strip_view]' "$CSTATE")"
 xdotool key Escape
 sleep 0.5
 xdotool mouseup 1
-cstate ".strip_offset == 0 and .focused == 0" "escape gives the view back" ||
+cstate ".strip_offset == 0 and .focused == $swipe_first" "escape gives the view back" ||
     fail G-SCROLL-STRIP-SCROLLBAR "Escape during the drag did not give the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
 scrollbar_drag
 xdotool mouseup 1
-cstate ".focused != 0 and .strip_offset > 0 and (.strip_view == .strip_offset)" "letting go settles on a column" ||
+cstate ".focused != $swipe_first and .strip_offset > 0 and (.strip_view == .strip_offset)" "letting go settles on a column" ||
     fail G-SCROLL-STRIP-SCROLLBAR "letting go of the thumb did not focus a column: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
 strip_whole "scrollbar-focused column whole" || fail G-SCROLL-STRIP-SCROLLBAR "the column the thumb settled on is not whole"
 xdotool mousemove --window "$WID" $((position_left + 1)) "$position_y"
 sleep 0.2
 xdotool click 1
-cstate ".focused == 0 and .strip_offset == 0" "a click on the track jumps there" ||
+cstate ".focused == $swipe_first and .strip_offset == 0" "a click on the track jumps there" ||
     fail G-SCROLL-STRIP-SCROLLBAR "a click on the track's start did not bring the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
 xdotool mousemove --window "$WID" $((WIDTH - 10)) 400
 pass G-SCROLL-STRIP-SCROLLBAR "dragging the workspace indicator's thumb scrolls the view with the pointer, Escape gives it back, letting go focuses the column it settles on, and a click on the track jumps there"
@@ -2932,12 +2932,25 @@ pass G-SCROLL-MINIMAP "while Super is held after a step along the strip, a minim
 # Workspaces are stacked vertically, niri's 300 units apart: 150 units hold
 # the slide half way. The rest of the travel then carries it over.
 swipe_half_way='((.position - .from_slot - 0.5) | . < 0.001 and . > -0.001)'
+# A column on the workspace below too, so that both have a focus mark.
+marks_order="$(column_order)"
+xdotool key super+ctrl+Page_Down
+cstate ".focused == $full_column and .active_workspace != $swipe_ws" "a column moved below" ||
+    fail G-SCROLL-SWIPE "Super+Ctrl+Page_Down did not move the focused column to the next workspace"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $swipe_ws and .focused != null and .workspace_slide.in_flight == null" "back above the moved column" ||
+    fail G-SCROLL-SWIPE "the workspace above the moved column was not restored"
+marks_upper="$(jq .focused "$CSTATE")"
+cstate '(.focus_marks | length) == 1 and .focus_marks[0].window == .focused' "one focus mark at rest" ||
+    fail G-SCROLL-SWIPE "at rest there is not one focus mark: $(jq -c .focus_marks "$CSTATE")"
 strip_swipe begin 0 0 41000
 strip_swipe update 0 -150 41010
 cstate ".workspace_slide.in_flight | .following and .axis == \"vertical\" and .target_dx == 0 and .target_dy != 0 and $swipe_half_way" "three fingers half way up" ||
     fail G-SCROLL-SWIPE "150 units up did not hold the vertical slide half way: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
 cstate '.focus_indicator == "paperwm" and .selection_rect[1] < .focused_rect[1] - 100 and .selection_rect[0] == .focused_rect[0]' "selection slides with its workspace" ||
     fail G-SCROLL-SWIPE "the PaperWM selection stayed behind the sliding workspace: $(jq -c '{selection_rect, focused_rect}' "$CSTATE")"
+cstate "(.focus_marks | map(.window) | sort) == ([$marks_upper, $full_column] | sort) and (.focus_marks | map(.rect[1]) | max - min) > 100" "both workspaces marked half way" ||
+    fail G-SCROLL-SWIPE "half way, the two workspaces' focus marks are not both drawn: $(jq -c .focus_marks "$CSTATE")"
 strip_swipe update 0 -90 41020
 strip_swipe end 0 0 41600
 cstate ".active_workspace != $swipe_ws and .session_mode == \"scroll\" and (.overview_open | not)" "three fingers up" ||
@@ -2947,6 +2960,21 @@ strip_swipe update 0 240 42010
 strip_swipe end 0 0 42600
 cstate ".active_workspace == $swipe_ws and (.overview_open | not)" "three fingers down" ||
     fail G-SCROLL-SWIPE "a three-finger down swipe did not return to the workspace"
+# Bring the column below back to its place.
+xdotool key ctrl+alt+Right
+cstate ".focused == $full_column and .active_workspace != $swipe_ws and .workspace_slide.in_flight == null" "on the moved column" ||
+    fail G-SCROLL-SWIPE "the moved column's workspace was not reached"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $full_column and .active_workspace == $swipe_ws" "moved column back" ||
+    fail G-SCROLL-SWIPE "Super+Ctrl+Page_Up did not bring the column back"
+xdotool key super+ctrl+Home
+cstate ".focused == $full_column and ${COLUMN_ORDER}[0] == $full_column" "returned column first" ||
+    fail G-SCROLL-SWIPE "the returned column did not move to the first place"
+restore_columns "$marks_order" ||
+    fail G-SCROLL-SWIPE "the columns did not return to $marks_order (now $(column_order))"
+for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
+full_column_from_end ||
+    fail G-SCROLL-SWIPE "focus did not return to column $full_column"
 # Four fingers keep GNOME's overview gesture.
 printf '{"phase":"begin","fingers":4,"time":43000,"sequence":%s}\n' "$((strip_swipe_sequence + 1))" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
 strip_swipe_sequence=$((strip_swipe_sequence + 1))
@@ -2958,12 +2986,17 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
     fail G-SCROLL-SWIPE "a four-finger up swipe did not open the overview in scroll mode"
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
-pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically, 300 units each, the selection sliding with its workspace; four fingers open the overview"
+pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically, 300 units each, the selection sliding with its workspace and the other workspace's focus mark sliding in beside it; four fingers open the overview"
 # Vertical workspace swipe release on workspace-switch-animation (#3540):
 # with 'spring', the release runs on the spring at the finger velocity
 # rather than GNOME's 100-400 ms ease; 'easing' keeps GNOME's release.
 cstate ".focused == $full_column and .workspace_slide.in_flight == null" "ready for vertical swipe spring check" ||
     fail G-SCROLL-SWIPE-SPRING "session did not settle before checking vertical swipe spring"
+# The default is a spring too: pass through 'off' so the wait below sees the
+# stiffness-500 value and not the default.
+tuna_gsettings_set org.tuna.shell.strip workspace-switch-animation 'off'
+cstate '.workspace_slide.switch_animation == "off"' "compositor applied off switch animation" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation off"
 tuna_gsettings_set org.tuna.shell.strip workspace-switch-animation 'spring damping-ratio=1.0 stiffness=500 epsilon=0.0001'
 cstate '.workspace_slide.switch_animation == "spring"' "compositor applied spring switch animation" 10 ||
     fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation spring"
@@ -2976,9 +3009,9 @@ cstate ".active_workspace != $swipe_ws and .workspace_slide.in_flight == null an
     fail G-SCROLL-SWIPE-SPRING "the vertical swipe did not settle under spring: $(jq -c '.workspace_slide' "$CSTATE")"
 jq -e ".workspace_slide.history[-1] | .gesture and .motion == \"slide\" and .to != $swipe_ws and .velocity == 12 and .duration_ms == 516" "$CSTATE" >/dev/null ||
     fail G-SCROLL-SWIPE-SPRING "vertical swipe under spring did not release with spring settle time 516 ms (got $(jq -c '.workspace_slide.history[-1]' "$CSTATE"))"
-tuna_gsettings_reset org.tuna.shell.strip workspace-switch-animation
-cstate '.workspace_slide.switch_animation == "easing"' "compositor restored easing switch animation" 10 ||
-    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation reset"
+tuna_gsettings_set org.tuna.shell.strip workspace-switch-animation 'easing'
+cstate '.workspace_slide.switch_animation == "easing"' "compositor applied easing switch animation" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation easing"
 easing_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
 strip_swipe begin 0 0 43800
 strip_swipe update 0 150 43810
@@ -2988,7 +3021,10 @@ cstate ".active_workspace == $swipe_ws and .workspace_slide.in_flight == null an
     fail G-SCROLL-SWIPE-SPRING "the vertical swipe did not settle back under easing: $(jq -c '.workspace_slide' "$CSTATE")"
 jq -e ".workspace_slide.history[-1] | .gesture and .motion == \"slide\" and .to == $swipe_ws and .velocity == -12 and .duration_ms == 100" "$CSTATE" >/dev/null ||
     fail G-SCROLL-SWIPE-SPRING "vertical swipe under easing did not keep GNOME's 100 ms release (got $(jq -c '.workspace_slide.history[-1]' "$CSTATE"))"
-pass G-SCROLL-SWIPE-SPRING "vertical three-finger swipe releases on the workspace-switch-animation spring from finger velocity (516 ms at stiffness 500) and keeps GNOME's 100 ms release under easing"
+tuna_gsettings_reset org.tuna.shell.strip workspace-switch-animation
+cstate '.workspace_slide.switch_animation == "spring"' "the default switch animation is a spring" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "workspace-switch-animation does not default to a spring"
+pass G-SCROLL-SWIPE-SPRING "vertical three-finger swipe releases on the workspace-switch-animation spring from finger velocity (516 ms at stiffness 500), keeps GNOME's 100 ms release under easing, and the key defaults to a spring"
 # strip-swipe-fingers (#2028): the sideways swipe that scrolls the strip.
 # With any other count, or 'disabled', the swipe moves nothing: workspaces
 # are stacked vertically in scroll mode, so no sideways swipe slides them.
@@ -6708,10 +6744,22 @@ pass G-SCREENSHOT-UI "Print opens GNOME's screenshot UI; Screen and Capture save
 xdotool key Super_L
 cstate '.overview_open' "overview for the system actions search" ||
     fail G-SYSTEM-ACTIONS-SEARCH "the overview did not open"
+# A query nothing answers, app, action or provider, says so; clearing it
+# takes the message away.
+xdotool type --delay 40 "zzzz"
+a11y_until "$ARTIFACTS/a11y-no-results.json" 'any(.[]; .showing and .name == "No results.")' ||
+    fail G-SEARCH-NO-RESULTS "a query that finds nothing did not say No results."
+scrot -o "$ARTIFACTS/24p-search-no-results.png" >/dev/null
+xdotool key ctrl+a BackSpace
+a11y_until "$ARTIFACTS/a11y-no-results-cleared.json" 'all(.[]; (.showing and .name == "No results.") | not)' ||
+    fail G-SEARCH-NO-RESULTS "clearing the query left No results. on screen"
 xdotool type --delay 40 "screenshot"
 a11y_until "$ARTIFACTS/a11y-system-actions.json" 'any(.[]; .showing and .name == "Take a Screenshot")' ||
     fail G-SYSTEM-ACTIONS-SEARCH "typing screenshot in the overview did not list Take a Screenshot"
 scrot -o "$ARTIFACTS/24p-system-actions-search.png" >/dev/null
+showing "$ARTIFACTS/a11y-system-actions.json" "No results." &&
+    fail G-SEARCH-NO-RESULTS "No results. shows beside a result"
+pass G-SEARCH-NO-RESULTS "a query that finds nothing says No results.; a result or a cleared query takes it away"
 xdotool key Return
 cstate 'any(.layers[]; .namespace == "tuna-screenshot-ui") and (.overview_open | not)' "the screenshot UI from the search" 15 ||
     fail G-SYSTEM-ACTIONS-SEARCH "Return on Take a Screenshot did not close the overview and open the screenshot UI"
@@ -6777,7 +6825,57 @@ cp "$newest" "$ARTIFACTS/screenshot-ui-window.png"
 dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$newest")"
 [ "$dims" = "$want" ] ||
     fail G-SCREENSHOT-UI-WINDOW "the Window capture is $dims, the $target window is $want"
-pass G-SCREENSHOT-UI-WINDOW "Window shows GNOME's window selector ($focused_title chosen); choosing $target and Capture saves it alone ($dims)"
+sleep 1
+# With no window in the selector focused, none is chosen, as in GNOME. The
+# focused window hidden from screen sharing keeps focus and leaves the
+# selector, so what is listed is all unfocused.
+tuna_gsettings_set org.tuna.shell.privacy capture-exclusion true
+cstate '.multitasking.capture_exclusion' "capture exclusion on" ||
+    fail G-SCREENSHOT-UI-WINDOW "capture-exclusion never reached the compositor"
+hidden_id="$(jq -r '.focused' "$CSTATE")"
+xdotool key alt+space
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-win-hide.json" 20 \
+    --press "Hide from Screen Sharing" ||
+    fail G-SCREENSHOT-UI-WINDOW "the window menu has no Hide from Screen Sharing"
+cstate ".capture_excluded == [$hidden_id] and .focused == $hidden_id" "the focused window hidden" ||
+    fail G-SCREENSHOT-UI-WINDOW "the focused window was not hidden from screen sharing"
+sleep 1
+# none_checked TREE: the selector lists windows and none is checked.
+none_checked() {
+    jq -e '[.[] | select(.showing and (.name | IN("Alpha", "Beta", "Gamma")))]
+        | length > 0 and all(.[]; .checked | not)' "$1" >/dev/null
+}
+shots_before="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' | wc -l)"
+# The UI reopens in Window mode, where it was left.
+xdotool key Print
+a11y_until "$ARTIFACTS/a11y-shot-win-none.json" 'any(.[]; .name == "Capture" and .showing)' 20 ||
+    fail G-SCREENSHOT-UI-WINDOW "Print did not reopen the screenshot UI"
+none_checked "$ARTIFACTS/a11y-shot-win-none.json" ||
+    fail G-SCREENSHOT-UI-WINDOW "with no window focused, a window starts chosen"
+xdotool key Return
+cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "Capture with no window chosen closed the UI" 5 ||
+    fail G-SCREENSHOT-UI-WINDOW "Capture with no window chosen left the screenshot UI open"
+sleep 2
+[ "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' | wc -l)" -eq "$shots_before" ] ||
+    fail G-SCREENSHOT-UI-WINDOW "Capture with no window chosen saved a picture"
+xdotool key Print
+a11y_until "$ARTIFACTS/a11y-shot-win-arrow-open.json" 'any(.[]; .name == "Capture" and .showing)' 20 ||
+    fail G-SCREENSHOT-UI-WINDOW "Print did not reopen the screenshot UI for the arrow"
+none_checked "$ARTIFACTS/a11y-shot-win-arrow-open.json" ||
+    fail G-SCREENSHOT-UI-WINDOW "with no window focused, a window starts chosen on reopening"
+xdotool key Right
+a11y_until "$ARTIFACTS/a11y-shot-win-arrow.json" \
+    '[.[] | select(.showing and .checked and (.name | IN("Alpha", "Beta", "Gamma")))] | length == 1' ||
+    fail G-SCREENSHOT-UI-WINDOW "an arrow chose no window"
+xdotool key Escape
+cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI closed after the arrow" 5 ||
+    fail G-SCREENSHOT-UI-WINDOW "Escape did not close the screenshot UI"
+# Turning the key off clears the mark.
+tuna_gsettings_reset org.tuna.shell.privacy capture-exclusion
+cstate '.capture_excluded == [] and (.multitasking.capture_exclusion | not)' "capture exclusion off" ||
+    fail G-SCREENSHOT-UI-WINDOW "the window stayed hidden from screen sharing"
+pass G-SCREENSHOT-UI-WINDOW "Window shows GNOME's window selector ($focused_title chosen); choosing $target and Capture saves it alone ($dims); with none focused none is chosen, Capture saves nothing and an arrow chooses one"
 sleep 1
 
 # cast_differing A B: how many of two raw gray pictures' pixels differ by more

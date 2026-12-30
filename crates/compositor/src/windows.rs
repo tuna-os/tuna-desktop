@@ -173,6 +173,9 @@ struct ManagedWindow {
     /// geometry, else its buffer): a change to a size the compositor did
     /// not configure is the client resizing itself.
     client_size: Option<Size<i32, Logical>>,
+    /// The strip size this client was already told a second time, after
+    /// drawing another one.
+    strip_reasserted: Option<Size<i32, Logical>>,
     /// The floating rectangle stashed in `restore` was never placed at a
     /// size of the client's own: the window became a scroll-mode column, or
     /// maximized or fullscreen in the floating layer above the strip,
@@ -1355,6 +1358,20 @@ struct FocusedColumn {
     family: Vec<u64>,
 }
 
+/// A scroll-mode focus mark drawn this frame
+/// ([`WindowManager::focus_marks`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrawnMark {
+    pub workspace: u32,
+    pub window: u64,
+    /// The window's rectangle as drawn (logical); the mark goes around it.
+    pub rect: Rectangle<i32, Logical>,
+    /// Below 1 only while a fade-only workspace switch crossfades.
+    pub alpha: f32,
+    /// Whether this is the focused workspace's mark.
+    pub focused: bool,
+}
+
 pub struct WindowManager {
     /// Active interactive move/resize, if any (#58).
     grab: Option<PointerGrab>,
@@ -1622,6 +1639,8 @@ pub struct WindowManager {
     /// The PaperWM-style selection, in strip coordinates (the columns'
     /// own, before the view's offset).
     selection: Option<crate::animation::FocusMark>,
+    /// The active workspace `selection` was last aimed on.
+    selection_workspace: u32,
     /// Layouts chosen from the keyboard, for the runtime to write back to
     /// `org.tuna.shell.wm layout-mode` so the choice persists.
     mode_writes: Vec<LayoutMode>,
@@ -2350,6 +2369,7 @@ impl WindowManager {
             taken: Vec::new(),
             high_contrast: false,
             selection: None,
+            selection_workspace: 0,
             mode_writes: Vec::new(),
             position_writes: Vec::new(),
             centering_writes: Vec::new(),
@@ -3895,7 +3915,7 @@ impl WindowManager {
         if self.mode == SessionMode::Scroll {
             self.animation_settings
         } else {
-            Default::default()
+            crate::animation_settings::AnimationSettings::gnome()
         }
     }
 
@@ -4453,6 +4473,7 @@ impl WindowManager {
         self.place_committed(state);
         self.adopt_client_sizes();
         self.adopt_strip_widths(state);
+        self.reassert_strip_sizes();
         self.refresh_mosaic(state);
         self.sync_scroll_dialogs(state);
         self.refresh_strip_hints(state);
@@ -4741,6 +4762,7 @@ impl WindowManager {
                 resize_click: None,
                 unplaced,
                 client_size: None,
+                strip_reasserted: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
                 float_drop: None,
@@ -5333,6 +5355,39 @@ impl WindowManager {
         }
     }
 
+    /// Tell a strip client its size once more when it has acknowledged
+    /// it and drawn another. Ghostty applies its `window-width` and
+    /// `window-height` after the first configure; configured only on
+    /// change (#1494), the column kept that size, stretched to the
+    /// column's width. Once per size, so a client that cannot draw the
+    /// size (a minimum, a cell grid) is not told it forever.
+    fn reassert_strip_sizes(&mut self) {
+        // A resize drag configures on its own, ahead of the client.
+        if matches!(self.grab, Some(PointerGrab::StripResize { .. })) {
+            return;
+        }
+        for window in self.windows.values_mut() {
+            let WindowSurface::Wayland(toplevel) = window.surface.underlying_surface() else {
+                continue;
+            };
+            if window.layout != WindowLayout::Strip
+                || toplevel.current_state().size
+                    != toplevel.with_pending_state(|pending| pending.size)
+            {
+                continue;
+            }
+            let Some(committed) = committed_size(toplevel.wl_surface()) else {
+                continue;
+            };
+            let size = window.geometry.size;
+            if committed == size || window.strip_reasserted == Some(size) {
+                continue;
+            }
+            window.strip_reasserted = Some(size);
+            toplevel.send_configure();
+        }
+    }
+
     /// Place windows whose first commit has arrived at the size the
     /// client chose: GNOME's automatic placement (centred, or cascaded
     /// from the last window), dialogs centred over their parent. A
@@ -5827,6 +5882,7 @@ impl WindowManager {
                 resize_click: None,
                 unplaced: false,
                 client_size: None,
+                strip_reasserted: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
                 float_drop: None,
@@ -14446,10 +14502,15 @@ impl WindowManager {
 
     /// Aim the selection at the focused column, before this frame moves
     /// either: it appears there at once, and goes to a newly focused window
-    /// with the columns' own animations.
+    /// with the columns' own animations. On another workspace it appears
+    /// there at once too: each workspace has its own mark.
     fn aim_selection(&mut self) {
         let target = self.selection_target();
         let settings = self.animation_settings;
+        let workspace = self.model.active_workspace();
+        if std::mem::replace(&mut self.selection_workspace, workspace) != workspace {
+            self.selection = None;
+        }
         match (&mut self.selection, target) {
             (Some(mark), Some((id, column))) => mark.retarget(id, &column, &settings),
             (selection, target) => {
@@ -14489,6 +14550,94 @@ impl WindowManager {
         rect.loc.x = self.strip_drawn_x(target, rect.loc.x);
         rect.loc += slide;
         Some(rect)
+    }
+
+    /// The focus marks drawn this frame: the focused workspace's, and
+    /// while a workspace slide runs, one for each other workspace in view,
+    /// as niri rings every workspace. It marks what arriving there would
+    /// mark, so nothing pops when the slide ends: the window the switch
+    /// focuses, which `paperwm` marks only if it is a column. Each mark
+    /// is shifted and faded with its workspace.
+    pub fn focus_marks(&self) -> Vec<DrawnMark> {
+        if self.mode != SessionMode::Scroll
+            || self.overview_open
+            || self.focus_indicator == FocusIndicator::None
+        {
+            return Vec::new();
+        }
+        let sliding = self.workspace_slide.running();
+        // `None` while `id`'s workspace is out of view.
+        let shown = |id: u64| {
+            let workspace = self.model.window(id)?.workspace;
+            if !sliding || self.on_all_workspaces(id) {
+                return Some((workspace, Point::default(), 1.0));
+            }
+            let slide = self.frame_slide_placement(id, workspace)?;
+            Some((workspace, (slide.dx, slide.dy).into(), slide.alpha))
+        };
+        let mut marks = Vec::new();
+        if let Some(window) = self.strip_selected() {
+            // The selection's rectangle has the slide in it already.
+            let rect = match self.focus_indicator {
+                FocusIndicator::PaperWm => self.selection_rect(),
+                _ => self
+                    .render_geometry(window)
+                    .map(|r| Rectangle::new(r.loc + self.slide_offset(window), r.size)),
+            };
+            if let Some(((workspace, _, alpha), rect)) = shown(window).zip(rect) {
+                marks.push(DrawnMark {
+                    workspace,
+                    window,
+                    rect,
+                    alpha,
+                    focused: true,
+                });
+            }
+        }
+        if !sliding {
+            return marks;
+        }
+        let active = self.model.active_workspace();
+        let hidden = self.hidden_by_minimize();
+        for &workspace in self.model.workspaces() {
+            if workspace == active {
+                continue;
+            }
+            let Some(window) = self
+                .topmost_on(workspace, &hidden)
+                // A modal dialog takes its parent's focus.
+                .map(|id| self.modal_target(id))
+                .filter(|&id| {
+                    // A window on every workspace has its one mark.
+                    !self.on_all_workspaces(id)
+                        && self.strip_key_on(id, workspace) == self.strip_key(workspace)
+                        && (self.focus_indicator != FocusIndicator::PaperWm
+                            || self.window_layout(id) == Some(WindowLayout::Strip))
+                })
+            else {
+                continue;
+            };
+            if let Some(((_, offset, alpha), r)) = shown(window).zip(self.render_geometry(window)) {
+                marks.push(DrawnMark {
+                    workspace,
+                    window,
+                    rect: Rectangle::new(r.loc + offset, r.size),
+                    alpha,
+                    focused: false,
+                });
+            }
+        }
+        marks
+    }
+
+    /// The colour of the ring on `window`, on a workspace that is not
+    /// focused, and the gradient that replaces it, if one is set.
+    pub fn unfocused_ring_look(&self, window: u64) -> ([f32; 3], Option<Gradient>) {
+        let urgent = self.is_urgent(window) || self.demands_attention(window);
+        (
+            self.focus_ring.color(false, urgent),
+            self.focus_ring.gradient(false, urgent),
+        )
     }
 
     /// Jump the active strip's drawn view onto its target (no animation).
@@ -17600,7 +17749,24 @@ impl WindowManager {
     /// never restacks the strip, so scroll mode takes the window focused
     /// last instead.
     fn focus_topmost(&mut self, state: &mut State, workspace: u32) {
-        let hidden = self.hidden_by_minimize();
+        let topmost = self.topmost_on(workspace, &self.hidden_by_minimize());
+        // In the overview a workspace switch moves the activated look
+        // and the window restored on close; the keys stay with the
+        // overview.
+        if self.overview_held.is_some() {
+            self.focus_parked(topmost);
+            if let Some(id) = topmost {
+                self.focus_output_of(id);
+            }
+            self.sync_focused_output(state);
+            return;
+        }
+        self.apply_focus(state, topmost);
+    }
+
+    /// The window [`Self::focus_topmost`] picks on `workspace`, passing
+    /// over the `hidden` ones.
+    fn topmost_on(&self, workspace: u32, hidden: &HashSet<u64>) -> Option<u64> {
         let on_ws = |id: &u64| {
             (self
                 .model
@@ -17610,8 +17776,7 @@ impl WindowManager {
                 && self.windows.contains_key(id)
                 && !hidden.contains(id)
         };
-        let topmost = self
-            .strip_preview
+        self.strip_preview
             .iter()
             .copied()
             .find(on_ws)
@@ -17627,19 +17792,7 @@ impl WindowManager {
                     .copied()
                     .find(|id| on_ws(id) && !self.is_launcher(*id))
             })
-            .or_else(|| self.stacking.iter().rev().copied().find(on_ws));
-        // In the overview a workspace switch moves the activated look
-        // and the window restored on close; the keys stay with the
-        // overview.
-        if self.overview_held.is_some() {
-            self.focus_parked(topmost);
-            if let Some(id) = topmost {
-                self.focus_output_of(id);
-            }
-            self.sync_focused_output(state);
-            return;
-        }
-        self.apply_focus(state, topmost);
+            .or_else(|| self.stacking.iter().rev().copied().find(on_ws))
     }
 
     /// Geometry of one window, for frame production and tests.

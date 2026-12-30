@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# The consent question of the Accounts portal, in the shell's dialog, in a headless session.
+#
+# Usage: runa/consent BIN_DIR RUNA_BINARY [SHOTS_DIR]
+#
+# BIN_DIR has tuna-compositor and tuna-portal-accounts. The portal asks only a shell that is where
+# it looks for one and belongs to root, so this needs root or sudo, and a bus that reports
+# ProcessFD (dbus-daemon 1.15.8). The app that asks runs under bubblewrap with a .flatpak-info.
+# With SHOTS_DIR it keeps a picture of the dialog, light and dark.
+set -euo pipefail
+[ $# = 2 ] || [ $# = 3 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+shots=${3:+$(mkdir -p "$3" && realpath "$3")}
+dir=$(mktemp -d)
+chmod 755 "$dir"
+mkdir "$dir/bin" "$dir/attest"
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+install_root() {
+    set -- install -o root -g root -m 755 "$(readlink -f "$1")" "$2"
+    [ "$(id -u)" = 0 ] || set -- sudo -n "$@"
+    "$@"
+}
+# The session runs Runa under the GTK shell's name; the portal finds the same file beside itself.
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+install_root "$2" "$dir/bin/tuna-shell-gtk"
+install_root "$1/tuna-portal-accounts" "$dir/attest/tuna-portal-accounts"
+install_root "$(command -v "$python")" "$dir/attest/tuna-compositor"
+ln -s "$dir/bin/tuna-shell-gtk" "$dir/attest/tuna-shell-gtk"
+
+name=runa-consent-$$
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+trap 'agent stop >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; cat "$dir"/*.log >&2; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 75); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
+shows() { has "$1" agent snapshot; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
+
+agent start --bin-dir "$dir/bin" >/dev/null
+agent run sh -c 'mkdir -p "$XDG_DATA_HOME/applications"
+    printf "[Desktop Entry]\nName=Letters\nType=Application\nExec=/bin/true\nIcon=accessories-text-editor\n" \
+        >"$XDG_DATA_HOME/applications/org.tunaos.letters.desktop"'
+agent run /usr/libexec/xdg-permission-store >"$dir/store.log" 2>&1 &
+agent run "$dir/attest/tuna-compositor" "$root/scripts/lib/tuna-consent-stubs.py" \
+    "$dir/stubs.txt" >"$dir/stubs.log" 2>&1 &
+check "the stand-ins are there" grep -q ready "$dir/stubs.txt"
+agent run "$dir/attest/tuna-portal-accounts" >"$dir/portal.log" 2>&1 &
+owned() { has true agent run gdbus call --session --dest org.freedesktop.DBus \
+    --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner "$1"; }
+check "the portal is there" owned org.tunaos.portal.Accounts
+check "the shell offers its dialog" owned org.tuna.Shell.Access
+
+# Allow and Deny count once the question has been there for a second.
+seen() { sleep 1.5; }
+
+# ask APP: a sandboxed app asks for the identity; its outcome is in APP.log.
+ask() {
+    : >"$dir/$1.log"
+    printf '[Application]\nname=%s\n' "$1" >"$dir/$1.info"
+    local binds=() entry
+    for entry in /*; do
+        case $entry in /proc | /dev | /lost+found) ;; *)
+            [ ! -d "$entry" ] || [ -L "$entry" ] || binds+=(--dev-bind "$entry" "$entry") ;;
+        esac
+    done
+    for entry in /bin /sbin /lib /lib64; do
+        [ ! -L "$entry" ] || binds+=(--symlink "$(readlink "$entry")" "$entry")
+    done
+    agent run bwrap --die-with-parent --tmpfs / "${binds[@]}" --proc /proc --dev-bind /dev /dev \
+        --ro-bind "$dir/$1.info" /.flatpak-info \
+        "$python" "$root/scripts/tuna-accounts-portal-proof" --client GetIdentity '[]' \
+        >"$dir/$1.log" 2>&1 &
+}
+allowed() { grep -q ada-public-key "$dir/$1.log"; }
+refused() { grep -q AccessDenied "$dir/$1.log"; }
+title='Allow Letters to access your account?'
+app=org.tunaos.letters
+
+# Anyone but the portal is turned away.
+direct=$(agent run gdbus call --session --dest org.tuna.Shell.Access \
+    --object-path /org/freedesktop/portal/desktop \
+    --method org.freedesktop.impl.portal.Access.AccessDialog \
+    /org/freedesktop/portal/desktop/request/x/1 a.b "" "Fake question" "" "" "{}" 2>&1 || true)
+[[ $direct == *AccessDenied* ]] || fail "another program can't ask: $direct"
+hides "Fake question" || fail "another program's question doesn't show"
+echo "ok: another program can't ask"
+
+ask "$app"
+check "the portal asks in the shell" shows "$title"
+check "with the app's id" shows "$app"
+if [ -n "$shots" ]; then
+    for scheme in prefer-dark prefer-light; do
+        agent run gsettings set org.gnome.desktop.interface color-scheme "$scheme"
+        sleep 2
+        agent screenshot "$shots/consent-${scheme#prefer-}.png" >/dev/null
+    done
+fi
+agent key Escape >/dev/null
+check "Escape refuses" refused "$app"
+check "and closes it" hides "$title"
+ask "$app"
+check "but not again at once" refused "$app"
+hides "$title" || fail "an escaped app is quiet for a while"
+sleep 10
+ask "$app"
+check "without remembering it" shows "$title"
+agent key Return >/dev/null
+sleep 0.5
+shows "$title" || fail "an Enter as it appears decides nothing"
+echo "ok: an Enter as it appears decides nothing"
+seen
+agent key Return >/dev/null
+check "Enter is Deny" refused "$app"
+ask "$app"
+check "which is remembered" refused "$app"
+hides "$title" || fail "a refused app isn't asked again"
+
+other=org.example.Other
+ask "$other"
+check "an app that isn't installed goes by its id" shows "Allow $other to access your account?"
+seen
+agent click button:Allow >/dev/null
+check "Allow gives the identity" allowed "$other"
+! grep -q AccessDialog "$dir/stubs.txt" || fail "the GTK dialog was never asked"
+echo "ok: the GTK dialog was never asked"

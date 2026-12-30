@@ -53,6 +53,12 @@ impl NotifyUi {
         self.post_with_actions(app, icon, title, body, &[], Urgency::Normal, None);
     }
 
+    /// Drop a confirmation of ours with its banner.
+    pub fn transient(&self, id: u64) {
+        self.center().set_transient(id);
+        (self.changed)();
+    }
+
     /// `actions`: `(key, label)`. The one called `default` is for a click on all of it.
     #[allow(clippy::too_many_arguments)]
     pub fn post_with_actions(
@@ -128,6 +134,13 @@ impl NotifyUi {
         let of = all.entry(id).or_default();
         of.retain(|(key, _)| key != action);
         of.push((action.to_owned(), does));
+    }
+
+    /// Whether choosing `action` of this one would still do something.
+    pub fn runs(&self, id: u64, action: &str) -> bool {
+        let all = self.does.borrow();
+        let of = all.get(&id);
+        of.is_some_and(|of| of.iter().any(|(key, _)| key == action))
     }
 
     pub fn drop_notification_actions(&self, id: u64) {

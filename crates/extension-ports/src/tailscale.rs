@@ -1,8 +1,7 @@
 //! Tailscale in Quick Settings (docs/extension-ports.md, "Tailscale").
 //!
 //! Replaces the GNOME Shell extension `tailscale-gnome-qs@tailscale-qs.github.io`
-//! (GPL-3.0) with Ohio's `tailscale-setup.patch` semantics: the LocalAPI
-//! is polled every 5 s instead of watched, a user who is not the
+//! (GPL-3.0) with Ohio's `tailscale-setup.patch` semantics: a user who is not the
 //! daemon's operator (or a daemon that needs login or approval) is sent
 //! to "Set up Tailscale" rather than shown a failing switch, and the
 //! state names follow that patch. The behaviour is reimplemented here;
@@ -21,7 +20,9 @@
 //!
 //! The pure part ([`view`], [`toggle_action`], [`menu_action`]) turns
 //! LocalAPI JSON into the toggle, the top-bar icons and PATCH bodies;
-//! [`run`] is the polling loop over a [`LocalApi`].
+//! [`run`] is the loop over a [`LocalApi`]. It polls when the daemon's
+//! IPN bus reports a change ([`watch`]), after an action, and every
+//! [`POLL`] as a safety net.
 //!
 //! Tailnet files ([`files`]): while Tailscale runs, a "Tailnet" location
 //! in Nautilus (Taildrive) and a menu row that shares the Public folder.
@@ -43,15 +44,24 @@ use tuna_extension::sdk::{Extension, Sender};
 use tuna_extension::Capability;
 
 use crate::http;
+use crate::taildrop::Wake;
 
 pub mod files;
+pub mod watch;
 use files::{PublicRow, CAP_DRIVE_ACCESS, CAP_DRIVE_SHARE};
 
 pub const ID: &str = "org.tuna.extensions.Tailscale";
 pub const SOCKET: &str = "/run/tailscale/tailscaled.sock";
 /// Ohio's setup app: authorizes the user as operator, then logs in.
 pub const SETUP_APP: &str = "org.projectbluefin.dakota.TailscaleSetup.desktop";
-pub const POLL: Duration = Duration::from_secs(5);
+/// The safety poll; changes come from the bus.
+pub const POLL: Duration = Duration::from_secs(60);
+/// How long a burst of bus notifications is gathered before one poll.
+const SETTLE: Duration = Duration::from_millis(200);
+/// The least time between two polls the bus asked for.
+const MIN_GAP: Duration = Duration::from_secs(1);
+/// The same for news of peers alone, which a busy tailnet sends all day.
+const PEER_GAP: Duration = Duration::from_secs(5);
 const KEY: &str = "toggle";
 /// Upstream's `icons/tailscale-symbolic.svg`, installed in the
 /// extensions' icon theme (`share/tuna/extensions/icons`).
@@ -935,11 +945,16 @@ impl Desktop {
 enum Job {
     /// Carry out this action, then poll at once.
     Act(Action),
+    /// The bus has news: poll soon.
+    Changed(watch::News),
+    /// The loop ended.
+    Stop,
 }
 
 /// What the daemon thread found.
 enum Found {
-    Polled(Poll, Value),
+    /// A poll, the Taildrive shares, and whether it answers an action.
+    Polled(Poll, Value, bool),
     /// An action failed: tell the user.
     Failed(String),
 }
@@ -953,10 +968,10 @@ enum Message {
 
 /// The extension's loop: publish the toggle and the top-bar icons when
 /// they change and act on input. Everything that talks to tailscaled
-/// (the poll every [`POLL`], PATCHes, shares, opening folders) runs on a
-/// thread of its own, so a slow or wedged daemon never holds up the
-/// shell's heartbeat (a missed ping counts as a hang, and three in a
-/// minute turn the extension off). Whatever way the loop ends, the
+/// (polls, PATCHes, shares, opening folders, and the IPN bus) runs on
+/// threads of their own, so a slow or wedged daemon never holds up the
+/// shell's heartbeat (a missed ping counts as a hang, and repeated hangs
+/// turn the extension off). Whatever way the loop ends, the
 /// bookmark goes.
 pub fn run(ext: Extension, api: &LocalApi, user: &str, desktop: &Desktop) -> io::Result<()> {
     use std::sync::{mpsc, Arc, Mutex};
@@ -968,20 +983,33 @@ pub fn run(ext: Extension, api: &LocalApi, user: &str, desktop: &Desktop) -> io:
         std::thread::spawn(move || daemon_thread(&api, &desktop, &job_rx, &found_tx));
     }
     // Taildrop's inbox is emptied on its own thread ([`crate::taildrop`]),
-    // which keeps the last batch's paths for its notice's button; dropping
-    // `_stop` when the loop ends stops it.
+    // which keeps the last batch's paths for its notice's button.
     let received: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
-    let (_stop, stopped) = mpsc::channel::<()>();
+    let mut inbox = None;
     if ext.granted(Capability::SendNotification) {
+        let (wake, woken) = mpsc::channel();
+        inbox = Some(wake);
         let sender = ext.sender();
         let last = received.clone();
-        crate::taildrop::watch(api.socket.clone(), POLL, stopped, move |names, dir| {
+        crate::taildrop::watch(api.socket.clone(), POLL, woken, move |names, dir| {
             if let Ok(mut last) = last.lock() {
                 *last = names.iter().map(|n| dir.join(n)).collect();
             }
             if let Some(notice) = received_notice(names) {
                 let _ = sender.send(&notice);
             }
+        });
+    }
+    {
+        let (socket, jobs, inbox) = (api.socket.clone(), jobs.clone(), inbox.clone());
+        std::thread::spawn(move || {
+            watch::watch(&socket, |news| {
+                // Waiting files are never news of peers alone.
+                if let (watch::News::Now, Some(inbox)) = (news, &inbox) {
+                    let _ = inbox.send(Wake::Check);
+                }
+                jobs.send(Job::Changed(news)).is_ok()
+            })
         });
     }
     let sender = ext.sender();
@@ -992,16 +1020,19 @@ pub fn run(ext: Extension, api: &LocalApi, user: &str, desktop: &Desktop) -> io:
     let result = run_loop(
         &sender, indicators, user, desktop, &jobs, &messages, &received,
     );
-    // Dropping the job sender ends the daemon thread after its call.
-    drop(jobs);
+    // Both threads end after their current call.
+    let _ = jobs.send(Job::Stop);
+    if let Some(inbox) = &inbox {
+        let _ = inbox.send(Wake::Stop);
+    }
     if let Err(e) = desktop.bookmarks.set(None) {
         eprintln!("tuna-ext-tailscale: removing the Tailnet bookmark: {e}");
     }
     result
 }
 
-/// Poll every [`POLL`] and carry out jobs, reporting to the loop; ends
-/// when the loop goes.
+/// Poll when asked (and every [`POLL`]) and carry out jobs, reporting to
+/// the loop; ends when the loop goes.
 fn daemon_thread(
     api: &LocalApi,
     desktop: &Desktop,
@@ -1010,6 +1041,8 @@ fn daemon_thread(
 ) {
     use std::sync::mpsc::RecvTimeoutError;
     let mut next = Instant::now();
+    let mut last = next;
+    let mut acted = false;
     loop {
         if Instant::now() >= next {
             let poll = api.poll();
@@ -1018,12 +1051,17 @@ fn daemon_thread(
                 _ => Value::Null,
             };
             if found
-                .send(Message::Found(Found::Polled(poll, shares)))
+                .send(Message::Found(Found::Polled(
+                    poll,
+                    shares,
+                    std::mem::take(&mut acted),
+                )))
                 .is_err()
             {
                 return;
             }
-            next = Instant::now() + POLL;
+            last = Instant::now();
+            next = last + POLL;
         }
         match jobs.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(Job::Act(action)) => {
@@ -1051,7 +1089,17 @@ fn daemon_thread(
                 // Re-poll now: the shell flipped the switch optimistically
                 // and must see the daemon's real state.
                 next = Instant::now();
+                acted = true;
             }
+            // Only ever sooner, so a steady stream cannot put it off.
+            Ok(Job::Changed(news)) => {
+                let gap = match news {
+                    watch::News::Now => MIN_GAP,
+                    watch::News::Peers => PEER_GAP,
+                };
+                next = next.min((Instant::now() + SETTLE).max(last + gap));
+            }
+            Ok(Job::Stop) => return,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -1071,7 +1119,6 @@ fn run_loop(
     // `Some(None)` would be "known to be absent"; start unknown, so a
     // bookmark a crashed run left behind is cleaned on the first poll.
     let mut bookmarked: Option<Option<String>> = None;
-    let mut force = false;
     loop {
         // Blocks: nothing to do until the daemon or the shell says so.
         let event = match messages.recv() {
@@ -1089,14 +1136,15 @@ fn run_loop(
                 })?;
                 continue;
             }
-            Ok(Message::Found(Found::Polled(poll, shares))) => {
+            Ok(Message::Found(Found::Polled(poll, shares, acted))) => {
                 let input = FilesInput {
                     public_dir: desktop.public_dir.clone(),
                     shares,
                 };
                 let view = view_with(&poll, user, &input);
                 match (&view, &shown) {
-                    (Some(v), Some(old)) if v.request == old.request && !force => {}
+                    // After an action, re-send even an unchanged view.
+                    (Some(v), Some(old)) if v.request == old.request && !acted => {}
                     (Some(v), _) => ext.send(&v.request)?,
                     (None, Some(_)) => ext.send(&Request::Remove { key: KEY.into() })?,
                     (None, None) => {}
@@ -1111,7 +1159,6 @@ fn run_loop(
                     }
                 }
                 shown = view;
-                force = false;
                 continue;
             }
             Err(_) => return Err(io::Error::other("the event threads stopped")),
@@ -1136,15 +1183,16 @@ fn run_loop(
         };
         match action {
             Action::Nothing => continue,
-            Action::Setup => setup(ext)?,
             action => {
+                if action == Action::Setup {
+                    setup(ext)?;
+                }
+                // Setup too: the poll after it puts the switch right.
                 if jobs.send(Job::Act(action)).is_err() {
                     return Err(io::Error::other("the daemon thread stopped"));
                 }
             }
         }
-        // Always re-send the next poll's view (see `daemon_thread`).
-        force = true;
     }
 }
 

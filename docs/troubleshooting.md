@@ -195,6 +195,18 @@ upgraded from the former name.
 See [the lock screen](session-operations.md#lock-screen) for the PAM checks
 and for unlocking from another terminal.
 
+## Tailnet files
+
+The **Tailnet** bookmark opens
+`dav://100.100.100.100:8080/<tailnet>/`, which tailscaled serves itself
+(Taildrive). Tuna only adds the bookmark, so it cannot change which machines
+are listed or what they answer.
+
+| Symptom | Cause and fix |
+|---|---|
+| `HTTP Error: Not Found` on opening a listed machine, such as `gio: dav://100.100.100.100:8080/<tailnet>/pixel-9a-1: HTTP Error: Not Found` | That machine does not serve Taildrive. Android and iOS devices [cannot share folders](https://tailscale.com/kb/1369/taildrive), but tailscaled [can still list them](upstream-reports/taildrive-lists-peers-that-cannot-share.md), and there is nothing to fix on either side. A Linux, macOS or Windows machine answers the same when the tailnet policy does not give it the `drive:share` node attribute. |
+| A listed machine opens and is empty | It shares no folder with you. On that machine, check `tailscale drive list` and the tailnet policy's Taildrive grants. |
+
 ## Tests and CI
 
 ### Locally

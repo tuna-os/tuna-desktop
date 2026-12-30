@@ -424,6 +424,7 @@ pub struct Session {
     pub orientation_lock: Option<bool>,
     /// The dialog over everything.
     pub dialog: Option<Dialog>,
+    pub asker: Option<Asker>,
     /// More of it, when it is the one that ends the session.
     pub ending: Option<Ending>,
     /// Asks about a keyboard aid that the keyboard switched.
@@ -447,6 +448,8 @@ pub struct Session {
     pub tours: bool,
     /// The screenshot tool.
     pub shot: crate::capture::Tool,
+    /// The round webcam bubble while a recording has one on screen.
+    pub webcam: Option<crate::webcam_bubble::SessionWebcam>,
     /// The dash outside of the overview, when the user has turned that on.
     pub dock: Option<dock::View>,
     /// Ctrl+Alt+Tab.
@@ -692,6 +695,15 @@ pub struct Dialog {
     pub default: usize,
     /// What Escape does.
     pub cancel: Cmd,
+}
+
+/// The app a [`Dialog`] asks about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asker {
+    /// Its launcher's id, when it is installed.
+    pub app: Option<String>,
+    /// The id it goes by, which it can't choose as freely as its name.
+    pub id: String,
 }
 
 /// What a question about a folder of the cloud drives has besides its text.

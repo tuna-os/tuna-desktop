@@ -36,6 +36,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities;
 
 use tuna_shell_control::{
     decode_frame, encode_frame, features, framing, ActivationToken, CommandKind, CommandStatus,
@@ -3104,6 +3105,7 @@ pub struct ControlHub {
     /// every live session that lists the feature holds.
     feature_states: std::collections::BTreeMap<&'static str, FeatureBody>,
     feature_states_sent: std::collections::BTreeMap<&'static str, FeatureBody>,
+    preview_opacities: OverviewPreviewOpacities,
     /// What acts on each feature command, shared with the sessions.
     feature_handlers: FeatureHandlers,
     /// Peer admission rule (#30); the runtime narrows it to the
@@ -3200,6 +3202,7 @@ impl ControlHub {
             sandboxes_sent: Default::default(),
             feature_states: Default::default(),
             feature_states_sent: Default::default(),
+            preview_opacities: Default::default(),
             feature_handlers: Default::default(),
             resize_popup: None,
             resize_popup_sent: None,
@@ -3874,6 +3877,22 @@ impl ControlHub {
         self.feature_states
             .insert(F::NAME, features::encode(value)?);
         Ok(())
+    }
+
+    /// The dimmed overview preview, if any, as the shell's state
+    /// (`overview_preview_opacities`): encoded only when it changes.
+    pub fn set_overview_preview_opacity(&mut self, dimmed: Option<(u64, u8)>) {
+        let value = OverviewPreviewOpacities {
+            previews: dimmed.into_iter().collect(),
+        };
+        if value != self.preview_opacities && self.set_feature_state(&value).is_ok() {
+            self.preview_opacities = value;
+        }
+    }
+
+    /// What [`ControlHub::set_overview_preview_opacity`] last held.
+    pub fn overview_preview_opacities(&self) -> &OverviewPreviewOpacities {
+        &self.preview_opacities
     }
 
     /// Send a named feature's payload once, to each shell that lists `F`

@@ -79,6 +79,9 @@ resvg = { version = "0.51", default-features = false, features = ["raster-images
 # unoptimised, GNOME's 4K JPEG XL defaults take tens of seconds. The
 # generic image code is instantiated inside tuna-wallpaper, so that
 # crate is optimised as well.
+# The dictation recogniser is far too slow to use unoptimised.
+[profile.dev.package.tinyasr]
+opt-level = 3
 [profile.dev.package.jxl-oxide]
 opt-level = 3
 [profile.dev.package.jxl-bitstream]

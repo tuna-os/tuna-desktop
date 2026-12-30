@@ -30,8 +30,8 @@ check() {
     for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { local all; all=$(agent snapshot); [[ $all == *"$1"* ]]; }
-hides() { ! shows "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 set_key() { agent run gsettings set "$@" >/dev/null; }
 is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
 press() { agent run xdotool "$@" >/dev/null; }
@@ -88,6 +88,10 @@ agent key super+s >/dev/null
 check "quick settings open" shows 'frame "Quick Settings"'
 agent key Escape >/dev/null
 
+check "Scrolling is offered, not started" shows 'Start the Scrolling Tour'
+is_set $wm layout-mode "'windowed'" || fail "Scrolling started before it was taken"
+agent click 'button:Start the Scrolling Tour' >/dev/null
+
 step 'Part 2 of 3: Scrolling, step 1 of 12'
 check "Scrolling is on, with two practice windows elsewhere" \
     has "s['session_mode'] == 'scroll' and len(s['windows']) == 3 and s['active_workspace'] != $here"
@@ -122,6 +126,9 @@ step 'step 12 of 12'
 agent key Escape >/dev/null
 check "the overview closes" has "not s['overview_open']"
 agent key super+shift+t >/dev/null
+
+check "Mosaic is offered, not started" shows 'Start the Mosaic Tour'
+agent click 'button:Start the Mosaic Tour' >/dev/null
 
 step 'Part 3 of 3: Mosaic, step 1 of 5'
 check "Mosaic is on, with the same practice windows" \

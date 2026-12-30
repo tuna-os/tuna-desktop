@@ -515,12 +515,12 @@ class ReportOnlyVerdicts(unittest.TestCase):
 
     def test_a_failed_verdict_is_an_error_that_leaves_the_status_alone(self):
         self.verdicts.update({gate: (True, "heard") for gate in self.gates})
-        self.verdicts["V-SETTINGS-PRINTER-ADD"] = (False, "50% off\r\n::error::x" + " y" * 2000)
+        self.verdicts["V-SETTINGS-BLUETOOTH"] = (False, "50% off\r\n::error::x" + " y" * 2000)
         status, out, _ = self.finish({"V-PANEL": (True, "drawn")})
         self.assertIsNone(status, "a report-only FAIL never fails the lane")
         annotation, = (line for line in out if line.startswith("::"))
         self.assertTrue(annotation.startswith("::error title=Report-only gates::"))
-        self.assertIn("V-SETTINGS-PRINTER-ADD (report-only): FAIL 50%25 off ::error::x y", annotation)
+        self.assertIn("V-SETTINGS-BLUETOOTH (report-only): FAIL 50%25 off ::error::x y", annotation)
         self.assertLess(len(annotation), 4000)
 
     def test_gates_that_never_ran_are_not_reached_on_a_failed_lane_too(self):
@@ -2674,6 +2674,69 @@ class NoUpdater(unittest.TestCase):
         self.assertEqual(state["user_units"], {"other.timer": "unknown", "podman-auto-update.service": "masked",
                                                "podman-auto-update.timer": "masked"})
         self.assertIn(("systemctl", "list-units", "--all", "--type=timer", "--output=json"), calls)
+
+
+class WelcomeDialogGate(unittest.TestCase):
+    """#3584: V-WELCOME-DIALOG's keys against a fake session; the marlin-vm
+    lane proves them on the installed image."""
+
+    class Session:
+        """Two buttons; `deaf` drops every key, as a dialog without the
+        keyboard would."""
+        def __init__(self, deaf=False, up=True, leaves_overview=False):
+            self.deaf, self.up, self.leaves_overview = deaf, up, leaves_overview
+            self.focus, self.overview, self.sent = "Take Tour", True, []
+
+        def keys(self, name):
+            self.sent.append(name)
+            if self.deaf or not self.up:
+                return
+            if name in ("tab", "up", "down"):
+                self.focus = "Skip" if self.focus == "Take Tour" else "Take Tour"
+            elif name in ("ret", "esc"):
+                self.up = False
+                self.overview = not self.leaves_overview
+
+        def run(self, action, *arguments, **_):
+            assert (action, arguments) == ("gates-a11y", ("Welcome",))
+            nodes = [{"name": name, "focused": name == self.focus} for name in ("Take Tour", "Skip")]
+            layers = [{"namespace": "tuna-welcome"}] if self.up else []
+            return {"nodes": nodes if self.up else [],
+                    "scene": {"overview_open": self.overview, "layers": layers}}
+
+        def close(self):
+            pass
+
+    def gate(self, session, dismiss="ret"):
+        results = []
+        with patch.object(lane.guest_agent, "GuestAgent", return_value=session), \
+                patch.object(lane, "WELCOME_SECONDS", 0):
+            lane.welcome_dialog_gate(session, "qga", lambda *row: results.append(row), dismiss)
+        self.assertEqual([row[0] for row in results], ["V-WELCOME-DIALOG"])
+        return results[0][1:]
+
+    def test_tab_and_arrows_move_the_focus_and_the_last_key_closes_it(self):
+        for dismiss in ("ret", "esc"):
+            with self.subTest(dismiss=dismiss):
+                session = self.Session()
+                ok, detail = self.gate(session, dismiss)
+                self.assertTrue(ok, detail)
+                self.assertEqual(session.sent, ["tab", "up", "down", dismiss])
+
+    def test_a_dialog_without_the_keyboard_fails_before_enter(self):
+        session = self.Session(deaf=True)
+        ok, detail = self.gate(session)
+        self.assertFalse(ok)
+        self.assertIn("tab did not move the focus to Skip", detail)
+        self.assertEqual(session.sent, ["tab"])
+
+    def test_no_dialog_or_a_closed_overview_fails(self):
+        ok, detail = self.gate(self.Session(up=False))
+        self.assertFalse(ok)
+        self.assertIn("Take Tour focused", detail)
+        ok, detail = self.gate(self.Session(leaves_overview=True))
+        self.assertFalse(ok)
+        self.assertIn("ret did not close the dialog over the overview", detail)
 
 
 # The rest of this suite, by subject. Running this file runs every test, and

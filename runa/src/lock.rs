@@ -18,6 +18,7 @@ use crate::lock_curtain_rules::hint_text;
 use crate::lock_keys::Keys;
 use crate::lock_swipe::Swiping;
 use crate::notices::Icon;
+use crate::panel::power_name;
 use crate::prompt::PromptUi;
 use crate::secret::Entry;
 use crate::session::{Answer, Cmd, Cmds, LockView, Session};
@@ -194,15 +195,17 @@ impl LockScreen {
             return self.close(tx);
         }
         self.menu = Some(menu);
-        tx.focus_when_shown(
-            match menu {
-                Menu::Ways => "way-0",
-                Menu::Power => "power-0",
-                Menu::Access => "lock-access-0",
-                Menu::Input => "lock-input-0",
-            },
-            true,
-        );
+        let first = match menu {
+            Menu::Ways => "way-0".to_owned(),
+            // Which rows there are differs from computer to computer.
+            Menu::Power => {
+                let first = self.view().power.first();
+                first.map_or_else(String::new, |a| format!("power-{}", power_name(*a)))
+            }
+            Menu::Access => format!("lock-access-{}", a11y::switch_name(0)),
+            Menu::Input => "lock-input-0".to_owned(),
+        };
+        tx.focus_when_shown(first, true);
     }
 
     /// Closes the menu, and the question has the keys again.

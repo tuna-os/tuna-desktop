@@ -204,6 +204,7 @@ gtk-shell	assertions.txt	G-MOSAIC-TOUR-END
 gtk-shell	assertions.txt	G-MOSAIC-TOUR-OFFER
 gtk-shell	assertions.txt	G-MOSAIC-TOUR-POINTER
 gtk-shell	assertions.txt	G-MOUNT-HANDLER
+gtk-shell	assertions.txt	G-NET-OFFLINE
 gtk-shell	assertions.txt	G-NIGHT-LIGHT-PIXELS
 gtk-shell	assertions.txt	G-NM-AGENT
 gtk-shell	assertions.txt	G-NM-ENTERPRISE
@@ -375,6 +376,7 @@ gtk-shell	assertions.txt	G-SCROLL-WS-VERTICAL
 gtk-shell	assertions.txt	G-SCROLL-X11
 gtk-shell	assertions.txt	G-SEARCH-ACTIVATE
 gtk-shell	assertions.txt	G-SEARCH-FADE
+gtk-shell	assertions.txt	G-SEARCH-NO-RESULTS
 gtk-shell	assertions.txt	G-SEARCH-PROVIDER
 gtk-shell	assertions.txt	G-SEARCH-PROVIDER-RELOAD
 gtk-shell	assertions.txt	G-SEARCH-PROVIDER-SETTINGS
@@ -563,6 +565,7 @@ gtk-shell	dialog-bounds/assertions.txt	DIALOG-BOUNDS
 gtk-shell	ibus-candidate-rows/assertions.txt	IBUS-CANDIDATE-ROWS
 gtk-shell	menu-bounds/assertions.txt	MENU-BOUNDS
 gtk-shell	greeter-bounds/assertions.txt	GREETER-BOUNDS
+gtk-shell	dictation/assertions.txt	G-DICTATION-BUILTIN
 gtk-shell	dictation/assertions.txt	G-DICTATION-CANCEL
 gtk-shell	dictation/assertions.txt	G-DICTATION-COMMIT
 gtk-shell	dictation/assertions.txt	G-DICTATION-GLOBAL
@@ -674,6 +677,7 @@ gtk-shell	inhibit-portal/assertions.txt	G-INHIBIT-PORTAL-HOLD
 gtk-shell	inhibit-portal/assertions.txt	G-SHELL-CAIRO
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-A11Y
+gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-LOGIN
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
@@ -781,6 +785,7 @@ gtk-shell	motion-pairing/assertions.txt	MP-SIZE-CHANGE
 gtk-shell	mount-buttons/assertions.txt	MOUNT-BUTTON-EXTENTS
 gtk-shell	mount-processes/assertions.txt	MOUNT-PROCESSES
 gtk-shell	notify-link/assertions.txt	NOTIFY-LINK-A11Y
+gtk-shell	notify-shell-actions/assertions.txt	NOTIFY-SHELL-ACTIONS
 gtk-shell	notify-stack/assertions.txt	NOTIFY-STACK
 gtk-shell	osd-fade/assertions.txt	OSD-FADE-OUT
 gtk-shell	osk/assertions.txt	G-OSK-AUTOCAP
@@ -949,6 +954,7 @@ gtk-shell	welcome/assertions.txt	G-SHELL-RESTART-IN-PLACE
 gtk-shell	welcome/assertions.txt	G-SHELL-STABLE
 gtk-shell	welcome/assertions.txt	G-TUNA-TOUR
 gtk-shell	welcome/assertions.txt	G-WELCOME-DIALOG
+gtk-shell	welcome/assertions.txt	G-WELCOME-LARGE-TEXT
 gtk-shell	welcome/assertions.txt	G-WELCOME-NO-TOUR
 gtk-shell	welcome/assertions.txt	G-WELCOME-OFFERS
 gtk-shell	welcome/assertions.txt	G-WELCOME-ONCE
@@ -1224,6 +1230,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR-END
 tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR-OFFER
 tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-MOUNT-HANDLER
+tuna-deb-installed-proof	controls/assertions.txt	G-NET-OFFLINE
 tuna-deb-installed-proof	controls/assertions.txt	G-NIGHT-LIGHT-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-AGENT
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-ENTERPRISE
@@ -1393,6 +1400,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-VERTICAL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-ACTIVATE
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-FADE
+tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-NO-RESULTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-PROVIDER
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-PROVIDER-RELOAD
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-PROVIDER-SETTINGS

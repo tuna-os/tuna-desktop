@@ -52,7 +52,8 @@ SETTINGS = {
     "slowkeys-enable": (f"{A11Y}.keyboard", None, BOOLEAN),
     "bouncekeys-enable": (f"{A11Y}.keyboard", None, BOOLEAN),
     "mousekeys-enable": (f"{A11Y}.keyboard", None, BOOLEAN),
-    # Tuna's own eleventh menu row. Both images install its schema.
+    # Tuna's own menu rows. Both images install their schemas. Read Aloud's is on by default.
+    "read-aloud": ("org.tuna.speech", "shortcuts-enabled", BOOLEAN),
     "color-filter": ("org.tuna.shell.color-filter", "enabled", BOOLEAN),
     "enable-animations": (INTERFACE, None, BOOLEAN),
     "reduced-motion": (f"{A11Y}.interface", None, re.compile(r"no-preference|reduce")),

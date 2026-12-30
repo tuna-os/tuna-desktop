@@ -19,7 +19,7 @@ use tuna_extension::broker::{Fault, Outcome, Session};
 use tuna_extension::broker_process::{follow_owner, RECONNECT_SOCKET_ENV};
 use tuna_extension::bus_proxy::BusProxy;
 use tuna_extension::image::Image;
-use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
+use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS};
 use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
 use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
 use tuna_extension::protocol::{write_frame, Event, FrameError, FrameReader};
@@ -28,7 +28,7 @@ use tuna_extension::supervisor::{launch, Decision, Launched, RestartBudget};
 use tuna_extension::system_status::{Monitor, Topic, POLL};
 use tuna_extension::Capability;
 
-const HEARTBEAT: Duration = Duration::from_secs(5);
+const HEARTBEAT: Duration = Duration::from_secs(HEARTBEAT_SECONDS);
 /// Pause after a failed accept, which would otherwise be retried at once.
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 const INITIAL_SNAPSHOT_QUIET: Duration = Duration::from_millis(100);

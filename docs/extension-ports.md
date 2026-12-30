@@ -240,8 +240,14 @@ Dakota enables the extension.
 
 A Quick Settings toggle titled Tailscale, over the LocalAPI
 (`/run/tailscale/tailscaled.sock`, `GET /localapi/v0/status`,
-`/localapi/v0/prefs`, `PATCH /localapi/v0/prefs` with `…Set` keys),
-polled every 5 s as Ohio's patch does. The menu has:
+`/localapi/v0/prefs`, `PATCH /localapi/v0/prefs` with `…Set` keys).
+It does not poll on a short timer as Ohio's patch does: it streams
+`GET /localapi/v0/watch-ipn-bus` and reads the daemon again when a
+notification arrives (bursts make one read, at most one a second, or one
+every 5 s for changes to peers alone), after an action, and every 60 s as a
+safety net. It subscribes with `mask=4112` (no private keys, peer changes),
+which tailscaled 1.104 and later accept; a refusal is logged once. While the daemon is absent or
+the stream fails it reconnects after 1 s, doubling to 60 s. The menu has:
 
 - **Exit Node**: None, the current node, the daemon's suggestion and the
   tailnet's own exit nodes.
@@ -302,6 +308,9 @@ brings the tailnet's files to the desktop
   are never touched, and the file is replaced atomically.
   Nautilus's Network view finds machines over mDNS, which does not cross
   Tailscale; this bookmark is the tailnet's equivalent.
+  tailscaled alone decides which machines the folder lists, so a listed
+  machine may show nothing or
+  [fail to open](troubleshooting.md#tailnet-files).
 - **Share Public Folder.** With `drive:share`, a check row shares the
   user's Public folder (`XDG_PUBLICSHARE_DIR`, GNOME's File Sharing
   folder) as the Taildrive share `public` (`PUT` / `DELETE
@@ -314,7 +323,8 @@ Files rows come out of the menu's exit-node budget (32 rows in all).
 Implemented as `tuna-ext-tailscale` (`crates/extension-ports/src/tailscale.rs`).
 Off in Tuna Desktop, as GNOME enables no extension; Ohio turns it on
 (see Defaults). Without tailscaled (no socket) it shows nothing, adds no
-bookmark and receives nothing, and checks again on each poll.
+bookmark and receives nothing, and notices a daemon that starts within
+60 s.
 Proofs `G-TAILSCALE-INDICATOR`, `G-TAILSCALE-FILES` and
 `G-TAILSCALE-DROP` (`scripts/tuna-gtk-shell-proof`) run it in a nested
 session against a stand-in LocalAPI (`scripts/lib/tuna-tailscale-mock.py`):
@@ -323,17 +333,18 @@ the top-bar icons, the Tailnet bookmark, and a received Taildrop file.
 **Taildrop.** Files sent to this machine wait in tailscaled's inbox until
 someone runs `tailscale file get`; macOS, Windows and mobile save them to
 Downloads on their own, and the extension does the same
-(`crates/extension-ports/src/taildrop.rs`). A worker thread polls
-`GET /localapi/v0/files/` every 5 s, apart from the main loop, so a long
+(`crates/extension-ports/src/taildrop.rs`). A worker thread reads
+`GET /localapi/v0/files/` when the IPN bus reports a change and every
+60 s, apart from the main loop, so a long
 transfer never delays the shell's heartbeat. Each waiting file streams
 (`GET /localapi/v0/files/<name>`, with no size cap and a per-read
 timeout; it does not go through `http::unix`'s 4 MiB cap) to a hidden
 `.<name>.part` in the XDG download directory, is linked to a free name
 (`name (1).ext`, never replacing a file), and only then `DELETE`d from
 the inbox. A transfer that ends early leaves no file and stays in the
-inbox for the next poll. A name that is not one plain path component
+inbox for the next check. A name that is not one plain path component
 (`/`, `\`, control characters, `.`, `..`, over 239 bytes) is refused
-and left in the inbox. One notification per poll's batch: "Received
+and left in the inbox. One notification per check's batch: "Received
 <name>", or "Received N files", with "Saved to Downloads" and a **Show
 in Files** button (a notification action, API 1's `notify` `id` and
 `actions`), which shows that batch selected in the file manager
@@ -416,6 +427,13 @@ GNOME Shell extension (`valent@andyholmes.ca`) uses:
     `charging`, `percentage` and `is-present`), `findmyphone.ring`,
     `clipboard.push`, `sftp.browse`, `ping.ping` and `sms.sync`.
 
+It re-reads on Valent's signals, its name coming and going, and its desktop
+file or icon appearing or disappearing in the data directories (file
+monitors, also for directories that do not exist yet). That is how an install
+or removal shows at once on any bus. The bus's `ActivatableServicesChanged`
+is also followed where the bus sends it (dbus-daemon does, dbus-broker does
+not). It also checks every 5 minutes, for anything neither reports.
+
 The tile:
 
 - **Title and subtitle.** It reads "Valent". Underneath it shows the
@@ -490,8 +508,8 @@ Done: `tuna-ext-command-menu`, manifest
 `crates/extension-ports/src/command_menu.rs`. The upstream v16 schema
 ships in `share/tuna/extensions/schemas/`, so Dakota's
 `04-bluefin-custom-command-menu` defaults and users' own entries apply
-unchanged. The extension checks the settings every 2 s and rebuilds the
-menu when they change.
+unchanged. The extension watches the settings and rebuilds the menu when
+they change; it does not poll.
 
 The menu is built from `command1`…`command99` in `command-order`, with
 the extension's label grammar:
@@ -515,7 +533,7 @@ The menu goes where the upstream extension's `enable()` adds it with
   is first in the bar, ahead of Activities, on Dakota and on Ohio.
 - 2: the right box at the position, counting the bar's own items there.
 
-Changing either key moves the menu within the 2 s poll. Presses on a menu
+Changing either key moves the menu at once. Presses on a menu
 ahead of Activities are the menu's: the shell reports where it drew
 Activities (control `SetActivitiesBounds`) and only that span toggles the
 overview (G-PANEL-EXT-PLACEMENT).
@@ -613,6 +631,9 @@ The shell detects both facts and the port only subscribes to
 since the `since` it is given: the marker's last write, so staging a
 newer image starts the count again. `bootc` alone gives no time, so it
 never becomes overdue by waiting.
+
+The port sleeps until the shell or a setting wakes it, and every 60 s
+checks whether another day has passed.
 
 The menu's "Restart…" row has the subtitle "Update waiting N days" and
 calls `org.gnome.SessionManager.Reboot`,

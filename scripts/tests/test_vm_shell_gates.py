@@ -1140,10 +1140,11 @@ class World:
                    "Printers", "Accessibility", "System"]
         if "goa-late-sidebar-first" in self.quirks and self.goa_reads <= 2:
             shown = "Network"
-            rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
-            return [{**n, "toplevel": shown} for n in rows]
+            rows = [node("frame", "Settings", 1), *[node("list item", name, 10) for name in sidebar]]
+            return [{**n, "toplevel": "Settings"} for n in rows]
         shown = "Network" if "goa-wrong-panel" in self.quirks else "Online Accounts"
-        rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
+        rows = [node("frame", "Settings", 1), *[node("list item", name, 10) for name in sidebar],
+                node("label", "Network", 12)]
         if shown == "Online Accounts" and not ("goa-late-content" in self.quirks and self.goa_reads <= 2):
             if "goa-online" not in self.quirks:
                 rows.append(node("label", "Offline \u2014 unable to connect accounts", 20))
@@ -1155,7 +1156,7 @@ class World:
                 rows.append(node("label", f"Loading {self.goa_reads % 2}", 20))
         if "goa-no-toplevel" in self.quirks:
             return rows
-        return [{**n, "toplevel": shown} for n in rows]
+        return [{**n, "toplevel": "Settings"} for n in rows]
 
     def bluetooth_nodes(self):
         self.bt_reads += 1
@@ -1163,10 +1164,11 @@ class World:
                    "Printers", "Accessibility", "System"]
         if "bt-late-sidebar-first" in self.quirks and self.bt_reads <= 2:
             shown = "Network"
-            rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
-            return [{**n, "toplevel": shown} for n in rows]
+            rows = [node("frame", "Settings", 1), *[node("list item", name, 10) for name in sidebar]]
+            return [{**n, "toplevel": "Settings"} for n in rows]
         shown = "Network" if "bt-wrong-panel" in self.quirks else "Bluetooth"
-        rows = [node("frame", shown, 1), *[node("list item", name, 10) for name in sidebar]]
+        rows = [node("frame", "Settings", 1), *[node("list item", name, 10) for name in sidebar],
+                node("label", "Network", 12)]
         if shown == "Bluetooth":
             rows.append({**node("switch", "Enable", 15), "checked": False})
             if "bt-no-banner" in self.quirks or ("bt-late-banner" in self.quirks and self.bt_reads <= 2):
@@ -1178,7 +1180,7 @@ class World:
                 rows.append(node("label", f"Scanning {self.bt_reads % 2}", 20))
         if "bt-no-toplevel" in self.quirks:
             return rows
-        return [{**n, "toplevel": shown} for n in rows]
+        return [{**n, "toplevel": "Settings"} for n in rows]
 
     def settings_nodes(self):
         """Stock Settings' panel. Sound: Tab reaches Configuration, whose list opens on the active profile."""
@@ -2200,7 +2202,7 @@ def run_world(quirks=(), results=None):
         shell.run(FakeQmp(world), FakeAgent(world), out,
                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
         steps = json.loads(Path(out, "shell-gates", "steps.json").read_text())
-        result = Path(out, "shell-gates", "settings-printer-add-result.json")
+        result = Path(out, "shell-gates", "settings-bluetooth-result.json")
         if results is not None and result.exists():
             results.update(json.loads(result.read_text()))
     return records, world, steps
@@ -2309,7 +2311,7 @@ class EndToEnd(unittest.TestCase):
         for error in (IndexError("boom"), AttributeError("boom")):
             with self.subTest(type(error).__name__):
                 result = {}
-                with mock.patch.object(shell.ShellGates, "settings_printer_add", side_effect=error):
+                with mock.patch.object(shell.ShellGates, "settings_bluetooth", side_effect=error):
                     records, _, _ = run_world(results=result)
                 self.assertEqual(records, good)
                 self.assertIs(result["passed"], False)
@@ -2911,20 +2913,19 @@ class EndToEnd(unittest.TestCase):
             shell.run(FakeQmp(world), agent, out,
                       lambda name, ok, detail: records.__setitem__(name, (ok, detail)),
                       lambda _path: accent(world))
-            region_ok, region_detail = records.pop("V-SETTINGS-REGION")
-            if report == "settings-region":
-                # Gating: the verdict is the lane record, and no result file is written.
-                result = {"passed": region_ok, "detail": region_detail}
-                evidence = json.loads(Path(out, "shell-gates", f"{report}.json").read_text())
-                self.assertFalse(Path(out, "shell-gates", f"{report}-result.json").exists())
+            gate = f"V-{report.upper()}"
+            if gate == "V-SETTINGS-BLUETOOTH":
+                result = json.loads(Path(out, "shell-gates", f"{report}-result.json").read_text())
             else:
-                self.assertTrue(region_ok, region_detail)
-                result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
-                                    for name in (f"{report}-result.json", f"{report}.json"))
+                # Gating: the verdict is the lane record, and no result file is written.
+                passed, detail = records.pop(gate)
+                result = {"passed": passed, "detail": detail}
+                self.assertFalse(Path(out, "shell-gates", f"{report}-result.json").exists())
+            evidence = json.loads(Path(out, "shell-gates", f"{report}.json").read_text())
             dumps = {path.name: json.loads(path.read_text())
                      for path in Path(out, "shell-gates").glob(f"{report}-*tree.json")}
         self.assertEqual({name: ok for name, (ok, _) in records.items()},
-                         dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE, "V-SETTINGS-REGION"}, True))
+                         dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE, gate}, True))
         self.assertFalse(world.auth_dialog, "the prompt is cancelled")
         self.assertNotIn(90, world.windows, "Settings is closed")
         self.assertNotIn(91, world.windows, "its Add Printer dialog is closed")
@@ -2959,8 +2960,8 @@ class EndToEnd(unittest.TestCase):
                     self.assertTrue(dumps["settings-region-tree.json"]["settings"]["nodes"])
 
     def test_settings_printer_add_adds_the_loopback_queue_and_removes_it(self):
-        self.assertIn("V-SETTINGS-PRINTER-ADD", shell.REPORT_ONLY_GATES)
-        self.assertNotIn("V-SETTINGS-PRINTER-ADD", shell.GATES)
+        self.assertIn("V-SETTINGS-PRINTER-ADD", shell.GATES)
+        self.assertNotIn("V-SETTINGS-PRINTER-ADD", shell.REPORT_ONLY_GATES)
         for quirks in ((), ("printers-second-prompt",)):
             with self.subTest(quirks):
                 world, result, evidence, _ = self.settings_outcome("settings-printer-add", *quirks)
@@ -3006,8 +3007,8 @@ class EndToEnd(unittest.TestCase):
         self.assertIs(result["passed"], True, result)
 
     def test_settings_updates_asserts_no_row_and_absent_services(self):
-        self.assertIn("V-SETTINGS-UPDATES", shell.REPORT_ONLY_GATES)
-        self.assertNotIn("V-SETTINGS-UPDATES", shell.GATES)
+        self.assertIn("V-SETTINGS-UPDATES", shell.GATES)
+        self.assertNotIn("V-SETTINGS-UPDATES", shell.REPORT_ONLY_GATES)
         for quirks in ((), ("settings-a11y-late",)):
             with self.subTest(quirks):
                 world, result, evidence, _ = self.settings_outcome("settings-updates", *quirks)
@@ -3040,8 +3041,8 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn("settings-updates-tree.json", dumps)
 
     def test_settings_sharing_asserts_hidden_panel_and_absent_prerequisites(self):
-        self.assertIn("V-SETTINGS-SHARING", shell.REPORT_ONLY_GATES)
-        self.assertNotIn("V-SETTINGS-SHARING", shell.GATES)
+        self.assertIn("V-SETTINGS-SHARING", shell.GATES)
+        self.assertNotIn("V-SETTINGS-SHARING", shell.REPORT_ONLY_GATES)
         for quirks in ((), ("settings-a11y-late",)):
             with self.subTest(quirks):
                 world, result, evidence, _ = self.settings_outcome("settings-sharing", *quirks)
@@ -3071,8 +3072,8 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn("settings-sharing-tree.json", dumps)
 
     def test_settings_online_accounts_asserts_panel_and_zero_accounts(self):
-        self.assertIn("V-SETTINGS-ONLINE-ACCOUNTS", shell.REPORT_ONLY_GATES)
-        self.assertNotIn("V-SETTINGS-ONLINE-ACCOUNTS", shell.GATES)
+        self.assertIn("V-SETTINGS-ONLINE-ACCOUNTS", shell.GATES)
+        self.assertNotIn("V-SETTINGS-ONLINE-ACCOUNTS", shell.REPORT_ONLY_GATES)
         for quirks, offline, owned in (
                 ((), True, False),
                 (("settings-a11y-late",), True, False),
@@ -3083,11 +3084,11 @@ class EndToEnd(unittest.TestCase):
             with self.subTest(quirks):
                 world, result, evidence, _ = self.settings_outcome("settings-online-accounts", *quirks)
                 self.assertIs(result["passed"], True, result)
-                self.assertIn("Online Accounts", result["detail"])
+                self.assertIn("online-accounts", result["detail"])
                 self.assertIn("Connect an Account", result["detail"])
                 self.assertIn("app-owned", result["detail"])
                 self.assertIn("app-owned", evidence["disposition"])
-                self.assertEqual(evidence["shown_panel"], "Online Accounts")
+                self.assertEqual(evidence["toplevels"], ["Settings"])
                 self.assertIs(evidence["offline_banner"], offline)
                 self.assertIs(evidence["goa_bus"]["owned"], owned)
                 if "settings-a11y-late" in quirks:
@@ -3097,7 +3098,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_settings_online_accounts_names_each_breakage(self):
         for quirk, message in (
-                (("goa-wrong-panel",), "Settings showed 'Network', not 'Online Accounts'"),
+                (("goa-wrong-panel",), "lacked 'Connect an Account'"),
                 (("goa-no-toplevel",), "Settings showed no panel frame"),
                 (("goa-no-connect",), "lacked 'Connect an Account'"),
                 (("goa-your-accounts",), "showed 'Your Accounts'"),
@@ -3129,7 +3130,7 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn("No Bluetooth Found", result["detail"])
                 self.assertIn("no-adapter", result["detail"])
                 self.assertIn("no-adapter", evidence["disposition"])
-                self.assertEqual(evidence["shown_panel"], "Bluetooth")
+                self.assertEqual(evidence["toplevels"], ["Settings"])
                 self.assertEqual(evidence["subtitles"], ["Plug in a dongle to use Bluetooth"])
                 self.assertEqual(evidence["switches"], [{"name": "Enable", "checked": False}])
                 self.assertIs(evidence["bluez_bus"]["owned"], owned)
@@ -3140,7 +3141,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_settings_bluetooth_names_each_breakage(self):
         for quirk, message in (
-                (("bt-wrong-panel",), "Settings showed 'Network', not 'Bluetooth'"),
+                (("bt-wrong-panel",), "did not show 'No Bluetooth Found'"),
                 (("bt-no-toplevel",), "Settings showed no panel frame"),
                 (("bt-no-banner",), "did not show 'No Bluetooth Found'"),
                 (("bt-never-settles",), "Settings never showed a settled Bluetooth panel"),
@@ -3185,25 +3186,14 @@ class EndToEnd(unittest.TestCase):
     def test_every_report_only_verdict_is_kept_for_the_end_of_the_lane(self):
         shell.VERDICTS.clear()
         self.addCleanup(shell.VERDICTS.clear)
-        self.assertEqual(shell.report_only_verdicts(),
-                         [(gate, False, "not reached") for gate in shell.REPORT_ONLY_GATES])
-        run_world({"printers-add-fails"})
-        verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
-        self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
-        self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SETTINGS-PRINTER-ADD": False, "V-SETTINGS-UPDATES": True, "V-SETTINGS-SHARING": True,
-                          "V-SETTINGS-ONLINE-ACCOUNTS": True, "V-SETTINGS-BLUETOOTH": True})
-        self.assertIn("CUPS has no queue", verdicts["V-SETTINGS-PRINTER-ADD"][1])
-        shell.VERDICTS.clear()
-        run_world({"updates-row", "sharing-panel", "goa-account-present", "bt-adapter-present"})
-        verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
-        self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SETTINGS-PRINTER-ADD": True, "V-SETTINGS-UPDATES": False, "V-SETTINGS-SHARING": False,
-                          "V-SETTINGS-ONLINE-ACCOUNTS": False, "V-SETTINGS-BLUETOOTH": False})
-        self.assertIn("Software Updates", verdicts["V-SETTINGS-UPDATES"][1])
-        self.assertIn("Sharing", verdicts["V-SETTINGS-SHARING"][1])
-        self.assertIn("org.gnome.OnlineAccounts", verdicts["V-SETTINGS-ONLINE-ACCOUNTS"][1])
-        self.assertIn("org.bluez", verdicts["V-SETTINGS-BLUETOOTH"][1])
+        self.assertEqual(shell.report_only_verdicts(), [("V-SETTINGS-BLUETOOTH", False, "not reached")])
+        for quirks, expected in ((set(), True), ({"bt-adapter-present"}, False)):
+            with self.subTest(quirks=quirks):
+                shell.VERDICTS.clear()
+                run_world(quirks)
+                (gate, passed, detail), = shell.report_only_verdicts()
+                self.assertEqual((gate, passed), ("V-SETTINGS-BLUETOOTH", expected))
+        self.assertIn("org.bluez", detail)
 
     def test_the_restart_half_never_raises(self):
         with tempfile.TemporaryDirectory() as out:
@@ -4504,7 +4494,7 @@ class StatusClick(unittest.TestCase):
     def test_the_lane_runs_it_after_the_tour_and_defaults_it(self):
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         # media_volume_ok reads the boot's first five volume changes: the tour's.
-        self.assertLess(lane.index("tour_info = run_tour("), lane.index("run_status_click("))
+        self.assertLess(lane.index("tour_info = timed_tour("), lane.index("run_status_click("))
         self.assertIn("run_lifecycle(qmp, agent, out, serial_path, record,", lane[lane.index("run_status_click("):])
         self.assertIn("results.setdefault(STATUS_CLICK_GATE", lane)
 

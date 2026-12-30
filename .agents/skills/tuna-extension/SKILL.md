@@ -32,7 +32,7 @@ three homes") is the rule:
 | Home | Choose it when |
 |---|---|
 | **Tuna extension** (this skill) | The feature is an indicator, panel menu, Quick Settings toggle, notifications, or hiding an app's tray icon, driven by some daemon, file or command |
-| **Built-in** (`crates/shell-gtk`) | Core desktop behaviour, or anything that needs shell internals: restyling shell widgets, input, window management, search ranking |
+| **Built-in** (`runa/`; the GTK shell in `crates/shell-gtk` is deprecated, fixes only) | Core desktop behaviour, or anything that needs shell internals: restyling shell widgets, input, window management, search ranking |
 | **Not possible in v1** | Input, clipboard, pixels, window contents, layout requests, search providers, layer-shell surfaces. Say so and stop. Don't fake it with a built-in in an extension PR |
 
 API v1 has exactly five capabilities:
@@ -176,7 +176,7 @@ fn main() -> io::Result<()> {
 
 Event-loop rules:
 
-- **Keep reading events.** The shell pings every 5 s, and an unanswered
+- **Keep reading events.** The shell pings every 30 s, and an unanswered
   ping by the next one is a hang that gets the extension restarted. The SDK
   answers pings inside `next_event`/`next_event_timeout`, so never block the
   loop: give every D-Bus call, HTTP request or command a timeout. Port
@@ -275,7 +275,7 @@ gdbus call --session --dest org.tuna.Shell.Extensions \
 - After a rebuild, run `…Extensions.Restart 'org.tuna.extensions.Example'`,
   or use Restart in the Extensions window.
 
-**Turned off?** Three failures within 60 s, as listed in
+**Turned off?** A fourth failure within 4 minutes, as listed in
 `docs/extensions.md` "Limits and crash containment", disable it for the
 session, and the shell posts a notification saying why. Read the reason
 from `List` or the Extensions window, then check:

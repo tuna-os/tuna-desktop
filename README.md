@@ -33,6 +33,11 @@ Frames from the TunaOS Marlin image booted in a CI virtual machine. The
 and the [walkthrough](docs/walkthrough.md) show every feature as it looks
 today.
 
+The GTK4/libadwaita shell is deprecated: it is still what starts by default,
+but it takes fixes only. New shell features go to its replacement,
+[Runa](runa/README.md), which is opt-in and experimental until the switch
+([ADR 0027](docs/adr/0027-rune-shell.md)).
+
 ## How it compares with GNOME Shell
 
 Tuna Desktop copies GNOME 51's shell, element by element. It is a beta,

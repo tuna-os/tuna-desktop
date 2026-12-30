@@ -3,8 +3,8 @@
 - Status: Accepted as the design (#2568); revisable by a maintainer and by a security review. The
   ruling was made by hive-lite, the delegated decision agent, on the maintainer's behalf. A first
   version is built on the Runa branch. The owner's security review of it is done (2026-12-25,
-  [#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)): all five dialogs stay, and real
-  login sessions and real credentials are not approved
+  [#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)): all five dialogs stay. On
+  2026-12-29 the owner approved real login sessions and real credentials, accepting the risk
   ([outcome](#security-review-outcome)). That Runa goes on, which the text below leaves to #2569,
   is decided in [ADR 0027](0027-rune-shell.md).
 - Date: 2026-12-23
@@ -50,7 +50,7 @@ The review is the owner's, dated 2026-12-25, and recorded in
 | Session | May passwords be typed into Rune? |
 |---|---|
 | Nested or headless, with test credentials | Yes |
-| Real login session, or real credentials in any session | No, not approved |
+| Real login session, or real credentials in any session | Yes, since 2026-12-29 ([below](#real-logins-and-credentials-2026-12-29)); the review of 2026-12-25 did not approve it |
 
 The sign-off does not cover:
 
@@ -58,6 +58,17 @@ The sign-off does not cover:
   [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567);
 - later changes to the shared dialog code or the rune-adwaita pin
   ([ADR 0027](0027-rune-shell.md)).
+
+### Real logins and credentials, 2026-12-29
+
+The owner approved real login sessions and real credentials in Runa. The
+proposal put to them was: "I'll change the default session in tuna-desktop and
+Ohio to Runa, and update ADR 0024 to record that you approve real logins and
+passwords". They answered: "Ok please do make the switch".
+
+This is the owner's acceptance of the risk. It is not a security review: no
+independent human security audit was done, and the approval does not say that
+the owner has reviewed any code beyond what the sign-off of 2026-12-25 records.
 
 ## Context
 
@@ -196,9 +207,8 @@ these dialogs quotes the output of `runa/prompts`.
 
 ## Consequences
 
-- The review of the dialogs is done and did not approve wider use: passwords are still typed into
-  Runa only in nested and headless sessions, and only test credentials. Any wider use needs a new
-  sign-off. The same limit applies to its lock screen, until its own review in #2567.
+- The review of the dialogs did not approve wider use than nested and headless sessions with test
+  credentials. The owner's [sign-off of 2026-12-29](#real-logins-and-credentials-2026-12-29) does.
 - If the review rejects Rune for passwords, the separate GTK program is considered again.
 - If the review takes a dialog out, its refusal comes back: without polkit's, actions that need it
   fail except from a terminal; without the keyring's, a locked keyring stays locked; without
@@ -248,8 +258,8 @@ tree. These rulings, made as the Status says, settle what the proposal left open
    the security review of the dialogs.
 2. **Where a dialog is missing or taken out, does Runa refuse at once?** Yes. Without the location
    dialog, Runa refuses location altogether, also for the desktop's own use. It never saves a verdict.
-3. **May a password be typed into Rune at all?** Only on the Runa proof-of-concept branch, in nested
-   and headless sessions, with test credentials and not real ones. The
-   [security review](#security-review-outcome) of the dialogs is done and did not approve wider use,
-   which needs a new sign-off. The same limit applies to the lock screen until its own review in
-   [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567).
+3. **May a password be typed into Rune at all?** Yes. The ruling, and the
+   [security review](#security-review-outcome) of the dialogs, allowed it only in nested and headless
+   sessions with test credentials; the owner's
+   [sign-off of 2026-12-29](#real-logins-and-credentials-2026-12-29) allows real login sessions and
+   real credentials.

@@ -1,9 +1,10 @@
 # Runa Tuna
 
 Tuna Desktop's shell drawn with [Rune](https://github.com/anomalyco/rune) and
-[rune-adwaita](https://github.com/hanthor/rune-adwaita) instead of GTK. It will replace
-the GTK shell ([ADR 0027](../docs/adr/0027-rune-shell.md)). Until then it is an experiment to opt in to: no package
-installs it, and the GTK shell looks and works as before.
+[rune-adwaita](https://github.com/hanthor/rune-adwaita) instead of GTK. It replaces
+the GTK shell, which is deprecated: new shell features go here
+([ADR 0027](../docs/adr/0027-rune-shell.md)). Until the switch it is an experiment to opt in to: no package
+of this repository installs it, and the GTK shell is still the default.
 
 > **An agent has reviewed its lock screen and password dialogs for security, in nested and headless
 > sessions only** ([what it found](../docs/adr/0025-runa-lock-screen.md#what-the-review-found); what
@@ -42,6 +43,10 @@ An image whose only session is Runa installs [`data/tuna.desktop`](data/tuna.des
 place of the GTK shell's file of that name: the session keeps its id, so accounts, GDM's
 `FallbackSession` and automatic logins that name `tuna` go on working.
 
+To have the Matrix set up in the app grid, install
+[`data/org.tunaos.MatrixSetup.desktop`](data/org.tunaos.MatrixSetup.desktop) in
+`/usr/share/applications`.
+
 Without a display, use [`tuna-agent`](../docs/agent-testing.md). It takes a folder with the two
 programs, where Runa goes by the GTK shell's name:
 
@@ -59,7 +64,7 @@ scripts/tuna-agent screenshot
 ```sh
 cd runa && cargo test                  # state and views, without a display
 runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --check
-runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
+runa/accessible target/debug runa/target/debug/runa-tuna  # by accessible ID and keyboard
 runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50; CI runs it
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/controls target/debug runa/target/debug/runa-tuna    # quick settings, with stand-ins for their services
@@ -76,6 +81,8 @@ runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past th
 runa/lock-options target/debug runa/target/debug/runa-tuna # smart cards, fingerprints, web login: each way to unlock
 runa/lock-parts target/debug runa/target/debug/runa-tuna  # notifications, menus and keyboard of the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
+runa/consent target/debug runa/target/debug/runa-tuna     # the Accounts portal's question; needs root or sudo
+runa/matrix target/debug runa/target/debug/runa-tuna      # finishing a Matrix account's set up; needs root or sudo
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
 runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches
