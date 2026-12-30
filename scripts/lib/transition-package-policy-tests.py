@@ -40,6 +40,16 @@ IDENTITY_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Identity1.service'
 ASSIST_UNIT = 'usr/lib/systemd/user/tuna-assisted.service'
 ASSIST_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Assist1.service'
 ASSIST_ENTRY = 'usr/share/applications/org.tunaos.AssistApp.desktop'
+SETTINGS_ENTRY = 'usr/share/applications/org.tunaos.Settings.desktop'
+SETTINGS_TEXT = '[Desktop Entry]\nType=Application\nName=Settings\nExec=tuna-settings\nIcon=org.gnome.Settings\nCategories=Settings;\n'
+# runa/setup, which fetches that entry, without the network.
+RUNA_SETUP_STUB = f'''#!/bin/sh
+set -eu
+data=runa/.deps/rune-adwaita/apps/tuna-settings/data
+mkdir -p "$data"
+cat >"$data/org.tunaos.Settings.desktop" <<'EOF'
+{SETTINGS_TEXT}EOF
+'''
 EXTENSIONS_ICON = 'usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg'
 CLOUDDRIVE_UNIT = 'usr/lib/systemd/user/tuna-clouddrive.service'
 CLOUDDRIVE_ENTRY = 'usr/share/applications/org.tuna.CloudDrive.desktop'
@@ -182,6 +192,7 @@ int main(int argc, char **argv) {
                            (ASSIST_UNIT, (ROOT / 'share/systemd/user/tuna-assisted.service').read_text()),
                            (ASSIST_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Assist1.service').read_text()),
                            (ASSIST_ENTRY, (ROOT / 'share/applications/org.tunaos.AssistApp.desktop').read_text()),
+                           (SETTINGS_ENTRY, SETTINGS_TEXT),
                            (EXTENSIONS_ICON, (ROOT / 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg').read_text()),
                            (CLOUDDRIVE_UNIT, (ROOT / 'share/systemd/user/tuna-clouddrive.service').read_text()),
                            (CLOUDDRIVE_ENTRY, (ROOT / 'share/applications/org.tuna.CloudDrive.desktop').read_text()),
@@ -279,7 +290,7 @@ Provides: roost
         for name in (*BINS, 'tuna-extensions', 'tuna-dictation-engine'):
             shutil.copyfile(self.elf, (runa if name in ('runa-tuna', 'tuna-settings') else target) / name)
         (work / 'runa').mkdir()
-        (work / 'runa/setup').write_text('#!/bin/sh\n')
+        (work / 'runa/setup').write_text(RUNA_SETUP_STUB)
         (work / 'runa/setup').chmod(0o755)
         # The actual builder reads checked-in assets and cursor validation;
         # only its output, build fixtures and staging roots are disposable.
@@ -358,6 +369,9 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
             item, body = data[name]
             self.assertEqual((item.mode, item.uid, item.gid), (0o644, 0, 0))
             self.assertEqual(body, (ROOT / source).read_bytes())
+        item, body = data[SETTINGS_ENTRY]
+        self.assertEqual((item.mode, item.uid, item.gid), (0o644, 0, 0))
+        self.assertEqual(body, SETTINGS_TEXT.encode())
         self.assertFalse([name for name in data if 'gnome-session@' in name])
         # The identity service (#1547) is D-Bus activated, never enabled.
         item, _ = data['usr/bin/tuna-identityd']
@@ -596,9 +610,10 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         source = self.root / 'arch-source'
         source.mkdir()
         for entry in ROOT.iterdir():
-            if entry.name != 'scripts':
+            if entry.name not in ('scripts', 'runa'):
                 (source / entry.name).symlink_to(entry)
         stub_scripts(source)
+        subprocess.run(['sh', '-c', RUNA_SETUP_STUB], cwd=source, check=True)
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
         for name in (*BINS, 'tuna-extensions', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent',
@@ -621,6 +636,7 @@ package
             self.assertEqual((stage / name).stat().st_mode & 0o7777, 0o755, name)
         self.assertEqual({str(path.relative_to(stage)) for path in stage.rglob('*') if 'roost' in path.name.lower()},
                          {OLD_SESSION, OLD_PAM})
+        self.assertEqual((stage / SETTINGS_ENTRY).read_text(), SETTINGS_TEXT)
         for name in (OLD_SESSION, OLD_PAM, PAM, FP_PAM):
             path = stage / name
             self.assertTrue(path.is_file())
