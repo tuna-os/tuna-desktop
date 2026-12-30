@@ -675,6 +675,11 @@ def high(limit):
     guest.user(f"systemctl --user set-property --runtime app.slice MemoryHigh={limit}")
 
 
+def water(scale):
+    """How early the kernel begins to free memory, in ten thousandths of it."""
+    guest.sh(f"sysctl -qw vm.watermark_scale_factor={scale}")
+
+
 def gdm_too():
     guest.sh("systemctl set-property --runtime system.slice MemoryMin=384M CPUWeight=500 IOWeight=500; "
              "systemctl set-property --runtime gdm.service MemoryMin=256M CPUWeight=500 IOWeight=500")
@@ -699,7 +704,7 @@ def unlock_under_pressure():
              "mkswap -q /var/runa-vm-swap", timeout=120)
     try:
         print("   " + guest.sh("free -m | sed -n 2p; for p in $(pgrep -f gdm); do cat /proc/$p/comm /proc/$p/cgroup; done | paste - - ; systemctl show -p MemoryCurrent system.slice gdm.service"), flush=True)
-        for case, prepare in (("none-1", protect), ("high90-1", lambda: high("90%")), ("high80-1", lambda: high("80%")), ("none-2", lambda: high("infinity")), ("high90-2", lambda: high("90%")), ("high80-2", lambda: high("80%"))):
+        for case, prepare in (("none-1", protect), ("water-1", lambda: water(200)), ("both-1", lambda: (water(200), high("80%"))), ("none-2", lambda: (water(10), high("infinity"))), ("water-2", lambda: water(200)), ("both-2", lambda: (water(200), high("80%")))):
             if prepare:
                 prepare()
             for ok, line in pressed(case):

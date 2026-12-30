@@ -184,6 +184,11 @@ def watch(uid, unlocks, seconds):
             continue
         if name in ("tuna-compositor", "runa-tuna", "gdm"):
             session[name] = pid
+    def stalls():
+        with open("/proc/vmstat") as stat:
+            all_ = dict(line.split() for line in stat)
+        return {key: int(all_[key]) for key in all_ if key.startswith("allocstall") or key == "pgscan_direct_throttle"}
+    stalled = stalls()
     began = time.monotonic()
     end, left, locked = time.monotonic() + float(seconds), int(unlocks), False
     # Past the guest agent, which is as slow as everything else then.
@@ -235,6 +240,7 @@ def watch(uid, unlocks, seconds):
         with open("/run/runa-vm-work", "w") as said, open(f"{unit}/memory.current") as now, open(f"{unit}/cpu.stat") as cpu:
             said.write(f"MiB written over {total} in {time.monotonic() - began:.0f} s, {int(now.read()) >> 20} MiB in memory, {cpu.readline().strip()}")
         with open("/run/runa-vm-slice", "w") as said, open(f"{os.path.dirname(unit)}/memory.high") as limit, open(f"{os.path.dirname(unit)}/memory.events") as events:
+            said.write(" ".join(f"{key} {value - stalled[key]}" for key, value in stalls().items() if value != stalled[key]) + " ")
             said.write(f"high {limit.read().strip()} {' '.join(events.read().split())}")
         with open(f"{unit}/cgroup.kill", "w") as kill:
             kill.write("1")
