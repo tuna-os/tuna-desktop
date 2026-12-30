@@ -63,7 +63,7 @@
               patchShebangs runa/setup
               runa/setup ${fetchPin runaPins.rune} ${fetchPin runaPins.adw}
             '';
-            nativeBuildInputs = with pkgs; [ pkg-config rustPlatform.bindgenHook git ];
+            nativeBuildInputs = with pkgs; [ pkg-config rustPlatform.bindgenHook glib git ];
             buildInputs = with pkgs; [ glib libgweather pipewire libxkbcommon ];
             # Its tests run in runa.yml.
             doCheck = false;
