@@ -616,6 +616,8 @@ jobs:
       # The runner of ci.yml jobs on Pipelines-as-Code (.tekton/).
       - run: python3 scripts/tests/test_ci_pac_job.py
       - run: python3 scripts/tests/test_vm_guest_agent_deadline.py
+      # boot-times.json: the lifecycle leg's per-boot and tour wall times (#3725).
+      - run: python3 scripts/tests/test_vm_boot_times.py
       # The native Core-app host driver and guest observers (#1004). The
       # desktop and media payload tests need the system PIL and PyYAML.
       - run: /usr/bin/python3 scripts/tests/test_core_apps_desktop.py
@@ -4503,6 +4505,7 @@ jobs:
               ('end-session-dialog-name', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-DIALOG-NAME pass ', 'actual GTK end-session card role and relations under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
               ('run-dialog-role', 'TUNA_REQUIRE_RUN_DIALOG_GTK=1', 'run_dialog::tests::actual_gtk_card_is_a_dialog_to_assistive_technology', 'RUN-DIALOG-ROLE pass ', 'actual GTK Run a Command card role under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
+              ('notify-shell-actions', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-SHELL-ACTIONS pass ', 'actual GTK date-menu cards under private X11 (#3669); the layer-shell date menu of the running shell is not driven'),
               ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_window::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
               ('text-scale', 'TUNA_REQUIRE_TEXT_SCALE=1', 'a11y_text_tests::actual_gtk_dialog_and_menu_text_follows_the_text_scale', 'TEXT-SCALE pass ', 'actual GTK shell dialogs (end-session, Run a Command, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, held files, remove folder, welcome), layout tour cards, quick settings, date menu, clipboard history and shortcuts overlay under a private 1920x1080 X11 screen, at text scale 1, 1.5 and 1 again (#351); the Run a Command dialog of the running shell is proven by G-A11Y-TEXT-SIZE'),
               ('qs-bounds', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn', 'QS-BOUNDS pass ', 'actual GTK quick-settings popover, its toggle menus and style sheet under private X11 (#3312): each button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
@@ -6980,6 +6983,7 @@ jobs:
             --assertions ledger-in/gtk-shell/menu-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/greeter-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
+            --assertions ledger-in/gtk-shell/notify-shell-actions/assertions.txt \
             --assertions ledger-in/gtk-shell/card-expand/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \

@@ -683,6 +683,13 @@ OWNED = [
     # ibus-daemon, its libibus driver and the component file it registers.
     ("scripts/tuna-dictation-proof", ["gtk-shell"]),
     ("scripts/lib/tuna-dictation-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-dictation-speech.wav", ["gtk-shell"]),
+    # The built-in recogniser's model: the proof fetches it, the packages
+    # install it.
+    ("scripts/tuna-dictation-model", ["gtk-shell", "journey", "aur-package",
+                                      "fedora-package", *PACKAGE_CONSUMERS]),
+    ("share/tuna-dictation/*", ["gtk-shell", "journey", "aur-package",
+                                "fedora-package", *PACKAGE_CONSUMERS]),
     ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
@@ -1171,6 +1178,7 @@ OWNED = [
     ("scripts/lib/vm_notify_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_sound.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_settings.py", ["marlin-vm"]),
+    ("scripts/lib/vm_orca_settings.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),

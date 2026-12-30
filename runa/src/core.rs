@@ -1573,7 +1573,11 @@ fn read_messages(core: &Shared, c: &mut Core) {
         let all: Vec<u64> = center.history().iter().map(|n| n.id).collect();
         center.acknowledge(&all);
     }
-    let read = |n| messages::notice(n, &center, &c.pictures);
+    let own = c.own.clone();
+    let read = |n: &tuna_shell_host::notifications::Notification| {
+        let id = n.id;
+        messages::notice(n, &center, &c.pictures, |action| own.runs(id, action))
+    };
     let next = messages::next_banner(&center, shown).filter(|_| !blocked);
     let again = next.is_some_and(|n| Some(n.id) != shown || !n.acknowledged());
     let stays = next.is_some_and(|n| n.urgency == Urgency::Critical);

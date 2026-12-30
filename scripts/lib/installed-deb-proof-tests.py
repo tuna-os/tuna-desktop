@@ -296,6 +296,12 @@ class PackagePolicy(unittest.TestCase):
         engine = self.stage / 'usr/libexec/tuna-dictation-engine'
         engine.write_text('#!/bin/sh\nexit 0\n')
         engine.chmod(0o755)
+        # Its speech model: stand-ins, the checker only asks that they ship.
+        models = self.stage / 'usr/share/tuna-dictation/models'
+        models.mkdir(parents=True)
+        for name in ('en-es-it-pt.tzf', 'silero_vad.onnx', 'NOTICE'):
+            (models / name).write_text(name)
+            (models / name).chmod(0o644)
         # Use the real shipped private theme and its integrity manifest rather
         # than bypassing asset admission in these controlled package fixtures.
         copy_shipped_icons(self.stage / 'usr/share/tuna-desktop/icons')
@@ -374,7 +380,10 @@ esac''')
     def test_missing_or_invalid_dictation_payload_rejected(self):
         # The package must carry everything the dictation input method needs.
         for shipped in ('usr/libexec/tuna-dictation-engine', 'usr/share/ibus/component/tuna-dictation.xml',
-                        'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'):
+                        'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml',
+                        'usr/share/tuna-dictation/models/en-es-it-pt.tzf',
+                        'usr/share/tuna-dictation/models/silero_vad.onnx',
+                        'usr/share/tuna-dictation/models/NOTICE'):
             with self.subTest(missing=shipped):
                 path = self.stage / shipped
                 original, mode = path.read_bytes(), path.stat().st_mode
@@ -717,6 +726,10 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
             checker = root / 'scripts/tuna-cursor-assets-check'
             checker.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / 'scripts/tuna-cursor-assets-check', checker)
+            # The speech model is downloaded by the real script; no network here.
+            stub = root / 'scripts/tuna-dictation-model'
+            stub.write_text('#!/bin/sh\ninstall -d -m0755 "$(dirname "$1")" "$1"\n')
+            stub.chmod(0o755)
             if missing_cursor:
                 theme = root / 'share/tuna-desktop/icons/Adwaita'
                 manifest = json.loads((theme / 'UPSTREAM.json').read_text())
