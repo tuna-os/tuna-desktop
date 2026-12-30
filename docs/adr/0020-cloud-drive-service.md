@@ -2259,7 +2259,8 @@ the evidence.
   `GET` requests and an empty content folder and only recording thumbnailers,
   LocalSearch units/processes, open FDs on the mount and journal lines in
   `app-integration/clouddrive-mount.json`, verifies opening `unread.txt`
-  downloads and reads its expected content, and cleans up afterwards
+  downloads and reads its expected content (also after a browsing failure, so
+  that the run shows whether an opener is recorded), and cleans up afterwards
   (including restoring `goa-daemon` via D-Bus activation if stopped).
   Thumbnailers and LocalSearch are only recorded, not asserted. The gate has
   run in `marlin-vm-integration` and fails: while Files only listed, navigated

@@ -2,7 +2,7 @@ name: Runa on a GPU
 # Runs Runa Tuna and the GTK shell on graphics devices (#2564). The scripts, runa/card and
 # runa/gpu, are on the proof of concept's branch and not on main.
 #
-# Every pull request with Runa in it: runa/card, on vkms, the kernel's virtual card with a display, on
+# Every merge group with Runa in it: runa/card, on vkms, the kernel's virtual card with a display, on
 # an ordinary runner. Mesa draws with the CPU, so this finds faults and says nothing about speed.
 # Then, in a session without a display, Runa with Tuna Settings, with a screen reader's eyes, on
 # a computer without Vulkan, with extensions, and its password dialogs, permissions and lock screen.
@@ -16,7 +16,7 @@ on:
   push:
     branches: [claude/upbeat-dirac-m6jn8d]
     paths: ['runa/**', '!runa/vm/**', 'crates/**', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/runa-gpu.yml']
-  # Pull requests: ci.yml calls this workflow as a job behind ci-gate when the
+  # Merge queue: ci.yml calls this workflow as a job behind ci-gate when the
   # change touches the paths scripts/ci-select-workflows lists for it.
   workflow_call:
   workflow_dispatch:
@@ -71,7 +71,7 @@ jobs:
           cargo build --release --locked --example lock-says
           # No other pull request job runs Runa's unit tests (#2566); these guard what an app and
           # a person may do, the Show Apps icon (#3727), and motions with animations off.
-          cargo test --release --locked -- access:: app_filter:: prompts:: matrix_setup:: messages::tests:: strip::tests:: tests::show_apps::
+          cargo test --release --locked -- access:: app_filter:: prompts:: matrix_setup:: messages::tests:: strip::tests:: tests::show_apps:: shared::screenshot_request:: an_apps_request
           cp target/release/runa-tuna target/release/tuna-settings ../bin/
           mkdir ../bin/examples
           cp target/release/examples/lock-says ../bin/examples/
@@ -360,7 +360,7 @@ jobs:
         env: *programs
         run: |
           mkdir -p session-report; s=0
-          runa/motion bin bin/runa-tuna >session-report/motion.log 2>&1 || s=$?
+          runa/motion bin bin/runa-tuna --out session-report/motion >session-report/motion.log 2>&1 || s=$?
           cat session-report/motion.log; exit "$s"
       - name: Screen time, breaks, and the microphone and camera switches
         if: '!cancelled()'
@@ -390,6 +390,13 @@ jobs:
           mkdir -p session-report; s=0
           runa/screenshot-windows bin bin/runa-tuna >session-report/screenshot-windows.log 2>&1 || s=$?
           cat session-report/screenshot-windows.log; exit "$s"
+      - name: An app's screenshot request
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/screenshot-request bin bin/runa-tuna >session-report/screenshot-request.log 2>&1 || s=$?
+          cat session-report/screenshot-request.log; exit "$s"
       - name: The tours of the desktop and its layouts
         if: '!cancelled()'
         env: *programs

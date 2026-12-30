@@ -692,7 +692,7 @@ pub fn run() {
             .exclusive_zone(ExclusiveZone::Ignore),
             popup(),
         ),
-        shell::FADE,
+        columns::MAP_FADE,
     );
     let start = match direction::right_to_left() {
         true => ScreenEdge::Right,
