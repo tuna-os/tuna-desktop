@@ -296,7 +296,7 @@ class Proof:
             app_process = subprocess.Popen(sandboxed(self.prefix, info, command), env=self.env,
                                            stdin=subprocess.DEVNULL, stdout=out,
                                            stderr=subprocess.STDOUT)
-            end = time.monotonic() + 30
+            end = time.monotonic() + 40  # past the client's 30 s, to keep its error
             # The stand-ins answer from this loop while the app waits.
             while app_process.poll() is None:
                 if time.monotonic() > end:
