@@ -1,23 +1,34 @@
 //! What Runa draws at each time of GNOME 51.2's captures of the app grid's slide and the search
 //! fades (tests/gnome-reference/overview-transitions-reference.json), of the dash under a dragged
-//! window and of the title and close button of a hovered one.
+//! window and of the title and close button of a hovered one; and of the dash's items, their names
+//! and the room for a dragged app (overview-dash-reference.json).
 
 use adw::shell::GridWay;
 use rune::edit::{Key, KeyEvent};
-use rune::{ElementInfo, Runtime};
+use rune::{ElementInfo, Env, Runtime, ScreenEdge};
 use serde_json::Value;
 use tuna_shell_control::{PreviewInfo, preview_hover_growth};
 
 use super::launcher::{dash, grid};
 use super::*;
+use crate::dash::Named;
+use crate::dash_name;
+use crate::drag::Target;
 use crate::grid::{self as app_grid, Grid};
 
 const CAPTURE: &str =
     include_str!("../../../tests/gnome-reference/overview-transitions-reference.json");
 
-/// One direction of the capture, and its times in seconds.
+const DASH_CAPTURE: &str =
+    include_str!("../../../tests/gnome-reference/overview-dash-reference.json");
+
+/// One direction of a capture, and its times in seconds.
 fn gnome(name: &str) -> (Value, Vec<f64>) {
-    let capture: Value = serde_json::from_str(CAPTURE).unwrap();
+    let capture = match name.starts_with("dash-") || name.starts_with("label-") {
+        true => DASH_CAPTURE,
+        false => CAPTURE,
+    };
+    let capture: Value = serde_json::from_str(capture).unwrap();
     let all = capture["directions"].as_array().unwrap().iter();
     let found = all.clone().find(|d| d["name"] == name).unwrap().clone();
     let times = found["t_ms"].as_array().unwrap().iter();
@@ -381,6 +392,142 @@ fn a_hovered_previews_title_and_close_button_move_as_in_the_gnome_51_capture() {
             }
             chrome.settle();
         }
+    }
+}
+
+/// The overview's dash with these favorites.
+fn pinned(apps: &[&str]) -> Session {
+    Session {
+        favorites: apps.iter().map(|a| a.to_string()).collect(),
+        ..session()
+    }
+}
+
+#[test]
+fn an_item_comes_into_the_dash_and_leaves_it_as_in_the_gnome_51_capture() {
+    let (with, without) = (pinned(&["calc", "editor"]), pinned(&["editor"]));
+    for (name, from, to) in [
+        ("dash-add", &without, &with),
+        ("dash-remove", &with, &without),
+    ] {
+        let (gnome, times) = gnome(name);
+        let mut dash = dash(from.clone());
+        // It has been filled once: what comes after that moves.
+        let first = Arc::new(from.clone());
+        dash.runtime.update(|d: &mut Dash, tx| {
+            d.set(first, tx);
+        });
+        dash.settle();
+        let next = Arc::new(to.clone());
+        dash.runtime.update(|d: &mut Dash, tx| {
+            d.set(next, tx);
+        });
+        dash.runtime.frame(0.0);
+        dash.runtime.update(|d: &mut Dash, tx| d.places.come(tx));
+        dash.runtime.frame(0.0);
+        let mut at = 0.0;
+        for (i, &t) in times.iter().enumerate() {
+            go(&mut dash.runtime, at, t);
+            at = t;
+            let what = format!("{name} at {t} s");
+            let item = &gnome["item"];
+            let drawn = part(&dash.runtime, "dash-calc").expect("the item");
+            let opacity = byte(Some(drawn));
+            near(
+                opacity,
+                &item["opacity"][i],
+                1.0,
+                &format!("{what}: opacity"),
+            );
+            // GNOME draws the item's room scaled, and that room is as wide as the scale: an item
+            // of 64 px icons is 80 px wide at rest.
+            let scale = item["scale_x"][i].as_f64().unwrap();
+            let room = f64::from(part(&dash.runtime, "place-of-calc").unwrap().rect[2]);
+            near(room, &(80.0 * scale).into(), 1.0, &format!("{what}: room"));
+            // What is in the room is scaled by the same: 76 px wide at rest. GNOME's rectangle is
+            // narrower, as it lays the item out in the scaled room before it scales it, which
+            // only the icon shows (`dash_place_icon`).
+            let width = f64::from(part(&dash.runtime, "dash-calc").unwrap().rect[2]);
+            near(
+                width,
+                &(76.0 * scale).into(),
+                1.0,
+                &format!("{what}: scale"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_name_fades_in_and_out_as_in_the_gnome_51_capture() {
+    let mut card = Runtime::new(
+        dash_name::Card::default(),
+        dash_name::view,
+        (400.0, 33.0),
+        Env::new(true, 1.0),
+    );
+    card.frame(0.0);
+    for (name, shows) in [("label-show", true), ("label-hide", false)] {
+        let (gnome, times) = gnome(name);
+        let named = shows.then(|| Named {
+            name: "Files".into(),
+            on: Default::default(),
+            at: [600.0, 700.0],
+            edge: ScreenEdge::Bottom,
+        });
+        card.update(|c: &mut dash_name::Card, tx| c.set(named, tx));
+        card.frame(0.0);
+        let mut at = 0.0;
+        for (i, &t) in times.iter().enumerate() {
+            go(&mut card, at, t);
+            at = t;
+            let ours = byte(part(&card, "name"));
+            near(
+                ours,
+                &gnome["label"]["opacity"][i],
+                1.0,
+                &format!("{name} at {t} s"),
+            );
+        }
+        for _ in 0..30 {
+            card.frame(0.01);
+        }
+    }
+}
+
+/// Runa's room for a dragged app differs from GNOME's: Rune's own layout motion moves the items
+/// beside it, later than GNOME's placeholder grows and shrinks, and by an item's 80 px for GNOME's
+/// 64. This holds it to that side of GNOME's, so that the ledger hears when it changes.
+#[test]
+fn the_dash_opens_and_closes_a_dragged_apps_room_later_than_gnome() {
+    // GNOME's placeholder's scale from `the_placeholder_matches_the_gnome_51_capture` in
+    // crates/shell-gtk/src/dash_motion.rs: GNOME 51.2, run 51915584814.
+    let times = [0.05, 0.1, 0.125, 0.15, 0.2];
+    let shown = [0.4375, 0.75, 0.8594, 0.9375, 1.0];
+    let hidden = [0.5625, 0.25, 0.1406, 0.0625, 0.0];
+    let mut dash = dash(pinned(&["calc", "editor"]));
+    dash.settle();
+    let gap = |dash: &Surface<Dash>| {
+        let left = |key| f64::from(part(&dash.runtime, key).expect(key).rect[0]);
+        left("place-of-editor") - left("place-of-calc")
+    };
+    let without = gap(&dash);
+    for (over, theirs) in [(Some(Target::Dash(1)), shown), (None, hidden)] {
+        let shows = over.is_some();
+        let (from, to) = if shows { (0.0, 80.0) } else { (80.0, 0.0) };
+        dash.runtime.update(|d: &mut Dash, _| d.over = over);
+        dash.runtime.frame(0.0);
+        assert!((gap(&dash) - without - from).abs() <= 1.0, "it jumps");
+        let mut at = 0.0;
+        for (t, scale) in times.into_iter().zip(theirs) {
+            go(&mut dash.runtime, at, t);
+            at = t;
+            let ours = (gap(&dash) - without) / 80.0;
+            let behind = if shows { ours < scale } else { ours > scale };
+            assert!(behind, "shown {shows} at {t} s: {ours}, GNOME {scale}");
+        }
+        dash.settle();
+        assert!((gap(&dash) - without - to).abs() <= 1.0, "it stays");
     }
 }
 
