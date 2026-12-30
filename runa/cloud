@@ -49,7 +49,7 @@ check() {
 # The commands write all they have to say before they are searched, or `pipefail` sees them fail.
 has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
 shows() { has "$1" agent snapshot; }
-hides() { ! shows "$1"; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 
 work=/home/me/Work
 old="/home/me/Old #1"
@@ -58,7 +58,7 @@ stand_in() { agent run gdbus call --session --dest org.tuna.CloudDrive --object-
 calls() { grep -cF -- " call $1" "$dir/cloud.log" || true; }
 times() { [ "$(calls "$2")" = "$1" ]; }
 never() { sleep 0.7; times 0 "$1" || fail "$2"; echo "ok: $2"; }
-focused() { has "$1\" [ref=" agent snapshot && agent snapshot | grep -F "$1" | grep -qF focused; }
+focused() { has "$1\" [ref=" agent snapshot && { local all; all=$(agent snapshot) && all=$(grep -F "$1" <<<"$all") && grep -qF focused <<<"$all"; }; }
 # Once what it is in has stopped moving, or the click may land beside it.
 press() { sleep 1; agent click "$1" >/dev/null; }
 key() { agent key "$1" >/dev/null; }
@@ -180,8 +180,8 @@ has "AccessDenied" prompter Confirm "{'file-name': <'plan.odt'>}" || fail "only 
 has "AccessDenied" prompter Warn "{'file-name': <'plan.odt'>}" || fail "only the service may warn"
 echo "ok: only the service may ask to share or warn"
 
-if agent run gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-    --method org.freedesktop.DBus.GetConnectionCredentials org.tuna.CloudDrive | grep -q ProcessFD; then
+if grep -q ProcessFD <<<"$(agent run gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.GetConnectionCredentials org.tuna.CloudDrive)"; then
     ask
     check "the service may ask to share" shows 'alert "Share"'
     check "it says who gets access" shows 'Anyone with the link'
@@ -295,5 +295,5 @@ sleep 0.7
 { times 2 RemoveFolder && [ "$(answers true)" -le 3 ]; } || fail "and no key answers anything there"
 echo "ok: and no key answers anything there"
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

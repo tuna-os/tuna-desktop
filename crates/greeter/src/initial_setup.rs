@@ -38,8 +38,10 @@
 //! full-screen layer of its own while it is open.
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gtk4 as gtk;
+use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
@@ -160,6 +162,12 @@ impl SetupPanel {
             child = widget.next_sibling();
         }
 
+        // Without it GDM 51 fails the display when it reaps it after the
+        // new user's login ("Session never registered") and starts a login
+        // screen over their session. gnome-initial-setup itself does the
+        // login, so the panel opens no GDM channel.
+        window.connect_map(|_| register_once());
+
         crate::trace("initial-setup panel");
         Rc::new(Self {
             window,
@@ -167,6 +175,24 @@ impl SetupPanel {
             _chrome: chrome,
         })
     }
+}
+
+/// GNOME Shell registers its session and display in every mode
+/// (`js/ui/main.js`); the panel does so the first time it maps.
+fn register_once() {
+    static REGISTERED: AtomicBool = AtomicBool::new(false);
+    if REGISTERED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    glib::spawn_future_local(async {
+        match gio::bus_get_future(gio::BusType::System).await {
+            Ok(system) => {
+                crate::gdm::register(&system).await;
+                crate::trace("initial-setup registered");
+            }
+            Err(error) => eprintln!("tuna-greeter: system bus: {}", error.message()),
+        }
+    });
 }
 
 /// Whether any widget over `overlay`'s child shows.

@@ -59,7 +59,7 @@ check() {
 # The commands write all they have to say before they are searched, or `pipefail` sees them fail.
 has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
 shows() { has "$1" agent snapshot; }
-hides() { ! shows "$1"; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 logs() { has "$1" agent logs --lines 400; }
 last() { local lines; lines=$(agent logs --lines 400 | grep -F -- "runa-tuna: $1" | tail -n 1); [[ $lines == *"$2"* ]]; }
 set_() { agent run gsettings set "$@"; }
@@ -104,7 +104,7 @@ focused() { agent status | "$python" -c 'import json, sys; print(*(w["id"] for w
 sleep 1
 first=$(focused)
 agent click button:Calculator >/dev/null
-other() { [ "$(focused)" != "$first" ]; }
+other() { local now; now=$(focused) && [ -n "$now" ] && [ "$now" != "$first" ]; }
 check "a click in the dock goes to the other one" other
 # The window used last goes to the next workspace, and the other one stays here.
 gone=$(focused)
@@ -122,7 +122,10 @@ check "and then the window over there" there
 agent key super+Prior >/dev/null
 check "the first workspace is back" on 0
 agent click button:Calculator >/dev/null
-here() { is 's["focused_app_id"] == "org.gnome.Calculator"' && [ "$(focused)" != "$gone" ]; }
+here() {
+    local now
+    is 's["focused_app_id"] == "org.gnome.Calculator"' && now=$(focused) && [ -n "$now" ] && [ "$now" != "$gone" ]
+}
 check "a click in the dock shows the window that is here" here
 on 0 || fail "that leaves the workspace"
 kill $between
@@ -265,5 +268,5 @@ sleep 1
 hides 'frame "Clipboard"' || fail "the lock screen has no clipboard"
 echo "ok: the lock screen has no clipboard"
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

@@ -13,11 +13,11 @@ on:
         description: 'Comma-separated stages to capture (default: all)'
         required: false
         default: ''
-  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # Merge queue: ci.yml calls this workflow in a merge group when the
   # change touches the paths scripts/ci-select-workflows lists for it.
   # No `push` trigger: it listed only the w3-visual-capture feature branch
   # (last commit 2026-10-12), where a push ran this beside the pull_request
-  # run for the same head. Pull requests and dispatch cover it.
+  # run for the same head. The merge queue and dispatch cover it.
   workflow_call:
 
 permissions:

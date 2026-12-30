@@ -80,7 +80,7 @@ check "which Settings shows" shows 'radio button "Default"' '[checked]'
 agent key Escape >/dev/null
 
 on() { [[ $(agent run env GSETTINGS_BACKEND=dconf gsettings get org.tuna.shell.extensions enabled-extensions) == *Notes* ]]; }
-off() { ! on; }
+off() { local all; all=$(agent run env GSETTINGS_BACKEND=dconf gsettings get org.tuna.shell.extensions enabled-extensions) && [[ $all != *Notes* ]]; }
 question='button "Turn On"'
 ask extensions
 check "it lists the extensions" shows 'toggle button "Proof Notes"'
@@ -90,7 +90,7 @@ check "which says what it sees" shows "Sees what you type in search after"
 check "and until then it is off" off
 agent click button:Cancel >/dev/null
 check "Cancel leaves it off" off
-gone() { ! shows "$question"; }
+gone() { local all; all=$(agent snapshot) && [[ $all != *"$question"* ]]; }
 check "and closes the question" gone
 agent click "toggle button:Proof Notes" >/dev/null
 check "it asks again" shows "$question"
@@ -104,5 +104,5 @@ agent click button:Settings >/dev/null
 check "the button brings Settings back to the front" shows 'focused: org.tunaos.Settings'
 check "and still there is only one" one
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

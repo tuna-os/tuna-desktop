@@ -20,6 +20,12 @@ session bus, AT-SPI bus and keyfile settings, and asserts:
                             gnome-initial-setup, maps and takes the focus;
                             Super, the hot corner and Super+L leave the
                             overview closed and the session unlocked.
+  G-INITIAL-SETUP-LOGIN     the session and display are registered with GDM
+                            (scripts/lib/tuna-gdm-mock.py on a private
+                            system bus), without which GDM 51 starts a login
+                            screen over the new user's session (#3586); the
+                            greeter opens no GDM channel, leaving the login
+                            to gnome-initial-setup.
   G-INITIAL-SETUP-PANEL     the only layer surface is the panel, across the
                             top and 32 px tall, and a maximized window fills
                             the screen below it; the panel shows
@@ -260,13 +266,14 @@ def main():
                             "TUNA_GREETER_MODE", "XDG_SESSION_ID", "LC_ALL", "LC_MESSAGES", "LANGUAGE")}
         # gnome-initial-setup's dconf profile is per user and keyfile-like
         # here: every process of the session shares the private keyfile.
-        # No system bus: localed, UPower and NetworkManager are not this
-        # proof's (the panel's sources are the user's input-sources).
+        # The system bus is private and holds only GDM's mock: localed,
+        # UPower and NetworkManager are not this proof's (the panel's
+        # sources are the user's input-sources).
         env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(config),
                    XDG_DATA_HOME=str(out / "data"), XDG_CACHE_HOME=str(out / "cache"),
                    XDG_STATE_HOME=str(out / "state"), GSETTINGS_BACKEND="keyfile", TUNA_XWAYLAND="0",
                    TUNA_COMPOSITOR_STATE=str(state_path), GSK_RENDERER="cairo", LANG="C.UTF-8",
-                   DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={runtime}/no-system-bus",
+                   DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={runtime}/system-bus",
                    TUNA_SESSION_KIND="nested")
         read_fd, write_fd = os.pipe()
         launch(["Xvfb", "-displayfd", str(write_fd), "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"],
@@ -295,6 +302,34 @@ while True:
             raise
         time.sleep(0.1)
 '''], env=env, text=True).strip()
+
+        # GDM's daemon, on a system bus of this proof's own.
+        (out / "system-bus.conf").write_text(
+            "<busconfig><type>system</type>"
+            f"<listen>unix:path={runtime}/system-bus</listen><auth>EXTERNAL</auth>"
+            '<policy context="default"><allow user="*"/><allow own="*"/>'
+            '<allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>')
+        system_bus = launch(["dbus-daemon", f"--config-file={out}/system-bus.conf", "--nofork",
+                             "--print-address=1"], "system-bus", env, stdout=subprocess.PIPE, text=True)
+        system_address = system_bus.stdout.readline().strip()
+        (out / "gdm-users.json").write_text("[]")
+        (out / "gdm-secrets").write_text("")
+        gdm_log = out / "gdm-mock.jsonl"
+        (runtime / "gdm-dbus").mkdir(mode=0o711)
+        mock = launch([PY, str(ROOT / "scripts/lib/tuna-gdm-mock.py"), "--manager-only",
+                       "--address", system_address, "--server-dir", str(runtime / "gdm-dbus"),
+                       "--log", str(gdm_log), "--users", str(out / "gdm-users.json"),
+                       "--secrets", str(out / "gdm-secrets")],
+                      "gdm-mock", env, stdout=subprocess.PIPE, text=True)
+        if not mock.stdout.readline().startswith("tuna-gdm-mock: ready "):
+            fail("the GDM mock did not start; see gdm-mock.log")
+
+        def gdm_calls():
+            if not gdm_log.exists():
+                return []
+            records = [json.loads(line) for line in gdm_log.read_text().splitlines() if line.endswith("}")]
+            return [r["member"] for r in records
+                    if r.get("kind") == "call" and r.get("interface") == "org.gnome.DisplayManager.Manager"]
 
         def gs(*argv):
             return subprocess.run(["gsettings", *argv], env=env, capture_output=True, text=True).stdout.strip()
@@ -512,6 +547,16 @@ while True:
                                f"Super+Alt+S stopped it, started it again (pid {second}), which read the "
                                "panel's menu, and stopped it")
             return 0
+
+        # --- G-INITIAL-SETUP-LOGIN: GDM knows the session ------------------
+        gate = "G-INITIAL-SETUP-LOGIN"
+        wait_for("RegisterSession and RegisterDisplay at GDM",
+                 lambda: {"RegisterSession", "RegisterDisplay"} <= set(gdm_calls()), 20)
+        calls = gdm_calls()
+        if sorted(calls) != ["RegisterDisplay", "RegisterSession"]:
+            fail(f"GDM's manager was asked for {calls}, not one registration of each")
+        record(gate, True, "the initial-setup panel registered the session and display with GDM once "
+                           "and opened no GDM channel, which is gnome-initial-setup's to log in on")
 
         # --- G-INITIAL-SETUP-PANEL: GNOME's initial-setup panel ------------
         gate = "G-INITIAL-SETUP-PANEL"

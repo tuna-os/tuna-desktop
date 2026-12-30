@@ -48,9 +48,9 @@ check() {
     for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { ! shows "$1"; }
-locked() { agent status | grep -qF "\"locked\": $1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
+locked() { local all; all=$(agent status) && grep -qF "\"locked\": $1" <<<"$all"; }
 heard() { grep -qE -- "$2" "$work/$1.log"; }
 # One key at a time, by where it is on the keyboard.
 keys() { local i; for ((i = 0; i < ${#1}; i++)); do agent key "${1:i:1}" >/dev/null; done; }
@@ -69,8 +69,8 @@ composes() {
     [ "$before" -gt 0 ] || fail "the input method got those keys"
 }
 # The engine IBus uses: "tuna-test" is the stand-in, "xkb:..." passes keys on.
-uses() { agent run ibus engine | grep -qx -- "$1"; }
-passes_on() { agent run ibus engine | grep -q '^xkb:'; }
+uses() { local all; all=$(agent run ibus engine) && grep -qx -- "$1" <<<"$all"; }
+passes_on() { local all; all=$(agent run ibus engine) && grep -q '^xkb:' <<<"$all"; }
 # not_composed WHERE: since then it got none.
 not_composed() {
     check "the input method isn't in use $1" passes_on
@@ -180,7 +180,7 @@ sleep 1
 keys ni
 check "the input method shows candidates in the overview" shows '尼'
 agent key space >/dev/null
-searches() { agent snapshot | grep -qE -- "text box \"Search\".*: \"$1\""; }
+searches() { local all; all=$(agent snapshot) && grep -qE -- "text box \"Search\".*: \"$1\"" <<<"$all"; }
 check "what it composed is searched for" searches 你
 agent key Escape >/dev/null
 agent key Escape >/dev/null

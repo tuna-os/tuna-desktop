@@ -32,13 +32,13 @@ check() {
     for i in $(seq 25); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { ! shows "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 ask() {
     agent run gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
         --method "$@" 2>&1 || true
 }
-refused() { ask "$@" | grep -q AccessDenied; }
+refused() { local all; all=$(ask "$@") && grep -q AccessDenied <<<"$all"; }
 marked() { grep -q "$1" "$bins/marker"; }
 
 # A system bus with a Thunderbolt daemon and nobody who allows anything.
@@ -58,12 +58,12 @@ agent key Escape >/dev/null
 agent key Escape >/dev/null
 check "and is over" hides 'text box "Search"'
 
-version() { ask org.freedesktop.DBus.Properties.Get org.gnome.Shell ShellVersion | grep -q "'51"; }
+version() { local all; all=$(ask org.freedesktop.DBus.Properties.Get org.gnome.Shell ShellVersion) && grep -q "'51" <<<"$all"; }
 check "anybody can read the shell's version" version
 check "a stranger can't reserve a key" refused org.gnome.Shell.GrabAccelerator "<Super>F9" 1 0
 check "or show anything" refused org.gnome.Shell.ShowOSD "{'icon': <'audio-volume-high-symbolic'>}"
 check "or open the app grid" refused org.gnome.Shell.ShowApplications
-eval_missing() { ask org.gnome.Shell.Eval 1 | grep -q UnknownMethod; }
+eval_missing() { local all; all=$(ask org.gnome.Shell.Eval 1) && grep -q UnknownMethod <<<"$all"; }
 check "nobody can run code in the shell" eval_missing
 
 touch "$bins/marker"
@@ -96,15 +96,15 @@ cast() {
     agent run gdbus call --session --dest org.gnome.Shell.Screencast \
         --object-path /org/gnome/Shell/Screencast --method "$@" 2>&1 || true
 }
-kept_out() { cast "org.gnome.Shell.Screencast.$1" "${@:2}" | grep -q AccessDenied; }
-readable() { cast org.freedesktop.DBus.Properties.Get org.gnome.Shell.Screencast ScreencastSupported | grep -q "<"; }
+kept_out() { local all; all=$(cast "org.gnome.Shell.Screencast.$1" "${@:2}") && grep -q AccessDenied <<<"$all"; }
+readable() { local all; all=$(cast org.freedesktop.DBus.Properties.Get org.gnome.Shell.Screencast ScreencastSupported) && grep -q "<" <<<"$all"; }
 check "programs can ask whether the screen can be recorded" readable
 check "but not record it" kept_out Screencast stolen "{}"
 check "or an area of it" kept_out ScreencastArea 0 0 9 9 stolen "{}"
 
 no_pad() {
-    { agent run gdbus call --session --dest org.gnome.Shell.Wacom.PadOsd --object-path /org/gnome/Shell/Wacom \
-        --method org.gnome.Shell.Wacom.PadOsd.Show /dev/input/none false 2>&1 || true; } | grep -q "Invalid params"
+    grep -q "Invalid params" <<<"$(agent run gdbus call --session --dest org.gnome.Shell.Wacom.PadOsd --object-path /org/gnome/Shell/Wacom \
+        --method org.gnome.Shell.Wacom.PadOsd.Show /dev/input/none false 2>&1)"
 }
 check "a tablet that isn't there has no buttons to show" no_pad
 
@@ -125,7 +125,7 @@ children+=($!)
 check "a program is in the tray" shows '"Tuna Desktop Tray Probe"'
 agent click "Tuna Desktop Tray Probe" >/dev/null
 check "with its menu" shows '"More Probes"'
-row() { agent snapshot | grep -F "[focused]" | grep -qF -- "$1"; }
+row() { local all; all=$(agent snapshot) && all=$(grep -F "[focused]" <<<"$all") && grep -qF -- "$1" <<<"$all"; }
 agent key Down >/dev/null
 for _ in 1 2 3; do row '"More Probes"' || agent key Down >/dev/null; done
 check "the keyboard goes to a submenu" row '"More Probes"'
@@ -141,7 +141,7 @@ chosen() { grep -q "clicked 2" "$bins/tray"; }
 check "Enter chooses there" chosen
 
 # A pinned app, from the menu of its icon.
-pins() { agent run gsettings get org.gnome.shell favorite-apps | grep -qF -- "$1"; }
+pins() { local all; all=$(agent run gsettings get org.gnome.shell favorite-apps) && grep -qF -- "$1" <<<"$all"; }
 menu_in_dash() {
     agent key super >/dev/null
     check "the dash has the app" shows 'button "Calculator"'
@@ -171,7 +171,7 @@ scale() {
     displays ApplyMonitorsConfig "$serial" 2 \
         "[(0, 0, $1, uint32 0, true, [('tuna-0', '1280x800@60.000', @a{sv} {})])]" "@a{sv} {}" >/dev/null
 }
-scaled() { displays GetCurrentState | grep -qF "[(0, 0, $1, "; }
+scaled() { local all; all=$(displays GetCurrentState) && grep -qF "[(0, 0, $1, " <<<"$all"; }
 question='Keep these display settings?'
 scale 1.25
 check "a change of the displays is there at once" scaled 1.25
@@ -195,8 +195,8 @@ check "back to the first" shows "$question"
 agent key Return >/dev/null
 check "which is kept too" hides "$question"
 
-looks() { agent snapshot | grep -F 'menu "System"' | grep -q Thunderbolt; }
-rests() { ! looks; }
+looks() { local all; all=$(agent snapshot) && all=$(grep -F 'menu "System"' <<<"$all") && grep -q Thunderbolt <<<"$all"; }
+rests() { local all; all=$(agent snapshot) && all=$(grep -F 'menu "System"' <<<"$all") && [[ $all != *Thunderbolt* ]]; }
 rests || fail "a Thunderbolt indicator without a device"
 "$python" "$root/scripts/lib/tuna-bolt-stub.py" "$bins/bolt" &
 children+=($!)
@@ -206,5 +206,5 @@ check "one that may not come in is reported" shows 'Unauthorized Thunderbolt dev
 kill -USR1 "${children[-1]}"
 check "the indicator goes" rests
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"
