@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use smithay::utils::Point;
 use tuna_compositor::control::{ControlConn, Session};
+use tuna_compositor::focus_policy::{FocusNewWindows, FocusPolicy};
 use tuna_compositor::windows::{
     ManagerInput, SessionMode, TileSide, WindowLayout, WindowManager, CTRL_LEFT_KEYCODE,
     END_KEYCODE, SUPER_LEFT_KEYCODE,
@@ -1136,4 +1137,98 @@ fn a_launcher_hands_focus_back_without_moving_the_focused_output() {
         let next = window_id_by_title(&manager, "Next");
         assert!(manager.geometry(next).unwrap().loc.x >= 1280, "{way}");
     }
+}
+
+/// `focus-new-windows` strict on a real output, where a client chooses its
+/// first size: the window is placed clear of the focus window where it fits
+/// (place.c's first fit), else on its roomiest side inside the work area,
+/// overlapping it and demanding attention.
+#[test]
+fn strict_focus_new_windows_places_a_window_clear_of_the_focus_window_at_its_first_size() {
+    let mut comp = TestCompositor::new();
+    comp.state.add_output("DP-1", None, 1280, 800);
+    let mut manager = comp.window_manager();
+    let mut host = connect_host(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut host]);
+    let _editor = create_window(&mut host, "Editor", None, Some((400, 300)));
+    pump(&mut comp, &mut manager, &mut [&mut host]);
+    let editor = window_id_by_title(&manager, "Editor");
+    let rect = |manager: &WindowManager, id| {
+        let geometry = manager.geometry(id).unwrap();
+        (
+            geometry.loc.x,
+            geometry.loc.y,
+            geometry.size.w,
+            geometry.size.h,
+        )
+    };
+    assert_eq!(rect(&manager, editor), (440, 266, 400, 300), "centred");
+    manager.set_focus_policy(FocusPolicy {
+        focus_new_windows: FocusNewWindows::Strict,
+        ..FocusPolicy::default()
+    });
+
+    let _fits = create_window(&mut host, "Fits", None, Some((400, 300)));
+    pump(&mut comp, &mut manager, &mut [&mut host]);
+    let fits = window_id_by_title(&manager, "Fits");
+    assert_eq!(
+        rect(&manager, fits),
+        (38, 87, 400, 300),
+        "beside the editor"
+    );
+    assert!(!manager.demands_attention(fits));
+    assert_eq!(manager.stacking_order(), &[fits, editor]);
+
+    let _large = create_window(&mut host, "Large", None, Some((1000, 700)));
+    pump(&mut comp, &mut manager, &mut [&mut host]);
+    let large = window_id_by_title(&manager, "Large");
+    assert_eq!(rect(&manager, large), (0, 100, 1000, 700), "on screen");
+    assert!(manager.demands_attention(large));
+    assert_eq!(manager.stacking_order(), &[fits, large, editor]);
+    assert_eq!(manager.model().focused(), Some(editor));
+}
+
+/// A launcher stands where GNOME has its overview: with `focus-new-windows`
+/// strict it still takes the keyboard, and the window focused before it is
+/// the one a window opened from it is denied focus for.
+#[test]
+fn strict_focus_new_windows_lets_a_launcher_focus_and_looks_past_it() {
+    let mut comp = TestCompositor::new();
+    comp.state.add_output("DP-1", None, 1280, 800);
+    let mut manager = comp.window_manager();
+    manager.set_launcher_app_ids(&mut comp.state, ["org.tunaos.compass"]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = connect_host(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut host]);
+    let mut compass = connect_sandboxed(
+        &mut comp,
+        &mut manager,
+        &mut host,
+        dir.path(),
+        Some("org.tunaos.compass"),
+    );
+    let _editor = create_window(&mut host, "Editor", None, Some((400, 300)));
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let editor = window_id_by_title(&manager, "Editor");
+    manager.set_focus_policy(FocusPolicy {
+        focus_new_windows: FocusNewWindows::Strict,
+        ..FocusPolicy::default()
+    });
+
+    let _launcher = create_window(
+        &mut compass,
+        "Compass",
+        Some("org.tunaos.compass"),
+        Some((600, 400)),
+    );
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let launcher = window_id_by_title(&manager, "Compass");
+    assert!(manager.is_launcher(launcher));
+    assert_eq!(manager.model().focused(), Some(launcher));
+
+    let _opened = create_window(&mut host, "Opened", None, Some((400, 300)));
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let opened = window_id_by_title(&manager, "Opened");
+    assert_eq!(manager.model().focused(), Some(launcher));
+    assert_eq!(manager.stacking_order(), &[opened, editor, launcher]);
 }
