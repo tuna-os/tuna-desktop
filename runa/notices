@@ -4,7 +4,7 @@
 # Usage: runa/notices GTK_BIN_DIR RUNA_BINARY
 #
 # The welcome and its tour, a network with a login page, removable drives, a window that is ready,
-# an app that doesn't start, a volume that isn't allowed any more, and the size of the user's font.
+# an app and a screen reader that don't start, a volume that isn't allowed any more, and the size of the user's font.
 # Takes a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
@@ -13,7 +13,9 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 dir=$(mktemp -d)
 mkdir "$dir/bin"
-ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+# With the screen reader, which a session in a window has only when asked.
+printf '#!/bin/sh\nexec "%s" --screen-reader "$@"\n' "$(realpath "$1")/tuna-compositor" >"$dir/bin/tuna-compositor"
+chmod +x "$dir/bin/tuna-compositor"
 ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
 name=runa-notices-$$
 for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
@@ -193,6 +195,16 @@ agent click "Proof Broken" --button right >/dev/null
 check "with what its menu offers" shows 'menu item "Try Again"'
 agent click "Try Again" >/dev/null
 told
+
+reader() { agent run gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled "$1"; }
+if [ -e /usr/bin/orca ]; then
+    echo "not checked: a screen reader that can't start, as Orca is installed"
+else
+    reader true
+    check "the user hears that the screen reader can't start" shows "Screen Reader unavailable"
+    reader false
+    check "until it is turned off" hides "Screen Reader unavailable"
+fi
 
 sound() { agent run gsettings set org.gnome.desktop.sound allow-volume-above-100-percent "$1"; }
 volume() { local all; all=$(agent run wpctl get-volume @DEFAULT_AUDIO_SINK@) && grep -q "$1" <<<"$all"; }

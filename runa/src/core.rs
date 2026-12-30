@@ -208,6 +208,7 @@ struct Core {
     undo: Undo,
     /// What the shell itself says.
     own: Rc<NotifyUi>,
+    reader_notice: crate::a11y::ReaderNotice,
     attention: Option<Rc<WindowAttention>>,
     media: Option<Rc<RemovableMedia>>,
     osd_timer: Option<glib::SourceId>,
@@ -439,6 +440,7 @@ fn run(
         launcher,
         undo: undo.clone(),
         own,
+        reader_notice: Default::default(),
         attention: None,
         media: None,
         osd_timer: None,
@@ -2533,6 +2535,10 @@ fn handle(core: &Shared, message: Handled) {
             let switched = (aid, enabled);
             crate::keyboard_aids::save(switched, enabled);
             core.borrow_mut().aid = Some(switched);
+        }
+        Handled::ScreenReader(state) => {
+            let c = &mut *core.borrow_mut();
+            c.reader_notice.follow(state, &c.own);
         }
         Handled::SeatTouchMode(on) => core.borrow_mut().touch = on,
         Handled::DwellClickType(click) => core.borrow_mut().next_click = click,
