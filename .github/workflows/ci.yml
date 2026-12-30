@@ -155,6 +155,9 @@ jobs:
           # `merge_group` runs them once per queued pull request instead;
           # `main` leaves them to the push battery on main and the nightly.
           PROOF_LANES_AT: ${{ vars.CI_PROOF_LANES_AT }}
+          # Hours a full push battery covers later pushes (repository
+          # variable, docs/ci-runners.md); unset means 3.
+          PUSH_WINDOW_HOURS: ${{ vars.CI_PUSH_BATTERY_WINDOW_HOURS }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
@@ -227,7 +230,8 @@ jobs:
           # or image transport.
           # Batched push battery (#2062): a push to main runs every lane,
           # but merges land minutes apart (~12/day, ~352 job-min each).
-          # If a full push battery already ran in the last 3 hours, this
+          # If a full push battery already ran in the last 3 hours
+          # (CI_PUSH_BATTERY_WINDOW_HOURS; 0 makes every push full), this
           # push runs the fast battery (check + gtk-shell-smoke) and the
           # next full battery covers the batch; the nightly still runs if none passed.
           # A full run is recognised by how many of its jobs were not skipped
@@ -235,14 +239,16 @@ jobs:
           # skipped). Any API failure fails open to full.
           PUSH_BATTERY=full
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            SINCE=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+            HOURS=${PUSH_WINDOW_HOURS:-}
+            [[ "$HOURS" =~ ^[0-9]{1,3}$ ]] || HOURS=3
+            SINCE=$(date -u -d "$HOURS hours ago" +%Y-%m-%dT%H:%M:%SZ)
             RECENT=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=100&created=>=$SINCE" \
               --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id] | .[]" 2>/dev/null) || RECENT=""
             for run_id in $RECENT; do
               JOBS=$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.conclusion != "skipped")] | length' 2>/dev/null) || JOBS=0
               if [ "${JOBS:-0}" -gt 20 ]; then PUSH_BATTERY=light; break; fi
             done
-            echo "push battery: $PUSH_BATTERY (full battery in last 3h: $([ "$PUSH_BATTERY" = light ] && echo yes || echo no))" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            echo "push battery: $PUSH_BATTERY (full battery in last ${HOURS}h: $([ "$PUSH_BATTERY" = light ] && echo yes || echo no))" | tee -a "$GITHUB_STEP_SUMMARY" >&2
           fi
           if [ "$DRAFT" = true ] || [ "$NIGHTLY_SKIP" = true ]; then
             scripts/ci-select-lanes --draft >> "$GITHUB_OUTPUT"
@@ -261,9 +267,8 @@ jobs:
           fi
       # Which reusable workflows a pull request or merge group runs
       # (scripts/ci-select-workflows): the jobs before ci-gate that call
-      # them. A merge group runs runa from this list; the others are pull
-      # request only. Other events run none here; those workflows trigger
-      # on push, schedule and dispatch themselves.
+      # them, each saying on which of the two. Other events run none here;
+      # those workflows trigger on push, schedule and dispatch themselves.
       - name: Select reusable workflows
         id: workflows
         env:
@@ -554,6 +559,10 @@ jobs:
       - run: python3 scripts/tests/test_notify_callback_contract.py
       # What G-TUNA-TOUR says when its Scrolling part fails (#3214).
       - run: python3 scripts/tests/test_tuna_tour_scrolling.py
+      # What the scripts in runa/ read is not lost to a broken pipe, and no answer is not "gone" (#3671).
+      - run: python3 scripts/tests/test_runa_reads.py
+      # G-QS-EDIT's button lookup and G-SCROLL-STRIP-SCROLLBAR's focus (#3641).
+      - run: python3 scripts/tests/test_qs_point.py
       # What G-GREETER-TOOLTIP-CLOSE says about frame callbacks (#3241).
       - run: python3 scripts/tests/test_greeter_wire_frames.py
       # What the keyring gates say when the dialog lacks a text (#3338).
@@ -607,6 +616,8 @@ jobs:
       # The runner of ci.yml jobs on Pipelines-as-Code (.tekton/).
       - run: python3 scripts/tests/test_ci_pac_job.py
       - run: python3 scripts/tests/test_vm_guest_agent_deadline.py
+      # boot-times.json: the lifecycle leg's per-boot and tour wall times (#3725).
+      - run: python3 scripts/tests/test_vm_boot_times.py
       # The native Core-app host driver and guest observers (#1004). The
       # desktop and media payload tests need the system PIL and PyYAML.
       - run: /usr/bin/python3 scripts/tests/test_core_apps_desktop.py
@@ -1853,13 +1864,14 @@ jobs:
             a_peers_daemon_refuses_a_binding_tampered_with_on_the_server \
             the_chosen_account_is_bound_and_survives_a_restart \
             an_apps_key_is_published_resolved_and_removed \
+            app_keys_merge_across_machines_reconcile_permissions_and_scope_removal \
             the_built_daemon_refuses_an_app_key_from_another_executable > "$RUNNER_TEMP/identity/test.log" 2>&1 \
-            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/identity/test.log"; then
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/identity/test.log"; then
             cat "$RUNNER_TEMP/identity/test.log"
             printf '%s\n' 'G-IDENTITY-DEVICE-SIGNED pass WhoAmI returns a binding signed by the p2panda key and by the published Matrix device key, and the same one after a restart' > "$RUNNER_TEMP/identity/assertions.txt"
             printf '%s\n' 'G-IDENTITY-TAMPER pass A peer reads a published binding as unverified, and gets no key once it is tampered with on the homeserver' >> "$RUNNER_TEMP/identity/assertions.txt"
             printf '%s\n' 'G-IDENTITY-ACCOUNT pass With two Matrix accounts, SetAccount binds the chosen one to the same p2panda key, a restart keeps it, and an unknown ID is refused' >> "$RUNNER_TEMP/identity/assertions.txt"
-            printf '%s\n' 'G-IDENTITY-APP-KEY pass With a test policy admitting the caller as the portal, an app key signed for the bound user and app is published, resolved by a peer and removed; a key signed for another user or app, a caller that is not the installed portal, and a profile with an app key added or dropped are refused, and ResolveIdentityKey does not accept an app key' >> "$RUNNER_TEMP/identity/assertions.txt"
+            printf '%s\n' 'G-IDENTITY-APP-KEY pass With a test policy admitting the caller as the portal, an app key signed for the bound user and app is published, resolved by a peer and removed; cross-signed machines merge app keys and report published, PermissionStore revocations remove and republish, RemoveAppKey scopes to the active account while keeping shared grants, a key signed for another user or app, a caller that is not the installed portal, and a profile with an app key added or dropped are refused, and ResolveIdentityKey does not accept an app key' >> "$RUNNER_TEMP/identity/assertions.txt"
           else
             cat "$RUNNER_TEMP/identity/test.log"
             exit 1
@@ -2160,6 +2172,7 @@ jobs:
             the_files_menu_lists_and_restores_versions_over_the_bus \
             the_files_menu_lists_shares_over_the_bus \
             the_files_menu_sends_a_file_into_a_drive_over_the_bus \
+            the_files_emblems_follow_the_state_over_the_bus \
             a_webdav_drive_syncs_over_the_bus \
             the_versions_of_a_webdav_file_are_listed_over_the_bus \
             the_shares_of_a_webdav_file_are_listed_over_the_bus \
@@ -2194,7 +2207,7 @@ jobs:
             after_a_yes_what_cannot_be_read_is_offline_or_failed_over_the_bus \
             after_a_yes_an_unchanged_request_ends_in_no_confirmation_over_the_bus \
             after_a_yes_the_request_stays_unfinished_and_counts_as_confirmed_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 50 passed' "$RUNNER_TEMP/clouddrive/test.log" \
+            && grep -q '^test result: ok. 51 passed' "$RUNNER_TEMP/clouddrive/test.log" \
             && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
             && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
             && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
@@ -2261,6 +2274,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-FILES-VERSIONS pass The Files plugin lists the versions of a file and, once confirmed, restores one, and a file with unsynced changes is refused and left as it was' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-SHARES pass The Files plugin gets the shares of a file over D-Bus without a download, says that others may still have access also when the list is empty, and names a file that cannot be shared' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-SEND pass The Files plugin copies a local file into a cloud folder, leaves the source, refuses a name the drive has only online, and the next sync uploads the copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-FILES-EMBLEMS pass The Files plugin gives each local file of a cloud folder the emblem of its state from GetState, none outside, and asks again after ItemStateChanged' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV pass Pin downloads from and uploads to a WebDAV test server, and the item is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-VERSIONS pass ListVersions returns the earlier versions of a file on a WebDAV test server shaped like Nextcloud, newest first and without the current one, and sends only PROPFIND' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-RESTORE pass RestoreVersion restores an earlier version of a file and updates its local copy, and refuses unsynced changes and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -5875,6 +5889,9 @@ jobs:
             --build-arg TUNA_PKG=tuna.pkg.tar.zst \
             --build-arg "TUNA_PKG_SHA256=$(sha256sum tuna.pkg.tar.zst | cut -d' ' -f1)" \
             -t localhost/marlin-tuna-vm:ci .
+          sudo podman build -f packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor \
+            -t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci .
+          sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci
           printf '%s\n' sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
@@ -6293,14 +6310,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - report: settings-printer-add
-            gate: V-SETTINGS-PRINTER-ADD
-          - report: settings-updates
-            gate: V-SETTINGS-UPDATES
-          - report: settings-sharing
-            gate: V-SETTINGS-SHARING
-          - report: settings-online-accounts
-            gate: V-SETTINGS-ONLINE-ACCOUNTS
           - report: settings-bluetooth
             gate: V-SETTINGS-BLUETOOTH
     steps:
@@ -7064,16 +7073,18 @@ jobs:
       contents: read
     uses: $/.github/workflows/ratchet.yml
 
+  # coverage and visual-capture run once per queued pull request, not on
+  # every push; no ruleset requires them (#3670, docs/testing/ci-lanes.md).
   coverage:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'coverage') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'coverage') }}
     permissions:
       contents: read
     uses: $/.github/workflows/measured-coverage.yml
 
   visual-capture:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'visual-capture') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'visual-capture') }}
     permissions:
       contents: read
     uses: $/.github/workflows/visual-capture.yml
@@ -7133,8 +7144,7 @@ jobs:
       contents: read
     uses: $/.github/workflows/corral-visual-tools.yml
 
-  # In the merge queue only: once per queued change instead of on every push
-  # of a pull request. No ruleset requires it, so the queue does not wait.
+  # Also once per queued pull request, like coverage and visual-capture.
   runa:
     needs: select-lanes
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}

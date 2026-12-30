@@ -2622,6 +2622,7 @@ eta_pid=$dash_pid
 cstate "any(.thumbnails[]?; .workspace == $rh_ws_active) and any(.previews[]; .app_id == \"tuna-test-zeta\") and any(.previews[]; .app_id == \"tuna-test-eta\")" "Zeta and Eta previews with thumbnail" ||
     fail G-OV-DRAG-REVERT-HOVER "the overview shows no Zeta/Eta previews or workspace thumbnail"
 sleep 1
+rh_zeta_id="$(jq -r '[.windows[] | select(.app_id == "tuna-test-zeta")][0].id' "$CSTATE")"
 rh_eta_id="$(jq -r '[.windows[] | select(.app_id == "tuna-test-eta")][0].id' "$CSTATE")"
 rh_thumb="$(jq -r --argjson ws "$rh_ws_active" '[.thumbnails[] | select(.workspace == $ws)][0].rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
 rh_thumb_x="${rh_thumb% *}"
@@ -2666,6 +2667,8 @@ rh_check_revert_hover() {
     xdotool mouseup 1
     cstate '.overview_motion.revert != null' "revert running ($rh_mode)" ||
         { real_clock; fail G-OV-DRAG-REVERT-HOVER "dropping on Zeta's own workspace thumbnail did not start the 750 ms revert ($rh_mode)"; }
+    log_wait "$rh_drag_mark" "grid-anim preview-icon window=$rh_zeta_id opacity=0.0000" ||
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "the reverting preview's icon did not start transparent ($rh_mode)"; }
     rh_hover_mark="$(log_mark)"
     xdotool mousemove --window "$WID" "$rh_eta_x" "$rh_eta_y"
     sleep 0.2
@@ -2675,11 +2678,15 @@ rh_check_revert_hover() {
     sleep 0.5
     cstate '.overview_motion.revert != null and .preview_hovered == null' "hover still suppressed at 749 ms ($rh_mode)" ||
         { real_clock; fail G-OV-DRAG-REVERT-HOVER "hover enabled before the 750 ms revert ended ($rh_mode)"; }
+    log_wait "$rh_drag_mark" "grid-anim preview-icon window=$rh_zeta_id opacity=0.9961" ||
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "the reverting preview's icon was not still dimmed at 749 ms ($rh_mode)"; }
     log_has "$rh_hover_mark" "grid-anim preview-overlay in" &&
         { real_clock; fail G-OV-DRAG-REVERT-HOVER "preview overlay faded in before 750 ms ($rh_mode)"; }
     dash_after 1
     cstate ".overview_motion.revert == null and .preview_hovered == $rh_eta_id" "hover returned after 750 ms revert ($rh_mode)" ||
         { real_clock; fail G-OV-DRAG-REVERT-HOVER "hover did not return after the 750 ms revert ended ($rh_mode)"; }
+    log_wait "$rh_hover_mark" "grid-anim preview-icon window=$rh_zeta_id opacity=1.0000" ||
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "the reverted preview's icon did not return to opaque ($rh_mode)"; }
     log_wait "$rh_hover_mark" "grid-anim preview-overlay in start from=0.0000 ms=200 window=$rh_eta_id" ||
         { real_clock; fail G-OV-DRAG-REVERT-HOVER "post-revert preview overlay fade-in did not start after the 750 ms revert ($rh_mode)"; }
     log_wait "$rh_hover_mark" "grid-anim preview-overlay in done window=$rh_eta_id" ||
@@ -2700,7 +2707,7 @@ dash_close "$zeta_pid"
 xdotool key Escape
 cstate '.overview_open | not' "drag-revert hover overview closed" ||
     fail G-OV-DRAG-REVERT-HOVER "the overview would not close"
-pass G-OV-DRAG-REVERT-HOVER "hovering another preview during a 750 ms drag revert suppresses preview_hovered and overlays through 749 ms, then restores preview_hovered after the 750 ms revert completes with 200 ms overlay fade and chrome travel under Full and Reduced Motion"
+pass G-OV-DRAG-REVERT-HOVER "hovering another preview during a 750 ms drag revert suppresses preview_hovered and overlays through 749 ms, fades the reverting preview's app icon from transparent to opaque over the revert, then restores preview_hovered after the 750 ms revert completes with 200 ms overlay fade and chrome travel under Full and Reduced Motion"
 
 # GNOME 51 fades search in and out over 250 ms ease-out-quad, and the app
 # grid under it the other way (overviewControls.js `_onSearchChanged`,
@@ -3671,6 +3678,23 @@ sysprop org.freedesktop.NetworkManager /org/freedesktop/NetworkManager \
     org.freedesktop.NetworkManager WirelessEnabled | grep -q false ||
     fail G-QS-WIFI "NetworkManager's WirelessEnabled is still true"
 pass G-QS-WIFI "the Wi-Fi tile turns NetworkManager's radio off"
+
+# With the radio off, pulling the cable leaves no connection at all: the
+# panel says so, until the profile comes back.
+offline_mark=$(($(wc -l <"$LOG") + 1))
+gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.NetworkManager \
+    --object-path /org/freedesktop/NetworkManager/Devices/1 \
+    --method org.freedesktop.NetworkManager.Device.Disconnect >/dev/null
+wait_log "$offline_mark" '^tuna-shell-gtk: network indicator network-offline-symbolic$' 5 ||
+    fail G-NET-OFFLINE "the panel did not show the disconnected indicator"
+offline_mark=$(($(wc -l <"$LOG") + 1))
+gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.NetworkManager \
+    --object-path /org/freedesktop/NetworkManager \
+    --method org.freedesktop.NetworkManager.ActivateConnection \
+    /org/freedesktop/NetworkManager/Settings/3 /org/freedesktop/NetworkManager/Devices/1 / >/dev/null
+wait_log "$offline_mark" '^tuna-shell-gtk: network indicator network-wired-symbolic$' 5 ||
+    fail G-NET-OFFLINE "the indicator did not return with the cable"
+pass G-NET-OFFLINE "the panel shows network-offline-symbolic while NetworkManager has no connection"
 
 # GNOME's Bluetooth menu: paired devices only, connected first; the
 # tile names the connected one; a row connects its device.

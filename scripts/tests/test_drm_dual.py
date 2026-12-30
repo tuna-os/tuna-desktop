@@ -87,6 +87,13 @@ class CursorPlane(unittest.TestCase):
             with self.assertRaises(ValueError):
                 primary.primary_planes(ids, DEBUGFS_STATE)
 
+    def test_reads_every_overlay_plane_and_accepts_an_idle_one(self):
+        idle = DEBUGFS_STATE.replace("\tcrtc=crtc-0\n\tfb=46", "\tcrtc=(null)\n\tfb=0")
+        self.assertEqual(primary.overlay_planes([35], idle),
+                         [{"plane": 35, "crtc": None, "fb": 0, "size": [512, 512], "pitch": None}])
+        with self.assertRaisesRegex(ValueError, "overlay"):
+            primary.overlay_planes([], DEBUGFS_STATE)
+
     def test_a_missing_cursor_plane_is_an_error(self):
         for ids in ([], [99]):
             with self.assertRaises(ValueError):

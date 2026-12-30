@@ -44,8 +44,8 @@ check() {
     for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { local all; all=$(agent snapshot) && ! grep -qF -- "$1" <<<"$all"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 recorder() { [ "$(tail -n 1 "$work/recorder")" = "$1" ]; }
 typed() { [ "$(cat "$work/typed")" = "$1" ]; }
 asked() { [ "$(wc -l <"$work/asked")" = "$1" ]; }
@@ -124,7 +124,7 @@ open_menu
 check "with dictation in it" shows 'radio menu item "Dictation (Tuna)"'
 agent click "radio menu item:Dictation (Tuna)" >/dev/null
 check "the menu closes" hides 'radio menu item'
-in_use() { agent run ibus engine | grep -qx tuna-dictation; }
+in_use() { local all; all=$(agent run ibus engine) && grep -qx tuna-dictation <<<"$all"; }
 check "it is in use" in_use
 sleep 1
 [ ! -s "$work/recorder" ] || fail "nothing is recorded until the user says so"
@@ -175,7 +175,7 @@ echo "ok: before anything is recorded"
 
 agent run gsettings set org.tuna.dictation endpoint "http://127.0.0.1:$(cat "$work/port")/v1"
 agent run gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
-using() { agent run ibus engine | grep -qx "$1"; }
+using() { local all; all=$(agent run ibus engine) && grep -qx "$1" <<<"$all"; }
 check "the plain keyboard is back in use" using xkb:us::eng
 recorded=$(wc -l <"$work/recorder")
 f9
@@ -195,5 +195,5 @@ check "and the keyboard is handed back" using xkb:us::eng
 asked 2 || fail "one request for the second dictation"
 echo "ok: sent once"
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

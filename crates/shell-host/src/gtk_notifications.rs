@@ -340,6 +340,7 @@ fn incoming(
         thread: None,
         // The protocol has no such thing.
         resident: false,
+        transient: false,
         sender_pid: None,
     }
 }

@@ -70,7 +70,8 @@ check() {
 # card NUMBER: the middle at the bottom of a monitor, where a notification is, is lighter than its
 # corner.
 card() {
-    timeout 4 grim -o "HEADLESS-$1" "$dir/$1-card.png" 2>/dev/null && python3 - "$dir/$1-card.png" <<'EOF'
+    timeout 4 grim -o "HEADLESS-$1" "$dir/$1-card.png" 2>/dev/null || return 2
+    python3 - "$dir/$1-card.png" <<'EOF'
 import sys
 from PIL import Image
 image = Image.open(sys.argv[1]).convert("L")
@@ -79,7 +80,7 @@ part = image.crop((w // 2 - 200, h - 160, w // 2 + 200, h - 10))
 sys.exit(sum(n for n, c in part.getcolors() if c > 200) < 100)
 EOF
 }
-no_card() { ! card "$1"; }
+no_card() { local said=0; card "$1" || said=$?; [ "$said" = 1 ]; }
 monitor() { swaymsg "output HEADLESS-$1 $2" >/dev/null; }
 
 check "the desktop is on the first monitor" sees 1 desktop

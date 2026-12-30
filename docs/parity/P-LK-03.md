@@ -127,6 +127,7 @@
 - cargo:only_a_return_to_an_active_login_screen_starts_over
 - cargo:long_delays_wait_for_five_idle_seconds
 - proof:G-INITIAL-SETUP
+- proof:G-INITIAL-SETUP-LOGIN
 - proof:G-INITIAL-SETUP-PANEL
 - proof:G-INITIAL-SETUP-A11Y
 - proof:G-INITIAL-SETUP-NO-LAUNCH
@@ -165,6 +166,7 @@ Both packages ship `tuna-greeter` beside the compositor with `tuna-greeter.servi
 Not yet: a real GDM login, and a FIDO2 token's insertion restarting the passkey prompt (GNOME's udev `hidraw` watch);
 the chrome's deviations from GDM 51 are in [greeter.md](../greeter.md) GNOME Initial Setup without GNOME Shell (#1430, #1442): `tuna-compositor --initial-setup` hosts gnome-initial-setup's gnome-session session with the login screen's restrictions, as GNOME Shell's `initial-setup` mode gives the account-creating `gnome-initial-setup` user no overview, launcher or lock;
 `tuna-initial-setup.service` and the inactive `gnome-initial-setup.conf` drop-in mirror the greeter's seam.
+The panel registers that session and display with GDM, so GDM does not start a login screen over the new user's session after gnome-initial-setup logs them in (#3586, G-INITIAL-SETUP-LOGIN against the GDM mock).
 Its only supervised client is `tuna-greeter` in initial-setup mode, which draws the panel of gnome-initial-setup 51.1's `data/initial-setup.json` (no Activities or clock; the accessibility indicator, the keyboard indicator and quick settings, over gnome-shell 51.1's `restrictive` mode): the login screen's ten accessibility toggles and their effects, Super+Alt+S (also at the login screen), and nothing that starts a program;
-GNOME Shell's session on-screen keyboard, which Screen Keyboard enables and which types into gnome-initial-setup's fields, password fields included, through the compositor (#1503) (G-INITIAL-SETUP, -PANEL, -A11Y, -NO-LAUNCH, -OSK nested in gtk-shell; G-INITIAL-SETUP-ORCA on orca-speech's Orca 50).
+GNOME Shell's session on-screen keyboard, which Screen Keyboard enables and which types into gnome-initial-setup's fields, password fields included, through the compositor (#1503) (G-INITIAL-SETUP, -LOGIN, -PANEL, -A11Y, -NO-LAUNCH, -OSK nested in gtk-shell; G-INITIAL-SETUP-ORCA on orca-speech's Orca 50).
 Not yet: real gnome-initial-setup under GDM.

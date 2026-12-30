@@ -1787,8 +1787,8 @@ fn overview_preview_base_ready(
         && !overview_app_grid
 }
 
-/// Publish overview preview geometry, hovered window, and window-drag
-/// state into `control` (#499).
+/// Publish overview preview geometry, hovered window, reverting preview's
+/// opacity and window-drag state into `control` (#499).
 fn publish_overview_previews_into(
     control: &mut ControlHub,
     overview_motion: &crate::overview::OverviewMotion,
@@ -1821,6 +1821,7 @@ fn publish_overview_previews_into(
         (Vec::new(), None)
     };
     control.set_overview_previews(previews, hovered);
+    control.set_overview_preview_opacity(overview_motion.revert_opacity());
     // The dash fades while a preview is dragged (GNOME's window-drag),
     // and, for a drop that changes nothing, until its 750 ms revert
     // ends: `_onWindowDragEnd` runs when that transition completes.
@@ -1848,8 +1849,7 @@ fn publish_overview_previews_when_ready(
 }
 
 /// Whether a 750 ms drag revert finished during the just-completed render
-/// step so `Runtime::tick` must republish previews and state before flushing
-/// (#499).
+/// step, so `Runtime::tick` must publish compositor state (#499).
 fn revert_just_ended(
     was_reverting: bool,
     overview_motion: &crate::overview::OverviewMotion,
@@ -1863,10 +1863,11 @@ struct OverviewShown {
     app_grid: bool,
 }
 
-/// Post-render revert-completion republish shared between [`Runtime::tick`]
-/// and unit tests: when a 750 ms drag revert ends during the render step,
-/// recompute readiness, republish overview previews and window-drag state into
-/// `control`, and return `true` so the caller publishes compositor state (#499).
+/// Post-render revert republish shared between [`Runtime::tick`] and unit
+/// tests: after a render step of a 750 ms drag revert, recompute readiness and
+/// republish overview previews, the fading preview's opacity and window-drag
+/// state into `control`. Returns `true` when the revert ended, so the caller
+/// publishes compositor state (#499).
 fn republish_after_overview_revert_into(
     was_reverting: bool,
     control: &mut ControlHub,
@@ -1876,7 +1877,7 @@ fn republish_after_overview_revert_into(
     dragged: Option<(u64, Point<f64, Logical>)>,
     pointer: Point<f64, Logical>,
 ) -> bool {
-    if !revert_just_ended(was_reverting, overview_motion) {
+    if !was_reverting && !overview_motion.reverting() {
         return false;
     }
     publish_overview_previews_when_ready(
@@ -1888,7 +1889,7 @@ fn republish_after_overview_revert_into(
         dragged,
         pointer,
     );
-    true
+    revert_just_ended(was_reverting, overview_motion)
 }
 
 /// A presented nested frame: its repaint region, cost, and cursor surface.
@@ -2308,7 +2309,7 @@ impl Runtime {
                 Backend::Drm(drm) => (
                     drm.renderer().dmabuf_formats().into_iter().collect(),
                     crate::protocols::renderer_main_device(drm.renderer()),
-                    crate::protocols::renderer_import_check(drm.renderer()),
+                    crate::protocols::renderer_import_check(drm.renderer_mut()),
                 ),
             };
             state.set_dmabuf_import_check(import_check);
@@ -4489,6 +4490,23 @@ impl Runtime {
                 .manager
                 .selection_rect()
                 .map(|g| [g.loc.x, g.loc.y, g.size.w, g.size.h]),
+            // Every focus mark drawn: the focused workspace's, and each
+            // other workspace's while a switch slides them into view.
+            "focus_marks": self
+                .manager
+                .focus_marks()
+                .iter()
+                .map(|mark| {
+                    let g = mark.rect;
+                    serde_json::json!({
+                        "workspace": mark.workspace,
+                        "window": mark.window,
+                        "rect": [g.loc.x, g.loc.y, g.size.w, g.size.h],
+                        "alpha": mark.alpha,
+                        "focused": mark.focused,
+                    })
+                })
+                .collect::<Vec<_>>(),
             // Where the strip is drawn this frame: trails the target
             // on niri's view-movement spring, equal once settled.
             "strip_view": self.manager.strip_view(),
@@ -9992,9 +10010,9 @@ impl Runtime {
             if std::mem::take(&mut self.blur_sources.changed) {
                 self.publish_state();
             }
-            // Rendering steps `overview_motion`: once a 750 ms drag revert
-            // lands, publish the restored window-drag state and re-enabled
-            // hover to the shell before flushing this tick (#499).
+            // Rendering steps `overview_motion`: publish a running drag
+            // revert's opacity, and once it lands the restored window-drag
+            // state and re-enabled hover, before flushing this tick (#499).
             let dragged = self.overview_dragged();
             let pointer = self.manager.pointer_pos();
             if republish_after_overview_revert_into(
@@ -11711,6 +11729,12 @@ impl Runtime {
                     let size = out.size;
                     let hdr = out.color_mode == crate::display_config::ColorMode::Bt2100;
                     self.zoom_targets.set_hdr(&out.name, hdr);
+                    let sdr_gain = (hdr && crate::orientation::is_builtin_panel(&out.name))
+                        .then(crate::hdr_brightness::current)
+                        .flatten();
+                    if let Some(buffer) = out.hdr_buffer.as_mut() {
+                        buffer.sdr_gain = sdr_gain;
+                    }
                     let colors = if hdr {
                         let buffer = out
                             .hdr_buffer
@@ -11944,6 +11968,8 @@ impl Runtime {
                                 // A calibration session suspends the
                                 // renderer's Night Light on its output alone.
                                 .chain([u32::from(out.tint_fallback)])
+                                // A brightness step repaints in HDR mode.
+                                .chain(sdr_gain.map(f32::to_bits))
                                 .chain(wellbeing.bits())
                                 .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                                 .collect(),
@@ -14144,33 +14170,44 @@ fn focus_ring_elements(
         return Vec::new();
     }
     let mut elements = border_elements(manager, state, view, excluded);
-    if manager
-        .strip_selected()
-        .is_some_and(|id| excluded.contains(&id))
-    {
-        return elements;
-    }
-    let border = manager
-        .strip_selected()
-        .map_or(0, |id| manager.strip_border_width(id));
-    let clip = manager
-        .strip_selected()
-        .and_then(|id| slide_clip(manager.window_clip(id), view));
-    let mark = match manager.focus_indicator() {
-        crate::windows::FocusIndicator::PaperWm => match manager.selection_rect() {
-            Some(rect) => selection_elements(
-                grown(rect, border),
+    for mark in manager.focus_marks() {
+        if excluded.contains(&mark.window) {
+            continue;
+        }
+        let rect = grown(mark.rect, manager.strip_border_width(mark.window));
+        let owner = if mark.focused {
+            RingOwner::Focus
+        } else {
+            RingOwner::Workspace(mark.workspace)
+        };
+        let solids = match manager.focus_indicator() {
+            crate::windows::FocusIndicator::PaperWm => selection_elements(
+                owner,
+                rect,
                 manager.selection_style(),
                 accent,
                 manager.high_contrast(),
+                mark.alpha,
                 view,
             ),
-            None => Vec::new(),
-        },
-        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, border, view),
-        crate::windows::FocusIndicator::None => Vec::new(),
-    };
-    elements.extend(clip_solids(mark, clip));
+            crate::windows::FocusIndicator::Ring => {
+                let look = if mark.focused {
+                    manager
+                        .focus_ring_color(state)
+                        .map(|color| (color, manager.focus_ring_gradient(state)))
+                } else {
+                    Some(manager.unfocused_ring_look(mark.window))
+                };
+                look.map_or_else(Vec::new, |look| {
+                    let width = manager.focus_ring().width;
+                    ring_elements(owner, rect, width, look, mark.alpha, view)
+                })
+            }
+            crate::windows::FocusIndicator::None => Vec::new(),
+        };
+        let clip = slide_clip(manager.window_clip(mark.window), view);
+        elements.extend(clip_solids(solids, clip));
+    }
     elements
 }
 
@@ -14349,10 +14386,12 @@ mod tab_indicator_tests {
 /// as a rounded rectangle around `rect`, the focused window, in the size
 /// and corner radius of `style`.
 fn selection_elements(
+    owner: RingOwner,
     rect: Rectangle<i32, Logical>,
     style: crate::windows::SelectionStyle,
     accent: [f32; 3],
     high_contrast: bool,
+    alpha: f32,
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     use crate::focus_selection::{pieces, FEATHER, OPACITY};
@@ -14381,29 +14420,32 @@ fn selection_elements(
     // look can leave a piece in place with another colour or coverage, so
     // it damages the selection through a new commit.
     type Look = (crate::windows::SelectionStyle, [f32; 3], f32);
-    thread_local! {
-        static IDS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
-        static LAST: std::cell::RefCell<(CommitCounter, Option<Look>)> =
-            std::cell::RefCell::new((CommitCounter::default(), None));
+    #[derive(Default)]
+    struct SelectionTrack {
+        ids: Vec<Id>,
+        commit: CommitCounter,
+        look: Option<Look>,
     }
-    let commit = LAST.with(|last| {
-        let (commit, last) = &mut *last.borrow_mut();
-        let look = Some((style, accent, opacity));
-        if *last != look {
-            *last = look;
-            commit.increment();
-        }
-        *commit
-    });
+    thread_local! {
+        static TRACKS: std::cell::RefCell<std::collections::HashMap<RingOwner, SelectionTrack>> =
+            std::cell::RefCell::default();
+    }
+    let opacity = opacity * alpha;
     let pieces = pieces(outer, radius, ramp);
-    IDS.with(|ids| {
-        let mut ids = ids.borrow_mut();
-        while ids.len() < pieces.len() {
-            ids.push(Id::new());
+    TRACKS.with_borrow_mut(|tracks| {
+        let track = tracks.entry(owner).or_default();
+        let look = Some((style, accent, opacity));
+        if track.look != look {
+            track.look = look;
+            track.commit.increment();
         }
+        while track.ids.len() < pieces.len() {
+            track.ids.push(Id::new());
+        }
+        let commit = track.commit;
         pieces
             .into_iter()
-            .zip(ids.iter())
+            .zip(track.ids.iter())
             .map(|((geo, coverage), id)| {
                 // Premultiplied.
                 let a = opacity * coverage;
@@ -14435,7 +14477,7 @@ mod selection_style_tests {
 
     fn draw(style: SelectionStyle) -> Vec<SolidColorRenderElement> {
         let rect = Rectangle::new((100, 50).into(), (300, 200).into());
-        selection_elements(rect, style, ACCENT, false, VIEW)
+        selection_elements(RingOwner::Focus, rect, style, ACCENT, false, 1.0, VIEW)
     }
 
     /// The rectangle all the pieces fill.
@@ -14497,7 +14539,15 @@ mod selection_style_tests {
     fn a_new_selection_style_damages_the_drawn_selection() {
         let rect = Rectangle::new((100, 50).into(), (300, 200).into());
         let commit = |style, accent, high_contrast| {
-            let elements = selection_elements(rect, style, accent, high_contrast, VIEW);
+            let elements = selection_elements(
+                RingOwner::Focus,
+                rect,
+                style,
+                accent,
+                high_contrast,
+                1.0,
+                VIEW,
+            );
             let commit = elements[0].current_commit();
             assert!(elements.iter().all(|e| e.current_commit() == commit));
             commit
@@ -14532,37 +14582,14 @@ mod selection_style_tests {
     }
 }
 
-/// niri's focus ring in scroll mode, around the focused column, in the
-/// width and colours or gradients of `org.tuna.shell.strip focus-ring-*`
-/// (#2027), outside the `border` the column has.
-fn niri_ring_elements(
-    manager: &WindowManager,
-    state: &State,
-    border: i32,
-    view: View,
-) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
-    let rect = manager
-        .strip_selected()
-        .and_then(|id| manager.render_geometry(id));
-    match (rect, manager.focus_ring_color(state)) {
-        (Some(rect), Some(color)) => ring_elements(
-            RingOwner::Focus,
-            grown(rect, border),
-            manager.focus_ring().width,
-            (color, manager.focus_ring_gradient(state)),
-            1.0,
-            view,
-        ),
-        _ => Vec::new(),
-    }
-}
-
 /// What a ring is drawn for. Each owner's ring has its own element ids
 /// and commits, so rings drawn together do not damage each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RingOwner {
     /// The focus indicator.
     Focus,
+    /// The mark of a workspace that is not focused, while it slides.
+    Workspace(u32),
     /// The border of a window.
     Border(u64),
 }
@@ -14593,7 +14620,7 @@ thread_local! {
 fn forget_borders(exists: impl Fn(u64) -> bool) {
     RINGS.with_borrow_mut(|rings| {
         rings.retain(|owner, _| match owner {
-            RingOwner::Focus => true,
+            RingOwner::Focus | RingOwner::Workspace(_) => true,
             RingOwner::Border(id) => exists(*id),
         });
     });
@@ -18742,6 +18769,80 @@ mod overview_revert_publish_tests {
     }
 
     #[test]
+    fn a_drag_revert_publishes_the_preview_opacity_gnome_51_drew() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut hub = ControlHub::bind(
+            dir.path().join("control.sock"),
+            Rc::new(TokenStore::new()),
+            crate::SEAT_NAME,
+        )
+        .unwrap();
+        hub.set_overview(true);
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let geometry = Rectangle::new((0, 100).into(), (560, 420).into());
+        let windows = [OverviewWindow {
+            id: 1,
+            workspace: 0,
+            geometry,
+            origin: (0, 0).into(),
+            drawn: geometry,
+            shown: true,
+            depth: 0,
+        }];
+        let base = layout(output, 32, &[0], 0, &windows);
+        let cues = OverviewCues {
+            open: true,
+            search: false,
+            app_grid: false,
+            motion: MotionPolicy::default(),
+        };
+        let away = Point::from((0.0, 0.0));
+        let mut motion = OverviewMotion::default();
+        motion.snap(true);
+        motion.step_scene(0.0, &base, cues, None, away);
+        motion.drag_revert(1, MotionPolicy::default());
+
+        // GNOME 51.2's `drag-revert` capture (run 52192615687), then settled.
+        let mut at = 0.0;
+        for (ms, gnome) in [
+            (0.0, Some(0)),
+            (125.0, Some(77)),
+            (250.0, Some(141)),
+            (375.0, Some(191)),
+            (500.0, Some(226)),
+            (625.0, Some(247)),
+            (749.0, Some(254)),
+            (750.0, None),
+            (950.0, None),
+        ] {
+            let was_reverting = motion.reverting();
+            motion.step_scene(ms - at, &base, cues, None, away);
+            at = ms;
+            // The post-render republish `Runtime::tick` makes.
+            let ended = republish_after_overview_revert_into(
+                was_reverting,
+                &mut hub,
+                &motion,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
+                || base.clone(),
+                None,
+                away,
+            );
+            assert_eq!(ended, ms == 750.0, "{ms} ms");
+            let expected: Vec<(u64, u8)> = gnome.map(|a| (1, a)).into_iter().collect();
+            assert_eq!(
+                hub.overview_preview_opacities().previews,
+                expected,
+                "{ms} ms"
+            );
+        }
+    }
+
+    #[test]
     fn republish_after_overview_revert_into_updates_control_hub_and_requests_state_publish() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -18825,8 +18926,8 @@ mod overview_revert_publish_tests {
             motion.step_scene(0.0, &base, cues, None, over_two);
 
             // 749 ms: pre-render publish sees reverting(), render step leaves it
-            // reverting, and the post-render helper neither republishes nor
-            // requests publish_state.
+            // reverting, and the post-render helper republishes the previews
+            // and opacity but does not request publish_state.
             assert!(overview_preview_base_ready(&hub, &motion, false, false));
             assert!(!overview_preview_base_ready(&hub, &motion, true, false));
             assert!(!overview_preview_base_ready(&hub, &motion, false, true));
@@ -18851,12 +18952,13 @@ mod overview_revert_publish_tests {
                     search: false,
                     app_grid: false,
                 },
-                || unreachable!("749 ms step must not rebuild overview base"),
+                || base.clone(),
                 None,
                 over_two,
             ));
             hub.flush(&model);
             let at_749 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_preview_opacities().previews, [(1, 254)]);
             assert_eq!(hub.overview_previews().1, None);
             assert!(at_749
                 .iter()
@@ -18897,6 +18999,7 @@ mod overview_revert_publish_tests {
             ));
             hub.flush(&model);
             let at_750 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_preview_opacities().previews, []);
             assert_eq!(hub.overview_previews().1, Some(2));
             assert!(
                 at_750.iter().any(|m| matches!(

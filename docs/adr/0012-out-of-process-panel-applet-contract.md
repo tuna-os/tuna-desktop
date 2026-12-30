@@ -143,7 +143,7 @@ the same bounded data and a real process boundary.
   the IME restart policy (`crates/compositor/src/ime.rs`). Tuning
   belongs to implementation and is recorded in this ADR.
 - A crash, protocol violation, oversized frame, missed heartbeat
-  (5 seconds), or a surface outside its rectangle counts as one failure.
+  (30 seconds), or a surface outside its rectangle counts as one failure.
 - A crash removes only that applet's slot; bar layout closes the gap.
   When the budget is spent the applet is disabled for the session with a
   user-visible diagnostic and a manual Restart action. The shell and the
@@ -224,8 +224,10 @@ in these ways:
   `$XDG_RUNTIME_DIR/tuna-applet.sock` path, so there is no peer to
   authenticate.
 - Frames carry JSON rather than postcard, limited to 64 KiB.
-- The restart budget is 3 restarts in 60 s, with backoff of 1, 2 and
-  4 s. The heartbeat is a ping every 5 s.
+- The restart budget is 3 restarts in 4 minutes, with backoff of 1, 2 and
+  4 s. The heartbeat is a ping every 30 s (until #1542 it was 5 s, which
+  woke the shell and every extension, and the window was 60 s). The window
+  is long enough for an extension that always hangs to spend the budget.
 - v1 adds Quick Settings toggles, notifications and tray-item
   superseding as capabilities.
 

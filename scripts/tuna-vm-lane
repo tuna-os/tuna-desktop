@@ -6485,11 +6485,32 @@ def repeat_failure_line(manifests, boot_results, coverage):
     return "tuna-vm-lane: " + core_apps_legs.one_line("; ".join(parts), 4000)
 
 
+def timed_tour(out, tour):
+    """tour(), with its wall time left in tour-time.json even when it fails."""
+    started = time.monotonic()
+    try:
+        return tour()
+    finally:
+        with open(os.path.join(out, "tour-time.json"), "w") as stream:
+            json.dump({"seconds": round(time.monotonic() - started, 1)}, stream)
+
+
+def write_boot_times(out, boot_results):
+    """boot-times.json: each boot's wall time so far and the tour's (#3725)."""
+    try:
+        with open(os.path.join(out, "tour-time.json")) as stream:
+            tour_seconds = json.load(stream)["seconds"]
+    except FileNotFoundError:
+        tour_seconds = None
+    with open(os.path.join(out, "boot-times.json"), "w") as stream:
+        json.dump({"boots": boot_results, "tour_seconds": tour_seconds}, stream, indent=2)
+
+
 def repeat_boots(args):
     """Keep per-boot evidence and aggregate gates for the parity ledger."""
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
-    manifests, combined, coverage, boot_results = [], {}, {}, []
+    manifests, combined, coverage, boot_results, times = [], {}, {}, [], []
     for index in range(1, args.boots + 1):
         target = out if index == args.boots else os.path.join(out, f"repeat-{index:02d}")
         command = [sys.executable, __file__, "--disk", args.disk, "--out", target,
@@ -6506,7 +6527,12 @@ def repeat_boots(args):
             command.append("--require-kvm")
         for value in args.meta:
             command.extend(["--meta", value])
+        started = time.monotonic()
         result = subprocess.run(command, check=False)
+        seconds = round(time.monotonic() - started, 1)
+        log(f"boot {index}/{args.boots} took {seconds} s (exit {result.returncode})")
+        times.append({"boot": index, "returncode": result.returncode, "seconds": seconds})
+        write_boot_times(out, times)
         boot_results.append({"boot": index, "returncode": result.returncode})
         path = os.path.join(target, "manifest.json")
         if not os.path.exists(path):
@@ -6875,6 +6901,8 @@ def main():
                     hw_cursor_failures = hw_cursor_problems(agent, out, label="autotz", require_flag=True)
                 if not a.published and a.profile == "suite-search":
                     hw_cursor_failures = hw_cursor_problems(agent, out, label="suite-search", require_flag=True)
+                if not a.published and a.profile == "smartcard-unlock":
+                    hw_cursor_failures = hw_cursor_problems(agent, out, label="smartcard-unlock", require_flag=True)
                 if not a.published and a.profile == "core-apps":
                     hw_cursor_failures = hw_cursor_problems(agent, out, label=f"core-apps-{a.core_leg}", require_flag=True)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
@@ -6934,9 +6962,9 @@ def main():
                         panel_agent.close()
                     if strip_image is not None and os.environ.get("GITHUB_RUN_ID"):
                         native_media_source(out, strip_image, owner)
-                    tour_info = run_tour(qmp, out, serial_path,
-                                         public_ui_observer=lambda timeout: soak_call(
-                                             agent_path, "tour-public-ui", timeout=timeout))
+                    tour_info = timed_tour(out, lambda: run_tour(
+                        qmp, out, serial_path,
+                        public_ui_observer=lambda timeout: soak_call(agent_path, "tour-public-ui", timeout=timeout)))
                     tour_serial_end = len(read_text(serial_path))
                     # After the tour: its media keys must be the boot's first
                     # volume changes (media_volume_ok), and this presses mute.

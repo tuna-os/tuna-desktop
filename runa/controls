@@ -27,12 +27,13 @@ check() {
     fail "$what"
 }
 # shows NAME [WORD]: there is one line with both.
-shows() { agent snapshot | grep -F -- "$1" | grep -qF -- "${2-}"; }
-hides() { ! shows "$@"; }
+both() { local lines; lines=$(grep -F -- "$2" <<<"$1") && grep -qF -- "${3-}" <<<"$lines"; }
+shows() { local all; all=$(agent snapshot) && both "$all" "$@"; }
+hides() { local all; all=$(agent snapshot) && ! both "$all" "$@"; }
 # is VALUE SERVICE PATH INTERFACE PROPERTY
 is() {
-    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest "$2" --object-path "$3" \
-        --method org.freedesktop.DBus.Properties.Get "$4" "$5" | grep -qF -- "$1"
+    local all; all=$(gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest "$2" --object-path "$3" \
+        --method org.freedesktop.DBus.Properties.Get "$4" "$5") && grep -qF -- "$1" <<<"$all"
 }
 wifi() { is "$1" org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled; }
 bluetooth() { is "$1" org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered; }
@@ -98,8 +99,10 @@ check "one is chosen" profile performance
 check "the bar has a mark for it" shows 'menu "System"' 'Power Mode'
 agent click menu:System >/dev/null
 check "and its button says it" shows 'toggle button "Power Mode"' 'Performance'
+focused_slider() { local all; all=$(agent snapshot) && all=$(grep -F 'slider "Brightness"' <<<"$all") &&
+    grep -qF '[focused]' <<<"$all"; }
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    agent snapshot | grep -F 'slider "Brightness"' | grep -qF '[focused]' && break
+    focused_slider && break
     agent key Tab >/dev/null
 done
 agent key Left >/dev/null
@@ -129,5 +132,5 @@ check "one that doesn't answer keeps nothing waiting" hides 'toggle button "Do N
 [ $((($(date +%s%N) - start) / 1000000)) -lt 5000 ] || fail "that took too long"
 kill -CONT "${started[-1]}"
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

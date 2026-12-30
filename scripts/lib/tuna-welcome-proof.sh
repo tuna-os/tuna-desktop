@@ -16,9 +16,9 @@
 #   G-WELCOME-TOUR     Return on Take Tour starts the Tuna Tour, not an installed
 #                      gnome-tour, and the dialog leaves the screen for it
 #   G-TUNA-TOUR        the Tuna Tour goes on by keyboard through the desktop
-#                      part to Scrolling's and Mosaic's on one card; Skip This
-#                      Part goes to the next, and End Tour goes back to the
-#                      layout, closes the practice windows and brings the
+#                      part, then offers Scrolling and Mosaic one at a time;
+#                      each starts only when taken, and End Tour goes back to
+#                      the layout, closes the practice windows and brings the
 #                      dialog back as an ordinary window
 #   G-WELCOME-OFFERS   the welcome offers only the tour, even with Settings,
 #                      Agents, omp and flatpak installed and no agent chosen:
@@ -28,6 +28,10 @@
 #   G-WELCOME-NO-TOUR  without gnome-tour the dialog still opens, records
 #                      the version, and Take Tour starts the Tuna Tour; the
 #                      dialog is back after it
+#   G-WELCOME-LARGE-TEXT
+#                      a shell started with Large Text on (text scaling 1.25)
+#                      draws the title, the description and both buttons
+#                      taller than one started at 1.0 (#3590)
 #   G-SHELL-RESTART-IN-PLACE  Alt+F2 `r` (GNOME's internal restart, which
 #                      GNOME on Wayland refuses) restarts the shell under the
 #                      same compositor at once, without spending the crash
@@ -90,6 +94,49 @@ welcome_ran() {
     done
 }
 
+# The dialog of the shell just started at text scale $1: its tree and
+# screenshot.
+welcome_at_scale() {
+    [ "$(gsettings get org.gnome.desktop.interface text-scaling-factor)" = "$1" ] ||
+        fail G-WELCOME-LARGE-TEXT "the text scale is not $1"
+    welcome_dump "scale-$1" || fail G-WELCOME-LARGE-TEXT "accessibility dump failed at text scale $1"
+    scrot -o "$ARTIFACTS/welcome-scale-$1.png" >/dev/null
+}
+
+# TITLE, the description and the buttons as [{name, normal, large}] heights.
+# A button and its label share a name: the taller of the two counts.
+welcome_heights() {
+    jq -cn --arg title "$1" --slurpfile normal "$2" --slurpfile large "$3" \
+        'def height($n): [.[] | select(.showing and .name == $n and .bounds != null) | .bounds[3]] | max;
+         [$title, "Start with the tour, or skip it", "Take Tour", "Skip"] |
+         map(. as $n | {name: $n, normal: ($normal[0] | height($n)), large: ($large[0] | height($n))})'
+}
+
+welcome_all_taller() {
+    printf '%s\n' "$1" |
+        jq -e 'length == 4 and all(.[]; .normal != null and .normal > 0 and .large != null and .large > .normal)' >/dev/null
+}
+
+# G-WELCOME-NO-TOUR's restart gave the dialog at 1.0: this one is the
+# fifth and last the supervisor's crash budget allows (RestartPolicy).
+welcome_large_text_gate() {
+    welcome_shown="$(welcome_key)"
+    tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor 1.25
+    tuna_gsettings_reset org.gnome.shell "$WELCOME_KEY"
+    welcome_restart G-WELCOME-LARGE-TEXT
+    welcome_layer_is true 10 || fail G-WELCOME-LARGE-TEXT "no dialog at text scale 1.25"
+    welcome_at_scale 1.25
+    heights="$(welcome_heights "$1" "$ARTIFACTS/a11y-welcome-scale-1.0.json" "$ARTIFACTS/a11y-welcome-scale-1.25.json")" ||
+        fail G-WELCOME-LARGE-TEXT "could not read the heights"
+    welcome_all_taller "$heights" ||
+        fail G-WELCOME-LARGE-TEXT "not all taller at text scale 1.25: $heights"
+    welcome_dump scale-skip "Skip" || fail G-WELCOME-LARGE-TEXT "could not press Skip"
+    welcome_offered false || fail G-WELCOME-LARGE-TEXT "Skip did not close the dialog"
+    tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor 1.0
+    tuna_gsettings_set org.gnome.shell "$WELCOME_KEY" "$welcome_shown"
+    pass G-WELCOME-LARGE-TEXT "a shell started at text scale 1.25 draws the welcome's title, description and buttons taller than at 1.0: $heights"
+}
+
 # The tour's card, on GATE's behalf, says PROGRESS and asks for ASK.
 tuna_tour_at() {
     a11y_until "$ARTIFACTS/a11y-tuna-tour.json" \
@@ -100,8 +147,15 @@ tuna_tour_at() {
         fail "$1" "there is not one tour card at '$2'"
 }
 
-# Scrolling is on with its practice windows. A failure says which of the two
-# is missing, and whether the card meant to open any (#3214).
+# The whole tour's next layout, offered after the part before it. NAME is
+# the layout's tour title, BUTTON the accessible name that takes it.
+tuna_tour_offer() {
+    a11y_until "$ARTIFACTS/a11y-tuna-tour-offer.json" \
+        "any(.[]; .showing and .name == \"$2\") and any(.[]; .showing and .name == \"$3\")" 15 ||
+        fail "$1" "the card does not offer '$2' with '$3'"
+    cstate '([.layers[] | select(.namespace == "tuna-layout-tour")] | length) == 1' "one tour card" ||
+        fail "$1" "there is not one tour card offering '$2'"
+}
 tuna_tour_scrolling() {
     cstate '.session_mode == "scroll" and (.windows | length) >= 2' "Scrolling part" && return 0
     tour_saw="layout-mode $(gsettings get org.tuna.shell.wm layout-mode)"
@@ -135,6 +189,10 @@ tuna_tour_proof() {
     a11y_until "$ARTIFACTS/a11y-tuna-tour-qs.json" 'any(.[]; .showing and .name == "Window Layout")' ||
         fail G-TUNA-TOUR "Super+S did not open Quick Settings"
     xdotool key super+s
+    tuna_tour_offer G-TUNA-TOUR "Scrolling Tour" "Start the Scrolling Tour"
+    scrot -o "$ARTIFACTS/tuna-tour-scrolling-offer.png" >/dev/null
+    welcome_dump tour-scrolling-offer "Start the Scrolling Tour" ||
+        fail G-TUNA-TOUR "could not take the Scrolling part"
     tuna_tour_at G-TUNA-TOUR "Part 2 of 3: Scrolling, step 1 of 12" "Open a window: Super+Enter"
     tuna_tour_scrolling
     tuna_tour_windows="$(jq '.windows | length' "$CSTATE")"
@@ -144,6 +202,10 @@ tuna_tour_proof() {
         fail G-TUNA-TOUR "Super+Return did not open a practice window"
     scrot -o "$ARTIFACTS/tuna-tour-scrolling.png" >/dev/null
     welcome_dump tour-part "Skip This Part" || fail G-TUNA-TOUR "could not press Skip This Part"
+    tuna_tour_offer G-TUNA-TOUR "Mosaic Tour" "Start the Mosaic Tour"
+    scrot -o "$ARTIFACTS/tuna-tour-mosaic-offer.png" >/dev/null
+    welcome_dump tour-mosaic-offer "Start the Mosaic Tour" ||
+        fail G-TUNA-TOUR "could not take the Mosaic part"
     tuna_tour_at G-TUNA-TOUR "Part 3 of 3: Mosaic, step 1 of 5" "Open a window and watch the windows arrange"
     cstate '.mosaic.active' "Mosaic part" || fail G-TUNA-TOUR "the Mosaic part did not turn Mosaic on"
     a11y_until "$ARTIFACTS/a11y-tuna-tour-last.json" 'all(.[]; .showing and .name == "Skip This Part" | not)' ||
@@ -157,7 +219,7 @@ tuna_tour_proof() {
     welcome_offered true || fail G-TUNA-TOUR "the welcome did not come back after the tour"
     [ "$(gsettings get org.tuna.shell.wm layout-mode)" = "$tour_layout" ] ||
         fail G-TUNA-TOUR "the layout is not back at $tour_layout"
-    pass G-TUNA-TOUR "one card goes on by keyboard from the desktop part to Scrolling's; Skip This Part goes to Mosaic's, and End Tour closes the practice windows, goes back to $tour_layout and brings the welcome dialog back"
+    pass G-TUNA-TOUR "one card goes on by keyboard through the desktop part; Scrolling and Mosaic start only when their offers are taken, and End Tour closes the practice windows, goes back to $tour_layout and brings the welcome dialog back"
 }
 
 welcome_proof() {
@@ -257,6 +319,7 @@ welcome_proof() {
     welcome_layer_is true 10 || fail G-WELCOME-NO-TOUR "no dialog without gnome-tour"
     [ "$(welcome_key)" = "'51.0'" ] ||
         fail G-WELCOME-NO-TOUR "the version was not recorded without gnome-tour: $(welcome_key)"
+    welcome_at_scale 1.0
     welcome_dump no-tour "Take Tour" || fail G-WELCOME-NO-TOUR "could not press Take Tour"
     tuna_tour_at G-WELCOME-NO-TOUR "Part 1 of 3: Desktop, step 1 of 4" "Open the overview"
     welcome_dump no-tour-end "End Tour" || fail G-WELCOME-NO-TOUR "could not end the tour"
@@ -264,6 +327,8 @@ welcome_proof() {
     welcome_dump no-tour-skip "Skip" || fail G-WELCOME-NO-TOUR "could not press Skip"
     welcome_offered false || fail G-WELCOME-NO-TOUR "Skip did not close the dialog"
     pass G-WELCOME-NO-TOUR "without gnome-tour the dialog still opens and records the version, Take Tour starts the Tuna Tour, and the dialog comes back after it"
+
+    welcome_large_text_gate "$os_title"
 
     # Restart in place: past the supervisor's 10 s uptime guard, Alt+F2 r.
     sleep 11

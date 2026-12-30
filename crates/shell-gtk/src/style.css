@@ -75,6 +75,16 @@ window.tuna-panel {
   background-color: alpha(#ffffff, 0.32);
 }
 
+/* The tour points at the workspace pill on the steps that open the
+   overview. It stays a pill, with the accent fill and a bright edge so it
+   reads as the control to press. */
+.tuna-panel button.panel-button.tour-highlight {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  box-shadow: inset 0 0 0 2px @accent_fg_color,
+              0 0 8px alpha(@accent_bg_color, 0.8);
+}
+
 .tuna-panel menubutton.panel-button.clock-display > button {
   padding: 0 12px;
 }
@@ -1312,6 +1322,14 @@ window.tuna-banners {
   background-color: rgba(255, 255, 255, 0.3);
 }
 
+/* A query that finds nothing (GNOME's .search-statustext). */
+.search-status {
+  color: alpha(#ffffff, 0.7);
+  font-size: 1.4em;
+  font-weight: bold;
+  margin-top: 24px;
+}
+
 /* Search providers (#57): GNOME 51 list results under the app row. */
 /* The compositor hides the workspace view while search shows results,
    so results sit on the overview background, as in GNOME. */
@@ -1507,6 +1525,11 @@ window.tuna-audio-device-selection {
 window.tuna-end-session.tuna-welcome-aside {
   background-color: #36363a;
   background-image: none;
+}
+
+/* The welcome's buttons: 25px at 11pt, growing with the text (#3590). */
+.tuna-end-session.tuna-welcome .modal-dialog-button {
+  min-height: 1.704em;
 }
 
 .tuna-welcome-aside .modal-dialog {

@@ -59,9 +59,10 @@ When all of these hold:
   [ADR 0024](0024-runa-polkit-keyring-consent.md#security-review-outcome)
   records, is dated 2026-12-25 (#2642). A later change to the lock screen or the
   dialogs, or to the pinned Rune or rune-adwaita, is reviewed again, as ADR 0025
-  says for the lock screen. The sign-off for the #2642 dialogs does not approve
-  real login sessions or real credentials, so that needs a further owner
-  sign-off;
+  says for the lock screen. The sign-off for the #2642 dialogs did not approve
+  real login sessions or real credentials; the owner
+  [approved them on 2026-12-29](0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29),
+  as their acceptance of the risk, with no independent human security audit;
 - Orca reads its open menus (#2562), and input methods and the on-screen
   keyboard work (#2563);
 - it covers what the GTK shell covers for the parity ledger's rows (#2557 to

@@ -441,15 +441,21 @@ and quick settings and unlocks through PAM (`G-LOCK-WITH-MENU-OPEN`),
 then `G-SHELL-STABLE`. It restores the `gtk-shell` job's cargo cache and
 uses its apt steps (YAML anchors), so it builds only the workspace crates.
 
+A group also calls `coverage`, `visual-capture` and `runa`, on GitHub-hosted
+runners, when its diff selects them
+([why](testing/ci-lanes.md#where-coverage-and-visual-capture-run)). The
+required `ci-gate` does not wait for them.
+
 Outside `ci`, `actions-security.yml` reports `lockfile` and `zizmor` on
 each group and each pull request, on GitHub-hosted runners.
 
-A group therefore takes about as long as `check` (10 to 20 minutes) and
-holds no self-hosted slot instead of about twenty jobs. Every other lane
-runs on the push to `main` the group becomes, and nightly; push, schedule
-and dispatch never select `gtk-shell-smoke`, since their full `gtk-shell`
-job proves every gate it does. A pull request runs it when it runs every
-lane (a shared CI input) or edits its job.
+A group's required check therefore takes about as long as `check` (10 to
+20 minutes), and the group holds no self-hosted slot instead of about
+twenty jobs. Every other lane runs on the push to `main` the group
+becomes, and nightly; push, schedule and dispatch never select
+`gtk-shell-smoke`, since their full `gtk-shell` job proves every gate it
+does. A pull request runs it when it runs every lane (a shared CI input)
+or edits its job.
 
 ## Queue supersession and closed pull requests
 
@@ -586,8 +592,8 @@ successful runs, and how often it failed. `report.json` has it for every event.
 The script only reads the API. By default it
 compares the 7 days on each side of 2026-12-22T05:22:51Z, when uploads of
 already-compressed files stopped being compressed again
-([#2103](https://github.com/tuna-os/tuna-desktop/issues/2103)). Until the
-second window ends (2026-12-29T05:22:51Z) the report is labelled `PARTIAL`.
+([#2103](https://github.com/tuna-os/tuna-desktop/issues/2103)). The second
+window ended 2026-12-29T05:22:51Z; the result is recorded below.
 
 [`ci-evidence-measure.yml`](../.github/workflows/ci-evidence-measure.yml) runs
 it on demand, from the default branch only. The report goes to the run summary
@@ -619,6 +625,148 @@ measures the `marlin-vm` slice. Its before window already contains the split of
 sides of that change; measuring the `check` split needs a run with that time as
 `split`. The after window ends 2026-12-24T21:27:58Z.
 
+Measured 2026-12-29 for #2057, from `ci-evidence-measure` run 52623129036 (split
+2026-12-22T21:27:58Z, the #2311 merge; 7-day windows, not partial; 200 of 1508
+runs sampled before and 200 of 4511 after, for `push` 25 of 190 and 26 of 855,
+for `pull_request` 111 of 869 and 101 of 2238). Job durations are successful
+runs only, median / p90 min (n, the runs timed), then failed/decided executions.
+`none` means the sample has no such job:
+
+| Job | `push` before | `push` after | `pull_request` before | `pull_request` after |
+| --- | --- | --- | --- | --- |
+| `check` | 14.2 / 21.4 (9), 2/11 | 12.5 / 13.1 (11), 0/11 | 15.9 / 20.0 (91), 15/106 | 12.3 / 15.6 (98), 2/100 |
+| `check-scripts` | 7.0 / 13.9 (5), 0/5 | 9.4 / 11.5 (11), 0/11 | 7.1 / 8.2 (29), 1/30 | 8.8 / 12.8 (96), 4/100 |
+| `check-lint` | 3.6 / 5.5 (5), 0/5 | 3.6 / 3.9 (11), 0/11 | 3.4 / 8.3 (29), 0/29 | 3.6 / 5.8 (100), 0/100 |
+| `desktop-proofs` | 23.3 / 28.5 (4), 2/6 | 16.8 / 22.8 (2), 0/2 | 19.8 / 25.6 (66), 9/75 | 4.5 / 4.5 (1), 0/1 |
+| `clouddrive-mount` | none | 2.1 / 2.1 (1), 0/1 | none | none |
+| `grid-cancel-comparison` | none | 10.4 / 12.3 (2), 0/2 | 10.5 / 14.4 (9), 0/9 | 8.8 / 8.8 (1), 0/1 |
+| `marlin-vm` | 41.3 / 48.7 (4), 1/5 | 70.5 / 80.2 (2), 0/2 | 45.8 / 47.1 (27), 6/33 | n/a (0), 1/1 |
+| `marlin-vm-integration` | none | 38.5 / 38.5 (1), 1/2 | none | 25.9 / 25.9 (1), 0/1 |
+
+The whole workflow, before → after. Job-minutes come from the sample, and the
+report has them for the workflow only, not per job or lane:
+
+| Measure | `push` | `pull_request` |
+| --- | --- | --- |
+| Job-minutes per run (mean) | 94.7 → 59.9 (-36.8%) | 255.3 → 64.5 (-74.7%) |
+| Job-minutes per day (est.) | 2,571.0 → 7,314.9 (+184.5%) | 31,689.1 → 20,624.0 (-34.9%) |
+| Wall critical path, median / p90, min (n) | 41.3 / 70.2 (13) → 13.8 / 77.4 (11) | 56.3 / 100.7 (110) → 15.6 / 52.6 (101) |
+
+These parts of #2057 have landed:
+
+- The split of `check` into `check`, `check-scripts` and `check-lint`
+  ([ae1c7c17c](https://github.com/tuna-os/tuna-desktop/commit/ae1c7c17c)). It
+  merged before this report's split time, so the `check` before window mixes
+  both layouts.
+- The `desktop-proofs` job split: `grid-cancel-comparison` became its own job
+  again with [#2239](https://github.com/tuna-os/tuna-desktop/pull/2239), also
+  before the split time. `clouddrive-mount` is not part of a split: it is a new
+  job, added on 2026-12-25 with the FUSE mount, in the `desktop-proofs` lane.
+- The `marlin-vm-integration` leg
+  ([#2311](https://github.com/tuna-os/tuna-desktop/pull/2311)).
+
+Against the targets of #2057:
+
+- **Median lane wall time down at least 40%, over 3 or more runs.**
+  - `check`: **missed.** `check` is the slowest of its three jobs by median, and
+    fell 22.2% on pull requests (15.9 → 12.3 min, n 91 and 98) and 12.0% on
+    pushes (14.2 → 12.5 min, n 9 and 11). The mixed before window means this is
+    not a clean before and after of the split.
+  - `marlin-vm`: **missed** over all events, where it rose from 45.8 to
+    60.8 min (n 38 and 3); **too few runs to judge** by event. It has no
+    successful `pull_request` run after the split (1 of 1 failed), and its
+    `push` median rose from 41.3 to 70.5 min on only 2 runs after. The
+    integration leg is shorter than `marlin-vm` in these figures, so it does
+    not set the lane's wall time.
+  - `desktop-proofs`: **too few runs to judge.** 19.8 → 4.5 min on pull requests
+    is a single run after; 23.3 → 16.8 min on pushes is 2 runs. Over all events
+    it fell from 18.3 to 10.7 min (n 87 and 11), which mixes events that run
+    different work.
+  - `grid-cancel-comparison` and `clouddrive-mount`: **too few runs to judge**
+    (at most 2 successful runs per event after).
+- **Runner-minutes up at most 25%.** **Met for the workflow as a whole** per run
+  (both events fell) and per day over all events (42,388.5 → 48,749.3 est.,
+  +15.0%). `push` minutes per day rose 184.5%, with 4.5 times as many runs.
+  **Not measured per lane.**
+- **No gate or test dropped.** **Verified by step for `check` only.** At
+  ae1c7c17c, all 164 steps of the old `check` job, matched by name (by command
+  or action if unnamed), are in `check`, `check-scripts` or `check-lint`. In
+  today's `ci.yml` (4436a6c0d) the steps that no longer match were changed or
+  moved: the toolchain action is now `rustup toolchain install`, the two
+  `apt-get` steps use `scripts/ci-apt-get` and the Smithay `rustfmt` step and
+  test listing have new commands that still cover the old files and list, and
+  the Python tests that had their own steps are in "Run the slow script tests
+  side by side". The bodies of steps that kept their names were not compared.
+  The other lanes were not verified.
+- **Flake rate not worse.** **Cannot be judged:** failed/decided counts every
+  failure, not only flakes. `check` failed less (15/106 → 2/100 on pull
+  requests), `check-scripts` slightly more (1/30 → 4/100), and `marlin-vm`
+  failed 6 of 9 over all events after, against 15 of 53 before.
+
+The windows also span other CI changes, and lane selection changes which runs
+start a job, so none of these differences is attributed to sharding alone. The
+maintainer's decider accepts this result and ends #2057 here. The duration of
+the `marlin-vm` lifecycle leg is broken down below.
+
+### The `marlin-vm` lifecycle leg
+
+Measured 2026-12-30 for
+[#3725](https://github.com/tuna-os/tuna-desktop/issues/3725), from the Actions
+API's job and step times (`GET /repos/tuna-os/tuna-desktop/actions/runs/{run}/jobs`).
+The sample is 11 successful `marlin-vm` jobs on `main`, started 2026-12-26T11:54Z
+to 2026-12-28T01:19Z on GitHub-hosted `ubuntu-26.04`. A run can fail in another
+job while this one succeeds.
+
+| Run | Event | Job, min | Boot step, min |
+| --- | --- | --- | --- |
+| 51942162437 | `schedule` | 87.5 | 71.2 |
+| 51964054803 | `workflow_dispatch` | 69.6 | 60.6 |
+| 51977186797 | `push` | 72.0 | 60.3 |
+| 51982194428 | `workflow_dispatch` | 87.8 | 71.4 |
+| 51998220474 | `push` | 81.6 | 62.9 |
+| 52011199767 | `workflow_dispatch` | 86.3 | 70.9 |
+| 52019742370 | `push` | 79.9 | 63.2 |
+| 52063233578 | `push` | 83.5 | 63.5 |
+| 52084289077 | `push` | 87.6 | 68.5 |
+| 52103470749 | `schedule` | 78.3 | 62.0 |
+| 52196933751 | `push` | 87.1 | 64.5 |
+
+The median job took 83.5 min. Steps with a median of 0.7 min or more, where
+share is the median of the step's share of its own job:
+
+| Step | Median, min | Share | Jobs that ran it |
+| --- | --- | --- | --- |
+| Boot the disk, assert the Tuna Desktop hardware session, record the tour | 63.5 | 79.2% | 11 |
+| Build the Marlin Tuna Desktop image and the VM test layer | 8.6 | 10.7% | 11 |
+| Install the image to a raw disk with bootc | 3.1 | 3.9% | 11 |
+| Retain the exact final native product before deleting image storage | 2.0 | 2.4% | 6 |
+| Free disk for the image and the raw disk | 1.9 | 2.6% | 11 |
+| Overlay the reference GDM 51 on the final fixture image | 0.8 | 1.0% | 11 |
+| Retain the qualified native product data | 0.7 | 0.9% | 6 |
+
+For comparison, 6 successful jobs from before the split (push runs
+50418981485, 50524589734, 50566175889, 50582219077, 50607576756 and
+50684587895, 2026-12-19 and 2026-12-20) had a median of 45.9 min, with 25.5 min
+in the boot step. They also ran the app-integration and fresh-account boots
+(3.5 and 2.4 min), which have since left this job. So the rise is in the boot
+step itself, not in the image build or the runner setup.
+
+**No successful lifecycle job since.** The 21 `marlin-vm` jobs found that
+started after 2026-12-28T01:30Z all failed or were cancelled in the boot step
+(`push`, `schedule` and `workflow_dispatch` on `main`; not every run since then
+was read). Several ran 85 to 90 min against the 90-minute job timeout, and run
+52408529772 was cancelled at 90.2 min.
+
+**Decision: nothing moves yet.** Only the boot step is large enough to be worth
+splitting. It is one `tuna-vm-lane` command that boots five times and records the
+tour, and the API does not time the parts. The lane now writes each boot's and
+the tour's wall time to `boot-times.json` in `vm-lane-artifacts`, and logs each
+boot's time. The tour's time is part of the fifth boot's. Which boot to move is
+a follow-up that reads those files. A second job would repeat the image setup
+(free disk, build, overlay and install: about 14 min by the medians above, 17%
+of the job), and the step that seals the screenshots and video would still need
+the result of all five boots.
+
 [#2055](https://github.com/tuna-os/tuna-desktop/issues/2055), the VM jobs'
 wait for the check jobs, is measured by dispatching the workflow with `split`
 set to that change's merge time and `post=false`.
@@ -645,6 +793,78 @@ cancelled share of runs fell (24.9% → 16.5%); on pull requests it fell on both
 counts. The windows also differ in other changes, so this is not attributed to
 #2509 alone.
 
+Measured 2026-12-29 for [#2102](https://github.com/tuna-os/tuna-desktop/issues/2102),
+the two jobs that polled for `check`, from `ci-evidence-measure` run 52529931811
+(split 2026-12-22T08:25:36Z, the
+[#2239](https://github.com/tuna-os/tuna-desktop/pull/2239) merge; 7-day
+windows, not partial; 200 of 1343 runs sampled before and 200 of 4510 after,
+for `pull_request` 110 of 763 and 112 of 2263). Job figures are estimates
+(`est.`) or lower bounds (`≥`) from the sample; failure and cancel counts cover
+every run. Before → after:
+
+| Measure | Overall | `pull_request` |
+| --- | --- | --- |
+| Job-minutes per day | 33,320.6 est. → 40,173.9 est. (+20.6%) | 25,477.6 est. → 21,257.8 est. (-16.6%) |
+| Job-minutes per run (mean) | 173.7 → 62.4 (-64.1%) | 233.7 → 65.8 (-71.9%) |
+| Jobs per run (mean) | 17.5 → 11.2 | 24.1 → 13.6 |
+| Peak concurrent job slots | ≥ 38 → ≥ 24 | ≥ 38 → ≥ 24 |
+| Queue wait p50 / p90, min | 0.1 / 19.0 → 0.1 / 7.3 | 0.1 / 20.9 → 0.1 / 8.2 |
+| Wall critical path, median / p90, min | 38.6 / 101.2 → 14.8 / 54.0 | 48.9 / 102.7 → 15.6 / 54.2 |
+| Failure rate (of decided runs) | 48.6% (506 of 1041) → 21.4% (776 of 3628) | 64.5% (376 of 583) → 21.7% (431 of 1982) |
+| Cancelled runs | 299 → 882 (of 1343 and 4510 runs) | 177 → 281 (of 763 and 2263 runs) |
+
+Successful job durations over all events, median / p90 min (n is the runs
+timed):
+
+| Job | Before | After |
+| --- | --- | --- |
+| `check` | 16.0 / 19.4 (155) | 12.3 / 14.7 (165) |
+| `desktop-proofs` | 20.9 / 26.5 (77) | 5.3 / 23.2 (9) |
+| `grid-cancel-comparison` | no such job | 9.6 / 16.0 (5) |
+| `gtk-shell` | 4.5 / 92.2 (40) | 9.0 / 9.0 (1) |
+
+Job-minutes per day rose overall because there were more than three times as
+many runs; per run they fell. The `gtk-shell` figure after the split is a
+single successful run, so it says little: `gtk-shell` failed 42 of 82 decided
+executions before and 6 of 7 after. The windows also span other CI
+changes, so none of these differences is attributed to #2239 alone.
+
+Measured 2026-12-29, from `ci-evidence-measure` run 52529004180 (split
+2026-12-22T05:22:51Z, the #2103 compression change; 7-day windows, 200 of 1259
+runs sampled before and 200 of 4563 after, so job figures are estimates or lower
+bounds as marked; failure and cancel counts cover every run). Before → after:
+
+| Measure | Overall | `pull_request` |
+| --- | --- | --- |
+| Job-minutes per run (mean) | 174.1 → 80.4 (-53.8%) | 236.4 → 69.6 (-70.6%) |
+| Job-minutes per day (est.) | 31,318.6 → 52,391.9 (+67.3%) | 24,008.1 → 22,838.1 (-4.9%) |
+| Jobs per run (mean) | 16.9 → 11.8 | 23.4 → 13.6 |
+| Failure rate (of decided runs) | 48.4% → 22.0% | 62.3% → 23.0% |
+| Cancelled runs | 264 → 903 (of 1259 and 4563 runs) | 157 → 294 (of 711 and 2298 runs) |
+| Queue wait p50 / p90, min | 0.1 / 24.4 → 0.1 / 11.2 | 0.1 / 27.4 → 0.2 / 14.4 |
+| Wall time median / p90, min | 38.0 / 108.2 → 15.6 / 54.6 | 52.5 / 108.2 → 16.9 / 53.5 |
+| Peak concurrent jobs (lower bound) | ≥ 38 → ≥ 40 | ≥ 38 → ≥ 22 |
+| Upload wall time per run, median / p90, s | 57.0 / 173.0 → 6.0 / 101.0 (median -89.5%) | 107.0 / 141.0 → 7.0 / 64.0 (median -93.5%) |
+| Upload wall time, hosted runners, s | 57.0 / 161.0 → 6.0 / 101.0 | 107.0 / 141.0 → 7.0 / 64.0 |
+| Upload wall time, self-hosted runners, s | 249.0 / 249.0 (1 run) → no uploading runs | no uploading runs in either window |
+
+Other CI changes, such as #2236, #2311 and #2509, landed in the after window, so
+these figures are not from `compression-level: 0` alone. Events other than
+`pull_request`, `merge_group` and `push` got slower to upload (median 311.0 →
+405.0 s, 3 and 11 uploading runs sampled).
+
+The slowest upload steps of the after window, slowest single upload (median of
+that step) in seconds, with the before window's in parentheses:
+
+- `gtk-shell-shard (5)`: 113 (before 85), median 1.0 (2.0).
+- `native-core-apps-image`: 58 (34), median 14.5 (10.0).
+- `gtk-shell`: 37 (117), median 13.5 (2.0), over 32 uploads (386).
+- `marlin-vm`, "Retain the qualified native product data": 36 (20), one upload
+  (two).
+- `drm-smoke`: 29 (28), median 21.0 (21.0).
+- `gtk-shell-shard (1)`: 28 (25), median 2.0 (2.0).
+- `visual-capture / build`: 26 (25), median 26.0 (22.5).
+
 `GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
 here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).
 Figures from a sample are marked as estimates or lower bounds.
@@ -658,8 +878,16 @@ What is uploaded today:
   the `gtk-shell` evidence into the `gtk-shell-binaries` upload.
 - Push, schedule, dispatch and failed runs still upload the bulk evidence.
 
-Whether those remaining uploads need stripping, or a move to ORAS, is decided
-from the measured upload times.
+`ci-prepare-artifacts` also cuts each `nested.log` over 64 MiB to its last
+64 MiB.
+
+Decision for part (b) of #2103, from run 52529004180 above: no ORAS push and no
+further stripping of push, schedule, dispatch or failure evidence is needed now.
+The overall median upload wall time fell 89.5% (57.0 s to 6.0 s, p90 173.0 s to
+101.0 s), the pull-request median 93.5% (107.0 s to 7.0 s, p90 141.0 s to
+64.0 s), and no self-hosted run in the after sample uploaded anything. Revisit
+only if self-hosted runs show an upload bottleneck when `CI_RUNNERS=karnataka`
+is enabled.
 
 ## Security model
 
@@ -1254,7 +1482,10 @@ on every push. The repository variable `CI_PROOF_LANES_AT` moves them:
 | `main` | `check` + `gtk-shell-smoke` | `check` + `gtk-shell-smoke` | every lane |
 
 A push to `main` runs every lane at most once in 3 hours; the nightly covers the
-rest.
+rest. The repository variable `CI_PUSH_BATTERY_WINDOW_HOURS` changes that
+window: a whole number of hours up to 999, where `0` runs every lane on every
+push. Unset, or any other value, means 3. Delete the variable to return to the
+default; no workflow change is needed.
 
 Drafts and lower pull requests in a stack run `check` alone in both modes.
 
@@ -1277,7 +1508,7 @@ return to per-push proof lanes; no workflow change is needed.
 `main` is in use since 2026-12-22. No ruleset requires `proof-lanes`, so in the
 merge group a red lane did not stop a merge, but each group held about 30 jobs
 on the shared runners. What it costs: a broken lane shows on `main` up to 3
-hours later, and the run covers several merges. If `proof-lanes` becomes a
+hours (the window above) later, and the run covers several merges. If `proof-lanes` becomes a
 required check, set the variable back to `merge_group` first.
 
 Turn it on with `gh variable set CI_PROOF_LANES_AT --body main` (or

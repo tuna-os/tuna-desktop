@@ -25,7 +25,7 @@ SOURCED = re.compile(r'^\s*\.\s+"?\$\{?\w+\}?/(scripts/[^"\s$]+)', re.M)
 
 def sh_scripts(root=ROOT):
     """The tracked `sh` scripts and, transitively, every file they source."""
-    tracked = subprocess.run(["git", "ls-files", "-z", "scripts"], cwd=root, check=True,
+    tracked = subprocess.run(["git", "ls-files", "-z", "scripts", "runa"], cwd=root, check=True,
                              capture_output=True, text=True).stdout.split("\0")
     pending = []
     for name in filter(None, tracked):
@@ -69,6 +69,7 @@ class ShSyntax(unittest.TestCase):
         scripts = sh_scripts()
         self.assertIn("scripts/tuna-gtk-shell-proof", scripts)
         self.assertIn("scripts/lib/tuna-gtk-shell-proof-part-3.sh", scripts)
+        self.assertIn("runa/speech", scripts)
         for name in scripts:
             with self.subTest(name):
                 parsed = dash_parse(name)

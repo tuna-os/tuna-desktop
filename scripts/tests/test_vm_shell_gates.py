@@ -2202,7 +2202,7 @@ def run_world(quirks=(), results=None):
         shell.run(FakeQmp(world), FakeAgent(world), out,
                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
         steps = json.loads(Path(out, "shell-gates", "steps.json").read_text())
-        result = Path(out, "shell-gates", "settings-printer-add-result.json")
+        result = Path(out, "shell-gates", "settings-bluetooth-result.json")
         if results is not None and result.exists():
             results.update(json.loads(result.read_text()))
     return records, world, steps
@@ -2311,7 +2311,7 @@ class EndToEnd(unittest.TestCase):
         for error in (IndexError("boom"), AttributeError("boom")):
             with self.subTest(type(error).__name__):
                 result = {}
-                with mock.patch.object(shell.ShellGates, "settings_printer_add", side_effect=error):
+                with mock.patch.object(shell.ShellGates, "settings_bluetooth", side_effect=error):
                     records, _, _ = run_world(results=result)
                 self.assertEqual(records, good)
                 self.assertIs(result["passed"], False)
@@ -2913,20 +2913,19 @@ class EndToEnd(unittest.TestCase):
             shell.run(FakeQmp(world), agent, out,
                       lambda name, ok, detail: records.__setitem__(name, (ok, detail)),
                       lambda _path: accent(world))
-            region_ok, region_detail = records.pop("V-SETTINGS-REGION")
-            if report == "settings-region":
-                # Gating: the verdict is the lane record, and no result file is written.
-                result = {"passed": region_ok, "detail": region_detail}
-                evidence = json.loads(Path(out, "shell-gates", f"{report}.json").read_text())
-                self.assertFalse(Path(out, "shell-gates", f"{report}-result.json").exists())
+            gate = f"V-{report.upper()}"
+            if gate == "V-SETTINGS-BLUETOOTH":
+                result = json.loads(Path(out, "shell-gates", f"{report}-result.json").read_text())
             else:
-                self.assertTrue(region_ok, region_detail)
-                result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
-                                    for name in (f"{report}-result.json", f"{report}.json"))
+                # Gating: the verdict is the lane record, and no result file is written.
+                passed, detail = records.pop(gate)
+                result = {"passed": passed, "detail": detail}
+                self.assertFalse(Path(out, "shell-gates", f"{report}-result.json").exists())
+            evidence = json.loads(Path(out, "shell-gates", f"{report}.json").read_text())
             dumps = {path.name: json.loads(path.read_text())
                      for path in Path(out, "shell-gates").glob(f"{report}-*tree.json")}
         self.assertEqual({name: ok for name, (ok, _) in records.items()},
-                         dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE, "V-SETTINGS-REGION"}, True))
+                         dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE, gate}, True))
         self.assertFalse(world.auth_dialog, "the prompt is cancelled")
         self.assertNotIn(90, world.windows, "Settings is closed")
         self.assertNotIn(91, world.windows, "its Add Printer dialog is closed")
@@ -2961,8 +2960,8 @@ class EndToEnd(unittest.TestCase):
                     self.assertTrue(dumps["settings-region-tree.json"]["settings"]["nodes"])
 
     def test_settings_printer_add_adds_the_loopback_queue_and_removes_it(self):
-        self.assertIn("V-SETTINGS-PRINTER-ADD", shell.REPORT_ONLY_GATES)
-        self.assertNotIn("V-SETTINGS-PRINTER-ADD", shell.GATES)
+        self.assertIn("V-SETTINGS-PRINTER-ADD", shell.GATES)
+        self.assertNotIn("V-SETTINGS-PRINTER-ADD", shell.REPORT_ONLY_GATES)
         for quirks in ((), ("printers-second-prompt",)):
             with self.subTest(quirks):
                 world, result, evidence, _ = self.settings_outcome("settings-printer-add", *quirks)
@@ -3008,8 +3007,8 @@ class EndToEnd(unittest.TestCase):
         self.assertIs(result["passed"], True, result)
 
     def test_settings_updates_asserts_no_row_and_absent_services(self):
-        self.assertIn("V-SETTINGS-UPDATES", shell.REPORT_ONLY_GATES)
-        self.assertNotIn("V-SETTINGS-UPDATES", shell.GATES)
+        self.assertIn("V-SETTINGS-UPDATES", shell.GATES)
+        self.assertNotIn("V-SETTINGS-UPDATES", shell.REPORT_ONLY_GATES)
         for quirks in ((), ("settings-a11y-late",)):
             with self.subTest(quirks):
                 world, result, evidence, _ = self.settings_outcome("settings-updates", *quirks)
@@ -3042,8 +3041,8 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn("settings-updates-tree.json", dumps)
 
     def test_settings_sharing_asserts_hidden_panel_and_absent_prerequisites(self):
-        self.assertIn("V-SETTINGS-SHARING", shell.REPORT_ONLY_GATES)
-        self.assertNotIn("V-SETTINGS-SHARING", shell.GATES)
+        self.assertIn("V-SETTINGS-SHARING", shell.GATES)
+        self.assertNotIn("V-SETTINGS-SHARING", shell.REPORT_ONLY_GATES)
         for quirks in ((), ("settings-a11y-late",)):
             with self.subTest(quirks):
                 world, result, evidence, _ = self.settings_outcome("settings-sharing", *quirks)
@@ -3073,8 +3072,8 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn("settings-sharing-tree.json", dumps)
 
     def test_settings_online_accounts_asserts_panel_and_zero_accounts(self):
-        self.assertIn("V-SETTINGS-ONLINE-ACCOUNTS", shell.REPORT_ONLY_GATES)
-        self.assertNotIn("V-SETTINGS-ONLINE-ACCOUNTS", shell.GATES)
+        self.assertIn("V-SETTINGS-ONLINE-ACCOUNTS", shell.GATES)
+        self.assertNotIn("V-SETTINGS-ONLINE-ACCOUNTS", shell.REPORT_ONLY_GATES)
         for quirks, offline, owned in (
                 ((), True, False),
                 (("settings-a11y-late",), True, False),
@@ -3187,25 +3186,14 @@ class EndToEnd(unittest.TestCase):
     def test_every_report_only_verdict_is_kept_for_the_end_of_the_lane(self):
         shell.VERDICTS.clear()
         self.addCleanup(shell.VERDICTS.clear)
-        self.assertEqual(shell.report_only_verdicts(),
-                         [(gate, False, "not reached") for gate in shell.REPORT_ONLY_GATES])
-        run_world({"printers-add-fails"})
-        verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
-        self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
-        self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SETTINGS-PRINTER-ADD": False, "V-SETTINGS-UPDATES": True, "V-SETTINGS-SHARING": True,
-                          "V-SETTINGS-ONLINE-ACCOUNTS": True, "V-SETTINGS-BLUETOOTH": True})
-        self.assertIn("CUPS has no queue", verdicts["V-SETTINGS-PRINTER-ADD"][1])
-        shell.VERDICTS.clear()
-        run_world({"updates-row", "sharing-panel", "goa-account-present", "bt-adapter-present"})
-        verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
-        self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SETTINGS-PRINTER-ADD": True, "V-SETTINGS-UPDATES": False, "V-SETTINGS-SHARING": False,
-                          "V-SETTINGS-ONLINE-ACCOUNTS": False, "V-SETTINGS-BLUETOOTH": False})
-        self.assertIn("Software Updates", verdicts["V-SETTINGS-UPDATES"][1])
-        self.assertIn("Sharing", verdicts["V-SETTINGS-SHARING"][1])
-        self.assertIn("org.gnome.OnlineAccounts", verdicts["V-SETTINGS-ONLINE-ACCOUNTS"][1])
-        self.assertIn("org.bluez", verdicts["V-SETTINGS-BLUETOOTH"][1])
+        self.assertEqual(shell.report_only_verdicts(), [("V-SETTINGS-BLUETOOTH", False, "not reached")])
+        for quirks, expected in ((set(), True), ({"bt-adapter-present"}, False)):
+            with self.subTest(quirks=quirks):
+                shell.VERDICTS.clear()
+                run_world(quirks)
+                (gate, passed, detail), = shell.report_only_verdicts()
+                self.assertEqual((gate, passed), ("V-SETTINGS-BLUETOOTH", expected))
+        self.assertIn("org.bluez", detail)
 
     def test_the_restart_half_never_raises(self):
         with tempfile.TemporaryDirectory() as out:
@@ -4506,7 +4494,7 @@ class StatusClick(unittest.TestCase):
     def test_the_lane_runs_it_after_the_tour_and_defaults_it(self):
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         # media_volume_ok reads the boot's first five volume changes: the tour's.
-        self.assertLess(lane.index("tour_info = run_tour("), lane.index("run_status_click("))
+        self.assertLess(lane.index("tour_info = timed_tour("), lane.index("run_status_click("))
         self.assertIn("run_lifecycle(qmp, agent, out, serial_path, record,", lane[lane.index("run_status_click("):])
         self.assertIn("results.setdefault(STATUS_CLICK_GATE", lane)
 

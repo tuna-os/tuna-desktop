@@ -2,13 +2,11 @@
 """Self-test for scripts/tuna-site (docs/site.md): artifact selection and
 extraction, the data each section reads, and a build that degrades to
 "No current capture" for every missing artifact instead of failing."""
-import datetime
 import importlib.machinery
 import importlib.util
 import json
 import tempfile
 import unittest
-import urllib.error
 import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -85,224 +83,131 @@ def write_zip(path, members):
             zf.writestr(name, data)
 
 
-def main_run(run_id, event="push", **fields):
+def main_run(run_id, event="push", workflow="ci.yml", **fields):
     """A run of o/r's own main, as the runs API describes one."""
-    return {"id": run_id, "event": event, "head_branch": "main",
-            "head_repository": {"full_name": "o/r"}, **fields}
+    return {"id": run_id, "event": event, "head_branch": "main", "status": "completed", "conclusion": "success",
+            "path": f".github/workflows/{workflow}", "head_repository": {"full_name": "o/r"}, **fields}
+
+
+def held(artifact_id, name, run_id, branch="main", head_repository_id=1, expired=False):
+    """An artifact as the repository's artifact listing describes one."""
+    return {"id": artifact_id, "name": name, "expired": expired,
+            "workflow_run": {"id": run_id, "head_branch": branch, "repository_id": 1,
+                             "head_repository_id": head_repository_id}}
 
 
 class Fetch(unittest.TestCase):
-    def fake_api(self, runs, artifacts):
+    def fake_api(self, runs, artifacts, jobs=None, releases=()):
         calls = []
+        by_id = {run["id"]: run for run in runs}
 
         def get(path):
             calls.append(path)
-            query = parse_qs(urlsplit(path).query)
-            size, page = int(query["per_page"][0]), int(query.get("page", ["1"])[0])
-            self.assertLessEqual(size, 100, "the API's largest page")
-
-            def one_page(rows):
-                return rows[(page - 1) * size:page * size]
-            if "/workflows/" in path:
-                # A search by creation date serves its first 1000 runs only.
-                # A run without created_at is a new one.
-                since, _, until = query["created"][0].removeprefix(">=").partition("..")
-                return {"workflow_runs": one_page([
-                    run for run in runs
-                    if since <= run.get("created_at", "9999")[:10] <= (until or "9999")][:1000])}
-            run_id = int(path.split("/runs/")[1].split("/")[0])
-            return {"artifacts": one_page(artifacts.get(run_id, []))}
+            url = urlsplit(path)
+            query = parse_qs(url.query)
+            if url.path.endswith("/releases"):
+                return list(releases)
+            if url.path.endswith("/actions/artifacts") or url.path.endswith("/jobs"):
+                size, page = int(query["per_page"][0]), int(query.get("page", ["1"])[0])
+                self.assertLessEqual(size, 100, "the API's largest page")
+                if url.path.endswith("/jobs"):
+                    run_id = int(url.path.split("/")[-2])
+                    rows = [{"name": n, "conclusion": c} for n, c in (jobs or {}).get(run_id, {}).items()]
+                    key = "jobs"
+                else:
+                    rows = [row for row in artifacts if row["name"] == query["name"][0]]
+                    key = "artifacts"
+                return {key: rows[(page - 1) * size:page * size]}
+            return by_id[int(url.path.rsplit("/", 1)[1])]
         return get, calls
 
-    def test_newest_run_with_an_unexpired_artifact_wins(self):
-        runs = [main_run(3), main_run(2, "schedule"), main_run(1, "workflow_dispatch")]
-        artifacts = {3: [], 2: [{"id": 20, "name": "gtk-shell", "expired": True}],
-                     1: [{"id": 10, "name": "gtk-shell", "expired": False}]}
+    def test_newest_successful_run_with_an_unexpired_artifact_wins(self):
+        runs = [main_run(3, conclusion="failure"), main_run(2), main_run(1, "schedule")]
+        artifacts = [held(30, "gtk-shell", 3), held(20, "gtk-shell", 2, expired=True), held(10, "gtk-shell", 1)]
+        get, _ = self.fake_api(runs, artifacts)
+        run, artifact, conclusion = S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")
+        self.assertEqual((run["id"], artifact["id"], conclusion), (1, 10, "success"))
+
+    def test_the_producing_jobs_result_decides_not_the_runs(self):
+        # ci.yml has many lanes: one red lane elsewhere must not hide a
+        # screenshot its own job took.
+        runs = [main_run(3, conclusion="failure"), main_run(2, conclusion="failure"), main_run(1)]
+        artifacts = [held(n * 10, "native-tuna-reference", n) for n in (3, 2, 1)]
+        jobs = {3: {"native-tuna-reference": "failure"}, 2: {"native-tuna-reference": "success"}}
+        get, _ = self.fake_api(runs, artifacts, jobs)
+        run, _, conclusion = S.newest_artifact(get, "o/r", "ci.yml", "native-tuna-reference",
+                                               "native-tuna-reference")
+        self.assertEqual((run["id"], conclusion), (2, "success"))
+
+    def test_a_failed_job_stands_in_only_where_allowed_and_only_without_a_success(self):
+        runs = [main_run(2, workflow="runa.yml"), main_run(1, workflow="runa.yml")]
+        artifacts = [held(20, "runa-parity", 2), held(10, "runa-parity", 1)]
+        both_failed = {2: {"runa": "failure"}, 1: {"runa": "failure"}}
+        get, _ = self.fake_api(runs, artifacts, both_failed)
+        self.assertEqual(S.newest_artifact(get, "o/r", "runa.yml", "runa-parity", "runa"), (None, None, None))
+        run, _, conclusion = S.newest_artifact(get, "o/r", "runa.yml", "runa-parity", "runa", True)
+        self.assertEqual((run["id"], conclusion), (2, "failure"))
+        get, _ = self.fake_api(runs, artifacts, {2: {"runa": "failure"}, 1: {"runa": "success"}})
+        run, _, conclusion = S.newest_artifact(get, "o/r", "runa.yml", "runa-parity", "runa", True)
+        self.assertEqual((run["id"], conclusion), (1, "success"))
+        # A cancelled or running job never stands in.
+        get, _ = self.fake_api(runs, artifacts, {2: {"runa": "cancelled"}, 1: {"runa": None}})
+        self.assertEqual(S.newest_artifact(get, "o/r", "runa.yml", "runa-parity", "runa", True),
+                         (None, None, None))
+
+    def test_only_this_repositorys_own_main_runs_of_the_workflow_count(self):
+        others = [
+            main_run(9, "pull_request"),
+            main_run(8, head_repository={"full_name": "fork/r"}),
+            main_run(7, head_repository=None),
+            main_run(6, workflow="other.yml"),
+            main_run(5, conclusion="failure"),
+        ]
+        artifacts = [held(run["id"] * 10, "gtk-shell", run["id"]) for run in others]
+        # Another branch, or a fork's branch called main: not even looked up.
+        artifacts += [held(40, "gtk-shell", 4, branch="topic"), held(41, "gtk-shell", 4, head_repository_id=2)]
+        get, calls = self.fake_api(others, artifacts)
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell"), (None, None, None))
+        self.assertFalse([c for c in calls if c.endswith("/runs/4")])
+        get, _ = self.fake_api(others + [main_run(1)], artifacts + [held(10, "gtk-shell", 1)])
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")[0]["id"], 1)
+        # GitHub compares repository names without case.
+        self.assertEqual(S.newest_artifact(get, "O/R", "ci.yml", "gtk-shell")[0]["id"], 1)
+
+    def test_an_artifact_behind_a_page_of_pull_request_ones_is_found(self):
+        artifacts = [held(1000 + n, "overview-demo", n, branch="topic") for n in range(150)]
+        artifacts.append(held(1, "overview-demo", 500))
+        get, _ = self.fake_api([main_run(500)], artifacts)
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "overview-demo")[1]["id"], 1)
+
+    def test_the_cost_does_not_grow_with_history(self):
+        # Hundreds of failed runs on main, none usable: the old search walked
+        # every run and ran out of requests.
+        names = {key: name for key, (_, name, _) in S.ARTIFACTS.items()}
+        runs, artifacts = [], []
+        for key, (workflow, name, _) in S.ARTIFACTS.items():
+            for n in range(400):
+                run_id = len(runs) + 1
+                runs.append(main_run(run_id, workflow=workflow, conclusion="failure"))
+                artifacts.append(held(run_id, name, run_id))
         get, calls = self.fake_api(runs, artifacts)
-        run, artifact = S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")
-        self.assertEqual((run["id"], artifact["id"]), (1, 10))
-        self.assertIn("branch=main&status=success", calls[0])
-
-    def test_skipped_nightlies_do_not_hide_a_retained_artifact(self):
-        # A nightly that ci.yml skips, and a light push, succeed without
-        # artifacts; overview-demo is kept 90 days, so the run holding it may
-        # be behind more than one page of them.
-        for newer in (90, 99, 100, 250):
-            with self.subTest(newer=newer):
-                runs = [main_run(n, "schedule" if n % 9 == 0 else "push") for n in range(newer + 1, 0, -1)]
-                get, _ = self.fake_api(runs, {1: [{"id": 10, "name": "overview-demo", "expired": False}]})
-                run, _ = S.newest_artifact(get, "o/r", "ci.yml", "overview-demo")
-                self.assertEqual(run and run["id"], 1)
-
-    def test_the_search_stops_at_the_artifact_and_at_the_end_of_history(self):
-        runs = [main_run(n) for n in range(250, 0, -1)]
-        get, calls = self.fake_api(runs, {250: [{"id": 10, "name": "gtk-shell", "expired": False}]})
-        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")[0]["id"], 250)
-        self.assertEqual(len(calls), 2, "the newest run holds it: one page of runs, one of artifacts")
-        get, calls = self.fake_api(runs, {})
-        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell"), (None, None))
-        self.assertEqual(sum("/workflows/" in c for c in calls), 3 + self.OLDER_WINDOWS)
-
-    # Searches a missing artifact adds to the one for the newest runs.
-    OLDER_WINDOWS = 17
-    TODAY = datetime.date(2026, 12, 22)
-
-    def test_only_runs_that_can_still_hold_an_artifact_are_listed(self):
-        # 90 days of retention, counted from a re-run up to 30 days later.
-        get, calls = self.fake_api([], {})
-        S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell", S.run_windows(self.TODAY))
-        created = [parse_qs(urlsplit(c).query)["created"][0] for c in calls]
-        self.assertEqual(len(created), 1 + self.OLDER_WINDOWS)
-        # The newest is open: a run created while fetch runs still counts.
-        self.assertEqual(created[0], ">=2026-12-16")
-        # Every day back to the oldest is in exactly one search.
-        newer = datetime.date(2026, 12, 16)
-        for window in created[1:]:
-            since, until = map(datetime.date.fromisoformat, window.split(".."))
-            self.assertEqual(until, newer - datetime.timedelta(days=1))
-            self.assertLessEqual(since, until)
-            newer = since
-        self.assertEqual(newer, datetime.date(2026, 8, 24))
-
-    def history(self, per_day):
-        """PER_DAY runs on each of the 121 days a run can hold an artifact, newest first."""
-        days = [self.TODAY - datetime.timedelta(days=n) for n in range(121)]
-        return [main_run(len(days) * per_day - n, created_at=f"{days[n // per_day]}T12:00:00Z")
-                for n in range(len(days) * per_day)]
-
-    def test_an_artifact_behind_more_runs_than_one_search_serves_is_found(self):
-        runs = self.history(12)
-        self.assertGreater(len(runs), 1000)
-        for holder in (1, len(runs) - 1000):
-            with self.subTest(holder=holder):
-                get, _ = self.fake_api(runs, {holder: [{"id": 10, "name": "overview-demo", "expired": False}]})
-                run, _ = S.newest_artifact(get, "o/r", "ci.yml", "overview-demo", S.run_windows(self.TODAY))
-                self.assertEqual(run and run["id"], holder)
-
-    def test_a_missing_artifact_does_not_spend_the_requests_of_a_newer_one(self):
-        # Other workflows share GITHUB_TOKEN's quota, so it can run out before
-        # the search is capped. What newer runs hold is fetched first.
-        runs = self.history(12)
-        get, calls = self.fake_api(runs, {len(runs) - 200: [{"id": 10, "name": "overview-demo", "expired": False}]})
-
-        def spend():
-            if len(calls) >= 500:
-                raise urllib.error.URLError("rate limit exceeded")
-
-        def limited(path):
-            spend()
-            return get(path)
-
-        def fetch_zip(_artifact, path):
-            spend()
-            write_zip(path, {"assertions.txt": "x"})
-        with tempfile.TemporaryDirectory() as tmp:
-            sources = S.fetch(Path(tmp), "o/r", None, get=limited, fetch_zip=fetch_zip, today=self.TODAY)
-        self.assertEqual(sources["overview-demo"].get("run_id"), len(runs) - 200)
-        self.assertEqual(set(sources), set(S.ARTIFACTS))
-        self.assertIn("rate limit", sources["gtk-shell"]["missing"])
-
-    def fetch_history(self, artifacts):
-        """fetch() over 12 successful runs a day; ARTIFACTS maps a run to the names it still holds."""
-        runs = self.history(12)
-        get, calls = self.fake_api(runs, {
-            run_id: [{"id": run_id * 10 + n, "name": name, "expired": False} for n, name in enumerate(names)]
-            for run_id, names in artifacts.items()})
-        with tempfile.TemporaryDirectory() as tmp:
-            sources = S.fetch(Path(tmp), "o/r", None, get=get, today=self.TODAY,
-                              fetch_zip=lambda _artifact, path: write_zip(path, {"assertions.txt": "x"}))
-            self.assertEqual(json.loads((Path(tmp) / "sources.json").read_text()), sources)
-        self.assertEqual(set(sources), set(S.ARTIFACTS))
-        return sources, calls
-
-    NEWEST = 121 * 12
-
-    def test_a_missing_artifact_spends_a_bounded_number_of_requests(self):
-        # Listing the whole history would take a request per run: more than the
-        # 1000 an hour GITHUB_TOKEN allows, so the search is capped.
-        names = {name for _, name, _ in S.ARTIFACTS.values()}
-        sources, calls = self.fetch_history({self.NEWEST: sorted(names - {"overview-demo"})})
-        self.assertLess(len(calls), 400)
-        self.assertEqual({key for key, record in sources.items() if "missing" in record}, {"overview-demo"})
-        record = sources["overview-demo"]
-        self.assertIs(record["capped"], True)
-        self.assertIn(f"stopped after {S.MAX_SEARCH_REQUESTS} API requests", record["missing"])
-        self.assertIsNone(S.source_of(sources, "overview-demo"))
-
-    def test_every_artifact_missing_stays_under_the_rate_limit(self):
-        sources, calls = self.fetch_history({})
-        self.assertLess(len(calls), 700)
-        self.assertTrue(all(record["capped"] for record in sources.values()))
-
-    def test_an_artifact_behind_many_light_runs_is_found_beside_a_missing_one(self):
-        # Three weeks of light pushes and skipped nightlies, with gtk-shell
-        # missing everywhere and listed first.
-        holder = self.NEWEST - 250
-        sources, _ = self.fetch_history({holder: ["overview-demo"]})
-        self.assertEqual(sources["overview-demo"].get("run_id"), holder)
-        self.assertNotIn("capped", sources["overview-demo"])
-        self.assertIs(sources["gtk-shell"]["capped"], True)
-
-    def test_one_workflows_missing_artifact_does_not_spend_anothers_requests(self):
-        # ci.yml's runs exhaust its search in the first week; the performance
-        # artifact, searched last, is still found.
-        get, _ = self.fake_api([main_run(n) for n in range(500, 0, -1)],
-                               {400: [{"id": 1, "name": "marlin-performance", "expired": False}]})
-        with tempfile.TemporaryDirectory() as tmp:
-            sources = S.fetch(Path(tmp), "o/r", None, get=get,
-                              fetch_zip=lambda _artifact, path: write_zip(path, {"perf-gate.json": "{}"}))
-        self.assertIs(sources["gtk-shell"]["capped"], True)
-        self.assertEqual(sources["marlin-performance"].get("run_id"), 400)
-
-    def test_a_search_of_the_whole_history_is_not_recorded_as_capped(self):
-        get, _ = self.fake_api([main_run(1)], {})
         with tempfile.TemporaryDirectory() as tmp:
             sources = S.fetch(Path(tmp), "o/r", None, get=get)
-        self.assertEqual(sources["gtk-shell"]["missing"], "no successful main run still holds it")
-        self.assertNotIn("capped", sources["gtk-shell"])
+        self.assertTrue(all("missing" in record for record in sources.values()))
+        self.assertLess(len(calls), len(names) * (3 * S.MAX_CANDIDATES + S.MAX_PAGES))
+        self.assertLess(len(calls), 700)
 
-    def test_an_artifact_behind_a_page_of_the_runs_others_is_found(self):
-        listed = [{"id": n, "name": f"other-{n}", "expired": False} for n in range(100)]
-        get, _ = self.fake_api([main_run(1)], {1: listed + [{"id": 200, "name": "gtk-shell", "expired": False}]})
-        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")[1]["id"], 200)
-
-    def test_missing_artifacts_do_not_list_the_same_runs_again(self):
-        # Within the cap, a search for a missing artifact reads every
-        # retained run, once per workflow.
-        get, calls = self.fake_api([main_run(n) for n in range(150, 0, -1)], {})
+    def test_the_newest_v1_release_is_recorded(self):
+        releases = [
+            {"tag_name": "v1.0.0-beta.4", "published_at": "2026-12-03T00:00:00Z", "html_url": "https://x/b4"},
+            {"tag_name": "v1.0.0-beta.3", "published_at": "2026-11-14T00:00:00Z"},
+            {"tag_name": "baseline-gnome51", "published_at": "2026-12-20T00:00:00Z"},
+            {"tag_name": "v1.0.0-beta.5", "published_at": None, "draft": True},
+        ]
+        get, _ = self.fake_api([], [], releases=releases)
         with tempfile.TemporaryDirectory() as tmp:
             S.fetch(Path(tmp), "o/r", None, get=get)
-        workflows = {workflow for workflow, _, _ in S.ARTIFACTS.values()}
-        self.assertEqual(len(calls), (150 + 2 + self.OLDER_WINDOWS) * len(workflows))
-
-    def test_no_run_holds_it(self):
-        get, _ = self.fake_api([main_run(1)], {1: [{"id": 5, "name": "other", "expired": False}]})
-        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell"), (None, None))
-
-    def test_only_this_repositorys_own_main_runs_count(self):
-        # branch=main matches the head branch by name: a fork pull request
-        # from a branch called main is listed too, with the fork's artifacts.
-        held = {"name": "gtk-shell", "expired": False}
-        others = [
-            main_run(9, "pull_request", head_repository={"full_name": "fork/r"}),
-            main_run(8, head_repository={"full_name": "fork/r"}),
-            main_run(7, "pull_request"),
-            main_run(6, head_repository=None),
-            main_run(5, head_branch="gh-readonly-queue/main/pr-1"),
-            {"id": 4},
-        ]
-        artifacts = {run["id"]: [{"id": run["id"] * 10, **held}] for run in others}
-        get, calls = self.fake_api(others, artifacts)
-        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell"), (None, None))
-        self.assertFalse([c for c in calls if "/artifacts" in c],
-                         "no artifact of another repository's run is even listed")
-        artifacts[1] = [{"id": 10, **held}]
-        get, _ = self.fake_api(others + [main_run(1)], artifacts)
-        run, artifact = S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")
-        self.assertEqual((run["id"], artifact["id"]), (1, 10))
-        # GitHub compares repository names without case.
-        get, _ = self.fake_api([main_run(1)], artifacts)
-        self.assertEqual(S.newest_artifact(get, "O/R", "ci.yml", "gtk-shell")[0]["id"], 1)
+            self.assertEqual(json.loads((Path(tmp) / "release.json").read_text())["tag"], "v1.0.0-beta.4")
 
     def test_extract_keeps_listed_members_and_refuses_escapes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -317,9 +222,8 @@ class Fetch(unittest.TestCase):
 
     def test_fetch_records_runs_and_missing_artifacts_without_raising(self):
         runs = [main_run(7, run_number=70, html_url="https://x/7",
-                         head_sha="abc1234def", created_at="2026-11-27T08:49:10Z")]
-        artifacts = {7: [{"id": 99, "name": "gtk-shell", "expired": False}]}
-        get, _ = self.fake_api(runs, artifacts)
+                         head_sha="abc1234def", created_at="2026-11-27T08:49:10Z", conclusion="failure")]
+        get, _ = self.fake_api(runs, [held(99, "gtk-shell", 7)], {7: {"gtk-shell": "failure"}})
 
         def fetch_zip(artifact, path):
             self.assertEqual(artifact["id"], 99)
@@ -329,14 +233,18 @@ class Fetch(unittest.TestCase):
             out = Path(tmp)
             sources = S.fetch(out, "o/r", None, get=get, fetch_zip=fetch_zip)
             self.assertEqual(set(sources), set(S.ARTIFACTS))
+            self.assertEqual(set(S.PRODUCERS), set(S.ARTIFACTS))
             self.assertEqual(sources["gtk-shell"]["run_id"], 7)
             self.assertEqual(sources["gtk-shell"]["members"], ["motion-pairing/comparison.json"])
+            self.assertIn("the job that made it failed", S.run_label(sources["gtk-shell"]))
             self.assertIn("missing", sources["marlin-performance"])
             self.assertEqual(json.loads((out / "sources.json").read_text()), sources)
 
     def test_fetch_survives_a_bad_zip(self):
-        get, _ = self.fake_api([main_run(1)], {1: [{"id": 2, "name": n, "expired": False}
-                                                 for _, n, _ in S.ARTIFACTS.values()]})
+        runs = [main_run(n + 1, workflow=workflow) for n, (workflow, _, _) in enumerate(S.ARTIFACTS.values())]
+        artifacts = [held(n + 1, name, n + 1) for n, (_, name, _) in enumerate(S.ARTIFACTS.values())]
+        jobs = {n + 1: {S.PRODUCERS[key][0]: "success"} for n, key in enumerate(S.ARTIFACTS)}
+        get, _ = self.fake_api(runs, artifacts, jobs)
         with tempfile.TemporaryDirectory() as tmp:
             sources = S.fetch(Path(tmp), "o/r", None, get=get,
                               fetch_zip=lambda artifact, path: Path(path).write_text("not a zip"))
@@ -426,12 +334,19 @@ class Parsing(unittest.TestCase):
         self.assertEqual(ratio.count('class="now"'), 1)
         self.assertIn("8.37×", ratio)
 
-    def test_hero_cpu_clause_follows_the_measurement(self):
-        self.assertEqual(S.perf_clause(None), "")
-        lower = S.perf_clause({"cpu.whole.total.p50": {"gnome": 15.0, "tuna": 5.0}})
-        self.assertIn("5.0% of a core where GNOME used 15.0%", lower)
-        higher = S.perf_clause({"cpu.whole.total.p50": {"gnome": 15.0, "tuna": 30.0}})
-        self.assertIn("still used more CPU than GNOME", higher)
+    def test_the_shell_status_follows_the_packaging(self):
+        self.assertIn("still start the older GTK shell", S.shell_status(False))
+        self.assertIn("starts by default", S.shell_status(True))
+        self.assertEqual(S.runa_is_default(), "runa-tuna" in (ROOT / "packaging/arch/PKGBUILD").read_text())
+
+    def test_runa_cost_follows_the_measurement(self):
+        def row(shell, mib, cpu):
+            return {"shell": shell, "scale": 1.0, "shell_mib": mib, "overview": {"shell_cpu": cpu}}
+        text = S.runa_cost({"results": [row("gtk", 200, 0.4), row("runa", 150, 0.6)]})
+        self.assertIn("25% less shell memory", text)
+        self.assertIn("50% more shell CPU", text)
+        self.assertEqual(S.runa_cost({"results": [row("gtk", 200, 0), row("runa", 150, 0.6)]}), "")
+        self.assertEqual(S.runa_cost(None), "")
 
     def test_architecture_diagram_is_accessible(self):
         gnome, tuna = S.svg_architecture()
@@ -439,7 +354,7 @@ class Parsing(unittest.TestCase):
             self.assertIn(f'aria-labelledby="{ident}-t {ident}-d"', svg)
             self.assertIn(f'<title id="{ident}-t">', svg)
             self.assertIn(f'<desc id="{ident}-d">', svg)
-        self.assertIn("tuna-shell-gtk", tuna)
+        self.assertIn("runa-tuna", tuna)
         self.assertIn("A compositor crash still ends the session.", tuna)
 
 
@@ -450,8 +365,11 @@ class Build(unittest.TestCase):
             ctx = S.build(Path(tmp) / "no-data", out, built="test")
             page = (out / "index.html").read_text()
             self.assertIn("slop copy", page)
-            for ident in ("different", "crash", "architecture", "tiling", "side-by-side", "motion", "benchmarks",
-                          "compare", "ledger", "verified", "sources"):
+            self.assertIn("No current capture: runa-parity from runa.yml", page)
+            self.assertIn("Built with Rune, not GTK", page)
+            for ident in ("rune", "different", "crash", "architecture", "tiling", "side-by-side", "motion", "benchmarks",
+                          "compare", "ledger", "verified", "sources", "features", "runa", "differences",
+                          "desktops"):
                 self.assertIn(f'id="{ident}"', page)
             # Committed media and the October baseline need no artifact.
             self.assertIn("media/shell-crash.webm", page)
@@ -490,6 +408,47 @@ class Build(unittest.TestCase):
             self.assertIn("not measured", page)
             self.assertIn('class="replay"', page)
             self.assertNotIn("No current capture: gtk-shell", page)
+
+    def test_a_gpu_report_and_the_release_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            (data / "runa-gpu-report").mkdir(parents=True)
+            result = {"shell": "runa", "scale": 1.0, "ready": 0.86, "shell_mib": 146.2,
+                      "overview": {"shell_cpu": 0.36, "compositor_cpu": 0.99},
+                      "frames": {"median": 16.7, "p95": 26.6, "late": 6.7}}
+            (data / "runa-gpu-report/report.json").write_text(json.dumps(
+                {"devices": [["Radeon 8060S", "radv", True]], "results": [result]}))
+            (data / "release.json").write_text(json.dumps({"tag": "v1.0.0-beta.9"}))
+            out = Path(tmp) / "_site"
+            S.build(data, out, built="test")
+            page = (out / "index.html").read_text()
+            self.assertIn("Radeon 8060S (radv)", page)
+            self.assertIn('<th scope="row">Runa</th><td>1×</td><td>0.86</td><td>146</td>', page)
+            self.assertIn("Beta (1.0.0-beta.9)", page)
+            (data / "runa-gpu-report/report.json").write_text('{"results": [1]}')
+            self.assertIsNone(S.gpu_report(data))
+
+    @unittest.skipUnless(HAVE_PIL, "python3-pil not installed")
+    def test_runa_screens_illustrate_the_features(self):
+        from PIL import Image
+        features = S.load_features()
+        states = [f["state"] for group in features for f in group["features"]]
+        self.assertEqual(len(states), len(set(states)))
+        # Every state is one runa/parity takes a picture of.
+        parity = (ROOT / "runa/parity").read_text()
+        for state in states:
+            self.assertIn(f'"{state}"', parity)
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            (data / "runa-parity/runa").mkdir(parents=True)
+            Image.new("RGB", (1280, 800)).save(data / "runa-parity/runa/01-desktop.png")
+            out = Path(tmp) / "_site"
+            S.build(data, out, built="test")
+            page = (out / "index.html").read_text()
+            self.assertIn('src="img/features/01-desktop-640.jpg"', page)
+            self.assertNotIn("Screens of Runa Tuna taken by CI", page)
+            self.assertTrue((out / "img/features/01-desktop.jpg").is_file())
+            self.assertNotIn("03-quick-settings-640.jpg", page)
 
     @unittest.skipUnless(HAVE_PIL, "python3-pil not installed")
     def test_measure_matches_tuna_parity_compare(self):

@@ -46,8 +46,8 @@ failed=0
 # has PART NUMBER: monitor NUMBER shows the bar, or the on-screen display. There the desktop has the
 # background's one colour otherwise.
 has() {
-    timeout 4 grim -o "HEADLESS-$2" "$dir/$2.png" 2>/dev/null &&
-        python3 - "$dir/$2.png" "$1" <<'EOF'
+    timeout 4 grim -o "HEADLESS-$2" "$dir/$2.png" 2>/dev/null || return 2
+    python3 - "$dir/$2.png" "$1" <<'EOF'
 import sys
 from PIL import Image
 image = Image.open(sys.argv[1]).convert("RGB")
@@ -59,7 +59,7 @@ part = image.crop((width // 2 - 60, height - 260, width // 2 + 60, height - 100)
 sys.exit(part.width * part.height - part.tobytes().count(bytes((0, 0x3A, 0x87))) < 1000)
 EOF
 }
-hasnt() { ! has "$@"; }
+hasnt() { local said=0; has "$@" || said=$?; [ "$said" = 1 ]; }
 check() {
     local what=$1
     shift
