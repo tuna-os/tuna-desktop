@@ -23,6 +23,10 @@
 - cargo:mosaic_edge_tile_leaves_other_outputs_their_work_area
 - cargo:mosaic_float_places_a_window_beside_an_edge_tiled_one
 - cargo:mosaic_new_workspace_policy_fits_beside_an_edge_tiled_window
+- cargo:mosaic_keeps_a_transient_wider_than_the_free_half_on_screen
+- cargo:mosaic_drag_preview_beside_an_edge_tiled_window
+- cargo:mosaic_drag_preview_of_a_wide_transient_beside_an_edge_tiled_window
+- cargo:mosaic_keeps_a_wide_dialog_on_screen_beside_an_edge_tiled_window
 - proof:G-MOSAIC-OVERFLOW
 - proof:G-MOSAIC-DRAG
 - proof:G-MOSAIC-RELAYOUT

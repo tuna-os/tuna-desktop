@@ -377,8 +377,10 @@ front, the stash slots, the drop preview, floated-window placement and the
 `new-workspace` fit check (#3895). A quarter tile takes its whole half.
 Untiling, minimizing or closing the tiled window gives the area back. With
 both halves taken the others use the whole work area, and may lie under the
-tiled windows. A window wider than the free half that cannot shrink, or
-whose client's minimum is wider, still reaches under the tile.
+tiled windows. A window wider than the free half (a transient that cannot
+shrink that far, or a floated window at its own size) stays inside the work
+area and reaches under the tile. So does a dialog that follows its parent
+to or from that half.
 
 Maximized and fullscreen windows hold the current layout until restored,
 so windows behind them do not churn. The miniatures stay in their slots,

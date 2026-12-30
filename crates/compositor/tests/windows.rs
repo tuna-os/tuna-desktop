@@ -32625,22 +32625,167 @@ fn mosaic_edge_tile_leaves_other_outputs_their_work_area() {
 }
 
 /// Mosaic (#3895): a shrunk window floated beside an edge-tiled one grows
-/// back inside the free half.
+/// back inside the free half. One wider than that half stays inside the work
+/// area, reaching under the tile.
 #[test]
 fn mosaic_float_places_a_window_beside_an_edge_tiled_one() {
     use tuna_shell_control::WindowAction::ToggleMosaicFloat;
-    let (mut f, third) = mosaic_three();
-    assert!(f
-        .manager
-        .set_tiled(&mut f.comp.state, third.id, TileSide::Right));
-    f.manager.reconcile(&mut f.comp.state);
-    assert!(f.manager.mosaic_summary()["shrink"].as_u64().unwrap() < 1000);
-    assert!(f
-        .manager
-        .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
-    f.manager.reconcile(&mut f.comp.state);
-    assert_eq!(f.manager.geometry(f.id_b).unwrap().size, (500, 400).into());
-    assert_beside(&f, &[f.id_b], third.id, rect_of(0, 32, 640, 768));
+    for side in [TileSide::Left, TileSide::Right] {
+        for width in [500, 900] {
+            let (mut f, third) = mosaic_three();
+            assert!(f.manager.resize_window(f.id_b, width, 400));
+            assert!(f.manager.set_tiled(&mut f.comp.state, third.id, side));
+            f.manager.reconcile(&mut f.comp.state);
+            assert!(f.manager.mosaic_summary()["shrink"].as_u64().unwrap() < 1000);
+            assert!(f
+                .manager
+                .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+            f.manager.reconcile(&mut f.comp.state);
+            let g = f.manager.geometry(f.id_b).unwrap();
+            assert_eq!(g.size, (width, 400).into());
+            assert!(rect_of(0, 32, 1280, 768).contains_rect(g), "{side:?} {g:?}");
+            if width <= 640 {
+                let x = if side == TileSide::Left { 640 } else { 0 };
+                assert_beside(&f, &[f.id_b], third.id, rect_of(x, 32, 640, 768));
+            }
+        }
+    }
+}
+
+/// Fix `client`'s window at `w`x`h`, the size it has.
+fn mosaic_fix_size(f: &mut Fixture, beta: bool, (w, h): (i32, i32)) {
+    let (client, conn, queue, id) = if beta {
+        (&mut f.client_b, &f.conn_b, &mut f.queue_b, f.id_b)
+    } else {
+        (&mut f.client_a, &f.conn_a, &mut f.queue_a, f.id_a)
+    };
+    let toplevel = client.toplevel.as_ref().unwrap();
+    toplevel.set_min_size(w, h);
+    toplevel.set_max_size(w, h);
+    client.surface.as_ref().unwrap().commit();
+    sync_client(&mut f.comp, conn, queue, client);
+    assert!(f.manager.resize_window(id, w, h));
+}
+
+/// Mosaic (#3895): a transient too wide for the free half stays inside the
+/// work area, reaching under the tile, whether it overflowed before the tile
+/// or because of it.
+#[test]
+fn mosaic_keeps_a_transient_wider_than_the_free_half_on_screen() {
+    for side in [TileSide::Left, TileSide::Right] {
+        for heights in [(400, 200), (700, 700)] {
+            let mut f = layout_windows();
+            mosaic_fix_size(&mut f, false, (900, heights.0));
+            mosaic_fix_size(&mut f, true, (900, heights.1));
+            f.manager.set_mosaic(true);
+            f.manager.reconcile(&mut f.comp.state);
+            let third = mosaic_open(&mut f, "app.third");
+            assert!(f.manager.set_tiled(&mut f.comp.state, third.id, side));
+            f.manager.reconcile(&mut f.comp.state);
+            let summary = f.manager.mosaic_summary();
+            assert_eq!(summary["overflow"], serde_json::json!([f.id_a, f.id_b]));
+            for id in [f.id_a, f.id_b] {
+                let g = f.manager.geometry(id).unwrap();
+                assert!(
+                    rect_of(0, 32, 1280, 768).contains_rect(g),
+                    "{side:?} {heights:?} {g:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Mosaic (#3895): the drop preview beside a tile shows where the window
+/// lands, in the free half.
+#[test]
+fn mosaic_drag_preview_beside_an_edge_tiled_window() {
+    for (side, x) in [(TileSide::Left, 640), (TileSide::Right, 0)] {
+        let (mut f, third) = mosaic_three();
+        assert!(f.manager.resize_window(f.id_a, 200, 200));
+        assert!(f.manager.resize_window(f.id_b, 200, 200));
+        assert!(f.manager.set_tiled(&mut f.comp.state, third.id, side));
+        f.manager.reconcile(&mut f.comp.state);
+        let (a, b) = (f.id_a, f.id_b);
+        let to = mosaic_centre(&f, b);
+        mosaic_hold(&mut f, a, to);
+        let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+        assert!(rect_of(x, 32, 640, 768).contains_rect(rect), "{rect:?}");
+        mosaic_let_go(&mut f);
+        assert_mosaic_tiled(&f, &[b, a]);
+        assert_eq!(f.manager.geometry(a), Some(rect), "{side:?}");
+    }
+}
+
+/// Mosaic (#3895): dropped on a miniature beside a tile, a window wider than
+/// the free half at its own size becomes the transient in front inside the
+/// work area, where the preview showed.
+#[test]
+fn mosaic_drag_preview_of_a_wide_transient_beside_an_edge_tiled_window() {
+    for side in [TileSide::Left, TileSide::Right] {
+        let mut f = layout_windows();
+        mosaic_fix_size(&mut f, true, (600, 700));
+        assert!(f.manager.resize_window(f.id_a, 900, 400));
+        f.manager.set_mosaic(true);
+        f.manager.reconcile(&mut f.comp.state);
+        let third = mosaic_open(&mut f, "app.third");
+        assert!(f.manager.set_tiled(&mut f.comp.state, third.id, side));
+        f.manager.reconcile(&mut f.comp.state);
+        let (a, b) = (f.id_a, f.id_b);
+        assert_mosaic_tiled(&f, &[a]);
+        // A second overflowing window in front, so that beta has a slot.
+        let fourth = mosaic_open(&mut f, "app.fourth");
+        fourth.top.set_min_size(600, 700);
+        fourth.top.set_max_size(600, 700);
+        fourth.surface.commit();
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        assert!(f.manager.resize_window(fourth.id, 600, 700));
+        assert!(f.manager.focus(&mut f.comp.state, Some(fourth.id)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.mosaic_stash(b).is_some(), "beta has a miniature");
+        // Clear of the corner the drag takes alpha by.
+        assert!(f.manager.move_window(fourth.id, 0, 500));
+
+        let to = slot_center(&f, b);
+        mosaic_hold(&mut f, a, to);
+        let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+        assert_eq!(rect.size, (900, 400).into());
+        assert!(rect_of(0, 32, 1280, 768).contains_rect(rect), "{rect:?}");
+        mosaic_let_go(&mut f);
+        assert_eq!(f.manager.geometry(a), Some(rect), "{side:?}");
+    }
+}
+
+/// Mosaic (#3895): a dialog wider than the free half, carried along with its
+/// parent into that half, stays inside the work area.
+#[test]
+fn mosaic_keeps_a_wide_dialog_on_screen_beside_an_edge_tiled_window() {
+    for side in [TileSide::Left, TileSide::Right] {
+        let mut f = layout_windows();
+        let (dialog, _keep_alive) = open_beta_dialog(&mut f);
+        assert!(f.manager.resize_window(f.id_a, 200, 200));
+        assert!(f.manager.resize_window(f.id_b, 200, 200));
+        f.manager.set_mosaic(true);
+        f.manager.reconcile(&mut f.comp.state);
+        let third = mosaic_open(&mut f, "app.third");
+        // Centred over its parent.
+        assert!(f.manager.resize_window(dialog, 1000, 300));
+        let parent = mosaic_centre(&f, f.id_b);
+        let at = mosaic_centre(&f, dialog);
+        let (dx, dy) = ((parent.x - at.x) as i32, (parent.y - at.y) as i32);
+        assert!(f.manager.move_window(dialog, dx, dy));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.set_tiled(&mut f.comp.state, third.id, side));
+        f.manager.reconcile(&mut f.comp.state);
+        let on_screen = |f: &Fixture| {
+            let g = f.manager.geometry(dialog).unwrap();
+            assert!(rect_of(0, 32, 1280, 768).contains_rect(g), "{side:?} {g:?}");
+        };
+        on_screen(&f);
+        // And back with its parent.
+        assert!(f.manager.restore_window(third.id));
+        f.manager.reconcile(&mut f.comp.state);
+        on_screen(&f);
+    }
 }
 
 /// Mosaic (#3895, #2177): under `new-workspace` a window moved for lack of
