@@ -1,8 +1,8 @@
 """Playwright's model on a desktop: snapshot, locate, act, wait.
 
 A target is a reference from the last snapshot (`e12`, or `w3` for a window
-preview in the overview), a point (`640,400`), or `[role:]name`
-(`button:Settings`, `Dark Style`). Actions wait for their target, refuse to
+preview in the overview), a point (`640,400`), an accessible ID (`id:system`),
+or `[role:]name` (`button:Settings`, `Dark Style`). Actions wait for their target, refuse to
 guess between several, and return once the screen has settled.
 """
 import json
@@ -57,10 +57,10 @@ def role_of(role):
 
 
 def split_target(target):
-    """(role, name) of `[role:]name`; a name may hold colons of its own."""
+    """(role, name) of `[role:]name` or `id:ID`; a name may hold colons of its own."""
     role, colon, name = target.partition(":")
     if colon and role_of(role) in ACTIONABLE | QUIET | {
-            "label", "window", "dialog", "alert", "menu", "image", "heading", "list", "frame"}:
+            "id", "label", "window", "dialog", "alert", "menu", "image", "heading", "list", "frame"}:
         return role, name
     return "", target
 
@@ -70,11 +70,19 @@ def one_line(text, limit=120):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def printable(text):
+    """Text on one line, with what would break it or can't be seen written as an escape."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
 def render_node(entry):
     words = [f"- {entry['role']}"]
     if entry["name"]:
         words.append(json.dumps(one_line(entry["name"]), ensure_ascii=False))
     words.append(f"[ref={entry['ref']}]")
+    if "id" in entry:
+        # Any program can set it. Whole, as `id:` matches all of it.
+        words.append(f"[id={printable(entry['id'])}]")
     words += [f"[{s}]" for s in entry["states"]]
     if entry["disabled"]:
         words.append("[disabled]")
@@ -234,6 +242,8 @@ class Desktop:
             entry = {"ref": ref, "depth": level, "role": role_of(node.role), "name": node.name,
                      "states": [s for s in SHOWN_STATES if s in node.states],
                      "disabled": role_of(node.role) in ACTIONABLE and "sensitive" not in node.states}
+            if node.id:
+                entry["id"] = node.id
             if node.description and node.description != node.name:
                 entry["description"] = node.description
             if "Text" in node.interfaces and role_of(node.role) == "text box":
@@ -280,12 +290,18 @@ class Desktop:
     # -- locating -------------------------------------------------------------
 
     def find(self, role=None, name=None, app=None, root=None):
-        """Showing nodes matching role and name: exact names first, else substrings."""
+        """Showing nodes matching role and name: exact names first, else substrings.
+
+        The role `id` matches `name` against the whole accessible ID instead.
+        """
         root = root or self.tree.read(app)
         want = role and role_of(role)
         nodes = [n for n in root.walk() if n.depth >= 2 and "showing" in n.states
-                 and (not want or role_of(n.role) == want)
-                 and (not app or n.app and is_app(n.app.name, app))]
+                 and (not want or want == "id" or role_of(n.role) == want)
+                 and (not app or n.app and is_app(n.app.name, app))
+                 and (want != "id" or n.id == name)]
+        if want == "id":
+            return nodes
         if name is None:
             return nodes
         low = name.lower()

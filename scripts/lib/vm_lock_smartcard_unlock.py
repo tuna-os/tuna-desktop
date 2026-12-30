@@ -36,6 +36,23 @@ RETIRE_TIMEOUT = 5
 NSS_POLL = 0.3
 
 
+def qemu_card_args(card):
+    """QEMU devices for the emulated reader and card.
+
+    The reader needs UHCI, not the lane's xHCI. usb-ccid follows a 64-byte
+    response with a zero-length packet, which only a controller that reads 64
+    bytes at a time consumes. On xHCI it stayed queued, answered the next
+    command, and pcscd never got a token from the card.
+    """
+    return [
+        "-device", "piix3-usb-uhci,id=tuna-ccid-uhci",
+        "-device", "usb-ccid,bus=tuna-ccid-uhci.0",
+        "-device",
+        (f"ccid-card-emulated,backend=certificates,db=sql:{card['db_dir']},"
+         f"cert1={card['cert1']},cert2={card['cert2']},cert3={card['cert3']}"),
+    ]
+
+
 def _openssl_sign(workdir, ca_pem, ca_key, name, subject, ext_body):
     key = workdir / f"{name}.key"
     csr = workdir / f"{name}.csr"

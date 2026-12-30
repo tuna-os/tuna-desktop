@@ -255,6 +255,9 @@ pub struct Notification {
     /// actions can be used again and leave it where it is, for the sender
     /// to update in place.
     resident: bool,
+    /// Sent with the `transient` hint, or marked by the shell: it goes with
+    /// its banner instead of staying in the list, as GNOME's does.
+    transient: bool,
     /// Unix process ID of the `Notify` D-Bus sender (runtime-only).
     sender_pid: Option<u32>,
 }
@@ -591,6 +594,10 @@ fn decode_notification(item: &serde_json::Value) -> Option<Notification> {
         image: text("image"),
         gtk: item.get("gtk").and_then(decode_gtk),
         thread: item.get("thread").and_then(decode_thread),
+        transient: item
+            .get("transient")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
         resident: item
             .get("resident")
             .and_then(serde_json::Value::as_bool)
@@ -733,6 +740,8 @@ pub struct Incoming {
     pub thread: Option<Thread>,
     /// The `resident` hint: its actions do not close it.
     pub resident: bool,
+    /// The `transient` hint: keep it only while its banner shows.
+    pub transient: bool,
     /// Unix process ID of the `Notify` D-Bus sender (runtime-only).
     pub sender_pid: Option<u32>,
 }
@@ -909,6 +918,7 @@ impl NotificationCenter {
                 "consumed": n.consumed.iter().collect::<Vec<_>>(),
                 "privacy_scope": if n.system_scope { "system" } else { "user" },
                 "resident": n.resident,
+                "transient": n.transient,
                 "hidden": hidden,
                 "image": n.image,
                 "gtk": n.gtk.as_ref().map(encode_gtk),
@@ -1067,6 +1077,7 @@ impl NotificationCenter {
             gtk: None,
             thread: None,
             resident: false,
+            transient: false,
             sender_pid: None,
         });
         if let Some(entry) = self
@@ -1148,6 +1159,7 @@ impl NotificationCenter {
                 entry.gtk = None;
                 entry.thread = None;
                 entry.resident = false;
+                entry.transient = false;
                 self.replacements += 1;
                 return (replaces, vec![old_image]);
             }
@@ -1190,6 +1202,7 @@ impl NotificationCenter {
             gtk: None,
             thread: None,
             resident: false,
+            transient: false,
             sender_pid: None,
         };
         if hidden {
@@ -1234,19 +1247,20 @@ impl NotificationCenter {
         }
     }
 
-    /// Hold history and the hidden store to [`MAX_HISTORY`] each, oldest
-    /// dropping first, with no banner left for a dropped one. Returns the
-    /// dropped notifications' images.
+    /// Hold history and the hidden store to [`MAX_HISTORY`] each, with no
+    /// banner left for a dropped one. The sender with the most entries gives
+    /// up its oldest, so that one repeating itself does not push the others
+    /// out. Returns the dropped notifications' images.
     fn prune(&mut self) -> Vec<String> {
         let mut dropped_images = Vec::new();
         while self.history.len() > MAX_HISTORY {
-            if let Some(dropped) = self.history.pop_front() {
+            if let Some(dropped) = self.history.remove(crowded(&self.history)) {
                 self.banners.retain(|b| *b != dropped.id);
                 dropped_images.push(dropped.image);
             }
         }
         while self.hidden.len() > MAX_HISTORY {
-            if let Some(dropped) = self.hidden.pop_front() {
+            if let Some(dropped) = self.hidden.remove(crowded(&self.hidden)) {
                 dropped_images.push(dropped.image);
             }
         }
@@ -1335,6 +1349,31 @@ impl NotificationCenter {
         let policy = self.policy_for(app_id.as_deref());
         let delivery = notification_policy::deliver(&policy, n.urgency, self.dnd);
         let hidden = delivery.is_none();
+        // A progress report that does not name what it replaces still takes
+        // the place of its sender's last one with the same title.
+        if n.urgency == Urgency::Low && n.replaces_id.is_none() && n.gtk.is_none() {
+            let title = clip(&n.title, MAX_TEXT_BYTES);
+            let desktop_entry = n.desktop_entry.trim_end_matches(".desktop");
+            let older = self
+                .history
+                .iter()
+                .chain(&self.hidden)
+                .find(|e| {
+                    e.urgency == Urgency::Low
+                        && !e.shell_owned
+                        && !e.resident
+                        && e.gtk.is_none()
+                        && e.app == n.app
+                        && e.desktop_entry == desktop_entry
+                        && e.title == title
+                        && e.thread == n.thread
+                })
+                .map(|e| e.id);
+            if let Some(older) = older {
+                let dropped = self.take(older);
+                self.remove_unused_icons(dropped);
+            }
+        }
         // The entry an update replaces goes where the update is filed:
         // hidden for a disabled app, back in history for an enabled one.
         if let Some(replaces) = n.replaces_id {
@@ -1378,6 +1417,7 @@ impl NotificationCenter {
             entry.gtk = n.gtk;
             entry.thread = n.thread;
             entry.resident = n.resident;
+            entry.transient = n.transient;
             entry.sender_pid = entry.sender_pid.or(n.sender_pid);
         }
         self.remove_unused_icons(dropped);
@@ -1386,8 +1426,32 @@ impl NotificationCenter {
         } else {
             self.banners.retain(|b| *b != id);
         }
+        self.drop_unshown(id);
         self.persist();
         id
+    }
+
+    /// Mark one the shell filed as transient, such as a confirmation: it
+    /// goes with its banner, or at once when it has none.
+    pub fn set_transient(&mut self, id: u64) {
+        if let Some(entry) = self.history.iter_mut().find(|n| n.id == id) {
+            entry.transient = true;
+            self.drop_unshown(id);
+            self.persist();
+        }
+    }
+
+    /// Forget a transient notification that has no banner left to show it.
+    fn drop_unshown(&mut self, id: u64) {
+        let transient = self
+            .history
+            .iter()
+            .chain(&self.hidden)
+            .any(|n| n.id == id && n.transient);
+        if transient && !self.banners.contains(&id) {
+            let dropped = self.take(id);
+            self.remove_unused_icons(dropped);
+        }
     }
 
     /// Re-apply the policy to what is filed, as messageTray.js
@@ -1491,6 +1555,7 @@ impl NotificationCenter {
             return Err(NotificationError::UnknownNotification);
         }
         self.banners.retain(|b| *b != id);
+        self.drop_unshown(id);
         self.persist();
         Ok(())
     }
@@ -1612,6 +1677,20 @@ impl NotificationCenter {
     }
 }
 
+/// Where the oldest entry of the sender with the most of them is. Among
+/// equals, the oldest entry of all.
+fn crowded(store: &VecDeque<Notification>) -> usize {
+    let mut counts: std::collections::HashMap<&str, usize> = Default::default();
+    for n in store {
+        *counts.entry(n.app.as_str()).or_default() += 1;
+    }
+    let most = counts.values().copied().max().unwrap_or(0);
+    store
+        .iter()
+        .position(|n| counts.get(n.app.as_str()) == Some(&most))
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1625,6 +1704,79 @@ mod tests {
 
     fn center() -> NotificationCenter {
         NotificationCenter::new()
+    }
+
+    fn from_app(app: &str, title: &str, urgency: Urgency) -> Incoming {
+        Incoming {
+            app: app.to_owned(),
+            title: title.to_owned(),
+            urgency,
+            ..Default::default()
+        }
+    }
+
+    fn ids(center: &NotificationCenter) -> Vec<u64> {
+        center.history().iter().map(|n| n.id).collect()
+    }
+
+    #[test]
+    fn a_transient_notification_goes_with_its_banner() {
+        let mut c = center();
+        let mut n = from_app("app", "done", Urgency::Normal);
+        n.transient = true;
+        let id = c.deliver(n);
+        assert_eq!(ids(&c), [id], "listed while its banner shows");
+        c.dismiss(id).unwrap();
+        assert!(ids(&c).is_empty());
+    }
+
+    #[test]
+    fn a_transient_notification_without_a_banner_is_not_kept() {
+        let mut c = center();
+        let mut n = from_app("app", "done", Urgency::Low);
+        n.transient = true;
+        c.deliver(n);
+        assert!(ids(&c).is_empty());
+    }
+
+    #[test]
+    fn a_shell_confirmation_marked_transient_goes_with_its_banner() {
+        let mut c = center();
+        let id = c.notify(
+            "Screenshot",
+            "Screenshot captured",
+            "",
+            vec![],
+            Urgency::Normal,
+            None,
+        );
+        c.set_transient(id);
+        assert_eq!(ids(&c), [id]);
+        c.dismiss(id).unwrap();
+        assert!(ids(&c).is_empty());
+    }
+
+    #[test]
+    fn a_newer_low_urgency_report_replaces_the_older_one() {
+        let mut c = center();
+        c.deliver(from_app("app", "status", Urgency::Low));
+        let second = c.deliver(from_app("app", "status", Urgency::Low));
+        assert_eq!(ids(&c), [second]);
+        let other = c.deliver(from_app("other", "status", Urgency::Low));
+        let first = c.deliver(from_app("app", "mail", Urgency::Normal));
+        let again = c.deliver(from_app("app", "mail", Urgency::Normal));
+        assert_eq!(ids(&c), [second, other, first, again]);
+    }
+
+    #[test]
+    fn a_repeating_sender_does_not_push_the_others_out() {
+        let mut c = center();
+        let kept = c.deliver(from_app("mail", "hello", Urgency::Normal));
+        for _ in 0..MAX_HISTORY + 5 {
+            c.deliver(from_app("updater", "failed", Urgency::Normal));
+        }
+        assert_eq!(c.history().len(), MAX_HISTORY);
+        assert!(ids(&c).contains(&kept));
     }
 
     /// GNOME Settings in memory: apps by desktop id, the registrations
