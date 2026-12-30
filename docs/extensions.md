@@ -782,7 +782,7 @@ at `/org/tuna/Extensions/SearchProvider`
 and D-Bus starts it without a window for the first query
 (`share/dbus-1/services/org.tuna.Extensions.service`). Every term must
 match; a title that starts with the terms ranks first
-(`crates/shell-gtk/src/extensions_search.rs`). Choosing a result opens
+(`crates/extensions-app/src/extensions_search.rs`). Choosing a result opens
 the window on that page: a settings page, or the extension's row
 expanded when it has none. `tuna-extensions --extension <id>` (or
 `builtin:<id>`, as `builtin:dock`) does the same from the command line.
@@ -939,7 +939,7 @@ Each page lists only keys the port reads.
   sample is disabled. Then a `Tone` sample's panel icon goes from `normal`
   to `warning`, `error` and back, in its pixels and its accessible
   description. `--extensions-only` runs this gate alone.
-- `cargo test -p tuna-shell-gtk --bin tuna-extensions` (the schema-to-widget
+- `cargo test -p tuna-extensions-app --bin tuna-extensions` (the schema-to-widget
   mapping, range parsing, command slot packing, sound output listing, and
   every built-in row naming a key of `org.tuna.shell.gschema.xml`) and
   `--test extension_settings`. On real GTK widgets under xvfb (gtk-shell

@@ -30,6 +30,7 @@ use crate::{
 mod control;
 mod eis_server;
 mod frames;
+mod input;
 mod screen;
 
 use screen::{Desk, Portal, Video};

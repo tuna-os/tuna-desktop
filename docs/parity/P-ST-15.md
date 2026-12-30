@@ -88,6 +88,7 @@
 - cargo:malcontent_usage_announced_estimates_do_not_record
 - cargo:malcontent_usage_shutdown_sends_what_is_left
 - cargo:malcontent_usage_argument_is_an_array_of_login_session_records
+- proof:V-RUNA-SCREEN-TIME
 
 **Evidence:**
 
@@ -122,3 +123,4 @@ While session limits are on, reached or not, the run dialog (`crates/shell-gtk/s
 it goes by the last policy read, so losing timerd or AccountsService does not bring them back.
 `G-WELLBEING-PARENTAL` types `r` there with limits on: the dialog says "Command not found" and the shell keeps running.
 Runa Tuna runs the same files for the limits and for which polkit requests wait, with a shield of its own; `runa/parent` checks them in a session with the same stand-ins.
+On the installed Marlin image: The real malcontent locks Runa's session at the limit, and a parent gives more time through the real polkit (V-RUNA-SCREEN-TIME, `runa/vm/drive`).

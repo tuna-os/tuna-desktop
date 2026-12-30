@@ -41,6 +41,8 @@ mod scrolling;
 mod show_apps;
 /// The screenshot tool and the smaller dialogs.
 mod tools;
+/// The overview's transitions beside GNOME 51's.
+mod transitions;
 
 type Sent = async_channel::Receiver<Cmd>;
 
@@ -1862,6 +1864,25 @@ fn another_question_starts_empty() {
     assert_eq!(ui.press_to_answer(Key::Enter), []);
     ui.write("x");
     assert_eq!(ui.press_to_answer(Key::Enter), reply(4, &["x"], false));
+}
+
+#[test]
+fn an_accounts_picture_takes_the_symbols_place() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    let place = |ui: &Surface<PromptUi>| ["field-0", "ok"].map(|key| ui.drawn(key).expect(key));
+    let before = place(&ui);
+    ui.write("hun");
+    let red = rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]);
+    ui.follow(asks(Prompt {
+        picture: Icon::Picture(Same::new(red)),
+        ..authentication(3)
+    }));
+    // Nothing moves, and what was typed so far stays.
+    assert_eq!(place(&ui), before);
+    assert!(ui.read().contains("Ada"));
+    ui.write("ter2");
+    let answer = ui.press_to_answer(Key::Enter);
+    assert_eq!(answer, *reply(3, &["hunter2"], false));
 }
 
 #[test]

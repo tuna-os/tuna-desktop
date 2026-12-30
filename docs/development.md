@@ -86,12 +86,15 @@ tuna-desktop/
 │   ├── background/           # tuna-background: GNOME background placement/shading settings
 │   ├── backlight/            # tuna-backlight: bounded backlight/owned-connector reads
 │   ├── compositor/           # tuna-compositor and tuna-session binaries (Smithay)
+│   ├── extensions-app/       # tuna-extensions: the Extensions window, for either shell
 │   ├── ibus/                 # tuna-ibus: IBus wire values and property model (bridge, GTK panel)
 │   ├── ipp/                  # tuna-ipp: IPP codec and CUPS client (quick-settings printers)
 │   ├── output/               # tuna-output: compositor-owned native DRM output identity
 │   ├── shell-control-schema/ # tuna-shell-control: compositor/shell IPC protocol
 │   ├── shell-host/           # tuna-shell-host: shared toolkit-free shell logic and tuna-ibus-bridge
 │   ├── shell-gtk/            # tuna-shell-gtk: GTK4/libadwaita shell (ADR 0006)
+│   ├── transfer-list/        # tuna-transfer-list: the new-computer transfer list's format and checks
+│   ├── transfer-app/         # tuna-transfer-app: saves, reviews and applies that list
 │   ├── wallpaper/            # tuna-wallpaper: wallpaper decoding
 │   ├── wallpaper-svg/        # tuna-wallpaper-svg: bounded native stream helper
 │   ├── x11-frames/           # tuna-x11-frames: GTK title bars for X11 windows (Mutter's frames protocol)

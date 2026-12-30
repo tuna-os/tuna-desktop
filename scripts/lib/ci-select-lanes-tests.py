@@ -846,7 +846,7 @@ class Selection(unittest.TestCase):
         def legs(event):
             return [leg["artifact"] for leg in m.vm_matrix(event)["include"]]
         primary = ["marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "marlin-vm-smartcard",
-                   "native-colour", "native-explicit-sync"]
+                   "native-colour", "native-explicit-sync", "marlin-vm-runa"]
         # The primary lifecycle leg carries the V-ORCA-* gates the ledger
         # cites, so a pull request running parity-ledger adds no leg; the
         # references stay off pull requests.
@@ -1260,6 +1260,15 @@ class Selection(unittest.TestCase):
                 self.assertIn('journey', entry)
                 self.assertIn('arch-package', entry)
 
+    def test_the_transfer_list_runs_the_lane_that_proves_it(self):
+        # #3569: G-TRANSFER-LIST and G-TRANSFER-APP. No package has them yet.
+        for path in ("crates/transfer-list/src/format.rs", "crates/transfer-app/src/ui.rs",
+                     "crates/transfer-app/tests/window.rs", "scripts/tuna-transfer-list-proof"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('desktop-proofs', pr(path, run=run))
+                    self.assertNotIn('gtk-shell', pr(path, run=run))
+
     def test_assist_runs_the_lane_that_asks_the_real_portal(self):
         # #1825, ADR 0028 step 3: G-ASSIST-CONSENT runs in portal-security.
         for path in ("crates/assisted/src/portal.rs",
@@ -1340,7 +1349,9 @@ class Selection(unittest.TestCase):
 
     def test_cloud_drive_flatpak_proof_runs_in_desktop_proofs(self):
         # ADR 0020 3g-1: G-CLOUDDRIVE-MOUNT-FLATPAK, and its helpers.
-        for path in ("scripts/tuna-clouddrive-flatpak-proof", "scripts/lib/clouddrive_flatpak.py"):
+        for path in ("scripts/tuna-clouddrive-flatpak-proof", "scripts/lib/clouddrive_flatpak.py",
+                     "scripts/tuna-clouddrive-contract-proof", "scripts/tuna-clouddrive-mount-proof",
+                     "scripts/tuna-scroll-settings-proof"):
             with self.subTest(path=path):
                 self.assertEqual(pr(path), ["desktop-proofs"])
         # Its stand-ins are the cloud drive crate's examples.
@@ -2279,7 +2290,7 @@ class WorkflowSync(unittest.TestCase):
         legs = {leg["artifact"] for leg in [*m.VM_PRIMARY, *m.VM_REFERENCES]}
         read = {name for name in downloads if name in legs}
         self.assertEqual(read, {"marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "marlin-vm-smartcard",
-                                "native-colour", "native-explicit-sync"})
+                                "native-colour", "native-explicit-sync", "marlin-vm-runa"})
         # The colour leg's proof writes its assertions under its own profile;
         # the integration leg's boots each have their own directory.
         nested = {"native-colour": "colour/native-colour-capture/",
@@ -2463,7 +2474,7 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         # ci-select-workflows, not owned by a lane (main's merge queue).
         lane_jobs = {name for name, job in self.jobs.items() if "uses" not in job}
         self.assertEqual({name for name in lane_jobs if m.job_lanes(name)},
-                         lane_jobs - m.WORKFLOW_ALWAYS_ON_JOBS - {"select-lanes"})
+                         lane_jobs - m.WORKFLOW_ALWAYS_ON_JOBS - {"select-lanes", "runa-tests"})
         selector = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")["run"]
         # Every case, a draft pull request included, takes core_apps from the
         # script, and no marlin-vm leg is a Core consumer.
@@ -2620,6 +2631,10 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
             if "uses" in job:
                 # Called workflows need only select-lanes; which events run
                 # them is in ci-select-workflows-tests.py.
+                self.assertEqual(job["needs"], "select-lanes", name)
+                continue
+            if name == "runa-tests":
+                # Selected by path too (test_the_required_gate_holds_red_runa_tests).
                 self.assertEqual(job["needs"], "select-lanes", name)
                 continue
             gated = re.findall(pattern, str(job.get("if", "")))
@@ -2917,9 +2932,10 @@ class FastRequiredGate(unittest.TestCase):
                             ("pull_request", "proof-lanes"), ("merge_group", "proof-lanes")):
             self.assertEqual(evaluate(gate["name"], event, core_apps_only="", sound_gates_only=""), name, event)
 
-    def test_the_required_gate_waits_only_for_selection_check_and_ratchet(self):
+    def test_the_required_gate_waits_only_for_selection_check_ratchet_and_runas_tests(self):
         gate = self.jobs["pr-gate"]
-        self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint", "ratchet"})
+        self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint", "ratchet",
+                                              "runa-tests"})
         self.assertNotIn("pr-gate", {need for job in self.jobs.values() for need in
                                      ([job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", []))})
         self.assertLessEqual(gate["timeout-minutes"], 5)
@@ -2966,6 +2982,41 @@ class FastRequiredGate(unittest.TestCase):
                                         env={**os.environ, "GITHUB_EVENT_NAME": event}).returncode == 0
                 with self.subTest(event=event, result=result):
                     self.assertEqual(passed, result == "success" or (event, result) == ("pull_request", "skipped"))
+
+    @unittest.skipUnless(__import__("shutil").which("jq"), "the gate expression runs under jq")
+    def test_the_required_gate_holds_red_runa_tests(self):
+        # #3746 merged with a failing Runa test, which only main ran. A merge
+        # group whose change selects Runa may not skip them; others do.
+        job = self.jobs["runa-tests"]
+        self.assertIn("github.event_name == 'merge_group' && "
+                      "contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa')", job["if"])
+        # The whole suite: no filter after the command.
+        self.assertIn("cargo test --locked", [step.get("run") for step in job["steps"]])
+        expression = re.search(r"jq -e '([^']+)'", self.jobs["pr-gate"]["steps"][0]["run"]).group(1)
+        for event, workflows in (("pull_request", '["ratchet","runa"]'), ("merge_group", '["ratchet"]'),
+                                 ("merge_group", '["ratchet","runa"]')):
+            for result in ("success", "failure", "cancelled", "skipped"):
+                results = {name: {"result": "success", "outputs": {}} for name in self.jobs["pr-gate"]["needs"]}
+                results["select-lanes"]["outputs"]["workflows"] = workflows
+                results["runa-tests"]["result"] = result
+                passed = subprocess.run(["jq", "-e", expression], input=json.dumps(results), text=True,
+                                        capture_output=True,
+                                        env={**os.environ, "GITHUB_EVENT_NAME": event}).returncode == 0
+                must = event == "merge_group" and "runa" in workflows
+                with self.subTest(event=event, workflows=workflows, result=result):
+                    self.assertEqual(passed, result == "success" or (result == "skipped" and not must))
+
+    def test_runas_tests_restore_the_cache_that_runa_yml_saves(self):
+        # The paths are part of a cache's identity, in their order.
+        def cache(job, action):
+            return next(step["with"] for step in job["steps"] if step.get("uses", "").startswith(f"actions/cache/{action}@"))
+        runa = yaml.safe_load((ROOT / ".github/workflows/runa.yml").read_text())["jobs"]["runa"]
+        ours = cache(self.jobs["runa-tests"], "restore")
+        theirs = cache(runa, "restore")
+        distro = "${{ steps.cache-platform.outputs.distro }}"
+        self.assertEqual(self.jobs["runa-tests"]["runs-on"], runa["runs-on"])
+        for key in ("path", "key", "restore-keys"):
+            self.assertEqual(ours[key], theirs[key].replace(distro, runa["runs-on"]))
 
 
 class ScheduleGate(unittest.TestCase):

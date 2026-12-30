@@ -34,6 +34,7 @@
 - cargo:a_provider_installed_later_is_found_on_the_next_discovery
 - cargo:typing_in_app_grid_hides_grid_and_clearing_restores_it
 - cargo:mid_fade_out_grid_hides_on_search_and_stays_hidden_without_show_apps
+- proof:V-RUNA-SEARCH
 
 **Evidence:**
 
@@ -50,3 +51,4 @@ Corral step IDs are not `tuna-ledger` inputs, so they are cited here rather than
 System actions (`system_actions.rs`, shared with Runa) have GNOME 51's titles, icons and keywords, in its translations, and show after the apps while the power menu, the lock button, Switch User and Auto Rotate offer them. G-SYSTEM-ACTIONS-SEARCH types `screenshot`, sees Take a Screenshot and opens the screenshot UI with Return once the overview is gone.
 
 A query that finds nothing says GNOME Shell's "No results.", once every search provider has answered (`search_status.rs`); G-SEARCH-NO-RESULTS types one, clears it and checks the message is gone.
+On the installed Marlin image: In Runa's search a typed name finds an installed app and Enter opens it (V-RUNA-SEARCH, `runa/vm/drive`).
