@@ -1249,9 +1249,10 @@ impl NotifyUi {
         let clear = gtk::Button::with_label("Clear");
         clear.add_css_class("message-list-clear-button");
         clear.set_halign(gtk::Align::Start);
-        clear.update_property(&[gtk::accessible::Property::Description(
-            "Clear all notifications",
-        )]);
+        // GNOME 51's accessible name. GtkButton labels itself by its
+        // text, which would win over the Label property.
+        clear.reset_relation(gtk::AccessibleRelation::LabelledBy);
+        clear.update_property(&[gtk::accessible::Property::Label("Clear all notifications")]);
         controls.append(&clear);
         column.append(&controls);
         overlay.set_child(Some(&column));
@@ -6736,6 +6737,16 @@ mod gtk_action_lifecycle_tests {
         super::gtk_list_layout_tests::prove_conversation_groups_show_their_count(&app);
         let center = Arc::new(Mutex::new(NotificationCenter::new()));
         let ui = NotifyUi::build(&app, center.clone(), false);
+        // Clear is named by its label property, which the relation to its
+        // own text would override (A11Y-GOLDEN reads the name itself).
+        assert!(gtk::test_accessible_has_property(
+            &ui.clear,
+            gtk::AccessibleProperty::Label
+        ));
+        assert!(!gtk::test_accessible_has_relation(
+            &ui.clear,
+            gtk::AccessibleRelation::LabelledBy
+        ));
         // Real clicked callbacks, retained even after their widgets leave the UI.
         let (id, take, delay, fired) = post(&ui);
         // Tab from the focused banner skips the expand arrow, as St's
