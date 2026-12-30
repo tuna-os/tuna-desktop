@@ -25,6 +25,7 @@ loader.exec_module(lane)
 import vm_background_persist  # noqa: E402
 import vm_custom_shortcuts  # noqa: E402
 import vm_focus_persist  # noqa: E402
+import vm_orca_persist  # noqa: E402
 import vm_notify_persist  # noqa: E402
 import vm_shell_gates  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
@@ -1606,14 +1607,16 @@ class ConfirmedPowerGates(unittest.TestCase):
             """test_vm_custom_shortcuts.py drives the real gates; here only
             where in V-RESTART's two sessions the lane calls them."""
             class StandIn:
-                def __init__(self, evidence, record, qmp):
+                def __init__(self, evidence, record, *_):
                     self.record, self.steps = record, []
 
                 def before(self, agent):
                     self.steps.append(("before", guest.boot, dict(guest.focus_keys)))
+                    guest.sequence.append((gate, "before"))
 
                 def after(self, agent):
                     self.steps.append(("after", guest.boot, dict(guest.focus_keys)))
+                    guest.sequence.append((gate, "after"))
 
                 def recover(self, agent):
                     if not guest.poisoned:
@@ -1644,7 +1647,15 @@ class ConfirmedPowerGates(unittest.TestCase):
             settings_gates = {} if hang else {"CustomShortcuts": stand_in("V-CUSTOM-SHORTCUTS"),
                                               "NumlockPersist": stand_in("V-NUMLOCK-PERSIST")}
             guest.frame = lambda path: None
-            guest.shortcut_steps = {}
+            guest.shortcut_steps, guest.sequence = {}, []
+
+            def stub_step(step):
+                real = getattr(BackgroundPersistStub, step)
+
+                def run(stub, agent):
+                    guest.sequence.append(("V-BACKGROUND-PERSIST", step))
+                    real(stub, agent)
+                return run
             logged_in, boots = [], {}
             log_in_again = lane.log_in_again
 
@@ -1660,6 +1671,9 @@ class ConfirmedPowerGates(unittest.TestCase):
                     patch.object(vm_background_persist, "BackgroundPersist", BackgroundPersistStub), \
                     patch.object(vm_custom_shortcuts, "time", guest), \
                     patch.object(vm_notify_persist, "NotifyPersist", stand_in("V-NOTIFY-PERSIST")), \
+                    patch.object(vm_orca_persist, "OrcaPersist", stand_in("V-ORCA-PERSIST")), \
+                    patch.object(BackgroundPersistStub, "before", stub_step("before")), \
+                    patch.object(BackgroundPersistStub, "after", stub_step("after")), \
                     patch.dict(vm_custom_shortcuts.__dict__, settings_gates), \
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)), \
                     patch.object(lane, "log_in_again", log_in):
@@ -1675,7 +1689,8 @@ class ConfirmedPowerGates(unittest.TestCase):
             self.assertEqual(boots["V-SOUND-PROFILE-RESTART"], 2)
         self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST",
                                          "V-WORKSPACES-PERSIST", "V-FOCUS-PERSIST", "V-BACKGROUND-PERSIST",
-                                         "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST", "V-NOTIFY-PERSIST"})
+                                         "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST", "V-NOTIFY-PERSIST",
+                                         "V-ORCA-PERSIST"})
         return guest, recorded, evidence
 
     def test_a_sound_profile_probe_that_hangs_costs_the_later_gates_nothing(self):
@@ -1850,6 +1865,21 @@ class ConfirmedPowerGates(unittest.TestCase):
         guest, _, _ = self.drive("logind-refused")
         self.assertEqual([step[:2] for step in guest.shortcut_steps["V-NOTIFY-PERSIST"]],
                          [("before", 2), ("recover", 2)])
+
+    def test_the_screen_reader_is_on_only_while_no_other_restart_gate_runs(self):
+        """#352: a running Orca would disturb them, so it is switched on after
+        every other `before` and checked and switched off before every other
+        `after`."""
+        guest, _, _ = self.drive()
+        sequence = guest.sequence
+        orca_on = sequence.index(("V-ORCA-PERSIST", "before"))
+        orca_off = sequence.index(("V-ORCA-PERSIST", "after"))
+        self.assertIn(("V-BACKGROUND-PERSIST", "before"), sequence[:orca_on])
+        self.assertEqual({step for _, step in sequence[:orca_on]}, {"before"})
+        self.assertEqual(orca_off, orca_on + 1, sequence)
+        self.assertIn(("V-BACKGROUND-PERSIST", "after"), sequence[orca_off + 1:])
+        guest, _, _ = self.drive("logind-refused")
+        self.assertEqual([step for step, _, _ in guest.shortcut_steps["V-ORCA-PERSIST"]], ["before", "recover"])
 
     def test_each_focus_persistence_fault_fails_that_gate_alone(self):
         """The user's values come back, whatever failed and whichever
