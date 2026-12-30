@@ -6196,12 +6196,8 @@ def boot(disk, out, scratch, timeout, require_kvm=False, *, guest_agent=False, n
                      "-device", "usb-storage,drive=core-apps-disposable,removable=on,"
                                 "serial=TC397-" + core_nonce[:14]])
     if smartcard is not None:
-        qemu.extend([
-            "-device", "usb-ccid",
-            "-device",
-            f"ccid-card-emulated,backend=certificates,db=sql:{smartcard['db_dir']},"
-            f"cert1={smartcard['cert1']},cert2={smartcard['cert2']},cert3={smartcard['cert3']}",
-        ])
+        from vm_lock_smartcard_unlock import qemu_card_args
+        qemu.extend(qemu_card_args(smartcard))
     for credential in credentials:
         # systemd imports SMBIOS type 11 io.systemd.credential: strings as
         # system credentials (ConditionCredential=).
