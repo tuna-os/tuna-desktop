@@ -14,6 +14,12 @@
 //! dmabufs, tests placements atomically via [`super::ScanoutSurface::test_planes`],
 //! hands [`OverlayPlane`] entries to `GbmBufferedSurface::queue_buffer_with_overlays`,
 //! and reports per-output state for `TUNA_COMPOSITOR_STATE`.
+//!
+//! On vkms, `D-OVERLAY-PLANES-STATE` checks that the state field is omitted by
+//! default and has its schema with the flag, and `D-OVERLAY-PLANES` that an
+//! overlay plane reads a windowed client's own buffer. Composed pixels are not
+//! read back, the cost on a physical GPU is unmeasured, and the flag stays off
+//! by default.
 
 use std::any::Any;
 use std::ffi::OsStr;

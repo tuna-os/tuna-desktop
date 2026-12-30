@@ -57,8 +57,8 @@ Works better than ADR 0018 expected:
 - **Looks.** Of the 26 elements measured, 18 differ from the GTK shell in under 2.5% of pixels, and
   the worst in 5.7%. What's left is mostly the edges of letters.
 - **Menus from the bar.** Rune can't open them, but a patch to it does. It is kept in rune-adwaita.
-- **Accessibility tree.** Everything, open menus included, can be found and pressed by role and
-  name (`runa/accessible`), and Orca reads it (`runa/speech`).
+- **Accessibility tree.** Everything, open menus included, can be found and pressed by accessible
+  ID (`runa/accessible`), and Orca reads it (`runa/speech`).
 - **Lock screen.** Rune has a client for it. A crash leaves the session locked (`runa/locks`).
 - **On an AMD GPU** (Radeon 8060S, the latest run) it is ready as fast as the GTK shell, 0.86 s, with
   about a fifth less memory: 146 MiB against 187. Its animations run at the display's 60 Hz with 4 to

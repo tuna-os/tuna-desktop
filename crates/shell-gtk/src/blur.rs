@@ -185,8 +185,9 @@ popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed};
 
 /// The rules of a component `style`, over the overview's backdrop at
 /// `brightness`. They need no `backdrop-filter`: the compositor has
-/// blurred what is behind.
-fn overview_css(style: OverviewStyle, brightness: f64, dash: bool) -> String {
+/// blurred what is behind. Where GTK has the property (`filters`), the
+/// dash's from the parts' sheet is turned off.
+fn overview_css(style: OverviewStyle, brightness: f64, dash: bool, filters: bool) -> String {
     let palette = style.palette(brightness);
     let solid = |rgb| Tint { rgb, alpha: 1.0 }.css();
     let (highlight, [hover, checked]) = palette.highlight;
@@ -242,6 +243,9 @@ fn overview_css(style: OverviewStyle, brightness: f64, dash: bool) -> String {
             separator = part(0.2),
             placeholder = part(0.2),
         ));
+        if filters {
+            css.push_str(".overview-dash.tuna-blur { backdrop-filter: none; }\n");
+        }
     }
     if let Some((focus, urgent)) = palette.rings {
         let (focus, urgent) = (solid(focus), solid(urgent));
@@ -321,7 +325,8 @@ pub fn new(
         Box::new(move |blurred, look, components| {
             let parts = stylesheet(blurred, look, parts_ruled.get());
             parts_ruled.set(parts.is_some());
-            let components = components.map(|c| overview_css(c.style, c.brightness, c.dash));
+            let components = components
+                .map(|c| overview_css(c.style, c.brightness, c.dash, gtk_sends_blur_regions()));
             if let Some(rules) = sheet(parts, components, style.get().is_some()) {
                 let provider = style.get_or_init(|| {
                     let provider = gtk::CssProvider::new();
@@ -1529,7 +1534,7 @@ mod tests {
 
     #[test]
     fn the_overview_component_rules_cover_the_search_dash_and_folders() {
-        let css = overview_css(OverviewStyle::Light, 1.0, true);
+        let css = overview_css(OverviewStyle::Light, 1.0, true, false);
         for selector in [
             ".tuna-overview-search entry.search {",
             ".tuna-overview-search entry.search:hover {",
@@ -1547,9 +1552,21 @@ mod tests {
         }
         assert!(css.contains("color: rgba(34, 34, 38, 1)"), "{css}");
         assert!(!css.contains("backdrop-filter"), "{css}");
-        assert!(
-            overview_css(OverviewStyle::Dark, 1.0, true).contains("color: rgba(255, 255, 255, 1)")
-        );
+        assert!(overview_css(OverviewStyle::Dark, 1.0, true, false)
+            .contains("color: rgba(255, 255, 255, 1)"));
+    }
+
+    /// The compositor has blurred the backdrop, so a styled dash asks for
+    /// no blur of its own; a GTK without the property is told nothing.
+    #[test]
+    fn a_styled_dash_turns_its_own_backdrop_filter_off() {
+        let off = ".overview-dash.tuna-blur { backdrop-filter: none; }";
+        let css = overview_css(OverviewStyle::Dark, 1.0, true, true);
+        assert!(css.contains(off), "{css}");
+        for (dash, filters) in [(false, true), (true, false)] {
+            let css = overview_css(OverviewStyle::Dark, 1.0, dash, filters);
+            assert!(!css.contains("backdrop-filter"), "{css}");
+        }
     }
 
     /// A dash the user made transparent (`style-dash-to-dock` 0) or does
@@ -1565,7 +1582,7 @@ mod tests {
             OverviewStyle::Dark,
             OverviewStyle::Transparent,
         ] {
-            let css = overview_css(style, 1.0, false);
+            let css = overview_css(style, 1.0, false, false);
             assert!(!css.contains("overview-dash"), "{style:?}: {css}");
             assert!(!css.contains("dash-tile"), "{style:?}: {css}");
             assert!(css.contains(".tuna-overview-search entry.search {"));
@@ -1586,7 +1603,7 @@ mod tests {
                 assert!(ratio >= 3.0, "{ring:?} on {fill:?}: {ratio}");
             }
         }
-        let css = overview_css(OverviewStyle::Light, 1.0, true);
+        let css = overview_css(OverviewStyle::Light, 1.0, true, false);
         for selector in [
             ".tuna-overview-search entry.search:not(.idle) { box-shadow:",
             ".tuna-overview-grid .grid-tile.app-folder:focus-visible { box-shadow:",
@@ -1594,7 +1611,7 @@ mod tests {
         ] {
             assert!(css.contains(selector), "{selector}: {css}");
         }
-        let dark = overview_css(OverviewStyle::Dark, 1.0, true);
+        let dark = overview_css(OverviewStyle::Dark, 1.0, true, false);
         assert!(!dark.contains("box-shadow"), "{dark}");
     }
 

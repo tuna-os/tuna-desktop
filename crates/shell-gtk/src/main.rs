@@ -3708,11 +3708,12 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_
                                 eprintln!(
                                     "tuna-shell-gtk: screenshot kept on the clipboard (disable-save-to-disk)"
                                 );
-                                notify.post(
+                                gradia::post_saved(
+                                    &notify,
                                     "Screenshot",
-                                    "screenshot-recorded-symbolic",
                                     "Screenshot captured",
                                     "You can paste the image from the clipboard.",
+                                    None,
                                 );
                                 return;
                             }
