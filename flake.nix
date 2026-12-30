@@ -67,6 +67,12 @@
             buildInputs = with pkgs; [ glib libgweather pipewire libxkbcommon ];
             # Its tests run in runa.yml.
             doCheck = false;
+            # Without it Runa offers no settings: neither in the app grid nor in
+            # quick settings.
+            postInstall = ''
+              install -Dm0644 -t $out/share/applications \
+                runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop
+            '';
             TUNA_VERSION = "v${semver}";
             meta = {
               description = "Tuna Desktop's shell and settings app, drawn with Rune";
@@ -118,6 +124,7 @@
               # Copies, not links: the compositor starts the shell beside its own
               # program, and Runa falls back to the GTK shell beside its own.
               install -Dm0755 -t $out/bin ${runa}/bin/runa-tuna ${runa}/bin/tuna-settings
+              install -Dm0644 -t $out/share/applications ${runa}/share/applications/*.desktop
             '';
             # Runa opens tuna-settings by name, and no profile has it in a
             # session that `nix run` starts.
