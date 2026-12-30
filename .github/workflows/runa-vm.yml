@@ -4,7 +4,7 @@ name: Runa in a VM
 # package's own default shell. On main and Runa's branch, and only when what it tests has changed.
 on:
   push:
-    branches: [main, claude/unlock-under-pressure-fix, claude/upbeat-dirac-m6jn8d]
+    branches: [main, claude/app-memory-limit, claude/upbeat-dirac-m6jn8d]
     paths:
       - 'runa/vm/**'
       - 'runa/src/lock*.rs'

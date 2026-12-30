@@ -154,10 +154,15 @@ def load(size):
         memory = mmap.mmap(-1, length)
         for at in range(0, length, piece):
             memory[at:at + piece] = os.urandom(piece)
-        turn = 0
+        turn, done = 0, 0
         while True:
             turn = (turn + 1) % 256
-            memory[::mmap.PAGESIZE] = bytes([turn]) * (length // mmap.PAGESIZE)
+            for at in range(0, length, piece):
+                memory[at:at + piece:mmap.PAGESIZE] = bytes([turn]) * (piece // mmap.PAGESIZE)
+                done += 1
+                if done % 64 == 0:
+                    with open(f"/run/user/{os.getuid()}/runa-vm-work-{number}", "w") as said:
+                        said.write(str(done))
     # One that is killed takes the rest with it: the load is whole or gone.
     os.wait()
     sys.exit("a part of the load ended")
@@ -179,6 +184,7 @@ def watch(uid, unlocks, seconds):
             continue
         if name in ("tuna-compositor", "runa-tuna", "gdm"):
             session[name] = pid
+    began = time.monotonic()
     end, left, locked = time.monotonic() + float(seconds), int(unlocks), False
     # Past the guest agent, which is as slow as everything else then.
     with open("/dev/virtio-ports/org.tuna.perf.0", "w") as out:
@@ -222,6 +228,14 @@ def watch(uid, unlocks, seconds):
             time.sleep(0.5)
     unit = f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/runa-vm-load.service"
     if os.path.exists(unit):
+        total = 0
+        for number in range(4):
+            with open(f"/run/user/{uid}/runa-vm-work-{number}") as said:
+                total += int(said.read() or 0)
+        with open("/run/runa-vm-work", "w") as said, open(f"{unit}/memory.current") as now, open(f"{unit}/cpu.stat") as cpu:
+            said.write(f"MiB written over {total} in {time.monotonic() - began:.0f} s, {int(now.read()) >> 20} MiB in memory, {cpu.readline().strip()}")
+        with open("/run/runa-vm-slice", "w") as said, open(f"{os.path.dirname(unit)}/memory.high") as limit, open(f"{os.path.dirname(unit)}/memory.events") as events:
+            said.write(f"high {limit.read().strip()} {' '.join(events.read().split())}")
         with open(f"{unit}/cgroup.kill", "w") as kill:
             kill.write("1")
 

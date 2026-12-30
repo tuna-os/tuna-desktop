@@ -670,6 +670,11 @@ def protect(system="1G", session="768M", weight="500"):
                f"MemoryMin={session} CPUWeight={weight} IOWeight={weight}")
 
 
+def high(limit):
+    """What apps may use together before they are slowed down."""
+    guest.user(f"systemctl --user set-property --runtime app.slice MemoryHigh={limit}")
+
+
 def gdm_too():
     guest.sh("systemctl set-property --runtime system.slice MemoryMin=384M CPUWeight=500 IOWeight=500; "
              "systemctl set-property --runtime gdm.service MemoryMin=256M CPUWeight=500 IOWeight=500")
@@ -694,7 +699,7 @@ def unlock_under_pressure():
              "mkswap -q /var/runa-vm-swap", timeout=120)
     try:
         print("   " + guest.sh("free -m | sed -n 2p; for p in $(pgrep -f gdm); do cat /proc/$p/comm /proc/$p/cgroup; done | paste - - ; systemctl show -p MemoryCurrent system.slice gdm.service"), flush=True)
-        for case, prepare in (("a", protect), ("b", None), ("c", None), ("d", None), ("e", None)):
+        for case, prepare in (("none-1", protect), ("high90-1", lambda: high("90%")), ("high80-1", lambda: high("80%")), ("none-2", lambda: high("infinity")), ("high90-2", lambda: high("90%")), ("high80-2", lambda: high("80%"))):
             if prepare:
                 prepare()
             for ok, line in pressed(case):
@@ -767,6 +772,7 @@ def pressed(case, times=3, seconds=300):
     finally:
         until("the load is over", lambda: attempt_step(lambda: attempt_or_fail(
             lambda: guest.user("! systemctl --user is-active --quiet runa-vm-load"))), seconds + 60, 3)
+        print("   WORK", case, guest.sh("cat /run/runa-vm-work; echo; cat /run/runa-vm-slice", check=False).replace(chr(10), " "), flush=True)
         if late:
             for sample in samples():
                 if span[0] - 2 <= sample["at"] - ahead <= span[1] + 2:
