@@ -10,6 +10,8 @@ ARG CORRAL_SSH=false
 ARG PERF_THREAD_DIAGNOSTICS=false
 # Opt-in: the measured Tuna session runs with the hardware cursor (ADR 0015).
 ARG PERF_HW_CURSOR=false
+# Opt-in: the measured Tuna session runs its default shell, Runa, not the GTK shell.
+ARG PERF_RUNA=false
 COPY packaging/marlin/perf/tuna-corral-ssh-setup /usr/libexec/tuna-corral-ssh-setup
 COPY packaging/marlin/vm-lane/custom.conf /etc/gdm/custom.conf
 COPY packaging/marlin/vm-lane/tuna-vm-lane.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
@@ -48,6 +50,11 @@ RUN case "$DESKTOP" in gnome|tuna) ;; *) exit 1 ;; esac && \
     case "$PERF_HW_CURSOR" in \
       false) ;; \
       true) if [ "$DESKTOP" = tuna ] || [ "$PAIRED_SESSION" = true ]; then sed -i 's|^exec |export TUNA_HW_CURSOR=1\nexec |' /usr/libexec/tuna-perf-session; fi ;; \
+      *) exit 1 ;; \
+    esac && \
+    case "$PERF_RUNA" in \
+      false) ;; \
+      true) if [ "$DESKTOP" = tuna ] || [ "$PAIRED_SESSION" = true ]; then test -x /usr/bin/runa-tuna && sed -i '/^export TUNA_SHELL_BIN=/d' /usr/libexec/tuna-perf-session; fi ;; \
       *) exit 1 ;; \
     esac && \
     case "$PERF_THREAD_DIAGNOSTICS" in \

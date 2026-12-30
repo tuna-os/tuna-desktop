@@ -7,7 +7,7 @@ drives the logged-in session of --user through a uinput keyboard and mouse,
 the same way on GNOME Shell and on Tuna, and records per phase:
 
   * the desktop's processes (GNOME: gnome-shell, its Xwayland and helpers;
-    Tuna: every tuna-* process and its Xwayland): PSS, RSS and USS from
+    Tuna: every tuna-* process, runa-tuna and its Xwayland): PSS, RSS and USS from
     /proc/PID/smaps_rollup, CPU time (utime, stime) and context switches;
   * the same for ibus and for every process of the user (the whole session);
   * the system: MemAvailable, used memory, CPU busy time (/proc/stat),
@@ -286,12 +286,16 @@ def smaps(pid):
             "swap_pss": vals.get("SwapPss", 0)}
 
 
-def exe_name(pid):
+def exe_link(pid):
+    """The name of PID's executable, or None once it has exited."""
     try:
-        name = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
-        return name.removesuffix(" (deleted)")
+        return os.path.basename(os.readlink(f"/proc/{pid}/exe")).removesuffix(" (deleted)")
     except OSError:
-        return read(f"/proc/{pid}/comm").strip()
+        return None
+
+
+def exe_name(pid):
+    return exe_link(pid) or read(f"/proc/{pid}/comm").strip()
 
 
 def cmdline(pid):
@@ -300,6 +304,8 @@ def cmdline(pid):
 
 GNOME_CORE = {"gnome-shell", "Xwayland", "mutter-x11-frames", "gnome-shell-calendar-server",
               "gnome-shell-portal-helper"}
+# Tuna's shell: Runa, or the GTK shell where Runa can't draw (ADR 0027).
+TUNA_SHELLS = ("runa-tuna", "tuna-shell-gtk")
 IBUS = re.compile(r"^ibus(-|$)")
 SESSION_MANAGER = re.compile(r"^(gnome-session.*|tuna-session)$")
 
@@ -315,7 +321,8 @@ def classify(name, args, desktop):
         return "session-manager"
     if desktop == "gnome" and name in GNOME_CORE:
         return "desktop"
-    if desktop == "tuna" and ((name.startswith("tuna-") and name != "tuna-greeter") or name == "Xwayland"):
+    if desktop == "tuna" and ((name.startswith("tuna-") and name != "tuna-greeter")
+                              or name in TUNA_SHELLS or name == "Xwayland"):
         return "desktop"
     if IBUS.match(name):
         return "ibus"
@@ -527,6 +534,11 @@ class Sampler(threading.Thread):
                 info = {"pid": pid, "name": name, "args": cmdline(pid)[:200],
                         "group": classify(name, cmdline(pid), self.desktop), "start": st["start"]}
                 self.procs[key] = info
+            elif (name := exe_link(pid)) and name != info["name"]:
+                # Became another program in place: a fork that has now run
+                # its own, or Runa giving way to the GTK shell.
+                args = cmdline(pid)
+                info.update(name=name, args=args[:200], group=classify(name, args, self.desktop))
             info["cpu"] = st["utime"] + st["stime"]
             info["utime"], info["stime"] = st["utime"], st["stime"]
             if info["group"]:
@@ -1335,8 +1347,8 @@ def phase_paint(ctx):
 
 
 def overview_active(ctx):
-    """org.gnome.Shell's OverviewActive where the shell has it (GNOME
-    Shell; Tuna does not export it), else None."""
+    """org.gnome.Shell's OverviewActive, which GNOME Shell and Tuna's shells
+    export, else None."""
     r = run(["systemd-run", "--user", "-M", f"{ctx.args.user}@", "--wait", "--pipe", "--quiet", *ctx.apps.setenv,
              "gdbus", "call", "--session", "--dest", "org.gnome.Shell", "--object-path", "/org/gnome/Shell",
              "--method", "org.freedesktop.DBus.Properties.Get", "org.gnome.Shell", "OverviewActive"],
@@ -1509,6 +1521,18 @@ def group_memory(snap, group):
                 tot[k] += m[k]
     return {"pss_mib": mib(tot["pss"]), "rss_mib": mib(tot["rss"]), "uss_mib": mib(tot["uss"]),
             "swap_pss_mib": mib(tot["swap_pss"])}
+
+
+def tuna_shells(phases):
+    """The shells Tuna ran in every phase. A phase without one would leave
+    the shell's cost out and make Tuna look cheap."""
+    found = set()
+    for phase in phases:
+        shells = [n for n in phase["desktop"]["processes"] if n in TUNA_SHELLS]
+        if not shells:
+            raise RuntimeError(f"no Tuna shell ({' or '.join(TUNA_SHELLS)}) was measured in phase {phase['name']}")
+        found.update(shells)
+    return sorted(found)
 
 
 def process_table(snap):
@@ -1741,6 +1765,8 @@ def main():
             print(f"{name}: {phase['seconds']}s desktop cpu {phase['desktop']['cpu_s']}s "
                   f"pss {phase['desktop']['pss_mib']} MiB wakeups/s {phase['desktop'].get('wakeups_per_s')}",
                   flush=True)
+        if desktop == "tuna":
+            summary["meta"]["tuna_shell"] = ",".join(tuna_shells(summary["phases"]))
         if desktop == "tuna" and "overview" in phases:
             print("PHASE overview-noblur", flush=True)
             summary["controls"] = {"overview_blur_off": overview_blur_off(ctx, sampler)}

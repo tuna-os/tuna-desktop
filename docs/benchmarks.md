@@ -106,7 +106,8 @@ executable among the session user's processes:
 - **GNOME:** `gnome-shell`, its `Xwayland`, `mutter-x11-frames`,
   `gnome-shell-calendar-server`, `gnome-shell-portal-helper` and the `gjs`
   `org.gnome.Shell.*` services (Notifications, ScreenSaver).
-- **Tuna:** every `tuna-*` process (`tuna-compositor`, `tuna-shell-gtk`,
+- **Tuna:** its shell (`runa-tuna`, or `tuna-shell-gtk` where Runa can't
+  draw) and every other `tuna-*` process (`tuna-compositor`,
   `tuna-ibus-bridge`, `tuna-x11-frames`,
   `tuna-wallpaper-svg`) except `tuna-session` and `tuna-greeter`, and its
   `Xwayland`.
@@ -115,6 +116,12 @@ The session managers (`gnome-session*`, `tuna-session`) and ibus are kept in
 groups of their own (`session_manager`, `ibus` in `summary.json`), so the
 desktop groups compare the same roles. `processes.json` lists every process
 of the session at the end of each phase, for audit.
+
+A Tuna run in which a phase had no shell fails, as its figures would leave out
+the shell's cost. Which shell ran is `meta.tuna_shell` in `summary.json`, a
+column of *Workload checks*, and `tuna_shell=` in the parity check's `SUMMARY`
+line. **All the runs recorded under [Results](#results) measured the GTK
+shell**: Runa became the default on 2026-12-30, after the last of them.
 
 ## VM A/B
 

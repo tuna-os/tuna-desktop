@@ -5,6 +5,7 @@ report parsing. No VM, root or desktop needed."""
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import socket
 import struct
@@ -55,12 +56,47 @@ class Grouping(unittest.TestCase):
         self.assertIsNone(wl.classify("tuna-compositor", "", "gnome"))
 
     def test_tuna(self):
-        for name in ("tuna-compositor", "tuna-shell-gtk", "tuna-ibus-bridge", "tuna-shell-host",
+        for name in ("tuna-compositor", "runa-tuna", "tuna-shell-gtk", "tuna-ibus-bridge", "tuna-shell-host",
                      "tuna-x11-frames", "Xwayland"):
             self.assertEqual(wl.classify(name, "", "tuna"), "desktop", name)
         self.assertEqual(wl.classify("tuna-session", "", "tuna"), "session-manager")
         self.assertIsNone(wl.classify("tuna-greeter", "", "tuna"))
         self.assertIsNone(wl.classify("gnome-shell", "", "tuna"))
+        self.assertIsNone(wl.classify("runa-tuna", "", "gnome"))
+
+    def test_every_phase_needs_a_shell(self):
+        phase = lambda name, *names: {"name": name, "desktop": {"processes": ["tuna-compositor", *names]}}
+        self.assertEqual(wl.tuna_shells([phase("idle1", "runa-tuna"), phase("overview", "runa-tuna")]), ["runa-tuna"])
+        self.assertEqual(wl.tuna_shells([phase("idle1", "runa-tuna"), phase("overview", "tuna-shell-gtk")]),
+                         ["runa-tuna", "tuna-shell-gtk"])
+        with self.assertRaisesRegex(RuntimeError, "no Tuna shell .* in phase overview"):
+            wl.tuna_shells([phase("idle1", "runa-tuna"), phase("overview")])
+
+    def test_a_process_that_becomes_another_program_is_counted_as_that(self):
+        """As Runa does when it can't draw: the same process, another program."""
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(shutil.which("sh"), Path(d) / "runa-tuna")
+            sampler = wl.Sampler(os.getuid(), "tuna", None, 5, Path(d) / "s.csv")
+            shell = subprocess.Popen(["sh", "-c", f"read _; exec {d}/runa-tuna -c 'read _; :'"], stdin=subprocess.PIPE)
+            try:
+                named = lambda: next((i["name"], i["group"]) for i in sampler.procs.values() if i["pid"] == shell.pid)
+                sampler.scan()
+                self.assertIsNone(named()[1])
+                shell.stdin.write(b"\n")
+                shell.stdin.flush()
+                deadline = time.monotonic() + 10
+                while wl.exe_link(shell.pid) != "runa-tuna" and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                sampler.scan()
+                self.assertEqual(named(), ("runa-tuna", "desktop"))
+            finally:
+                shell.kill()
+                shell.wait()
+                shell.stdin.close()
+            # Once it has exited it keeps its name, not the kernel's short one.
+            sampler.scan()
+            self.assertEqual(named(), ("runa-tuna", "desktop"))
+            sampler.csv.close()
 
 
 class Deltas(unittest.TestCase):
@@ -841,6 +877,24 @@ class Parity(unittest.TestCase):
         self.assertIn("image_gnome=abababababab", line)
         self.assertIn("image_tuna=", line)
         self.assertLess(r.stdout.index("SUMMARY"), r.stdout.index("PASS"))
+
+    def test_a_tuna_run_without_its_shell_is_no_result(self):
+        for processes, code in ((["runa-tuna", "tuna-compositor"], 0), (["tuna-shell-gtk", "tuna-compositor"], 0),
+                                (["tuna-compositor"], 2)):
+            with self.subTest(processes=processes), tempfile.TemporaryDirectory() as d:
+                self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 10, 2)})
+                path = Path(d) / "ohio-1" / "summary.json"
+                j = json.loads(path.read_text())
+                for phase in j["phases"]:
+                    phase["desktop"]["processes"] = processes
+                path.write_text(json.dumps(j))
+                r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                if code:
+                    self.assertIn("no Tuna shell", r.stderr)
+                    self.assertNotIn("SUMMARY", r.stdout)
+                else:
+                    self.assertIn(f"tuna_shell={processes[0]}", r.stdout)
 
     def test_top_contributors(self):
         with tempfile.TemporaryDirectory() as d:

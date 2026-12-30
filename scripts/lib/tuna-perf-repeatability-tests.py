@@ -93,7 +93,7 @@ def _read_receipts(path):
 
 
 class Repeatability(unittest.TestCase):
-    def execute(self, failure=None, image_failure=False, receipt_failure=False, thread_diagnostics=None, hw_cursor=None):
+    def execute(self, failure=None, image_failure=False, receipt_failure=False, thread_diagnostics=None, hw_cursor=None, runa=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             commands = root / 'commands'
@@ -127,6 +127,9 @@ class Repeatability(unittest.TestCase):
             env.pop('PERF_HW_CURSOR', None)
             if hw_cursor is not None:
                 env['PERF_HW_CURSOR'] = hw_cursor
+            env.pop('PERF_RUNA', None)
+            if runa is not None:
+                env['PERF_RUNA'] = runa
             results = [subprocess.run(['bash', '-c', measurement_script(profile)], cwd=root, env=env,
                                       capture_output=True, text=True, timeout=30) for profile in ('diagnostic', 'stock')]
             result = next((r for r in results if r.returncode), results[-1])
@@ -293,7 +296,7 @@ class Repeatability(unittest.TestCase):
                                    ('stock', 'Check budgets against the paired GNOME 51 run')):
             step = source.split(f'      - name: Measure three alternating {profile} pairs\n', 1)[1].split(following, 1)[0]
             self.assertIn("          PERF_HW_CURSOR: ${{ inputs.hw_cursor && 'true' || 'false' }}\n", step)
-        self.assertIn("name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}\n", source)
+        self.assertIn("name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}${{ inputs.runa && '-runa' || '' }}\n", source)
         validation = source.split('Validate compact disk export request', 1)[1].split('python3-yaml', 1)[0]
         self.assertIn('HW_CURSOR: ${{ inputs.hw_cursor }}', validation)
         for export in ('"$EXPORT_ONLY" == true', '"$EXPORT_DISK" == stock', '"$EXPORT_DISK" == diagnostic'):
@@ -318,6 +321,44 @@ class Repeatability(unittest.TestCase):
                     self.assertIn('export TUNA_HW_CURSOR=1\nexec systemd-cat', changed)
                 else:
                     self.assertEqual(changed, session)
+
+    def test_runa_reaches_every_build_and_measurement_only_when_asked(self):
+        for value, expected in ((None, 'false'), ('false', 'false'), ('true', 'true')):
+            with self.subTest(value=value):
+                result, rows, artifacts, statuses = self.execute(runa=value)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                builds = [row['args'] for row in rows if row['command'] == 'sudo' and 'build' in row['args']]
+                self.assertEqual(len(builds), 12)
+                self.assertTrue(all('PERF_RUNA=' + expected in args for args in builds))
+                measurements = [row for row in rows if row['command'] == 'tuna-vm-perf']
+                self.assertEqual(len(measurements), 12)
+                self.assertTrue(all('observer_runa=' + expected in row['meta'] for row in measurements))
+        result, rows, artifacts, statuses = self.execute(runa='yes')
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(any(row['command'] in ('sudo', 'tuna-vm-perf') for row in rows))
+
+    def test_a_runa_run_never_enforces_the_gtk_shells_budgets(self):
+        source = (ROOT / '.github/workflows/performance-baseline.yml').read_text()
+        declared = source.split('      runa:\n', 1)[1].split('permissions:', 1)[0]
+        self.assertIn('        type: boolean\n        default: false\n', declared)
+        self.assertEqual(source.count("          PERF_RUNA: ${{ inputs.runa && 'true' || 'false' }}\n"), 2)
+        self.assertIn("inputs.enforce && !inputs.runa) }}", source)
+        self.assertIn('runa cannot be combined with a disk export', source)
+        session = (ROOT / 'packaging/marlin/perf/tuna-perf-session').read_text()
+        self.assertIn('\nexport TUNA_SHELL_BIN=/usr/bin/tuna-shell-gtk\n', session)
+        container = (ROOT / 'packaging/marlin/perf/Containerfile').read_text()
+        block = 'case "$PERF_RUNA" in' + container.split('case "$PERF_RUNA" in', 1)[1].split('esac', 1)[0] + 'esac'
+        for desktop, value, default in (('tuna', 'false', False), ('gnome', 'true', False),
+                                        ('tuna', 'true', True), ('tuna', 'yes', None)):
+            with self.subTest(desktop=desktop, value=value), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / 'tuna-perf-session'
+                target.write_text(session)
+                script = (block.replace('\\\n', '\n').replace('/usr/libexec/tuna-perf-session', str(target))
+                          .replace('/usr/bin/runa-tuna', '/bin/sh'))
+                result = subprocess.run(['sh', '-c', script], env=dict(
+                    os.environ, DESKTOP=desktop, PAIRED_SESSION='false', PERF_RUNA=value), timeout=5)
+                self.assertEqual(result.returncode == 0, default is not None)
+                self.assertEqual('export TUNA_SHELL_BIN=' in target.read_text(), not default)
 
 
 if __name__ == '__main__':
