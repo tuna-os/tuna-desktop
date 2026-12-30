@@ -2151,9 +2151,7 @@ class WorkflowSync(unittest.TestCase):
         # Every run but a cancelled (superseded) one: failed and skipped jobs
         # still reach the gate.
         self.assertEqual(gate.get("if"), "${{ !cancelled() }}")
-        # sound-feedback-report is report-only, so the gate does not wait for it. It
-        # fails only on a sound_gates_only dispatch, to put the reason in its log tail.
-        self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate", "pr-gate", "sound-feedback-report"})
+        self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate", "pr-gate"})
 
     def test_no_lane_scripts_are_not_run_by_a_lane(self):
         # NO_LANE promises that editing a listed tool cannot change a lane's
@@ -3071,16 +3069,16 @@ class ScheduleGate(unittest.TestCase):
         # dispatch, still run both.
         matrix = {"marlin-vm", "native-reference-context"}
         self.assertEqual(self.started("workflow_dispatch", core_apps_only=False, lanes=lanes),
-                         core | matrix | {"sound-feedback-report"})
+                         core | matrix)
         for event in ("push", "schedule", "workflow_dispatch"):
             self.assertLessEqual(matrix, self.started(event, core_apps_only=False if event == "workflow_dispatch" else ""))
 
-    def test_a_sound_gates_only_dispatch_starts_only_the_vm_leg_and_its_reports(self):
+    def test_a_sound_gates_only_dispatch_starts_only_the_vm_leg(self):
         # The lifecycle leg alone: the reference context would find neither
         # of its artifacts, and nothing here proves the ledger's rows.
         lanes = ["arch-package", "marlin-vm"]
         sound = {"gate", "select-lanes", "check", "check-scripts", "check-lint", "arch-package",
-                 "gdm51-native-package", "marlin-vm", "sound-feedback-report", "ci-gate"}
+                 "gdm51-native-package", "marlin-vm", "ci-gate"}
         self.assertEqual(self.started("workflow_dispatch", core_apps_only=False, sound_gates_only=True,
                                       lanes=lanes, core_apps="false"), sound)
         # Only the input removes the reference context.
