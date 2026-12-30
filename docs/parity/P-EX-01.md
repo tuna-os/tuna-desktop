@@ -73,4 +73,4 @@ Multi-monitor and preferred-monitor docks and the pressure barrier are proven on
 `scripts/tuna-dock-hardware-check` repeats them on a laptop with an external monitor.
 `disable-overview-on-startup` starts the session on the desktop while the dock is on (`crates/compositor/src/dock_startup.rs`).
 Not yet: unmounted volumes, Super+D dock focus outside the overview;
-the Extensions app (`tuna-extensions`, #1573) turns the dock on and edits its main keys under Built-in Features, writing the same keys (`crates/shell-gtk/src/extension_settings.rs`, gtk-shell step "Prove the Extensions window's settings rows write their keys")
+the Extensions app (`tuna-extensions`, #1573) turns the dock on and edits its main keys under Built-in Features, writing the same keys (`crates/extensions-app/src/extension_settings.rs`, gtk-shell step "Prove the Extensions window's settings rows write their keys")

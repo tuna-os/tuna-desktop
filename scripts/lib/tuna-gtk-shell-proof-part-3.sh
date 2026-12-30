@@ -3988,7 +3988,7 @@ cstate '.mosaic.active | not' "mosaic off from quick settings" ||
     fail G-QS-WINDOW-LAYOUT "Windowed did not stop Mosaic"
 # The menu's last item opens the Extensions window's page (#2017). A
 # stand-in records how it was launched; the page itself is proved by
-# `cargo test -p tuna-shell-gtk --test extension_settings`.
+# `cargo test -p tuna-extensions-app --test extension_settings`.
 cat >"$ARTIFACTS/bin/tuna-extensions" <<EXTENSIONS
 #!/bin/sh
 printf '%s\n' "\$*" >>"$ARTIFACTS/window-layout-settings-calls"

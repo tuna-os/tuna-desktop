@@ -37,7 +37,7 @@ workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
 processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
              "tuna-identityd", "tuna-mcp", "tuna-crash-agent", "tuna-portal-accounts",
-             "tuna-clouddrive", "tuna-assist-app"]
+             "tuna-clouddrive", "tuna-assist-app", "tuna-extensions-app"]
 
 # --- Domain records --------------------------------------------------------
 
@@ -118,6 +118,15 @@ reason = """The host's app for attended help (#1825, ADR 0028 step 5a) is a GTK/
 of org.tunaos.Assist1 and nothing else: it links no other workspace crate, so it cannot reach the
 pairing, the session or the screen except through the service. It decodes the helper's video with
 GStreamer (ADR 0028 step 6b)."""
+
+[[rule]]
+name = "extensions-window"
+crates = ["tuna-extensions-app"]
+forbid = ["@workspace", "@compositor-stack", "@wire", "@media", "@kms", "gtk4-layer-shell*", "gtk4-session-lock*"]
+allow = ["tuna-extension"]
+reason = """The Extensions window (docs/extensions.md) is an ordinary GTK/libadwaita app that both shells
+open: it reads manifests through tuna-extension and running state over D-Bus, so it builds and ships
+without the deprecated GTK shell (ADR 0027)."""
 
 # --- Wire protocol ----------------------------------------------------------
 
@@ -332,6 +341,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
           "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
           "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-assisted", "tuna-assist-app",
+          "tuna-extensions-app",
           "tuna-ipp",
           "tuna-read-aloud",
           "tuna-shell-agents"]
