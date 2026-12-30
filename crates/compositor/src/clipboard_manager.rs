@@ -186,6 +186,8 @@ impl ClipboardManager {
     /// A client set the clipboard (`Some`) or cleared it (`None`):
     /// mutter's `owner_changed_cb` for a new owner or for no owner.
     pub(crate) fn client_selection(&mut self, source: Option<SelectionSource>) {
+        let offered = source.as_ref().map(SelectionSource::mime_types);
+        eprintln!("{}", claim_line(offered.as_deref()));
         match source {
             Some(source) => {
                 self.reset();
@@ -430,6 +432,7 @@ impl crate::State {
         // holds the dead selection until its next broadcast.
         let died = manager.owner.as_ref().is_some_and(|owner| !owner.alive());
         if died {
+            eprintln!("tuna-compositor: clipboard: its owner is gone");
             manager.owner = None;
             manager.pending = None;
             manager.owner_gone = true;
@@ -492,12 +495,38 @@ impl crate::State {
     }
 }
 
+/// What the session's log says of a client's claim on the clipboard (`None` clears it). Smithay
+/// refuses a claim without the keyboard and says so only to a tracing subscriber, which there is
+/// none of, so a copy that was lost shows by having no such line (#3671). Types only, no content.
+fn claim_line(mime_types: Option<&[String]>) -> String {
+    match mime_types {
+        Some(types) => format!(
+            "tuna-compositor: clipboard: a client set {:?}",
+            &types[..types.len().min(8)]
+        ),
+        None => "tuna-compositor: clipboard: a client cleared it".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn offered(types: &[&str]) -> Vec<String> {
         types.iter().map(|t| (*t).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_claim_of_the_clipboard_is_logged_with_its_types() {
+        let types = offered(&["text/uri-list", "bad\ntype"]);
+        assert_eq!(
+            claim_line(Some(&types)),
+            r#"tuna-compositor: clipboard: a client set ["text/uri-list", "bad\ntype"]"#
+        );
+        assert_eq!(
+            claim_line(None),
+            "tuna-compositor: clipboard: a client cleared it"
+        );
     }
 
     fn pipe() -> (OwnedFd, OwnedFd) {
