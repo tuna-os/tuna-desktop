@@ -1,6 +1,7 @@
 //! `org.tuna.Shell.ScreenshotUi`: how the compositor, which serves
-//! `org.gnome.Shell.Screenshot`, asks the GTK shell to show its screenshot
-//! UI for `InteractiveScreenshot`, or its colour picker for `PickColor`.
+//! `org.gnome.Shell.Screenshot`, asks the running shell (GTK shell or
+//! Runa) to show its screenshot UI for `InteractiveScreenshot`, or its colour
+//! picker for `PickColor`.
 //!
 //! In GNOME Shell 51 the service and the UI are one process
 //! (`js/ui/screenshot.js` `InteractiveScreenshotAsync`). Here the compositor

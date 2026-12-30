@@ -4042,7 +4042,7 @@ fn serve_requests(core: &Shared) {
 
 /// While an app waits for a picture, the tool doesn't record.
 fn pictures_only(asked: &Requests, tool: &mut capture::Tool) {
-    if asked.pending() {
+    if !asked.0.borrow().is_empty() {
         (tool.records, tool.record) = (false, false);
     }
 }
