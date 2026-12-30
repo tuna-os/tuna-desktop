@@ -148,6 +148,8 @@ A held window leaves the strip, so the view slides only if the other columns ove
 Full width would not do, as it puts every other title bar off screen (`strip_full_width_column_leaves_no_other_window_on_screen`).
 The row stays partial because its proofs run nested, not on the installed Marlin desktop.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
+Step 10's report names no window, so with practice windows the step is done only once the window list shows one of them on another workspace.
+While it waits and a window of the user's is focused, or another workspace is active, the card asks them back to a practice window first; G-SCROLL-TOUR goes to the user's workspace at step 9 to see it (#3889).
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
 Finally it starts the tour there again and takes all 12 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, also the one moved to another workspace, and no user window has moved.
