@@ -2,7 +2,6 @@
 # Puts Rune in .deps/rune and rune-adwaita, with Tuna Settings, in .deps/rune-adwaita, at the
 # revisions Cargo.toml names. Rune gets the patches in rune-adwaita/patches, in the order of their
 # names: a panel can open popup menus, and assistive technology hears which surface is in use.
-# Then it gets the patches in patches/: a surface just given the keyboard can set the clipboard.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -26,8 +25,7 @@ grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml ||
     exit 1
 }
 
-# rune-adwaita's, then the ones kept here.
-patches=("$PWD"/.deps/rune-adwaita/patches/rune-*.patch "$PWD"/patches/rune-*.patch)
+patches=("$PWD"/.deps/rune-adwaita/patches/rune-*.patch)
 want="$rune_rev $(cat "${patches[@]}" | sha256sum | cut -d' ' -f1)"
 # What is there, down to each changed or added file: Cargo.lock says nothing of a path.
 have() {

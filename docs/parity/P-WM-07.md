@@ -334,6 +334,19 @@
 - proof:V-STRIP-INSTALLED
 - proof:V-STRIP-EDGE-STATIONARY
 - proof:V-STRIP-COLUMN-CHORDS
+- proof:G-SCROLL-FLOAT-HIDE
+- cargo:floating_layer_hides_and_shows_without_moving_or_restacking
+- cargo:floating_layer_with_an_empty_strip_focuses_nothing_and_comes_back
+- cargo:recent_floating_window_is_hidden_and_recalled
+- cargo:activating_a_hidden_floating_window_reveals_it_alone
+- cargo:leaving_scroll_mode_reveals_the_floating_layer
+- cargo:floating_layer_does_nothing_without_floating_windows
+- cargo:a_hidden_floating_window_tiled_and_floated_again_is_shown
+- cargo:a_hidden_floating_windows_dialog_is_hidden_with_it
+- cargo:recent_floating_window_is_recalled_when_its_dialog_was_focused_last
+- cargo:floating_layer_leaves_scratch_overlay_windows_in_sight
+- cargo:a_hidden_floating_window_that_becomes_a_scratch_overlay_is_shown
+- cargo:the_floating_layer_keys_are_unbound_by_default_and_follow_a_rebinding
 
 **Evidence:**
 
@@ -367,7 +380,7 @@ on a touchscreen one finger dragged sideways from the top bar scrolls the view 1
 the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only, with a mark before it in the colour `org.tuna.shell.strip workspace-colors` (empty by default) gives that name, and `org.tuna.shell.strip keep-named-workspaces` (off by default) keeps every workspace up to the last name, plus an empty one, there, and `open-on-workspace` (empty by default) opens an app on its named workspace without focus, and `workspace-backgrounds` (empty by default) shows a named workspace's own desktop picture instead of GNOME's while it is active, with the lock screen unchanged, and `workspace-directories` (empty by default) starts programs from the overview, the dash, app menus and the Run dialog in the active named workspace's directory, and `workspaces-without-top-bar` (empty by default) hides the top bar on the workspaces it names, where Super+Ctrl+B brings it back for that name only (#2006; G-SCROLL-WS-BACKGROUND, G-SCROLL-WS-DIRECTORY and G-SCROLL-WS-TOP-BAR, which no cited run has passed yet);
 GNOME's up and down workspace keys (Ctrl+Alt+Up/Down, with Shift to move the window) go to the previous and next workspace in scroll mode only, the switcher popup stands in a column there, and a layout switch re-arranges an open overview (#2004; G-SCROLL-WS-VERTICAL, which no cited run has passed yet);
 the overview's workspace cards and thumbnails stack in a column in scroll mode, and in its window picker a vertical swipe with `workspace-swipe-fingers` fingers moves that column, 300 units a workspace, while other vertical swipes keep GNOME's overview gesture (#2004; G-SCROLL-OVERVIEW-SWIPE, which no cited run has passed yet);
-in that window picker the previews read in the strip's left-to-right order and a vertical wheel or two-finger scroll steps the column one workspace without moving a window (#3513; G-SCROLL-OVERVIEW-ORDER, which no cited run has passed yet);
+in that window picker the previews read in the strip's left-to-right order and a vertical wheel or two-finger scroll steps the column one workspace without moving a window (#3513; G-SCROLL-OVERVIEW-ORDER passed in CI run 52656103431, gtk-shell shard 3, at `97606713e`; the shard failed at a later, separate gate);
 columns, widths and heights survive a Super+Shift+T round trip while floating rectangles restore exactly, and a window changing workspace leaves its column;
 the Marlin image built from source in CI run 38878636595 drives the strip with real QMP input across 10 installed frames, including a grip resize, a title-drag reorder and a VT cancel, and a stationary edge (V-STRIP-INSTALLED, V-STRIP-EDGE-STATIONARY; `scripts/lib/vm_strip_acceptance.py`), and #812's exact-head run 40811403179 passed 11 frames with a compositor-owned Super+drag;
 main marlin-vm run 43698158084 (`30e46799e`, package `1.0.0beta.3-1`) passed V-STRIP-INSTALLED's 14 installed frames, adding a real Super+] consume, a GTK grip height resize inside the shared column and a Super+] expel, and V-STRIP-EDGE-STATIONARY;

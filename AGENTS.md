@@ -30,7 +30,7 @@ replacement ([ADR 0027](docs/adr/0027-rune-shell.md)).
   Runa feature.
 - If an issue asks for a new feature in the GTK shell, build it in Runa, or say
   on the issue why that can't be done.
-- The GTK shell is still the default and Runa's fallback: keep it working, and
+- Runa is the default and the GTK shell its fallback: keep it working, and
   don't delete it or change which shell starts without a separate decision.
 
 ## Working alongside Hive

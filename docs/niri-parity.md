@@ -498,6 +498,24 @@ reaches the application, and Escape puts everything back as it was before the
 drag. In a touch move (Mod+drag or the header bar) a tap with a second finger
 does the same, and no application hears that finger.
 
+Floating windows can be put out of sight and recalled, as PaperWM's scratch
+layer can ([#2012](https://github.com/tuna-os/tuna-desktop/issues/2012),
+`G-SCROLL-FLOAT-HIDE`; niri has no such action). Two keys of
+`org.tuna.shell.keybindings`, both unbound by default because PaperWM's chords
+are taken:
+
+- `toggle-floating-layer` hides every floating window of the workspace, or
+  shows them all again.
+- `toggle-recent-floating-window` hides the focused floating window; with none
+  focused it brings back and focuses the one used last.
+
+A hidden window is not minimized: it keeps its place, size and stacking order.
+It and its dialogs are not drawn and take no input, and focus goes to the
+column focused last. Activating it (Alt+Tab, the overview, the dock, an
+application's own request), tiling it or leaving scroll mode shows it again.
+Scratch overlay windows (`org.tuna.shell.scratch overlay-windows`, such as a
+webcam bubble) are never hidden.
+
 ## Control protocol
 
 The [shell control protocol](../crates/shell-control-schema/README.md) (since 0.99)

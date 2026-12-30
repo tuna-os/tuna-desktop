@@ -3,4 +3,7 @@
 export TUNA_PERF_TRACE=1
 # The traces time animations, which a software-rendered guest turns off.
 export TUNA_FORCE_ANIMATIONS=1
+# What is measured so far, and what the budgets are of. Runa's costs are measured on a real GPU
+# (docs/spec/runa/gpu.md): here it would draw with lavapipe.
+export TUNA_SHELL_BIN=/usr/bin/tuna-shell-gtk
 exec systemd-cat --identifier=tuna-perf-compositor /usr/bin/tuna-session "$@"

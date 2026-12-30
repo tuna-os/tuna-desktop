@@ -6,6 +6,9 @@ mode="$1"; root="$2"; socket="$3"
 case "$mode" in
     1)
         [ -z "${TUNA_SHELL_BIN:-}" ] && [ -z "${TUNA_PROOF_SHELL_BIN:-}" ] && [ -z "${TUNA_PROOF_BIN_DIR:-}" ] || exit 1
+        # These proofs are the deprecated GTK shell's; the package starts Runa.
+        TUNA_SHELL_BIN=/usr/bin/tuna-shell-gtk
+        export TUNA_SHELL_BIN
         exec /usr/bin/tuna-session --backend winit --socket "$socket"
         ;;
     0)

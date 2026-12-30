@@ -1729,6 +1729,41 @@ for fp_key in focus-mode auto-raise auto-raise-delay raise-on-click mouse-button
 done
 fp_policy '.focus_mode == "click" and .raise_on_click and .modifier == 64 and (.resize_with_right_button | not) and (.auto_raise | not)' \
     "defaults" G-FOCUS-MODIFIER "the focus policy did not return to GNOME's defaults"
+
+# focus-new-windows strict (Mutter's window_state_on_map/meta_window_show):
+# a window that is no transient of the focus window maps unfocused, below
+# the focus window (click focus with raise-on-click keeps MRU order the
+# stacking order), placed clear of it where it can be and demanding
+# attention exactly when it still overlaps it; smart focuses the next one.
+fp_test_window() {
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
+        "$1" '#26a269' >"$ARTIFACTS/window-$1.log" 2>&1 &
+    fp_pids="$fp_pids $!"
+}
+cstate '.focused != null' "focus window" || fail G-FOCUS-NEW-WINDOWS "no window held focus before the strict map"
+fp_focus="$(jq -r '.focused' "$CSTATE")"
+tuna_gsettings_set org.gnome.desktop.wm.preferences focus-new-windows strict
+fp_policy '.focus_new_windows == "strict"' "strict" G-FOCUS-NEW-WINDOWS "focus-new-windows strict never reached the compositor"
+fp_test_window "Focus Three"
+cstate '.windows | any(.app_id == "tuna-test-focus three")' "strict mapped" ||
+    fail G-FOCUS-NEW-WINDOWS "the strict window never mapped"
+fp_new="$(jq -r '.windows[] | select(.app_id == "tuna-test-focus three") | .id' "$CSTATE")"
+sleep 1
+cstate ".focused == $fp_focus and ((.stacking | indices($fp_new))[0] < (.stacking | indices($fp_focus))[0])" "strict beneath" 2 ||
+    fail G-FOCUS-NEW-WINDOWS "the strict window took focus or stacked above the focus window"
+cstate "(.windows[] | select(.id == $fp_new) | .rect) as \$a
+    | (.windows[] | select(.id == $fp_focus) | .rect) as \$b
+    | (\$a[0] < \$b[0] + \$b[2] and \$b[0] < \$a[0] + \$a[2] and \$a[1] < \$b[1] + \$b[3] and \$b[1] < \$a[1] + \$a[3]) as \$overlap
+    | (.windows[] | select(.id == $fp_new) | .demands_attention) == \$overlap" "strict attention" 2 ||
+    fail G-FOCUS-NEW-WINDOWS "the strict window's demands-attention did not follow its overlap with the focus window"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences focus-new-windows
+fp_policy '.focus_new_windows == "smart"' "smart" G-FOCUS-NEW-WINDOWS "focus-new-windows smart never reached the compositor"
+fp_test_window "Focus Four"
+cstate '.focused_app_id == "tuna-test-focus four"' "smart focused" ||
+    fail G-FOCUS-NEW-WINDOWS "with focus-new-windows smart the new window did not take focus"
+fp_four="$(jq -r '.focused' "$CSTATE")"
+cstate ".stacking[-1] == $fp_four" "smart on top" || fail G-FOCUS-NEW-WINDOWS "the smart window did not map on top"
+pass G-FOCUS-NEW-WINDOWS "focus-new-windows strict maps an unrelated window unfocused beneath the focus window, demanding attention only while overlapping it; smart focuses it on top"
 # shellcheck disable=SC2086 # the fixture pid list
 kill $fp_pids 2>/dev/null || true
 cstate '.windows | all(.app_id // "" | startswith("tuna-test-focus ") | not)' "focus windows closed" ||
@@ -2618,6 +2653,45 @@ strip_whole "probe column whole after the drags" || fail G-SCROLL-FLOAT "the col
 [ "$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")" -eq "$probe_x" ] ||
     fail G-SCROLL-FLOAT "the window is not right of its parent column after the drags"
 pass G-SCROLL-FLOAT "Super+Ctrl+V floats the focused column over the strip, scrolling the strip leaves it in place, Super+Ctrl+Shift+V moves focus between them, the window menu's Tile puts it back in the strip, and a right click during a Super+drag switches it between the two"
+# PaperWM's scratch layer on the floating layer (#2012). Both keys are unbound
+# by default. While hidden, the chord into the floating layer finds nothing
+# there; shown again, the window is where it was.
+tuna_gsettings_set org.tuna.shell.keybindings toggle-floating-layer "['<Super><Ctrl>F9']"
+tuna_gsettings_set org.tuna.shell.keybindings toggle-recent-floating-window "['<Super><Ctrl>F10']"
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and .focused_strip_floating" "probe floats before it hides" ||
+    fail G-SCROLL-FLOAT-HIDE "Super+Ctrl+V did not float the focused column"
+sleep 1
+floated_rect="$(float_rect)"
+# F-key chords go through fkey_tap (keysyms: ffc6 is F9, ffc7 is F10).
+for float_tap in F9:ffc6 F10:ffc7; do
+    float_key="${float_tap%:*}"
+    fkey_tap "Super_L Control_L" "${float_tap#*:}" || fail G-SCROLL-FLOAT-HIDE "the $float_key tap failed"
+    cstate ".focused == $scroll_parent" "$float_key hides the floating window" ||
+        fail G-SCROLL-FLOAT-HIDE "$float_key did not hand focus to the strip: $(jq -c '{focused, focused_strip_floating}' "$CSTATE")"
+    xdotool key super+ctrl+shift+v
+    sleep 1
+    [ "$(jq .focused "$CSTATE")" = "$scroll_parent" ] ||
+        fail G-SCROLL-FLOAT-HIDE "the window hidden by $float_key still takes focus"
+    scrot "$ARTIFACTS/24k-scroll-float-hidden-$float_key.png" >/dev/null
+    fkey_tap "Super_L Control_L" "${float_tap#*:}" || fail G-SCROLL-FLOAT-HIDE "the second $float_key tap failed"
+    # Showing the layer leaves the focus; recalling one window takes it.
+    if [ "$float_key" = F9 ]; then
+        sleep 1
+        xdotool key super+ctrl+shift+v
+    fi
+    cstate ".focused == $scroll_probe and .focused_strip_floating" "$float_key brings the floating window back" ||
+        fail G-SCROLL-FLOAT-HIDE "$float_key did not bring the floating window back"
+    [ "$(float_rect)" = "$floated_rect" ] ||
+        fail G-SCROLL-FLOAT-HIDE "$float_key moved the floating window from $floated_rect to $(float_rect)"
+done
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and (.focused_strip_floating | not)" "probe tiled after it was hidden" ||
+    fail G-SCROLL-FLOAT-HIDE "Super+Ctrl+V did not put the window back in the strip"
+strip_whole "probe column whole after hiding" || fail G-SCROLL-FLOAT-HIDE "the column is not whole on screen"
+tuna_gsettings_reset org.tuna.shell.keybindings toggle-floating-layer
+tuna_gsettings_reset org.tuna.shell.keybindings toggle-recent-floating-window
+pass G-SCROLL-FLOAT-HIDE "the bound toggle-floating-layer and toggle-recent-floating-window keys hide the floating window, which then takes no focus, and bring it back where it was"
 scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"

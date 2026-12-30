@@ -52,6 +52,7 @@ use smithay::{
 };
 use std::sync::Mutex;
 
+use crate::glob_match::pattern_matches;
 use crate::State;
 
 /// Mutter 51's built-in access rules: the `xwayland_grab_default_access_rules`
@@ -120,39 +121,6 @@ fn in_patterns(patterns: &[String], class: &str, instance: &str) -> bool {
     patterns
         .iter()
         .any(|pattern| pattern_matches(pattern, class) || pattern_matches(pattern, instance))
-}
-
-/// GLib's `GPatternSpec` over the whole string: `*` matches any run of
-/// characters (none included), `?` exactly one character, everything
-/// else itself; there is no escape.
-pub fn pattern_matches(pattern: &str, string: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let string: Vec<char> = string.chars().collect();
-    let (mut p, mut s) = (0, 0);
-    // The latest `*` and the string position it currently covers up to.
-    let mut star: Option<(usize, usize)> = None;
-    while s < string.len() {
-        match pattern.get(p) {
-            Some('*') => {
-                star = Some((p, s));
-                p += 1;
-            }
-            Some(&c) if c == '?' || c == string[s] => {
-                p += 1;
-                s += 1;
-            }
-            _ => match star {
-                // Let the last `*` take one more character and retry.
-                Some((star_p, star_s)) => {
-                    star = Some((star_p, star_s + 1));
-                    p = star_p + 1;
-                    s = star_s + 1;
-                }
-                None => return false,
-            },
-        }
-    }
-    pattern[p..].iter().all(|&c| c == '*')
 }
 
 /// One `zwp_xwayland_keyboard_grab_v1`.
@@ -366,27 +334,6 @@ mod tests {
 
     fn rules(user: &[&str]) -> AccessRules {
         AccessRules::new(&user.iter().map(|s| s.to_string()).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn gpatternspec_globs_match_the_whole_string() {
-        assert!(pattern_matches("Xephyr", "Xephyr"));
-        assert!(!pattern_matches("Xephyr", "xephyr"), "case-sensitive");
-        assert!(!pattern_matches("virt", "virt-viewer"), "whole string only");
-        assert!(pattern_matches("virt-*", "virt-viewer"));
-        assert!(pattern_matches("*viewer", "remote-viewer"));
-        assert!(pattern_matches("*", ""));
-        assert!(pattern_matches("**", "anything"));
-        assert!(pattern_matches("v?ncviewer", "vincviewer"));
-        assert!(
-            !pattern_matches("v?ncviewer", "vncviewer"),
-            "? is one character"
-        );
-        assert!(pattern_matches("?", "é"), "? is one UTF-8 character");
-        assert!(pattern_matches("a*b*c", "aXXbYYbc"));
-        assert!(!pattern_matches("a*b*c", "aXXbYYb"));
-        assert!(pattern_matches("", ""));
-        assert!(!pattern_matches("", "x"));
     }
 
     #[test]

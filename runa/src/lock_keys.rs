@@ -175,6 +175,8 @@ pub fn view(l: &LockScreen, screen: (f32, f32)) -> Option<El> {
         .key("lock-keys")
         .role("group")
         .label(tr_or("Screen Keyboard", "On-Screen Keyboard"))
+        // Its keys are where they are on a real one, whatever the language.
+        .dir(Direction::Ltr)
         .absolute(0.0, screen.1 - size.1)
         .size(size.0, size.1)
         .fill(Color::srgb(0x2e2e33))

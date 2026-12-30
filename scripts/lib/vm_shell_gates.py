@@ -1427,8 +1427,8 @@ class ShellGates(Gates):
         if has(collapsed["nodes"], held_one):
             problems.append("the older card still shows after collapsing")
         self.save("dnd-list.json", {"collapsed": listed["nodes"], "expanded": expanded["nodes"]})
-        self.focus_node(lambda n: n.get("name") == "Clear", [(("shift", "tab"), 12), (("tab",), 80)],
-                        "the keyboard never reached Clear")
+        self.focus_node(lambda n: n.get("name") == "Clear all notifications",
+                        [(("shift", "tab"), 12), (("tab",), 80)], "the keyboard never reached Clear")
         self.qmp.keys("ret")
         self.see(lambda n: has(n, "No Notifications"), "Clear did not empty the list")
         self.qmp.keys("esc")

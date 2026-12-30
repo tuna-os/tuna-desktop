@@ -11,7 +11,8 @@ refuses and records that it was asked. Run it from a file that passes the
 portal's check of the compositor.
 
 With --ask it instead stands in for the Accounts portal: it owns its name, asks
-one question, closes it once LOG.close is there, records how the call ended and
+three questions that it closes without waiting, records that all ended so, then
+asks one more, closes it once LOG.close is there, records how the call ended and
 whether the request object is gone, and exits.
 """
 import os
@@ -50,6 +51,38 @@ def ask():
         bus.call_sync("org.tuna.Shell.Access", handle, "org.freedesktop.impl.portal.Request",
                       "Close", None, None, Gio.DBusCallFlags.NONE, 5000, None)
 
+    def dialog(at, title, timeout, done):
+        question = (at, "org.example.Closed", "", title, "", "Body", {})
+        bus.call("org.tuna.Shell.Access", "/org/freedesktop/portal/desktop",
+                 "org.freedesktop.impl.portal.Access", "AccessDialog",
+                 GLib.Variant("(osssssa{sv})", question), None, Gio.DBusCallFlags.NONE,
+                 timeout, None, done)
+
+    def close_early():
+        # A Close that follows its call at once must not be lost. The time limit is well
+        # under the question's 20 s, after which the call would end with an error anyway.
+        context = GLib.MainContext.default()
+        for n in range(3):
+            early = f"{handle}{n}"
+            ends = []
+
+            def ended(_bus, result):
+                try:
+                    ends.append(str(bus.call_finish(result).unpack()))
+                except GLib.Error as error:
+                    ends.append(Gio.DBusError.get_remote_error(error))
+
+            dialog(early, "Early question?", 5000, ended)
+            bus.call("org.tuna.Shell.Access", early, "org.freedesktop.impl.portal.Request",
+                     "Close", None, None, Gio.DBusCallFlags.NONE, 5000, None,
+                     lambda _bus, result: None)
+            while not ends:
+                context.iteration(True)
+            if ends != ["org.freedesktop.DBus.Error.Failed"]:
+                print("early:", ends, file=log)
+                return
+        print("closed early", file=log)
+
     def answered(_bus, result):
         try:
             print("answered:", bus.call_finish(result).unpack(), file=log)
@@ -69,11 +102,8 @@ def ask():
         return False
 
     def owned(*_):
-        question = (handle, "org.example.Closed", "", "Closed question?", "", "Body", {})
-        bus.call("org.tuna.Shell.Access", "/org/freedesktop/portal/desktop",
-                 "org.freedesktop.impl.portal.Access", "AccessDialog",
-                 GLib.Variant("(osssssa{sv})", question), None, Gio.DBusCallFlags.NONE,
-                 60000, None, answered)
+        close_early()
+        dialog(handle, "Closed question?", 60000, answered)
         GLib.timeout_add(200, close_when_told)
 
     Gio.bus_own_name_on_connection(bus, "org.tunaos.portal.Accounts",

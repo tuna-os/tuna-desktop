@@ -33,6 +33,7 @@ const OPERATION_LIMIT: Duration = Duration::from_secs(2);
 /// lost `changed` signal heals.
 pub(crate) const READ_INTERVAL: Duration = Duration::from_secs(5);
 const KEY_FOCUS_MODE: &str = "focus-mode";
+const KEY_FOCUS_NEW_WINDOWS: &str = "focus-new-windows";
 const KEY_AUTO_RAISE: &str = "auto-raise";
 const KEY_AUTO_RAISE_DELAY: &str = "auto-raise-delay";
 const KEY_RAISE_ON_CLICK: &str = "raise-on-click";
@@ -122,6 +123,9 @@ const KEY_ROUND_CORNER_APP_IDS: &str = "round-corner-app-ids";
 /// Tuna Desktop's bump at the first and last workspace (#1726).
 pub(crate) const WORKSPACES_SCHEMA: &str = "org.tuna.shell.workspaces";
 const KEY_EDGE_FEEDBACK: &str = "edge-feedback";
+/// Tuna Desktop's scratch overlay windows (`share/glib-2.0/schemas`).
+pub(crate) const SCRATCH_SCHEMA: &str = "org.tuna.shell.scratch";
+const KEY_OVERLAY_WINDOWS: &str = "overlay-windows";
 /// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
 /// only when the installed schema has it.
 const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
@@ -137,9 +141,10 @@ const KEY_STRIP_SWIPE_FRICTION: &str = "strip-swipe-friction";
 /// GNOME's high-contrast switch, which the selection honours.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const KEY_HIGH_CONTRAST: &str = "high-contrast";
-const WM_KEYS: [(&str, &str); 6] = [
+const WM_KEYS: [(&str, &str); 7] = [
     // An enum key's value type is its string nick.
     (KEY_FOCUS_MODE, "s"),
+    (KEY_FOCUS_NEW_WINDOWS, "s"),
     (KEY_AUTO_RAISE, "b"),
     (KEY_AUTO_RAISE_DELAY, "i"),
     (KEY_RAISE_ON_CLICK, "b"),
@@ -177,6 +182,8 @@ pub(crate) struct RawWmPreferences {
     pub(crate) edge_feedback: Option<bool>,
     /// `workspace-names`; `None` when the schema lacks it.
     pub(crate) workspace_names: Option<Vec<String>>,
+    /// `org.tuna.shell.scratch overlay-windows`; `None` when not installed.
+    pub(crate) scratch_overlay_windows: Option<Vec<String>>,
 }
 
 impl RawWmPreferences {
@@ -885,6 +892,8 @@ struct GioReader {
     corners: Option<gio::Settings>,
     /// `org.tuna.shell.workspaces`, when installed with `edge-feedback`.
     workspaces: Option<gio::Settings>,
+    /// `org.tuna.shell.scratch`, when installed with `overlay-windows`.
+    scratch: Option<gio::Settings>,
     handlers: Vec<(gio::Settings, glib::SignalHandlerId)>,
     /// Whether these settings are on the process's default backend, whose
     /// writes belong on its own thread.
@@ -938,8 +947,9 @@ impl GioReader {
         reader.add_workspaces_schema(
             source.lookup(WORKSPACES_SCHEMA, true).as_ref(),
             None,
-            shared,
+            shared.clone(),
         );
+        reader.add_scratch_schema(source.lookup(SCRATCH_SCHEMA, true).as_ref(), None, shared);
         Ok(reader)
     }
     /// Watch the optional scroll-mode shortcuts too.
@@ -1002,6 +1012,21 @@ impl GioReader {
             .filter(|schema| schema_matches(schema, &[(KEY_LAUNCHER_APP_IDS, "as")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
         if let Some(settings) = &self.launcher {
+            self.handlers
+                .push((settings.clone(), watch(settings, shared)));
+        }
+    }
+    /// Watch the optional scratch overlay-windows key too.
+    fn add_scratch_schema(
+        &mut self,
+        scratch: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.scratch = scratch
+            .filter(|schema| schema_matches(schema, &[(KEY_OVERLAY_WINDOWS, "as")]))
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        if let Some(settings) = &self.scratch {
             self.handlers
                 .push((settings.clone(), watch(settings, shared)));
         }
@@ -1301,6 +1326,7 @@ impl GioReader {
             launcher: None,
             corners: None,
             workspaces: None,
+            scratch: None,
             handlers,
             default_backend: false,
         })
@@ -1379,6 +1405,9 @@ impl NativeReader for GioReader {
             }
         } else {
             self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
+            self.wm
+                .set_string(KEY_FOCUS_NEW_WINDOWS, "strict")
+                .expect("set the focus-new-windows fixture");
             if let Some(wayland) = &self.wayland {
                 wayland
                     .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
@@ -1441,6 +1470,9 @@ impl NativeReader for GioReader {
         };
         let focus = RawFocusSettings {
             focus_mode: value(KEY_FOCUS_MODE).get::<String>().ok_or_else(error)?,
+            focus_new_windows: value(KEY_FOCUS_NEW_WINDOWS)
+                .get::<String>()
+                .ok_or_else(error)?,
             auto_raise: value(KEY_AUTO_RAISE).get::<bool>().ok_or_else(error)?,
             auto_raise_delay_ms: value(KEY_AUTO_RAISE_DELAY).get::<i32>().ok_or_else(error)?,
             raise_on_click: value(KEY_RAISE_ON_CLICK).get::<bool>().ok_or_else(error)?,
@@ -1825,6 +1857,15 @@ impl NativeReader for GioReader {
         } else {
             None
         };
+        let scratch_overlay_windows = match &self.scratch {
+            Some(scratch) => Some(
+                scratch
+                    .value(KEY_OVERLAY_WINDOWS)
+                    .get::<Vec<String>>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
@@ -1838,6 +1879,7 @@ impl NativeReader for GioReader {
             round_corner_app_ids,
             edge_feedback,
             workspace_names,
+            scratch_overlay_windows,
         })
     }
     fn write_layout_mode(&mut self, mode: LayoutMode) {
@@ -1900,7 +1942,7 @@ impl Drop for GioReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::focus_policy::{FocusMode, FocusPolicy};
+    use crate::focus_policy::{FocusMode, FocusNewWindows, FocusPolicy};
     use crate::settings_backend::testing::{gsettings, in_keyfile_child, reload_mid_write};
     use std::sync::mpsc;
 
@@ -1958,6 +2000,7 @@ mod tests {
 
     const WM_XML: &str = "<schema id='org.gnome.desktop.wm.preferences' path='/tuna/wm-proof/'>\
         <key name='focus-mode' enum='org.gnome.desktop.GDesktopFocusMode'><default>'click'</default></key>\
+        <key name='focus-new-windows' enum='org.gnome.desktop.GDesktopFocusNewWindows'><default>'smart'</default></key>\
         <key name='auto-raise' type='b'><default>false</default></key>\
         <key name='auto-raise-delay' type='i'><default>500</default></key>\
         <key name='raise-on-click' type='b'><default>true</default></key>\
@@ -1966,6 +2009,8 @@ mod tests {
         </schema>";
     const ENUM_XML: &str = "<enum id='org.gnome.desktop.GDesktopFocusMode'>\
         <value nick='click' value='0'/><value nick='sloppy' value='1'/><value nick='mouse' value='2'/>\
+        </enum><enum id='org.gnome.desktop.GDesktopFocusNewWindows'>\
+        <value nick='smart' value='0'/><value nick='strict' value='1'/>\
         </enum>";
     const MUTTER_XML: &str = "<schema id='org.gnome.mutter' path='/tuna/mutter-proof/'>\
         <key name='focus-change-on-pointer-rest' type='b'><default>false</default></key>\
@@ -2019,6 +2064,10 @@ mod tests {
     const WORKSPACES_XML: &str =
         "<schema id='org.tuna.shell.workspaces' path='/tuna/workspaces-proof/'>\
         <key name='edge-feedback' type='b'><default>false</default></key>\
+        </schema>";
+    const SCRATCH_XML: &str =
+        "<schema id='org.tuna.shell.scratch' path='/tuna/scratch-proof/'>\
+        <key name='overlay-windows' type='as'><default>['org.tunaos.Quickcast:Quickcast Webcam']</default></key>\
         </schema>";
 
     fn gio_reader(
@@ -2089,6 +2138,7 @@ mod tests {
         let reader = gio_reader(&wake, dir.path().to_path_buf(), true, true);
         let first = completed(&reader, &mut loop_, poll_at);
         assert_eq!(first.focus.focus_mode, "click");
+        assert_eq!(first.focus.focus_new_windows, "smart");
         assert_eq!(first.focus.mouse_button_modifier, "<Super>");
         assert_eq!(first.focus.focus_change_on_pointer_rest, Some(false));
         assert_eq!(first.focus.check_alive_timeout_ms, None);
@@ -2115,6 +2165,7 @@ mod tests {
         source.attach(Some(&reader.shared.context));
         let changed = completed(&reader, &mut loop_, poll_at);
         assert_eq!(changed.focus.focus_mode, "sloppy");
+        assert_eq!(changed.focus.focus_new_windows, "strict");
         assert_eq!(
             changed.xwayland_grab_access_rules,
             Some(vec!["!remote-viewer".to_owned(), "spicy".to_owned()])
@@ -2123,6 +2174,7 @@ mod tests {
         let mut policy = FocusPolicy::default();
         policy.apply(&changed.focus);
         assert_eq!(policy.mode, FocusMode::Sloppy);
+        assert_eq!(policy.focus_new_windows, FocusNewWindows::Strict);
         assert!(!policy.focus_change_on_pointer_rest);
         retire(&reader);
         assert_eq!(reader.next_deadline(Instant::now()), None);
@@ -3468,5 +3520,36 @@ mod tests {
         let backend = gio::memory_settings_backend_new();
         let settings = gio::Settings::new_full(&schema, Some(&backend), None);
         assert!(settings.strv(KEY_LAUNCHER_APP_IDS).is_empty());
+    }
+
+    #[test]
+    fn scratch_overlay_windows_schema_reads_and_watches_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{SCRATCH_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let dir_path = dir.path().to_path_buf();
+        let reader = Reader::with_factory(
+            &wake,
+            Box::new(move |shared| {
+                let schemas =
+                    gio::SettingsSchemaSource::from_directory(&dir_path, None, false).unwrap();
+                let wm = schemas.lookup(WM_SCHEMA, false).unwrap();
+                let scratch = schemas.lookup(SCRATCH_SCHEMA, false);
+                let backend = gio::memory_settings_backend_new();
+                let mut r =
+                    GioReader::from_schemas(&wm, None, None, Some(&backend), shared.clone())?;
+                r.add_scratch_schema(scratch.as_ref(), Some(&backend), shared);
+                Ok(Box::new(r))
+            }),
+            HARNESS_LIMIT,
+        );
+        let raw = completed(&reader, &mut loop_, Instant::now());
+        assert_eq!(
+            raw.scratch_overlay_windows,
+            Some(vec!["org.tunaos.Quickcast:Quickcast Webcam".to_owned()])
+        );
     }
 }

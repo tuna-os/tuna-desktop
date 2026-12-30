@@ -14,6 +14,7 @@ use adw::shell;
 use rune::edit::{Key, KeyEvent};
 use rune::*;
 
+use crate::direction;
 use crate::input::Request;
 use crate::keyboard;
 use crate::mount_rules::BAD_PIM;
@@ -242,6 +243,8 @@ fn field<S: AsMut<PromptUi> + 'static>(p: &PromptUi, i: usize, f: &PromptField) 
     let eye = (edit.is_secret() && p.session.reveal).then(eye);
     shell::modal_entry()
         .w(FIELD)
+        // What is typed may end at the button.
+        .gap(6.0)
         .child(input)
         .children(eye.map(|e| e.opacity(0.7)))
 }
@@ -279,7 +282,7 @@ pub fn dialog<S: AsMut<PromptUi> + 'static>(p: &PromptUi, (w, h): (f32, f32)) ->
     let q = &p.prompt;
     let wide = q.check.is_some() || !q.options.is_empty();
     let width = if wide { WIDE } else { WIDTH };
-    let mut card = shell::modal_card(&q.title, width).description(q.body.clone());
+    let mut card = direction::read(shell::modal_card(&q.title, width)).description(q.body.clone());
     if !q.title.is_empty() {
         card = card.child(shell::modal_title(&q.title));
     }

@@ -45,7 +45,7 @@ computer.
 |---|---|---|
 | Reader of a lost or copied file | Gets no password or token; server addresses carry no credentials, query or fragment | A secret in a server path that the person reviewed and kept. Learns addresses, servers and apps; can use them for phishing |
 | Author or editor of a file | Cannot run commands, add a Flatpak remote, set a key or value outside the rules, name a file to load, or offer a server without `https`; the person sees apps and each server's real host before applying | A person who confirms an attacker's server or an unwanted app from a known remote |
-| Another process of the same user | None; the owner accepted this for phase 1 | Native processes of the same user can read or change the list and the settings. This follows [ADR 0010](0010-same-uid-trusted-identity.md), which is itself still proposed and is not decided here |
+| Another process of the same user | None; the owner accepted this for phase 1 | Native processes of the same user can read or change the list and the settings. This follows [ADR 0010](0010-same-uid-trusted-identity.md), accepted for v1 on 2026-12-30 |
 
 ## Alternatives
 
