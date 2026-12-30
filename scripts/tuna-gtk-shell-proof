@@ -248,6 +248,8 @@
 #                   frame-clock sample on its out-cubic, the page dots
 #                   following) and the arrows fade over 200 ms; with
 #                   animations off, both jump
+#   G-GRID-PAGE-REDUCED page and dots jump both ways with Reduced Motion,
+#                   but page arrows still fade over 200 ms
 #   G-SEARCH-PROVIDER  typing lists a D-Bus search provider's result (#57)
 #   G-SEARCH-PROVIDER-RELOAD  the providers follow their settings without
 #                      a restart: switched off in
@@ -6536,7 +6538,8 @@ motion_policy() {
     Off) want=off ;;
     FadesOnly) want='fade-only' ;;
     esac
-    cstate ".motion_policy == \"$want\"" "motion policy $want" || fail G-FOLDER-ZOOM "motion policy $want never arrived"
+    cstate ".motion_policy == \"$want\"" "motion policy $want" ||
+        fail "${2:-G-FOLDER-ZOOM}" "motion policy $want never arrived"
 }
 # The app grid's animations trace their start and settle
 # (TUNA_GRID_TRACE): log_mark, then log_wait for a line after it.
