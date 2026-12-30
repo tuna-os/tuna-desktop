@@ -1,13 +1,14 @@
 # ADR 0030: Control for remote assistance
 
-- Status: Accepted (delivery steps 1 to 3 and 4a built), for LAN-only, attended use. The
+- Status: Accepted (delivery steps 1 to 3, 4a and 4b-i built), for LAN-only, attended use. The
   acceptance is an agent's ruling on the maintainer's behalf on #1825, not an independent audit by a
   person. So are the [security review of step 1](#security-review-of-step-1) and the
   [security review of step 2a](#security-review-of-step-2a) and the
   [security review of step 2b](#security-review-of-step-2b) and the
   [security review of step 3](#security-review-of-step-3) and the
-  [security review of step 4a](#security-review-of-step-4a). Step 3's gate has not yet run in CI,
-  step 4b is not built, and each step that handles input needs a security review of its code
+  [security review of step 4a](#security-review-of-step-4a) and the
+  [security review of step 4b-i](#security-review-of-step-4b-i). Step 3's gate has not yet run in CI,
+  step 4b-ii is not built, and each step that handles input needs a security review of its code
   before it merges
 - Date: 2026-12-26
 - Owner: project
@@ -565,3 +566,51 @@ An agent's review of the prompt, not an independent audit by a person:
   and closing the app ends the session.
 - **Not covered.** The app against the real service and portal, and what a screen reader announces
   when the prompt appears.
+
+## As built: step 4b-i
+
+Step 4b is split. This first half is the service handoff for the helper's input, a method the
+delivery table did not list: `org.tunaos.Assist1` had `RequestControl` and `ControlChanged` for the
+helper, and no way for its app to reach the input stream. **Step 4b-ii** (the helper's **Request
+control** button and the viewer's input, `G-ASSIST-CONTROL-VIEWER`) **is not built**, so no app
+sends input yet. The wire, the host's checks, the portal calls and both apps did not change.
+
+- **`OpenInput() -> h`** gives the write end of a new pipe. Only the connection that owns the live
+  pairing may call it, only while control is on, and once in each grant.
+- **The bytes** are the input stream's own: a two-byte big-endian length of at most 16, then the
+  message. The service decodes each one and passes it on through one input sender for the grant.
+- **The stream** is opened for the first message, not by `OpenInput`. A stream that is opened and
+  never used would reach the host when it is closed, perhaps after control, which ends the session.
+- **Every ending of control** (`StopControl`, the host's `control-ended`, the session's end, the
+  caller leaving, the service stopping) closes the pipe and drops the sender. What was not yet read
+  is discarded. A new grant needs a new `OpenInput`.
+- **A malformed, unknown or over-long message** closes the pipe, forwards nothing after it and
+  stops control as `StopControl` does. The view goes on. A message cut short by the app closing
+  its end is not forwarded and stops nothing.
+- **Backpressure.** A task of its own reads one message at a time. A stalled stream holds up the
+  app's writes, not the session task or the frames.
+
+Tests: private-bus and loopback tests with two services and a stand-in EIS server on the host
+([`service/tests/input.rs`](../../crates/assisted/src/service/tests/input.rs)), gate
+`G-ASSIST-CONTROL-HELPER-INPUT` (`desktop-proofs`). They use no real portal or compositor.
+
+## Security review of step 4b-i
+
+An agent's review of the handoff, not an independent audit by a person:
+
+- **Who can write input.** The fd goes only to the unique bus name that owns the pairing, and only
+  while control is on. The host side, another connection, a call before the grant and a second call
+  are refused. Whoever that process passes the fd to can write to it, as for any fd.
+- **What it can write.** Only the four input messages. The length is checked before it is read, and
+  nothing is allocated from it. The host still applies its tables, rate and held-key limits; the
+  service adds none of its own.
+- **Buffering.** The service holds one message. Beyond it, the kernel's pipe and QUIC's flow control
+  bound what waits.
+- **After an ending.** The pipe is closed before the caller is told. Messages already handed to
+  QUIC may still arrive, and the host discards them once control is off.
+- **Known limit.** The input stream and the control stream are independent. If the first message of
+  a grant and the end of control cross, the host may take the stream only after control is off and
+  end the session as a protocol error. Step 1 [accepted this](#finding-quinn-takes-a-raised-stream-limit-after-the-connection-is-up-resolved)
+  for the host's `control-ended`; it also applies to the helper's own `StopControl` sent at once
+  after the first message.
+- **Not covered.** The real portal and compositor, and an app that writes to the pipe.
