@@ -9,6 +9,9 @@
 %global semver %{?tuna_semver}%{!?tuna_semver:1.0.0-beta.3}
 %global rpmver %(echo %{semver} | sed 's/-/~/')
 %global debug_package %{nil}
+# With no debug package, rpm strips what Fedora's default -Cdebuginfo=2 makes,
+# and Runa's fat LTO runs out of memory on it (16 GB, #3827).
+%global rustflags_debuginfo 0
 
 Name:           tuna-desktop
 Version:        %{rpmver}
