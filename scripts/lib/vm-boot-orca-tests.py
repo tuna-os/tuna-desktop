@@ -2700,3 +2700,116 @@ class OrcaSettingsSwitch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OrcaPersistGate(unittest.TestCase):
+    """V-ORCA-PERSIST against a fake guest that restarts. No VM."""
+
+    class Machine(OrcaSettingsSwitch.Machine):
+        def __init__(self, fault=None):
+            super().__init__(fault)
+            self.boot, self.poisoned = 1, False
+
+        def reboot(self):
+            self.log.append(("reboot",))
+            self.settings, self.pid = False, 0
+            if self.fault != "same-boot":
+                self.boot += 1
+            if self.fault == "key-lost":
+                self.enabled = False
+            elif self.enabled and self.fault != "no-autostart":
+                self.turn(True)
+
+        def run(self, action, *args, timeout=30):
+            if self.poisoned:
+                raise OSError("guest agent connection is unusable")
+            if self.fault == "hang-observe" and action == "gates-orca-settings" and args[0] == "tree":
+                self.fault, self.poisoned = None, True
+                raise TimeoutError("the probe hung")
+            if action == "greeter":
+                return {"boot_id": f"boot-{self.boot}"}
+            actual = super().run(action, *args, timeout=timeout)
+            if action != "orca-read":
+                return actual
+            ready = bool(actual["owner"]) and not (self.fault == "foreign-reader" and self.boot == 2)
+            return {**actual, "package": "orca 51.2-1", "ready": ready,
+                    "state": "active" if actual["pid"] else "disabled"}
+
+    def drive(self, fault=None, restart=True):
+        import vm_orca_persist
+        import vm_orca_settings
+        machine, results = self.Machine(fault), []
+
+        def await_orca(agent, enabled, observations):
+            return lane.wait_for_orca_state(agent, enabled, observations, timeout=0.05)
+
+        def await_reaped(agent, identity):
+            agent.await_reaped(identity)
+        with tempfile.TemporaryDirectory() as out, \
+                patch.object(vm_orca_settings, "SETTLE", 0), patch.object(vm_orca_settings, "POLL", 0), \
+                patch.object(vm_orca_settings, "TIMEOUT", 0.05), patch.object(lane.time, "sleep"):
+            gate = vm_orca_persist.OrcaPersist(out, lambda *row: results.append(row), machine,
+                                               await_orca, await_reaped)
+            gate.before(machine)
+            if machine.poisoned:
+                machine.poisoned = False  # the lane's new connection
+                gate.recover(machine)
+            if restart:
+                machine.reboot()
+                gate.after(machine)
+            else:
+                gate.recover(machine)
+            gate.finish()
+            gate.finish()
+            report = json.loads((Path(out) / "orca-persist.json").read_text())
+        self.assertEqual([row[0] for row in results], ["V-ORCA-PERSIST"])
+        return results[0][1], results[0][2], machine, report
+
+    def assert_off(self, machine):
+        self.assertFalse(machine.enabled)
+        self.assertEqual(machine.pid, 0)
+        self.assertFalse(machine.settings)
+        self.assertNotIn(("orca-on",), machine.log)
+
+    def test_the_switch_survives_the_restart_and_the_new_session_starts_orca_by_itself(self):
+        ok, detail, machine, report = self.drive()
+        self.assertTrue(ok, detail)
+        self.assertIn("boot-1 -> boot-2", detail)
+        self.assertEqual((report["stored"]["boot_id"], report["restarted"]["boot_id"]), ("boot-1", "boot-2"))
+        self.assertNotEqual(report["stored"]["reader"]["pid"], report["restarted"]["reader"]["pid"])
+        after = machine.log[machine.log.index(("reboot",)) + 1:]
+        self.assertFalse([entry for entry in after if entry[0] in ("key", "open", "orca-on")], after)
+        self.assertEqual(after.count(("orca-reset",)), 1)
+        self.assert_off(machine)
+
+    def test_each_fault_fails_with_its_reason_and_leaves_the_reader_off(self):
+        for fault, message in (("already-on", "(enabled=False, last state='active'"),
+                               ("stray-orca", "screen reader is not off"),
+                               ("dead-switch", "did not control"),
+                               ("key-lost", "the key is not on"),
+                               ("no-autostart", "did not control"),
+                               ("foreign-reader", "did not control"),
+                               ("same-boot", "boot ID did not change"),
+                               ("hang-observe", "TimeoutError")):
+            with self.subTest(fault=fault):
+                ok, detail, machine, _ = self.drive(fault)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                self.assert_off(machine)
+
+    def test_a_reader_that_will_not_stop_fails_the_gate_without_raising(self):
+        ok, detail, _, report = self.drive("off-keeps-reader")
+        self.assertFalse(ok)
+        self.assertIn("not turned off", detail)
+        self.assertTrue(report["errors"])
+
+    def test_a_restart_that_never_happens_turns_the_reader_off(self):
+        ok, detail, machine, _ = self.drive(restart=False)
+        self.assertFalse(ok)
+        self.assertIn("never observed", detail)
+        self.assert_off(machine)
+
+    def test_the_lane_fails_it_unreached(self):
+        source = Path(lane.__file__).read_text()
+        self.assertRegex(source, r"from vm_orca_persist import GATE as ORCA_PERSIST_GATE\n\s+"
+                                 r"results\.setdefault\(ORCA_PERSIST_GATE,")

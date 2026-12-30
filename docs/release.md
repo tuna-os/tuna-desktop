@@ -89,7 +89,8 @@ in one reviewed change.
    (`tests/protocols/marlin-gnome51-source.json` names the run that made
    the current one). `scripts/tuna-wayland-info-compare`, run by the
    G-WAYLAND-INFO stage of `scripts/tuna-gtk-shell-proof`, then fails on
-   any `match` or `min:` global Tuna does not meet.
+   a list that differs from its capture, and on any `match` or `min:` global
+   Tuna does not meet.
 2. **D-Bus interface diff.** No script does this yet. Diff the interface
    XML between the old and new release tags of mutter and gnome-shell
    (`git diff 51.0 <new tag> -- data/dbus-interfaces/` in each source tree)

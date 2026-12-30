@@ -224,8 +224,8 @@ portal backend's dialogs, from the shell's own capture UI, or, for
 gnome-remote-desktop, from its configured credentials. The compositor only
 authenticates the caller (ADR 0010). Screenshot consent is the portal's
 Access dialog ([screenshot consent](../portal-screenshot-consent.md)).
-InputCapture admits the portal only. No indicator or Stop control shows an
-active grant today; one is being built (F2, risk L13).
+InputCapture admits the portal only. The shell shows an active grant with an
+indicator and a Stop control (F2, risk L13; #1172).
 
 **Grant.**
 
@@ -409,11 +409,11 @@ that closes a risk below; "in progress" means a fix is still being built.
   inhibitor, mapped or not, and the idle-inhibit global is open to
   sandboxed clients. A background client can keep the session from ever
   locking on idle.
-- **L13. Silent grants (F2; in progress).** No indicator or Stop control
-  shows an active ScreenCast, RemoteDesktop or InputCapture grant. Only the
-  shell's own recorder shows one (`crates/shell-gtk/src/screencast.rs`). A
-  consented share, a restored share or a gnome-remote-desktop session runs
-  with nothing on screen until it ends or the session locks. GNOME 51 shows
+- **L13. Silent grants (F2; fixed in #1172).** No indicator or Stop control
+  showed an active ScreenCast, RemoteDesktop or InputCapture grant. Only the
+  shell's own recorder showed one (`crates/shell-gtk/src/screencast.rs`). A
+  consented share, a restored share or a gnome-remote-desktop session ran
+  with nothing on screen until it ended or the session locked. GNOME 51 shows
   a remote-access indicator with Stop.
 - **L14. Fingerprint bypasses PAM (F5; fixed in #1173).** See
   [Fingerprint through PAM](#lock-lifecycle) above.

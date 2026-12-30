@@ -623,6 +623,26 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
   shows only folders that are on disk. The plugin, its dialogs and the chooser
   have not been tested inside a running Nautilus.
 
+**Keep offline and free up space in Files.** The same menu has Always Keep on
+This Device and Free Up Space (`G-CLOUDDRIVE-FILES-PIN`), which call `Pin` and
+`FreeUpSpace`.
+
+- They show only for one local regular file strictly below a root that the
+  plugin finds in `/proc/self/mountinfo` with a `fuse.tuna-clouddrive` mount on
+  top, so only with `--placeholders`. Without the mount, `FreeUpSpace` removes
+  the file from the real folder and Files could not bring it back. If the table
+  cannot be read or understood, neither shows.
+- Both always show: building the menu makes no D-Bus call, so it does not know
+  whether the file is pinned.
+- Calls do not block Files and wait up to an hour. A refusal is one
+  notification with a fixed text chosen by the error name, without a path. The
+  bus has one name, `Failed`, for open and for held files, so its text names
+  both. Without an answer from the service, the text does not say that the
+  call failed.
+- They are **untested in a running Nautilus**, and the test stands in for the
+  mount check. Folders, several files at once, and a pinned flag or toggle
+  remain.
+
 **Files emblems (slice 4).** The same plugin adds a `Nautilus.InfoProvider` that
 shows the sync state of each file (`G-CLOUDDRIVE-FILES-EMBLEMS`).
 
@@ -1226,7 +1246,7 @@ dialog (GOA's password). It can also get around or forge it:
   point the service or the shell at other settings, accounts or a proxy, so that
   a dialog says something false.
 
-[ADR 0010](0010-same-uid-trusted-identity.md), still Proposed, puts such
+[ADR 0010](0010-same-uid-trusted-identity.md), accepted for v1, puts such
 programs out of scope. The [security reviews](#security-review) accept that for
 this design. Such programs include coding agents that run as the user.
 `tuna-mcp` must not get a tool that requests or confirms shares. A program that controls remote input with the person's consent can
@@ -1626,7 +1646,9 @@ open call, not a file on disk.
    unit is unchanged; runtime VM observations in `3g-2b` remain *unverified*
    until CI's `marlin-vm-integration` run records them).
 4. Emblems and conflict notifications in Files. Done: the emblems (above) and
-   the shell's notifications of conflicts.
+   the shell's notifications of conflicts. Always Keep on This Device and Free
+   Up Space are in the Files menu of mounted drives only, untested in a running
+   Nautilus (above); folders, several files and a pinned flag or toggle remain.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 

@@ -1,0 +1,23 @@
+Keep the serial of wl_keyboard.enter on layer surfaces.
+
+An app with only layer surfaces never has rune-window bind a keyboard, so the layer shell's seat
+feeds the serial tracker, and it recorded no serial on enter. A copy made by a surface that had just
+been given the keyboard then found none. It was not written to the Wayland data device, and on a
+compositor without data-control it went to another backend that reported success (tuna-desktop#3742).
+
+--- a/crates/rune-host/src/platform/layer_shell/seat/dispatch.rs
++++ b/crates/rune-host/src/platform/layer_shell/seat/dispatch.rs
+@@ -343,6 +343,13 @@
+                     seat: seat_name,
+                     surface: surface.id().protocol_id(),
+                 });
++                // A surface given the keyboard with nothing pressed on it has only this serial to
++                // set the clipboard with. As a release, so that a press is still preferred.
++                state.serial_events.push(WaylandSerialEvent::KeyboardKey {
++                    seat: seat_name,
++                    serial,
++                    pressed: false,
++                });
+                 let next = resolve_key_surface(state, &surface);
+                 let mut stale = Vec::new();
+                 if let Some(slot) = state.seats.get_mut(&seat_name) {

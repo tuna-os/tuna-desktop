@@ -69,7 +69,7 @@ impl ExtensionSearch {
         let sections = asked
             .into_iter()
             .map(|(id, name)| {
-                let section = section(&name);
+                let section = section(&name, &self.host.icon(&id));
                 self.parent.append(&section);
                 (id, section)
             })
@@ -131,16 +131,16 @@ impl ExtensionSearch {
     }
 }
 
-/// An empty, hidden section headed by the extension's name: rows are
+/// An empty, hidden section headed by the extension's icon and name: rows are
 /// always attributed to who sent them.
-fn section(name: &str) -> gtk::Box {
+fn section(name: &str, icon: &str) -> gtk::Box {
     let section = gtk::Box::new(gtk::Orientation::Horizontal, 18);
     section.add_css_class("provider-section");
     section.set_visible(false);
     let source = gtk::Box::new(gtk::Orientation::Vertical, 6);
     source.add_css_class("provider-app");
     source.set_valign(gtk::Align::Start);
-    let icon = gtk::Image::from_icon_name(NOTICE_ICON);
+    let icon = gtk::Image::from_icon_name(icon);
     icon.set_pixel_size(48);
     source.append(&icon);
     let label = gtk::Label::new(Some(name));
