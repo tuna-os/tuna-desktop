@@ -10,8 +10,8 @@
 
 - proof:G-MOSAIC-SETTING
 - proof:G-QS-WINDOW-LAYOUT
-- cargo:window_layouts_map_to_the_layout_mode_values
-- cargo:window_layout_press_goes_back_to_the_last_other_layout
+- runa:window_layouts_map_to_the_layout_mode_values
+- runa:window_layout_press_goes_back_to_the_last_other_layout
 - cargo:window_layout_settings_open_their_extensions_page
 - cargo:actual_gtk_rows_write_the_keys_the_shell_watches
 - proof:G-MOSAIC-MIGRATE

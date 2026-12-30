@@ -10,23 +10,23 @@
 
 - proof:G-OV-APPGRID
 - proof:G-APP-FOLDERS
-- cargo:folders_take_apps_by_id_and_category_minus_exclusions
+- runa:folders_take_apps_by_id_and_category_minus_exclusions
 - proof:G-APP-GRID-PAGES
-- cargo:grid_modes_follow_the_area_like_gnome
+- runa:grid_modes_follow_the_area_like_gnome
 - cargo:app_grid_strip_stays_above_the_shells_icon_grid
 - cargo:the_app_grid_starts_below_the_workspace_strip
 - cargo:app_grid::tests::the_grid_starts_below_the_strip_at_every_height
 - proof:G-FOLDER-DND
-- cargo:folder_lists_change_like_gnome
+- runa:folder_lists_change_like_gnome
 - proof:G-GRID-REORDER
-- cargo:grid_reorders_and_saves_like_gnome
+- runa:grid_reorders_and_saves_like_gnome
 - proof:G-GRID-DRAG-PAGE
 - proof:G-GRID-HOVER
 - proof:G-GRID-PAGE-PEEK
 - proof:G-GRID-SHORT-PAGES
 - proof:G-GRID-FOLDER-WIDTH
-- cargo:moving_between_pages_preserves_the_short_source_page_on_rebuild
-- cargo:page_moves_spill_only_into_following_pages_and_deduplicate_saved_ids
+- runa:moving_between_pages_preserves_the_short_source_page_on_rebuild
+- runa:page_moves_spill_only_into_following_pages_and_deduplicate_saved_ids
 - proof:G-FOLDER-ZOOM
 - proof:G-GRID-PAGE-ANIM
 - proof:G-LAUNCH-ZOOM
@@ -45,8 +45,8 @@
 - cargo:app_menu::tests::pinning_needs_a_desktop_file_and_a_writable_key
 - cargo:app_menu::tests::a_window_backed_app_has_its_windows_and_quit_only
 - cargo:app_menu::tests::separators_never_lead_trail_or_double
-- cargo:switcheroo::tests::the_discrete_card_that_is_not_the_default_wins
-- cargo:switcheroo::tests::a_default_discrete_card_beats_a_non_default_integrated_one
+- runa:shared::switcheroo::tests::the_discrete_card_that_is_not_the_default_wins
+- runa:shared::switcheroo::tests::a_default_discrete_card_beats_a_non_default_integrated_one
 - proof:V-RUNA-APP-GRID
 
 **Evidence:**

@@ -64,9 +64,9 @@
 - cargo:edge_snap_focuses_the_column_it_aligned
 - cargo:a_stale_read_does_not_undo_a_focus_mode_cycle
 - cargo:focus_mode_writes_are_read_back_live
-- cargo:strip_focus_mode::tests::every_focus_mode_has_its_own_icon_and_tooltip
-- cargo:strip_focus_mode::tests::focus_mode_indicator_shows_only_in_scroll_mode
-- cargo:strip_focus_mode::tests::focus_mode_indicator_reads_both_keys
+- runa:shared::strip_focus_mode::tests::every_focus_mode_has_its_own_icon_and_tooltip
+- runa:shared::strip_focus_mode::tests::focus_mode_indicator_shows_only_in_scroll_mode
+- runa:shared::strip_focus_mode::tests::focus_mode_indicator_reads_both_keys
 - cargo:strip_hover_never_focuses_in_click_mode
 - cargo:strip_hover_at_zero_focuses_only_whole_columns
 - cargo:strip_hover_limit_applies_live_on_the_next_entry

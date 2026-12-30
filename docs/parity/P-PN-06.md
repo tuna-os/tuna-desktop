@@ -9,8 +9,8 @@
 **Tests:**
 
 - proof:G-QS-POWER-LAST
-- cargo:power_mode_click_returns_to_the_last_non_balanced_profile
-- cargo:power_mode_follows_gnome_51
+- runa:power_mode_click_returns_to_the_last_non_balanced_profile
+- runa:power_mode_follows_gnome_51
 
 **Evidence:**
 
