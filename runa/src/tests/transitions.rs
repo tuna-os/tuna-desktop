@@ -13,8 +13,10 @@ use super::launcher::{dash, grid};
 use super::*;
 use crate::dash::Named;
 use crate::dash_name;
+use crate::dock::{Prefs, View};
 use crate::drag::Target;
 use crate::grid::{self as app_grid, Grid};
+use crate::spot::Spot;
 
 const CAPTURE: &str =
     include_str!("../../../tests/gnome-reference/overview-transitions-reference.json");
@@ -569,5 +571,50 @@ fn pressed(key: Key) -> KeyEvent {
     KeyEvent {
         key,
         mods: Default::default(),
+    }
+}
+
+/// Whether the mark in the room before item `at` is seen only inside the room.
+fn mark_stays_in_room(dash: &Surface<Dash>, at: usize) {
+    let room = part(&dash.runtime, &format!("room-{at}")).expect("the room");
+    let mark = part(&dash.runtime, "dash-room").expect("the mark");
+    let ([x, y, w, h], [left, top, width, height]) = (mark.visible, room.rect);
+    assert!(
+        w <= 0.0
+            || h <= 0.0
+            || (x >= left - 0.5
+                && y >= top - 0.5
+                && x + w <= left + width + 0.5
+                && y + h <= top + height + 0.5),
+        "{:?} is seen out of {:?}",
+        mark.visible,
+        room.rect
+    );
+}
+
+#[test]
+fn a_dragged_apps_room_keeps_what_it_draws_to_itself() {
+    for edge in [None, Some(ScreenEdge::Left)] {
+        let mut session = pinned(&["calc", "editor"]);
+        if let Some(edge) = edge {
+            let prefs = Prefs {
+                edge,
+                ..Prefs::default()
+            };
+            let spot = Spot::primary(session.screen);
+            session.dock = Some(View::alone(prefs, spot));
+        }
+        let mut dash = dash(session);
+        dash.settle();
+        for over in [Some(Target::Dash(1)), None] {
+            aim(&mut dash, over);
+            let mut at = 0.0;
+            for t in [0.02, 0.1, 0.15] {
+                go(&mut dash.runtime, at, t);
+                at = t;
+                mark_stays_in_room(&dash, 1);
+            }
+            dash.settle();
+        }
     }
 }
