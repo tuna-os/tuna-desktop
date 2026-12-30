@@ -682,39 +682,101 @@ def section(ident, title, lead, body):
             f'<h2 id="{ident}-h">{e(title)}</h2><p class="lead">{lead}</p>{body}</div></section>')
 
 
+# Runa's screens at the top of the page, by runa/parity state.
+HERO_SHOTS = (("07-overview-windows", "Overview"), ("05-app-grid", "App grid"),
+              ("03-quick-settings", "Quick settings"), ("02-calendar", "Calendar and notifications"))
+
+
+def runa_is_default():
+    """Whether the packages install Runa, which the session then starts."""
+    try:
+        return "runa-tuna" in (ROOT / "packaging/arch/PKGBUILD").read_text()
+    except OSError:
+        return False
+
+
+def shell_status(default):
+    if default:
+        return ("Runa Tuna is the shell that starts by default. The GTK shell is deprecated and starts only where "
+                "Runa can't draw, as on a machine without a Vulkan driver.")
+    return ("Runa Tuna is on main and gets every new feature, but installed images still start the older GTK shell "
+            f"until the switch ({gh(3661, 'pull')}) is merged.")
+
+
+# Heads the comparisons with GNOME that CI only runs with the GTK shell.
+GTK_NOTE = ("Captured with the GTK shell, the one Runa Tuna replaces. CI checks Runa against that shell element by "
+            f'element (<a href="{BLOB}/docs/spec/runa/parity.md">runa/parity</a>), but does not yet run this '
+            "comparison with Runa.")
+
+
 def render_hero(ctx):
-    frames = ctx["hero"]
-    if frames:
-        record = source_of(ctx["sources"], "marlin-performance")
-        provenance = (f"Screens captured after each overview toggle in the paired performance run "
-                      f"({run_label(record)}). {e(PERF_PAIR_NOTE)}")
+    shots = ctx["shots"]
+    record = source_of(ctx["sources"], "runa-parity")
+    figures = "".join(
+        f'<figure class="shot"><a href="{e(shots[state]["full"])}"><img src="{e(shots[state]["full"])}" width="1280" '
+        f'height="800" alt="Runa Tuna: {e(label)}"></a><figcaption>{e(label)}</figcaption></figure>'
+        for state, label in HERO_SHOTS if state in shots)
+    if figures:
+        screens = (f'<div class="shots">{figures}</div>'
+                   f'<p class="provenance">Screens of Runa Tuna taken by CI: {run_label(record)}.</p>')
     else:
-        provenance = ("The current performance artifact is missing, so these are the committed "
-                      f"2026-10-04 paired frames (<a href=\"{BLOB}/docs/perf/2026-10-04-marlin-gnome51-fresh\">"
-                      "docs/perf/2026-10-04-marlin-gnome51-fresh</a>).")
-    sides = []
-    for side, label in (("gnome", "GNOME 51"), ("tuna", "Tuna Desktop")):
-        names = [f[side] for f in ctx["hero_files"]]
-        if not names:
-            sides.append(f'<figure class="flip-side"><div class="frame">{missing("no paired overview frames")}</div>'
-                         f'<figcaption>{label}</figcaption></figure>')
-            continue
-        sides.append(
-            f'<figure class="flip-side"><div class="frame"><img src="{e(names[0])}" width="960" height="600" '
-            f'data-frames="{e(json.dumps(names))}" alt="{label}: the overview and desktop, frame 1 of '
-            f'{len(names)}"></div><figcaption>{label}</figcaption></figure>')
-    controls = ('<button type="button" class="flip-toggle" aria-pressed="false">Play</button>'
-                if len(ctx["hero_files"]) > 1 else "")
+        screens = missing(missing_reason(ctx["sources"], "runa-parity"))
     return f"""
 <header class="hero" id="top"><div class="wrap">
-<p class="eyebrow">Tuna Desktop · GNOME 51 parity</p>
-<h1>Tuna Desktop is a slop copy of GNOME 51.</h1>
-<p class="tagline">A slop copy that holds up under measurement: the same screens, the same motion curves,
-the same keys, checked frame by frame against GNOME Shell 51{perf_clause(ctx['perf'])}. Underneath it is built
-differently: the shell is its own process, so when it crashes your apps stay open.</p>
-<div class="flipbook" aria-label="GNOME 51 and Tuna Desktop, side by side">{''.join(sides)}</div>
-<div class="flip-bar">{controls}<p class="provenance">{provenance}</p></div>
+<p class="eyebrow">Tuna Desktop · Runa Tuna</p>
+<h1>Runa Tuna is a slop copy of GNOME 51, built with Rune.</h1>
+<p class="tagline">Runa Tuna draws the shell with Rune instead of GTK: the panel, overview, app grid, quick
+settings, notifications, lock screen, password dialogs and the settings app. It runs as its own process under
+Tuna's compositor, so when it crashes your apps stay open.</p>
+<p class="status">{shell_status(ctx["runa_default"])}</p>
+{screens}
 </div></header>"""
+
+
+def runa_cost(report):
+    """How Runa's memory and overview CPU compare with the GTK shell's at scale 1, as a sentence."""
+    rows = {r.get("shell"): r for r in (report or {}).get("results", []) if r.get("scale") == 1}
+    try:
+        gtk, runa = rows["gtk"], rows["runa"]
+        memory = runa["shell_mib"] / gtk["shell_mib"] - 1
+        cpu = runa["overview"]["shell_cpu"] / gtk["overview"]["shell_cpu"] - 1
+    except (KeyError, TypeError, ZeroDivisionError):
+        return ""
+
+    def change(value):
+        return f"{abs(value) * 100:.0f}% {'more' if value > 0 else 'less'}"
+    return (f"<p>Moving off GTK is not free yet: on a real GPU, Runa used {change(memory)} shell memory than the GTK "
+            f"shell and {change(cpu)} shell CPU to open and close the overview "
+            '(<a href="#runa">the latest run</a>).</p>')
+
+
+# (part, what it is built with, document or manifest that says so)
+TOOLKITS = [
+    ("Runa Tuna, the shell: panel, overview, app grid, quick settings, notifications, Alt+Tab, dialogs, "
+     "on-screen keyboard and lock screen", "Rune and rune-adwaita", "runa/README.md"),
+    ("Tuna Settings, the shell's settings app", "Rune and rune-adwaita", "runa/Cargo.toml"),
+    ("The compositor underneath", "Rust on Smithay, no UI toolkit", "crates/compositor/Cargo.toml"),
+    ("The login screen, tuna-greeter", "Still GTK 4 and libadwaita", "crates/greeter/Cargo.toml"),
+    ("Title bars for X11 apps, tuna-x11-frames", "Still GTK 4 and libadwaita", "crates/x11-frames/Cargo.toml"),
+    ("The attended-help app", "Still GTK 4 and libadwaita", "crates/assist-app/Cargo.toml"),
+    ("The older shell, tuna-shell-gtk", "GTK 4 and libadwaita; deprecated, fixes only",
+     "docs/adr/0027-rune-shell.md"),
+]
+
+
+def render_rune(ctx):
+    rows = "".join(f'<tr><th scope="row">{e(part)}</th><td>{e(built)}</td><td>{doc(path, path.removesuffix("/Cargo.toml") if path.endswith("Cargo.toml") else path.rsplit("/", 1)[-1])}</td></tr>'
+                   for part, built, path in TOOLKITS)
+    body = (
+        '<p><a href="https://github.com/anomalyco/rune">Rune</a> is a Rust UI toolkit, and '
+        '<a href="https://github.com/hanthor/rune-adwaita">rune-adwaita</a> gives it libadwaita\'s look, so the '
+        "desktop keeps GNOME's face without GTK in the shell. Apps are still stock GNOME and GTK apps, unchanged. "
+        "Runa shares the GTK shell's toolkit-free logic, such as the recorder and the tours, and draws it anew.</p>"
+        '<div class="table-scroll"><table><thead><tr><th scope="col">Part</th><th scope="col">Built with</th>'
+        f'<th scope="col">Source</th></tr></thead><tbody>{rows}</tbody></table></div>'
+        f'<p>{shell_status(ctx["runa_default"])}</p>{runa_cost(ctx["gpu"])}')
+    return section("rune", "Built with Rune, not GTK",
+                   "The shell and its settings app are Rune programs. A few parts around them are not, yet.", body)
 
 
 def render_intro(ctx):
@@ -745,28 +807,14 @@ def render_intro(ctx):
                    f"(<a href=\"#ledger\">Parity ledger</a>).</li>") if tracked else ""
     return f"""
 <section id="intro" aria-labelledby="intro-h"><div class="wrap narrow">
-<h2 id="intro-h" class="visually-hidden">What this is</h2>
-<p><strong>Tuna Desktop is a slop copy of GNOME</strong>: an independent Rust compositor (Smithay) and a
-GTK4/libadwaita shell rebuilt, element by element and state by state, to look and behave like GNOME Shell 51.
-It runs no GNOME Shell code and no extensions. It ships as the <code>tuna</code> flavor of the TunaOS images.
-A new shell, <a href="#features">Runa</a>, drawn with Rune, is replacing the GTK one.</p>
-<p>Calling it a copy is the point, and this page shows how close the copy is. Every frame, curve and number
-below comes from a CI run against a real GNOME 51 session, and links to that run.</p>
+<h2 id="intro-h">How close the copy is</h2>
+<p><strong>Tuna Desktop is a slop copy of GNOME</strong>: an independent Rust compositor (Smithay) and a shell
+rebuilt, element by element and state by state, to look and behave like GNOME Shell 51. It runs no GNOME Shell code
+and no extensions. It ships as the <code>tuna</code> flavor of the TunaOS images.</p>
+<p>Calling it a copy is the point. The figures against GNOME below come from CI runs beside a real GNOME 51 session,
+and link to those runs. {GTK_NOTE}</p>
 <ul class="facts">{pair_line}{motion_line}{cpu_line}{ledger_line}</ul>
 </div></section>"""
-
-
-def perf_clause(perf):
-    """The hero's CPU clause, true to the current paired benchmark either way."""
-    cpu = (perf or {}).get("cpu.whole.total.p50") or {}
-    gnome, tuna = number(cpu.get("gnome")), number(cpu.get("tuna"))
-    if not gnome or tuna is None:
-        return ""
-    if tuna < gnome:
-        return (f", and in the latest paired benchmark it used {fmt(tuna)}% of a core where GNOME used "
-                f"{fmt(gnome)}%")
-    return (f", though in the latest paired benchmark it still used more CPU than GNOME "
-            f"({fmt(tuna)}% of a core against {fmt(gnome)}%)")
 
 
 def gh(number_, kind="issues"):
@@ -821,8 +869,8 @@ def svg_architecture():
         '<svg class="arch" viewBox="0 0 480 560" role="img" aria-labelledby="arch-tuna-t arch-tuna-d">',
         '<title id="arch-tuna-t">Tuna Desktop: a compositor that supervises a separate shell</title>',
         '<desc id="arch-tuna-d">GDM starts tuna-session, which runs tuna-compositor, a Rust and Smithay process '
-        'that owns windows, focus, input, rendering and lock state. It starts the GTK 4 and libadwaita shell, '
-        'tuna-shell-gtk, as a separate process and talks to it over the shell-control socket, and restarts it '
+        'that owns windows, focus, input, rendering and lock state. It starts the shell, Runa Tuna, drawn with '
+        'Rune, as a separate process and talks to it over the shell-control socket, and restarts it '
         'if it crashes. It also starts helper processes: tuna-ibus-bridge, tuna-x11-frames and '
         'tuna-wallpaper-svg. Three apps connect to the compositor over Wayland. A dashed red line around the '
         'shell alone marks what a shell crash takes down; the apps keep running. A compositor crash still ends '
@@ -835,7 +883,7 @@ def svg_architecture():
         svg_box(16, 124, 170, 200, "comp", ["tuna-compositor", "Rust, Smithay", "windows, focus, input,",
                                              "rendering, lock state;", "supervises the shell", "and the helpers"]),
         '<rect class="blast" x="290" y="114" width="184" height="136" rx="18"/>',
-        svg_box(300, 124, 164, 116, "shell", ["tuna-shell-gtk", "GTK 4, libadwaita", "panel, overview,",
+        svg_box(300, 124, 164, 116, "shell", ["runa-tuna", "drawn with Rune", "panel, overview,",
                                               "quick settings, menus"]),
         '<line class="link dashed" x1="190" y1="172" x2="296" y2="172" marker-start="url(#arch-arrow-t)" '
         'marker-end="url(#arch-arrow-t)"/>',
@@ -928,7 +976,8 @@ def render_different(ctx):
             f'poster="media/shell-crash.jpg" aria-describedby="crash-cap">'
             '<source src="media/shell-crash.webm" type="video/webm"><source src="media/shell-crash.mp4" type="video/mp4">'
             '</video><figcaption id="crash-cap">'
-            f"Recorded {e(crash.get('recorded', ''))} from main @ <code>{e(sha)}</code>, nested session: "
+            f"Recorded {e(crash.get('recorded', ''))} from main @ <code>{e(sha)}</code> with the GTK shell, "
+            "nested session: "
             f"<code>tuna-shell-gtk</code> (pid {crash.get('shell_pid_before')}) gets <code>kill -9</code> while "
             f"{e(names)} run. The compositor (pid {crash.get('compositor_pid')} before and after) covers the gap "
             f"with its recovery overlay and restarts the shell; its log says {log}. The new shell (pid "
@@ -955,8 +1004,8 @@ def render_different(ctx):
         "shell (GJS and St) and every extension inside one process, <code>gnome-shell</code>. Tuna Desktop splits "
         "them. <code>tuna-session</code> replaces itself with <code>tuna-compositor</code>, a Rust compositor on "
         "Smithay that owns windows, focus, input, rendering and lock state and stays authoritative when the shell "
-        "is slow or gone. It starts the shell, <code>runa-tuna</code>, as a separate Wayland "
-        "client. The two talk over a private socket with a versioned protocol: length-prefixed "
+        "is slow or gone. It starts the shell as a separate Wayland client: Runa Tuna, <code>runa-tuna</code>, "
+        "drawn with Rune, or the deprecated GTK shell it replaces. The two talk over a private socket with a versioned protocol: length-prefixed "
         "<a href=\"https://github.com/jamesmunns/postcard\">postcard</a> frames capped at 1 MiB, a full snapshot on "
         "every reconnect, and a slow shell disconnected rather than waited for "
         f"({doc('docs/adr/0002-shell-control-ipc-envelope.md', 'ADR 0002')}, "
@@ -981,8 +1030,8 @@ def render_different(ctx):
         '<tr><th scope="row">The shell UI: panel, overview, menus</th><td class="bad">gnome-shell exits: the session '
         'ends and every app closes</td><td class="ok">The compositor restarts the shell; apps keep running</td></tr>'
         '<tr><th scope="row">An extension that hangs or crashes its process</th><td class="bad">It runs inside '
-        'gnome-shell, so the whole desktop freezes or ends with it</td><td>Not applicable: the GTK shell loads no '
-        'extensions</td></tr>'
+        'gnome-shell, so the whole desktop freezes or ends with it</td><td>Not applicable: the shell loads no GNOME '
+        'Shell extensions</td></tr>'
         '<tr><th scope="row">The compositor</th><td class="bad">The session ends</td><td class="bad">The session '
         'ends; GDM\'s login screen returns</td></tr></tbody></table></div>')
     scroll = ctx.get("scroll")
@@ -998,7 +1047,7 @@ def render_different(ctx):
                     'System Monitor, Files and Disks into a strip of columns, Super+R widens a column, '
                     'Super+Left and Right move along the strip, Super+Shift+T returns to floating">'
                     '<source src="media/scroll-tiling.webm" type="video/webm"></video>'
-                    "<figcaption>Tuna Desktop</figcaption></figure>")
+                    "<figcaption>Tuna Desktop, GTK shell</figcaption></figure>")
         origin = (f'<a href="{e(scroll.get("run_url", ""))}">ci.yml run {e(scroll.get("run_url", "").rsplit("/", 1)[-1])}</a>, '
                   f'{e((scroll.get("created_at") or "")[:10])}, main @ <code>{e((scroll.get("head_sha") or "")[:7])}</code>')
     else:
@@ -1062,7 +1111,7 @@ def render_then_and_now(perf):
 COMPARISON = [
     ("Process model",
      "One process, gnome-shell: compositor, shell UI and extensions",
-     "tuna-compositor supervises tuna-shell-gtk, a separate Wayland client, and helper processes",
+     "tuna-compositor supervises the shell, a separate Wayland client, and helper processes",
      "docs/architecture.md"),
     ("Shell crash",
      "Ends the session; every app closes",
@@ -1074,8 +1123,8 @@ COMPARISON = [
      "Cargo.toml"),
     ("Shell UI",
      "JavaScript with St and Clutter widgets",
-     "Rust with GTK 4 (4.14 or later), libadwaita and gtk4-layer-shell",
-     "docs/adr/0006-gtk4-libadwaita-shell.md"),
+     "Runa Tuna: Rust with Rune and rune-adwaita. The deprecated GTK 4 shell is the fallback",
+     "docs/adr/0027-rune-shell.md"),
     ("Shell to compositor",
      "Function calls inside one process",
      "Versioned shell-control protocol: postcard frames, 1 MiB cap, snapshot on reconnect; decoders fuzzed in CI",
@@ -1174,7 +1223,7 @@ def render_differences(ctx):
 # Other desktops: (name, what it is, written in, how it is extended, scrolling
 # tiling, source links). A claim goes in only if a linked page states it.
 DESKTOPS = [
-    ("Tuna Desktop", "A compositor that supervises a separate shell, copying GNOME 51", "Rust",
+    ("Tuna Desktop", "A compositor that supervises Runa Tuna, a Rune shell copying GNOME 51", "Rust",
      "Its own out-of-process extensions (experimental)", "Built in",
      [(f"{BLOB}/docs/architecture.md", "architecture"), (f"{BLOB}/docs/extensions.md", "extensions")]),
     ("GNOME 51", "Compositor and shell in one process, gnome-shell", "C and JavaScript",
@@ -1227,8 +1276,8 @@ def render_features(ctx):
                      f'loading="lazy" alt="{e(feature["name"])} in Runa"></a>') if shot else ""
             cards.append(f'<li>{image}<strong>{e(feature["name"])}</strong> {e(feature["text"])}</li>')
         groups.append(f'<h3>{e(group["group"])}</h3><ul class="features">{"".join(cards)}</ul>')
-    lead = ("What the shell does today, shown in Runa, the new shell that replaces the GTK one "
-            f'({doc("docs/adr/0027-rune-shell.md", "ADR 0027")}). What Runa still lacks is listed in '
+    lead = ("What Runa Tuna does today, in screens from CI "
+            f'({doc("docs/adr/0027-rune-shell.md", "ADR 0027")}). What it still lacks is listed in '
             f'{doc("docs/spec/runa/surfaces.md", "surfaces.md")}.')
     return section("features", "Features", lead, (provenance if not shots else f'<p class="note">{provenance}</p>')
                    + "".join(groups))
@@ -1237,8 +1286,8 @@ def render_features(ctx):
 def render_runa(ctx):
     record = source_of(ctx["sources"], "runa-gpu-report")
     report = ctx["gpu"]
-    lead = ("The benchmarks above measure the GTK shell in virtual machines on software rendering. Runa draws "
-            "with the GPU, so it is measured against the GTK shell on real hardware.")
+    lead = ("Runa draws with the GPU, so it is measured against the GTK shell on real hardware. The benchmarks "
+            "against GNOME further down are the GTK shell's, in virtual machines on software rendering.")
     if not report:
         return section("runa", "Runa against the GTK shell, on a real GPU", lead,
                        missing(missing_reason(ctx["sources"], "runa-gpu-report")))
@@ -1296,7 +1345,9 @@ SOURCES = [
     ("docs/architecture.md", "Program architecture: process and authority boundaries, release gates"),
     ("docs/adr/0002-shell-control-ipc-envelope.md", "ADR 0002: the shell-control envelope and framing"),
     ("docs/adr/0003-nested-supervision-and-recovery.md", "ADR 0003: shell supervision and the recovery overlay"),
-    ("docs/adr/0006-gtk4-libadwaita-shell.md", "ADR 0006: the GTK 4/libadwaita shell"),
+    ("docs/adr/0027-rune-shell.md", "ADR 0027: the shell moves to Rune"),
+    ("runa/README.md", "Runa Tuna: what it is and how to run and check it"),
+    ("docs/adr/0006-gtk4-libadwaita-shell.md", "ADR 0006: the older GTK 4 shell (deprecated)"),
     ("docs/adr/0009-performance-regression-budgets.md", "ADR 0009: GNOME-relative performance budgets"),
     ("docs/nested-session.md", "Nested session and the shell crash journey"),
     ("docs/upgrade-recovery.md", "Upgrade, rollback and crash-recovery proof on the published image"),
@@ -1361,6 +1412,33 @@ def render_pair(pair, record_g, record_t):
 </article>"""
 
 
+def render_flipbook(ctx):
+    """The paired benchmark's overview frames, stepping together."""
+    if ctx["hero"]:
+        record = source_of(ctx["sources"], "marlin-performance")
+        provenance = (f"Screens captured after each overview toggle in the paired performance run "
+                      f"({run_label(record)}). {e(PERF_PAIR_NOTE)}")
+    else:
+        provenance = ("The current performance artifact is missing, so these are the committed "
+                      f"2026-10-04 paired frames (<a href=\"{BLOB}/docs/perf/2026-10-04-marlin-gnome51-fresh\">"
+                      "docs/perf/2026-10-04-marlin-gnome51-fresh</a>).")
+    sides = []
+    for side, label in (("gnome", "GNOME 51"), ("tuna", "Tuna Desktop, GTK shell")):
+        names = [f[side] for f in ctx["hero_files"]]
+        if not names:
+            sides.append(f'<figure class="flip-side"><div class="frame">{missing("no paired overview frames")}</div>'
+                         f'<figcaption>{label}</figcaption></figure>')
+            continue
+        sides.append(
+            f'<figure class="flip-side"><div class="frame"><img src="{e(names[0])}" width="960" height="600" '
+            f'loading="lazy" data-frames="{e(json.dumps(names))}" alt="{label}: the overview and desktop, frame 1 of '
+            f'{len(names)}"></div><figcaption>{label}</figcaption></figure>')
+    controls = ('<button type="button" class="flip-toggle" aria-pressed="false">Play</button>'
+                if len(ctx["hero_files"]) > 1 else "")
+    return (f'<div class="flipbook" aria-label="GNOME 51 and Tuna Desktop, side by side">{"".join(sides)}</div>'
+            f'<div class="flip-bar">{controls}<p class="provenance">{provenance}</p></div>')
+
+
 def render_side_by_side(ctx):
     sources = ctx["sources"]
     cards = "".join(render_pair(p, source_of(sources, p["gkey"]), source_of(sources, p["tkey"]))
@@ -1392,8 +1470,9 @@ def render_side_by_side(ctx):
     lead = ("Paired captures from the current CI runs, same machine, same image, same input. The score is the share of "
             "pixels more than 24 levels apart, as "
             f'<a href="{BLOB}/scripts/lib/tuna-parity-compare.py">tuna-parity-compare</a> measures it; '
-            "clock digits and the pointer count against Tuna.")
-    return section("side-by-side", "Side by side", lead, f'<div class="pairs">{cards}</div>{measured}{committed}')
+            f"clock digits and the pointer count against Tuna. {GTK_NOTE}")
+    return section("side-by-side", "Side by side", lead,
+                   f'{render_flipbook(ctx)}<div class="pairs">{cards}</div>{measured}{committed}')
 
 
 def render_motion(ctx):
@@ -1446,7 +1525,7 @@ def render_motion(ctx):
     lead = (f"Each window animation is sampled at fixed delays in GNOME Shell {e(str(gnome.get('gnome_shell', '51')))} "
             f"({e(shell)}) and in Tuna Desktop, and every sample is compared: geometry, opacity, dimming and progress. "
             f'Run: {run_label(record)}. Proof: <a href="{BLOB}/scripts/tuna-motion-pairing-proof">tuna-motion-pairing-proof</a>, '
-            f'GNOME driver <a href="{BLOB}/tests/gnome-reference/motion.js">motion.js</a>.')
+            f'GNOME driver <a href="{BLOB}/tests/gnome-reference/motion.js">motion.js</a>. {GTK_NOTE}')
     failures = (f'<p class="bad">{len(motion["failures"])} recorded failures.</p>' if motion["failures"] else "")
     within = sum(1 for f in motion["families"] if f["within"])
     table = (f'<details class="families"><summary>Every family: {within} of {len(motion["families"])} within tolerance, '
@@ -1502,7 +1581,9 @@ def render_benchmarks(ctx):
     lead = (f"GNOME Shell and Tuna Desktop sessions booted from the same TunaOS Marlin image "
             f"({e(meta.get('gnome_version', 'GNOME Shell 51'))}; {e(meta.get('tuna_version', 'tuna-desktop'))}), "
             f"{e(meta.get('vm', 'the same VM profile'))}, the same scripted workload, three pairs. "
-            f"Run: {run_label(record)}. Method: <a href=\"{BLOB}/docs/perf/README.md\">docs/perf/README.md</a>.")
+            f"Run: {run_label(record)}. Method: <a href=\"{BLOB}/docs/perf/README.md\">docs/perf/README.md</a>. "
+            f"These figures are the GTK shell's; Runa's cost against it is under "
+            '<a href="#runa">Runa against the GTK shell</a>.')
     quote = ('<blockquote class="pull"><p>“Match GNOME\'s functionality, outperform its performance.”</p>'
              f"<footer>Project direction, 2026-10-08, {gh(503)}</footer></blockquote>")
     body = (quote + f'<p class="legend"><span class="key gnome"></span> GNOME 51 <span class="key tuna"></span> Tuna Desktop</p>'
@@ -1582,22 +1663,21 @@ def render_verified(ctx):
 
 def render_page(ctx):
     nav = "".join(f'<a href="#{i}">{t}</a>' for i, t in (
-        ("different", "What GNOME can't copy"), ("features", "Features"), ("side-by-side", "Side by side"),
-        ("motion", "Motion"), ("benchmarks", "Benchmarks"), ("runa", "Runa"), ("compare", "Compared"),
-        ("ledger", "Parity ledger"),
-        ("verified", "How it's verified"), ("sources", "Sources")))
+        ("rune", "Built with Rune"), ("features", "Features"), ("runa", "Runa vs GTK"), ("different", "Architecture"),
+        ("side-by-side", "Side by side"), ("motion", "Motion"), ("benchmarks", "Benchmarks"), ("compare", "Compared"),
+        ("ledger", "Ledger"), ("sources", "Sources")))
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tuna Desktop: a slop copy of GNOME 51, measured</title>
-<meta name="description" content="Tuna Desktop is a slop copy of GNOME 51 with a supervised, crash-isolated shell. Side-by-side screens, motion curves, architecture and benchmarks against GNOME Shell 51, from CI.">
+<title>Runa Tuna: a slop copy of GNOME 51, built with Rune</title>
+<meta name="description" content="Runa Tuna is Tuna Desktop's shell, built with Rune instead of GTK: a slop copy of GNOME 51 with a crash-isolated shell. Features, screens and benchmarks from CI.">
 <link rel="stylesheet" href="style.css">
 </head><body>
-<a class="skip" href="#different">Skip to the content</a>
+<a class="skip" href="#rune">Skip to the content</a>
 <nav class="top" aria-label="Sections"><div class="wrap"><a class="brand" href="#top">Tuna Desktop</a>{nav}
 <a class="gh" href="{REPO_URL}">GitHub</a></div></nav>
-<main>{render_hero(ctx)}{render_different(ctx)}{render_intro(ctx)}{render_features(ctx)}{render_side_by_side(ctx)}
-{render_motion(ctx)}{render_benchmarks(ctx)}{render_runa(ctx)}{render_compare(ctx)}{render_ledger(ctx)}{render_verified(ctx)}{render_sources(ctx)}</main>
+<main>{render_hero(ctx)}{render_rune(ctx)}{render_features(ctx)}{render_runa(ctx)}{render_different(ctx)}
+{render_intro(ctx)}{render_side_by_side(ctx)}{render_motion(ctx)}{render_benchmarks(ctx)}{render_compare(ctx)}{render_ledger(ctx)}{render_verified(ctx)}{render_sources(ctx)}</main>
 <footer><div class="wrap"><p>Tuna Desktop is an independent project, not affiliated with the GNOME Foundation.
 GNOME frames are captures of GNOME Shell 51 running unmodified. <a href="{REPO_URL}">Source</a></p></div></footer>
 <script src="site.js" defer></script>
@@ -1704,6 +1784,7 @@ def build(data, out, built=None):
     rows = ledger_rows(parity_ledger.load(ROOT / parity_ledger.DIRECTORY)[0])
     features = load_features()
     ctx = {
+        "runa_default": runa_is_default(),
         "features": features,
         "shots": feature_shots(data, features, out),
         "gpu": gpu_report(data),
