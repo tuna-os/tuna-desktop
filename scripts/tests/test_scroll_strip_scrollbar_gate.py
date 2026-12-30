@@ -25,6 +25,7 @@ def state(window, column, offset):
 
 # One per condition, in the gate's order: the drag, Escape, letting go, the
 # click on the track. Window 3 is the first column's, window 1 the third's.
+FIRST_WINDOW = 3  # the proof's $swipe_first
 PASSING = [state(3, 0, 1607.2), state(3, 0, 0), state(1, 2, 1600), state(3, 0, 0)]
 FAILING = [state(1, 2, 1607.2), state(1, 2, 0), state(3, 0, 1600), state(1, 2, 0)]
 
@@ -33,7 +34,8 @@ def conditions():
     text = PROOF.read_text()
     end = text.index("pass G-SCROLL-STRIP-SCROLLBAR")
     start = text.rindex("scrollbar_drag() {", 0, end)
-    return re.findall(r'^cstate "([^"]+)"', text[start:end], re.MULTILINE)
+    found = re.findall(r'^cstate "([^"]+)"', text[start:end], re.MULTILINE)
+    return [c.replace("$swipe_first", str(FIRST_WINDOW)) for c in found]
 
 
 def holds(condition, value):
