@@ -21,8 +21,8 @@ INSTRUCTIONS = (
     "take a screenshot to judge how something looks. After a journey call desktop_logs with "
     "problems=true. Call desktop_stop when done.")
 STR, NUM, INT, BOOL = ({"type": t} for t in ("string", "number", "integer", "boolean"))
-TARGET = {"type": "string", "description": "A ref from the last snapshot (e12, w3), [role:]name "
-          "(button:Settings), or a point (640,400)"}
+TARGET = {"type": "string", "description": "A ref from the last snapshot (e12, w3), an accessible ID "
+          "(id:system), [role:]name (button:Settings), or a point (640,400)"}
 APP = {"type": "string", "description": "Only look in applications whose name contains this"}
 
 

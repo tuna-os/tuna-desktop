@@ -676,6 +676,148 @@ measures the `marlin-vm` slice. Its before window already contains the split of
 sides of that change; measuring the `check` split needs a run with that time as
 `split`. The after window ends 2026-12-24T21:27:58Z.
 
+Measured 2026-12-29 for #2057, from `ci-evidence-measure` run 52623129036 (split
+2026-12-22T21:27:58Z, the #2311 merge; 7-day windows, not partial; 200 of 1508
+runs sampled before and 200 of 4511 after, for `push` 25 of 190 and 26 of 855,
+for `pull_request` 111 of 869 and 101 of 2238). Job durations are successful
+runs only, median / p90 min (n, the runs timed), then failed/decided executions.
+`none` means the sample has no such job:
+
+| Job | `push` before | `push` after | `pull_request` before | `pull_request` after |
+| --- | --- | --- | --- | --- |
+| `check` | 14.2 / 21.4 (9), 2/11 | 12.5 / 13.1 (11), 0/11 | 15.9 / 20.0 (91), 15/106 | 12.3 / 15.6 (98), 2/100 |
+| `check-scripts` | 7.0 / 13.9 (5), 0/5 | 9.4 / 11.5 (11), 0/11 | 7.1 / 8.2 (29), 1/30 | 8.8 / 12.8 (96), 4/100 |
+| `check-lint` | 3.6 / 5.5 (5), 0/5 | 3.6 / 3.9 (11), 0/11 | 3.4 / 8.3 (29), 0/29 | 3.6 / 5.8 (100), 0/100 |
+| `desktop-proofs` | 23.3 / 28.5 (4), 2/6 | 16.8 / 22.8 (2), 0/2 | 19.8 / 25.6 (66), 9/75 | 4.5 / 4.5 (1), 0/1 |
+| `clouddrive-mount` | none | 2.1 / 2.1 (1), 0/1 | none | none |
+| `grid-cancel-comparison` | none | 10.4 / 12.3 (2), 0/2 | 10.5 / 14.4 (9), 0/9 | 8.8 / 8.8 (1), 0/1 |
+| `marlin-vm` | 41.3 / 48.7 (4), 1/5 | 70.5 / 80.2 (2), 0/2 | 45.8 / 47.1 (27), 6/33 | n/a (0), 1/1 |
+| `marlin-vm-integration` | none | 38.5 / 38.5 (1), 1/2 | none | 25.9 / 25.9 (1), 0/1 |
+
+The whole workflow, before → after. Job-minutes come from the sample, and the
+report has them for the workflow only, not per job or lane:
+
+| Measure | `push` | `pull_request` |
+| --- | --- | --- |
+| Job-minutes per run (mean) | 94.7 → 59.9 (-36.8%) | 255.3 → 64.5 (-74.7%) |
+| Job-minutes per day (est.) | 2,571.0 → 7,314.9 (+184.5%) | 31,689.1 → 20,624.0 (-34.9%) |
+| Wall critical path, median / p90, min (n) | 41.3 / 70.2 (13) → 13.8 / 77.4 (11) | 56.3 / 100.7 (110) → 15.6 / 52.6 (101) |
+
+These parts of #2057 have landed:
+
+- The split of `check` into `check`, `check-scripts` and `check-lint`
+  ([ae1c7c17c](https://github.com/tuna-os/tuna-desktop/commit/ae1c7c17c)). It
+  merged before this report's split time, so the `check` before window mixes
+  both layouts.
+- The `desktop-proofs` job split: `grid-cancel-comparison` became its own job
+  again with [#2239](https://github.com/tuna-os/tuna-desktop/pull/2239), also
+  before the split time. `clouddrive-mount` is not part of a split: it is a new
+  job, added on 2026-12-25 with the FUSE mount, in the `desktop-proofs` lane.
+- The `marlin-vm-integration` leg
+  ([#2311](https://github.com/tuna-os/tuna-desktop/pull/2311)).
+
+Against the targets of #2057:
+
+- **Median lane wall time down at least 40%, over 3 or more runs.**
+  - `check`: **missed.** `check` is the slowest of its three jobs by median, and
+    fell 22.2% on pull requests (15.9 → 12.3 min, n 91 and 98) and 12.0% on
+    pushes (14.2 → 12.5 min, n 9 and 11). The mixed before window means this is
+    not a clean before and after of the split.
+  - `marlin-vm`: **missed** over all events, where it rose from 45.8 to
+    60.8 min (n 38 and 3); **too few runs to judge** by event. It has no
+    successful `pull_request` run after the split (1 of 1 failed), and its
+    `push` median rose from 41.3 to 70.5 min on only 2 runs after. The
+    integration leg is shorter than `marlin-vm` in these figures, so it does
+    not set the lane's wall time.
+  - `desktop-proofs`: **too few runs to judge.** 19.8 → 4.5 min on pull requests
+    is a single run after; 23.3 → 16.8 min on pushes is 2 runs. Over all events
+    it fell from 18.3 to 10.7 min (n 87 and 11), which mixes events that run
+    different work.
+  - `grid-cancel-comparison` and `clouddrive-mount`: **too few runs to judge**
+    (at most 2 successful runs per event after).
+- **Runner-minutes up at most 25%.** **Met for the workflow as a whole** per run
+  (both events fell) and per day over all events (42,388.5 → 48,749.3 est.,
+  +15.0%). `push` minutes per day rose 184.5%, with 4.5 times as many runs.
+  **Not measured per lane.**
+- **No gate or test dropped.** **Verified by step for `check` only.** At
+  ae1c7c17c, all 164 steps of the old `check` job, matched by name (by command
+  or action if unnamed), are in `check`, `check-scripts` or `check-lint`. In
+  today's `ci.yml` (4436a6c0d) the steps that no longer match were changed or
+  moved: the toolchain action is now `rustup toolchain install`, the two
+  `apt-get` steps use `scripts/ci-apt-get` and the Smithay `rustfmt` step and
+  test listing have new commands that still cover the old files and list, and
+  the Python tests that had their own steps are in "Run the slow script tests
+  side by side". The bodies of steps that kept their names were not compared.
+  The other lanes were not verified.
+- **Flake rate not worse.** **Cannot be judged:** failed/decided counts every
+  failure, not only flakes. `check` failed less (15/106 → 2/100 on pull
+  requests), `check-scripts` slightly more (1/30 → 4/100), and `marlin-vm`
+  failed 6 of 9 over all events after, against 15 of 53 before.
+
+The windows also span other CI changes, and lane selection changes which runs
+start a job, so none of these differences is attributed to sharding alone. The
+maintainer's decider accepts this result and ends #2057 here. The duration of
+the `marlin-vm` lifecycle leg is broken down below.
+
+### The `marlin-vm` lifecycle leg
+
+Measured 2026-12-30 for
+[#3725](https://github.com/tuna-os/tuna-desktop/issues/3725), from the Actions
+API's job and step times (`GET /repos/tuna-os/tuna-desktop/actions/runs/{run}/jobs`).
+The sample is 11 successful `marlin-vm` jobs on `main`, started 2026-12-26T11:54Z
+to 2026-12-28T01:19Z on GitHub-hosted `ubuntu-26.04`. A run can fail in another
+job while this one succeeds.
+
+| Run | Event | Job, min | Boot step, min |
+| --- | --- | --- | --- |
+| 51942162437 | `schedule` | 87.5 | 71.2 |
+| 51964054803 | `workflow_dispatch` | 69.6 | 60.6 |
+| 51977186797 | `push` | 72.0 | 60.3 |
+| 51982194428 | `workflow_dispatch` | 87.8 | 71.4 |
+| 51998220474 | `push` | 81.6 | 62.9 |
+| 52011199767 | `workflow_dispatch` | 86.3 | 70.9 |
+| 52019742370 | `push` | 79.9 | 63.2 |
+| 52063233578 | `push` | 83.5 | 63.5 |
+| 52084289077 | `push` | 87.6 | 68.5 |
+| 52103470749 | `schedule` | 78.3 | 62.0 |
+| 52196933751 | `push` | 87.1 | 64.5 |
+
+The median job took 83.5 min. Steps with a median of 0.7 min or more, where
+share is the median of the step's share of its own job:
+
+| Step | Median, min | Share | Jobs that ran it |
+| --- | --- | --- | --- |
+| Boot the disk, assert the Tuna Desktop hardware session, record the tour | 63.5 | 79.2% | 11 |
+| Build the Marlin Tuna Desktop image and the VM test layer | 8.6 | 10.7% | 11 |
+| Install the image to a raw disk with bootc | 3.1 | 3.9% | 11 |
+| Retain the exact final native product before deleting image storage | 2.0 | 2.4% | 6 |
+| Free disk for the image and the raw disk | 1.9 | 2.6% | 11 |
+| Overlay the reference GDM 51 on the final fixture image | 0.8 | 1.0% | 11 |
+| Retain the qualified native product data | 0.7 | 0.9% | 6 |
+
+For comparison, 6 successful jobs from before the split (push runs
+50418981485, 50524589734, 50566175889, 50582219077, 50607576756 and
+50684587895, 2026-12-19 and 2026-12-20) had a median of 45.9 min, with 25.5 min
+in the boot step. They also ran the app-integration and fresh-account boots
+(3.5 and 2.4 min), which have since left this job. So the rise is in the boot
+step itself, not in the image build or the runner setup.
+
+**No successful lifecycle job since.** The 21 `marlin-vm` jobs found that
+started after 2026-12-28T01:30Z all failed or were cancelled in the boot step
+(`push`, `schedule` and `workflow_dispatch` on `main`; not every run since then
+was read). Several ran 85 to 90 min against the 90-minute job timeout, and run
+52408529772 was cancelled at 90.2 min.
+
+**Decision: nothing moves yet.** Only the boot step is large enough to be worth
+splitting. It is one `tuna-vm-lane` command that boots five times and records the
+tour, and the API does not time the parts. The lane now writes each boot's and
+the tour's wall time to `boot-times.json` in `vm-lane-artifacts`, and logs each
+boot's time. The tour's time is part of the fifth boot's. Which boot to move is
+a follow-up that reads those files. A second job would repeat the image setup
+(free disk, build, overlay and install: about 14 min by the medians above, 17%
+of the job), and the step that seals the screenshots and video would still need
+the result of all five boots.
+
 [#2055](https://github.com/tuna-os/tuna-desktop/issues/2055), the VM jobs'
 wait for the check jobs, is measured by dispatching the workflow with `split`
 set to that change's merge time and `post=false`.

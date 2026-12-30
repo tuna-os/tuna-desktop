@@ -12,7 +12,8 @@ user's own desktop. Full guide: `docs/agent-testing.md`.
    A rebuilt binary needs `stop` and `start`.
 2. `scripts/tuna-agent snapshot` (add `--app NAME` to shorten it) lists every
    visible control with a `[ref=eN]`.
-3. Act: `click e12`, `click button:System`, `fill "search box:Search" text`,
+3. Act: `click e12`, `click id:system` (an ID from `[id=…]`; prefer it in tests, as
+   labels get translated), `click button:System`, `fill "search box:Search" text`,
    `key super`, `open gnome-calculator`, `run gsettings set …`.
 4. Snapshot again; refs go stale when the UI changes. Take a `screenshot` and
    look at it when appearance matters: a snapshot does not show clipping,

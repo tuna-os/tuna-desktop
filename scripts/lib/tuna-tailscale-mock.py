@@ -23,6 +23,10 @@ lists its files as [{"Name", "Size"}], GET /localapi/v0/files/<name>
 sends one (chunked, as tailscaled streams it) and DELETE removes it.
 Names arrive percent-encoded.
 
+GET /localapi/v0/watch-ipn-bus stays open, as tailscaled's IPN bus, and
+sends a notification line each time the state above changes. A mask with a
+bit tailscaled 1.104 dropped (1<<3, 1<<8) is answered 400.
+
 Usage: tuna-tailscale-mock.py SOCKET DIR
 """
 
@@ -53,7 +57,37 @@ def write_shares(value):
         json.dump(value or None, f)
 
 
+def state():
+    """What the bus watches: each state file, and the inbox's listing."""
+    seen = []
+    for name in ("status.json", "prefs.json", "profiles.json", "profile", "shares.json", "inbox"):
+        try:
+            stat = os.stat(os.path.join(DIR, name))
+        except FileNotFoundError:
+            continue
+        seen.append((name, stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    return seen
+
+
 class Handler(socketserver.StreamRequestHandler):
+    def watch(self):
+        seen = state()
+        line = b'{"Version": "mock"}\n'
+        try:
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            while True:
+                if line:
+                    self.wfile.write(f"{len(line):x}\r\n".encode("latin-1") + line + b"\r\n")
+                    self.wfile.flush()
+                time.sleep(0.25)
+                now = state()
+                line = b'{"Prefs": {}, "FilesWaiting": {}}\n' if now != seen else b""
+                seen = now
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
     def handle(self):
         line = self.rfile.readline().decode("latin-1")
         parts = line.split()
@@ -71,6 +105,15 @@ class Handler(socketserver.StreamRequestHandler):
         body = self.rfile.read(length) if length else b""
         with open(os.path.join(DIR, "requests.log"), "a", encoding="utf-8") as f:
             f.write(f"{time.monotonic():.1f} {method} {path}\n")
+        route, _, query = path.partition("?")
+        if method == "GET" and route == "/localapi/v0/watch-ipn-bus":
+            mask = int(urllib.parse.parse_qs(query).get("mask", ["0"])[0])
+            # As tailscaled 1.104 and later: these bits are no longer taken.
+            if mask & (1 << 8 | 1 << 3):
+                self.reply(400, b"unsupported IPN bus subscription bit")
+                return
+            self.watch()
+            return
         status, reply = 404, ""
         if method == "GET" and path == "/localapi/v0/status":
             status, reply = 200, read("status.json")
@@ -137,7 +180,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.reply(status, reply.encode("utf-8"))
 
     def reply(self, status, data):
-        reasons = {200: "OK", 201: "Created", 204: "No Content"}
+        reasons = {200: "OK", 201: "Created", 204: "No Content", 400: "Bad Request"}
         reason = reasons.get(status, "Not Found")
         self.wfile.write(
             f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
