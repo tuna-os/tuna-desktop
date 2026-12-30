@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,11 +14,13 @@ use gio::prelude::*;
 use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{
     CloseDialogResponse, CommandStatus, DwellClick, MAX_WINDOW_ICON_GEOMETRIES,
-    OVERVIEW_STATE_SCALE, PadOsdTarget, WORKSPACE_PROGRESS_SCALE, WindowAction, WindowIconGeometry,
+    OVERVIEW_STATE_SCALE, OutputInfo, PadOsdTarget, WORKSPACE_PROGRESS_SCALE, WindowAction,
+    WindowIconGeometry,
 };
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
-    CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
+    BackgroundMenuRequest, CloseDialogRequest, ControlClient, ControlError, Handled,
+    WindowMenuRequest,
 };
 use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::model::ShellModel;
@@ -29,9 +32,10 @@ use crate::auth::{Auth, Timers};
 use crate::battery;
 use crate::battery_gauge_rules::Look;
 use crate::blur::Blur;
-use crate::capture::{self, Shot, Taken};
+use crate::capture::{self, CopyShot, Shot, Sources as ShotSources, Taken};
 use crate::clipboard::{self, Clipboard};
 use crate::clock::{self, ClockSettings};
+use crate::color_picker::{self, ColorPicker};
 use crate::commands;
 use crate::compass::{self, Windows};
 use crate::dates::Dates;
@@ -71,6 +75,8 @@ use crate::run_completion::{command_completion, completion_dirs, completion_pref
 #[cfg(not(test))]
 use crate::screen_time;
 use crate::screensaver;
+use crate::screenshot_request::{self, Requests};
+use crate::screenshot_ui::ScreenshotUi;
 use crate::sensors::Sensors;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
@@ -89,13 +95,15 @@ use crate::switcher::{Follow, Switcher};
 use crate::thunderbolt::{self, Notice, Show, Thunderbolt};
 use crate::tiles::{self, Tiles};
 use crate::tray::{Tray, TrayItem};
+use crate::webcam_bubble::{self, SessionWebcam};
 use crate::welcome::Greeter;
 use crate::welcome_offers::Offer;
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{
     attention, bus_names, captive_portal, default_agent, dialogs, end_session, gradia, keybindings,
-    launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder, strip, tray_switch,
+    launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder, screencast_sources, strip,
+    tray_switch, webcam_camera,
 };
 use tuna_read_aloud::reading::State;
 
@@ -221,6 +229,9 @@ struct Core {
     extras: Option<Rc<Extras>>,
     /// The pictures for the screenshot tool are being taken.
     freezing: bool,
+    /// The apps that wait for a picture of the user's choice, and one for a colour.
+    asked: Rc<Requests>,
+    picking: Option<color_picker::Done>,
     light: Option<Rc<Light>>,
     sensors: Option<Rc<Sensors>>,
     monitors: Option<Rc<Monitors>>,
@@ -228,6 +239,8 @@ struct Core {
     devices: Option<Rc<Devices>>,
     sharing: Sharing,
     recording: Option<Rc<Recording>>,
+    pending_webcam: Option<SessionWebcam>,
+    webcam_id: u32,
     thunderbolt: Option<Rc<Thunderbolt>>,
     pads: Pads,
     pad_calls: Option<Rc<pad_osd_dbus::Service>>,
@@ -348,6 +361,10 @@ fn run(
         }
     }
 
+    // Keys that an extension Tuna replaces cleared and never put back: once, and before they are
+    // grabbed.
+    crate::extension_restore::run_at_session_start();
+
     let mut center = NotificationCenter::load_system();
     center.set_policy(Arc::new(GioPolicyStore::new()));
     // An app may have been switched off since.
@@ -433,6 +450,8 @@ fn run(
         services: None,
         extras: None,
         freezing: false,
+        asked: Rc::default(),
+        picking: None,
         light: None,
         sensors: None,
         monitors: None,
@@ -440,6 +459,8 @@ fn run(
         devices: None,
         sharing: Sharing::default(),
         recording: None,
+        pending_webcam: None,
+        webcam_id: 0,
         thunderbolt: None,
         pads: Pads::default(),
         pad_calls: None,
@@ -512,6 +533,7 @@ fn run(
     start_share_prompt(&core);
     start_own_notices(&core);
     start_recording(&core);
+    serve_requests(&core);
     start_thunderbolt(&core);
     start_pads(&core);
     let marked = core.clone();
@@ -981,6 +1003,8 @@ fn refresh(core: &Shared) {
         }
         c.session.recording = recording.seconds();
     }
+    let live = c.recording.as_ref().is_some_and(|r| r.live());
+    follow_webcam(&mut c.session, &mut c.pending_webcam, live);
     if let (Some(screensaver), Some(control)) = (&c.screensaver, &c.control) {
         let locked = (!control.needs_snapshot()).then(|| control.locked());
         screensaver.sync(locked, control.lock_screen_shown());
@@ -1057,6 +1081,10 @@ fn refresh(core: &Shared) {
     }
     if c.session.locked {
         c.session.shot.open = None;
+        c.asked.take().finish(None);
+        if let Some(done) = c.picking.take() {
+            done(None);
+        }
     }
     if c.session.locked {
         let gone = c.pads.close();
@@ -1818,7 +1846,11 @@ fn start_recording(core: &Shared) {
             glib::idle_add_local_once(move || refresh(&core));
         }
     };
-    let recording = Recording::new(Rc::new(notify), changed);
+    let finished = {
+        let core = core.clone();
+        move |path: PathBuf| copy_recording(&core, path)
+    };
+    let recording = Recording::new(Rc::new(notify), changed, finished);
     recording.serve();
     core.borrow_mut().recording = Some(Rc::new(recording));
 }
@@ -2214,6 +2246,7 @@ fn watch_control(core: &Shared) {
                 p.sync_compass_windows();
             }
             if now != Some(generation) {
+                source.borrow_mut().session.resizing = None;
                 share(&source, |s, at| s.connected(now.unwrap_or(0), at));
                 authenticate(&source, Auth::reconnected);
                 watch_control(&source);
@@ -2409,6 +2442,14 @@ fn handle(core: &Shared, message: Handled) {
         Handled::WindowMenu(request) => {
             core.borrow_mut().session.window_menu = Some(window_menu(&request));
         }
+        Handled::BackgroundMenu(request) => {
+            let c = &mut *core.borrow_mut();
+            if locked(c) == Some(false) {
+                let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
+                c.session.window_menu = Some(wallpaper_menu(&request, outputs));
+            }
+        }
+        Handled::ResizePopup(popup) => core.borrow_mut().session.resizing = popup,
         Handled::MonitorSwitch {
             can_switch,
             has_builtin,
@@ -2571,7 +2612,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         return complete(core, line);
     }
     if let Cmd::OpenScreenshot = cmd {
-        return open_screenshot(core, false);
+        return open_screenshot(core, Opens::Tool);
     }
     if let Cmd::ScreenshotFromOverview = cmd {
         return screenshot_after_overview(core);
@@ -2584,7 +2625,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         let recording = core.borrow().recording.clone();
         return match recording.filter(|r| r.seconds().is_some()) {
             Some(recording) => recording.stop(),
-            None if cmd == Cmd::OpenRecording => open_screenshot(core, true),
+            None if cmd == Cmd::OpenRecording => open_screenshot(core, Opens::Recording),
             None => {}
         };
     }
@@ -2898,6 +2939,11 @@ fn execute(core: &Shared, cmd: Cmd) {
                 Some((window, action)) => control.window_action(window, action).map(drop),
                 None => Ok(()),
             }
+        }
+        (Cmd::WallpaperSettings(panel), _) => {
+            c.session.window_menu = None;
+            commands::settings_panel(panel);
+            Ok(())
         }
         (Cmd::Screenshot(window), Some(control)) => {
             c.session.window_menu = None;
@@ -3261,14 +3307,37 @@ fn confirm_displays(core: &Shared, seconds: u32) {
     c.display_timer = Some(glib::timeout_add_local(Duration::from_secs(1), tick));
 }
 
-/// GNOME's rows for this window.
-fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
-    let row = |label, cmd| WindowRow {
+fn window_row(label: &'static str, cmd: Cmd) -> WindowRow {
+    WindowRow {
         label,
         enabled: true,
         checked: false,
+        icon: None,
         cmd,
-    };
+    }
+}
+
+/// GNOME's menu of the wallpaper.
+fn wallpaper_menu(r: &BackgroundMenuRequest, outputs: &[OutputInfo]) -> WindowMenu {
+    let row = |label, panel| Some(window_row(label, Cmd::WallpaperSettings(panel)));
+    let on = outputs
+        .iter()
+        .find(|o| Some(&o.name) == r.connector.as_ref());
+    WindowMenu {
+        at: (r.x as f32, r.y as f32),
+        monitor: on.map(|o| (o.name.clone(), (o.width as f32, o.height as f32))),
+        rows: vec![
+            row(trs("Change Background…"), "background"),
+            None,
+            row(trs("Display Settings"), "display"),
+            row(trs("Settings"), ""),
+        ],
+    }
+}
+
+/// GNOME's rows for this window.
+fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
+    let row = window_row;
     let does = |label, action| row(label, Cmd::CloseWindowMenu(Some((r.window, action))));
     let size = if r.maximized {
         trs("Restore")
@@ -3276,10 +3345,13 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
         trs("Maximize")
     };
     let mut rows = vec![
-        row(
-            ptrs("window-menu", "Take Screenshot"),
-            Cmd::Screenshot(Some(r.window)),
-        ),
+        WindowRow {
+            enabled: r.capture_excluded != Some(true),
+            ..row(
+                ptrs("window-menu", "Take Screenshot"),
+                Cmd::Screenshot(Some(r.window)),
+            )
+        },
         does(trs("Hide"), WindowAction::Minimize),
         does(size, WindowAction::ToggleMaximize),
         does(trs("Move"), WindowAction::Move),
@@ -3304,6 +3376,20 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
             ..does("Float Above Mosaic", WindowAction::ToggleMosaicFloat)
         });
     }
+    if let Some(floated) = r.strip_floated {
+        let label = if floated { "Tile" } else { "Float" };
+        rows.push(does(label, WindowAction::ToggleStripFloat));
+    }
+    if let Some(excluded) = r.capture_excluded {
+        rows.push(WindowRow {
+            checked: excluded,
+            icon: excluded.then_some("view-conceal-symbolic"),
+            ..does(
+                "Hide from Screen Sharing",
+                WindowAction::ToggleCaptureExclusion,
+            )
+        });
+    }
     // A window on every workspace has nowhere to go.
     if r.workspace_left && !r.sticky {
         let left = WindowAction::MoveToWorkspaceLeft;
@@ -3318,6 +3404,7 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
     rows.extend([None, Some(close)]);
     WindowMenu {
         at: (r.x as f32, r.y as f32),
+        monitor: None,
         rows,
     }
 }
@@ -3878,12 +3965,66 @@ fn screenshot_after_overview(core: &Shared) {
         }
         let fade = Duration::from_secs_f32(adw::shell::time(adw::shell::FADE));
         let core = core.clone();
-        glib::timeout_add_local_once(fade, move || open_screenshot(&core, false));
+        glib::timeout_add_local_once(fade, move || open_screenshot(&core, Opens::Tool));
         glib::ControlFlow::Break
     });
 }
 
-fn open_screenshot(core: &Shared, record: bool) {
+/// What the screenshot tool is opened for.
+#[derive(Clone, Copy, PartialEq)]
+enum Opens {
+    Tool,
+    Recording,
+    /// An app asked for a picture, so it doesn't record.
+    Picture,
+    Color,
+}
+
+/// Lets apps ask for a picture or a colour of the user's choice. The compositor has checked who asks,
+/// and the user's own click is the consent.
+fn serve_requests(core: &Shared) {
+    let own = core.clone();
+    let picture = ScreenshotUi(Box::new(move |done| {
+        let (asked, open) = {
+            let c = own.borrow();
+            let picks = c.picking.is_some();
+            (c.asked.clone(), !picks && !c.session.locked)
+        };
+        if !open {
+            return done(None);
+        }
+        // One that is open already answers this too, as in GNOME.
+        asked.add(done);
+        open_screenshot(&own, Opens::Picture);
+    }));
+    let own = core.clone();
+    let color = ColorPicker(Box::new(move |done| {
+        {
+            let c = &mut *own.borrow_mut();
+            let taken = c.freezing || c.session.shot.open.is_some() || c.picking.is_some();
+            if taken || c.session.locked || c.session_bus.is_none() {
+                return done(None);
+            }
+            c.picking = Some(done);
+        }
+        open_screenshot(&own, Opens::Color);
+    }));
+    screenshot_request::serve(&Rc::new(picture), &Rc::new(color));
+}
+
+/// Tells the apps that still wait that there is nothing.
+fn end_requests(core: &Shared) {
+    let (asked, picking) = {
+        let c = &mut *core.borrow_mut();
+        (c.asked.take(), c.picking.take())
+    };
+    asked.finish(None);
+    if let Some(done) = picking {
+        done(None);
+    }
+}
+
+fn open_screenshot(core: &Shared, opens: Opens) {
     let bus = {
         let c = &mut *core.borrow_mut();
         // The compositor refuses too.
@@ -3891,6 +4032,7 @@ fn open_screenshot(core: &Shared, record: bool) {
             return;
         }
         let Some(bus) = c.session_bus.clone() else {
+            c.asked.take().finish(None);
             return;
         };
         c.freezing = true;
@@ -3898,67 +4040,254 @@ fn open_screenshot(core: &Shared, record: bool) {
     };
     let core = core.clone();
     glib::spawn_future_local(async move {
-        let frozen = capture::freeze(bus).await;
-        {
-            let c = &mut *core.borrow_mut();
-            c.freezing = false;
-            let shot = &mut c.session.shot;
-            shot.records = screencast_recorder::supported();
-            shot.record = record && shot.records;
-            c.session.shot.open = frozen.filter(|_| !c.session.locked).map(Same::new);
-        }
-        refresh(&core);
+        let list = gio::spawn_blocking(discover_sources);
+        let open = |frozen: Option<capture::Frozen>| {
+            {
+                let c = &mut *core.borrow_mut();
+                c.freezing = false;
+                let shot = &mut c.session.shot;
+                shot.records = matches!(opens, Opens::Tool | Opens::Recording)
+                    && screencast_recorder::supported();
+                shot.record = opens == Opens::Recording && shot.records;
+                shot.pick = (opens == Opens::Color).then(color_picker::pointer_size);
+                shot.sources = ShotSources {
+                    camera: shot_setting(screencast_sources::CAMERA_KEY),
+                    microphone: shot_setting(screencast_sources::MICROPHONE_KEY),
+                    ..Default::default()
+                };
+                // A lock ends what was asked for before it.
+                let ended = opens == Opens::Color && c.picking.is_none();
+                let locked = c.session.locked;
+                c.session.shot.open = frozen.filter(|_| !locked && !ended).map(Same::new);
+            }
+            if core.borrow().session.shot.open.is_none() {
+                end_requests(&core);
+            }
+            refresh(&core);
+        };
+        let listed = |found: Result<ShotSources, _>| {
+            let Ok(found) = found else {
+                return;
+            };
+            {
+                let sources = &mut core.borrow_mut().session.shot.sources;
+                sources.cameras = found.cameras;
+                sources.microphones = found.microphones;
+                sources.listed = true;
+            }
+            refresh(&core);
+        };
+        open_then_list(capture::freeze(bus), list, open, listed).await;
     });
 }
 
 fn screenshot(core: &Shared, shot: Shot) {
-    let (open, locked) = {
-        let c = &mut *core.borrow_mut();
-        if let Shot::Pointer(x, y) = shot {
-            if let Some(control) = &mut c.control {
-                let _ = control.move_screenshot_pointer(x, y);
+    match &shot {
+        Shot::Pointer(x, y) => {
+            if let Some(control) = &mut core.borrow_mut().control {
+                let _ = control.move_screenshot_pointer(*x, *y);
             }
             return;
         }
+        Shot::Camera(device) => {
+            save_shot_setting(screencast_sources::CAMERA_KEY, device);
+            core.borrow_mut().session.shot.sources.camera = device.clone();
+            return refresh(core);
+        }
+        Shot::Microphone(device) => {
+            save_shot_setting(screencast_sources::MICROPHONE_KEY, device);
+            core.borrow_mut().session.shot.sources.microphone = device.clone();
+            return refresh(core);
+        }
+        // Whatever is open by now is not what was copied: a recording finishes when it will.
+        Shot::Copied => {
+            copied(&mut core.borrow_mut().session);
+            return refresh(core);
+        }
+        _ => {}
+    }
+    let (open, locked) = {
+        let c = &mut *core.borrow_mut();
         c.session.shot.busy = false;
         (c.session.shot.open.take(), c.session.locked)
     };
+    if let Shot::Color(color) = shot {
+        let picking = core.borrow_mut().picking.take();
+        if let Some(done) = picking.filter(|_| !locked) {
+            done(Some(color));
+        }
+        return refresh(core);
+    }
     if let Some(frozen) = open
         && !locked
-        && !matches!(shot, Shot::Close | Shot::Copied)
+        && shot != Shot::Close
     {
-        if let Shot::Record(area, pointer, microphone) = shot {
+        if let Shot::Record(area, pointer, microphone, webcam) = shot {
+            end_requests(core);
+            let monitor = monitor_of(&frozen, area);
             refresh(core);
-            return record(core, area, pointer, microphone);
+            return record(core, area, pointer, microphone, webcam, monitor);
         }
         hold(core);
+        let waiting = core.borrow().asked.take();
         let core = core.clone();
         glib::spawn_future_local(async move {
-            taken(&core, capture::take(frozen, shot).await);
+            let shot = capture::take(frozen, shot).await;
+            let file = shot.as_ref().and_then(|t| t.file.clone());
+            taken(&core, shot);
+            waiting.finish(file);
         });
+    } else if shot == Shot::Close {
+        end_requests(core);
     }
     refresh(core);
 }
 
+/// What `Shot::Copied` changes.
+fn copied(session: &mut Session) {
+    session.shot.busy = false;
+}
+
+/// Opens the tool as soon as the screen is frozen. The recording's sources follow when they are
+/// listed: screenshots must not wait for the audio server.
+async fn open_then_list<F, L>(
+    freeze: impl Future<Output = F>,
+    list: impl Future<Output = L>,
+    open: impl FnOnce(F),
+    listed: impl FnOnce(L),
+) {
+    open(freeze.await);
+    listed(list.await);
+}
+
+/// The cameras and microphones plugged in.
+fn discover_sources() -> ShotSources {
+    let cameras = webcam_camera::cameras()
+        .into_iter()
+        .map(|(_, name)| (name.clone(), name))
+        .collect();
+    ShotSources {
+        cameras,
+        microphones: screencast_sources::list_microphones(),
+        ..Default::default()
+    }
+}
+
+fn monitor_of(frozen: &capture::Frozen, area: Area) -> (Option<String>, (i32, i32), (i32, i32)) {
+    let found = frozen.screens.iter().find(|(o, _)| {
+        let r = o.rect;
+        let (x, y) = (r.x as i32, r.y as i32);
+        (x..x + r.w as i32).contains(&area.0) && (y..y + r.h as i32).contains(&area.1)
+    });
+    found.map_or((None, (0, 0), (area.2, area.3)), |(o, _)| {
+        (
+            Some(o.name.clone()),
+            (o.rect.x as i32, o.rect.y as i32),
+            (o.rect.w as i32, o.rect.h as i32),
+        )
+    })
+}
+
 /// Records a part of the desktop, unless the session is locked first.
-fn record(core: &Shared, area: Area, pointer: bool, microphone: bool) {
-    let recording = core.borrow().recording.clone();
-    if let Some(recording) = recording {
-        recording.set_microphone(microphone.then(chosen_microphone));
+fn record(
+    core: &Shared,
+    area: Area,
+    pointer: bool,
+    microphone: bool,
+    webcam: bool,
+    monitor: (Option<String>, (i32, i32), (i32, i32)),
+) {
+    let (recording, mic) = {
+        let c = core.borrow();
+        (
+            c.recording.clone(),
+            microphone.then(|| chosen_microphone(&c.session.shot.sources)),
+        )
+    };
+    let saves = crate::lockdown::read().entry_visibility().save_to_disk;
+    let webcam_session =
+        if webcam && saves && screencast_recorder::supported() && !webcam_bubble::camera_disabled()
+        {
+            let wanted = shot_setting(screencast_sources::CAMERA_KEY);
+            let cameras = webcam_camera::cameras();
+            webcam_camera::device(&cameras, &wanted).map(|device| {
+                let mut c = core.borrow_mut();
+                c.webcam_id = c.webcam_id.wrapping_add(1).max(1);
+                SessionWebcam {
+                    id: c.webcam_id,
+                    device,
+                    area,
+                    monitor_name: monitor.0,
+                    monitor_origin: monitor.1,
+                    monitor_size: monitor.2,
+                }
+            })
+        } else {
+            None
+        };
+    if let Some(recording) = recording.filter(|r| !r.in_progress()) {
+        core.borrow_mut().pending_webcam = webcam_session;
+        recording.set_microphone(mic);
         let core = core.clone();
         recording.begin(area, pointer, move || locked(&core.borrow()) == Some(false));
     }
 }
 
-/// The source GNOME Settings' Screenshot page or the GTK shell's tool chose, empty for the default.
-fn chosen_microphone() -> String {
-    settings("org.tuna.shell.screenshot")
-        .filter(|s| {
-            s.settings_schema()
-                .is_some_and(|schema| schema.has_key("microphone-device"))
+/// Shows the pending webcam bubble once its recording has its button, and drops it when the
+/// recording is over or the session locks.
+fn follow_webcam(session: &mut Session, pending: &mut Option<SessionWebcam>, live: bool) {
+    if session.locked || !live {
+        *pending = None;
+    }
+    session.webcam = pending.clone().filter(|_| session.recording.is_some());
+}
+
+/// Puts `path` onto `session.shot.copy` when the file is non-empty and the session is unlocked.
+fn prepare_recording_copy(session: &mut Session, path: PathBuf) -> bool {
+    if session.locked || !std::fs::metadata(&path).is_ok_and(|file| file.len() > 0) {
+        return false;
+    }
+    let copy = &mut session.shot.copy;
+    *copy = (copy.0.wrapping_add(1), Some(CopyShot::File(path)));
+    true
+}
+
+/// Put a finished recording on the clipboard as a file, if it wrote anything and we are unlocked.
+fn copy_recording(core: &Shared, path: PathBuf) {
+    if !prepare_recording_copy(&mut core.borrow_mut().session, path) {
+        return;
+    }
+    hold(core);
+    refresh(core);
+}
+
+fn shot_settings() -> Option<gio::Settings> {
+    settings(screencast_sources::SCHEMA).filter(|s| {
+        s.settings_schema().is_some_and(|schema| {
+            schema.has_key(screencast_sources::CAMERA_KEY)
+                && schema.has_key(screencast_sources::MICROPHONE_KEY)
         })
-        .map(|s| s.string("microphone-device").into())
+    })
+}
+
+fn shot_setting(key: &str) -> String {
+    shot_settings()
+        .map(|s| s.string(key).into())
         .unwrap_or_default()
+}
+
+fn save_shot_setting(key: &str, value: &str) {
+    if let Some(s) = shot_settings() {
+        report(s.set_string(key, value));
+    }
+}
+
+/// The source GNOME Settings' Screenshot page or the tool chose, empty when the default applies.
+fn chosen_microphone(sources: &ShotSources) -> String {
+    let saved = shot_setting(screencast_sources::MICROPHONE_KEY);
+    ShotSources::chosen(&sources.microphone_choices(), &saved)
+        .0
+        .to_owned()
 }
 
 /// Keeps the keyboard for the clipboard, but not for long.
@@ -3996,7 +4325,10 @@ fn taken(core: &Shared, taken: Option<Taken>) {
         if let Some(image) = image {
             c.session.shot.busy = true;
             let copy = &mut c.session.shot.copy;
-            *copy = (copy.0.wrapping_add(1), Some(Same::new(image)));
+            *copy = (
+                copy.0.wrapping_add(1),
+                Some(CopyShot::Image(Same::new(image))),
+            );
         }
         gradia::post_saved(
             &c.own,
@@ -4315,6 +4647,76 @@ mod tests {
 
     use super::*;
 
+    fn labels(menu: &WindowMenu) -> Vec<&str> {
+        let label = |row: &Option<WindowRow>| row.as_ref().map_or("", |r| r.label);
+        menu.rows.iter().map(label).collect()
+    }
+
+    #[test]
+    fn the_wallpaper_has_gnomes_menu_on_its_monitor() {
+        let output = |name: &str, width, primary| OutputInfo {
+            name: name.into(),
+            width,
+            height: 800,
+            primary,
+        };
+        let outputs = [output("A", 1280, true), output("B", 1920, false)];
+        let at = |connector: Option<&str>| {
+            let request = BackgroundMenuRequest {
+                connector: connector.map(Into::into),
+                x: 300,
+                y: 200,
+            };
+            wallpaper_menu(&request, &outputs)
+        };
+        let menu = at(Some("B"));
+        let rows = ["Change Background…", "", "Display Settings", "Settings"];
+        assert_eq!(labels(&menu), rows);
+        assert_eq!(menu.at, (300.0, 200.0));
+        assert_eq!(menu.monitor, Some(("B".into(), (1920.0, 800.0))));
+        assert_eq!(at(None).monitor, None);
+        let does = menu.rows.iter().flatten().map(|r| r.cmd.clone());
+        let panels = ["background", "display", ""].map(Cmd::WallpaperSettings);
+        assert_eq!(does.collect::<Vec<_>>(), panels);
+    }
+
+    #[test]
+    fn a_window_can_float_over_the_strip_and_hide_from_screen_sharing() {
+        let menu = |strip_floated, capture_excluded| {
+            window_menu(&WindowMenuRequest {
+                window: 1,
+                x: 0,
+                y: 0,
+                maximized: false,
+                above: false,
+                sticky: false,
+                workspace_left: false,
+                workspace_right: false,
+                mosaic_floated: None,
+                mosaic_can_toggle: false,
+                capture_excluded,
+                strip_floated,
+            })
+        };
+        let plain = menu(None, None);
+        for own in ["Float", "Tile", "Hide from Screen Sharing"] {
+            assert!(!labels(&plain).contains(&own));
+        }
+        assert!(labels(&menu(Some(false), None)).contains(&"Float"));
+        assert!(labels(&menu(Some(true), None)).contains(&"Tile"));
+        for excluded in [false, true] {
+            let menu = menu(None, Some(excluded));
+            let rows: Vec<_> = menu.rows.iter().flatten().collect();
+            // Nobody takes a picture of a window that is left out of them.
+            assert_eq!(rows[0].enabled, !excluded);
+            let hide = rows
+                .iter()
+                .find(|r| r.label == "Hide from Screen Sharing")
+                .unwrap();
+            assert_eq!((hide.checked, hide.icon.is_some()), (excluded, excluded));
+        }
+    }
+
     /// Files has window 3 on another workspace, used last, and window 5 on this one.
     #[test]
     fn an_app_shows_a_window_on_this_workspace_first() {
@@ -4385,5 +4787,99 @@ mod tests {
                 unlock
             ]
         );
+    }
+
+    #[test]
+    fn a_refresh_before_the_recording_starts_keeps_the_webcam_bubble() {
+        let _one = crate::test_dispatch_guard();
+        let context = glib::MainContext::default();
+        // `begin` sets a timer there; other tests may hold it for a moment.
+        let _held = loop {
+            match context.acquire() {
+                Ok(held) => break held,
+                Err(_) => std::thread::yield_now(),
+            }
+        };
+        let recording = Recording::new(Rc::new(|_, _| {}), || {}, |_| {});
+        let mut session = Session::default();
+        let asked = SessionWebcam {
+            id: 1,
+            device: "/dev/video0".into(),
+            area: (0, 0, 1280, 800),
+            monitor_name: None,
+            monitor_origin: (0, 0),
+            monitor_size: (1280, 800),
+        };
+        let mut pending = Some(asked.clone());
+        recording.begin((0, 0, 1280, 800), false, || true);
+
+        // Anything may refresh while the tool is still going away.
+        session.recording = recording.seconds();
+        follow_webcam(&mut session, &mut pending, recording.live());
+        assert_eq!(pending.as_ref(), Some(&asked));
+        assert_eq!(session.webcam, None, "no bubble before the button");
+
+        session.recording = Some(0);
+        follow_webcam(&mut session, &mut pending, recording.live());
+        assert_eq!(session.webcam, Some(asked));
+
+        recording.stop();
+        session.recording = recording.seconds();
+        follow_webcam(&mut session, &mut pending, recording.live());
+        assert_eq!((session.webcam, pending), (None, None));
+    }
+
+    /// A recording can finish while the tool is open for something else.
+    #[test]
+    fn a_finished_copy_leaves_an_open_tool_open() {
+        let mut session = Session::default();
+        session.shot.busy = true;
+        session.shot.open = Some(Same::new(capture::Frozen {
+            screens: Vec::new(),
+            windows: Vec::new(),
+        }));
+        copied(&mut session);
+        assert!(session.shot.open.is_some());
+        assert!(!session.shot.busy);
+    }
+
+    /// A wedged audio server must not keep Print Screen from showing the tool.
+    #[test]
+    fn the_tool_opens_while_the_sources_are_still_being_listed() {
+        let context = glib::MainContext::new();
+        let opened = Rc::new(Cell::new(None));
+        let seen = opened.clone();
+        context.spawn_local(open_then_list(
+            std::future::ready(7),
+            std::future::pending::<()>(),
+            move |frozen| seen.set(Some(frozen)),
+            |()| {},
+        ));
+        while context.iteration(false) {}
+        assert_eq!(opened.get(), Some(7));
+    }
+
+    #[test]
+    fn recording_copy_requires_non_empty_file_and_unlocked_session() {
+        let mut session = Session::default();
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.webm");
+        assert!(!prepare_recording_copy(&mut session, missing));
+        assert!(session.shot.copy.1.is_none());
+
+        let empty = dir.path().join("empty.webm");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!prepare_recording_copy(&mut session, empty));
+        assert!(session.shot.copy.1.is_none());
+
+        let video = dir.path().join("recording.webm");
+        std::fs::write(&video, b"webm-data").unwrap();
+        session.locked = true;
+        assert!(!prepare_recording_copy(&mut session, video.clone()));
+        assert!(session.shot.copy.1.is_none());
+
+        session.locked = false;
+        assert!(prepare_recording_copy(&mut session, video.clone()));
+        assert_eq!(session.shot.copy.1, Some(CopyShot::File(video)));
     }
 }

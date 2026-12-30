@@ -139,12 +139,12 @@ fn the_accessibility_menu_flips_what_is_there() {
     ] {
         assert!(read.contains(name), "{name} is missing from {read}");
     }
-    menu.click("access-0");
-    menu.click("access-2");
+    menu.click("access-high-contrast");
+    menu.click("access-large-text");
     assert_eq!(sent.try_recv(), Ok(Cmd::FlipAccess(0)));
     assert_eq!(sent.try_recv(), Ok(Cmd::FlipAccess(2)));
-    menu.click("access-1");
-    menu.click("access-3");
+    menu.click("access-zoom");
+    menu.click("access-screen-reader");
     assert!(sent.try_recv().is_err(), "these can't be changed");
 }
 
@@ -260,6 +260,25 @@ fn high_contrast_outlines_what_is_open_in_the_top_bar() {
     assert!(bar.find("outline-clock").is_none(), "it isn't open");
     let bar = bar_with(Look::default());
     assert!(bar.find("outline-activities").is_none());
+}
+
+/// `show-status-shapes` of GNOME's accessibility settings.
+#[test]
+fn switches_have_a_shape_when_the_user_wants_them_to() {
+    let parts = |shapes, on| {
+        shell::set_look(Look {
+            shapes,
+            ..Look::default()
+        });
+        let make = |_: Cmds| on;
+        let view = |on: &bool, _: &mut Cx<bool>| rune::el().child(shell::quick_switch(*on, None));
+        let count = surface(make, view, (64.0, 32.0)).0.elements().len();
+        shell::set_look(Look::default());
+        count
+    };
+    for on in [false, true] {
+        assert_eq!(parts(true, on), parts(false, on) + 1);
+    }
 }
 
 #[test]

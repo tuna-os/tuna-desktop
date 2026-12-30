@@ -127,6 +127,10 @@ pub fn read(session: &mut Session) {
             italic: font.italic,
             scroll_bars: interface
                 .is_some_and(|s| has(s, "overlay-scrolling") && !s.boolean("overlay-scrolling")),
+            shapes: s
+                .a11y_interface
+                .as_ref()
+                .is_some_and(|s| has(s, "show-status-shapes") && s.boolean("show-status-shapes")),
         };
         session.access = SWITCHES
             .iter()
@@ -234,9 +238,18 @@ const PADDING: f32 = 6.0;
 
 /// How big the menu's surface is.
 pub fn menu_size(s: &Session) -> (f32, f32) {
-    let rows = (SWITCHES.len() + 1) as f32 * shell::window_menu_row_height();
+    let settings = crate::panel::settings_app(s).map_or(0.0, |_| {
+        shell::window_menu_row_height() + shell::WINDOW_MENU_LINE
+    });
+    let rows = SWITCHES.len() as f32 * shell::window_menu_row_height();
     let width = WIDTH * s.look.text_scale.max(1.0);
-    shell::menu_size((width, rows + shell::WINDOW_MENU_LINE), PADDING)
+    shell::menu_size((width, rows + settings), PADDING)
+}
+
+/// What the row of a switch is keyed by, here and on the lock screen: GNOME's English name, so that
+/// the key, and with it the accessible ID, says which.
+pub fn switch_name(index: usize) -> String {
+    SWITCHES[index].0.to_lowercase().replace(' ', "-")
 }
 
 /// GNOME's accessibility menu.
@@ -244,7 +257,8 @@ pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     shell::focus_ring(cx);
     let rows = switches(&m.session).map(|(i, label, a)| {
         let on = a.on();
-        let row = shell::window_menu_row(&format!("access-{i}"), &label, a.can_change(), on)
+        let key = format!("access-{}", switch_name(i));
+        let row = shell::window_menu_row(&key, &label, a.can_change(), on)
             .role("menuitemcheckbox")
             .checked(on)
             .on_press(move |m: &mut MenuState| m.cmds.send(Cmd::FlipAccess(i)));

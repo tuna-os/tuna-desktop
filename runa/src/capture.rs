@@ -12,6 +12,7 @@ use glib::Variant;
 use rune::{ClipboardImage, Pixels};
 use tuna_shell_control::gsettings::settings;
 
+use crate::color_picker::Rgb;
 use crate::recording::Area;
 use crate::screenshot_rules::{ShotWindow, file_name, parse_windows};
 use crate::screenshot_screens::{ShotOutput, parse_outputs};
@@ -42,7 +43,7 @@ impl Picture {
     }
 
     /// Takes the file away, whatever is in it.
-    fn take(path: &Path) -> Option<Self> {
+    pub fn take(path: &Path) -> Option<Self> {
         let bytes = std::fs::metadata(path)
             .ok()
             .filter(|about| about.is_file() && about.len() <= BIGGEST_FILE)
@@ -84,6 +85,60 @@ impl Frozen {
     }
 }
 
+/// What the clipboard receives once the surface has keyboard focus.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CopyShot {
+    Image(Same<ClipboardImage>),
+    File(PathBuf),
+}
+
+/// Which camera and microphone a recording takes, from `org.tuna.shell.screenshot`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sources {
+    /// Plugged-in cameras as `(name, name)`. `"Automatic"` is prepended when shown.
+    pub cameras: Vec<(String, String)>,
+    /// Plugged-in microphones as `(source_name, description)`. `"Default Microphone"` is prepended.
+    pub microphones: Vec<(String, String)>,
+    /// Saved `webcam-device`, empty for `"Automatic"`.
+    pub camera: String,
+    /// Saved `microphone-device`, empty for `"Default Microphone"`.
+    pub microphone: String,
+    /// The lists above are filled. Until then the saved devices stand.
+    pub listed: bool,
+}
+
+impl Sources {
+    pub fn camera_choices(&self) -> Vec<(String, String)> {
+        self.choices("Automatic", &self.cameras, &self.camera)
+    }
+
+    pub fn microphone_choices(&self) -> Vec<(String, String)> {
+        self.choices("Default Microphone", &self.microphones, &self.microphone)
+    }
+
+    fn choices(
+        &self,
+        first: &str,
+        found: &[(String, String)],
+        saved: &str,
+    ) -> Vec<(String, String)> {
+        let mut all = vec![(String::new(), first.to_owned())];
+        all.extend(found.iter().cloned());
+        if !self.listed && !saved.is_empty() {
+            all.push((saved.to_owned(), saved.to_owned()));
+        }
+        all
+    }
+
+    pub fn chosen<'a>(choices: &'a [(String, String)], saved: &str) -> (&'a str, &'a str) {
+        let found = choices
+            .iter()
+            .find(|(key, _)| key == saved)
+            .or_else(|| choices.first());
+        found.map_or(("", ""), |(k, v)| (k.as_str(), v.as_str()))
+    }
+}
+
 /// What the tool was opened with, until it is closed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tool {
@@ -91,28 +146,38 @@ pub struct Tool {
     /// This computer can record the screen, and the tool was opened for that.
     pub records: bool,
     pub record: bool,
+    /// It is open for a colour of the screen, not a picture: the size of the pointer.
+    pub pick: Option<f32>,
     /// The surface keeps the keyboard, which the clipboard needs, but shows nothing.
     pub busy: bool,
-    /// A picture for the clipboard, and a number that is another one for each.
-    pub copy: (u32, Option<Same<ClipboardImage>>),
+    /// What goes on the clipboard, and a number that is another one for each.
+    pub copy: (u32, Option<CopyShot>),
+    /// Cameras and microphones plugged in, and which are chosen.
+    pub sources: Sources,
 }
 
 /// What the tool says.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shot {
     Close,
-    /// The picture is on the clipboard, or never will be.
+    /// The picture or recording is on the clipboard, or never will be.
     Copied,
     /// Puts the pointer there on the primary monitor, after a key moved the area.
     Pointer(f64, f64),
+    /// Saves the chosen camera device name (`""` for Automatic).
+    Camera(String),
+    /// Saves the chosen microphone source name (`""` for Default Microphone).
+    Microphone(String),
     /// This part, in points, of a picture that is so big on the screen, with the pointer or
     /// without.
     Area(usize, Rect, (f64, f64), bool),
     Screen(usize, bool),
     Window(usize),
-    /// Records this part of the desktop, with the pointer or without, and with the microphone or
-    /// without.
-    Record(Area, bool, bool),
+    /// This colour of the screen.
+    Color(Rgb),
+    /// Records this part of the desktop, with the pointer or without, with the microphone or
+    /// without, and with the webcam bubble or without.
+    Record(Area, bool, bool, bool),
 }
 
 /// What there is to say about a screenshot.
@@ -216,7 +281,13 @@ pub async fn take(frozen: Same<Frozen>, shot: Shot) -> Option<Taken> {
                 let screen = &frozen.screens.get(i)?.1;
                 cut(&screen.picture(pointer).pixels, area, size)?
             }
-            Shot::Close | Shot::Copied | Shot::Pointer(..) | Shot::Record(..) => return None,
+            Shot::Close
+            | Shot::Copied
+            | Shot::Pointer(..)
+            | Shot::Color(_)
+            | Shot::Camera(..)
+            | Shot::Microphone(..)
+            | Shot::Record(..) => return None,
         };
         let file = to_disk.then(|| save(&image)).flatten();
         Some(Taken {

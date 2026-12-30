@@ -16,11 +16,13 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys. The pointer chooses nothing, in the GTK shell neither | |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; on one monitor where the compositor says so; numbers on the monitors for Settings | |
 | Window menu | All of its rows | |
+| Wallpaper menu | GNOME's Change Background…, Display Settings and Settings, for a right click or a long press | |
+| Resize popup | Columns by rows in the middle of a window with a grid, such as an X11 terminal's | |
 | [Scrolling layout](#scrolling-layout) | The workspace's name and colour, and the position on the strip, in the top bar; the map while Super is held | |
 | [Tours](#tours) | Of the desktop, the scrolling layout and Mosaic, with windows to practise on | |
 | Dialogs | Log out, restart and power off with [what they tell](#leaving) and Boot Options, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with the tour, online accounts and an AI agent | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?), with the [tours](#tours); the choice of parts with Ctrl+Alt+Tab; the clipboard history; the chosen coding agent | |
-| Screenshots | An area, a monitor or a window, with GNOME's keys; [the pointer](#screenshots) in the first two; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; [recording](#recording) an area or a monitor, with the microphone by Record Microphone (M, #3614); Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | Show Webcam, the card choosing the camera and the microphone, and copying the finished recording ([#3615](https://github.com/tuna-os/tuna-desktop/issues/3615)) |
+| Screenshots | An area, a monitor or a window, with GNOME's keys; [the pointer](#screenshots) in the first two; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; [recording](#recording) an area or a monitor, with Show Webcam (B), Record Microphone (M), the sources card choosing camera and microphone, and the finished recording copied as a file; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | |
 | Clipboard | [What was copied before](#clipboard), with search, a page to change a text, and masked secrets | |
 | Buttons of a tablet | The picture of its pad with what each button does, and choosing that, from Settings and from the pad (`runa/src/pad_osd.rs`) | Not tried with a tablet |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
@@ -80,6 +82,11 @@ and the size of pictures, which it decodes there too.
 
 ## Screenshots
 
+An app that asks for a picture through GNOME's portal gets the tool, without the switch for videos,
+and the file of what the user takes. One that asks for a colour gets an eyedropper on the same
+surfaces (`runa/src/color_picker.rs`). Both get nothing when the user closes them or the screen
+locks. `runa/requests` checks this with the installed portal.
+
 The compositor takes all pictures. The tool uses its `ScreenshotOutputs` and `ScreenshotWindows`,
 which answer the supervised shell only and not while the screen is locked; Runa takes their files
 away as it reads them. `disable-save-to-disk` is read for each picture.
@@ -118,6 +125,15 @@ The GTK shell's recorder (`crates/shell-gtk/src/screencast_recorder.rs`), so the
   later covers the button while the recording goes on, as in the GTK shell.
 - The button, the shortcut that opens the tool for a recording, and the lock end it, each with a
   whole file. The compositor cuts every recording off at the lock by itself as well.
+- Show Webcam (`B`) and Record Microphone (`M`) open the sources card above the panel; its pickers
+  share the GTK shell's `pactl` parser (`crates/shell-gtk/src/screencast_sources/devices.rs`) and
+  read and write `org.tuna.shell.screenshot` keys `webcam-device` and `microphone-device`.
+- While Show Webcam is on, a camera is attached and `org.gnome.desktop.privacy disable-camera` is
+  off, the round `tuna-webcam` bubble sits on the recorded area's monitor (draggable within it) and
+  disappears as soon as the recording ends or locks. `runa/recording` checks that with a fake camera named by
+  `TUNA_VIDEO4LINUX`; a real camera's picture is not checked.
+- A finished, non-empty recording is put on the clipboard as `text/uri-list` and
+  `x-special/gnome-copied-files`.
 - `org.gnome.Shell.Screencast` refuses everybody, as in the GTK shell. Programs record through the
   desktop portal, which asks the user. The bar shows those with its orange icon, or with Stop Screen
   Sharing, and not with the red button.
@@ -244,8 +260,9 @@ in a slowed down session, and checks that nothing is drawn once they are over.
 ## Accessibility
 
 - Every surface is a window with a name on the accessibility bus, and the one that has the keyboard
-  is the active one. `runa/accessible` works them by role and name,
-  `runa/tree` compares them with GNOME Shell 51's own tree (`tests/a11y/gnome51`), and `runa/speech` checks what Orca
+  is the active one. `runa/accessible` works them by accessible ID, and CI runs it in
+  German. `runa/tree` compares them with GNOME Shell 51's own tree (`tests/a11y/gnome51`), and
+  `runa/speech` checks what Orca
   says of them, with the words `scripts/tuna-orca-speech-proof` expects of the GTK shell. CI runs
   `runa/speech` in the `speech` job of `runa-gpu.yml`, with the Orca of `ci.yml`'s `orca-speech`.
 - Super+Alt+S asks the compositor for Orca. A banner, the window chosen with Alt+Tab and the

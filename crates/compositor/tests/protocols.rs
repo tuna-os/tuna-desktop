@@ -852,6 +852,24 @@ fn import_regular_file(
     check: tuna_compositor::protocols::DmabufImportCheck,
     immediate: bool,
 ) -> (Vec<&'static str>, Option<u32>) {
+    import_file(check, memfd(), immediate)
+}
+
+/// A memory file holding one 4x4 buffer.
+fn memfd() -> std::fs::File {
+    let file = std::fs::File::from(
+        rustix::fs::memfd_create("not-a-dmabuf", rustix::fs::MemfdFlags::CLOEXEC).unwrap(),
+    );
+    file.set_len(4 * 4 * 4).unwrap();
+    file
+}
+
+/// Import `file` as one 4x4 buffer, answered by `check`.
+fn import_file(
+    check: tuna_compositor::protocols::DmabufImportCheck,
+    file: std::fs::File,
+    immediate: bool,
+) -> (Vec<&'static str>, Option<u32>) {
     let mut comp = TestCompositor::new();
     comp.state.set_dmabuf_import_check(check);
     comp.state.enable_dmabuf(
@@ -883,10 +901,6 @@ fn import_regular_file(
     let (name, version) = client.globals["zwp_linux_dmabuf_v1"];
     let dmabuf: ZwpLinuxDmabufV1 = registry.bind(name, version, &qh, ());
     let params = dmabuf.create_params(&qh, ());
-    let file = std::fs::File::from(
-        rustix::fs::memfd_create("not-a-dmabuf", rustix::fs::MemfdFlags::CLOEXEC).unwrap(),
-    );
-    file.set_len(4 * 4 * 4).unwrap();
     params.add(std::os::fd::AsFd::as_fd(&file), 0, 0, 16, 0, 0);
     let flags = zwp_linux_buffer_params_v1::Flags::empty();
     let format = Fourcc::Argb8888 as u32;
@@ -916,6 +930,18 @@ fn a_dmabuf_the_renderer_cannot_import_is_refused() {
     );
 }
 
+#[cfg(feature = "drm")]
+fn surfaceless_renderer() -> Option<smithay::backend::renderer::gles::GlesRenderer> {
+    use smithay::backend::egl::{native::EGLSurfacelessDisplay, EGLContext, EGLDisplay};
+    use smithay::backend::renderer::gles::GlesRenderer;
+    // SAFETY: the surfaceless platform has no native display to outlive, and
+    // the context is current on no other thread.
+    unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
+        .and_then(|display| EGLContext::new(&display))
+        .ok()
+        .and_then(|context| unsafe { GlesRenderer::new(context) }.ok())
+}
+
 /// V-SYNCOBJ's failed-dmabuf case (#1015) with the check the runtime
 /// installs, on a real EGL display: a plane FD that is a regular file is
 /// answered `failed` once, never `created`, with no frame drawn, and the
@@ -923,25 +949,63 @@ fn a_dmabuf_the_renderer_cannot_import_is_refused() {
 #[cfg(feature = "drm")]
 #[test]
 fn a_regular_file_fails_the_real_renderer_import_check() {
-    use smithay::backend::egl::{native::EGLSurfacelessDisplay, EGLContext, EGLDisplay};
-    use smithay::backend::renderer::gles::GlesRenderer;
-    // SAFETY: the surfaceless platform has no native display to outlive, and
-    // the context is current on no other thread.
-    let renderer = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
-        .and_then(|display| EGLContext::new(&display))
-        .ok()
-        .and_then(|context| unsafe { GlesRenderer::new(context) }.ok());
-    let Some(renderer) = renderer else {
+    let Some(mut renderer) = surfaceless_renderer() else {
         eprintln!("regular file import test skipped: no surfaceless EGL");
         return;
     };
-    let check = || tuna_compositor::protocols::renderer_import_check(&renderer);
+    let mut check = || tuna_compositor::protocols::renderer_import_check(&mut renderer);
     assert_eq!(
         import_regular_file(check(), false),
         (vec!["failed", "sync"], None)
     );
     assert_eq!(
         import_regular_file(check(), true),
+        (
+            vec![],
+            Some(zwp_linux_buffer_params_v1::Error::InvalidWlBuffer as u32)
+        )
+    );
+}
+
+/// Software GL imports a dma-buf it cannot map, such as a GPU's buffer
+/// without CPU access, and then crashes drawing it (#3634). A memory file
+/// opened write-only refuses every mapping too.
+#[cfg(feature = "drm")]
+#[test]
+fn software_gl_refuses_a_buffer_it_cannot_map() {
+    use std::os::fd::AsRawFd;
+    let Some(mut renderer) = surfaceless_renderer() else {
+        eprintln!("unmappable buffer test skipped: no surfaceless EGL");
+        return;
+    };
+    let software = renderer
+        .with_context(|gl| {
+            // SAFETY: the context is current; GL_RENDERER is static.
+            let name = unsafe { gl.GetString(smithay::backend::renderer::gles::ffi::RENDERER) };
+            let name = unsafe { std::ffi::CStr::from_ptr(name.cast()) };
+            tuna_shell_control::gl::is_software_renderer(&name.to_string_lossy())
+        })
+        .unwrap();
+    if !software {
+        eprintln!("unmappable buffer test skipped: not software GL");
+        return;
+    }
+    let mut check = || tuna_compositor::protocols::renderer_buffer_check(&mut renderer);
+    let unmappable = || {
+        let file = memfd();
+        let path = format!("/proc/self/fd/{}", file.as_raw_fd());
+        std::fs::OpenOptions::new().write(true).open(path).unwrap()
+    };
+    assert_eq!(
+        import_file(check(), memfd(), false),
+        (vec!["created", "sync"], None)
+    );
+    assert_eq!(
+        import_file(check(), unmappable(), false),
+        (vec!["failed", "sync"], None)
+    );
+    assert_eq!(
+        import_file(check(), unmappable(), true),
         (
             vec![],
             Some(zwp_linux_buffer_params_v1::Error::InvalidWlBuffer as u32)

@@ -50,6 +50,9 @@ plane[33]: plane-0
 \t\tlayers:
 \t\t\tsize[0]=1024x768
 \t\t\tpitch[0]=4352
+\t\t\tobj[0]:
+\t\t\t\tname=0
+\t\t\t\tsize=3342336
 \t\t\toffset[0]=0
 \tcrtc-pos=1024x768+0+0
 \tsrc-pos=1024.000000x768.000000+0.000000+0.000000

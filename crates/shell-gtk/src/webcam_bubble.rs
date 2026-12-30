@@ -19,12 +19,10 @@ use gtk4::prelude::*;
 use gtk4::{cairo, gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-/// The bubble's side on screen, in logical pixels.
-const SIZE: i32 = 240;
-/// The side of the frames read, enough for a scale factor of 2.
-const FRAME: usize = 480;
-/// The gap to the recorded area's bottom and right edges.
-const MARGIN: i32 = 24;
+mod camera;
+
+pub use camera::cameras;
+use camera::{corner, device, dragged, pipeline, FRAME, SIZE};
 
 pub struct Bubble {
     window: gtk::Window,
@@ -41,49 +39,6 @@ impl Drop for Bubble {
     }
 }
 
-/// One `(device, name)` for each camera of `(device, name, index)` nodes,
-/// plugged in ones first. A camera's other nodes have higher indexes, or
-/// repeat its name, as an infrared sensor does.
-fn distinct(mut nodes: Vec<(String, String, u32)>) -> Vec<(String, String)> {
-    nodes.retain(|node| node.2 == 0);
-    nodes.sort_by_key(|(path, name, _)| (name.contains("Integrated"), path.len(), path.clone()));
-    let mut cameras: Vec<(String, String)> = Vec::new();
-    for (path, name, _) in nodes {
-        // Sysfs repeats the name, cut short, after a colon.
-        let name = name.trim().split(':').next().unwrap_or_default().to_owned();
-        if !cameras.iter().any(|camera| camera.1 == name) {
-            cameras.push((path, name));
-        }
-    }
-    cameras
-}
-
-/// The cameras plugged in, as `(device, name)`.
-pub fn cameras() -> Vec<(String, String)> {
-    let Ok(entries) = std::fs::read_dir("/sys/class/video4linux") else {
-        return Vec::new();
-    };
-    distinct(
-        entries
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let read = |file: &str| std::fs::read_to_string(entry.path().join(file)).ok();
-                let index = read("index")?.trim().parse().ok()?;
-                let path = format!("/dev/{}", entry.file_name().to_str()?);
-                Some((path, read("name")?, index))
-            })
-            .collect(),
-    )
-}
-
-/// The device of the camera called `wanted`, else of the first.
-fn device(cameras: &[(String, String)], wanted: &str) -> Option<String> {
-    let named = cameras.iter().find(|camera| camera.1 == wanted);
-    named
-        .or_else(|| cameras.first())
-        .map(|camera| camera.0.clone())
-}
-
 /// GNOME's privacy switch for cameras.
 fn camera_disabled() -> bool {
     const SCHEMA: &str = "org.gnome.desktop.privacy";
@@ -92,48 +47,6 @@ fn camera_disabled() -> bool {
         .and_then(|source| source.lookup(SCHEMA, true))
         .is_some_and(|schema| schema.has_key(KEY))
         && gio::Settings::new(SCHEMA).boolean(KEY)
-}
-
-fn pipeline(device: &str) -> Vec<String> {
-    let device = format!("device={device}");
-    let frames =
-        format!("video/x-raw,format=RGBA,width={FRAME},height={FRAME},pixel-aspect-ratio=1/1");
-    [
-        "-q",
-        "v4l2src",
-        &device,
-        "!",
-        "decodebin",
-        "!",
-        "videorate",
-        "drop-only=true",
-        "!",
-        "video/x-raw,framerate=[1/1,30/1]",
-        "!",
-        "videoconvert",
-        "!",
-        "aspectratiocrop",
-        "aspect-ratio=1/1",
-        "!",
-        "videoscale",
-        "!",
-        &frames,
-        "!",
-        "fdsink",
-        "fd=1",
-    ]
-    .map(str::to_owned)
-    .into()
-}
-
-/// The top left corner, within its monitor, of a bubble in the bottom right
-/// of `area`, both in global logical pixels.
-fn corner(area: (i32, i32, i32, i32), monitor: (i32, i32)) -> (i32, i32) {
-    let (x, y, width, height) = area;
-    (
-        (x + width - SIZE - MARGIN - monitor.0).max(0),
-        (y + height - SIZE - MARGIN - monitor.1).max(0),
-    )
 }
 
 /// The monitor `area` starts on, and its origin.
@@ -147,15 +60,6 @@ fn monitor_of(area: (i32, i32, i32, i32)) -> Option<(gdk::Monitor, (i32, i32))> 
                 && (g.y()..g.y() + g.height()).contains(&area.1);
             inside.then(|| (monitor, (g.x(), g.y())))
         })
-}
-
-/// Where a bubble that started at `from` and was dragged by `by` now is,
-/// kept within a monitor of size `within`.
-fn dragged(from: (i32, i32), by: (f64, f64), within: (i32, i32)) -> (i32, i32) {
-    let along = |from: i32, by: f64, within: i32| {
-        (from + by.round() as i32).clamp(0, (within - SIZE).max(0))
-    };
-    (along(from.0, by.0, within.0), along(from.1, by.1, within.1))
 }
 
 /// Take input on the bubble alone, and let the rest of the monitor through.
@@ -290,47 +194,4 @@ pub fn open(app: &gtk::Application, area: (i32, i32, i32, i32), wanted: &str) ->
         camera: child,
         drawing,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plugged_in_cameras_come_first_once_each() {
-        let node = |path: &str, name: &str, index| (path.to_owned(), name.to_owned(), index);
-        let cameras = distinct(vec![
-            node("/dev/video0", "Integrated RGB Camera: Integrat", 0),
-            node("/dev/video2", "Integrated RGB Camera: Integrat", 0),
-            node("/dev/video5", "Insta360 Link 2C: Insta360 Link", 1),
-            node("/dev/video4", "Insta360 Link 2C: Insta360 Link", 0),
-        ]);
-        assert_eq!(
-            cameras,
-            [
-                ("/dev/video4".to_owned(), "Insta360 Link 2C".to_owned()),
-                ("/dev/video0".to_owned(), "Integrated RGB Camera".to_owned()),
-            ]
-        );
-        assert_eq!(
-            device(&cameras, "Integrated RGB Camera"),
-            Some("/dev/video0".into())
-        );
-        assert_eq!(device(&cameras, "Unplugged"), Some("/dev/video4".into()));
-        assert_eq!(device(&[], ""), None);
-    }
-
-    #[test]
-    fn a_drag_moves_from_where_it_began_and_stays_on_the_monitor() {
-        let screen = (1920, 1200);
-        assert_eq!(dragged((100, 100), (50.4, -20.0), screen), (150, 80));
-        assert_eq!(dragged((100, 100), (-500.0, 5000.0), screen), (0, 960));
-    }
-
-    #[test]
-    fn the_bubble_sits_in_the_recorded_areas_corner() {
-        assert_eq!(corner((0, 0, 1920, 1200), (0, 0)), (1656, 936));
-        assert_eq!(corner((1920, 0, 800, 600), (1920, 0)), (536, 336));
-        assert_eq!(corner((0, 0, 100, 100), (0, 0)), (0, 0));
-    }
 }

@@ -104,6 +104,8 @@ struct Network {
     mobile: Vec<WwanDevice>,
     mobile_on: bool,
     connectivity: u32,
+    /// NetworkManager is there and has no primary connection.
+    offline: bool,
 }
 
 #[derive(PartialEq)]
@@ -432,18 +434,7 @@ impl Services {
             let icon = "camera-web-symbolic";
             icons.push(Status::private(Place::Camera, icon, "Camera in use"));
         }
-        let net = &state.network;
-        let wire = logic::wired_toggle(&net.wired, net.connectivity);
-        let wifi = net.wifi.as_ref().filter(|w| w.enabled);
-        if wire.checked {
-            icons.push(Status::new(Place::Network, wire.icon, wired_name()));
-        } else if let Some(n) = wifi.and_then(|w| w.networks.iter().find(|n| n.active)) {
-            icons.push(Status::new(
-                Place::Network,
-                logic::signal_icon(n.strength),
-                wifi_name(),
-            ));
-        }
+        icons.extend(network_status(&state.network));
         if let Some((percent, muted)) = sound.sink {
             let icon = logic::volume_icon(percent, muted);
             icons.push(Status::new(Place::Volume, icon, tr("Volume")));
@@ -1035,6 +1026,26 @@ fn path(p: &str) -> ObjectPath {
 
 // NetworkManager.
 
+/// The top bar's network icon.
+fn network_status(net: &Network) -> Option<Status> {
+    let wire = logic::wired_toggle(&net.wired, net.connectivity);
+    let wifi = net.wifi.as_ref().filter(|w| w.enabled);
+    if wire.checked {
+        Some(Status::new(Place::Network, wire.icon, wired_name()))
+    } else {
+        wifi.and_then(|w| w.networks.iter().find(|n| n.active))
+            .map(|n| {
+                let icon = logic::signal_icon(n.strength);
+                Status::new(Place::Network, icon, wifi_name())
+            })
+            .or_else(|| {
+                let icon = "network-offline-symbolic";
+                net.offline
+                    .then(|| Status::new(Place::Network, icon, "Offline"))
+            })
+    }
+}
+
 async fn read_network(s: Rc<Services>, bus: gio::DBusConnection) {
     let network = network(&bus, s.wifi_menu_may_show())
         .await
@@ -1060,6 +1071,7 @@ async fn network(bus: &gio::DBusConnection, every_access_point: bool) -> Option<
     let mut network = Network {
         connectivity: nm.get("Connectivity").unwrap_or(0),
         mobile_on: nm.get("WwanEnabled").unwrap_or(false),
+        offline: primary.is_none(),
         ..Network::default()
     };
     for path in devices.iter().map(|d| d.as_str()) {
@@ -1582,6 +1594,15 @@ mod tests {
             "AccessPointAdded",
             true
         ));
+    }
+
+    #[test]
+    fn the_top_bar_shows_offline_without_a_primary_connection() {
+        let mut net = Network::default();
+        assert!(network_status(&net).is_none(), "no NetworkManager");
+        net.offline = true;
+        let status = network_status(&net).expect("an indicator");
+        assert_eq!(status.icon, "network-offline-symbolic");
     }
 
     #[test]

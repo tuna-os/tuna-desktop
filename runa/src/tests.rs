@@ -815,6 +815,23 @@ fn another_user_is_last_in_the_power_menu() {
 }
 
 #[test]
+fn power_rows_are_keyed_by_what_they_do() {
+    // UI tests find rows by these, so a computer that can't suspend mustn't rename the others.
+    let session = Session {
+        power: vec![PowerAction::LogOut],
+        switch_user: true,
+        ..with_services()
+    };
+    let mut menu = menu(panel::system_menu, session);
+    menu.runtime.state.unfolded = Some(panel::POWER_MENU.into());
+    menu.runtime.update(|_, _| ());
+    menu.settle();
+    let log_out = Cmd::Power(PowerAction::LogOut);
+    assert_eq!(menu.click("power-log-out"), [log_out]);
+    assert_eq!(menu.click("power-switch-user"), [Cmd::SwitchUser]);
+}
+
+#[test]
 fn the_lock_button_goes_when_it_isnt_allowed() {
     let read = |never_locks| {
         let session = Session {
@@ -1040,11 +1057,13 @@ fn the_window_menu_leaves_out_what_a_window_cannot_do() {
         label,
         enabled,
         checked: false,
+        icon: None,
         cmd: Cmd::CloseWindow(1),
     };
     let s = Session {
         window_menu: Some(WindowMenu {
             at: (100.0, 100.0),
+            monitor: None,
             rows: vec![
                 Some(row("Always on Top", false)),
                 None,

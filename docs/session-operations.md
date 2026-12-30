@@ -297,6 +297,11 @@ of any nested session of that user (pass `--no-restart` to skip this). A
 session started with `TUNA_SHELL_BIN` pointed at `runa/target/...` does not
 pick up `/usr/bin/runa-tuna`.
 
+It builds into, and installs from, `TUNA_TARGET_DIR`, else `CARGO_TARGET_DIR`,
+else the directory `cargo metadata` reports (which honours `build.target-dir`),
+else each workspace's own `target` directory. When both workspaces would share one
+directory, `runa-tuna` is built in its `runa/` subdirectory.
+
 ## Lock screen
 
 The session locks after five minutes without input, on Super+L, on

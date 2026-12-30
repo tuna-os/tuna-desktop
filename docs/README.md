@@ -133,7 +133,7 @@ and plans under `.spektacular/` are historical records, not current state
   (#3289). Not filed yet.
 - [upstream-reports/taildrive-lists-peers-that-cannot-share.md](upstream-reports/taildrive-lists-peers-that-cannot-share.md)
   — why Tailnet files lists a phone that fails with "Not Found" (#3599).
-  Not filed yet.
+  Filed as [tailscale/tailscale#23481](https://github.com/tailscale/tailscale/issues/23481).
 - [visual-capture-refresh.md](visual-capture-refresh.md) — how README and
   walkthrough media are produced and refreshed.
 - [visual-capture-matrix.md](visual-capture-matrix.md) — which frame
@@ -378,14 +378,16 @@ format. Architecture decisions are recorded there, not in other documents.
   code changes.
 - [0034](adr/0034-shell-access-backend.md) — the shell as the
   `impl.portal.Access` backend for all permissions, so the question follows
-  Dark Style. Proposed; needs the owner's decision.
+  Dark Style. Accepted, ruled on the maintainer's behalf; nothing is
+  implemented yet (#3589).
 - [0031](adr/0031-kms-overlay-planes.md) — KMS overlay planes for
   non-fullscreen clients extend the `GbmBufferedSurface` path, not
   `DrmCompositor`. Accepted for the first slice; the commit is not built.
 - [0030](adr/0030-remote-assistance-control.md) — remote help control: a
   second consent, then keys and pointer through the RemoteDesktop portal.
-  Accepted on the maintainer's behalf, not an independent audit; only step 1
-  (the control and input messages in `crates/assisted`) is built.
+  Accepted on the maintainer's behalf, not an independent audit; steps 1 and
+  2a (the messages and the control consent) are built, and no input is
+  delivered.
 - [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
   shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 

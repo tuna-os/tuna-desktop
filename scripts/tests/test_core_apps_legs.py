@@ -1147,13 +1147,22 @@ class Workflow(unittest.TestCase):
         rows = job['strategy']['matrix']['include']
         # A promoted gate writes no result file: its row would report MISSING.
         self.assertEqual([row['gate'] for row in rows],
-                         ['V-SETTINGS-PRINTER-ADD', 'V-SETTINGS-UPDATES', 'V-SETTINGS-SHARING',
-                          'V-SETTINGS-ONLINE-ACCOUNTS', 'V-SETTINGS-BLUETOOTH'])
+                         ['V-SETTINGS-BLUETOOTH'])
         self.assertEqual(rows, [{'report': gate.removeprefix('V-').lower(), 'gate': gate}
                                 for gate in vm_shell_gates.REPORT_ONLY_GATES])
         step = self.step(job, 'Report gate result')
         self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
         self.assertNotIn('${{', step['run'])
+
+    def test_ci_lanes_guide_names_the_sound_gates_dispatch_reports(self):
+        guide = (ROOT / 'docs/testing/ci-lanes.md').read_text()
+        section = guide[guide.index('To measure only the installed-VM sound gates'):
+                        guide.index('`check` is three jobs side by side')]
+        rows = self.jobs['sound-feedback-report']['strategy']['matrix']['include']
+        self.assertEqual(re.findall(r'`([a-z-]+)-report`', section), [row['report'] for row in rows])
+        for gate in vm_shell_gates.GATES:
+            if gate.startswith('V-SETTINGS-'):
+                self.assertIn(gate, section)
 
     def test_sound_feedback_report_names_its_artifact_after_the_verdict(self):
         job = self.jobs['sound-feedback-report']
@@ -1179,7 +1188,7 @@ class Workflow(unittest.TestCase):
         self.assertIs(fetch.get('continue-on-error'), True)
         download = fetch['with']
         self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
-        report, gate = 'settings-printer-add', 'V-SETTINGS-PRINTER-ADD'
+        report, gate = 'settings-bluetooth', 'V-SETTINGS-BLUETOOTH'
 
         def run_step(root):
             summary = root / 'summary.md'
@@ -1273,7 +1282,7 @@ class Workflow(unittest.TestCase):
 
     def test_a_failed_sound_only_measurement_ends_with_its_reason(self):
         step = self.jobs['sound-feedback-report']['steps'][-1]
-        report, gate = 'settings-printer-add', 'V-SETTINGS-PRINTER-ADD'
+        report, gate = 'settings-bluetooth', 'V-SETTINGS-BLUETOOTH'
 
         def run_step(files):
             with tempfile.TemporaryDirectory() as tmp:

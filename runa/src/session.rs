@@ -8,7 +8,7 @@ use std::time::Duration;
 use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
-use tuna_shell_control::{AuthService, DwellClick, PreviewInfo, Secret, WindowAction};
+use tuna_shell_control::{AuthService, DwellClick, PreviewInfo, ResizePopup, Secret, WindowAction};
 use tuna_shell_host::fuzzy;
 
 use crate::audio_selection_service::Device;
@@ -448,6 +448,8 @@ pub struct Session {
     pub tours: bool,
     /// The screenshot tool.
     pub shot: crate::capture::Tool,
+    /// The round webcam bubble while a recording has one on screen.
+    pub webcam: Option<crate::webcam_bubble::SessionWebcam>,
     /// The dash outside of the overview, when the user has turned that on.
     pub dock: Option<dock::View>,
     /// Ctrl+Alt+Tab.
@@ -504,6 +506,8 @@ pub struct Session {
     pub search_focus: u32,
     /// What Settings shows in a corner of each monitor, by connector.
     pub labels: BTreeMap<String, String>,
+    /// The window that is being resized, and its size in columns and rows.
+    pub resizing: Option<ResizePopup>,
     /// The list of keyboard shortcuts, while it is open.
     pub shortcuts: Option<Same<Vec<Entry>>>,
 }
@@ -828,10 +832,12 @@ pub struct Stuck {
     pub monitor: Option<String>,
 }
 
-/// The menu of a window's title bar.
+/// The menu of a window's title bar, or of the wallpaper.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowMenu {
     pub at: (f32, f32),
+    /// The monitor it is on, and how big that is; the primary one without.
+    pub monitor: Option<(String, (f32, f32))>,
     /// `None` is a line.
     pub rows: Vec<Option<WindowRow>>,
 }
@@ -841,6 +847,8 @@ pub struct WindowRow {
     pub label: &'static str,
     pub enabled: bool,
     pub checked: bool,
+    /// At its end.
+    pub icon: Option<&'static str>,
     pub cmd: Cmd,
 }
 
@@ -1010,6 +1018,8 @@ pub enum Cmd {
     Run(String, bool),
     /// Closes the window menu, after something for its window.
     CloseWindowMenu(Option<(u64, WindowAction)>),
+    /// Opens this panel of Settings from the wallpaper's menu, or the app itself for an empty name.
+    WallpaperSettings(&'static str),
     /// Takes a picture of the screen, or of one window.
     Screenshot(Option<u64>),
     /// Opens the tool to choose what is on a screenshot.

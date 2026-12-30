@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci-select-workflows picks the reusable workflows ci.yml calls on a pull request."""
+"""ci-select-workflows picks the reusable workflows ci.yml calls."""
 import importlib.machinery
 import importlib.util
 import json
@@ -17,6 +17,11 @@ _loader = importlib.machinery.SourceFileLoader("ci_select_workflows", str(ROOT /
 _spec = importlib.util.spec_from_loader(_loader.name, _loader)
 m = importlib.util.module_from_spec(_spec)
 _loader.exec_module(m)
+
+
+# Called in the merge group only; no ruleset requires them
+# (docs/testing/ci-lanes.md, "Where coverage and visual-capture run").
+QUEUED = {"coverage", "visual-capture"}
 
 
 def load(name):
@@ -110,13 +115,16 @@ class WorkflowSync(unittest.TestCase):
     def test_every_selected_workflow_has_one_caller_and_back(self):
         self.assertEqual(set(self.callers), set(m.WORKFLOWS))
 
-    def test_callers_run_on_pull_requests_when_selected(self):
+    def test_callers_run_when_selected(self):
         for name, job in self.callers.items():
             selected = ("github.event_name == 'pull_request' && "
                         f"contains(fromJSON(needs.select-lanes.outputs.workflows), '{name}')")
             if name == "ratchet":
                 # Every merge group counts too (#2744).
                 selected = f"(github.event_name == 'merge_group' || {selected})"
+            if name in QUEUED:
+                # Once per queued pull request, not on every push (#3670).
+                selected = selected.replace("'pull_request'", "'merge_group'")
             with self.subTest(job=name):
                 self.assertEqual(job["needs"], "select-lanes")
                 # zizmor wants the self-repository syntax, as for ci-tool.
@@ -135,6 +143,13 @@ class WorkflowSync(unittest.TestCase):
         step = next(step for step in job["steps"] if step.get("id") == "workflows")
         self.assertIn("scripts/ci-select-workflows", step["run"])
         self.assertIn("workflows=[]", step["run"])
+        # A merge group has no pull request base: without its own, the
+        # selection is empty there and the queued workflows never run.
+        self.assertEqual(step["env"]["BASE_SHA"],
+                         "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}")
+
+    def test_no_required_gate_waits_for_the_queued_workflows(self):
+        self.assertFalse(QUEUED & set(self.jobs["pr-gate"]["needs"]))
 
     def test_called_workflows_take_no_pull_request_trigger_of_their_own(self):
         for name, job in self.callers.items():
@@ -364,7 +379,7 @@ class RunaSession(unittest.TestCase):
     def test_each_check_keeps_its_output_and_fails_as_before(self):
         checks = [step["run"] for step in self.steps
                   if re.search(r"(runa/|runa-parity-tests)", step.get("run", ""))]
-        self.assertEqual(len(checks), 38)
+        self.assertEqual(len(checks), 40)
         for run in checks:
             with tempfile.TemporaryDirectory() as tmp:
                 # The check itself is stood in for by one that fails.

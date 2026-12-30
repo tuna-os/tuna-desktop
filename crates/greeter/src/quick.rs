@@ -10,8 +10,8 @@
 //! - the network (`status/network.js`, NetworkManager): the primary
 //!   connection with its name, `network-wired-symbolic` or
 //!   `network-wireless-symbolic` in the panel (`network-wired-no-route-
-//!   symbolic` without full connectivity), hidden when nothing is
-//!   connected;
+//!   symbolic` without full connectivity), `network-offline-symbolic`
+//!   when nothing is connected, hidden without NetworkManager;
 //! - the power button and its menu (`power.rs`).
 //!
 //! Deviations (docs/greeter.md): the network row shows the primary
@@ -69,6 +69,15 @@ pub fn network_icon(kind: &str, connectivity: u32) -> &'static str {
         _ if connectivity == CONNECTIVITY_FULL => "network-wired-symbolic",
         _ => "network-wired-no-route-symbolic",
     }
+}
+
+/// The panel's icon without a primary connection. `state` is None without
+/// NetworkManager.
+fn unprimary_icon(state: Option<u32>, connectivity: u32) -> Option<&'static str> {
+    state.map(|state| match state {
+        CONNECTED_GLOBAL => network_icon("", connectivity),
+        _ => "network-offline-symbolic",
+    })
 }
 
 /// The network menu header for a connection type (`status/network.js`).
@@ -277,7 +286,7 @@ impl QuickSettings {
     fn sync_network(self: &Rc<Self>) {
         let proxy = self.nm.borrow().clone();
         let prop = |name: &str| proxy.as_ref().and_then(|p| p.cached_property(name));
-        let state = prop("State").and_then(|v| v.get::<u32>()).unwrap_or(0);
+        let state = prop("State").and_then(|v| v.get::<u32>());
         let connectivity = prop("Connectivity")
             .and_then(|v| v.get::<u32>())
             .unwrap_or(0);
@@ -290,9 +299,9 @@ impl QuickSettings {
             .filter(|p| p != "/");
         let Some(primary) = primary else {
             self.network_row.set_visible(false);
-            self.network_icon
-                .set_icon_name(Some(network_icon("", connectivity)));
-            self.network_icon.set_visible(state == CONNECTED_GLOBAL);
+            let icon = unprimary_icon(state, connectivity);
+            self.network_icon.set_icon_name(icon);
+            self.network_icon.set_visible(icon.is_some());
             crate::trace("greeter network primary=none");
             return;
         };
@@ -363,6 +372,19 @@ mod tests {
         );
         assert_eq!(battery_icon(5, 80.0, false), "battery-level-80-symbolic");
         assert_eq!(battery_title(57.4), "57%");
+    }
+
+    #[test]
+    fn a_disconnected_network_manager_shows_offline() {
+        assert_eq!(
+            unprimary_icon(Some(20), 1),
+            Some("network-offline-symbolic")
+        );
+        assert_eq!(
+            unprimary_icon(Some(CONNECTED_GLOBAL), 4),
+            Some("network-wired-symbolic")
+        );
+        assert_eq!(unprimary_icon(None, 0), None);
     }
 
     #[test]

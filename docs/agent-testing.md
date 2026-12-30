@@ -87,9 +87,20 @@ Each is an MCP tool (`desktop_expect`, `desktop_trace`, `desktop_fixture`).
 | Target | Means |
 |---|---|
 | `e13` | That node in the last snapshot. Stale after the UI changes; take a new one |
+| `id:system`, `id:dark` | By accessible ID, matched whole. Shown as `[id=…]` in a snapshot; see [below](#prefer-ids-in-tests) |
 | `button:Settings`, `Dark Style` | By name, optionally with a role. An exact name wins over a partial one. Several matches are refused and listed; add the role or `--app` |
 | `w3` | A window preview in the open overview |
 | `640,400` | A screen pixel, as in a screenshot (also at `--scale` other than 1) |
+
+### Prefer IDs in tests
+
+A label changes with the wording and with the user's language; an accessible ID does not. Use `id:` in new
+UI tests, and move an existing test over when you touch it. `runa/accessible` is the example: CI runs it in
+German.
+
+A Runa element's `.key()` is its ID (AT-SPI's `AccessibleId`), so give a control a test needs a key that
+names what it does, not its place in a list. `snapshot --json` has it as `id`. The GTK shell takes fixes
+only and sets no IDs of its own, so a test that runs against both shells still targets labels.
 
 Actions wait up to 10 s for their target (`--timeout`) and return once the
 compositor stops drawing. `click`, `hover`, `drag` and `scroll` move the real
