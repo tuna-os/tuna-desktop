@@ -653,7 +653,8 @@ def logs():
 
 
 def desktop():
-    """Closes what is open, the overview of a new session too."""
+    """Closes what is open: a step's app, under which no menu opens, and the overview of a new session."""
+    guest.user("systemctl --user stop runa-vm-app", check=False)
     for _ in range(4):
         if not guest.state()["overview_open"] and not guest.shows("Quick Settings") and not guest.shows("Previous month"):
             return
@@ -668,7 +669,6 @@ def in_front(app_id):
 
 def top_bar():
     desktop()
-    guest.user("systemctl --user stop runa-vm-app", check=False)
     until("the bar has its three parts", lambda: guest.shows("\tActivities\t", "\tDate and Time\t", "\tSystem\t"))
     path = str(out / "bar.ppm")
     qmp.cmd("screendump", filename=path, format="ppm")
@@ -804,7 +804,6 @@ def boot_id():
 
 
 def log_out():
-    guest.user("systemctl --user stop runa-vm-app", check=False)
     for question in (("Restart…", "Restart", "Restart"), ("Power Off…", "Power Off", "Power Off"),
                      ("Log Out…", "Log Out", "Log Out")):
         ask_to(*question, cancel=True)
