@@ -8,12 +8,11 @@ vulnerabilities through [SECURITY.md](../SECURITY.md), not public issues.
 **Status.** Tuna Desktop is a developer preview. The architecture's first
 delivery tier (nested developer preview) is explicitly "not a secure
 daily-driver session" ([architecture](architecture.md#delivery-tiers)). The
-[ADR register](adr/README.md#decision-register) still lists the same-UID
-threat model, trusted lock/portal identity and the production lock/auth and
-portal/capture grant lifecycle as 1.0 release blockers.
-[ADR 0010](adr/0010-same-uid-trusted-identity.md) and
-[ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) propose them;
-the owner has not decided. Everything below describes what the code on
+[ADR register](adr/README.md#decision-register) still lists the production
+lock/auth and portal/capture grant lifecycle as a 1.0 release blocker:
+[ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) proposes it and
+the owner has not decided. The same-UID threat model and trusted identities
+are accepted for v1 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)). Everything below describes what the code on
 `main` does today. Planned behaviour is labelled **target**.
 
 ## What is protected
@@ -95,7 +94,7 @@ the owner has not decided. Everything below describes what the code on
 | Component | Trusted for | How the compositor recognises it | Code |
 |---|---|---|---|
 | Kernel, logind, libseat | Device access, session activity | Platform | `crates/compositor/src/drm.rs`, `logind_session.rs` |
-| GDM | Login authentication; starts `tuna-session` from `share/wayland-sessions/tuna.desktop` | Platform. Since #866 GDM is the only supported login path. Tuna Desktop ships no greeter. | `share/wayland-sessions/tuna.desktop` |
+| GDM | Login authentication; starts `tuna-session` from `share/wayland-sessions/tuna.desktop` | Platform. Since #866 GDM is the only supported login path. The packages install Tuna's greeter inactive ([greeter](greeter.md)). | `share/wayland-sessions/tuna.desktop` |
 | `tuna-compositor` | Everything below. Owns focus, stacking, input routing, the lock flag, capture authorization and privileged protocol exposure ([architecture](architecture.md#process-and-authority-boundaries)) | The trusted computing base of the session | `crates/compositor` |
 | Private PAM helper | Running the `tuna-lock` PAM transaction | Re-executes the compositor's own held image. It never takes an executable path from UI, environment or configuration ([private PAM helper](security/private-pam-helper.md)). | `crates/compositor/src/pam_helper.rs` |
 | Supervised shell (`tuna-shell-gtk`) | UI intent, lock surfaces, layer surfaces (panel, overview, banners, dialogs), the shell's own capture UI | PID of the compositor's own shell child (`Authority::publish`, `runtime.rs:4881-4890`); for its Wayland connection, the accepted peer's PID at connect time (`runtime.rs:1169-1171`). Between restarts no process is trusted. | `crates/shell-gtk`, `crates/shell-host` |
@@ -526,9 +525,9 @@ UI classification remain required for both legs.
   checks stop processes that only claim an identity. They do not stop a
   native same-user process, and it needs no `ptrace`: `LD_PRELOAD` into the
   genuine portal or grd binary is enough. Mitigations: a GNOME-style
-  screen-sharing and remote-access indicator with Stop and
+  screen-sharing and remote-access indicator with Stop, and
   gnome-remote-desktop sessions only while Remote Desktop is enabled in
-  gsettings are being built; pidfd-pinned shell identity is #1171
+  gsettings (#1172); pidfd-pinned shell identity (#1171)
   ([ADR 0010](adr/0010-same-uid-trusted-identity.md#review-findings-and-dispositions)).
 - **Name-based allowlists.** The `org.gnome.Shell` allowlist trusts
   whoever owns an allowlisted well-known name, as GNOME does. A same-user
@@ -582,14 +581,13 @@ quality:
 - Requirements R6 (session/lock), R11 (extension boundary) and R14
   (capture/privileged surfaces) with their security cases
   ([requirements](requirements.md)).
-- The ADR register rows for same-UID identity and the production
-  lock/auth and portal/capture lifecycle, proposed in
-  [ADR 0010](adr/0010-same-uid-trusted-identity.md) and
+- The ADR register row for the production lock/auth and portal/capture
+  lifecycle, proposed in
   [ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) (#1162) and
-  awaiting the owner's decision. Their residual risks, including the gaps
-  they record, are part of the gate 4 review
-  ([ADR register](adr/README.md#decision-register)); fixes for the G6, G8
-  and G9 gaps are in open [#1169](https://github.com/tuna-os/tuna-desktop/pull/1169).
+  awaiting the owner's decision. Same-UID identity is accepted for v1
+  ([ADR 0010](adr/0010-same-uid-trusted-identity.md)). The residual risks of
+  both are part of the gate 4 review
+  ([ADR register](adr/README.md#decision-register)).
 
 The `portal-security` and `remote-security` CI lanes run the packaged
 compositor and GTK shell against the installed GNOME portal stack
