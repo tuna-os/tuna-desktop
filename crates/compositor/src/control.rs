@@ -36,6 +36,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use tuna_shell_control::features::overview_preview_glide::{OverviewPreviewGlide, PreviewGlide};
 use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities;
 
 use tuna_shell_control::{
@@ -3106,6 +3107,7 @@ pub struct ControlHub {
     feature_states: std::collections::BTreeMap<&'static str, FeatureBody>,
     feature_states_sent: std::collections::BTreeMap<&'static str, FeatureBody>,
     preview_opacities: OverviewPreviewOpacities,
+    preview_glide: OverviewPreviewGlide,
     /// What acts on each feature command, shared with the sessions.
     feature_handlers: FeatureHandlers,
     /// Peer admission rule (#30); the runtime narrows it to the
@@ -3203,6 +3205,7 @@ impl ControlHub {
             feature_states: Default::default(),
             feature_states_sent: Default::default(),
             preview_opacities: Default::default(),
+            preview_glide: Default::default(),
             feature_handlers: Default::default(),
             resize_popup: None,
             resize_popup_sent: None,
@@ -3893,6 +3896,26 @@ impl ControlHub {
     /// What [`ControlHub::set_overview_preview_opacity`] last held.
     pub fn overview_preview_opacities(&self) -> &OverviewPreviewOpacities {
         &self.preview_opacities
+    }
+
+    /// The overview preview gliding back to its slot, if any, as the
+    /// shell's state (`overview_preview_glide`): encoded only when it
+    /// changes. One the wire refuses counts as none.
+    pub fn set_overview_preview_glide(&mut self, glide: Option<PreviewGlide>) {
+        let value = OverviewPreviewGlide { glide };
+        let value = if value.is_valid() {
+            value
+        } else {
+            OverviewPreviewGlide::default()
+        };
+        if value != self.preview_glide && self.set_feature_state(&value).is_ok() {
+            self.preview_glide = value;
+        }
+    }
+
+    /// What [`ControlHub::set_overview_preview_glide`] last held.
+    pub fn overview_preview_glide(&self) -> Option<PreviewGlide> {
+        self.preview_glide.glide
     }
 
     /// Send a named feature's payload once, to each shell that lists `F`

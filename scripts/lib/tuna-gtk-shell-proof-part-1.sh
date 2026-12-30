@@ -2429,6 +2429,44 @@ cstate '.previews | any(.app_id == "tuna-test-zeta")' "Zeta preview" ||
 drag_px="$(jq -r '[.previews[] | select(.app_id == "tuna-test-zeta")][0].rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
 drag_x="${drag_px% *}"
 drag_y="${drag_px#* }"
+drag_rect="$(jq -r '[.previews[] | select(.app_id == "tuna-test-zeta")][0].rect | join(" ")' "$CSTATE")"
+# Where the icon belongs $1 of the way home from the drop below: "x y size".
+# The preview is let go 24 px down and right of its slot, 125 ms into its
+# 250 ms ease-out-quad shrink to 256 px (three quarters of it), and glides
+# from there. The icon is centred on it, 70% above its bottom edge.
+icon_home() {
+    echo "$drag_rect" | awk -v p="$1" '{
+        long = $3 > $4 ? $3 : $4
+        fit = long > 256 ? 256 / long : 1
+        from = 1 - 0.75 * (1 - fit)
+        k = from + (1 - from) * p
+        off = 24 * (1 - p)
+        size = 64 * k
+        printf "%.1f %.1f %.1f\n", $1 + $3 / 2 + off - size / 2,
+            $2 + $4 / 2 + off + $4 * k / 2 - 0.7 * size, size
+    }'
+}
+# Wait until GTK has drawn Zeta's icon there since log mark $1. The pointer
+# rests on the slot, whose hover moves the icon up to 5 px down (and may have
+# grown drag_rect as much); its size does not change with that.
+icon_drawn() {
+    # shellcheck disable=SC2046
+    set -- "$1" $(icon_home "$2")
+    icon_end=$(($(date +%s) + 6))
+    until tail -c +"$(($1 + 1))" "$LOG" |
+        sed -n "s/.*grid-anim preview-icon-place window=$drag_zeta_id at=\([-0-9.]*\),\([-0-9.]*\) size=\([0-9.]*\).*/\1 \2 \3/p" |
+        awk -v x="$2" -v y="$3" -v s="$4" '
+            function off(a, b) { return a > b ? a - b : b - a }
+            off($1, x) <= 2 && $2 >= y - 5 && $2 <= y + 7 && off($3, s) <= 1 { found = 1 }
+            END { exit !found }'; do
+        [ "$(date +%s)" -le "$icon_end" ] || {
+            echo "tuna-gtk-shell-proof: no icon near $2,$3 size $4; drawn:" >&2
+            tail -c +"$(($1 + 1))" "$LOG" | grep "preview-icon-place" >&2
+            return 1
+        }
+        sleep 0.2
+    done
+}
 cstate '.layers | any(.namespace == "tuna-shell-dash")' "dash layer for drag" ||
     fail G-DASH-DRAG-FADE "dash layer missing"
 dash_rect="$(jq -r '[.layers[] | select(.namespace == "tuna-shell-dash")][0].rect | "\(.[0] + 6) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
@@ -2466,21 +2504,30 @@ drag_mark="$(log_mark)"
 xdotool mouseup 1
 log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=0.3922" ||
     { real_clock; fail G-DASH-DRAG-FADE "the snapping-back preview's icon did not start at 100/255"; }
+# and its place and size: a child of GNOME's preview, it travels with it.
+icon_drawn "$drag_mark" 0 ||
+    { real_clock; fail G-DASH-DRAG-FADE "the snapping-back preview's icon did not start on the preview where it was dropped"; }
 log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=full clock=manual" ||
     { real_clock; fail G-DASH-DRAG-FADE "releasing the drag did not start the 125 ms restore"; }
 dash_after 62
 log_wait "$drag_mark" "dash drag-fade frame opacity=0.6245" ||
     { real_clock; fail G-DASH-DRAG-FADE "62 ms into restore, the dash was not on its ease-in-quad curve"; }
+icon_mark="$(log_mark)"
 dash_after 63
 log_wait "$drag_mark" "dash drag-fade settle opacity=1.0000" ||
     { real_clock; fail G-DASH-DRAG-FADE "125 ms into restore, the dash did not return to full opacity"; }
 log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=0.8471" ||
     { real_clock; fail G-DASH-DRAG-FADE "125 ms into the snap-back, the preview's icon was not at 216/255"; }
+icon_drawn "$icon_mark" 0.75 ||
+    { real_clock; fail G-DASH-DRAG-FADE "125 ms into the snap-back, the preview's icon was not three quarters of the way home"; }
+icon_mark="$(log_mark)"
 # Wait out the compositor's 250 ms snap-back on the frozen clock so the
 # preview sits back in its resting rect for the policy checks.
 dash_after 250
 log_wait "$drag_mark" "grid-anim preview-icon window=$drag_zeta_id opacity=1.0000" ||
     { real_clock; fail G-DASH-DRAG-FADE "after the snap-back the preview's icon was not opaque"; }
+icon_drawn "$icon_mark" 1 ||
+    { real_clock; fail G-DASH-DRAG-FADE "after the snap-back the preview's icon was not whole in its resting place"; }
 # A drop that changes nothing (onto the thumbnail of the window's own
 # workspace) reverts: the preview fades back in over 750 ms and GNOME ends
 # the window drag, so restores the dash, only when that fade completes
@@ -2595,7 +2642,7 @@ dash_close "$zeta_pid"
 xdotool key Escape
 cstate '.overview_open | not' "drag-fade overview closed" ||
     fail G-DASH-DRAG-FADE "the overview would not close"
-pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 over 125 ms ease-out-quad and restores it ease-in-quad on the proof clock ($dash_before_px -> $dash_dim_px); a preview dropped on nothing fades its app icon from 100/255 with the 250 ms snap-back; a drop that changes nothing keeps it dimmed until the 750 ms revert completes, then restores it; Reduced Motion keeps the fade, animations off is instant"
+pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 over 125 ms ease-out-quad and restores it ease-in-quad on the proof clock ($dash_before_px -> $dash_dim_px); a preview dropped on nothing fades its app icon from 100/255 with the 250 ms snap-back and carries it home at its scale; a drop that changes nothing keeps it dimmed until the 750 ms revert completes, then restores it; Reduced Motion keeps the fade, animations off is instant"
 
 # GNOME 51's post-revert preview hover (`drag-revert`, 750-950 ms): while a
 # 750 ms revert runs, preview hover and chrome overlays stay suppressed; after
