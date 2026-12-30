@@ -192,7 +192,7 @@ on the pull request unless the table says otherwise:
 | `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API, `crates/ipp` and the shell lifecycle registry |
 | `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
 | `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
-| `runa` | `runa-gpu.yml` | `runa/`, `crates/`, `Cargo.lock`; its `gpu` job is by hand only |
+| `runa` | `runa-gpu.yml` | `runa/`, `crates/`, `Cargo.lock`; merge group only, and its `gpu` job is by hand only |
 
 The exact paths are in `scripts/ci-select-workflows`, which `select-lanes`
 runs on the pull request's or merge group's diff. Editing that script
@@ -229,6 +229,11 @@ The cost of the choice: a pull request no longer shows a coverage floor or a
 capture failure before it is queued. Neither blocks the merge, as before.
 Coverage also runs on the push to `main`; visual capture has no push trigger,
 so look at the group's `proof-lanes` or dispatch `visual-capture.yml`.
+
+`runa` runs in the merge group for the same reason: it was about 47% of the
+runner minutes of pull request `ci` runs in a sample from 27 to 29 December
+2026. It has no push trigger on `main` either, so look at the group's
+`proof-lanes` or dispatch `runa-gpu.yml`.
 
 ## Before opening a PR
 

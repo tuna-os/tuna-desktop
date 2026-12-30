@@ -7158,9 +7158,10 @@ jobs:
       contents: read
     uses: $/.github/workflows/corral-visual-tools.yml
 
+  # Also once per queued pull request, like coverage and visual-capture.
   runa:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
     permissions:
       contents: read
     uses: $/.github/workflows/runa-gpu.yml
