@@ -11,6 +11,7 @@ use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::{AuthService, DwellClick, PreviewInfo, ResizePopup, Secret, WindowAction};
 use tuna_shell_host::fuzzy;
 
+use crate::access::Control;
 use crate::audio_selection_service::Device;
 use crate::capture::Shot;
 use crate::consent::Choice;
@@ -707,6 +708,11 @@ pub struct Asker {
     pub app: Option<String>,
     /// The id it goes by, which it can't choose as freely as its name.
     pub id: String,
+    /// The question's number.
+    pub number: u64,
+    /// Its own labels of the two buttons, in their order.
+    pub labels: [Option<String>; 2],
+    pub choices: Vec<Control>,
 }
 
 /// What a question about a folder of the cloud drives has besides its text.
@@ -904,6 +910,8 @@ pub enum Cmd {
     MoreTime,
     /// Answers a question for permission.
     Permit(u64, Choice),
+    /// Changes a choice of a portal's question: the question's number, the choice's, and the value.
+    PermitPick(u64, usize, String),
     /// The lock screen was refused or taken away while the session is still locked.
     LockAgain,
     /// Monitors came or went, and took the surfaces on them along.

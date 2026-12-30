@@ -23,6 +23,8 @@ const REMOVE_WIDTH: f32 = 312.0;
 const FILES_WIDTH: f32 = 363.0;
 /// The same of the dialog over a window.
 const STUCK_WIDTH: f32 = 411.0;
+/// The longest label of two buttons side by side.
+const SIDE_BY_SIDE: usize = 12;
 
 /// A surface that can answer.
 trait Answers: 'static {
@@ -200,6 +202,33 @@ fn asker(s: &Session, asker: &Asker) -> El {
         .child(id)
 }
 
+/// The choices of a portal's question: check boxes, and rows to pick one of.
+fn choices(asker: &Asker) -> impl Iterator<Item = El> + '_ {
+    let number = asker.number;
+    asker.choices.iter().enumerate().map(move |(i, choice)| {
+        let pick = move |value: String| {
+            move |p: &mut Popup| p.cmds.send(Cmd::PermitPick(number, i, value.clone()))
+        };
+        if choice.options.is_empty() {
+            let on = choice.value == "true";
+            let check = shell::modal_check(&format!("choice-{i}"), &choice.label, on)
+                .focus_ring_always()
+                .on_press(pick((!on).to_string()));
+            return row().w_full().mt(18.0).justify_center().child(check);
+        }
+        let rows = choice.options.iter().enumerate().map(|(n, (id, label))| {
+            let key = format!("choice-{i}-{n}");
+            shell::modal_radio(&key, label, "", *id == choice.value)
+                .focus_ring_always()
+                .on_press(pick(id.clone()))
+        });
+        col()
+            .w_full()
+            .child(shell::modal_text(&choice.label, shell::body()))
+            .child(shell::modal_radios(&choice.label, rows).mt(8.0))
+    })
+}
+
 /// The card of a dialog, with more under its text and before its buttons.
 fn card<S: Answers>(
     s: &Session,
@@ -237,6 +266,13 @@ fn card<S: Answers>(
         card = card.children(list("busy", &title, rows));
     }
     card = card.children(more);
+    // A portal's own labels take the place of ours.
+    let supplied = |i: usize| s.asker.as_ref()?.labels.get(i)?.as_deref();
+    // Long ones, one under the other: none is cut.
+    let long = |(i, (label, _)): (usize, &(&str, Cmd))| {
+        supplied(i).unwrap_or(label).chars().count() > SIDE_BY_SIDE
+    };
+    let stacked = s.asker.is_some() && dialog.buttons.iter().enumerate().any(long);
     let buttons = dialog.buttons.iter().enumerate().map(|(i, (label, cmd))| {
         // The boot menu takes the place of the button to restart.
         let (label, cmd, key) = match cmd {
@@ -246,6 +282,7 @@ fn card<S: Answers>(
             }
             _ => (*label, cmd.clone(), format!("answer-{i}")),
         };
+        let label = supplied(i).unwrap_or(label);
         let button = match cmd {
             Cmd::Remove(Answer::Uninstall) => shell::modal_destructive(&key, label),
             Cmd::CloudAnswer(_, true) if s.files.as_ref().is_some_and(|f| f.destructive) => {
@@ -258,7 +295,11 @@ fn card<S: Answers>(
             .on_press(move |p: &mut S| p.answer(&cmd))
     });
     let cancel = dialog.cancel.clone();
-    card.child(shell::modal_buttons(buttons))
+    let buttons = match stacked {
+        true => col().w_full().mt(24.0).gap(12.0).children(buttons),
+        false => shell::modal_buttons(buttons),
+    };
+    card.child(buttons)
         .modal(false, move |p: &mut S| p.answer(&cancel))
 }
 
@@ -309,8 +350,13 @@ pub fn asking(p: &Popup, dialog: Option<&Dialog>, own: bool, cx: &mut Cx<Popup>)
         }
         (None, Some(more)) => (ending(more), WIDTH),
         (None, None) => {
-            let who = p.session.asker.as_ref().map(|a| asker(&p.session, a));
-            ((who.into_iter().collect(), Vec::new()), WIDTH)
+            let about = p.session.asker.as_ref();
+            let who = about.map(|a| asker(&p.session, a));
+            let choices = about.into_iter().flat_map(choices);
+            (
+                (who.into_iter().chain(choices).collect(), Vec::new()),
+                WIDTH,
+            )
         }
     };
     let ending = p.session.ending.as_ref().filter(|_| own && p.alt);
