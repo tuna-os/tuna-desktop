@@ -18,6 +18,9 @@
 - cargo:piper_high_quality_is_the_default_when_installed
 - cargo:espeak_is_the_default_without_piper
 - proof:G-READ-ALOUD-SPEAK-SELECTION
+- cargo:list_voices_replies_with_provider_identifier_and_name
+- cargo:a_speaker_without_voices_starts_no_reading
+- proof:G-READ-ALOUD-LIST-VOICES
 
 **Evidence:**
 
