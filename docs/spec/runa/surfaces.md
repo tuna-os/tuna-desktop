@@ -488,7 +488,12 @@ A surface asks for it with `direction::read`. Rune mirrors where things are laid
 moves them from there, nor rectangles on the screen: those go through `direction::along` and
 `direction::place`. Left and Right go where they point (`keynav::reading`). A dock at the left or
 right of the screen stays there, and so do its dots. `runa/mirrored` works all of it with the pointer
-in a session with a Hebrew locale. Not mirrored: what asks for passwords, and the lock screen.
+in a session with a Hebrew locale.
+
+What asks for passwords and the lock screen are mirrored too. The lock screen's on-screen keyboard isn't:
+its keys stay where they are on a real one. A password that is shown, or another answer, goes the way it
+is written, as in GTK, so `pass!` doesn't read `!pass`. While it is masked it starts where the language
+does, whatever is in it.
 
 ## What the shell tells
 

@@ -1345,7 +1345,7 @@ pub(crate) fn asks(prompt: Prompt) -> Session {
     }
 }
 
-fn authentication(id: u64) -> Prompt {
+pub(crate) fn authentication(id: u64) -> Prompt {
     Prompt {
         id,
         title: "Authentication Required".into(),
