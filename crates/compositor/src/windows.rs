@@ -112,7 +112,7 @@ use crate::{
     popup::SurfacePlacement,
     state::{StateModel, WindowUpdate},
     window_rules::WindowRules,
-    xdg_session::{ToplevelState, WindowState},
+    xdg_session::{StripHeight, StripPlace, StripState, ToplevelState, WindowState},
     State, WindowRequest,
 };
 use accelerators::{accelerator_matches, accelerator_mods, AdmittedGrab};
@@ -1449,6 +1449,12 @@ pub struct WindowManager {
     memory: Option<crate::window_memory::Memory>,
     /// The saved place in the order of each window put back at login.
     remembered: HashMap<u64, usize>,
+    /// Where restored windows stood in the strip, so that those that open
+    /// later take their place among them.
+    strip_restored: HashMap<u64, StripPlace>,
+    /// The session is ending and every window session has been recorded as
+    /// it stood: windows closing from now on change nothing.
+    sessions_frozen: bool,
     // Explicit activation history is independent of raising transient families.
     // GNOME workspace.c focus_ancestor_or_mru_window uses MRU after detach.
     focus_history: Vec<u64>,
@@ -2445,6 +2451,8 @@ impl WindowManager {
             mosaic: Default::default(),
             memory: None,
             remembered: HashMap::new(),
+            strip_restored: HashMap::new(),
+            sessions_frozen: false,
             capture_marks: HashSet::new(),
             launcher_app_ids: HashSet::new(),
             scratch_rules: Default::default(),
@@ -5011,6 +5019,7 @@ impl WindowManager {
         if let Some(order) = order {
             self.order_remembered(state, id, order);
         }
+        self.order_strip_restored(state, id);
     }
 
     /// Give a window that opens its place in the stacking order, and so in
@@ -5031,6 +5040,7 @@ impl WindowManager {
             let column = beside
                 .filter(|_| {
                     !sent
+                        && !self.strip_restored.contains_key(&id)
                         && matches!(
                             self.open_position,
                             OpenWindowPosition::Below | OpenWindowPosition::Above
@@ -5984,8 +5994,8 @@ impl WindowManager {
         let (state, floating_rect, tiled_rect) = match window.layout {
             WindowLayout::Floating if window.unplaced => (WindowState::None, None, None),
             WindowLayout::Floating => (WindowState::Floating, Some(geometry), None),
-            // A scroll-mode column has no GNOME counterpart: it is
-            // remembered as the floating window it was.
+            // A scroll-mode column has no GNOME counterpart: it is the
+            // floating window it was, and its place in the strip besides.
             WindowLayout::Strip | WindowLayout::StripFullscreen => (
                 WindowState::Floating,
                 Some(window.restore.unwrap_or(geometry)),
@@ -6014,7 +6024,16 @@ impl WindowManager {
             ),
             WindowLayout::Fullscreen => (WindowState::Fullscreen, window.restore, Some(geometry)),
         };
+        let strip = self.strip_snapshot(id);
+        // A column scrolled out of view is still its output's.
+        let output = match strip {
+            Some(StripState::Column(_)) => Some(window.strip_output.clone()),
+            _ => None,
+        }
+        .filter(|name| !name.is_empty())
+        .or_else(|| crate::xdg_session::output_at(outputs, geometry).map(|o| o.name.clone()));
         Some(ToplevelState {
+            strip,
             state,
             floating_rect,
             tiled_rect,
@@ -6024,8 +6043,182 @@ impl WindowManager {
             } else {
                 i32::try_from(entry.workspace).unwrap_or(-1)
             },
-            output: crate::xdg_session::output_at(outputs, geometry).map(|o| o.name.clone()),
+            output,
         })
+    }
+
+    /// What the strip's session-restore test drives and reads.
+    #[cfg(test)]
+    pub(crate) fn test_session_snapshot(&self, state: &State, id: u64) -> Option<ToplevelState> {
+        self.session_snapshot(&state.outputs, id)
+    }
+
+    /// As a restore asked for a window already mapped.
+    #[cfg(test)]
+    pub(crate) fn test_session_restore(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        saved: &ToplevelState,
+    ) {
+        self.apply_session_restore(state, id, saved);
+        self.order_strip_restored(state, id);
+    }
+
+    /// The focused window joins the column left of it, which becomes
+    /// tabbed and a preset wider.
+    #[cfg(test)]
+    pub(crate) fn test_build_column(&mut self, state: &mut State) {
+        self.consume_or_expel(state, false);
+        self.toggle_column_tabbed(state);
+        self.cycle_preset(state, 1);
+    }
+
+    /// The active strip, column by column.
+    #[cfg(test)]
+    pub(crate) fn test_strip(&self) -> Vec<Vec<u64>> {
+        let columns = self.strip_active_columns();
+        columns.into_iter().map(|(_, members)| members).collect()
+    }
+
+    /// Where `id` stands in scroll mode.
+    fn strip_snapshot(&self, id: u64) -> Option<StripState> {
+        if self.strip_floated(id)? {
+            return Some(StripState::Floating);
+        }
+        let window = self.windows.get(&id)?;
+        let columns = self.strip_columns_on(&self.strip_key_of(id));
+        let (column, tile) = Self::strip_locate(&columns, id)?;
+        let (column_id, members) = &columns[column];
+        let width = self.strip_column_width(id);
+        let small = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Some(StripState::Column(StripPlace {
+            column: small(column),
+            tile: small(tile),
+            tiles: small(members.len()),
+            tabbed: self.strip_tabbed.contains(column_id),
+            fullscreen: window.layout == WindowLayout::StripFullscreen,
+            proportion: (width.proportion * 1e6).round().clamp(1.0, 1e6) as u32,
+            preset: width.preset.map(small),
+            fixed: width.fixed,
+            full: width.full,
+            height: match window.strip_height {
+                TileHeight::Auto { weight } => {
+                    StripHeight::Auto((weight * 1e3).round().clamp(1.0, 1e6) as u32)
+                }
+                TileHeight::Fixed(height) => StripHeight::Fixed(height),
+            },
+        }))
+    }
+
+    /// Put `id` back where it stood in scroll mode: into the column of the
+    /// windows restored before it that shared one with it, or into a column
+    /// of its own with the width that had.
+    fn restore_strip_place(&mut self, id: u64, output: Option<&str>, strip: StripState) {
+        if self.mode != SessionMode::Scroll {
+            return;
+        }
+        let floated = strip == StripState::Floating;
+        if self.strip_floated(id).is_some_and(|is| is != floated) {
+            self.set_strip_floating(id, floated);
+        }
+        let StripState::Column(place) = strip else {
+            return;
+        };
+        if !self.takes_column(id) {
+            return;
+        }
+        let output = self.strip_output_for(output);
+        let workspace = |id| self.model.window(id).map(|entry| entry.workspace);
+        let joined = self.strip_restored.iter().find_map(|(other, theirs)| {
+            let mate = self.windows.get(other)?;
+            (*other != id
+                && theirs.column == place.column
+                && theirs.tile != place.tile
+                && theirs.tiles > 1
+                && place.tiles > 1
+                && !mate.strip_floating
+                && mate.strip_output == output
+                && workspace(*other) == workspace(id))
+            .then_some(mate.strip_column)
+        });
+        let column = match joined {
+            Some(column) => column,
+            None => {
+                // Not one it already shares with a window of this session.
+                let column = self.alloc_strip_column();
+                let width = ColumnWidth {
+                    proportion: f64::from(place.proportion) / 1e6,
+                    awaits_client: false,
+                    preset: place.preset.map(|preset| preset as usize),
+                    fixed: place.fixed,
+                    full: place.full,
+                    own_sets: 0,
+                };
+                self.strip_widths.insert(column, width);
+                if place.tabbed {
+                    self.strip_tabbed.insert(column);
+                }
+                column
+            }
+        };
+        let Some(window) = self.windows.get_mut(&id) else {
+            return;
+        };
+        window.strip_column = column;
+        window.strip_output = output;
+        window.strip_height = match place.height {
+            StripHeight::Auto(weight) => TileHeight::Auto {
+                weight: f64::from(weight) / 1e3,
+            },
+            StripHeight::Fixed(height) => TileHeight::Fixed(height),
+        };
+        self.strip_restored.insert(id, place);
+    }
+
+    /// Apps start in any order: put a restored window left of or above the
+    /// restored windows that were right of or below it. Other windows stay
+    /// where they are.
+    fn order_strip_restored(&mut self, state: &mut State, id: u64) {
+        let Some(place) = self.strip_restored.get(&id).copied() else {
+            return;
+        };
+        if !self.takes_column(id) {
+            return;
+        }
+        let key = self.strip_key_of(id);
+        let rank = |place: &StripPlace| (place.column, place.tile);
+        self.stacking.retain(|other| *other != id);
+        let peers = || {
+            self.stacking
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, other)| {
+                    let theirs = self.strip_restored.get(other)?;
+                    (self.strip_key_of(*other) == key).then_some((slot, rank(theirs)))
+                })
+        };
+        let slot = peers()
+            .find(|(_, theirs)| *theirs > rank(&place))
+            .map(|(slot, _)| slot)
+            .or_else(|| peers().last().map(|(slot, _)| slot + 1))
+            .unwrap_or(self.stacking.len());
+        self.stacking.insert(slot, id);
+        self.keep_above_on_top();
+        self.relayout_strip(state);
+        if place.fullscreen {
+            self.set_fullscreen(state, id, true);
+        }
+    }
+
+    /// The end of the session closes windows one by one, and each that goes
+    /// moves the columns after it: record every window session while they
+    /// all still stand, and nothing after that.
+    fn freeze_window_sessions(&mut self, state: &mut State, ending: bool) {
+        if ending && !self.sessions_frozen {
+            self.save_window_sessions(state);
+        }
+        self.sessions_frozen = ending;
     }
 
     /// Put a window back as its session remembers it (Mutter's
@@ -6062,6 +6255,9 @@ impl WindowManager {
             if let Some(opening) = self.opening.get_mut(&id) {
                 opening.restored = true;
             }
+        }
+        if let Some(strip) = saved.strip {
+            self.restore_strip_place(id, saved.output.as_deref(), strip);
         }
         match saved.state {
             WindowState::None | WindowState::Floating => {}
@@ -6110,6 +6306,7 @@ impl WindowManager {
             restore.announce();
             self.return_from_rule_output(state, id);
             self.apply_session_restore(state, id, &restore.state);
+            self.order_strip_restored(state, id);
             let focused = self.model.focused() == Some(id);
             self.configure(id, focused);
         }
@@ -6120,6 +6317,10 @@ impl WindowManager {
     /// records) every window before its context saves synchronously.
     /// Returns how many windows were still open in a session.
     pub fn save_window_sessions(&self, state: &mut State) -> usize {
+        if self.sessions_frozen {
+            state.window_sessions.save_now();
+            return 0;
+        }
         let outputs = &state.outputs;
         let recorded = state.window_sessions.record_all(|surface| {
             self.surface_index
@@ -6748,7 +6949,10 @@ impl WindowManager {
             .map(|surface| surface.into_owned())
         {
             if state.window_sessions.is_bound(&surface) {
-                let snapshot = self.session_snapshot(&state.outputs, id);
+                self.freeze_window_sessions(state, crate::window_memory::ending());
+                let snapshot = (!self.sessions_frozen)
+                    .then(|| self.session_snapshot(&state.outputs, id))
+                    .flatten();
                 state.window_sessions.record_unmapped(&surface, snapshot);
             }
         }
@@ -6796,6 +7000,7 @@ impl WindowManager {
         for hidden in self.showing_desktop.values_mut() {
             hidden.retain(|w| *w != id);
         }
+        self.strip_restored.remove(&id);
         if let Some(window) = self.windows.remove(&id) {
             if *WINDOW_TRACE {
                 eprintln!("tuna-compositor: window {id} unmapped");

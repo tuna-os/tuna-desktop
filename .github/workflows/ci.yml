@@ -4826,7 +4826,7 @@ jobs:
     runs-on: *runner-26
     needs: [select-lanes, arch-package]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && (contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'remote-security') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'niri-parity') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')) }}
-    timeout-minutes: 150
+    timeout-minutes: 180
     outputs:
       portal-security: ${{ steps.portal-security.outcome }}
       remote-security: ${{ steps.remote-security.outcome }}
@@ -4972,6 +4972,9 @@ jobs:
       # app's windows after a SIGTERM and after the app quits, and places the
       # same app built against Fedora's GTK 4.24 (GNOME 51) as usual
       # (G-SESSION-RESTORE-GTK*).
+      # The same lane then builds GTK 4.24.1 and xdg-desktop-portal with the
+      # patches in patches/ and restores a real app with its state across
+      # logout and crash (G-RESTORE-*).
       - uses: actions/cache/restore@v6.1.0
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
         with:
@@ -4980,12 +4983,17 @@ jobs:
       - name: Restore a real GTK app's window session
         id: session-restore-gtk
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: |
           trap 'podman rmi --force localhost/tuna-session-restore-gtk || true' EXIT
           shellcheck scripts/tuna-session-restore-gtk-proof tests/session-restore-gtk/build-gtk.sh
           scripts/tuna-session-restore-gtk-proof --candidate "$RUNNER_TEMP/candidate" \
             --gtk-cache "$RUNNER_TEMP/tuna-gtk-4.23.2" --artifacts session-restore-gtk-artifacts
+          shellcheck scripts/tuna-session-restore-full-proof tests/session-restore-full/build.sh
+          scripts/tuna-session-restore-full-proof --compositor "$RUNNER_TEMP/candidate/usr/bin/tuna-compositor" \
+            --cache "$RUNNER_TEMP/tuna-session-restore-full" --artifacts session-restore-gtk-artifacts/full
+          podman rmi --force localhost/tuna-session-restore-full || true
+          rm -rf session-restore-gtk-artifacts/full/home session-restore-gtk-artifacts/full/schemas
           printf '%s\n' "$GITHUB_SHA" >session-restore-gtk-artifacts/candidate-revision.txt
       - uses: actions/cache/save@v6.1.0
         if: ${{ !cancelled() && steps.session-restore-gtk.outcome == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
@@ -6913,6 +6921,7 @@ jobs:
             --assertions ledger-in/portal-security/assist-consent/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
             --assertions ledger-in/session-restore-gtk/assertions.txt \
+            --assertions ledger-in/session-restore-gtk/full/assertions.txt \
             "${core[@]}"
 
 

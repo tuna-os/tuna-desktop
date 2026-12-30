@@ -7,6 +7,7 @@ use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
 
+use crate::access::Control;
 use crate::app_icons;
 use crate::dates::Dates;
 use crate::dialogs::{self, Run};
@@ -21,9 +22,9 @@ use crate::prompt::{self, PromptUi};
 use crate::removal;
 use crate::services::Ask;
 use crate::session::{
-    Answer, App, BusyApp, Cmd, Cmds, Dialog, Ending, Level, LockView, Needs, PowerAction, Prompt,
-    PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window,
-    WindowMenu, WindowRow,
+    Answer, App, Asker, BusyApp, Cmd, Cmds, Dialog, Ending, Level, LockView, Needs, PowerAction,
+    Prompt, PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles,
+    Window, WindowMenu, WindowRow,
 };
 
 use crate::switcher::{self, Follow, Switcher};
@@ -1008,6 +1009,41 @@ fn dialogs_say_what_they_ask_and_answer_once() {
 
     let mut dialog = over_the_screen(dialogs::dialog, shown());
     assert_eq!(dialog.press(Key::Escape), [Cmd::EndSession(None)]);
+}
+
+#[test]
+fn a_portals_question_shows_its_labels_and_choices() {
+    let control = |id: &str, label: &str, options: &[(&str, &str)], value: &str| Control {
+        id: id.into(),
+        label: label.into(),
+        options: options
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect(),
+        value: value.into(),
+    };
+    let shown = || Session {
+        dialog: Some(log_out()),
+        asker: Some(Asker {
+            app: None,
+            id: "a.b".into(),
+            number: 7,
+            labels: [Some("Not Now".into()), Some("Turn On".into())],
+            choices: vec![
+                control("box", "Remember", &[], "false"),
+                control("cam", "Camera", &[("f", "Front"), ("b", "Back")], "f"),
+            ],
+        }),
+        ..session()
+    };
+    let mut dialog = over_the_screen(dialogs::dialog, shown());
+    let read = dialog.read();
+    for part in ["Not Now", "Turn On", "Remember", "Camera", "Front", "Back"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    let pick = |i, value: &str| Cmd::PermitPick(7, i, value.into());
+    assert_eq!(dialog.click("choice-0"), [pick(0, "true")]);
+    assert_eq!(dialog.click("choice-1-1"), [pick(1, "b")]);
 }
 
 #[test]

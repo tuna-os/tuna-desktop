@@ -1,0 +1,1610 @@
+From 5afc39a80a6150dfba99f4a988ac998e3e4486eb Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Tue, 29 Dec 2026 21:51:02 -0600
+Subject: [PATCH 09/12] application: Save and restore with GtkRestorable
+
+Convert the synchronous save/restore API onto GtkStateNode and
+GtkRestorable.
+
+- A GtkWindow that implements GtkRestorable has its state tree saved and
+  restored; so has a GtkApplication subclass that implements it.
+- restore-window hands the app a GtkRestoreContext, to choose what kind
+  of window to create. GTK restores the window's state once the handlers
+  have run. The save-state and restore-state signals are gone.
+- Saving is asynchronous: the file is written once every state tree has
+  been collected, and not at all if one of them fails. Shutting down and
+  closing the last window iterate the main loop, for at most 3 seconds.
+- An object still being restored is saved with the state it is restoring
+  from, so an autosave can't store it half restored.
+- Autosave skips rounds in which nothing is dirty.
+- The session's end-of-session query is answered after the save.
+- The bulk state directory sits next to the state file and is removed
+  with it. The state file is written atomically and private.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ gtk/gtkapplication-dbus.c         | 122 +++-
+ gtk/gtkapplication.c              | 894 ++++++++++++++++++++++++------
+ gtk/gtkapplication.h              |  39 +-
+ gtk/gtkapplicationimpl.c          |   7 +
+ gtk/gtkapplicationprivate.h       |  12 +-
+ gtk/gtkapplicationwindow.c        |  43 --
+ gtk/gtkapplicationwindow.h        |  15 +-
+ gtk/gtkapplicationwindowprivate.h |   2 -
+ 8 files changed, 852 insertions(+), 282 deletions(-)
+
+diff --git a/gtk/gtkapplication-dbus.c b/gtk/gtkapplication-dbus.c
+index 2f0659913d..56bf469444 100644
+--- a/gtk/gtkapplication-dbus.c
++++ b/gtk/gtkapplication-dbus.c
+@@ -35,6 +35,8 @@
+ #endif
+ 
+ #include <glib/gstdio.h>
++#include <errno.h>
++#include <string.h>
+ 
+ G_DEFINE_TYPE (GtkApplicationImplDBus, gtk_application_impl_dbus, GTK_TYPE_APPLICATION_IMPL)
+ 
+@@ -103,6 +105,22 @@ enum {
+   ENDING    = 3
+ };
+ 
++static void
++answer_query_end (GtkApplication *application,
++                  gpointer        data)
++{
++  GtkApplicationImplDBus *dbus = data;
++
++  if (dbus->inhibit_proxy)
++    g_dbus_proxy_call (dbus->inhibit_proxy,
++                       "QueryEndResponse",
++                       g_variant_new ("(o)", dbus->session_path),
++                       G_DBUS_CALL_FLAGS_NONE,
++                       G_MAXINT,
++                       NULL,
++                       NULL, NULL);
++}
++
+ static void
+ screensaver_signal_portal (GDBusConnection *connection,
+                            const char       *sender_name,
+@@ -141,13 +159,8 @@ screensaver_signal_portal (GDBusConnection *connection,
+         {
+           g_signal_emit_by_name (dbus->impl.application, "query-end");
+ 
+-          g_dbus_proxy_call (dbus->inhibit_proxy,
+-                             "QueryEndResponse",
+-                             g_variant_new ("(o)", dbus->session_path),
+-                             G_DBUS_CALL_FLAGS_NONE,
+-                             G_MAXINT,
+-                             NULL,
+-                             NULL, NULL);
++          /* The session waits for the answer, so save first */
++          gtk_application_save_full (dbus->impl.application, answer_query_end, dbus);
+         }
+     }
+ }
+@@ -202,6 +215,77 @@ get_state_file (GtkApplicationImpl *impl,
+   return g_strconcat (dir, G_DIR_SEPARATOR_S, app_id, "@", instance_id, ".state", NULL);
+ }
+ 
++/* The bulk state directory goes with the state file of an instance */
++static char *
++get_bulk_state_path (GtkApplicationImpl *impl,
++                     const char         *instance_id_override)
++{
++  char *file = get_state_file (impl, instance_id_override);
++  char *path;
++
++  if (!file)
++    return NULL;
++
++  file[strlen (file) - strlen (".state")] = '\0';
++  path = g_strconcat (file, ".bulk", NULL);
++  g_free (file);
++  return path;
++}
++
++/* Removes @file and, if it is a directory, all inside it, without
++ * following symbolic links */
++static void
++remove_recursively (GFile *file)
++{
++  GFileEnumerator *children;
++
++  if (g_file_query_file_type (file, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) == G_FILE_TYPE_DIRECTORY)
++    {
++      children = g_file_enumerate_children (file, G_FILE_ATTRIBUTE_STANDARD_NAME,
++                                            G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, NULL);
++      if (children)
++        {
++          GFile *child;
++
++          while (g_file_enumerator_iterate (children, NULL, &child, NULL, NULL) && child)
++            remove_recursively (child);
++          g_object_unref (children);
++        }
++    }
++
++  g_file_delete (file, NULL, NULL);
++}
++
++static void
++remove_bulk_state (GtkApplicationImpl *impl,
++                   const char         *instance_id)
++{
++  char *path = get_bulk_state_path (impl, instance_id);
++
++  if (path)
++    {
++      GFile *file = g_file_new_for_path (path);
++      remove_recursively (file);
++      g_object_unref (file);
++      g_free (path);
++    }
++}
++
++static GFile *
++gtk_application_impl_dbus_get_bulk_state_dir (GtkApplicationImpl *impl)
++{
++  char *path = get_bulk_state_path (impl, NULL);
++  GFile *file = NULL;
++
++  if (path)
++    {
++      file = g_file_new_for_path (path);
++      g_free (path);
++    }
++
++  return file;
++}
++
+ static void
+ debug_override_restore_reason (GtkRestoreReason *reason)
+ {
+@@ -274,8 +358,9 @@ request_restore (GtkApplicationImplDBus *dbus)
+       GTK_DEBUG (SESSION, "Cleaning up instance id: %s", discard);
+ 
+       path = get_state_file (impl, discard);
++      remove_bulk_state (impl, discard);
+ 
+-      if (g_remove (path) < 0)
++      if (g_remove (path) < 0 && errno != ENOENT)
+         {
+           g_warning ("Failed to remove discarded state file '%s': %m", path);
+           g_free (path);
+@@ -681,10 +766,18 @@ gtk_application_impl_dbus_store_state (GtkApplicationImpl *impl,
+     {
+       GTK_DEBUG (SESSION, "Store state, file %s", file);
+ 
+-      g_file_set_contents (file,
+-                           g_variant_get_data (state),
+-                           g_variant_get_size (state),
+-                           NULL);
++      GError *error = NULL;
++
++      if (!g_file_set_contents_full (file,
++                                     g_variant_get_data (state),
++                                     g_variant_get_size (state),
++                                     G_FILE_SET_CONTENTS_CONSISTENT,
++                                     0600,
++                                     &error))
++        {
++          g_warning ("Failed to save the application state: %s", error->message);
++          g_clear_error (&error);
++        }
+       g_free (file);
+     }
+ }
+@@ -696,8 +789,10 @@ gtk_application_impl_dbus_forget_state (GtkApplicationImpl *impl)
+   char *file;
+ 
+   file = get_state_file (impl, NULL);
+-  g_remove (file);
++  if (file)
++    g_remove (file);
+   g_free (file);
++  remove_bulk_state (impl, NULL);
+ 
+   if (dbus->save_restore_registered)
+     drop_restore_request (dbus);
+@@ -805,6 +900,7 @@ gtk_application_impl_dbus_class_init (GtkApplicationImplDBusClass *class)
+   impl_class->forget_state = gtk_application_impl_dbus_forget_state;
+   impl_class->unforget_state = gtk_application_impl_dbus_unforget_state;
+   impl_class->retrieve_state = gtk_application_impl_dbus_retrieve_state;
++  impl_class->get_bulk_state_dir = gtk_application_impl_dbus_get_bulk_state_dir;
+ 
+   gobject_class->finalize = gtk_application_impl_dbus_finalize;
+ }
+diff --git a/gtk/gtkapplication.c b/gtk/gtkapplication.c
+index 07fddef820..51da7724fa 100644
+--- a/gtk/gtkapplication.c
++++ b/gtk/gtkapplication.c
+@@ -36,6 +36,7 @@
+ #include "gtkicontheme.h"
+ #include "gtkbuilder.h"
+ #include "gtkprivate.h"
++#include "gtkrestorableprivate.h"
+ #include "gtktypebuiltins.h"
+ 
+ /* NB: please do not add backend-specific GDK headers here.  This should
+@@ -140,12 +141,15 @@
+  * State-saving functionality can be enabled by setting the
+  * [property@Gtk.Application:support-save] property to true.
+  *
+- * In order to save and restore per-window state, applications must
+- * connect to the [signal@Gtk.Application::restore-window] signal and
+- * handle the [signal@Gtk.ApplicationWindow::save-state] signal. There
+- * are also [signal@Gtk.Application::restore-state] and
+- * [signal@GtkApplication::save-state] signals, which can be used
+- * for global state that is not connected to any window.
++ * State is saved and restored through [iface@Gtk.Restorable]. A window
++ * whose type implements it (typically by delegating to a
++ * [class@Gtk.StateNode]) has its state saved; a `GtkApplication` subclass
++ * that implements it has global state saved too, which is not tied to any
++ * window. GTK restores that state itself, asynchronously if the
++ * implementation is asynchronous.
++ *
++ * To get its windows back, an application must connect to the
++ * [signal@Gtk.Application::restore-window] signal and create them.
+  *
+  * `GtkApplication` automatically saves state before app shutdown, and by
+  * default periodically auto-saves app state (as configured by the
+@@ -177,8 +181,6 @@ enum {
+   WINDOW_ADDED,
+   WINDOW_REMOVED,
+   QUERY_END,
+-  SAVE_STATE,
+-  RESTORE_STATE,
+   RESTORE_WINDOW,
+   LAST_SIGNAL
+ };
+@@ -198,6 +200,12 @@ enum {
+ 
+ static GParamSpec *gtk_application_props[NUM_PROPERTIES];
+ 
++/* How long a shutdown, or the closing of the last window, waits for
++ * asynchronous GtkRestorable implementations */
++#define SAVE_TIMEOUT_SECONDS 3
++
++typedef struct _SaveTransaction SaveTransaction;
++
+ typedef struct
+ {
+   GtkApplicationImpl *impl;
+@@ -219,6 +227,14 @@ typedef struct
+   GVariant        *pending_window_state;
+   GVariant        *kept_window_state;
+   gboolean         restored;
++  GtkWindow       *restored_window;
++
++  /* The save in progress, and what was asked for while it ran */
++  SaveTransaction *transaction;
++  gboolean         save_again;
++  GSList          *next_callbacks;
++  /* Something changed that no GtkRestorable can report */
++  gboolean         needs_save;
+   gboolean         forgotten;
+ } GtkApplicationPrivate;
+ 
+@@ -227,6 +243,32 @@ G_DEFINE_TYPE_WITH_PRIVATE (GtkApplication, gtk_application, G_TYPE_APPLICATION)
+ static void
+ schedule_autosave (GtkApplication *application);
+ 
++static void
++wait_for_save (GtkApplication *application);
++
++static void
++cancel_save (GtkApplication *application);
++
++static void
++cancel_restore (GObject *object);
++
++static void
++drop_from_save (GtkApplication *application,
++                GtkWindow      *window);
++
++static GVariant *
++collect_window_state_blocking (GtkApplication *application,
++                               GtkWindow      *window);
++
++static void
++window_state_changed_cb (GtkWindow      *window,
++                         GParamSpec     *pspec,
++                         GtkApplication *application)
++{
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
++  priv->needs_save = TRUE;
++}
++
+ static void
+ gtk_application_window_active_cb (GtkWindow      *window,
+                                   GParamSpec     *pspec,
+@@ -380,7 +422,14 @@ gtk_application_shutdown (GApplication *g_application)
+     return;
+ 
+   if (!priv->forgotten)
+-    gtk_application_save (application);
++    {
++      gtk_application_save (application);
++      wait_for_save (application);
++    }
++
++  cancel_restore (G_OBJECT (application));
++  for (GList *l = priv->windows; l != NULL; l = l->next)
++    cancel_restore (l->data);
+ 
+   gtk_application_impl_shutdown (priv->impl);
+   g_clear_object (&priv->impl);
+@@ -506,6 +555,18 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+   g_signal_connect (window, "notify::is-active",
+                     G_CALLBACK (gtk_application_window_active_cb),
+                     application);
++  g_signal_connect (window, "notify::default-width",
++                    G_CALLBACK (window_state_changed_cb), application);
++  g_signal_connect (window, "notify::default-height",
++                    G_CALLBACK (window_state_changed_cb), application);
++  g_signal_connect (window, "notify::maximized",
++                    G_CALLBACK (window_state_changed_cb), application);
++  g_signal_connect (window, "notify::fullscreened",
++                    G_CALLBACK (window_state_changed_cb), application);
++  priv->needs_save = TRUE;
++
++  if (priv->pending_window_state)
++    priv->restored_window = window;
+ 
+   gtk_application_impl_window_added (priv->impl, window, priv->pending_window_state);
+   priv->pending_window_state = NULL;
+@@ -521,7 +582,7 @@ should_remove_from_session (GtkApplication *application,
+ {
+   GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
+ 
+-  if (!priv->support_save)
++  if (!priv->support_save || !priv->impl)
+     return TRUE;
+ 
+   if (gtk_window_get_transient_for (window))
+@@ -545,10 +606,6 @@ should_remove_from_session (GtkApplication *application,
+   return FALSE;
+ }
+ 
+-static GVariant *
+-collect_window_state (GtkApplication *application,
+-                      GtkWindow      *window);
+-
+ static void
+ gtk_application_window_removed (GtkApplication *application,
+                                 GtkWindow      *window)
+@@ -564,7 +621,8 @@ gtk_application_window_removed (GtkApplication *application,
+   if (!remove_from_session)
+     {
+       g_assert (!priv->kept_window_state);
+-      priv->kept_window_state = collect_window_state (application, window);
++      cancel_save (application);
++      priv->kept_window_state = collect_window_state_blocking (application, window);
+ 
+       /* If we're keeping around the last window, and the window is now gone,
+        * from the user's perspective the app is now gone even if it hasn't
+@@ -585,6 +643,15 @@ gtk_application_window_removed (GtkApplication *application,
+   g_signal_handlers_disconnect_by_func (window,
+                                         gtk_application_window_active_cb,
+                                         application);
++  g_signal_handlers_disconnect_by_func (window,
++                                        window_state_changed_cb,
++                                        application);
++  cancel_restore (G_OBJECT (window));
++  if (remove_from_session)
++    drop_from_save (application, window);
++  if (priv->restored_window == window)
++    priv->restored_window = NULL;
++  priv->needs_save = TRUE;
+ 
+   g_application_release (G_APPLICATION (application));
+   priv->windows = g_list_remove (priv->windows, window);
+@@ -684,6 +751,7 @@ gtk_application_finalize (GObject *object)
+ 
+   g_clear_pointer (&priv->kept_window_state, g_variant_unref);
+   g_clear_handle_id (&priv->autosave_id, g_source_remove);
++  g_clear_slist (&priv->next_callbacks, g_free);
+ 
+   g_free (priv->help_overlay_path);
+ 
+@@ -781,25 +849,29 @@ gtk_application_class_init (GtkApplicationClass *class)
+   /**
+    * GtkApplication::restore-window:
+    * @application: the application which emitted the signal
+-   * @reason: the reason this window is restored
+-   * @state: an `a{sv}` dictionary containing the state to restore, as saved by a [signal@Gtk.ApplicationWindow::save-state] handler
++   * @context: the saved state of the window
+    *
+-   * Emitted when an application's per-window state is restored.
++   * Emitted when one of the application's windows is restored.
+    *
+    * In response to this signal, you should create a new application
+-   * window, add it to @application, apply the provided @state, and present it.
+-   * The application can use the @reason to determine how much of the state
+-   * should be restored.
++   * window, add it to @application and present it. If the window
++   * implements [iface@Gtk.Restorable], GTK restores its state from
++   * @context once the handlers have run, so there is nothing to apply by
++   * hand. Use @context to decide which kind of window to create, for
++   * example from a value bound with
++   * `GTK_STATE_NODE_BINDING_FLAGS_SAVE_ONLY`, and
++   * [method@Gtk.RestoreContext.get_reason] to decide whether to create
++   * it at all.
+    *
+    * You must be careful to be robust in the face of app upgrades and downgrades:
+-   * the @state might have been created by a previous or occasionally even a future
+-   * version of your app. Do not assume that a given key exists in the state.
++   * the state might have been created by a previous or occasionally even a future
++   * version of your app. Do not assume that a given key exists in it.
+    * Apps must try to restore state saved by a previous version, but are free to
+    * discard state if it was written by a future version.
+    *
+    * GTK will remember which window the user was using most recently, and will
+-   * emit this signal for that window first. Thus, if you decide that the provided
+-   * @reason means that only one window should be restored, you can reliably
++   * emit this signal for that window first. Thus, if you decide that the
++   * reason means that only one window should be restored, you can reliably
+    * ignore emissions if a window already exists
+    *
+    * This signal will be emitted whenever the application needs to restore its
+@@ -814,71 +886,8 @@ gtk_application_class_init (GtkApplicationClass *class)
+                   G_STRUCT_OFFSET (GtkApplicationClass, restore_window),
+                   NULL, NULL,
+                   NULL,
+-                  G_TYPE_NONE, 2,
+-                  GTK_TYPE_RESTORE_REASON,
+-                  G_TYPE_VARIANT);
+-
+-  /**
+-   * GtkApplication::save-state:
+-   * @application: the application which emitted the signal
+-   * @dict: a dictionary to populate with application state
+-   *
+-   * Emitted when the application is saving global state.
+-   *
+-   * The handler for this signal should persist any global state of
+-   * @application into @dict.
+-   *
+-   * See [signal@Gtk.Application::restore-state] for how to
+-   * restore global state, and [signal@Gtk.ApplicationWindow::save-state]
+-   * and [signal@Gtk.Application::restore-window] for handling
+-   * per-window state.
+-   *
+-   * Returns: true to stop further handlers from running
+-   *
+-   * Since: 4.24
+-   */
+-  gtk_application_signals[SAVE_STATE] =
+-    g_signal_new (I_("save-state"),
+-                  G_TYPE_FROM_CLASS (class),
+-                  G_SIGNAL_RUN_LAST,
+-                  G_STRUCT_OFFSET (GtkApplicationClass, save_state),
+-                  _gtk_boolean_handled_accumulator, NULL,
+-                  NULL,
+-                  G_TYPE_BOOLEAN, 1,
+-                  G_TYPE_VARIANT_DICT);
+-
+-  /**
+-   * GtkApplication::restore-state:
+-   * @application: the application which emitted the signal
+-   * @reason: the reason for restoring state
+-   * @state: an `a{sv}` dictionary containing the state to restore, as saved by a [signal@Gtk.Application::save-state] handler
+-   *
+-   * Emitted when application global state is restored.
+-   *
+-   * The handler for this signal should do the opposite of what the
+-   * corresponding handler for [signal@Gtk.Application::save-state]
+-   * does.
+-   *
+-   * You must be careful to be robust in the face of app upgrades and downgrades:
+-   * the @state might have been created by a previous or occasionally even a future
+-   * version of your app. Do not assume that a given key exists in the state.
+-   * Apps must try to restore state saved by a previous version, but are free to
+-   * discard state if it was written by a future version.
+-   *
+-   * Returns: true to stop further handlers from running
+-   *
+-   * Since: 4.24
+-   */
+-  gtk_application_signals[RESTORE_STATE] =
+-    g_signal_new (I_("restore-state"),
+-                  G_TYPE_FROM_CLASS (class),
+-                  G_SIGNAL_RUN_LAST,
+-                  G_STRUCT_OFFSET (GtkApplicationClass, restore_state),
+-                  _gtk_boolean_handled_accumulator, NULL,
+-                  NULL,
+-                  G_TYPE_BOOLEAN, 2,
+-                  GTK_TYPE_RESTORE_REASON,
+-                  G_TYPE_VARIANT);
++                  G_TYPE_NONE, 1,
++                  GTK_TYPE_RESTORE_CONTEXT);
+ 
+   /**
+    * GtkApplication:register-session:
+@@ -1545,29 +1554,6 @@ gtk_application_set_screensaver_active (GtkApplication *application,
+     }
+ }
+ 
+-static GVariant *
+-collect_window_state (GtkApplication *application,
+-                      GtkWindow      *window)
+-{
+-  GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
+-  GVariantBuilder builder;
+-  GVariantDict *dict;
+-  GVariant *state;
+-
+-  g_variant_builder_init (&builder, G_VARIANT_TYPE_VARDICT);
+-  gtk_application_impl_collect_window_state (priv->impl, window, &builder);
+-
+-  dict = g_variant_dict_new (NULL);
+-  if (GTK_IS_APPLICATION_WINDOW (window))
+-    gtk_application_window_save_state (GTK_APPLICATION_WINDOW (window), dict);
+-
+-  state = g_variant_new ("(a{sv}@a{sv})", &builder, g_variant_dict_end (dict));
+-  g_variant_dict_unref (dict);
+-
+-  g_variant_ref_sink (state);
+-  return state;
+-}
+-
+ /* State saving.
+  *
+  * The state is stored in a GVariant of the following form:
+@@ -1575,72 +1561,533 @@ collect_window_state (GtkApplication *application,
+  * (a{sv}a{sv}a(a{sv}a{sv}))
+  *
+  *  - the first a{sv} contains global GTK state
+- *  - the second a{sv} contains global application state
++ *  - the second a{sv} is the application's state tree
+  *  - the last array contains per-window state. For each
+  *    window there is a tuple of per-window GTK state and
+- *    application state
++ *    the window's state tree
+  *
+  *  Global GTK state is applied during startup (since it contains
+  *  IDs that are needed for session registration). All other state
+  *  is applied during activate.
++ *
++ * A state tree is what a GtkRestorable saved into a GtkSaveContext.
++ * Saving is asynchronous: a SaveTransaction collects every tree and the
++ * file is written once all of them are in. A save that fails or is
++ * cancelled writes nothing, so the previous snapshot stays.
+  */
+-static GVariant *
+-collect_state (GtkApplication *application)
++typedef struct
+ {
++  GtkWindow *window;       /* NULL for the kept last window */
++  GVariant  *gtk_state;    /* a{sv} */
++  GVariant  *app_state;    /* a{sv}, NULL while being collected */
++} SavedWindow;
++
++typedef struct
++{
++  GtkApplicationSaveFunc callback;
++  gpointer data;
++} SaveCallback;
++
++struct _SaveTransaction
++{
++  GtkApplication *application;
++  GCancellable   *cancellable;
++  GVariant       *app_state;
++  GPtrArray      *windows;     /* of SavedWindow */
++  GSList         *callbacks;
++  guint           pending;
++  gboolean        failed;
++  gboolean        done;
++};
++
++typedef struct
++{
++  SaveTransaction *transaction;
++  GtkSaveContext  *context;
++  GVariant       **slot;
++} SaveOp;
++
++typedef struct
++{
++  GtkApplication *application;
++  GObject        *object;
++  GCancellable   *cancellable;
++  GVariant       *state;
++  gboolean        held;
++} RestoreOp;
++
++static G_DEFINE_QUARK (gtk-application-restoring, restoring)
++static G_DEFINE_QUARK (gtk-application-saved-state, saved_state)
++
++static GVariant *
++empty_state (void)
++{
++  return g_variant_ref_sink (g_variant_new_array (G_VARIANT_TYPE ("{sv}"), NULL, 0));
++}
++
++static void
++saved_window_free (gpointer data)
++{
++  SavedWindow *saved = data;
++
++  g_clear_object (&saved->window);
++  g_clear_pointer (&saved->gtk_state, g_variant_unref);
++  g_clear_pointer (&saved->app_state, g_variant_unref);
++  g_free (saved);
++}
++
++static void
++save_transaction_clear (gpointer data)
++{
++  SaveTransaction *transaction = data;
++
++  g_clear_object (&transaction->application);
++  g_clear_object (&transaction->cancellable);
++  g_clear_pointer (&transaction->app_state, g_variant_unref);
++  g_clear_pointer (&transaction->windows, g_ptr_array_unref);
++  g_clear_slist (&transaction->callbacks, g_free);
++}
++
++static void
++save_transaction_unref (SaveTransaction *transaction)
++{
++  g_rc_box_release_full (transaction, save_transaction_clear);
++}
++
++static SaveTransaction *
++save_transaction_new (GtkApplication *application)
++{
++  SaveTransaction *transaction = g_rc_box_new0 (SaveTransaction);
++
++  transaction->application = g_object_ref (application);
++  transaction->cancellable = g_cancellable_new ();
++  transaction->windows = g_ptr_array_new_with_free_func (saved_window_free);
++  return transaction;
++}
++
++static void
++run_save_callbacks (GtkApplication *application,
++                    GSList         *callbacks)
++{
++  for (GSList *l = callbacks; l != NULL; l = l->next)
++    {
++      SaveCallback *callback = l->data;
++      callback->callback (application, callback->data);
++    }
++  g_slist_free_full (callbacks, g_free);
++}
++
++static GVariant *
++build_window_state (SavedWindow *saved)
++{
++  return g_variant_new ("(@a{sv}@a{sv})", saved->gtk_state, saved->app_state);
++}
++
++static void
++store_transaction (SaveTransaction *transaction)
++{
++  GtkApplication *application = transaction->application;
+   GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
++  GVariantBuilder global_builder;
+   GVariantBuilder win_builder;
+   GVariant *state;
+-  GVariantBuilder global_builder;
+-  GVariantDict *global_dict;
+-  gboolean handled;
+ 
+   g_variant_builder_init (&win_builder, G_VARIANT_TYPE ("a(a{sv}a{sv})"));
++  for (guint i = 0; i < transaction->windows->len; i++)
++    {
++      SavedWindow *saved = g_ptr_array_index (transaction->windows, i);
++
++      g_variant_builder_add_value (&win_builder, build_window_state (saved));
++      if (saved->window)
++        g_object_set_qdata_full (G_OBJECT (saved->window), saved_state_quark (),
++                                 g_variant_ref (saved->app_state),
++                                 (GDestroyNotify) g_variant_unref);
++    }
++
++  g_variant_builder_init (&global_builder, G_VARIANT_TYPE_VARDICT);
++  gtk_application_impl_collect_global_state (priv->impl, &global_builder);
++
++  state = g_variant_new ("(a{sv}@a{sv}a(a{sv}a{sv}))",
++                         &global_builder,
++                         transaction->app_state,
++                         &win_builder);
++  g_variant_ref_sink (state);
++  gtk_application_impl_store_state (priv->impl, state);
++  g_variant_unref (state);
++}
++
++static void
++start_save (GtkApplication *application,
++            GSList         *callbacks);
++
++/* Drops one pending reference; when none is left the transaction is over */
++static void
++save_transaction_step (SaveTransaction *transaction)
++{
++  GtkApplication *application = transaction->application;
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
++  GSList *callbacks;
++
++  if (--transaction->pending > 0 || transaction->done)
++    return;
++
++  transaction->done = TRUE;
++
++  /* A blocking collection of one window is read by its caller */
++  if (priv->transaction != transaction)
++    return;
++
++  priv->transaction = NULL;
++  if (!transaction->failed && priv->impl && !priv->forgotten)
++    store_transaction (transaction);
++
++  callbacks = g_steal_pointer (&transaction->callbacks);
++  run_save_callbacks (application, callbacks);
++  save_transaction_unref (transaction);
++
++  if (priv->save_again)
++    {
++      priv->save_again = FALSE;
++      start_save (application, g_steal_pointer (&priv->next_callbacks));
++    }
++}
++
++static void
++save_op_cb (GObject      *source,
++            GAsyncResult *result,
++            gpointer      data)
++{
++  SaveOp *op = data;
++  SaveTransaction *transaction = op->transaction;
++  GError *error = NULL;
++
++  if (gtk_restorable_save_state_finish (GTK_RESTORABLE (source), result, &error))
++    {
++      if (!transaction->done)
++        *op->slot = gtk_save_context_serialize (op->context);
++    }
++  else
++    {
++      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++        g_warning ("Failed to save the state of a %s: %s",
++                   G_OBJECT_TYPE_NAME (source), error->message);
++      g_clear_error (&error);
++      transaction->failed = TRUE;
++    }
++
++  gtk_save_context_unref (op->context);
++  g_free (op);
++  save_transaction_step (transaction);
++  save_transaction_unref (transaction);
++}
++
++/* Fills *slot with the state tree of @object, now or later */
++static void
++collect_object_state (SaveTransaction *transaction,
++                      GObject         *object,
++                      GVariant       **slot)
++{
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (transaction->application);
++  RestoreOp *restoring;
++  SaveOp *op;
++  GFile *bulk_dir;
++
++  /* A half-restored object must not replace the state it is restoring from */
++  restoring = g_object_get_qdata (object, restoring_quark ());
++  if (restoring)
++    {
++      *slot = g_variant_ref (restoring->state);
++      return;
++    }
++
++  if (!GTK_IS_RESTORABLE (object))
++    {
++      *slot = empty_state ();
++      return;
++    }
++
++  bulk_dir = gtk_application_impl_get_bulk_state_dir (priv->impl);
++  if (bulk_dir)
++    g_file_make_directory_with_parents (bulk_dir, NULL, NULL);
++  else
++    bulk_dir = g_file_new_for_path (g_get_tmp_dir ());
++
++  op = g_new0 (SaveOp, 1);
++  op->transaction = g_rc_box_acquire (transaction);
++  op->context = gtk_save_context_new_root (bulk_dir);
++  op->slot = slot;
++  g_object_unref (bulk_dir);
++
++  transaction->pending++;
++  gtk_restorable_save_state (GTK_RESTORABLE (object), op->context,
++                             transaction->cancellable, save_op_cb, op);
++}
++
++static void
++collect_window (SaveTransaction *transaction,
++                GtkWindow       *window)
++{
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (transaction->application);
++  GVariantBuilder builder;
++  SavedWindow *saved;
++
++  saved = g_new0 (SavedWindow, 1);
++  saved->window = g_object_ref (window);
++
++  /* GTK's own state is read now, while the surface is certainly there */
++  g_variant_builder_init (&builder, G_VARIANT_TYPE_VARDICT);
++  gtk_application_impl_collect_window_state (priv->impl, window, &builder);
++  saved->gtk_state = g_variant_ref_sink (g_variant_builder_end (&builder));
++
++  g_ptr_array_add (transaction->windows, saved);
++  collect_object_state (transaction, G_OBJECT (window), &saved->app_state);
++}
++
++static void
++start_save (GtkApplication *application,
++            GSList         *callbacks)
++{
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
++  SaveTransaction *transaction;
++
++  transaction = save_transaction_new (application);
++  transaction->callbacks = callbacks;
++  transaction->pending = 1;
++  priv->transaction = transaction;
++  priv->needs_save = FALSE;
++
++  collect_object_state (transaction, G_OBJECT (application), &transaction->app_state);
+ 
+   if (priv->kept_window_state)
+     {
++      SavedWindow *saved = g_new0 (SavedWindow, 1);
++
+       GTK_DEBUG (SESSION, "Using state of kept last window");
+-      g_variant_builder_add_value (&win_builder, priv->kept_window_state);
++      g_variant_get (priv->kept_window_state, "(@a{sv}@a{sv})",
++                     &saved->gtk_state, &saved->app_state);
++      g_ptr_array_add (transaction->windows, saved);
+     }
+   else
+     {
+       GTK_DEBUG (SESSION, "Collecting state for %d windows", g_list_length (priv->windows));
+ 
+       for (GList *l = priv->windows; l != NULL; l = l->next)
+-        {
+-          GtkWindow *window = GTK_WINDOW (l->data);
+-          GVariant *win_state;
+-
+-          win_state = collect_window_state (application, window);
+-          g_variant_builder_add_value (&win_builder, win_state);
+-
+-          g_variant_unref (win_state);
+-        }
++        collect_window (transaction, l->data);
+     }
+ 
+-  g_variant_builder_init (&global_builder, G_VARIANT_TYPE_VARDICT);
+-  gtk_application_impl_collect_global_state (priv->impl, &global_builder);
++  schedule_autosave (application);
++  save_transaction_step (transaction);
++}
+ 
+-  global_dict = g_variant_dict_new (NULL);
+-  g_signal_emit (application, gtk_application_signals[SAVE_STATE], 0, global_dict, &handled);
++static gboolean
++timed_out_cb (gpointer data)
++{
++  *(gboolean *) data = TRUE;
++  return G_SOURCE_REMOVE;
++}
+ 
+-  state = g_variant_new ("(a{sv}@a{sv}a(a{sv}a{sv}))",
+-                         &global_builder,
+-                         g_variant_dict_end (global_dict),
+-                         &win_builder);
++/* Iterates the main loop until @done returns true, or for
++ * SAVE_TIMEOUT_SECONDS */
++static gboolean
++iterate_until (gboolean (* done) (gpointer),
++               gpointer data)
++{
++  GMainContext *context = g_main_context_get_thread_default ();
++  gboolean timed_out = FALSE;
++  GSource *source;
+ 
+-  g_variant_dict_unref (global_dict);
++  if (done (data))
++    return TRUE;
+ 
+-  g_variant_ref_sink (state);
++  source = g_timeout_source_new_seconds (SAVE_TIMEOUT_SECONDS);
++  g_source_set_callback (source, timed_out_cb, &timed_out, NULL);
++  g_source_attach (source, context);
+ 
++  while (!done (data) && !timed_out)
++    g_main_context_iteration (context, TRUE);
++
++  g_source_destroy (source);
++  g_source_unref (source);
++
++  return done (data);
++}
++
++static gboolean
++no_save_pending (gpointer data)
++{
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (data);
++  return priv->transaction == NULL;
++}
++
++static gboolean
++transaction_done (gpointer data)
++{
++  return ((SaveTransaction *) data)->done;
++}
++
++static void
++wait_for_save (GtkApplication *application)
++{
++  if (!iterate_until (no_save_pending, application))
++    {
++      g_warning ("Saving the application state took more than %d s, giving up",
++                 SAVE_TIMEOUT_SECONDS);
++      cancel_save (application);
++    }
++}
++
++/* Abandons the save in progress; the previous snapshot stays on disk */
++static void
++cancel_save (GtkApplication *application)
++{
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
++  SaveTransaction *transaction = priv->transaction;
++  GSList *callbacks;
++
++  if (!transaction)
++    return;
++
++  priv->transaction = NULL;
++  priv->save_again = FALSE;
++  priv->needs_save = TRUE;
++  transaction->done = TRUE;
++  callbacks = g_steal_pointer (&transaction->callbacks);
++  callbacks = g_slist_concat (callbacks, g_steal_pointer (&priv->next_callbacks));
++  g_cancellable_cancel (transaction->cancellable);
++  save_transaction_unref (transaction);
++
++  /* Whoever waits for a save must not wait for ever */
++  run_save_callbacks (application, callbacks);
++}
++
++static void
++resume_save (gpointer data)
++{
++  GtkApplication *application = data;
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
++
++  if (!priv->transaction && priv->impl && !priv->forgotten)
++    start_save (application, g_steal_pointer (&priv->next_callbacks));
++  g_object_unref (application);
++}
++
++/* A window removed from the session while being saved stays removed */
++static void
++drop_from_save (GtkApplication *application,
++                GtkWindow      *window)
++{
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
++
++  if (!priv->transaction)
++    return;
++
++  /* Operations write into the transaction's entries, so start over
++   * rather than take one out */
++  for (guint i = 0; i < priv->transaction->windows->len; i++)
++    {
++      SavedWindow *saved = g_ptr_array_index (priv->transaction->windows, i);
++
++      if (saved->window == window)
++        {
++          GSList *callbacks = g_steal_pointer (&priv->transaction->callbacks);
++
++          callbacks = g_slist_concat (callbacks, g_steal_pointer (&priv->next_callbacks));
++          cancel_save (application);
++          priv->next_callbacks = callbacks;
++          g_idle_add_once (resume_save, g_object_ref (application));
++          return;
++        }
++    }
++}
++
++static GVariant *
++collect_window_state_blocking (GtkApplication *application,
++                               GtkWindow      *window)
++{
++  SaveTransaction *transaction;
++  SavedWindow *saved;
++  GVariant *state;
++
++  transaction = save_transaction_new (application);
++  transaction->pending = 1;
++  collect_window (transaction, window);
++  save_transaction_step (transaction);
++
++  iterate_until (transaction_done, transaction);
++  saved = g_ptr_array_index (transaction->windows, 0);
++
++  if (!transaction->done || transaction->failed)
++    {
++      GVariant *previous = g_object_get_qdata (G_OBJECT (window), saved_state_quark ());
++
++      g_warning ("Could not save the state of the closing window, keeping its last saved state");
++      g_clear_pointer (&saved->app_state, g_variant_unref);
++      saved->app_state = previous ? g_variant_ref (previous) : empty_state ();
++      transaction->done = TRUE;
++      g_cancellable_cancel (transaction->cancellable);
++    }
++
++  state = g_variant_ref_sink (build_window_state (saved));
++  save_transaction_unref (transaction);
+   return state;
+ }
+ 
++/* Saves the application state, calling @callback once the save is over,
++ * whether or not it succeeded */
++void
++gtk_application_save_full (GtkApplication         *application,
++                           GtkApplicationSaveFunc  callback,
++                           gpointer                data)
++{
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
++  GSList *callbacks = NULL;
++
++  g_return_if_fail (GTK_IS_APPLICATION (application));
++
++  if (!priv->support_save || !priv->impl)
++    {
++      if (callback)
++        callback (application, data);
++      return;
++    }
++
++  if (callback)
++    {
++      SaveCallback *entry = g_new (SaveCallback, 1);
++      entry->callback = callback;
++      entry->data = data;
++      callbacks = g_slist_prepend (NULL, entry);
++    }
++
++  if (priv->transaction)
++    {
++      /* What changed since it started needs another round */
++      priv->save_again = TRUE;
++      priv->next_callbacks = g_slist_concat (priv->next_callbacks, callbacks);
++      return;
++    }
++
++  if (priv->forgotten)
++    {
++      for (GList *l = priv->windows; l != NULL; l = l->next)
++        gtk_application_impl_window_unforget (priv->impl, l->data);
++
++      gtk_application_impl_unforget_state (priv->impl);
++      priv->forgotten = FALSE;
++    }
++
++  start_save (application, g_slist_concat (g_steal_pointer (&priv->next_callbacks), callbacks));
++}
++
+ /**
+  * gtk_application_save:
+  * @application: an application
+  *
+  * Saves the state of the application.
+  *
++ * The save completes asynchronously if any [iface@Gtk.Restorable] of the
++ * application is asynchronous.
++ *
+  * See [method@Gtk.Application.forget] for a way to forget the state.
+  *
+  * Since: 4.24
+@@ -1648,31 +2095,9 @@ collect_state (GtkApplication *application)
+ void
+ gtk_application_save (GtkApplication *application)
+ {
+-  GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
+-  GVariant *state;
+-
+   g_return_if_fail (GTK_IS_APPLICATION (application));
+ 
+-  if (!priv->support_save)
+-    return;
+-
+-  if (priv->forgotten)
+-    {
+-      for (GList *l = priv->windows; l != NULL; l = l->next)
+-        {
+-          GtkWindow *window = GTK_WINDOW (l->data);
+-          gtk_application_impl_window_unforget (priv->impl, window);
+-        }
+-
+-      gtk_application_impl_unforget_state (priv->impl);
+-    }
+-
+-  state = collect_state (application);
+-  gtk_application_impl_store_state (priv->impl, state);
+-  g_variant_unref (state);
+-
+-  priv->forgotten = FALSE;
+-  schedule_autosave (application);
++  gtk_application_save_full (application, NULL, NULL);
+ }
+ 
+ /**
+@@ -1691,9 +2116,18 @@ gtk_application_forget (GtkApplication *application)
+ {
+   GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
+ 
+-  if (!priv->support_save)
++  g_return_if_fail (GTK_IS_APPLICATION (application));
++
++  if (!priv->support_save || !priv->impl)
+     return;
+ 
++  priv->forgotten = TRUE;
++  cancel_save (application);
++
++  cancel_restore (G_OBJECT (application));
++  for (GList *l = priv->windows; l != NULL; l = l->next)
++    cancel_restore (l->data);
++
+   if (priv->kept_window_state)
+     {
+       GVariant *gtk_state;
+@@ -1714,8 +2148,86 @@ gtk_application_forget (GtkApplication *application)
+   if (priv->autosave_id)
+     GTK_DEBUG (SESSION, "State forgotten, cancelling autosave");
+   g_clear_handle_id (&priv->autosave_id, g_source_remove);
++}
+ 
+-  priv->forgotten = TRUE;
++static void
++restore_op_release (RestoreOp *op)
++{
++  if (op->held)
++    g_application_release (G_APPLICATION (op->application));
++  op->held = FALSE;
++}
++
++static void
++restore_op_cb (GObject      *source,
++               GAsyncResult *result,
++               gpointer      data)
++{
++  RestoreOp *op = data;
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (op->application);
++  GError *error = NULL;
++
++  if (!gtk_restorable_restore_state_finish (GTK_RESTORABLE (source), result, &error))
++    {
++      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++        g_warning ("Failed to restore the state of a %s: %s",
++                   G_OBJECT_TYPE_NAME (source), error->message);
++      g_clear_error (&error);
++    }
++
++  if (g_object_get_qdata (op->object, restoring_quark ()) == op)
++    g_object_set_qdata (op->object, restoring_quark (), NULL);
++
++  GTK_DEBUG (SESSION, "Restored state of a %s", G_OBJECT_TYPE_NAME (op->object));
++  priv->needs_save = TRUE;
++  restore_op_release (op);
++
++  g_clear_object (&op->object);
++  g_clear_object (&op->cancellable);
++  g_clear_pointer (&op->state, g_variant_unref);
++  g_clear_object (&op->application);
++  g_free (op);
++}
++
++static void
++restore_object_state (GtkApplication   *application,
++                      GObject          *object,
++                      GVariant         *state,
++                      GtkRestoreReason  reason)
++{
++  GtkRestoreContext *context;
++  RestoreOp *op;
++
++  if (!GTK_IS_RESTORABLE (object))
++    return;
++
++  op = g_new0 (RestoreOp, 1);
++  op->application = g_object_ref (application);
++  op->object = g_object_ref (object);
++  op->cancellable = g_cancellable_new ();
++  op->state = g_variant_ref (state);
++  op->held = TRUE;
++  g_application_hold (G_APPLICATION (application));
++  g_object_set_qdata (object, restoring_quark (), op);
++
++  context = gtk_restore_context_new (state, reason);
++  gtk_restorable_restore_state (GTK_RESTORABLE (object), context,
++                                op->cancellable, restore_op_cb, op);
++  gtk_restore_context_unref (context);
++}
++
++static void
++cancel_restore (GObject *object)
++{
++  RestoreOp *op = g_object_get_qdata (object, restoring_quark ());
++
++  if (!op)
++    return;
++
++  g_object_set_qdata (object, restoring_quark (), NULL);
++  g_cancellable_cancel (op->cancellable);
++  /* Don't stay running for an implementation that ignores cancellation */
++  restore_op_release (op);
+ }
+ 
+ static void
+@@ -1725,9 +2237,13 @@ restore_window (GtkApplication   *application,
+                 GVariant         *gtk_state)
+ {
+   GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
++  GtkRestoreContext *context;
+ 
++  context = gtk_restore_context_new (app_state, reason);
+   priv->pending_window_state = gtk_state;
+-  g_signal_emit (application, gtk_application_signals[RESTORE_WINDOW], 0, reason, app_state);
++  priv->restored_window = NULL;
++  g_signal_emit (application, gtk_application_signals[RESTORE_WINDOW], 0, context);
++  gtk_restore_context_unref (context);
+ 
+   if (priv->pending_window_state)
+     {
+@@ -1735,18 +2251,23 @@ restore_window (GtkApplication   *application,
+       gtk_application_impl_window_forget_by_state (priv->impl, gtk_state);
+       priv->pending_window_state = NULL;
+     }
++  else if (priv->restored_window)
++    {
++      restore_object_state (application, G_OBJECT (priv->restored_window),
++                            app_state, reason);
++      priv->restored_window = NULL;
++    }
+ }
+ 
+ static void
+ restore_file_state (GtkApplication   *application,
+-               GtkRestoreReason  reason,
+-               GVariant         *state)
++                    GtkRestoreReason  reason,
++                    GVariant         *state)
+ {
+   GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
+   GVariant *gtk_state;
+   GVariant *app_state;
+   GVariantIter *iter;
+-  gboolean handled;
+ 
+   g_return_if_fail (g_variant_is_of_type (state, G_VARIANT_TYPE ("(a{sv}a{sv}a(a{sv}a{sv}))")));
+ 
+@@ -1756,7 +2277,8 @@ restore_file_state (GtkApplication   *application,
+ 
+   gtk_application_impl_restore_global_state (priv->impl, gtk_state);
+ 
+-  g_signal_emit (application, gtk_application_signals[RESTORE_STATE], 0, reason, app_state, &handled);
++  /* The application first: its windows may depend on it */
++  restore_object_state (application, G_OBJECT (application), app_state, reason);
+ 
+   g_variant_unref (gtk_state);
+   g_variant_unref (app_state);
+@@ -1816,7 +2338,7 @@ gtk_application_restore (GtkApplication   *application)
+     }
+ 
+   state = gtk_application_impl_retrieve_state (priv->impl);
+-  if (state)
++  if (state && g_variant_is_of_type (state, G_VARIANT_TYPE ("(a{sv}a{sv}a(a{sv}a{sv}))")))
+     {
+       restore_file_state (application, reason, state);
+       g_variant_unref (state);
+@@ -1824,11 +2346,34 @@ gtk_application_restore (GtkApplication   *application)
+     }
+   else
+     {
++      g_clear_pointer (&state, g_variant_unref);
+       GTK_DEBUG (SESSION, "No saved state, not restoring");
+       return FALSE;
+     }
+ }
+ 
++static gboolean
++state_is_dirty (GtkApplication *application)
++{
++  GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
++
++  if (priv->needs_save)
++    return TRUE;
++
++  if (GTK_IS_RESTORABLE (application) &&
++      gtk_restorable_check_state_dirty (GTK_RESTORABLE (application)))
++    return TRUE;
++
++  for (GList *l = priv->windows; l != NULL; l = l->next)
++    {
++      if (GTK_IS_RESTORABLE (l->data) &&
++          gtk_restorable_check_state_dirty (l->data))
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
+ static gboolean
+ any_window_active (GtkApplication *application)
+ {
+@@ -1850,8 +2395,11 @@ autosave_cb (gpointer data)
+   GtkApplication *application = GTK_APPLICATION (data);
+   GtkApplicationPrivate *priv = gtk_application_get_instance_private (application);
+ 
+-  GTK_DEBUG (SESSION, "Autosaving");
+-  gtk_application_save (application);
++  if (state_is_dirty (application))
++    {
++      GTK_DEBUG (SESSION, "Autosaving");
++      gtk_application_save (application);
++    }
+ 
+   if (!any_window_active (application))
+     {
+diff --git a/gtk/gtkapplication.h b/gtk/gtkapplication.h
+index 97c4fdd5e1..b227b7ab1b 100644
+--- a/gtk/gtkapplication.h
++++ b/gtk/gtkapplication.h
+@@ -23,6 +23,7 @@
+ #error "Only <gtk/gtk.h> can be included directly."
+ #endif
+ 
++#include <gtk/gtkrestorable.h>
+ #include <gtk/gtkwidget.h>
+ #include <gio/gio.h>
+ 
+@@ -63,49 +64,19 @@ struct _GtkApplicationClass
+   void (*window_removed) (GtkApplication *application,
+                           GtkWindow      *window);
+ 
+-  /**
+-   * GtkApplicationClass::save_state:
+-   * @state: a dictionary to populate with application state
+-   *
+-   * Class closure for the [signal@Application::save-state] signal.
+-   *
+-   * Returns: true to stop further handlers from running
+-   *
+-   * Since: 4.24
+-   */
+-  gboolean (* save_state)    (GtkApplication   *application,
+-                              GVariantDict     *state);
+-
+-  /**
+-   * GtkApplicationClass::restore_state:
+-   * @reason: the reason for restoring state
+-   * @state: a dictionary containing the application state to restore
+-   *
+-   * Class closure for the [signal@Application::restore-state] signal.
+-   *
+-   * Returns: true to stop further handlers from running
+-   *
+-   * Since: 4.24
+-   */
+-  gboolean (* restore_state) (GtkApplication   *application,
+-                              GtkRestoreReason  reason,
+-                              GVariant         *state);
+-
+   /**
+    * GtkApplicationClass::restore_window:
+-   * @reason: the reason this window is restored
+-   * @state: a dictionary containing the application window state to restore
++   * @context: the saved state of the window
+    *
+    * Class closure for the [signal@Application::restore-window] signal.
+    *
+    * Since: 4.24
+    */
+-  void     (*restore_window) (GtkApplication   *application,
+-                              GtkRestoreReason  reason,
+-                              GVariant         *state);
++  void     (*restore_window) (GtkApplication    *application,
++                              GtkRestoreContext *context);
+ 
+   /*< private >*/
+-  gpointer padding[5];
++  gpointer padding[7];
+ };
+ 
+ GDK_AVAILABLE_IN_ALL
+diff --git a/gtk/gtkapplicationimpl.c b/gtk/gtkapplicationimpl.c
+index 23e057840d..904f257a5d 100644
+--- a/gtk/gtkapplicationimpl.c
++++ b/gtk/gtkapplicationimpl.c
+@@ -79,6 +79,7 @@ gtk_application_impl_class_init (GtkApplicationImplClass *class)
+   class->forget_state = (gpointer) do_nothing;
+   class->unforget_state = (gpointer) do_nothing;
+   class->retrieve_state = (gpointer) return_null;
++  class->get_bulk_state_dir = (gpointer) return_null;
+ }
+ 
+ void
+@@ -247,6 +248,12 @@ gtk_application_impl_retrieve_state (GtkApplicationImpl *impl)
+   return GTK_APPLICATION_IMPL_GET_CLASS (impl)->retrieve_state (impl);
+ }
+ 
++GFile *
++gtk_application_impl_get_bulk_state_dir (GtkApplicationImpl *impl)
++{
++  return GTK_APPLICATION_IMPL_GET_CLASS (impl)->get_bulk_state_dir (impl);
++}
++
+ GtkApplicationImpl *
+ gtk_application_impl_new (GtkApplication *application,
+                           GdkDisplay     *display)
+diff --git a/gtk/gtkapplicationprivate.h b/gtk/gtkapplicationprivate.h
+index 143a8d6899..06f68f329d 100644
+--- a/gtk/gtkapplicationprivate.h
++++ b/gtk/gtkapplicationprivate.h
+@@ -29,6 +29,12 @@
+ 
+ G_BEGIN_DECLS
+ 
++typedef void (* GtkApplicationSaveFunc) (GtkApplication *application,
++                                         gpointer        data);
++
++void                    gtk_application_save_full                       (GtkApplication           *application,
++                                                                         GtkApplicationSaveFunc    callback,
++                                                                         gpointer                  data);
+ void                    gtk_application_window_set_id                   (GtkApplicationWindow     *window,
+                                                                          guint                     id);
+ GActionGroup *          gtk_application_window_get_action_group         (GtkApplicationWindow     *window);
+@@ -48,9 +54,6 @@ GtkApplicationAccels *  gtk_application_get_application_accels          (GtkAppl
+ void                    gtk_application_set_screensaver_active          (GtkApplication           *application,
+                                                                          gboolean                  active);
+ 
+-void             gtk_application_save                            (GtkApplication       *application);
+-void             gtk_application_forget                          (GtkApplication       *application);
+-
+ #define GTK_TYPE_APPLICATION_IMPL                           (gtk_application_impl_get_type ())
+ #define GTK_APPLICATION_IMPL_CLASS(class)                   (G_TYPE_CHECK_CLASS_CAST ((class),                     \
+                                                              GTK_TYPE_APPLICATION_IMPL,                            \
+@@ -126,6 +129,7 @@ typedef struct
+   void         (* forget_state)             (GtkApplicationImpl          *impl);
+   void         (* unforget_state)           (GtkApplicationImpl          *impl);
+   GVariant *   (* retrieve_state)           (GtkApplicationImpl          *impl);
++  GFile *      (* get_bulk_state_dir)       (GtkApplicationImpl          *impl);
+ } GtkApplicationImplClass;
+ 
+ #define GTK_TYPE_APPLICATION_IMPL_DBUS                      (gtk_application_impl_dbus_get_type ())
+@@ -242,5 +246,7 @@ GVariant *              gtk_application_impl_retrieve_state             (GtkAppl
+ GVariant *              gtk_application_impl_dbus_get_window_state      (GtkApplicationImplDBus *dbus,
+                                                                          GtkWindow              *window);
+ 
++GFile *                 gtk_application_impl_get_bulk_state_dir         (GtkApplicationImpl          *impl);
++
+ G_END_DECLS
+ 
+diff --git a/gtk/gtkapplicationwindow.c b/gtk/gtkapplicationwindow.c
+index e242e71dec..09632fbea8 100644
+--- a/gtk/gtkapplicationwindow.c
++++ b/gtk/gtkapplicationwindow.c
+@@ -404,12 +404,6 @@ enum {
+ };
+ static GParamSpec *gtk_application_window_properties[N_PROPS];
+ 
+-enum {
+-  SAVE_STATE,
+-  LAST_SIGNAL
+-};
+-static guint gtk_application_window_signals[LAST_SIGNAL] = { 0 };
+-
+ static void
+ gtk_application_window_measure (GtkWidget      *widget,
+                                 GtkOrientation  orientation,
+@@ -707,34 +701,6 @@ gtk_application_window_class_init (GtkApplicationWindowClass *class)
+                           FALSE, G_PARAM_CONSTRUCT | G_PARAM_STATIC_NAME | G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
+ 
+   g_object_class_install_properties (object_class, N_PROPS, gtk_application_window_properties);
+-
+-  /**
+-   * GtkApplicationWindow::save-state:
+-   * @window: the window which emitted the signal
+-   * @dict: a dictionary to populate with application window state
+-   *
+-   * The handler for this signal should persist any application-specific
+-   * state of @window into @dict.
+-   *
+-   * Note that window management state such as maximized, fullscreen,
+-   * or window size should not be saved as part of this. They are handled
+-   * by GTK.
+-   *
+-   * See [signal@Gtk.Application::restore-window].
+-   *
+-   * Returns: true to stop stop further handlers from running
+-   *
+-   * Since: 4.24
+-   */
+-  gtk_application_window_signals[SAVE_STATE] =
+-    g_signal_new (I_("save-state"),
+-                  G_TYPE_FROM_CLASS (class),
+-                  G_SIGNAL_RUN_LAST,
+-                  G_STRUCT_OFFSET (GtkApplicationWindowClass, save_state),
+-                  _gtk_boolean_handled_accumulator, NULL,
+-                  NULL,
+-                  G_TYPE_BOOLEAN, 1,
+-                  G_TYPE_VARIANT_DICT);
+ }
+ 
+ /**
+@@ -906,12 +872,3 @@ gtk_application_window_get_help_overlay (GtkApplicationWindow *window)
+ 
+   return priv->help_overlay;
+ }
+-
+-void
+-gtk_application_window_save_state (GtkApplicationWindow *window,
+-                                   GVariantDict         *state)
+-{
+-  gboolean ret;
+-
+-  g_signal_emit (window, gtk_application_window_signals[SAVE_STATE], 0, state, &ret);
+-}
+diff --git a/gtk/gtkapplicationwindow.h b/gtk/gtkapplicationwindow.h
+index ea88228e7b..62a5a14b8d 100644
+--- a/gtk/gtkapplicationwindow.h
++++ b/gtk/gtkapplicationwindow.h
+@@ -56,21 +56,8 @@ struct _GtkApplicationWindowClass
+ {
+   GtkWindowClass parent_class;
+ 
+-  /**
+-   * GtkApplicationWindowClass::save_state:
+-   * @dict: a dictionary to populate with application window state
+-   *
+-   * Class closure for the [signal@ApplicationWindow::save-state] signal.
+-   *
+-   * Returns: true to stop stop further handlers from running
+-   *
+-   * Since: 4.24
+-   */
+-  gboolean     (* save_state)           (GtkApplicationWindow   *window,
+-                                         GVariantDict           *dict);
+-
+   /*< private >*/
+-  gpointer padding[7];
++  gpointer padding[8];
+ };
+ 
+ GDK_AVAILABLE_IN_ALL
+diff --git a/gtk/gtkapplicationwindowprivate.h b/gtk/gtkapplicationwindowprivate.h
+index 0055bb5709..e12b8bc78d 100644
+--- a/gtk/gtkapplicationwindowprivate.h
++++ b/gtk/gtkapplicationwindowprivate.h
+@@ -25,7 +25,5 @@
+ 
+ G_BEGIN_DECLS
+ 
+-void         gtk_application_window_save_state      (GtkApplicationWindow *window,
+-                                                     GVariantDict         *state);
+ 
+ G_END_DECLS
+-- 
+2.56.1
+

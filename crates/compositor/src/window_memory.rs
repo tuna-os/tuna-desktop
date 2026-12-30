@@ -33,6 +33,10 @@ const MOST: usize = 64;
 /// from then on were open, and stay in the list.
 static ENDING: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn ending() -> bool {
+    ENDING.load(Ordering::Relaxed)
+}
+
 pub(crate) fn set_ending(ending: bool) {
     ENDING.store(ending, Ordering::Relaxed);
 }

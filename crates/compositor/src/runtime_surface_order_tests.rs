@@ -3082,3 +3082,67 @@ fn a_listed_apps_radius_follows_its_layout() {
     s.manager.set_round_corner_app_ids(["org.example.Other"]);
     assert_eq!(radius(&s), 0, "unlisted");
 }
+
+/// Session restore in scroll mode: windows come back to their columns, in
+/// whatever order their apps open them.
+mod session_strip {
+    use super::*;
+    use crate::windows::SessionMode;
+
+    fn scrolling(count: usize) -> (Session, Vec<u64>) {
+        let mut s = Session::new();
+        s.manager.set_scroll(&mut s.comp.state, true);
+        assert_eq!(s.manager.session_mode(), SessionMode::Scroll);
+        for _ in 0..count {
+            let before = s.manager.window_ids().count();
+            let surface = s.app.surface();
+            let base = s.app.globals.xdg_base.clone().unwrap();
+            let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+            xdg.get_toplevel(&s.app.qh, ())
+                .set_app_id("org.example.Restored".into());
+            surface.commit();
+            s.pump(|s| s.manager.window_ids().count() > before);
+            s.roundtrip();
+            s.app.draw(&surface, 64, 48);
+            s.roundtrip();
+        }
+        let mut ids: Vec<u64> = s.manager.window_ids().collect();
+        ids.sort_unstable();
+        (s, ids)
+    }
+
+    #[test]
+    fn a_column_comes_back_with_its_windows_order_width_and_tabs() {
+        let (mut before, ids) = scrolling(3);
+        // The third joins the second: [first] [second, third].
+        before.manager.test_build_column(&mut before.comp.state);
+        let strip = before.manager.test_strip();
+        assert_eq!(strip, [vec![ids[0]], vec![ids[1], ids[2]]], "{strip:?}");
+        let saved: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                before
+                    .manager
+                    .test_session_snapshot(&before.comp.state, *id)
+                    .expect("a snapshot")
+            })
+            .collect();
+
+        // Restore them last first, into windows that opened in any order.
+        let (mut after, new) = scrolling(3);
+        for index in [2, 0, 1] {
+            after
+                .manager
+                .test_session_restore(&mut after.comp.state, new[index], &saved[index]);
+        }
+        let strip = after.manager.test_strip();
+        assert_eq!(strip, [vec![new[0]], vec![new[1], new[2]]], "{strip:?}");
+        for (index, id) in new.iter().enumerate() {
+            let now = after
+                .manager
+                .test_session_snapshot(&after.comp.state, *id)
+                .expect("a snapshot");
+            assert_eq!(now.strip, saved[index].strip, "window {index}");
+        }
+    }
+}

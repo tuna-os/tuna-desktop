@@ -1,0 +1,539 @@
+From a8f0096fd6ade0b953061dd2e96e9a378cd439dc Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Tue, 29 Dec 2026 21:43:43 -0600
+Subject: [PATCH 08/12] restorable: Fix state collection and restoration in
+ GtkStateNode
+
+- Save a child GtkRestorable into its own sub-context, not the parent's
+- Restore child GtkRestorables bound with gtk_state_node_bind(): a
+  constant expression no longer makes them save-only
+- Recurse into children on a normal launch too, so their restore-always
+  bindings are applied
+- Convert property values to and from GVariant. GLib registers no such
+  GValue transforms, so no plain property could be bound
+- Ignore saved values of an unexpected type instead of asserting
+- Skip a child that has no saved state
+- Make gtk_state_node_bind_property() look the property up on the
+  object's own type, and hold the object weakly
+- Accept a NULL GCancellable, don't leak the GTask of every save and
+  restore, finalize the bindings, and fix two smaller leaks
+- Mark a node dirty when a binding is added or removed
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ gtk/gtkrestorable.c |   9 +-
+ gtk/gtkstatenode.c  | 327 +++++++++++++++++++++++++++++++++++++-------
+ 2 files changed, 284 insertions(+), 52 deletions(-)
+
+diff --git a/gtk/gtkrestorable.c b/gtk/gtkrestorable.c
+index 36649bec35..8aeae5ac6a 100644
+--- a/gtk/gtkrestorable.c
++++ b/gtk/gtkrestorable.c
+@@ -67,7 +67,7 @@ gtk_save_context_unref (GtkSaveContext *self)
+ {
+   g_return_if_fail (self);
+ 
+-  if (!g_ref_count_dec (&self->ref_count))
++  if (!g_atomic_ref_count_dec (&self->ref_count))
+     return;
+ 
+   g_clear_pointer (&self->state, g_hash_table_unref);
+@@ -324,7 +324,7 @@ gtk_restore_context_unref (GtkRestoreContext *self)
+ {
+   g_return_if_fail (self);
+ 
+-  if (!g_ref_count_dec (&self->ref_count))
++  if (!g_atomic_ref_count_dec (&self->ref_count))
+     return;
+ 
+   g_clear_pointer (&self->state, g_variant_dict_unref);
+@@ -370,6 +370,7 @@ GtkRestoreContext *
+ gtk_restore_context_child (GtkRestoreContext *self,
+                            const char        *key)
+ {
++  GtkRestoreContext *child;
+   GVariant *state;
+ 
+   g_return_val_if_fail (self, NULL);
+@@ -380,7 +381,9 @@ gtk_restore_context_child (GtkRestoreContext *self,
+   if (!state)
+     return NULL;
+ 
+-  return gtk_restore_context_new (state, self->reason);
++  child = gtk_restore_context_new (state, self->reason);
++  g_variant_unref (state);
++  return child;
+ }
+ 
+ /**
+diff --git a/gtk/gtkstatenode.c b/gtk/gtkstatenode.c
+index 56ccb4d8e6..f3ee739648 100644
+--- a/gtk/gtkstatenode.c
++++ b/gtk/gtkstatenode.c
+@@ -116,10 +116,7 @@ gtk_state_node_task_context_free (GtkStateNodeTaskContext *self)
+ {
+   g_assert (self->returned);
+ 
+-  g_cancellable_disconnect (g_task_get_cancellable (self->task),
+-                            self->cancellable_chain_handler);
+   g_object_unref (self->cancellable);
+-  g_object_unref (self->task);
+ 
+   g_free (self);
+ }
+@@ -138,12 +135,14 @@ gtk_state_node_task_context_init (GTask *task)
+   GtkStateNodeTaskContext *self;
+ 
+   self = g_new0 (GtkStateNodeTaskContext, 1);
+-  self->task = g_object_ref (task);
++  /* The task owns this context, so no reference back to it */
++  self->task = task;
+   self->cancellable = g_cancellable_new ();
+-  self->cancellable_chain_handler = g_cancellable_connect (g_task_get_cancellable (task),
+-                                                           G_CALLBACK (chain_cancellable),
+-                                                           g_object_ref (self->cancellable),
+-                                                           g_object_unref);
++  if (g_task_get_cancellable (task))
++    self->cancellable_chain_handler = g_cancellable_connect (g_task_get_cancellable (task),
++                                                             G_CALLBACK (chain_cancellable),
++                                                             g_object_ref (self->cancellable),
++                                                             g_object_unref);
+   self->pending = 1;
+ 
+   g_task_set_task_data (task, self,
+@@ -151,6 +150,15 @@ gtk_state_node_task_context_init (GTask *task)
+   return self;
+ }
+ 
++static void
++gtk_state_node_task_context_disconnect (GtkStateNodeTaskContext *self)
++{
++  if (self->cancellable_chain_handler)
++    g_cancellable_disconnect (g_task_get_cancellable (self->task),
++                              self->cancellable_chain_handler);
++  self->cancellable_chain_handler = 0;
++}
++
+ static void
+ gtk_state_node_task_context_return (GTask    *task,
+                                     gboolean  success,
+@@ -164,6 +172,7 @@ gtk_state_node_task_context_return (GTask    *task,
+     {
+       if (self->pending == 0 && !self->returned)
+         {
++          gtk_state_node_task_context_disconnect (self);
+           g_task_return_boolean (self->task, TRUE);
+           self->returned = TRUE;
+         }
+@@ -172,6 +181,7 @@ gtk_state_node_task_context_return (GTask    *task,
+     {
+       if (!self->returned)
+         {
++          gtk_state_node_task_context_disconnect (self);
+           g_task_return_error (self->task, g_steal_pointer (&error));
+           self->returned = TRUE;
+         }
+@@ -181,6 +191,206 @@ gtk_state_node_task_context_return (GTask    *task,
+     }
+ }
+ 
++/* GLib registers no GValue transforms to or from G_TYPE_VARIANT, so the
++ * common property types are converted here. Other types use whatever the
++ * app registered with g_value_register_transform_func().
++ */
++static gboolean
++type_is_serializable (GType type,
++                      gboolean deserialize)
++{
++  switch (G_TYPE_FUNDAMENTAL (type))
++    {
++    case G_TYPE_BOOLEAN:
++    case G_TYPE_CHAR:
++    case G_TYPE_UCHAR:
++    case G_TYPE_INT:
++    case G_TYPE_UINT:
++    case G_TYPE_LONG:
++    case G_TYPE_ULONG:
++    case G_TYPE_INT64:
++    case G_TYPE_UINT64:
++    case G_TYPE_FLOAT:
++    case G_TYPE_DOUBLE:
++    case G_TYPE_STRING:
++    case G_TYPE_ENUM:
++    case G_TYPE_FLAGS:
++    case G_TYPE_VARIANT:
++      return TRUE;
++    default:
++      break;
++    }
++
++  if (type == G_TYPE_STRV)
++    return TRUE;
++
++  if (deserialize)
++    return g_value_type_transformable (G_TYPE_VARIANT, type);
++  else
++    return g_value_type_transformable (type, G_TYPE_VARIANT);
++}
++
++/* Returns a new reference, or NULL if there is nothing to store */
++static GVariant *
++value_to_variant (const GValue *value)
++{
++  GType type = G_VALUE_TYPE (value);
++  GValue transformed = G_VALUE_INIT;
++  GVariant *variant;
++
++  switch (G_TYPE_FUNDAMENTAL (type))
++    {
++    case G_TYPE_BOOLEAN:
++      return g_variant_ref_sink (g_variant_new_boolean (g_value_get_boolean (value)));
++    case G_TYPE_CHAR:
++      return g_variant_ref_sink (g_variant_new_int32 (g_value_get_schar (value)));
++    case G_TYPE_UCHAR:
++      return g_variant_ref_sink (g_variant_new_byte (g_value_get_uchar (value)));
++    case G_TYPE_INT:
++      return g_variant_ref_sink (g_variant_new_int32 (g_value_get_int (value)));
++    case G_TYPE_UINT:
++      return g_variant_ref_sink (g_variant_new_uint32 (g_value_get_uint (value)));
++    case G_TYPE_LONG:
++      return g_variant_ref_sink (g_variant_new_int64 (g_value_get_long (value)));
++    case G_TYPE_ULONG:
++      return g_variant_ref_sink (g_variant_new_uint64 (g_value_get_ulong (value)));
++    case G_TYPE_INT64:
++      return g_variant_ref_sink (g_variant_new_int64 (g_value_get_int64 (value)));
++    case G_TYPE_UINT64:
++      return g_variant_ref_sink (g_variant_new_uint64 (g_value_get_uint64 (value)));
++    case G_TYPE_FLOAT:
++      return g_variant_ref_sink (g_variant_new_double (g_value_get_float (value)));
++    case G_TYPE_DOUBLE:
++      return g_variant_ref_sink (g_variant_new_double (g_value_get_double (value)));
++    case G_TYPE_STRING:
++      return g_value_get_string (value) ? g_variant_ref_sink (g_variant_new_string (g_value_get_string (value))) : NULL;
++    case G_TYPE_ENUM:
++      return g_variant_ref_sink (g_variant_new_int32 (g_value_get_enum (value)));
++    case G_TYPE_FLAGS:
++      return g_variant_ref_sink (g_variant_new_uint32 (g_value_get_flags (value)));
++    case G_TYPE_VARIANT:
++      return g_value_dup_variant (value);
++    default:
++      break;
++    }
++
++  if (type == G_TYPE_STRV)
++    return g_value_get_boxed (value) ? g_variant_ref_sink (g_variant_new_strv (g_value_get_boxed (value), -1)) : NULL;
++
++  g_value_init (&transformed, G_TYPE_VARIANT);
++  if (!g_value_transform (value, &transformed))
++    return NULL;
++  variant = g_value_dup_variant (&transformed);
++  g_value_unset (&transformed);
++  return variant;
++}
++
++static gboolean
++variant_to_value (GVariant *variant,
++                  GValue   *value)
++{
++  GType type = G_VALUE_TYPE (value);
++  GValue source = G_VALUE_INIT;
++  gboolean ret;
++
++#define CHECK(t) if (!g_variant_is_of_type (variant, G_VARIANT_TYPE_##t)) return FALSE
++  switch (G_TYPE_FUNDAMENTAL (type))
++    {
++    case G_TYPE_BOOLEAN:
++      CHECK (BOOLEAN);
++      g_value_set_boolean (value, g_variant_get_boolean (variant));
++      return TRUE;
++    case G_TYPE_CHAR:
++      CHECK (INT32);
++      g_value_set_schar (value, g_variant_get_int32 (variant));
++      return TRUE;
++    case G_TYPE_UCHAR:
++      CHECK (BYTE);
++      g_value_set_uchar (value, g_variant_get_byte (variant));
++      return TRUE;
++    case G_TYPE_INT:
++      CHECK (INT32);
++      g_value_set_int (value, g_variant_get_int32 (variant));
++      return TRUE;
++    case G_TYPE_UINT:
++      CHECK (UINT32);
++      g_value_set_uint (value, g_variant_get_uint32 (variant));
++      return TRUE;
++    case G_TYPE_LONG:
++      CHECK (INT64);
++      g_value_set_long (value, g_variant_get_int64 (variant));
++      return TRUE;
++    case G_TYPE_ULONG:
++      CHECK (UINT64);
++      g_value_set_ulong (value, g_variant_get_uint64 (variant));
++      return TRUE;
++    case G_TYPE_INT64:
++      CHECK (INT64);
++      g_value_set_int64 (value, g_variant_get_int64 (variant));
++      return TRUE;
++    case G_TYPE_UINT64:
++      CHECK (UINT64);
++      g_value_set_uint64 (value, g_variant_get_uint64 (variant));
++      return TRUE;
++    case G_TYPE_FLOAT:
++      CHECK (DOUBLE);
++      g_value_set_float (value, g_variant_get_double (variant));
++      return TRUE;
++    case G_TYPE_DOUBLE:
++      CHECK (DOUBLE);
++      g_value_set_double (value, g_variant_get_double (variant));
++      return TRUE;
++    case G_TYPE_STRING:
++      CHECK (STRING);
++      g_value_set_string (value, g_variant_get_string (variant, NULL));
++      return TRUE;
++    case G_TYPE_ENUM:
++      {
++        GEnumClass *klass;
++
++        CHECK (INT32);
++        klass = g_type_class_ref (type);
++        ret = g_enum_get_value (klass, g_variant_get_int32 (variant)) != NULL;
++        g_type_class_unref (klass);
++        if (ret)
++          g_value_set_enum (value, g_variant_get_int32 (variant));
++        return ret;
++      }
++    case G_TYPE_FLAGS:
++      {
++        GFlagsClass *klass;
++
++        CHECK (UINT32);
++        klass = g_type_class_ref (type);
++        ret = (g_variant_get_uint32 (variant) & ~klass->mask) == 0;
++        g_type_class_unref (klass);
++        if (ret)
++          g_value_set_flags (value, g_variant_get_uint32 (variant));
++        return ret;
++      }
++    case G_TYPE_VARIANT:
++      g_value_set_variant (value, variant);
++      return TRUE;
++    default:
++      break;
++    }
++#undef CHECK
++
++  if (type == G_TYPE_STRV)
++    {
++      if (!g_variant_is_of_type (variant, G_VARIANT_TYPE_STRING_ARRAY))
++        return FALSE;
++      g_value_take_boxed (value, g_variant_dup_strv (variant, NULL));
++      return TRUE;
++    }
++
++  g_value_init (&source, G_TYPE_VARIANT);
++  g_value_set_variant (&source, variant);
++  ret = g_value_transform (&source, value);
++  g_value_unset (&source);
++  return ret;
++}
++
+ static void
+ save_restorable_cb (GObject      *source_object,
+                     GAsyncResult *result,
+@@ -224,22 +434,24 @@ save_expression (GtkExpression  *expression,
+ 
+   if (g_type_is_a (G_VALUE_TYPE (&value), GTK_TYPE_RESTORABLE))
+     {
+-      GtkRestorable *restorable = GTK_RESTORABLE (g_value_get_object (&value));
+-      GtkSaveContext *child_context = gtk_save_context_child (context, key);
+-      save_restorable (restorable, context, task);
+-      gtk_save_context_unref (child_context);
++      GtkRestorable *restorable = g_value_get_object (&value);
++
++      if (restorable)
++        {
++          GtkSaveContext *child_context = gtk_save_context_child (context, key);
++          save_restorable (restorable, child_context, task);
++          gtk_save_context_unref (child_context);
++        }
+     }
+   else
+     {
+-      GValue transformed = G_VALUE_INIT;
+-      g_value_init (&transformed, G_TYPE_VARIANT);
++      GVariant *variant = value_to_variant (&value);
+ 
+-      if (!g_value_transform (&value, &transformed))
+-        g_assert_not_reached ();
+-
+-      gtk_save_context_insert_value (context, key,
+-                                     g_value_get_variant (&transformed));
+-      g_value_unset (&transformed);
++      if (variant)
++        {
++          gtk_save_context_insert_value (context, key, variant);
++          g_variant_unref (variant);
++        }
+     }
+ 
+   g_value_unset (&value);
+@@ -329,44 +541,38 @@ restore_expression (GtkExpression     *expression,
+       if (!gtk_expression_evaluate (expression, NULL, &value))
+         return;
+ 
+-      restorable = GTK_RESTORABLE (g_value_get_object (&value));
++      restorable = g_value_get_object (&value);
++      /* A child that saved nothing last time has nothing to restore */
+       child_context = gtk_restore_context_child (context, key);
+-      restore_restorable (restorable, child_context, task);
+-      gtk_restore_context_unref (child_context);
++      if (restorable && child_context)
++        restore_restorable (restorable, child_context, task);
++      g_clear_pointer (&child_context, gtk_restore_context_unref);
+       g_value_unset (&value);
+     }
+   else if (GTK_IS_PROPERTY_EXPRESSION (expression))
+     {
+-      GtkExpression *object_expr;
+-      GValue value = G_VALUE_INIT, variant_value = G_VALUE_INIT;
++      GValue object_value = G_VALUE_INIT, value = G_VALUE_INIT;
+       GObject *object;
+       GVariant *variant;
+       GParamSpec *pspec;
+ 
+-      object_expr = gtk_property_expression_get_expression (expression);
+-      if (!gtk_expression_evaluate (object_expr, NULL, &value))
++      if (!gtk_expression_evaluate (gtk_property_expression_get_expression (expression),
++                                    NULL, &object_value))
+         return;
+-      object = g_value_dup_object (&value);
+-      g_value_unset (&value);
+ 
++      object = g_value_get_object (&object_value);
+       variant = gtk_restore_context_lookup_value (context, key, NULL);
+-      if (!variant)
+-        return;
+-      g_value_init (&variant_value, G_TYPE_VARIANT);
+-      g_value_take_variant (&variant_value, g_steal_pointer (&variant));
+       pspec = gtk_property_expression_get_pspec (expression);
+       g_value_init (&value, pspec->value_type);
+-      if (!g_value_transform (&variant_value, &value))
+-        g_assert_not_reached ();
+-      g_value_unset (&variant_value);
+ 
+-      g_object_set_property (object, pspec->name, &value);
++      /* The state may come from another version of the app: a value of the
++       * wrong type leaves the property alone. */
++      if (object && variant && variant_to_value (variant, &value))
++        g_object_set_property (object, pspec->name, &value);
++
+       g_value_unset (&value);
+-      g_object_unref (object);
+-    }
+-  else
+-    {
+-      g_assert_not_reached ();
++      g_value_unset (&object_value);
++      g_clear_pointer (&variant, g_variant_unref);
+     }
+ }
+ 
+@@ -393,8 +599,11 @@ restore_state_async (GtkRestorable       *restorable,
+       if (binding->flags & GTK_STATE_NODE_BINDING_FLAGS_SAVE_ONLY)
+         continue;
+ 
++      /* Children are always visited: they gate their own bindings */
+       if (!(binding->flags & GTK_STATE_NODE_BINDING_FLAGS_RESTORE_ALWAYS) &&
+-          gtk_restore_context_get_reason (context) <= GTK_RESTORE_REASON_LAUNCH)
++          gtk_restore_context_get_reason (context) <= GTK_RESTORE_REASON_LAUNCH &&
++          !g_type_is_a (gtk_expression_get_value_type (binding->expression),
++                        GTK_TYPE_RESTORABLE))
+         {
+           continue;
+         }
+@@ -468,9 +677,20 @@ gtk_state_node_restorable_iface_init (GtkRestorableInterface *iface)
+   iface->check_state_dirty = check_state_dirty;
+ }
+ 
++static void
++gtk_state_node_finalize (GObject *object)
++{
++  GtkStateNode *self = GTK_STATE_NODE (object);
++
++  g_clear_pointer (&self->bindings, g_hash_table_unref);
++
++  G_OBJECT_CLASS (gtk_state_node_parent_class)->finalize (object);
++}
++
+ static void
+ gtk_state_node_class_init (GtkStateNodeClass *klass)
+ {
++  G_OBJECT_CLASS (klass)->finalize = gtk_state_node_finalize;
+ }
+ 
+ static void
+@@ -539,7 +759,7 @@ gtk_state_node_validate_expression (GtkExpression             *expr,
+   if (g_type_is_a (value_type, GTK_TYPE_RESTORABLE))
+     return TRUE;
+ 
+-  if (can_save && !g_value_type_transformable (value_type, G_TYPE_VARIANT))
++  if (can_save && !type_is_serializable (value_type, FALSE))
+     {
+       g_set_error (error, GTK_BUILDER_ERROR, GTK_BUILDER_ERROR_INVALID_VALUE,
+                    "Type '%s' cannot be transformed to 'GVariant' for state binding. "
+@@ -552,7 +772,7 @@ gtk_state_node_validate_expression (GtkExpression             *expr,
+     {
+       GParamSpec *pspec;
+ 
+-      if (!g_value_type_transformable (G_TYPE_VARIANT, value_type))
++      if (!type_is_serializable (value_type, TRUE))
+         {
+           g_set_error (error, GTK_BUILDER_ERROR, GTK_BUILDER_ERROR_INVALID_VALUE,
+                        "Type 'GVariant' cannot be transformed to '%s' for state binding. "
+@@ -636,7 +856,10 @@ gtk_state_node_bind_expression (GtkStateNode             *self,
+   g_return_if_fail (key && !g_hash_table_contains (self->bindings, key));
+   g_return_if_fail (GTK_IS_EXPRESSION (source));
+ 
+-  if (GTK_IS_CONSTANT_EXPRESSION (source))
++  /* A constant value can't be written back. A constant GtkRestorable is a
++   * child of this node, and is restored in place. */
++  if (GTK_IS_CONSTANT_EXPRESSION (source) &&
++      !g_type_is_a (gtk_expression_get_value_type (source), GTK_TYPE_RESTORABLE))
+     flags |= GTK_STATE_NODE_BINDING_FLAGS_SAVE_ONLY;
+ 
+   if (!gtk_state_node_validate_expression (source, flags, &error))
+@@ -661,6 +884,7 @@ gtk_state_node_bind_expression (GtkStateNode             *self,
+     }
+ 
+   g_hash_table_insert (self->bindings, g_strdup (key), binding);
++  self->bindings_dirty = TRUE;
+ }
+ 
+ /**
+@@ -717,8 +941,9 @@ gtk_state_node_bind_property (GtkStateNode             *self,
+   g_return_if_fail (G_IS_OBJECT (object));
+   g_return_if_fail (name);
+ 
+-  obj_expr = gtk_constant_expression_new (G_TYPE_OBJECT, object);
+-  prop_expr = gtk_property_expression_new (G_TYPE_OBJECT,
++  /* Weak, so that an object can bind its own properties without a cycle */
++  obj_expr = gtk_object_expression_new (object);
++  prop_expr = gtk_property_expression_new (G_OBJECT_TYPE (object),
+                                            g_steal_pointer (&obj_expr),
+                                            name);
+   gtk_state_node_bind_expression (self, key, prop_expr, flags);
+@@ -790,5 +1015,9 @@ gtk_state_node_unbind (GtkStateNode *self,
+   g_return_val_if_fail (GTK_IS_STATE_NODE (self), FALSE);
+   g_return_val_if_fail (key, FALSE);
+ 
+-  return g_hash_table_remove (self->bindings, key);
++  if (!g_hash_table_remove (self->bindings, key))
++    return FALSE;
++
++  self->bindings_dirty = TRUE;
++  return TRUE;
+ }
+-- 
+2.56.1
+

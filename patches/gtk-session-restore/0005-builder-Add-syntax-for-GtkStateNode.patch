@@ -1,0 +1,318 @@
+From 1c0e9c26c22dc4da66d83455a03117b36963525d Mon Sep 17 00:00:00 2001
+From: Adrian Vovk <adrianvovk@gmail.com>
+Date: Thu, 9 Jul 2026 22:49:53 -0400
+Subject: [PATCH 05/12] builder: Add syntax for GtkStateNode
+
+This allows apps to declaratively construct their state tree
+
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ gtk/gtkbuilder.c        |  39 +++++++++++++++
+ gtk/gtkbuilderparser.c  | 108 ++++++++++++++++++++++++++++++++++++++++
+ gtk/gtkbuilderprivate.h |  14 ++++++
+ gtk/gtkstatenode.c      |  32 ++++++++++++
+ 4 files changed, 193 insertions(+)
+
+diff --git a/gtk/gtkbuilder.c b/gtk/gtkbuilder.c
+index 101c78d9f3..950ba9c864 100644
+--- a/gtk/gtkbuilder.c
++++ b/gtk/gtkbuilder.c
+@@ -396,6 +396,7 @@
+ #include "gtkprivate.h"
+ #include "gtkshortcutactionprivate.h"
+ #include "gtkshortcuttrigger.h"
++#include "gtkstatenodeprivate.h"
+ #include "gtktypebuiltins.h"
+ #include "gtkiconthemeprivate.h"
+ #include "gtkdebug.h"
+@@ -888,6 +889,11 @@ gtk_builder_take_bindings (GtkBuilder *builder,
+           BindingExpressionInfo *info = l->data;
+           info->target = target;
+         }
++      else if (common_info->tag_type == TAG_STATE)
++        {
++          StateInfo *info = l->data;
++          info->node = GTK_STATE_NODE (target);
++        }
+       else
+         {
+           g_assert_not_reached ();
+@@ -1343,6 +1349,39 @@ gtk_builder_create_bindings (GtkBuilder  *builder,
+ 
+           free_binding_expression_info (info);
+         }
++      else if (common_info->tag_type == TAG_STATE)
++        {
++          StateInfo *info = l->data;
++          GtkExpression *expression;
++
++          expression = expression_info_construct (builder, priv->domain, info->expr, error);
++          if (expression == NULL)
++            {
++              g_prefix_error (error, "%s:%d:%d: ", priv->filename, info->line, info->col);
++              error = NULL;
++              result = FALSE;
++            }
++          else
++            {
++              if (gtk_state_node_validate_expression (expression,
++                                                       info->flags,
++                                                       error))
++                {
++                  gtk_state_node_bind_expression (info->node, info->key,
++                                                  expression, info->flags);
++                }
++              else
++                {
++                  g_prefix_error (error, "%s:%d:%d: ", priv->filename, info->line, info->col);
++                  error = NULL;
++                  result = FALSE;
++                }
++
++              gtk_expression_unref (expression);
++            }
++
++          free_state_info (info);
++        }
+       else
+         g_assert_not_reached ();
+     }
+diff --git a/gtk/gtkbuilderparser.c b/gtk/gtkbuilderparser.c
+index 5d7157b50a..fab880a4d6 100644
+--- a/gtk/gtkbuilderparser.c
++++ b/gtk/gtkbuilderparser.c
+@@ -1095,6 +1095,77 @@ free_expression_info (ExpressionInfo *info)
+   g_free (info);
+ }
+ 
++static void
++parse_state (ParserData  *data,
++             const char  *element_name,
++             const char **names,
++             const char **values,
++             GError     **error)
++{
++  StateInfo *info;
++  const char *key;
++  gboolean save_only = FALSE;
++  gboolean restore_only = FALSE;
++  gboolean restore_always = FALSE;
++  GtkStateNodeBindingFlags flags = GTK_STATE_NODE_BINDING_FLAGS_NONE;
++  ObjectInfo *object_info;
++
++  object_info = state_peek_info (data, ObjectInfo);
++  if (!object_info ||
++      !(object_info->tag_type == TAG_OBJECT ||
++        object_info->tag_type == TAG_TEMPLATE))
++    {
++      error_invalid_tag (data, element_name, NULL, error);
++      return;
++    }
++
++  if (!g_markup_collect_attributes (element_name, names, values, error,
++                                    G_MARKUP_COLLECT_STRING, "key", &key,
++                                    G_MARKUP_COLLECT_BOOLEAN|G_MARKUP_COLLECT_OPTIONAL, "save-only", &save_only,
++                                    G_MARKUP_COLLECT_BOOLEAN|G_MARKUP_COLLECT_OPTIONAL, "restore-only", &restore_only,
++                                    G_MARKUP_COLLECT_BOOLEAN|G_MARKUP_COLLECT_OPTIONAL, "restore-always", &restore_always,
++                                    G_MARKUP_COLLECT_INVALID))
++    {
++      _gtk_builder_prefix_error (data->builder, &data->ctx, error);
++      return;
++    }
++
++  if (save_only)
++    flags |= GTK_STATE_NODE_BINDING_FLAGS_SAVE_ONLY;
++  if (restore_only)
++    flags |= GTK_STATE_NODE_BINDING_FLAGS_RESTORE_ONLY;
++  if (restore_always)
++    flags |= GTK_STATE_NODE_BINDING_FLAGS_RESTORE_ALWAYS;
++
++  if (!g_type_is_a (object_info->type, GTK_TYPE_STATE_NODE))
++    {
++      g_set_error (error,
++                   GTK_BUILDER_ERROR,
++                   GTK_BUILDER_ERROR_INVALID_TAG,
++                   "State bindings are only valid in GtkStateNode objects");
++      _gtk_builder_prefix_error (data->builder, &data->ctx, error);
++      return;
++    }
++
++  info = g_new0 (StateInfo, 1);
++  info->tag_type = TAG_STATE;
++  info->node = NULL;
++  info->key = g_strdup (key);
++  info->flags = flags;
++  gtk_buildable_parse_context_get_position (&data->ctx, &info->line, &info->col);
++
++  state_push (data, info);
++}
++
++void
++free_state_info (StateInfo *info)
++{
++  if (info->expr)
++    free_expression_info (info->expr);
++  g_free (info->key);
++  g_free (info);
++}
++
+ static gboolean
+ check_expression_parent (ParserData *data)
+ {
+@@ -1115,6 +1186,12 @@ check_expression_parent (ParserData *data)
+ 
+       return expr_info->expr == NULL;
+     }
++  else if (common_info->tag_type == TAG_STATE)
++    {
++      StateInfo *state_info = (StateInfo *) common_info;
++
++      return state_info->expr == NULL;
++    }
+   else if (common_info->tag_type == TAG_EXPRESSION)
+     {
+       ExpressionInfo *expr_info = (ExpressionInfo *) common_info;
+@@ -1933,6 +2010,8 @@ start_element (GtkBuildableParseContext  *context,
+     parse_property (data, element_name, names, values, error);
+   else if (strcmp (element_name, "binding") == 0)
+     parse_binding (data, element_name, names, values, error);
++  else if (strcmp (element_name, "state") == 0)
++    parse_state (data, element_name, names, values, error);
+   else if (strcmp (element_name, "child") == 0)
+     parse_child (data, element_name, names, values, error);
+   else if (strcmp (element_name, "signal") == 0)
+@@ -2053,6 +2132,29 @@ end_element (GtkBuildableParseContext  *context,
+       else
+         g_assert_not_reached ();
+     }
++  else if (strcmp (element_name, "state") == 0)
++    {
++      StateInfo *sinfo = state_pop_info (data, StateInfo);
++      CommonInfo *info = state_peek_info (data, CommonInfo);
++
++      g_assert (info != NULL);
++
++      if (sinfo->expr == NULL)
++        {
++          g_set_error (error,
++                       GTK_BUILDER_ERROR,
++                       GTK_BUILDER_ERROR_INVALID_TAG,
++                       "State tag requires an expression");
++          free_state_info (sinfo);
++        }
++      else if (info->tag_type == TAG_OBJECT || info->tag_type == TAG_TEMPLATE)
++        {
++          ObjectInfo *object_info = (ObjectInfo *) info;
++          object_info->bindings = g_slist_prepend (object_info->bindings, sinfo);
++        }
++      else
++        g_assert_not_reached ();
++    }
+   else if (strcmp (element_name, "object") == 0 ||
+            strcmp (element_name, "template") == 0)
+     {
+@@ -2142,6 +2244,12 @@ end_element (GtkBuildableParseContext  *context,
+ 
+           expr_info->expr = expression_info;
+         }
++      else if (parent_info->tag_type == TAG_STATE)
++        {
++          StateInfo *state_info = (StateInfo *) parent_info;
++
++          state_info->expr = expression_info;
++        }
+       else if (parent_info->tag_type == TAG_PROPERTY)
+         {
+           PropertyInfo *prop_info = (PropertyInfo *) parent_info;
+diff --git a/gtk/gtkbuilderprivate.h b/gtk/gtkbuilderprivate.h
+index 888caa1ce4..d006f42c8f 100644
+--- a/gtk/gtkbuilderprivate.h
++++ b/gtk/gtkbuilderprivate.h
+@@ -21,6 +21,7 @@
+ #include "gtkbuilder.h"
+ #include "gtkbuildable.h"
+ #include "gtkexpression.h"
++#include "gtkstatenode.h"
+ 
+ enum {
+   TAG_PROPERTY,
+@@ -33,6 +34,7 @@ enum {
+   TAG_INTERFACE,
+   TAG_TEMPLATE,
+   TAG_EXPRESSION,
++  TAG_STATE,
+ };
+ 
+ typedef struct {
+@@ -147,6 +149,17 @@ typedef struct
+   int col;
+ } BindingExpressionInfo;
+ 
++typedef struct
++{
++  guint tag_type;
++  GtkStateNode *node;
++  char *key;
++  GtkStateNodeBindingFlags flags;
++  ExpressionInfo *expr;
++  int line;
++  int col;
++} StateInfo;
++
+ typedef struct {
+   guint    tag_type;
+   char    *library;
+@@ -239,6 +252,7 @@ void _free_signal_info (SignalInfo *info,
+ void _free_binding_info (BindingInfo *info,
+                          gpointer user_data);
+ void free_binding_expression_info (BindingExpressionInfo *info);
++void free_state_info (StateInfo *info);
+ GtkExpression * expression_info_construct (GtkBuilder      *builder,
+                                            const char      *domain,
+                                            ExpressionInfo  *info,
+diff --git a/gtk/gtkstatenode.c b/gtk/gtkstatenode.c
+index c707879c98..56ccb4d8e6 100644
+--- a/gtk/gtkstatenode.c
++++ b/gtk/gtkstatenode.c
+@@ -34,6 +34,38 @@
+  * a `GtkStateNode`, declare the state they want in the tree via bindings,
+  * and then delegate their implementation of `GtkRestorable`. See the
+  * documentation of `GtkRestorable` for details.
++ *
++ * ## GtkStateNode in .ui files
++ *
++ * `GtkBuilder` has support for `GtkStateNode`. This further simplifies the
++ * process of setting up the state tree, by allowing apps to create bindings
++ * declaratively.
++ *
++ * Inside of an `<object class="GtkStateNode">`, `GtkBuilder` permits `<state>`
++ * elements, which declare `GtkStateNode` bindings. Each `<state>` binding
++ * requires a `key` attribute to specify the name of the binding, and then
++ * as a value takes the syntax for constructing a `GtkExpression` (similar to
++ * the `<binding>` element).
++ *
++ * Flags are exposed as optional boolean attributes on the `<state>` element.
++ * `save-only` controls `GTK_STATE_NODE_BINDING_FLAGS_SAVE_ONLY`.
++ * `restore-only` controls `GTK_STATE_NODE_BINDING_FLAGS_RESTORE_ONLY`.
++ * `restore-always` controls `GTK_STATE_NODE_BINDING_FLAGS_RESTORE_ALWAYS`.
++ *
++ * For example:
++ *
++ * ```xml
++ * <object class="GtkStateNode">
++ *   <state key="some_state">
++ *     <lookup name="some_property">some_object</lookup>
++ *   </state>
++ *   <state key="some_legacy_state" restore-only="true">
++ *     <lookup name="some_other_property">
++ *       <lookup name="some_inner_object">some_object</lookup>
++ *     </lookup>
++ *   </state>
++ * </object>
++ * ```
+  */
+ 
+ struct _GtkStateNode {
+-- 
+2.56.1
+
