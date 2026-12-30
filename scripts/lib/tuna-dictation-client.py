@@ -8,6 +8,7 @@ environment; writes ARTIFACT_DIR/assertions.txt (`GATE pass|fail text`).
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -64,6 +65,13 @@ def settings(endpoint, enabled=False):
         f.write(f"[org/tuna/dictation]\nendpoint='{endpoint}'\nmodel='proof-model'\n"
                 f"enabled={'true' if enabled else 'false'}\n")
     # GLib's keyfile backend watches the file; give it a moment.
+    time.sleep(0.5)
+
+
+def builtin_settings():
+    """No server set up (neither endpoint nor model): the built-in recogniser."""
+    with open(KEYFILE, "w") as f:
+        f.write("[org/tuna/dictation]\nlanguage='en'\n")
     time.sleep(0.5)
 
 
@@ -267,6 +275,35 @@ def main():
              f"from {other}: off does nothing={off_quiet}; on: listening={listening} "
              f"engine={in_dictation} committed={committed} source restored={restored}; "
              f"no focused field changes nothing={untouched}")
+        # G-DICTATION-BUILTIN: speech recognised in the engine itself.
+        builtin_settings()
+        shutil.copyfile(os.environ["TUNA_DICTATION_PROOF_FIXTURE"],
+                        os.environ["TUNA_DICTATION_PROOF_SPEECH"])
+        bus.set_global_engine("tuna-dictation")
+        pump(15, lambda: ctx.get_engine() is not None
+             and ctx.get_engine().get_name() == "tuna-dictation")
+        pump(1)
+        events.clear()
+        before = len(requests)
+        starts = sum(1 for l in recorder_lines() if l.startswith("record "))
+        key(F9)
+        key(F9, RELEASE)
+        started = pump(5, lambda: sum(1 for l in recorder_lines()
+                                      if l.startswith("record ")) > starts)
+        pump(0.5)
+        key(F9)
+        key(F9, RELEASE)
+
+        def typed():
+            return [e[1] for e in events if e[0] == "commit"]
+
+        pump(60, typed)
+        heard = typed()
+        gate("G-DICTATION-BUILTIN",
+             started and len(heard) == 1 and "meeting notes" in heard[0].lower()
+             and len(requests) == before,
+             f"no server set up: recorder started={started}, typed={heard}, "
+             f"requests sent={len(requests) - before}")
     finally:
         with open(os.path.join(ART, "events.json"), "w") as f:
             json.dump({"requests": len(requests)}, f)

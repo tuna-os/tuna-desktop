@@ -7,6 +7,8 @@ use tuna_read_aloud::settings;
 use tuna_read_aloud::speaker::{RecordingSpeaker, Speaker};
 use tuna_read_aloud::spiel::SpielSpeaker;
 
+const NO_VOICES_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn usage() -> ! {
     eprintln!("usage: tuna-read-aloud [daemon | speak-selection | read-window | toggle-pause | stop | faster | slower | skip-sentence]");
     std::process::exit(2)
@@ -26,15 +28,15 @@ fn run_daemon() {
     glib::spawn_future_local(async move {
         let speaker: Rc<dyn Speaker> = match RecordingSpeaker::from_env() {
             Some(recorder) => Rc::new(recorder),
-            None => match SpielSpeaker::connect().await {
-                Ok(spiel) => Rc::new(spiel),
-                Err(error) => {
-                    eprintln!("tuna-read-aloud: Spiel is not available: {error}");
-                    daemon_loop.quit();
-                    return;
-                }
-            },
+            None => Rc::new(SpielSpeaker::connect().await),
         };
+        // Without a voice, stay only long enough to answer the caller, so the next call lists
+        // the voices again.
+        if !speaker.can_speak() {
+            eprintln!("tuna-read-aloud: no Spiel voices are installed");
+            let quit = daemon_loop.clone();
+            glib::timeout_add_local_once(NO_VOICES_LINGER, move || quit.quit());
+        }
         let daemon = Daemon::new(settings::open(), speaker, Box::new(orca_is_speaking));
         let quit = daemon_loop.clone();
         match daemon.serve(move || quit.quit()) {

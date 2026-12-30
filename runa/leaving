@@ -44,10 +44,10 @@ check() {
     for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { ! shows "$1"; }
-locked() { agent status | grep -qF '"locked": true'; }
-unlocked() { agent status | grep -qF '"locked": false'; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
+locked() { local all; all=$(agent status) && grep -qF '"locked": true' <<<"$all"; }
+unlocked() { local all; all=$(agent status) && grep -qF '"locked": false' <<<"$all"; }
 set_key() { agent run gsettings set "$@"; }
 system() { gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" "$@" >/dev/null; }
 ready() { grep -q ready "$work/$1.log"; }
@@ -252,7 +252,7 @@ check "Alt once more" shows 'button "Boot Options"'
 sleep 1
 agent click 'button:Boot Options' >/dev/null
 alt up
-boots() { grep -A1 '^SetRebootToBootLoaderMenu 60000000' "$work/power" | grep -q '^Reboot'; }
+boots() { local all; all=$(grep -A1 '^SetRebootToBootLoaderMenu 60000000' "$work/power") && grep -q '^Reboot' <<<"$all"; }
 check "logind shows the menu and restarts" boots
 check "without the updates" told "Cancel,Cancel,"
 echo Cancel >"$work/software"
@@ -289,6 +289,6 @@ hides 'Other users are logged in' || fail "others don't matter then"
 echo "ok: others don't matter then"
 agent key Escape >/dev/null
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 grep -qaF "$password" "$TUNA_AGENT_HOME/$name/session.log" && fail "no password in the log"
 echo "ok: nothing crashed, and no password in the log"

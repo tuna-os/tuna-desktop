@@ -2114,6 +2114,36 @@ def notify_panel(action, key, *args):
     return notify_lock(action, key, *args, kind="panel")
 
 
+def orca_processes():
+    """Every Orca of the session user, whoever started it."""
+    found = []
+    for proc in pathlib.Path("/proc").glob("[0-9]*"):
+        try:
+            words = (proc / "cmdline").read_bytes().split(b"\0")[:3]
+            if proc.stat().st_uid == OWNER.pw_uid and any(os.path.basename(word) == b"orca" for word in words):
+                found.append(int(proc.name))
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            continue
+    return sorted(found)
+
+
+def orca_settings(action, key):
+    """V-ORCA-SETTINGS: stock Settings writes the key; these only open its
+    Accessibility panel, read it, list the Orcas and close it."""
+    if action == "settings":
+        return start_settings(key, "universal-access")
+    if action == "tree":
+        dump = json.loads(call_user(sys.executable, SELF, "--a11y-dump-all", str(settings_pid()), timeout=40))
+        if "gates_error" in dump:
+            raise RuntimeError(dump["gates_error"])
+        return {"nodes": dump["nodes"], "scene": scene()}
+    if action == "observe":
+        return {"orcas": orca_processes()}
+    if action == "close":
+        return {"closed": terminate(owned_processes("gnome-control-center"), "Settings")}
+    raise ValueError("unknown Orca settings action")
+
+
 def notify_persist(action, key, *args):
     """V-NOTIFY-PERSIST's four apps: V-NOTIFY-APP's, kept over a reboot."""
     return notify_lock(action, key, *args, kind="persist")
@@ -4396,6 +4426,8 @@ def main():
         result = notify_app(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-notify-panel":
         result = notify_panel(args[0], nonce(args[1]), *args[2:])
+    elif action == "gates-orca-settings":
+        result = orca_settings(args[0], nonce(args[1]))
     elif action == "gates-notify-persist":
         result = notify_persist(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-banners":

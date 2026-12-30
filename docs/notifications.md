@@ -57,8 +57,22 @@ notification then leaves both the banner and the date menu, with
 with the `resident` hint stays instead, on its banner and in the date menu,
 and its actions can be used again, for a sender that updates it in place.
 A banner that times out or is closed stays in the date menu.
-Notices the shell files itself have no buttons in the date menu: their
-actions end with the banner.
+A notice the shell files itself keeps its buttons in the date menu after its
+banner is gone, until one of them is used or the notice is replaced or removed:
+
+| Notice | Buttons | In the date menu |
+| --- | --- | --- |
+| Screen time and break reminders | Take, Delay, Skip | kept |
+| Removable media | the apps that open it | kept |
+| Held and unsynced cloud-drive files | Review, Remove Folder | kept |
+| Cloud-drive conflict | Show Conflict | kept |
+| Saved screenshot or recording, with Gradia | Open in Gradia, OCR | kept (a Tuna addition) |
+| Extension stopped, and extensions' own notices | Restart, Details, the extension's | kept (a Tuna addition) |
+| Pinned or unpinned app, and other things to undo | Undo | none: GNOME 51 marks it transient |
+
+Thunderbolt, captive-portal and window-attention notices have no button, only a
+click on the card. A restart of the shell forgets what its buttons did, so the
+cards of notices filed before it draw none.
 
 ## Images
 

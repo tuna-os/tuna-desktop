@@ -38,14 +38,14 @@ def role_name(number):
 
 
 class Node:
-    __slots__ = ("bus", "path", "parent", "children", "role", "name", "description", "states",
+    __slots__ = ("bus", "path", "parent", "children", "role", "name", "id", "description", "states",
                  "extents", "interfaces", "depth", "app")
 
     def __init__(self, bus, path, parent):
         self.bus, self.path, self.parent = bus, path, parent
         self.depth = parent.depth + 1 if parent else 0
         self.children, self.states, self.interfaces = [], set(), set()
-        self.role = self.name = self.description = ""
+        self.role = self.name = self.id = self.description = ""
         self.extents = None
         self.app = None
 
@@ -178,6 +178,8 @@ class Tree:
                 if node.role == "application" and node.depth > 1:
                     node.role = "window"
                 node.name = values.get("Name", "") or ""
+                # Set by the program and never translated; Rune's is the element's key.
+                node.id = values.get("AccessibleId", "") or ""
                 node.description = values.get("Description", "") or ""
                 if state and len(state[0]) == 2:
                     bits = state[0][0] | state[0][1] << 32

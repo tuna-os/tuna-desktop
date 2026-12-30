@@ -48,10 +48,10 @@ check() {
 }
 # now WHAT COMMAND...: it has to succeed at once.
 now() { local what=$1; shift; "$@" >/dev/null 2>&1 || fail "$what"; echo "ok: $what"; }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { ! shows "$1"; }
-locked() { agent status | grep -qF '"locked": true'; }
-unlocked() { agent status | grep -qF '"locked": false'; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
+locked() { local all; all=$(agent status) && grep -qF '"locked": true' <<<"$all"; }
+unlocked() { local all; all=$(agent status) && grep -qF '"locked": false' <<<"$all"; }
 still_locked() {
     local i
     for i in $(seq 8); do locked || fail "$1"; sleep 0.2; done
@@ -213,7 +213,7 @@ check "the accessibility menu is there when it is wanted" shows 'Accessibility'
 click 'Accessibility'
 check "it opens" shows 'Large Text'
 click 'Large Text'
-check "it switches" sh -c "$(declare -f agent); python='$python' root='$root' name='$name'; agent run gsettings get org.gnome.desktop.interface text-scaling-factor | grep -q 1.25"
+check "it switches" sh -c "$(declare -f agent); python='$python' root='$root' name='$name'; [ \"\$(agent run gsettings get org.gnome.desktop.interface text-scaling-factor)\" = 1.25 ]"
 click 'Large Text'
 agent key Escape >/dev/null
 check "Escape closes it" hides 'Large Text'
@@ -289,7 +289,7 @@ unlock
 check "it is there again after" shows 'will be logged out automatically'
 agent key Escape >/dev/null
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 for secret in "$password" 'Secret subject' 'Dinner at eight'; do
     ! grep -qaF "$secret" "$TUNA_AGENT_HOME/$name/session.log" || fail "the log has neither"
 done

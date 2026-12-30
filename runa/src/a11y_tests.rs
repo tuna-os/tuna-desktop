@@ -139,12 +139,12 @@ fn the_accessibility_menu_flips_what_is_there() {
     ] {
         assert!(read.contains(name), "{name} is missing from {read}");
     }
-    menu.click("access-0");
-    menu.click("access-2");
+    menu.click("access-high-contrast");
+    menu.click("access-large-text");
     assert_eq!(sent.try_recv(), Ok(Cmd::FlipAccess(0)));
     assert_eq!(sent.try_recv(), Ok(Cmd::FlipAccess(2)));
-    menu.click("access-1");
-    menu.click("access-3");
+    menu.click("access-zoom");
+    menu.click("access-screen-reader");
     assert!(sent.try_recv().is_err(), "these can't be changed");
 }
 

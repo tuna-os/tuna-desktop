@@ -3,9 +3,10 @@
 #
 # Usage: runa/accessible GTK_BIN_DIR RUNA_BINARY
 #
-# Everything is found by its role and name on the accessibility bus and pressed
-# through it, or reached with the keyboard. The pointer is only used to check that
-# a click leaves the keyboard with the window that had it. Takes half a minute.
+# Everything is found by its accessible ID on the accessibility bus and pressed
+# through it, or reached with the keyboard, so the user's language doesn't matter:
+# CI runs this in German. The pointer is only used to check that a click leaves the
+# keyboard with the window that had it. Takes half a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -27,87 +28,97 @@ check() {
     for i in $(seq 15); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
-shows() { agent snapshot | grep -qF -- "$1"; }
-hides() { ! shows "$1"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
+# The line of the control with an ID, which has its role and states. An ID may be a pattern.
+line() { local all; all=$(agent snapshot) && grep -- "\[id=$1\]" <<<"$all"; }
+there() { line "$1" >/dev/null; }
+gone() { hides "[id=$1]"; }
+focused() { local all; all=$(line "$1") && grep -q "\[focused\]" <<<"$all"; }
+on() { local all; all=$(line "$1") && grep -q "\[checked\]" <<<"$all"; }
 scheme() { [ "$(agent run gsettings get org.gnome.desktop.interface color-scheme)" = "'$1'" ]; }
 
 agent start --bin-dir "$bins" >/dev/null
-check "the bar has its buttons" shows 'button "Activities"'
+check "the bar has its buttons" there activities
+# Or a run in another language would prove nothing.
+case ${LANG:-C} in
+    C | C.* | POSIX | en*) ;;
+    *) check "the labels are translated" hides 'button "Activities"' ;;
+esac
 
-agent click menu:System >/dev/null
-check "quick settings are listed when open" shows 'frame "Quick Settings"'
-agent click "Dark Style" >/dev/null
+agent click id:system >/dev/null
+check "quick settings are listed when open" there screenshot
+agent click id:dark >/dev/null
 check "a switch can be pressed" scheme prefer-dark
-check "it says that it is on" shows 'toggle button "Dark Style"'
+check "it says that it is on" agent expect id:dark --state checked --timeout 0
 # Which toggles come before it depends on what the computer has.
-focused() { agent snapshot | grep -qE "$1.*\[focused\]"; }
 for _ in $(seq 15); do
     agent key Tab >/dev/null
-    if focused 'toggle button "Dark Style"'; then break; fi
+    if focused dark; then break; fi
 done
 agent key space >/dev/null
 check "Tab and Space press it too" scheme default
 agent key Escape >/dev/null
-check "Escape closes the menu" hides 'frame "Quick Settings"'
+check "Escape closes the menu" gone screenshot
 
 agent click 640,16 >/dev/null
-check "the calendar is listed when open" shows 'button "Next month"'
-check "its days are buttons" shows 'button "15"'
+check "the calendar is listed when open" there next-month
+check "its days are buttons" agent expect id:day-15 --timeout 0
 agent key Escape >/dev/null
-check "Escape closes the calendar" hides 'button "Next month"'
+check "Escape closes the calendar" gone next-month
 
-focused() { agent snapshot | grep -F -- "$1" | grep -q "\[.*focused"; }
 agent key ctrl+alt+Tab >/dev/null
-check "Ctrl+Alt+Tab goes to the top bar" focused 'button "Activities"'
+check "Ctrl+Alt+Tab goes to the top bar" focused activities
 agent key Right >/dev/null
-check "an arrow goes on" focused 'menu "Date and Time"'
+check "an arrow goes on" focused clock
 agent key space >/dev/null
-check "Space opens the menu, on its first control" focused 'button "Previous month"'
+check "Space opens the menu, on its first control" focused previous-month
 for key in Tab Tab Down; do agent key "$key" >/dev/null; done
-check "arrows walk the days" focused 'button "'
+check "arrows walk the days" focused 'day-[0-9]*'
 agent key Escape >/dev/null
-check "Escape closes it" hides 'button "Next month"'
+check "Escape closes it" gone next-month
 
-check "without a need for it there is no accessibility menu" hides 'menu "Accessibility"'
+check "without a need for it there is no accessibility menu" gone access
 agent run gsettings set org.gnome.desktop.a11y.interface high-contrast true >/dev/null
-check "high contrast brings the accessibility menu" shows 'menu "Accessibility"'
+check "high contrast brings the accessibility menu" there access
 agent run gsettings set org.gnome.desktop.interface text-scaling-factor 2.0 >/dev/null
 agent run gsettings set org.gnome.desktop.interface enable-animations false >/dev/null
-agent click "Accessibility" >/dev/null
-on() { agent snapshot | grep -F -- "$1" | grep -q "\[checked"; }
-check "its switches say what is on" on '"High Contrast"'
-agent click "Large Text" >/dev/null
+agent click id:access >/dev/null
+check "its switches say what is on" on access-high-contrast
+agent click id:access-large-text >/dev/null
 scale() { [ "$(agent run gsettings get org.gnome.desktop.interface text-scaling-factor)" = "$1" ]; }
 check "a switch of it can be pressed" scale 1.0
 agent key Escape >/dev/null
-check "Escape closes it as well" hides '"High Contrast"'
+check "Escape closes it as well" gone access-high-contrast
 agent run gsettings reset org.gnome.desktop.a11y.interface high-contrast >/dev/null
 agent run gsettings reset org.gnome.desktop.interface enable-animations >/dev/null
 
 agent run notify-send -a Proof "Build finished" "All tests passed" >/dev/null
-check "a banner is listed" shows 'Proof, Build finished, All tests passed'
+check "a banner is listed" there banner
+check "it says what came" shows 'Proof, Build finished, All tests passed'
 agent key super+n >/dev/null
-check "Super+N goes to it" focused 'Proof, Build'
+check "Super+N goes to it" focused banner
 agent key Delete >/dev/null
-check "Delete closes it" hides 'Proof, Build'
+check "Delete closes it" gone banner
 
 agent key super+s >/dev/null
-check "a shortcut opens quick settings" shows 'frame "Quick Settings"'
-agent click "Power Off Menu" >/dev/null; agent click "Log Out…" >/dev/null
-check "logging out asks first" shows 'button "Log Out"'
+check "a shortcut opens quick settings" there screenshot
+agent click id:power >/dev/null; agent click id:power-log-out >/dev/null
+# The dialog's second answer is the one that logs out.
+check "logging out asks first" there answer-1
 agent key Return >/dev/null
-check "Enter presses Cancel" hides 'button "Log Out"'
+check "Enter presses Cancel" gone answer-1
 agent key alt+F2 >/dev/null
-check "a command can be typed" shows 'text box "Run a Command"'
+check "a command can be typed" there command
 agent key Escape >/dev/null
-check "Escape closes that" hides 'text box "Run a Command"'
+check "Escape closes that" gone command
 
-agent click "toggle button:Activities" >/dev/null
-check "the overview has a search field" shows 'text box "Search"'
+agent click id:activities >/dev/null
+check "the overview has a search field" there search
 agent type calc >/dev/null
-check "results are listed" shows 'button "Calculator"'
+check "results are listed" there app-org.gnome.Calculator
 agent key Escape >/dev/null; agent key Escape >/dev/null
-check "Escape leaves the overview" hides 'text box "Search"'
+check "Escape leaves the overview" gone search
 
-agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"
