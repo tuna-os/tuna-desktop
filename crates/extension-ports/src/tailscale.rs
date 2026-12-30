@@ -28,6 +28,9 @@
 //! in Nautilus (Taildrive) and a menu row that shares the Public folder.
 //! Both go when Tailscale stops, the daemon goes, or the extension is
 //! turned off.
+//!
+//! Device search ([`search`]): `ts <device>` in the overview finds the
+//! tailnet's online devices and opens their files.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -47,6 +50,7 @@ use crate::http;
 use crate::taildrop::Wake;
 
 pub mod files;
+pub mod search;
 pub mod watch;
 use files::{PublicRow, CAP_DRIVE_ACCESS, CAP_DRIVE_SHARE};
 
@@ -254,6 +258,11 @@ fn clean(s: &str) -> String {
     out
 }
 
+/// Whether Tailscale is up: wanted by the user, and running.
+fn connected(status: &Value, prefs: &Value) -> bool {
+    flag(prefs, "WantRunning") && text(status, "BackendState") == "Running"
+}
+
 /// Ohio's mapping from the daemon's state to the subtitle, and whether
 /// the toggle should send the user to setup instead.
 pub fn state(backend: &str, unauthorized: bool) -> (&'static str, bool) {
@@ -287,6 +296,18 @@ fn peer_label(peer: &Value) -> String {
         clean(&host)
     } else {
         clean(&format!("{host} · {city}"))
+    }
+}
+
+/// A device's name: MagicDNS's, which is unique in the tailnet, else
+/// [`peer_label`].
+fn device_name(peer: &Value) -> String {
+    let dns = text(peer, "DNSName");
+    let name = clean(dns.split('.').next().unwrap_or_default());
+    if name.is_empty() {
+        peer_label(peer)
+    } else {
+        name
     }
 }
 
@@ -449,11 +470,7 @@ pub fn device_rows(status: &Value) -> Vec<MenuItem> {
         .filter(|p| !is_mullvad(p))
         .filter_map(|p| {
             node_id(p)?;
-            // MagicDNS's name, which is unique in the tailnet.
-            let dns = text(p, "DNSName");
-            let name = clean(dns.split('.').next().unwrap_or_default());
-            let name = if name.is_empty() { peer_label(p) } else { name };
-            Some((name, p))
+            Some((device_name(p), p))
         })
         .collect();
     if devices.is_empty() {
@@ -569,7 +586,7 @@ pub fn view_with(poll: &Poll, user: &str, files: &FilesInput) -> Option<View> {
     let backend = text(status, "BackendState");
     let unauthorized = text(prefs, "OperatorUser") != user;
     let (label, needs_setup) = state(&backend, unauthorized);
-    let active = flag(prefs, "WantRunning") && backend == "Running";
+    let active = connected(status, prefs);
     Some(build(
         label,
         active,
@@ -1072,7 +1089,7 @@ fn daemon_thread(
                         .open_folders
                         .then(|| files::show_folder(&uri).err())
                         .flatten()
-                        .map(|e| format!("Could not open the tailnet's files: {e}")),
+                        .map(|e| format!("Could not open the files: {e}")),
                     Action::SharePublic(dir) => api.set_public_share(dir.as_deref()).err(),
                     Action::ShowReceived(paths) => desktop
                         .open_folders
@@ -1119,6 +1136,7 @@ fn run_loop(
     // `Some(None)` would be "known to be absent"; start unknown, so a
     // bookmark a crashed run left behind is cleaned on the first poll.
     let mut bookmarked: Option<Option<String>> = None;
+    let mut devices: Vec<search::Device> = Vec::new();
     loop {
         // Blocks: nothing to do until the daemon or the shell says so.
         let event = match messages.recv() {
@@ -1142,6 +1160,7 @@ fn run_loop(
                     shares,
                 };
                 let view = view_with(&poll, user, &input);
+                devices = search::devices(&poll);
                 match (&view, &shown) {
                     // After an action, re-send even an unchanged view.
                     (Some(v), Some(old)) if v.request == old.request && !acted => {}
@@ -1170,6 +1189,31 @@ fn run_loop(
                 if jobs.send(Job::Act(Action::ShowReceived(paths))).is_err() {
                     return Err(io::Error::other("the daemon thread stopped"));
                 }
+            }
+            continue;
+        }
+        // Every search is answered, with no rows when nothing matches.
+        if let Event::Search { serial, terms } = &event {
+            ext.send(&Request::SearchResults {
+                serial: *serial,
+                results: search::results(&devices, terms),
+            })?;
+            continue;
+        }
+        if let Event::ActivateResult { id } = &event {
+            match search::activate(&devices, id) {
+                Some(open) => {
+                    if jobs.send(Job::Act(open)).is_err() {
+                        return Err(io::Error::other("the daemon thread stopped"));
+                    }
+                }
+                None => ext.send(&Request::Notify {
+                    title: "Tailscale".into(),
+                    body: "That device is no longer online.".into(),
+                    icon: LOGO_ICON.into(),
+                    id: String::new(),
+                    actions: Vec::new(),
+                })?,
             }
             continue;
         }

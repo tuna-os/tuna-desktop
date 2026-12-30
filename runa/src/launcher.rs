@@ -16,6 +16,7 @@ use crate::app_menu::{self, Anchor, Command, Facts, Menu};
 use crate::folders::{self, FolderWatch};
 use crate::live_apps::LiveApps;
 use crate::logic;
+use crate::notify::NotifyUi;
 use crate::providers;
 use crate::removal::Removal;
 use crate::results::{Finder, Program, Section};
@@ -360,6 +361,7 @@ impl Launcher {
         what: Do,
         session: &mut Session,
         control: Option<&mut ControlClient>,
+        own: &NotifyUi,
     ) -> bool {
         let view = &mut session.launcher;
         match what {
@@ -378,7 +380,7 @@ impl Launcher {
             Do::CloseMenu => view.menu = None,
             Do::Choose(command) => {
                 if let Some(menu) = view.menu.take() {
-                    return self.choose(&menu.app, command, session, control);
+                    return self.choose(&menu.app, command, session, control, own);
                 }
             }
             Do::Raise(window) => {
@@ -489,8 +491,10 @@ impl Launcher {
         command: Command,
         session: &Session,
         mut control: Option<&mut ControlClient>,
+        own: &NotifyUi,
     ) -> bool {
         let entry = self.apps.get().entry(app).cloned();
+        let name = entry.as_ref().map(|e| e.name.clone());
         let started = match (command, entry) {
             (Command::Raise(window), _) => {
                 if let Some(control) = control {
@@ -547,6 +551,7 @@ impl Launcher {
         };
         if let Err(e) = started {
             eprintln!("runa-tuna: {app} did not start: {e}");
+            own.launch_failed(name.as_deref().unwrap_or(app), &e);
         }
         true
     }

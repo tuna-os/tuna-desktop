@@ -162,6 +162,7 @@ Where it differs from the GTK shell:
 - What happens without a Vulkan driver? Rune can't draw then: the session stays locked, and
   nothing on the screen can unlock it.
 - How does this relate to [ADR 0010](../../adr/0010-same-uid-trusted-identity.md) and
-  [ADR 0011](../../adr/0011-lock-auth-and-capture-grant-lifecycle.md), which are both still open?
+  [ADR 0011](../../adr/0011-lock-auth-and-capture-grant-lifecycle.md)? The first is accepted for
+  v1; the second is still open.
 
 Passwords for other programs are in [prompts.md](prompts.md).
