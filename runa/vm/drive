@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Uses Runa on an installed system, with the real services where runa/locks, runa/prompts and
-runa/parent have stand-ins (#3197): GDM, PAM, logind, polkit, AccountsService, malcontent, Orca,
+"""Uses Runa on an installed system: the desktop, and what runa/locks, runa/prompts and runa/parent
+check with stand-ins, here with the real services (#3197): GDM, PAM, logind, polkit, AccountsService, malcontent, Orca,
 Flatpak and GeoClue. Only the fingerprint reader and the lid are not real ones.
 
 Usage: runa/vm/drive DISK OUT
 
 DISK is a raw disk with the image of runa/vm/Containerfile. QEMU never writes to it. The accounts
 are the image's own fixtures, with random passwords that no log may have. Needs KVM. A step that
-fails doesn't end the run; the exit status is 1 when one did.
+fails doesn't end the run; the exit status is 1 when one did. OUT/assertions.txt has a line for each,
+"V-RUNA-<step> pass|fail <what>", as the parity ledger reads them.
 """
 import base64
 import importlib.machinery
