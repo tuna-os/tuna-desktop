@@ -167,7 +167,10 @@ monitors, windows and pushes: Tuna's has only one monitor in a window.
 
 - Neither shell opens an app by dropping it on a workspace or on another monitor, as GNOME does: it
   can be dropped only on the dash, on Show Apps and in the grid.
-- The click actions that show an app's windows in the GTK shell's popup open the overview.
+- The click actions with previews show the app's windows beside its icon, as in the GTK shell
+  ([the rules](../../dock-and-blur.md#window-previews)): a live picture of each over its title, with
+  a close button (`runa/src/dock_previews.rs`). The arrow keys go from window to window, and Tab
+  through the close buttons too. `runa/previews` checks this.
 
 ## Blur
 

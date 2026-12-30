@@ -1,5 +1,5 @@
 //! What opens over the overview: a folder of the app grid and the menu of an app. One surface has
-//! both, as an app in a folder has a menu too.
+//! both, as an app in a folder has a menu too. The dock's window previews are on it as well.
 
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use rune::*;
 
 use crate::app_menu::{Command, Menu, Row, Side};
 use crate::direction;
+use crate::dock_previews;
 use crate::drag::{self, Dragging, Links, Target};
 use crate::grid;
 use crate::keynav::{self, Step};
@@ -15,7 +16,7 @@ use crate::launcher::{Do, Folder, Item, View};
 use crate::session::{Cmd, Cmds, Session};
 use crate::spot::Spot;
 use crate::turning::Turning;
-use crate::words::tr_or;
+use crate::words::{tr, tr_or};
 use crate::zoom;
 
 pub struct Sheet {
@@ -72,7 +73,10 @@ impl Sheet {
         let opened = new.folder.is_some() && old.folder != new.folder;
         let menu = new.menu.as_ref().filter(|_| old.menu.is_none());
         let back = old.menu.is_some() && new.menu.is_none() && new.folder.is_some();
-        let focus = if menu.is_some() {
+        let previews = new.previews.as_ref().filter(|_| old.previews.is_none());
+        let focus = if let Some(previews) = previews {
+            previews.at.keyboard.then(|| previews.first()).flatten()
+        } else if menu.is_some() {
             // Without a ring when it was the pointer that asked.
             menu.filter(|m| m.at.keyboard).and_then(|m| first(&m.rows))
         } else if opened {
@@ -94,9 +98,15 @@ impl Sheet {
     /// What assistive technology calls the surface: a menu goes by its app.
     pub fn title(&self) -> String {
         let view = &self.session.launcher;
-        let app = view.menu.as_ref().filter(|_| view.folder.is_none());
-        let app = app.and_then(|m| self.session.app(&m.app));
-        app.map_or_else(|| "App Folder".into(), |a| a.name.clone())
+        let app = view.menu.as_ref().map(|m| &m.app);
+        let app = app.or(view.previews.as_ref().map(|p| &p.app));
+        let app = app.filter(|_| view.folder.is_none());
+        let app = app.and_then(|app| self.session.app(app));
+        match app {
+            Some(app) => app.name.clone(),
+            None if view.previews.is_some() => tr("Windows"),
+            None => "App Folder".into(),
+        }
     }
 
     fn folder(&self) -> Option<&Folder> {
@@ -105,9 +115,9 @@ impl Sheet {
 
     /// The monitor it is on: a menu is where its icon is.
     pub fn on(s: &Session) -> Spot {
-        let menu = s.launcher.menu.as_ref().map(|m| &m.at.on);
-        let menu = menu.filter(|_| s.launcher.folder.is_none());
-        menu.cloned().unwrap_or_else(|| Spot::primary(s.screen))
+        let menu = s.launcher.anchor().filter(|_| s.launcher.folder.is_none());
+        menu.map(|at| at.on.clone())
+            .unwrap_or_else(|| Spot::primary(s.screen))
     }
 
     fn send(&self, what: Do) {
@@ -230,6 +240,13 @@ pub fn key(s: &mut Sheet, key: &KeyEvent, tx: &mut Tx) -> bool {
         .map(|k| k.rsplit('/').next().unwrap_or(k).to_owned());
     let focused = focused.unwrap_or_default();
     let view = &s.session.launcher;
+    if let Some(previews) = &view.previews {
+        if let Some(key) = previews.step(&focused, way) {
+            tx.scroll_into_view(key.clone());
+            tx.focus(key, true);
+        }
+        return true;
+    }
     if let Some(menu) = &view.menu {
         let rows = menu.rows.iter().enumerate();
         let rows: Vec<String> = rows
@@ -289,6 +306,9 @@ pub fn view(s: &Sheet, cx: &mut Cx<Sheet>) -> El {
     }
     if let Some(menu) = s.session.launcher.menu.as_ref().filter(|_| s.shown) {
         page = page.child(menu_view(menu));
+    }
+    if let Some(previews) = s.session.launcher.previews.as_ref().filter(|_| s.shown) {
+        page = page.child(dock_previews::view(previews));
     }
     page
 }
