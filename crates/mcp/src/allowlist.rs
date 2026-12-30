@@ -160,6 +160,9 @@ mod tests {
             // Whether apps may open the screenshot UI through the portal
             // (#590): screen capture policy stays with the user.
             "org.tuna.shell.screenshot",
+            // Overlay windows (#3515): what may cover every other window, on
+            // every workspace, stays with the user.
+            "org.tuna.shell.scratch",
             // Read Aloud's read-notifications speaks private messages out
             // loud: whether to do that stays with the user.
             "org.tuna.speech",
@@ -198,6 +201,8 @@ mod tests {
         assert!(!schema_allowed("org.tuna.shell.launcher"));
         // Which apps' requests may open the screenshot UI (#590).
         assert!(!schema_allowed("org.tuna.shell.screenshot"));
+        // Which windows may cover every other one (#3515).
+        assert!(!schema_allowed("org.tuna.shell.scratch"));
         assert!(!schema_allowed("org.gnome.online-accounts"));
         assert!(!schema_allowed("ca.desrt.dconf-editor.Settings"));
         assert!(!schema_allowed(""));
