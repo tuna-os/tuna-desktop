@@ -651,14 +651,30 @@ def smartcard():
     """The judge and the guest's sssd are those of the GTK shell's V-LOCK-SMARTCARD-UNLOCK."""
     from vm_lock_smartcard_unlock import run as prove
 
+    def recorded(does):
+        """The judge catches a RuntimeError, and still restores the guest and writes what it saw."""
+        try:
+            does()
+        except Failed as error:
+            raise RuntimeError(str(error)) from error
+
     def choose():
         guest.press("Login Options")
         guest.press("Smartcard")
+
+    def password_unlock():
+        # The lock may still ask for the card's PIN. Escape goes back to the clock, which chooses
+        # the password again; it takes a second one if a menu was open.
+        for _ in range(2):
+            qmp.keys("esc")
+            time.sleep(1)
+        unlock()
     said = {}
     prove(qmp, guest.agent, str(out), lambda gate, ok, detail: said.update(ok=ok, detail=detail),
           lambda: len(lane.complete_serial(serial)),
           lambda mark: lane.session_records(lane.complete_serial(serial)[mark:]),
-          unlock, card, gate=SMARTCARD_STEPS[smartcard], shell="runa-tuna", choose=choose)
+          lambda: recorded(password_unlock), card, gate=SMARTCARD_STEPS[smartcard], shell="runa-tuna",
+          choose=lambda: recorded(choose))
     if not said["ok"]:
         raise Failed(said["detail"])
     return said["detail"]

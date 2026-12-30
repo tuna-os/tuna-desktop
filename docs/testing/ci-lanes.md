@@ -1245,11 +1245,13 @@ the marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),
 `marlin-vm-autotz` (V-AUTOTZ, and V-NIGHT-LIGHT-GEOCLUE: the packaged GeoClue
-daemon's fix reaching Night Light's coordinates), `native-colour` (the P-DS-03 native colour
+daemon's fix reaching Night Light's coordinates), `marlin-vm-smartcard`
+(V-LOCK-SMARTCARD-UNLOCK), `native-colour` (the P-DS-03 native colour
 capture gates), `native-explicit-sync` (V-SYNCOBJ on the second
-virtio-bound compositor) and `marlin-vm-runa` (`runa/vm/drive`, the V-RUNA-*
-gates on the package's default shell; the other legs drive the deprecated GTK
-shell). A pull request that runs `parity-ledger` adds no VM leg
+virtio-bound compositor), `marlin-vm-runa` (`runa/vm/drive`, the V-RUNA-*
+gates) and `marlin-vm-smartcard-runa` (`runa/vm/drive --smartcard`,
+V-RUNA-LOCK-SMARTCARD-UNLOCK). The two Runa legs drive the package's default
+shell, the other marlin-vm legs the deprecated GTK shell. A pull request that runs `parity-ledger` adds no VM leg
 (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
 workflow's `hotplug` H-* results are a separate workflow and not a ledger
 input. Reproduce it after running the [nested proofs](nested-proofs.md#nested-proofs):

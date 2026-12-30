@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -269,7 +270,9 @@ class QemuCardDevices(unittest.TestCase):
         ])
 
 
-class Drive(unittest.TestCase):
+class Scripted(unittest.TestCase):
+    """A session that answers the gate's keys with the shell's and the compositor's trace."""
+
     class FakeQmp:
         def __init__(self, drive):
             self.drive = drive
@@ -345,6 +348,7 @@ class Drive(unittest.TestCase):
                 return {"state": {"locked": self.drive.locked}}
             raise AssertionError(f"unexpected action {action}")
 
+class Drive(Scripted):
     def _run_drive(self, *, fail_correct_pin=False, insert_card_prompt=False, delay_asked_polls=0, shell="tuna-shell-gtk",
                    gate_name=None, by_name=False):
         self.shell = shell
@@ -453,6 +457,65 @@ class Drive(unittest.TestCase):
         self.assertEqual([item for item in qmp.sent if item[0] == "type_text"], [])
         self.assertEqual(pw_calls, ["pw"])
         self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
+
+
+class RunaDriveFailures(Scripted):
+    """`runa/vm/drive`'s own smartcard() and Failed, which the gate does not know."""
+
+    def _fail(self, *, choose_fails=False):
+        self.shell, self.locked, self.last_text = "runa-tuna", False, None
+        self.fail_correct_pin, self.insert_card_prompt = True, False
+        self.delay_asked_polls, self.pending_asked, self.rows = 0, [], []
+        tree = ast.parse((ROOT / "runa/vm/drive").read_text())
+        nodes = [node for node in tree.body if getattr(node, "name", None) in ("Failed", "smartcard")]
+        scope = {}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "drive", "exec"), scope)
+        failed, clock = scope["Failed"], [0.0]
+        qmp, agent = self.FakeQmp(self), self.FakeAgent(self)
+        unlocks = []
+
+        def press(name):
+            if choose_fails:
+                raise failed(f"not within 20 s: a control is called {name}")
+            if name == "Smartcard":
+                qmp.select()
+
+        def unlock():
+            unlocks.append([item[1] for item in qmp.sent[-2:]])
+            raise failed("not within 25 s: the password unlocks")
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(gate.time, "sleep", side_effect=advance), \
+             patch.object(gate.time, "monotonic", side_effect=lambda: clock[0]):
+            scope.update(
+                qmp=qmp, out=tmp, serial=None, unlock=unlock, time=gate.time,
+                guest=SimpleNamespace(agent=agent, press=press),
+                lane=SimpleNamespace(complete_serial=lambda _: self.rows, session_records=list),
+                card={"ca_pem": "TEST", "pin": gate.CARD_PIN},
+                SMARTCARD_STEPS={scope["smartcard"]: "V-RUNA-LOCK-SMARTCARD-UNLOCK"},
+            )
+            with self.assertRaises(failed) as raised:
+                scope["smartcard"]()
+            artifact = json.loads((pathlib.Path(tmp) / "lock-smartcard-unlock.json").read_text())
+        self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
+        self.assertEqual(artifact["stop"], {"restored": True, "errors": []})
+        self.assertIn("the password unlocks", artifact["cleanup_errors"][0])
+        # Off the smart-card question before the account password is typed.
+        self.assertEqual(unlocks, [[("esc",), ("esc",)]])
+        return str(raised.exception), artifact
+
+    def test_a_failed_password_cleanup_keeps_the_evidence_and_the_reason(self):
+        said, artifact = self._fail()
+        self.assertIn("stayed locked after entering the correct card PIN", artifact["error"])
+        self.assertIn("stayed locked after entering the correct card PIN", said)
+
+    def test_a_control_that_cannot_be_pressed_is_recorded_as_the_reason(self):
+        said, artifact = self._fail(choose_fails=True)
+        self.assertIn("a control is called Login Options", artifact["error"])
+        self.assertIn("a control is called Login Options", said)
 
 
 class GuestHelpers(unittest.TestCase):
