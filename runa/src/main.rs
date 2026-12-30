@@ -387,7 +387,20 @@ fn test_dispatch_guard() -> impl Drop {
     ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Keeps glibc's mmap threshold at 1 MiB, as the compositor does (`malloc.rs` there). Left alone,
+/// glibc raises it to the size of each mapped block that is freed, and later pictures and pixel
+/// buffers come from the threads' arenas, whose pages stay resident after they are freed: about
+/// 20 MiB of the shell's private memory after start. Runs before any other thread does.
+fn pin_mmap_threshold() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: mallopt takes two integers and only changes the allocator's parameters.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1024 * 1024);
+    }
+}
+
 fn main() {
+    pin_mmap_threshold();
     tuna_shell_agents::set_program(NAME);
     words::start();
     guard::start();
