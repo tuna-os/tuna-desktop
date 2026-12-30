@@ -585,12 +585,16 @@ jobs:
       # docs/protocols.md, the P-SY-06 row and G-WAYLAND-INFO's floors list
       # the same gaps against GNOME 51 (#588).
       - run: python3 scripts/tests/test_protocol_gaps.py
+      # Those lists match the raw GNOME 51 captures they were made from.
+      - run: python3 scripts/tests/test_wayland_info_compare.py
       # The dual-GPU second-compositor explicit-sync VM proof contracts (#1015).
       - run: python3 scripts/tests/test_explicit_sync_vm.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
       - run: python3 scripts/tests/test_toplevel_drag_proof.py
       - run: python3 scripts/tests/test_toplevel_drag_firefox_proof.py
       - run: python3 scripts/tests/test_portal_area.py
+      # V-PORTAL-WINDOW-CAST's frame check rejects any other window's pixels.
+      - run: python3 tests/portal-reference/test_window_frame.py
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
       # The bare-metal qualification recorder (#1049, #2295); resets no GPU.
@@ -946,7 +950,8 @@ jobs:
     # every proof lane does.
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'journey') }}
-    timeout-minutes: 40
+    # The package holds two shells.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -2228,7 +2233,7 @@ jobs:
             sync_changed_reports_a_failure_and_does_nothing_while_paused > "$RUNNER_TEMP/clouddrive/requests.log" 2>&1 \
             && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/requests.log" \
             && cargo test --locked -p tuna-clouddrive --lib service::confirm:: > "$RUNNER_TEMP/clouddrive/confirm.log" 2>&1 \
-            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
             && cargo test --locked -p tuna-clouddrive --lib drive::outcome:: > "$RUNNER_TEMP/clouddrive/outcome.log" 2>&1 \
             && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/clouddrive/outcome.log" \
             && cargo test --locked -p tuna-clouddrive --test webdav -- --exact \
@@ -5002,10 +5007,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'arch-package') }}
-    timeout-minutes: 40
+    timeout-minutes: 75
     container: archlinux:latest # zizmor: ignore[unpinned-images] lane tests the current rolling Arch release on purpose
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire fontconfig adwaita-fonts xdg-dbus-proxy namcap
+      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire fontconfig adwaita-fonts xdg-dbus-proxy namcap vulkan-icd-loader
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -5044,7 +5049,7 @@ jobs:
           pkg=$(ls packaging/arch/tuna-desktop-[0-9]*.pkg.tar.zst)
           namcap "$pkg" || true
           pacman -U --noconfirm "$pkg"
-          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
+          for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
           test -f /usr/share/wayland-sessions/tuna.desktop
           # The attended help service (#1825): root-owned, not enabled, and
           # started by its packaged activation file without announcing.
@@ -5249,7 +5254,7 @@ jobs:
         run: |
           # The source RPM is in there too.
           dnf -y install fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm
-          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+          for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
             test "$("/usr/bin/$bin" --version | awk '{print $NF}')" = "$SEMVER"
           done
           test -f /usr/share/wayland-sessions/tuna.desktop
@@ -5362,7 +5367,7 @@ jobs:
           pkg=$(ls /home/builder/aur/tuna-desktop-git-[0-9]*.pkg.tar.zst)
           pacman -U --noconfirm "$pkg"
           pacman -Q tuna-desktop-git
-          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+          for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
             test "$("/usr/bin/$bin" --version | awk '{print $NF}')" = "$SEMVER"
           done
           test -f /usr/share/wayland-sessions/tuna.desktop

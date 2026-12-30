@@ -81,6 +81,7 @@ COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
 # V-TOUCHPAD-SWIPE's emulated clickpad (drm-smoke's too); it needs python-evdev.
 COPY scripts/lib/tuna-uinput-touchpad.py /usr/libexec/tuna-uinput-touchpad.py
 COPY packaging/marlin/vm-lane/tuna-vm-orca-token /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token
+COPY packaging/marlin/vm-lane/tuna-vm-shell.conf /usr/lib/environment.d/90-tuna-vm-shell.conf
 COPY packaging/marlin/vm-lane/tuna-vm-gdm.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
 # V-LOCK-USER-SWITCH reads the Tuna login screen's page and verifier trace,
 # as in the current-build Containerfile; an image without that unit ignores it.

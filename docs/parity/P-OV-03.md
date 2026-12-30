@@ -41,4 +41,5 @@ dash.js drag and drop: an app dragged from the grid or the dash shows the placeh
 a drop on Show Apps, which reads "Unpin", unpins;
 a drop anywhere else changes nothing, as in GNOME 51 (G-DASH-PIN-DND).
 The old `tuna-shell/favorites.json` pins are imported once into `favorite-apps` when the shell starts with the key unset, and left in place for the legacy shell (G-FAVORITES-IMPORT).
-The dash icon's menu is the app menu of P-OV-05 (G-APP-MENU)
+The dash icon's menu is the app menu of P-OV-05 (G-APP-MENU);
+Runa's Show Apps picture is nine separate dots covering under a quarter of its box, at 16, 48 and 64 px as Rune covers it (`show_apps_icon_is_nine_dots_at_dock_sizes`, `runa/src/tests/show_apps.rs`) and at 48 px and 1x as drawn in a fixed dock under headless sway, at rest, hovered and checked (`runa/docks`); both run in `runa-gpu.yml`, outside the ledger's test list (#3727)

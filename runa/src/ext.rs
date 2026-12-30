@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -145,8 +146,8 @@ struct Search {
     query: String,
     /// Counts the questions.
     turn: u64,
-    /// The extensions asked, by name.
-    asked: Vec<(String, String)>,
+    /// The extensions asked, by name: id, name and icon.
+    asked: Vec<(String, String, String)>,
     found: BTreeMap<String, Section>,
     /// The last [`Extensions::with`]: what it was given and what came of it.
     merged: Option<(Sections, Sections)>,
@@ -193,12 +194,12 @@ impl Model {
     }
 
     fn results(self: &Rc<Self>, extension: &str, results: &[SearchResult]) {
-        let (turn, name) = {
+        let (turn, name, own) = {
             let search = self.search.borrow();
-            let Some((_, name)) = search.asked.iter().find(|(id, _)| id == extension) else {
+            let Some((_, name, icon)) = search.asked.iter().find(|(id, ..)| id == extension) else {
                 return;
             };
-            (search.turn, name.clone())
+            (search.turn, name.clone(), icon.clone())
         };
         let (model, extension, results) = (self.clone(), extension.to_owned(), results.to_vec());
         // Icons are files.
@@ -207,7 +208,7 @@ impl Model {
                 [name, NOTICE_ICON]
                     .into_iter()
                     .filter(|name| !name.is_empty())
-                    .find_map(|name| adw::icon::picture(name, size, 2, shell::overview_text()))
+                    .find_map(|name| icon(name, size, discovery::default_dirs()))
             };
             let hits = results.into_iter().map(|r| Hit {
                 icon: picture(&r.icon, 32),
@@ -215,7 +216,7 @@ impl Model {
                 name: r.label,
                 about: Some(r.subtitle).filter(|s| !s.is_empty()),
             });
-            (picture("", 48), hits.collect::<Vec<_>>())
+            (picture(&own, 48), hits.collect::<Vec<_>>())
         });
         glib::spawn_future_local(async move {
             if let Ok((icon, hits)) = read.await {
@@ -235,7 +236,7 @@ impl Model {
     ) {
         {
             let mut search = self.search.borrow_mut();
-            let asked = search.asked.iter().any(|(id, _)| *id == extension);
+            let asked = search.asked.iter().any(|(id, ..)| *id == extension);
             if search.turn != turn || !asked {
                 return;
             }
@@ -254,6 +255,23 @@ impl Model {
         }
         (self.changed)();
     }
+}
+
+/// The picture of the icon `name`: the desktop's, else one that an extension ships in the `icons`
+/// of its data directory, which [`adw::icon::picture`] doesn't look in.
+fn icon<T>(name: &str, size: u32, dirs: impl IntoIterator<Item = (PathBuf, T)>) -> Option<Pixels> {
+    let draw = |name: &str| adw::icon::picture(name, size, 2, shell::overview_text());
+    let shipped = || {
+        let file = format!("{name}.svg");
+        let themes = dirs.into_iter().map(|(dir, _)| dir.join("icons/hicolor"));
+        themes
+            .flat_map(|theme| ["scalable", "symbolic"].map(|kind| theme.join(kind)))
+            .filter_map(|kind| std::fs::read_dir(kind).ok())
+            .flat_map(|contexts| contexts.flatten())
+            .map(|context| context.path().join(&file))
+            .find(|path| path.is_file())
+    };
+    draw(name).or_else(|| draw(shipped()?.to_str()?))
 }
 
 /// Whether `new` can take the place of `old` in the same button or toggle.
@@ -331,7 +349,7 @@ impl View for Draws {
             SearchUpdate::Results { extension, results } => self.0.results(extension, results),
             SearchUpdate::Gone { extension } => {
                 let mut search = self.0.search.borrow_mut();
-                search.asked.retain(|(id, _)| id != extension);
+                search.asked.retain(|(id, ..)| id != extension);
                 search.found.remove(extension);
                 search.merged = None;
                 drop(search);
@@ -464,7 +482,7 @@ impl Extensions {
         let own = search
             .asked
             .iter()
-            .filter_map(|(id, _)| search.found.get(id));
+            .filter_map(|(id, ..)| search.found.get(id));
         let merged: Vec<Section> = own.chain(others.iter()).cloned().collect();
         let merged = Same::new(merged);
         search.merged = Some((others, merged.clone()));
@@ -489,8 +507,12 @@ impl Extensions {
                 ..Search::default()
             };
         }
-        let asked = self.host.search(text);
-        self.model.search.borrow_mut().asked = asked;
+        let asked = self.host.search(text).into_iter();
+        let asked = asked.map(|(id, name)| {
+            let icon = self.host.icon(&id);
+            (id, name, icon)
+        });
+        self.model.search.borrow_mut().asked = asked.collect();
         (self.model.changed)();
     }
 

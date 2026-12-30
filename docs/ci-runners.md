@@ -634,6 +634,65 @@ GH_TOKEN=$(gh auth token) scripts/tuna-push-battery-report \
   --since 2026-12-22 --until 2026-12-28 --max-requests 4500 --out /tmp/push-battery
 ```
 
+### Result, 2026-12-30: the window stays at 3 hours
+
+[Run 52675216894](https://github.com/tuna-os/tuna-desktop/actions/runs/52675216894) measured 2026-12-27 to 2026-12-29 and stopped
+at the 500-request cap. What it read spans main commits from 12-28 20:15 to
+12-29 22:32 UTC, not the whole range.
+
+| Runs | Count | Hosted runner-minutes | Self-hosted runner-minutes |
+| --- | ---: | ---: | ---: |
+| full | 9 | 5915.6 | 0.0 |
+| light | 33 | 1046.6 | 0.0 |
+
+Another 80 push runs never started a job. No minutes had an unknown runner.
+
+| Failed job in a full run | Count |
+| --- | ---: |
+| already failing in the previous full run | 98 |
+| failed before merge | 0 |
+| passed before merge | 1 |
+| not run before merge | 21 |
+| unknown (incomplete data) | 9 |
+
+The 22 push-only catches (those passed or not run before merge), by full run:
+
+| Full run | Caught only there |
+| --- | --- |
+| [52434755067](https://github.com/tuna-os/tuna-desktop/actions/runs/52434755067) | `drm-smoke`, `gtk-shell-shard (1)`, `gtk-shell-shard (3)`, `journey-shard (1)`, `journey-shard (3)`, `marlin-vm-smartcard`, `native-reference-context`, `native-tuna-reference` |
+| [52462193900](https://github.com/tuna-os/tuna-desktop/actions/runs/52462193900) | `fedora-package`, `journey-package`, `nix-package`, `orca-speech` |
+| [52489452305](https://github.com/tuna-os/tuna-desktop/actions/runs/52489452305) | `check-scripts` (passed before merge), `native-reference-context`, `native-tuna-reference` |
+| [52528486929](https://github.com/tuna-os/tuna-desktop/actions/runs/52528486929) | `hotplug` |
+| [52562236774](https://github.com/tuna-os/tuna-desktop/actions/runs/52562236774) | `journey-shard (1)`, `journey-shard (3)`, `journey-shard (4)` |
+| [52595053401](https://github.com/tuna-os/tuna-desktop/actions/runs/52595053401) | `drm-smoke`, `native-gnome51-reference`, `package-proofs` |
+
+At least two are real regressions, each with its cause among the covered commits
+and a later fix on main:
+
+- `nix-package` in 52462193900: 3b50ad53b moved jxl-oxide to a git pin without
+  the hashes Nix needs; 28efbde33 added them.
+- `drm-smoke` in 52595053401: f9b4f1470 changed how the smoke script loads vkms
+  without updating its test double; 45cc6d3b7 updated it.
+
+The logs of the other catches were not read, so they are not counted as evidence
+either way.
+
+Cancelled after starting, cause unknown: one, `marlin-vm` in
+[52408529772](https://github.com/tuna-os/tuna-desktop/actions/runs/52408529772).
+
+Incomplete, as the report lists it:
+
+- 39 push runs in the range were not read, the oldest ones.
+- [52379053771](https://github.com/tuna-os/tuna-desktop/actions/runs/52379053771): no known previous full run.
+- [52434755067](https://github.com/tuna-os/tuna-desktop/actions/runs/52434755067): `marlin-vm` cannot be judged: an earlier run of
+  it did not finish or could not be read.
+- Reading stopped at the cap of 500 requests.
+
+**Decision:** `CI_PUSH_BATTERY_WINDOW_HOURS` keeps its default of 3 hours. The
+data is enough for this: eight of the nine full runs have their failures
+classified, apart from one job each in two of them, and the unread older runs
+cannot undo the two regressions above.
+
 ## Measuring evidence uploads
 
 [`scripts/ci-evidence-measure`](../scripts/ci-evidence-measure) compares `ci`

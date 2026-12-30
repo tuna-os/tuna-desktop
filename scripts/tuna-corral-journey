@@ -706,7 +706,8 @@ class Journey:
             # a TUNA_WINDOW_TRACE line (#1613). /run/environment.d reaches the
             # session through the user manager GDM imports, lasts only this
             # boot and leaves the image and the account's home untouched.
-            code, _, err = g.sh('mkdir -p /run/environment.d && printf "TUNA_WINDOW_TRACE=1\\n" '
+            # The journey is the GTK shell's; the package's default is Runa.
+            code, _, err = g.sh('mkdir -p /run/environment.d && printf "TUNA_WINDOW_TRACE=1\\nTUNA_SHELL_BIN=/usr/bin/tuna-shell-gtk\\n" '
                                 '> /run/environment.d/90-tuna-journey-trace.conf')
             check('window trace enabled for the session', code == 0, err or 'TUNA_WINDOW_TRACE=1')
             # #1050: the first login of an account that never chose a session
@@ -1110,6 +1111,10 @@ class MultiBootJourney(Journey):
         g, c = self.guest, self.console
         check('GDM greeter on seat0, nobody logged in',
               g.greeter_session() and g.seat_session() is None, g.greeter_session())
+        # The journey is the GTK shell's; the package's default is Runa. /run is empty after each reboot.
+        code, _, err = g.sh('mkdir -p /run/environment.d && printf "TUNA_SHELL_BIN=/usr/bin/tuna-shell-gtk\\n" '
+                            '> /run/environment.d/90-tuna-journey-shell.conf')
+        check('the session starts the GTK shell', code == 0, err or 'TUNA_SHELL_BIN=/usr/bin/tuna-shell-gtk')
         before = c.centre()
         c.key('Enter')
         if c.centre() == before:

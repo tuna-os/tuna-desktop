@@ -1560,7 +1560,11 @@ mod tests {
                     .command(std::env::current_exe().unwrap().to_str().unwrap())
                     .args([
                         "--exact",
-                        "privacy::tests::live_pw::native_executor_child",
+                        // Runa has this module at another path.
+                        &format!(
+                            "{}::native_executor_child",
+                            module_path!().split_once("::").unwrap().1
+                        ),
                         "--ignored",
                         "--nocapture",
                     ])

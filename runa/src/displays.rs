@@ -14,6 +14,7 @@ use crate::app_integration as apps;
 use crate::events::EventSource;
 use crate::live_apps::LiveApps;
 use crate::logic::{self, CalEvent};
+use crate::notify::NotifyUi;
 use crate::panel::MenuState;
 use crate::session::{Cmd, Session};
 use crate::weather::{Forecast, Snapshot, WeatherClient};
@@ -446,7 +447,7 @@ fn weather(s: &Session, w: &Snapshot) -> (Option<El>, String) {
 }
 
 /// Opens the calendar app on `day`.
-pub fn open_calendar(day: Date) {
+pub fn open_calendar(day: Date, own: &NotifyUi) {
     const GNOME: &str = "org.gnome.Calendar.desktop";
     let handler = gio::AppInfo::default_for_type("x-scheme-handler/calendar", false)
         .or_else(|| gio::AppInfo::default_for_type("text/calendar", false));
@@ -462,6 +463,7 @@ pub fn open_calendar(day: Date) {
     }
     if let Err(e) = tuna_shell_host::apps::launch(&app) {
         eprintln!("runa-tuna: the calendar app did not start: {e}");
+        own.launch_failed(&app.name, &e);
     }
 }
 

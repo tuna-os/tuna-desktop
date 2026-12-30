@@ -6,7 +6,7 @@ Usage: tuna-notice-stubs.py prepare DIR
 
 "prepare" fills DIR for a session that is started with DIR/share first in
 XDG_DATA_DIRS and with GVFS_MONITOR_DIR=DIR/monitors: a tour for the
-welcome dialog, a file manager, and D-Bus services that start this file
+welcome dialog, a file manager, an app that can't start, and D-Bus services that start this file
 for the two others. The apps and services write what was asked of them to
 DIR/log.
 
@@ -25,6 +25,7 @@ from pathlib import Path
 
 TOUR = "org.gnome.Tour"
 FILES = "org.tuna.ProofFiles"
+BROKEN = "org.tuna.ProofBroken"
 VOLUMES = "org.tuna.ProofVolumes"
 PORTAL = "org.gnome.Shell.PortalHelper"
 
@@ -41,6 +42,11 @@ def prepare(directory):
         (apps / f"{app}.desktop").write_text(
             f"[Desktop Entry]\nType=Application\nName={name}\n"
             f"Exec=sh -c 'echo \"{name} $1\" >>{log}' sh %U\n{extra}")
+    # Its program was there when it was installed, and is gone.
+    (apps / f"{BROKEN}.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName=Proof Broken\nExec={directory}/gone\n"
+        "Actions=again;\n\n"
+        f"[Desktop Action again]\nName=Try Again\nExec={directory}/gone again\n")
     (apps / "mimeapps.list").write_text(f"[Default Applications]\ninode/directory={FILES}.desktop\n")
     (apps / "mimeinfo.cache").write_text(f"[MIME Cache]\ninode/directory={FILES}.desktop;\n")
     for name, role in ((PORTAL, "portal"), (VOLUMES, "volumes")):

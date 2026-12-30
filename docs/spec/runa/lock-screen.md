@@ -1,10 +1,11 @@
 # Runa Tuna: lock screen
 
-Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
-([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
-Rune is allowed with test credentials only, in nested and headless sessions
-([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)) and in a virtual machine that is thrown
-away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
+Built, the default by the owner's decision of 2026-12-26 ([ADR 0027](../../adr/0027-rune-shell.md#the-switch)), and reviewed for security by an agent on 2026-12-25
+([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). The owner approved
+real passwords in real login sessions on 2026-12-29
+([sign-off](../../adr/0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29)). The tests still use test credentials only,
+in nested and headless sessions and in a virtual
+machine that is thrown away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 ## Who does what
 
@@ -162,6 +163,7 @@ Where it differs from the GTK shell:
 - What happens without a Vulkan driver? Rune can't draw then: the session stays locked, and
   nothing on the screen can unlock it.
 - How does this relate to [ADR 0010](../../adr/0010-same-uid-trusted-identity.md) and
-  [ADR 0011](../../adr/0011-lock-auth-and-capture-grant-lifecycle.md), which are both still open?
+  [ADR 0011](../../adr/0011-lock-auth-and-capture-grant-lifecycle.md)? The first is accepted for
+  v1; the second is still open.
 
 Passwords for other programs are in [prompts.md](prompts.md).

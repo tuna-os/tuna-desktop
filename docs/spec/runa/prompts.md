@@ -3,11 +3,12 @@
 How other programs ask the user something: an administrator's password (polkit), the password of a
 network, a keyring's password, the password of an encrypted drive or a server, and whether an app may use the location or the shell's shortcuts.
 
-Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
-([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
-Rune is allowed with test credentials only, in nested and headless sessions
-([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)) and in a virtual machine that is thrown
-away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
+Built, the default by the owner's decision of 2026-12-26 ([ADR 0027](../../adr/0027-rune-shell.md#the-switch)), and reviewed for security by an agent on 2026-12-25
+([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). The owner approved
+real passwords in real login sessions on 2026-12-29
+([sign-off](../../adr/0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29)). The tests still use test credentials only,
+in nested and headless sessions and in a virtual
+machine that is thrown away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 ## Who does what
 
@@ -151,7 +152,7 @@ Runa serves the standard `org.freedesktop.impl.portal.Access` under its own name
 | 3. Only a press of Allow (0) or of Deny (1, also Enter) is an answer, which the portal remembers. Every other ending is a D-Bus error, never response 2, so nothing is remembered: Escape, closing, the quiet period, a lock or a lock state not yet known, a full queue, a missing or malformed argument, a text too long to show, a caller that left, and 6 and 7 | `access.rs`'s tests, `runa/consent` |
 | 4. Allow and Deny count only after a question has been seen for a second. Every answer is followed by a pause, also for a question that comes later | `access.rs`'s tests, `runa/consent` |
 | 5. After Escape an app isn't asked about for 10 s, after three in a row for 10 minutes. One question shows at a time and four at most wait | `access.rs`'s tests, `runa/consent` |
-| 6. Each call has an `org.freedesktop.impl.portal.Request` at its handle until it ends. The caller's `Close` takes the question away, shown or waiting, and the next one shows | `access.rs`'s tests, `runa/consent` |
+| 6. Each call answers `org.freedesktop.impl.portal.Request.Close` at its handle from the moment it arrives until it ends, for the connection that made it. `Close` takes the question away, shown or waiting, and the next one shows; one sent before the question is asked keeps it from showing | `access.rs`'s tests, `runa/consent` |
 | 7. A question ends 20 s after it arrived, the time in the queue included, and the next one shows | `access.rs`'s tests, `runa/consent` |
 
 The title and text are the portal's, so another question needs no change here. The buttons are

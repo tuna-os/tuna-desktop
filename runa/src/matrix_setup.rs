@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::bus_names::own_name;
 use crate::secret::Typed;
 use crate::session::{Needs, Prompt, PromptField};
-use crate::words::{fill, later, tr};
+use crate::words::tr;
 
 pub const BUS_NAME: &str = "org.tuna.Shell.MatrixSetup";
 pub const OBJECT_PATH: &str = "/org/tuna/Shell/MatrixSetup";
@@ -137,21 +137,22 @@ pub fn restore_user(message: &str, accounts: &[String]) -> Option<String> {
 /// Why `UseRecoveryKey` failed, in words for the person. `name` is the D-Bus error's.
 pub fn recovery_error(name: &str) -> &'static str {
     match name.strip_prefix(ERROR) {
-        Some("BadRecoveryKey") => later("That recovery key didn’t work. Check it and try again."),
-        Some("NoSecretStorage") => later(
-            "This account has no recovery key yet. Set one up in your Matrix app, then try again.",
-        ),
-        Some("Conflict") => {
-            later("The account’s backup holds another identity key, so nothing was changed.")
+        Some("BadRecoveryKey") => "That recovery key didn’t work. Check it and try again.",
+        Some("NoSecretStorage") => {
+            "This account has no recovery key yet. Set one up in your Matrix app, then try again."
         }
-        _ => later("That didn’t work. Check your connection and try again."),
+        Some("Conflict") => {
+            "The account’s backup holds another identity key, so nothing was changed."
+        }
+        _ => "That didn’t work. Check your connection and try again.",
     }
 }
 
 fn prompt(screen: &Screen) -> Prompt {
-    let choices = |action: Option<&str>, leave: &str| {
-        let leave = (LEAVE, tr(leave));
-        let action = action.map(|a| (DO_IT, tr(a)));
+    // Only "Skip" and "Close" are GNOME's texts, and have its translations.
+    let choices = |action: Option<&str>, leave: String| {
+        let leave = (LEAVE, leave);
+        let action = action.map(|a| (DO_IT, a.to_owned()));
         std::iter::once(leave).chain(action).collect()
     };
     let prompt = Prompt {
@@ -160,63 +161,58 @@ fn prompt(screen: &Screen) -> Prompt {
     };
     match screen {
         Screen::Key(a) => Prompt {
-            title: tr("Finish Setting Up Matrix"),
-            body: fill(
-                later(
-                    "Enter the recovery key for %s to verify this computer and back up your identity key. The recovery key is not saved.",
-                ),
-                &[&a.user_id],
+            title: "Finish Setting Up Matrix".into(),
+            body: format!(
+                "Enter the recovery key for {} to verify this computer and back up your identity key. The recovery key is not saved.",
+                a.user_id
             ),
             fields: vec![PromptField {
-                label: tr("Recovery Key"),
+                label: "Recovery Key".into(),
                 needs: Needs::Something,
                 ..Default::default()
             }],
             // The room for it is there from the start.
             error: Some(String::new()),
             cancel: tr("Skip"),
-            ok: tr("Continue"),
+            ok: "Continue".into(),
             ..prompt
         },
         Screen::Publish(a) => Prompt {
-            title: tr("Publish Your Identity Key?"),
-            body: fill(
-                later(
-                    "Publishing adds your identity key, and the keys of apps you allowed to add one, to your public Matrix profile. Anyone can see that they are linked to %s, and which apps you use.",
-                ),
-                &[&a.user_id],
+            title: "Publish Your Identity Key?".into(),
+            body: format!(
+                "Publishing adds your identity key, and the keys of apps you allowed to add one, to your public Matrix profile. Anyone can see that they are linked to {}, and which apps you use.",
+                a.user_id
             ),
             choosing: true,
-            choices: choices(Some("Publish"), "Not Now"),
-            cancel: tr("Not Now"),
+            choices: choices(Some("Publish"), "Not Now".into()),
+            cancel: "Not Now".into(),
             ..prompt
         },
         Screen::Published(a) => Prompt {
-            title: tr("Matrix Is Set Up"),
-            body: fill(
-                later(
-                    "Your identity key, and the keys of apps you allowed to add one, are publicly linked to %s. Anyone can see which apps those are.",
-                ),
-                &[&a.user_id],
+            title: "Matrix Is Set Up".into(),
+            body: format!(
+                "Your identity key, and the keys of apps you allowed to add one, are publicly linked to {}. Anyone can see which apps those are.",
+                a.user_id
             ),
             choosing: true,
-            choices: choices(Some("Stop Publishing"), "Close"),
+            choices: choices(Some("Stop Publishing"), tr("Close")),
             cancel: tr("Close"),
             ..prompt
         },
         Screen::Unavailable => Prompt {
-            title: tr("Can’t Check Your Matrix Account"),
-            body: tr("Sign in to it again in Settings, under Online Accounts, or try again later."),
+            title: "Can’t Check Your Matrix Account".into(),
+            body: "Sign in to it again in Settings, under Online Accounts, or try again later."
+                .into(),
             choosing: true,
-            choices: choices(None, "Close"),
+            choices: choices(None, tr("Close")),
             cancel: tr("Close"),
             ..prompt
         },
         Screen::NoAccount => Prompt {
-            title: tr("No Matrix Account"),
-            body: tr("Add a Matrix account in Settings, under Online Accounts, first."),
+            title: "No Matrix Account".into(),
+            body: "Add a Matrix account in Settings, under Online Accounts, first.".into(),
             choosing: true,
-            choices: choices(None, "Close"),
+            choices: choices(None, tr("Close")),
             cancel: tr("Close"),
             ..prompt
         },
@@ -235,7 +231,7 @@ pub trait Board {
 fn checking(prompt: &mut Prompt) {
     prompt.open = false;
     prompt.error = Some(String::new());
-    prompt.info = Some(tr("Checking…"));
+    prompt.info = Some("Checking…".into());
 }
 
 /// The accounts whose set up was skipped or finished: it does not come back by itself for them.
@@ -348,11 +344,12 @@ impl Setup {
         match self.screen() {
             None => self.show(self.offer(read, asked)),
             Some(Screen::Key(_)) if self.busy.get() => {
-                if asked && self.hidden.replace(false) {
-                    if let Some(screen) = self.screen() {
-                        self.board.put(prompt(&screen));
-                        self.board.edit(&checking);
-                    }
+                if asked
+                    && self.hidden.replace(false)
+                    && let Some(screen) = self.screen()
+                {
+                    self.board.put(prompt(&screen));
+                    self.board.edit(&checking);
                 }
             }
             // What is being saved stays until it has been.
@@ -364,10 +361,10 @@ impl Setup {
                 }
             }
             Some(Screen::Publish(shown) | Screen::Published(shown)) => {
-                if let Read::Account(a) = read {
-                    if a.published != shown.published {
-                        self.show(self.offer(read, true));
-                    }
+                if let Read::Account(a) = read
+                    && a.published != shown.published
+                {
+                    self.show(self.offer(read, true));
                 }
             }
             Some(Screen::NoAccount | Screen::Unavailable) => {
@@ -469,12 +466,12 @@ impl Setup {
         if hidden || account.published && account.set_up {
             return self.show(None);
         }
-        let done = match verified {
-            Some(true) => tr("This computer is verified and your key is backed up."),
+        let done: String = match verified {
+            Some(true) => "This computer is verified and your key is backed up.".into(),
             Some(false) => {
-                tr("Your recovery key was accepted, but this computer isn’t verified yet.")
+                "Your recovery key was accepted, but this computer isn’t verified yet.".into()
             }
-            None => tr("Your recovery key was accepted."),
+            None => "Your recovery key was accepted.".into(),
         };
         self.show(Some(match account.published {
             true => Screen::Published(account),
@@ -490,7 +487,7 @@ impl Setup {
         self.board.edit(&|p| {
             p.choices.clear();
             p.error = None;
-            p.info = Some(tr("Saving…"));
+            p.info = Some("Saving…".into());
         });
         let (me, serial) = (self.clone(), self.serial.get());
         glib::spawn_future_local(async move {
@@ -519,7 +516,7 @@ impl Setup {
     fn not_saved(&self) {
         self.show(self.screen());
         self.board.edit(&|p| {
-            p.error = Some(tr("That didn’t work. Check your connection and try again."));
+            p.error = Some("That didn’t work. Check your connection and try again.".into());
         });
     }
 

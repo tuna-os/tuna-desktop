@@ -3773,4 +3773,60 @@ mod tests {
             ]
         );
     }
+
+    /// Mutter's meta-stream-window.c `on_window_unmanaged`: a window
+    /// stream ends when its own window closes, and the session sends
+    /// `Closed`. Another window's cast and a monitor's stay.
+    #[test]
+    fn a_window_cast_stops_when_its_window_closes() {
+        use futures_lite::StreamExt as _;
+        let (server, client) = peer_to_peer();
+        let mut messages = zbus::MessageStream::from(&client);
+        let queue = crate::dbus_signals::SignalQueue::new("cast-test-signals");
+        let outputs = [snapshot("eDP-1")];
+        let mut casts: Vec<FakeCast> = [
+            (CastTarget::Window(7), None),
+            (CastTarget::Window(8), None),
+            (
+                CastTarget::Monitor("eDP-1".into()),
+                Some(outputs[0].clone()),
+            ),
+        ]
+        .into_iter()
+        .zip(1..)
+        .map(|((target, monitor), session_id)| FakeCast {
+            session_id,
+            target,
+            monitor,
+            signal: CastSignals {
+                stream: SignalEmitter::new(
+                    &server,
+                    format!("/org/gnome/Mutter/ScreenCast/Stream/u{session_id}"),
+                )
+                .unwrap(),
+                queue: queue.clone(),
+                closed: Arc::new(AtomicBool::new(false)),
+            },
+        })
+        .collect();
+        let grants: HashMap<u64, Arc<AtomicBool>> = (1..=3)
+            .map(|id| (id, Arc::new(AtomicBool::new(false))))
+            .collect();
+        let ids = |casts: &[FakeCast]| casts.iter().map(|c| c.session_id).collect::<Vec<_>>();
+
+        crate::screencast::end_gone(&mut casts, &grants, &outputs, |_| true);
+        assert_eq!(ids(&casts), [1, 2, 3], "every window is still open");
+
+        crate::screencast::end_gone(&mut casts, &grants, &outputs, |id| id != 7);
+        assert_eq!(ids(&casts), [2, 3], "only the closed window's cast ends");
+        assert!(grants[&1].load(Ordering::SeqCst), "its session is revoked");
+        assert!((2..=3).all(|id| !grants[&id].load(Ordering::SeqCst)));
+        let message = zbus::block_on(messages.next()).unwrap().unwrap();
+        let header = message.header();
+        assert_eq!(header.member().unwrap().as_str(), "Closed");
+        assert_eq!(
+            header.path().unwrap().as_str(),
+            "/org/gnome/Mutter/ScreenCast/Session/u1"
+        );
+    }
 }

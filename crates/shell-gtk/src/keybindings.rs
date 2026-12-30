@@ -152,6 +152,10 @@ pub enum Action {
     /// (`org.tuna.shell.keybindings power-off-monitors`, unbound by
     /// default; niri's action, #2031).
     PowerOffMonitors,
+    /// Hide or recall scroll mode's floating windows
+    /// (`org.tuna.shell.keybindings toggle-floating-layer` and
+    /// `toggle-recent-floating-window`, unbound by default, #2012).
+    FloatingLayer(tuna_shell_control::features::floating_layer::FloatingLayer),
 }
 
 /// A workspace a key goes to.
@@ -814,6 +818,8 @@ impl Action {
             Action::NewWindowOfFocusedApp => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             // Holding the chord blanks once: input meanwhile wakes for good.
             Action::PowerOffMonitors => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
+            // Holding the chord toggles once.
+            Action::FloatingLayer(_) => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             Action::SpeakSelection | Action::ReadWindow | Action::Dictate => {
                 tuna_shell_control::GRAB_IGNORE_AUTOREPEAT
             }
