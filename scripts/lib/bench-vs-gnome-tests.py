@@ -72,6 +72,16 @@ class Grouping(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no Tuna shell .* in phase overview"):
             wl.tuna_shells([phase("idle1", "runa-tuna"), phase("overview")])
 
+    def test_an_open_setup_assistant_is_found(self):
+        procs = lambda *names: {"procs": {i: {"name": n, "alive": alive} for i, (n, alive) in enumerate(names)}}
+        self.assertEqual(wl.setup_assistants(procs(("runa-tuna", True), ("tuna-setup", False))), [])
+        self.assertEqual(wl.setup_assistants(procs(("tuna-setup", True), ("gnome-initial-setup", True))),
+                         ["gnome-initial-setup", "tuna-setup"])
+
+    def test_the_setup_assistant_is_masked_in_both_images(self):
+        script = (HERE.parent / "bench-vs-gnome").read_text()
+        self.assertIn('/dev/null "$home/.config/systemd/user/gnome-initial-setup-first-login.service"', script)
+
     def test_a_process_that_becomes_another_program_is_counted_as_that(self):
         """As Runa does when it can't draw: the same process, another program."""
         with tempfile.TemporaryDirectory() as d:

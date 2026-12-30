@@ -306,6 +306,8 @@ GNOME_CORE = {"gnome-shell", "Xwayland", "mutter-x11-frames", "gnome-shell-calen
               "gnome-shell-portal-helper"}
 # Tuna's shell: Runa, or the GTK shell where Runa can't draw (ADR 0027).
 TUNA_SHELLS = ("runa-tuna", "tuna-shell-gtk")
+# First-run assistants: an open one is a window that only one side would have.
+SETUP_ASSISTANTS = ("gnome-initial-setup", "tuna-setup")
 IBUS = re.compile(r"^ibus(-|$)")
 SESSION_MANAGER = re.compile(r"^(gnome-session.*|tuna-session)$")
 
@@ -1535,6 +1537,12 @@ def tuna_shells(phases):
     return sorted(found)
 
 
+def setup_assistants(snap):
+    """The first-run assistants that are running. Each has a window, which the
+    overview then draws, and Tuna's would count as part of the desktop."""
+    return sorted({p["name"] for p in snap["procs"].values() if p.get("alive") and p["name"] in SETUP_ASSISTANTS})
+
+
 def process_table(snap):
     rows = []
     for key, m in snap["smaps"].items():
@@ -1750,6 +1758,9 @@ def main():
         summary["settle"] = {"seconds": round(time.monotonic() - t0, 1), "quiet": quiet}
 
         shot("settled")
+        if running := setup_assistants(sampler.snapshot()):
+            raise RuntimeError(f"{', '.join(running)} is open: finish or skip it first, as its window "
+                               "would be measured too")
         ctx.input = Input()
         summary["checks"]["overview_active_at_settle"] = overview_active(ctx)
         processes = {}
