@@ -4,8 +4,9 @@
 # Usage: runa/welcome GTK_BIN_DIR RUNA_BINARY
 #
 # The dialog offers the tour and nothing of what GNOME Initial Setup offers; the tour, after which the
-# dialog is back in a window; that nothing is run or chosen; and that it stays away afterwards and
-# from the lock screen. Takes about a minute.
+# dialog is back in a window; that nothing is run or chosen; that it stays away afterwards; that it
+# waits, with the overview closed, while GNOME Initial Setup is up; and that it stays away from the
+# lock screen. Takes about a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 # Nobody welcomes root.
@@ -18,6 +19,7 @@ cat >"$dir/bin/tuna-shell-gtk" <<END
 #!/bin/sh
 # As on a real desktop; the test session's own kind can't tell one program of another's changes.
 export GSETTINGS_BACKEND=dconf
+echo \$\$ >"$dir/shell.pid"
 exec "$(realpath "$2")" "\$@"
 END
 chmod +x "$dir/bin/tuna-shell-gtk"
@@ -36,7 +38,12 @@ export PATH="$dir/path:$PATH"
 export XDG_DATA_DIRS="$dir/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
 agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
-stop() { agent stop >/dev/null 2>&1 || true; rm -r "$dir"; }
+stub=
+stop() {
+    [ -z "$stub" ] || kill "$stub" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
 trap stop EXIT
 unset TUNA_SHELL_DBUS_UNRESTRICTED
 
@@ -100,6 +107,40 @@ hides 'Take Tour' || fail "nobody is welcomed twice"
 echo "ok: nobody is welcomed twice"
 [ ! -e "$dir/called" ] || fail "something was run: $(cat "$dir/called")"
 check "nothing was chosen for the user" is_set $tuna default-agent "''"
+
+# GNOME Initial Setup goes first (#3585). A stand-in owns its bus name while the shell starts again
+# with the overview open, as at a first login. A new session, for its restarts.
+agent stop >/dev/null
+agent start --welcome --bin-dir "$dir/bin" >/dev/null
+check "the dialog is there" shows 'button "Take Tour"'
+agent click "button:Skip" >/dev/null
+check "Skip closes it" has "not layer('$welcome')"
+set_key $shell $key "'3.38'"
+# Not through agent(): $! has to be the stand-in itself.
+"$python" "$root/scripts/tuna-agent" run --name "$name" "$python" -c 'from gi.repository import Gio, GLib
+Gio.bus_own_name(Gio.BusType.SESSION, "org.gnome.InitialSetup", 0, None,
+                 lambda *_: print("owned", flush=True), None)
+GLib.MainLoop().run()' >"$dir/setup" &
+stub=$!
+check "Initial Setup's stand-in owns its name" grep -q owned "$dir/setup"
+agent key super >/dev/null
+check "the overview is open" has "s['overview_open']"
+old=$(cat "$dir/shell.pid")
+kill "$old"
+restarted() { [ "$(cat "$dir/shell.pid")" != "$old" ]; }
+check "the shell starts again" restarted
+check "the bar is back" shows 'button "Activities"'
+check "the overview closes for Initial Setup" has "not s['overview_open']"
+sleep 3
+has "not layer('$welcome')" || fail "the welcome opened over Initial Setup"
+hides 'Take Tour' || fail "the welcome opened over Initial Setup"
+is_set $shell $key "'3.38'" || fail "a waiting welcome was recorded"
+echo "ok: the welcome waits for Initial Setup, unrecorded"
+kill "$stub"
+wait "$stub" 2>/dev/null || true
+stub=
+check "the welcome opens once Initial Setup exited" has "layer('$welcome')"
+check "and is recorded" is_set $shell $key "'51.0'"
 
 # A new session, as a shell that ends three times is not started again.
 agent stop >/dev/null

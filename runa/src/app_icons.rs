@@ -2,8 +2,9 @@
 
 use std::cmp::Reverse;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use rune::Pixels;
+use rune::{ImageCache, Pixels};
 
 /// What stands for an app that has no icon to show.
 const GENERIC: &str = "application-x-executable";
@@ -29,6 +30,17 @@ pub fn find(
         false => themed(name).or_else(|| themed(name.strip_prefix("mini.")?)),
     };
     own.or_else(|| themed(GENERIC))
+}
+
+/// The same picture with its smaller sizes made. An icon is loaded far bigger than the dock draws
+/// it, and Rune shrinks bare pixels by sampling four of them: thin lines and corners break up.
+pub fn with_mips(icon: Pixels) -> Pixels {
+    let (width, height) = icon.size();
+    let image = ImageCache::new(Arc::new(|| {})).rgba(width, height, icon.rgba());
+    match image.wait() {
+        Ok(_) => image.pixels().clone(),
+        Err(_) => icon,
+    }
 }
 
 /// The size folders of the hicolor theme in each data directory, listed once.

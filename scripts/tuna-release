@@ -100,6 +100,8 @@ done
 install -m0755 target/release/tuna-extensions "$STAGE/usr/bin/tuna-extensions"
 install -Dm0644 share/applications/org.tuna.Extensions.desktop \
     "$STAGE/usr/share/applications/org.tuna.Extensions.desktop"
+install -Dm0644 share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg \
+    "$STAGE/usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg"
 install -Dm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini \
     "$STAGE/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
 # Cloud drive files in overview search (#1978). No activation file: nothing
@@ -188,6 +190,8 @@ install -Dm0644 share/ibus/component/tuna-dictation.xml \
     "$STAGE/usr/share/ibus/component/tuna-dictation.xml"
 install -Dm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
     "$STAGE/usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
+# Its built-in speech model, fetched at a pinned commit and checked.
+scripts/tuna-dictation-model "$STAGE/usr/share/tuna-dictation/models"
 # Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
 install -Dm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml \
     "$STAGE/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"

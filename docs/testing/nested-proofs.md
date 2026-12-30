@@ -230,7 +230,12 @@ silence fails rather than resending a toggle that could undo a slow change.
 
 `G-GRID-PAGE-ANIM` keeps the raw frame and page-dot trace in `nested.log`
 and the matcher's combined output (including mismatch stderr) in
-`grid-anim-samples-{next,off,next-again}.txt`. On mismatch the proof also
+`grid-anim-samples-{next,off,next-again}.txt`. `G-GRID-PAGE-REDUCED` turns
+the page both ways under Reduced Motion and keeps the same output in
+`grid-anim-samples-reduced-{0,1}.txt`: the pages and dots must jump, the
+200 ms arrow fades must finish, and the accessibility tree must show the
+right arrows. That is Tuna's motion policy, not GNOME's: GNOME 51's
+`appDisplay.js` does not consult reduced-motion. On mismatch the proof also
 prints that output and its actual artifact path to stderr, without changing
 the assertion or its exit status. The `gtk-shell` upload retains these files
 at its root. In the `journey` job the installed GTK proof writes them under

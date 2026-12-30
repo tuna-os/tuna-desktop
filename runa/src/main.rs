@@ -150,6 +150,7 @@ mod a11y;
 #[cfg(test)]
 mod a11y_tests;
 mod access;
+mod app_filter;
 mod app_icons;
 mod app_menu;
 mod attention;
@@ -396,14 +397,50 @@ use tuna_shell_control::gsettings::settings;
 const NAME: &str = "runa-tuna";
 const TOOLKIT: &str = "Rune";
 
-/// Only one test at a time may use GLib's main context.
+/// Only one test at a time may use GLib's main context. It is this thread's until the guard is
+/// dropped; a test without a guard may still have it for a moment.
 #[cfg(test)]
 fn test_dispatch_guard() -> impl Drop {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ONE.lock().unwrap_or_else(|e| e.into_inner())
+    use std::sync::{Mutex, MutexGuard};
+
+    /// Gives the context back before the next test may start.
+    struct Guard(
+        Option<glib::MainContextAcquireGuard<'static>>,
+        #[expect(dead_code)] MutexGuard<'static, ()>,
+    );
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0 = None;
+        }
+    }
+
+    static ONE: Mutex<()> = Mutex::new(());
+    let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let context: &'static glib::MainContext = Box::leak(Box::new(glib::MainContext::default()));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match context.acquire() {
+            Ok(owner) => return Guard(Some(owner), one),
+            Err(e) => assert!(std::time::Instant::now() < end, "{e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Keeps glibc's mmap threshold at 1 MiB, as the compositor does (`malloc.rs` there). Left alone,
+/// glibc raises it to the size of each mapped block that is freed, and later pictures and pixel
+/// buffers come from the threads' arenas, whose pages stay resident after they are freed: about
+/// 20 MiB of the shell's private memory after start. Runs before any other thread does.
+fn pin_mmap_threshold() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: mallopt takes two integers and only changes the allocator's parameters.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1024 * 1024);
+    }
 }
 
 fn main() {
+    pin_mmap_threshold();
     guard::command_line();
     tuna_shell_agents::set_program(NAME);
     words::start();

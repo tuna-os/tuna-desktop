@@ -364,6 +364,16 @@ impl Core {
             .unwrap_or_else(|| id.to_owned())
     }
 
+    /// The icon that stands for `id`: its manifest's, else the one for any
+    /// extension.
+    pub fn icon(&self, id: &str) -> String {
+        self.registry
+            .borrow()
+            .entry(id)
+            .and_then(|e| e.installed.manifest.icon.clone())
+            .unwrap_or_else(|| NOTICE_ICON.to_owned())
+    }
+
     /// Scan, start what is enabled, and follow the settings.
     pub fn start(self: &Rc<Self>) {
         // Before the first scan: a restarted shell holds back what its

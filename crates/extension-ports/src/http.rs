@@ -188,6 +188,21 @@ pub fn unix_stream(socket: &Path, request: &Request) -> io::Result<(u16, StreamB
     open(stream)
 }
 
+/// [`unix_stream`] for a feed that is quiet until it has news: once the
+/// headers are in, reads wait for as long as it takes.
+pub fn unix_watch(socket: &Path, request: &Request) -> io::Result<(u16, StreamBody<UnixStream>)> {
+    let stream = UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    // The same socket, to lift the timeout after the head is read.
+    let handle = stream.try_clone()?;
+    let mut writer = &stream;
+    writer.write_all(&request.encode())?;
+    let answer = open(stream)?;
+    handle.set_read_timeout(None)?;
+    Ok(answer)
+}
+
 /// Read the response head from `stream` and wrap what follows.
 pub fn open<R: Read>(mut stream: R) -> io::Result<(u16, StreamBody<R>)> {
     let bad = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_string());

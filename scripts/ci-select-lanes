@@ -289,7 +289,9 @@ CODE_OWNED = [
     # V-PORTAL52-SCREENCAST: a cast through xdg-desktop-portal-gnome 52,
     # which only portal-security runs (#1636).
     ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
+    # V-PORTAL-WINDOW-CAST (#590): its caller and the picker's driver.
     ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
+    ("scripts/lib/tuna-portal-consent.py", ["portal-security"]),
     ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
     # V-STOCK-SOUND-* (#1733, #2441): the shell slider and the alert players
     # following stock Settings.
@@ -683,6 +685,13 @@ OWNED = [
     # ibus-daemon, its libibus driver and the component file it registers.
     ("scripts/tuna-dictation-proof", ["gtk-shell"]),
     ("scripts/lib/tuna-dictation-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-dictation-speech.wav", ["gtk-shell"]),
+    # The built-in recogniser's model: the proof fetches it, the packages
+    # install it.
+    ("scripts/tuna-dictation-model", ["gtk-shell", "journey", "aur-package",
+                                      "fedora-package", *PACKAGE_CONSUMERS]),
+    ("share/tuna-dictation/*", ["gtk-shell", "journey", "aur-package",
+                                "fedora-package", *PACKAGE_CONSUMERS]),
     ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
@@ -819,6 +828,9 @@ OWNED = [
     # one; the native list is an input of both.
     ("scripts/tuna-wayland-info-compare", ["gtk-shell", "marlin-vm"]),
     ("tests/protocols/marlin-gnome51-globals.tsv", [*CORE, "marlin-vm"]),
+    # The raw captures both check their list against first.
+    ("tests/protocols/marlin-gnome-wayland-info.txt", ["gtk-shell", "marlin-vm"]),
+    ("tests/protocols/gnome51-wayland-info.txt", ["gtk-shell"]),
     ("scripts/lib/tuna-a11y-proof-guard.py", ["gtk-shell"]),
     # Sourced by every GTK proof run, journey's installed run included.
     ("scripts/lib/tuna-panel-dash-proof.sh", ["gtk-shell", "journey"]),
@@ -895,6 +907,10 @@ OWNED = [
     ("scripts/tests/test_nautilus_clouddrive.py", ["journey"]),
     ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
     ("share/compat/*", ["journey", *PACKAGE_CONSUMERS]),
+    # The launcher icons (#3728) and their check, which journey runs on the
+    # built .deb; the Arch package ships them too.
+    ("share/icons/*", ["journey", "arch-package"]),
+    ("scripts/check-launcher-icons", ["journey"]),
     # The lock screen's PAM service is a dpkg conffile and an Arch backup
     # file: journey's Debian lifecycle prompts on any byte change (#899), the
     # images ship it, and the lock screen authenticates through it.
@@ -1171,6 +1187,8 @@ OWNED = [
     ("scripts/lib/vm_notify_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_sound.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_settings.py", ["marlin-vm"]),
+    ("scripts/lib/vm_orca_settings.py", ["marlin-vm"]),
+    ("scripts/lib/vm_orca_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
@@ -1268,6 +1286,9 @@ NO_LANE = [
     # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
     # check job runs its tests (#2112).
     "scripts/tuna-ci-rerun",
+    # The read-only push battery report (push-battery-report.yml): the check
+    # job runs its tests (#3672).
+    "scripts/tuna-push-battery-report",
     # The gtk-office-suite qualification lane reporter: only the check job
     # runs its unit tests, and no ci.yml lane runs it yet (#1757).
     "scripts/tuna-office-suite-lane",

@@ -4,7 +4,7 @@
 
 **Status:** pass (nested)
 
-**Owner:** Parental-controls filtering of Pin to Dash is not implemented (the shell has no app filter); a window-backed app has no App Details; the compositor now leaves Escape to an open popup grab instead of closing the overview
+**Owner:** The GTK shell has no parental-controls app filter; Runa hides blocked apps from the grid, search and dash, and their Pin to Dash (`runa/parent`); a window-backed app has no App Details; the compositor now leaves Escape to an open popup grab instead of closing the overview
 
 **Tests:**
 

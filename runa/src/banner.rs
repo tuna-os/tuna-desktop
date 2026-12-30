@@ -144,8 +144,13 @@ impl Banner {
         if self.session.locked || self.reply.text.trim().is_empty() {
             return;
         }
+        let banner = self.session.banner.as_ref();
+        let key = banner.and_then(|n| Some(n.reply.as_ref()?.0.clone()));
         let text = std::mem::take(&mut self.reply.text);
-        self.cmds.send(Cmd::ReplyTo(id, Secret(text)));
+        // An update may have taken the button away.
+        if let Some(key) = key {
+            self.cmds.send(Cmd::ReplyTo(id, key, Secret(text)));
+        }
         self.stop_replying();
     }
 }
@@ -218,7 +223,7 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
         });
     if some_actions {
         let rows = match b.replying {
-            true => field(b, n.reply.as_deref().unwrap_or_default()),
+            true => field(b, n.reply.as_ref().map_or("", |(_, name)| name)),
             false => buttons(n),
         };
         card = card.child(shell::expanding_rows(shell::banner_actions(rows), b.open));
@@ -229,7 +234,7 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
 fn buttons(n: &notices::Notice) -> El {
     let id = n.id;
     let button = |key: &str, name: &str| shell::banner_action(key, name);
-    let reply = n.reply.as_ref().map(|name| {
+    let reply = n.reply.as_ref().map(|(_, name)| {
         button("answer", name).on_press(|b: &mut Banner, tx: &mut Tx| b.start_replying(tx))
     });
     let others = n.actions.iter().take(3).map(|(key, name)| {

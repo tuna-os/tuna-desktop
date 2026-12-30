@@ -10,6 +10,8 @@ use gio::prelude::*;
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urgency};
 
+use crate::words::{fill, tr};
+
 pub fn desktop_app(id: &str) -> Option<AppEntry> {
     let files = apps::default_app_dirs();
     let mut files = files.iter().map(|dir| dir.join(format!("{id}.desktop")));
@@ -57,6 +59,17 @@ impl NotifyUi {
     pub fn transient(&self, id: u64) {
         self.center().set_transient(id);
         (self.changed)();
+    }
+
+    /// Says that the app called `name` did not start, and why, as GNOME does.
+    pub fn launch_failed(&self, name: &str, why: &std::io::Error) {
+        let title = fill("Failed to launch “%s”", &[name]);
+        let icon = "emblem-system-symbolic";
+        let (app, why) = (tr("System"), why.to_string());
+        // The number that Rust adds says nothing to the user.
+        let why = why.split(" (os error ").next().unwrap_or_default();
+        let id = self.post_with_actions(&app, icon, &title, why, &[], Urgency::Normal, None);
+        id.into_iter().for_each(|id| self.transient(id));
     }
 
     /// `actions`: `(key, label)`. The one called `default` is for a click on all of it.
@@ -136,6 +149,13 @@ impl NotifyUi {
         of.push((action.to_owned(), does));
     }
 
+    /// Whether choosing `action` of this one would still do something.
+    pub fn runs(&self, id: u64, action: &str) -> bool {
+        let all = self.does.borrow();
+        let of = all.get(&id);
+        of.is_some_and(|of| of.iter().any(|(key, _)| key == action))
+    }
+
     pub fn drop_notification_actions(&self, id: u64) {
         self.does.borrow_mut().remove(&id);
     }
@@ -159,6 +179,26 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn an_app_that_did_not_start_is_told_of_until_its_banner_goes() {
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        let ui = NotifyUi::new(center.clone(), || {});
+        ui.launch_failed(
+            "100%s Maps",
+            &std::io::Error::from_raw_os_error(libc::ENOENT),
+        );
+        let id = {
+            let center = center.lock().unwrap();
+            assert_eq!(center.history().len(), 1);
+            let told = &center.history()[0];
+            assert_eq!(told.summary(), "Failed to launch “100%s Maps”");
+            assert_eq!(told.body(), "No such file or directory");
+            told.id
+        };
+        center.lock().unwrap().dismiss(id).unwrap();
+        assert!(!ui.is_live(id));
+    }
 
     #[test]
     fn what_is_chosen_is_done_once_and_its_notification_goes() {

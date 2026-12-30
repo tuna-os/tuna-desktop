@@ -4,6 +4,7 @@
 //! [`Answer`]s to whoever asked.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,8 +26,11 @@ use tuna_shell_host::control::{
 use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::model::ShellModel;
 use tuna_shell_host::notification_policy::GioPolicyStore;
-use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urgency};
+use tuna_shell_host::notifications::{
+    NotificationAction, NotificationCenter, NotificationError, Urgency,
+};
 
+use crate::app_filter;
 use crate::app_icons;
 use crate::auth::{Auth, Timers};
 use crate::battery;
@@ -187,6 +191,9 @@ struct Core {
     drawn: Option<Arc<Session>>,
     sink: Sink,
     entries: Vec<AppEntry>,
+    /// What a parent can name them by, and what they allow.
+    app_traits: HashMap<String, app_filter::Traits>,
+    app_filter: app_filter::Filter,
     center: Arc<Mutex<NotificationCenter>>,
     bus: NotificationBus,
     clock: Option<gio::Settings>,
@@ -418,6 +425,8 @@ fn run(
         drawn: None,
         sink,
         entries: Vec::new(),
+        app_traits: HashMap::new(),
+        app_filter: Default::default(),
         center,
         bus,
         clock: interface.clone(),
@@ -632,6 +641,7 @@ fn run(
     start_read_aloud(&core);
     watch_control(&core);
     watch_apps(&core);
+    watch_app_filter(&core);
     watch_battery(&core);
     #[cfg(not(test))]
     start_screen_time(&core);
@@ -862,7 +872,7 @@ fn may_while_locked(c: &Core, cmd: &Cmd) -> bool {
         LockAgain | Displays | Screens(_) | Alive | ActivitiesAt(..) | RecordingShown => true,
         // What was open closes.
         CloseOverview | CloseShortcuts | CloseRun | CloseWindowMenu(None) | QuickClosed => true,
-        AppGrid(on) | Searching(on) | ListOpen(on) => !on,
+        AppGrid(on) | Searching(on) | ListOpen(on) | Ask(crate::services::Ask::WifiMenu(on)) => !on,
         HideBanner(_) | KeepBanner(_) | LeaveBanner => true,
         _ => false,
     }
@@ -1434,6 +1444,17 @@ fn follow_switcher(core: &Shared, c: &mut Core) {
     });
 }
 
+/// The app `window` is shown as. The model says which by the sandbox it comes from too, which its
+/// own name need not match: Claude Desktop's Flatpak calls its window `com.anthropic.Claude`.
+fn dock_app<'a>(
+    model: &ShellModel,
+    window: u64,
+    app_of: impl Fn(&str) -> Option<&'a str>,
+) -> Option<String> {
+    let name = model.window_app(window)?;
+    Some(app_of(&name).map(str::to_owned).unwrap_or(name))
+}
+
 fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Session) {
     let model = control.model();
     session.connected = true;
@@ -1445,10 +1466,7 @@ fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Sess
         .map(|w| Window {
             id: w.id,
             title: w.title.clone(),
-            app: w
-                .app_id
-                .as_deref()
-                .map(|id| launcher.app_of(id, &ids).unwrap_or(id).to_owned()),
+            app: dock_app(model, w.id, |name| launcher.app_of(name, &ids)),
             focused: w.active,
         })
         .collect();
@@ -1573,7 +1591,11 @@ fn read_messages(core: &Shared, c: &mut Core) {
         let all: Vec<u64> = center.history().iter().map(|n| n.id).collect();
         center.acknowledge(&all);
     }
-    let read = |n| messages::notice(n, &center, &c.pictures);
+    let own = c.own.clone();
+    let read = |n: &tuna_shell_host::notifications::Notification| {
+        let id = n.id;
+        messages::notice(n, &center, &c.pictures, |action| own.runs(id, action))
+    };
     let next = messages::next_banner(&center, shown).filter(|_| !blocked);
     let again = next.is_some_and(|n| Some(n.id) != shown || !n.acknowledged());
     let stays = next.is_some_and(|n| n.urgency == Urgency::Critical);
@@ -1789,7 +1811,20 @@ fn start_own_notices(core: &Shared) {
     if let Some(shell) = &shell {
         let core = core.clone();
         let tour = core.borrow().layout_tour.is_some();
-        Greeter::start(shell, tour, move |greeter| {
+        let setup_core = core.clone();
+        let close_overview = move || {
+            let Ok(mut c) = setup_core.try_borrow_mut() else {
+                return false;
+            };
+            let Some(control) = c.control.as_mut() else {
+                return true;
+            };
+            if control.needs_snapshot() {
+                return false;
+            }
+            !control.model().is_overview_open() || control.toggle_overview().is_ok()
+        };
+        Greeter::start(shell, tour, close_overview, move |greeter| {
             core.borrow_mut().greeter = Some(greeter);
             refresh(&core);
         });
@@ -2695,6 +2730,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
         (Cmd::Column(step), Some(control)) => control.focus_strip_column(step).map(drop),
         (Cmd::StripScroll(scroll), Some(control)) => control.send_feature(&scroll).map(drop),
+        (Cmd::FloatingLayer(toggle), Some(control)) => control.send_feature(&toggle).map(drop),
         (Cmd::FocusWorkspace(workspace), Some(control)) => {
             control.focus_workspace(workspace).map(drop)
         }
@@ -2713,7 +2749,7 @@ fn execute(core: &Shared, cmd: Cmd) {
             control.set_overview_search(active).map(drop)
         }
         (Cmd::Launcher(what), control) => {
-            let done = c.launcher.run(what, &mut c.session, control);
+            let done = c.launcher.run(what, &mut c.session, control, &c.own);
             if done
                 && open
                 && let Some(control) = c.control.as_mut()
@@ -2985,15 +3021,7 @@ fn execute(core: &Shared, cmd: Cmd) {
                         .remove(id);
                 }
             }
-            match invoked {
-                Ok(Invoked::Freedesktop) => {}
-                Ok(Invoked::Gtk {
-                    app_id,
-                    open_app: true,
-                }) => open_app(c, &app_id, true),
-                Ok(Invoked::Gtk { .. }) => leave_overview(c),
-                Err(e) => eprintln!("runa-tuna: notification {id}: {e:?}"),
-            }
+            after_action(c, id, invoked);
             Ok(())
         }
         (Cmd::Activate(id), _) => {
@@ -3024,14 +3052,11 @@ fn execute(core: &Shared, cmd: Cmd) {
             }
             Ok(())
         }
-        (Cmd::ReplyTo(id, text), _) => {
+        (Cmd::ReplyTo(id, action, text), _) => {
             c.messages_changed = true;
-            if !c.session.locked
-                && let Err(e) =
-                    c.bus
-                        .reply(id as u32, tuna_shell_host::intake::INLINE_REPLY, &text.0)
-            {
-                eprintln!("runa-tuna: notification {id}: {e:?}");
+            if !c.session.locked {
+                let sent = c.bus.reply(id as u32, &action, &text.0);
+                after_action(c, id, sent);
             }
             Ok(())
         }
@@ -3071,7 +3096,7 @@ fn execute(core: &Shared, cmd: Cmd) {
             Ok(())
         }
         (Cmd::OpenCalendar(day), _) => {
-            displays::open_calendar(day);
+            displays::open_calendar(day, &c.own);
             leave_overview(c);
             Ok(())
         }
@@ -3541,6 +3566,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
                 && let Err(e) = apps::open_new_window(entry)
             {
                 eprintln!("runa-tuna: no new window of {}: {e}", entry.app_id);
+                c.own.launch_failed(&entry.name, &e);
             }
         }
         Does::ShowAll => {
@@ -4470,12 +4496,29 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
                 let control = c.control.as_mut();
                 _ = control.map(|control| control.begin_startup_sequence(id));
             }
-            Err(e) => eprintln!("runa-tuna: {id} did not start: {e}"),
+            Err(e) => {
+                eprintln!("runa-tuna: {id} did not start: {e}");
+                c.own.launch_failed(&entry.name, &e);
+            }
         }
     } else {
         eprintln!("runa-tuna: {id} is not installed");
     }
     leave_overview(c);
+}
+
+/// What follows an action or a reply of the notification `id`: an app that can't be told of it is
+/// opened instead.
+fn after_action(c: &mut Core, id: u64, invoked: Result<Invoked, NotificationError>) {
+    match invoked {
+        Ok(Invoked::Freedesktop) => {}
+        Ok(Invoked::Gtk {
+            app_id,
+            open_app: true,
+        }) => open_app(c, &app_id, true),
+        Ok(Invoked::Gtk { .. }) => leave_overview(c),
+        Err(e) => eprintln!("runa-tuna: notification {id}: {e:?}"),
+    }
 }
 
 fn leave_overview(c: &mut Core) {
@@ -4503,7 +4546,7 @@ fn icon_data_dirs() -> Vec<std::path::PathBuf> {
 
 fn app_icon_in(name: &str, sizes: &app_icons::HicolorSizes) -> Option<rune::Pixels> {
     let load = |name: &str| adw::icon::picture(name, 96, 2, adw::shell::overview_text());
-    app_icons::find(name, load, sizes)
+    app_icons::find(name, load, sizes).map(app_icons::with_mips)
 }
 
 /// Lists the applications now and whenever one is installed or removed.
@@ -4531,8 +4574,9 @@ fn watch_apps(core: &Shared) {
             }
             shown.sort_by_key(|a| a.name.to_lowercase());
             let classes = launcher::read_classes(&entries);
+            let traits = app_filter::traits(&provider);
             let no_icon = app_icon_in("application-x-executable", &sizes);
-            let _ = found.send_blocking((provider, entries, classes, shown, no_icon));
+            let _ = found.send_blocking((provider, entries, classes, traits, shown, no_icon));
         });
     };
     // The theme comes first, for the icons are its.
@@ -4564,9 +4608,12 @@ fn watch_apps(core: &Shared) {
     let core = core.clone();
     glib::spawn_future_local(async move {
         let _keep = (monitors, theme);
-        while let Ok((provider, entries, classes, shown, no_icon)) = list.recv().await {
+        while let Ok((provider, entries, classes, traits, shown, no_icon)) = list.recv().await {
             let c = &mut *core.borrow_mut();
-            c.launcher.set_apps(entries.clone(), classes);
+            c.app_traits = traits;
+            c.session.blocked = Same::new(c.app_filter.blocked(&c.app_traits));
+            let blocked = &c.session.blocked;
+            c.launcher.set_apps(entries.clone(), classes, blocked);
             c.entries = entries;
             c.session.apps = Same::new(shown);
             if let Some(control) = c.control.as_mut() {
@@ -4576,6 +4623,27 @@ fn watch_apps(core: &Shared) {
             let core = core.clone();
             glib::idle_add_local_once(move || refresh(&core));
         }
+    });
+}
+
+/// Leaves out the apps a parent has blocked, from now on and as soon as that changes.
+fn watch_app_filter(core: &Shared) {
+    let core = core.clone();
+    app_filter::watch(move |filter| {
+        {
+            let c = &mut *core.borrow_mut();
+            if c.app_filter == filter {
+                return;
+            }
+            c.app_filter = filter;
+            let blocked = Same::new(c.app_filter.blocked(&c.app_traits));
+            c.launcher.offer(c.entries.clone(), &blocked);
+            // Its rows may no longer be right.
+            let menu = &mut c.session.launcher.menu;
+            _ = menu.take_if(|menu| blocked.contains(&menu.app));
+            c.session.blocked = blocked;
+        }
+        refresh(&core);
     });
 }
 
@@ -4747,6 +4815,35 @@ mod tests {
     }
 
     #[test]
+    fn a_sandboxed_window_is_its_flatpaks_app_whatever_it_calls_itself() {
+        use tuna_shell_host::model::WindowEntry;
+        let mut model = ShellModel::new();
+        model.set_app_resolver(|name, sandbox| sandbox.or(name).map(str::to_owned));
+        model.apply_window_list(
+            vec![
+                WindowEntry::new(1, "Claude", false)
+                    .with_app_id(Some("com.anthropic.Claude".into())),
+            ],
+            vec![0],
+        );
+        let ids = ["com.anthropic.ClaudeDesktop"];
+        let shown =
+            |model: &ShellModel| dock_app(model, 1, |name| crate::session::match_app(name, &ids));
+        assert_eq!(shown(&model).as_deref(), Some("com.anthropic.Claude"));
+        model.set_sandboxes([(1, ids[0].to_owned())].into());
+        assert_eq!(shown(&model).as_deref(), Some(ids[0]));
+    }
+
+    #[test]
+    fn an_app_icon_comes_with_its_smaller_sizes() {
+        let bare = rune::Pixels::from_rgba(192, 192, vec![255; 192 * 192 * 4]);
+        let icon = app_icons::with_mips(bare);
+        assert_eq!(icon.size(), (192, 192));
+        // A decoded image, which carries mips, keeps no bare bytes.
+        assert!(icon.rgba().is_empty());
+    }
+
+    #[test]
     fn an_answer_does_not_overtake_commands() {
         let context = glib::MainContext::new();
         let heard = Rc::<RefCell<Vec<String>>>::default();
@@ -4792,14 +4889,6 @@ mod tests {
     #[test]
     fn a_refresh_before_the_recording_starts_keeps_the_webcam_bubble() {
         let _one = crate::test_dispatch_guard();
-        let context = glib::MainContext::default();
-        // `begin` sets a timer there; other tests may hold it for a moment.
-        let _held = loop {
-            match context.acquire() {
-                Ok(held) => break held,
-                Err(_) => std::thread::yield_now(),
-            }
-        };
         let recording = Recording::new(Rc::new(|_, _| {}), || {}, |_| {});
         let mut session = Session::default();
         let asked = SessionWebcam {

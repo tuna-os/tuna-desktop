@@ -41,8 +41,14 @@ pub fn source(n: &Notification) -> (String, String) {
     }
 }
 
-/// A notification as it is drawn.
-pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictures>) -> Notice {
+/// A notification as it is drawn. `runs` says whether the shell still has something to do for an
+/// action of this one, which is asked of the shell's own only.
+pub fn notice(
+    n: &Notification,
+    center: &NotificationCenter,
+    pictures: &Rc<Pictures>,
+    runs: impl Fn(&str) -> bool,
+) -> Notice {
     let entry = n.desktop_entry();
     let (app, icon) = source(n);
     let thread = match (n.thread(), n.gtk()) {
@@ -51,16 +57,18 @@ pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictu
         (None, None) => None,
     };
     let actions = n.actions();
-    let replies = |id: &str| id == INLINE_REPLY && n.gtk().is_none();
+    let replies = |id: &str| match n.gtk() {
+        Some(gtk) => gtk.takes_reply(id),
+        None => id == INLINE_REPLY,
+    };
+    // One field is all a banner has: buttons for more replies are left out.
     let reply = actions.iter().find(|a| replies(&a.id));
     let others = actions
         .iter()
         .filter(|a| a.id != "default" && !replies(&a.id));
-    // The shell's own are done with once their banner is.
-    let pending = match n.shell_owned() {
-        true => Vec::new(),
-        false => n.pending_actions(),
-    };
+    // Of the shell's own, only what it can still do gets a button.
+    let mut pending = n.pending_actions();
+    pending.retain(|id| !n.shell_owned() || runs(id));
     let shown: Vec<_> = others.map(|a| (a.id.clone(), a.label.clone())).collect();
     let listed = shown.iter().filter(|(id, _)| pending.contains(&&**id));
     Notice {
@@ -77,8 +85,8 @@ pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictu
         actions: shown,
         has_default: actions.iter().any(|a| a.id == "default"),
         reply: reply.map(|a| match a.label.as_str() {
-            "" => "Reply".to_owned(),
-            label => label.to_owned(),
+            "" => (a.id.clone(), "Reply".to_owned()),
+            label => (a.id.clone(), label.to_owned()),
         }),
         expanded: center.banner_opens_expanded(n.id),
     }
@@ -227,7 +235,7 @@ pub fn watch_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tuna_shell_host::notifications::{Incoming, NotificationAction};
+    use tuna_shell_host::notifications::{GtkButton, GtkOrigin, Incoming, NotificationAction};
 
     fn arrive(center: &mut NotificationCenter, title: &str, urgency: Urgency) -> u64 {
         let action = |id: &str, label: &str| NotificationAction {
@@ -317,13 +325,74 @@ mod tests {
         let mut center = NotificationCenter::new();
         let id = arrive(&mut center, "Ada", Urgency::Critical);
         let n = center.history().iter().find(|n| n.id == id).unwrap();
-        let n = notice(n, &center, &Rc::default());
+        let n = notice(n, &center, &Rc::default(), |_| false);
         assert_eq!((n.app.as_str(), n.source.as_str()), ("chat", "chat"));
         assert_eq!(n.body.text, "a bold word");
         assert_eq!(n.actions, [("mute".to_owned(), "Mute".to_owned())]);
-        assert_eq!(n.reply.as_deref(), Some("Answer"));
+        assert_eq!(n.reply, Some((INLINE_REPLY.into(), "Answer".into())));
         assert!(n.has_default && n.expanded);
         // What it says stays out of logs.
         assert!(!format!("{n:?}").contains("Ada"));
+    }
+
+    #[test]
+    fn a_gtk_button_for_a_reply_is_answered_in_place() {
+        let sent = |buttons: &[(&str, bool)]| {
+            let actions = buttons.iter().enumerate();
+            let actions = actions.map(|(at, (label, _))| NotificationAction {
+                id: format!("button-{at}"),
+                label: (*label).into(),
+            });
+            let origins = buttons.iter().map(|(_, reply)| GtkButton {
+                action: "app.reply".into(),
+                reply: *reply,
+                ..Default::default()
+            });
+            let mut center = NotificationCenter::new();
+            center.deliver(Incoming {
+                title: "Ada".into(),
+                actions: actions.collect(),
+                gtk: Some(GtkOrigin {
+                    app_id: "org.example.Chat".into(),
+                    id: "room-7:1".into(),
+                    buttons: origins.collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            notice(&center.history()[0], &center, &Rc::default(), |_| false)
+        };
+        let n = sent(&[("Mute", false), ("Answer", true), ("Again", true)]);
+        assert_eq!(n.reply, Some(("button-1".into(), "Answer".into())));
+        // Pressed as plain ones, they would tell the app of a reply without its text.
+        let mute = [("button-0".to_owned(), "Mute".to_owned())];
+        assert_eq!((&n.actions[..], &n.listed[..]), (&mute[..], &mute[..]));
+        // It may come without a name.
+        let n = sent(&[("", true)]);
+        assert_eq!(n.reply, Some(("button-0".into(), "Reply".into())));
+        assert_eq!(sent(&[("Reply", false)]).reply, None);
+    }
+
+    #[test]
+    fn the_shells_own_notice_lists_the_actions_it_can_still_run() {
+        let mut center = NotificationCenter::new();
+        let actions = ["default", "take", "undo"].map(|id| NotificationAction {
+            id: id.into(),
+            label: id.into(),
+        });
+        let id = center.notify("Shell", "Own", "", actions.into(), Urgency::Normal, None);
+        let listed = |center: &NotificationCenter, runs: &[&str]| {
+            let n = center.history().iter().find(|n| n.id == id).unwrap();
+            notice(n, center, &Rc::default(), |a| runs.contains(&a)).listed
+        };
+        let take = [("take".to_owned(), "take".to_owned())];
+        // Its banner is gone, and Take is still to be done.
+        center.dismiss(id).unwrap();
+        assert_eq!(listed(&center, &["default", "take"]), take);
+        // One that nothing is left to do for, as after a restart, gets no button.
+        assert!(listed(&center, &[]).is_empty());
+        // Nor does one that was used.
+        center.invoke_action(id, "take").unwrap();
+        assert!(listed(&center, &["take"]).is_empty());
     }
 }

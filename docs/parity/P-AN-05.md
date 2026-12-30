@@ -29,6 +29,7 @@
 - cargo:move_to_workspace_left_action_does_not_prepend_under_fixed_workspaces
 - cargo:prepends_only_for_left_on_first_dynamic_workspace
 - cargo:a_key_switch_slides_both_workspaces_for_250_ms
+- cargo:a_reduced_motion_crossfade_draws_a_new_frame_every_refresh
 - cargo:a_key_switch_matches_the_gnome_51_capture
 - cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:each_output_slides_by_its_own_width_plus_spacing
@@ -80,3 +81,4 @@ The key switch's slide positions are paired with a gnome-shell 51.2 capture at 0
 A slow sideways swipe and a sideways flick are paired with GNOME 51 too (the two horizontal cases of `tests/gnome-reference/swipe-motion-reference.json`, shared with P-IN-02): G-SWIPE-GNOME51 replays them through the nested session's gesture handler and `a_swipe_matches_the_gnome_51_capture` through the trackers, requiring the held positions within 0.001 of a workspace, the same release target and the release duration within 1 ms, and in cargo the strip's offset within 1 px; the input is synthetic events, not a physical touchpad, and pixels are not compared.
 The release's part-way positions are checked in cargo against GNOME's measured key-switch curve applied to the captured release target and duration, within 0.005 of a workspace; GNOME's release itself was not sampled part way, and `tests/gnome-reference/workspace-swipe.js` can record that directly as optional confirmation.
 In scroll mode `org.tuna.shell.strip workspace-switch-animation` defaults to niri's spring (stiffness 1000; `workspace_switch_defaults_to_niris_spring`), and `easing` gives GNOME's 250 ms slide. With it set to `spring` or `off`, a vertical workspace swipe's release runs on that animation from the fingers' velocity (Reduced Motion crossfading in place and slow-down scaling), while `easing` and sideways swipes keep GNOME's 100–400 ms release (`G-SCROLL-SWIPE-SPRING`, `a_vertical_swipe_releases_on_the_switch_spring_with_finger_velocity`, `a_vertical_swipe_release_crossfades_under_reduced_motion_and_horizontal_keeps_gnome`).
+Stepped at 60 Hz, scroll mode's Reduced Motion crossfade keeps asking for frames and gives the incoming workspace a new opacity on every one until it ends, 15 frames in 250 ms (30 slowed down twice), the slide's rate over its own time (`a_reduced_motion_crossfade_draws_a_new_frame_every_refresh`; #3540). So the lower frame count the #3540 audit read in a nested session was not a missed frame request, as far as this code path shows; it says nothing of the rate hardware reaches.

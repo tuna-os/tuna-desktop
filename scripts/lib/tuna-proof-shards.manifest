@@ -106,6 +106,7 @@ gtk-shell	assertions.txt	G-EXTENSIONS-CRASH-GUARD
 gtk-shell	assertions.txt	G-FOCUS-AUTORAISE
 gtk-shell	assertions.txt	G-FOCUS-MODIFIER
 gtk-shell	assertions.txt	G-FOCUS-MOUSE
+gtk-shell	assertions.txt	G-FOCUS-NEW-WINDOWS
 gtk-shell	assertions.txt	G-FOCUS-RAISE-ON-CLICK
 gtk-shell	assertions.txt	G-FOCUS-RING
 gtk-shell	assertions.txt	G-FOCUS-RING-TIMEOUT
@@ -124,6 +125,7 @@ gtk-shell	assertions.txt	G-GRID-HOVER
 gtk-shell	assertions.txt	G-GRID-ON-DEMAND
 gtk-shell	assertions.txt	G-GRID-PAGE-ANIM
 gtk-shell	assertions.txt	G-GRID-PAGE-PEEK
+gtk-shell	assertions.txt	G-GRID-PAGE-REDUCED
 gtk-shell	assertions.txt	G-GRID-REORDER
 gtk-shell	assertions.txt	G-GRID-SHORT-PAGES
 gtk-shell	assertions.txt	G-GRID-SLIDE
@@ -330,6 +332,7 @@ gtk-shell	assertions.txt	G-SCROLL
 gtk-shell	assertions.txt	G-SCROLL-COLUMNS
 gtk-shell	assertions.txt	G-SCROLL-DIALOG
 gtk-shell	assertions.txt	G-SCROLL-FLOAT
+gtk-shell	assertions.txt	G-SCROLL-FLOAT-HIDE
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 gtk-shell	assertions.txt	G-SCROLL-BORDER
@@ -416,6 +419,7 @@ gtk-shell	assertions.txt	G-SYSTEM-ACTIONS-SEARCH
 gtk-shell	assertions.txt	G-TAILSCALE-DROP
 gtk-shell	assertions.txt	G-TAILSCALE-FILES
 gtk-shell	assertions.txt	G-TAILSCALE-INDICATOR
+gtk-shell	assertions.txt	G-TAILSCALE-SEARCH
 gtk-shell	assertions.txt	G-TILE-PREVIEW
 gtk-shell	assertions.txt	G-TOUR-SEARCH
 gtk-shell	assertions.txt	G-TRANSIENT-CLOSE-CLOCK
@@ -565,6 +569,7 @@ gtk-shell	dialog-bounds/assertions.txt	DIALOG-BOUNDS
 gtk-shell	ibus-candidate-rows/assertions.txt	IBUS-CANDIDATE-ROWS
 gtk-shell	menu-bounds/assertions.txt	MENU-BOUNDS
 gtk-shell	greeter-bounds/assertions.txt	GREETER-BOUNDS
+gtk-shell	dictation/assertions.txt	G-DICTATION-BUILTIN
 gtk-shell	dictation/assertions.txt	G-DICTATION-CANCEL
 gtk-shell	dictation/assertions.txt	G-DICTATION-COMMIT
 gtk-shell	dictation/assertions.txt	G-DICTATION-GLOBAL
@@ -774,6 +779,9 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-SETTING
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SHRINK
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-STASH
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SWAP
+gtk-shell	mosaic/assertions.txt	G-OVERLAY-MOSAIC
+gtk-shell	mosaic/assertions.txt	G-OVERLAY-SCROLL
+gtk-shell	mosaic/assertions.txt	G-OVERLAY-SETTING
 gtk-shell	motion-pairing-slow/assertions.txt	MP-SLOWDOWN
 gtk-shell	motion-pairing/assertions.txt	MP-CLEANUP
 gtk-shell	motion-pairing/assertions.txt	MP-DIALOG-DIM
@@ -784,6 +792,7 @@ gtk-shell	motion-pairing/assertions.txt	MP-SIZE-CHANGE
 gtk-shell	mount-buttons/assertions.txt	MOUNT-BUTTON-EXTENTS
 gtk-shell	mount-processes/assertions.txt	MOUNT-PROCESSES
 gtk-shell	notify-link/assertions.txt	NOTIFY-LINK-A11Y
+gtk-shell	notify-shell-actions/assertions.txt	NOTIFY-SHELL-ACTIONS
 gtk-shell	notify-stack/assertions.txt	NOTIFY-STACK
 gtk-shell	osd-fade/assertions.txt	OSD-FADE-OUT
 gtk-shell	osk/assertions.txt	G-OSK-AUTOCAP
@@ -956,6 +965,7 @@ gtk-shell	welcome/assertions.txt	G-WELCOME-LARGE-TEXT
 gtk-shell	welcome/assertions.txt	G-WELCOME-NO-TOUR
 gtk-shell	welcome/assertions.txt	G-WELCOME-OFFERS
 gtk-shell	welcome/assertions.txt	G-WELCOME-ONCE
+gtk-shell	welcome/assertions.txt	G-WELCOME-SETUP
 gtk-shell	welcome/assertions.txt	G-WELCOME-TOUR
 gtk-shell	window-attention/assertions.txt	G-SHELL-CAIRO
 gtk-shell	window-attention/assertions.txt	G-SHELL-STABLE
@@ -1129,6 +1139,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-EXT-RESTORE
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-AUTORAISE
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-MODIFIER
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-MOUSE
+tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-NEW-WINDOWS
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-RAISE-ON-CLICK
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-RING-TIMEOUT
@@ -1147,6 +1158,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-GRID-HOVER
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-ON-DEMAND
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-PAGE-ANIM
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-PAGE-PEEK
+tuna-deb-installed-proof	controls/assertions.txt	G-GRID-PAGE-REDUCED
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-REORDER
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-SHORT-PAGES
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-SLIDE
@@ -1353,6 +1365,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-COLUMNS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FLOAT
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FLOAT-HIDE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-BORDER
@@ -1436,6 +1449,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SYSTEM-ACTIONS-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-DROP
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-FILES
 tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-INDICATOR
+tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TILE-PREVIEW
 tuna-deb-installed-proof	controls/assertions.txt	G-TOUR-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-CLOSE-CLOCK

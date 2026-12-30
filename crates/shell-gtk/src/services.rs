@@ -517,6 +517,10 @@ fn bluetooth(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
             );
         })
     };
+    // The subscriptions live as long as the shell.
+    for sub in watch_adapters(conn, refresh.clone()) {
+        std::mem::forget(sub);
+    }
     {
         let w = w.clone();
         watch_name(conn, BLUEZ_NAME, move |owned| {
@@ -532,6 +536,49 @@ fn bluetooth(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
             a.set("Powered", on.to_variant());
         }
     });
+}
+
+/// Run `refresh` when BlueZ adds or removes an adapter. It takes its bus
+/// name before it registers one, and a dongle can be plugged in later.
+fn watch_adapters(
+    conn: &gio::DBusConnection,
+    refresh: Rc<dyn Fn()>,
+) -> Vec<gio::SignalSubscription> {
+    ["InterfacesAdded", "InterfacesRemoved"]
+        .into_iter()
+        .map(|member| {
+            let refresh = refresh.clone();
+            conn.subscribe_to_signal(
+                Some(BLUEZ_NAME),
+                Some("org.freedesktop.DBus.ObjectManager"),
+                Some(member),
+                Some("/"),
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |signal| {
+                    if names_an_adapter(signal.parameters) {
+                        refresh();
+                    }
+                },
+            )
+        })
+        .collect()
+}
+
+/// Whether an `InterfacesAdded` or `InterfacesRemoved` body is about an
+/// adapter: a scan adds and removes devices all the time.
+fn names_an_adapter(body: &glib::Variant) -> bool {
+    body.try_child_value(1).is_some_and(|interfaces| {
+        interfaces.iter().any(|interface| {
+            // Added: {name: properties}; removed: the name alone.
+            let name = if interface.is_container() {
+                interface.child_value(0)
+            } else {
+                interface
+            };
+            name.str() == Some(BLUEZ_ADAPTER_IFACE)
+        })
+    })
 }
 
 /// GNOME Shell's `last-selected-power-profile` (powerProfiles.js
@@ -2044,6 +2091,127 @@ mod bus_watch_tests {
                 run_until(&context, Duration::from_secs(5), &|| vanished.get() > 0);
                 assert_eq!((appeared.get(), vanished.get()), (1, 1));
                 watch.unwatch();
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod bluetooth_adapter_tests {
+    use super::*;
+    use std::io::BufRead;
+    use std::time::{Duration, Instant};
+
+    struct Bus(std::process::Child);
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// An adapter registered after `org.bluez` appeared, or removed while
+    /// it stays, is looked for again; devices coming and going are not.
+    #[test]
+    fn an_adapter_added_or_removed_later_is_looked_for_again() {
+        let mut bus = Bus(std::process::Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the test needs dbus-daemon"));
+        let mut address = String::new();
+        std::io::BufReader::new(bus.0.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let connect = || {
+                    gio::DBusConnection::for_address_sync(
+                        address.trim(),
+                        gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                        None,
+                        None::<&gio::Cancellable>,
+                    )
+                    .unwrap()
+                };
+                let (shell, bluez) = (connect(), connect());
+                bluez
+                    .call_sync(
+                        Some("org.freedesktop.DBus"),
+                        "/org/freedesktop/DBus",
+                        "org.freedesktop.DBus",
+                        "RequestName",
+                        Some(&(BLUEZ_NAME, 0u32).to_variant()),
+                        None,
+                        gio::DBusCallFlags::NONE,
+                        CALL_TIMEOUT_MS,
+                        None::<&gio::Cancellable>,
+                    )
+                    .unwrap();
+                let looks = Rc::new(Cell::new(0));
+                let _watch = {
+                    let looks = looks.clone();
+                    watch_adapters(&shell, Rc::new(move || looks.set(looks.get() + 1)))
+                };
+                let emit = |member: &str, body: &str| {
+                    let body = glib::Variant::parse(None, body).unwrap();
+                    bluez
+                        .emit_signal(
+                            None,
+                            "/",
+                            "org.freedesktop.DBus.ObjectManager",
+                            member,
+                            Some(&body),
+                        )
+                        .unwrap();
+                };
+                let settle = |want: u32| {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    let quiet = Instant::now() + Duration::from_millis(300);
+                    while Instant::now() < quiet
+                        || (looks.get() < want && Instant::now() < deadline)
+                    {
+                        if !context.iteration(false) {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                    looks.get()
+                };
+                // The subscriptions reach the daemon before the first signal.
+                shell
+                    .call_sync(
+                        Some("org.freedesktop.DBus"),
+                        "/org/freedesktop/DBus",
+                        "org.freedesktop.DBus",
+                        "GetId",
+                        None,
+                        None,
+                        gio::DBusCallFlags::NONE,
+                        CALL_TIMEOUT_MS,
+                        None::<&gio::Cancellable>,
+                    )
+                    .unwrap();
+                let device = "(objectpath '/org/bluez/hci0/dev_1', \
+                              {'org.bluez.Device1': @a{sv} {}})";
+                emit("InterfacesAdded", device);
+                assert_eq!(settle(0), 0, "a device is not an adapter");
+                emit(
+                    "InterfacesAdded",
+                    "(objectpath '/org/bluez/hci0', {'org.bluez.Adapter1': @a{sv} {}})",
+                );
+                assert_eq!(settle(1), 1, "the adapter appeared");
+                emit(
+                    "InterfacesRemoved",
+                    "(objectpath '/org/bluez/hci0/dev_1', ['org.bluez.Device1'])",
+                );
+                assert_eq!(settle(1), 1, "a device is not an adapter");
+                emit(
+                    "InterfacesRemoved",
+                    "(objectpath '/org/bluez/hci0', ['org.bluez.Adapter1'])",
+                );
+                assert_eq!(settle(2), 2, "the adapter went");
             })
             .unwrap();
     }

@@ -257,6 +257,7 @@ mod tests {
     /// A helper script that fails `failures` times, then renders one
     /// opaque magenta pixel, counting its runs in `runs`.
     fn flaky_helper(dir: &Path, failures: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("helper");
         let script = format!(
             "#!/bin/sh\ncat >/dev/null\nruns=$(cat '{runs}' 2>/dev/null || echo 0)\nruns=$((runs + 1))\n\
@@ -264,19 +265,12 @@ mod tests {
              printf 'RSVG0002\\1\\0\\0\\0\\1\\0\\0\\0\\1\\0\\0\\0\\1\\0\\0\\0\\377\\0\\377\\377'\n",
             runs = dir.join("runs").display(),
         );
-        // Only `sh` opens the script for writing. If this process did, a fork
-        // in another test's thread could keep it open, and running it would
-        // fail with ETXTBSY.
-        let mut writer = Command::new("/bin/sh")
-            .args(["-c", "cat >\"$1\" && chmod 755 \"$1\"", "write-helper"])
-            .arg(&path)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = writer.stdin.take().unwrap();
-        input.write_all(script.as_bytes()).unwrap();
-        drop(input);
-        assert!(writer.wait().unwrap().success());
+        // `cp` writes it, so it runs without ETXTBSY (#3276).
+        let source = dir.join("helper.source");
+        std::fs::write(&source, script).unwrap();
+        let copied = Command::new("cp").arg(&source).arg(&path).status();
+        assert!(copied.unwrap().success());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
 

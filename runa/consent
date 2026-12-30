@@ -50,11 +50,26 @@ agent run /usr/libexec/xdg-permission-store >"$dir/store.log" 2>&1 &
 agent run "$dir/attest/tuna-compositor" "$root/scripts/lib/tuna-consent-stubs.py" \
     "$dir/stubs.txt" >"$dir/stubs.log" 2>&1 &
 check "the stand-ins are there" grep -q ready "$dir/stubs.txt"
-agent run "$dir/attest/tuna-portal-accounts" >"$dir/portal.log" 2>&1 &
 owned() { has true agent run gdbus call --session --dest org.freedesktop.DBus \
     --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner "$1"; }
-check "the portal is there" owned org.tunaos.portal.Accounts
+unowned() { has false agent run gdbus call --session --dest org.freedesktop.DBus \
+    --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner "$1"; }
 check "the shell offers its dialog" owned org.tuna.Shell.Access
+
+# Request.Close: only the portal may call it, so a stand-in is the portal before the real one starts.
+agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --ask "$dir/close.txt" \
+    >"$dir/close.log" 2>&1 &
+check "a Close sent right after the call ends it" grep -qx 'closed early' "$dir/close.txt"
+check "the stand-in's question shows" shows "Closed question?"
+touch "$dir/close.txt.close"
+check "Close ends the call with an error" grep -qx 'ended: org.freedesktop.DBus.Error.Failed' "$dir/close.txt"
+check "takes the question away" hides "Closed question?"
+check "and its request object" grep -qx gone "$dir/close.txt"
+hides "Early question?" || fail "a question closed at once does not stay"
+check "the stand-in has left" unowned org.tunaos.portal.Accounts
+
+agent run "$dir/attest/tuna-portal-accounts" >"$dir/portal.log" 2>&1 &
+check "the portal is there" owned org.tunaos.portal.Accounts
 
 # Allow and Deny count once the question has been there for a second.
 seen() { sleep 1.5; }
@@ -127,5 +142,18 @@ check "an app that isn't installed goes by its id" shows "Allow $other to access
 seen
 agent click button:Allow >/dev/null
 check "Allow gives the identity" allowed "$other"
+
+# A question nobody answers ends after 20 s, and nothing is saved.
+late=org.example.Late
+ask "$late"
+check "another question shows" shows "Allow $late to access your account?"
+sleep 12
+shows "Allow $late to access your account?" || fail "a question stays for a while"
+check "an unanswered question goes" hides "Allow $late to access your account?"
+check "and refuses" refused "$late"
+ask "$late"
+check "without remembering it" shows "Allow $late to access your account?"
+agent key Escape >/dev/null
+check "and Escape ends it" refused "$late"
 ! grep -q AccessDialog "$dir/stubs.txt" || fail "the GTK dialog was never asked"
 echo "ok: the GTK dialog was never asked"
