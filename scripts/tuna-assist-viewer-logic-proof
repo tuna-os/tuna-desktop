@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# tuna-assist-viewer-logic-proof — the helper viewer's logic.
+#
+# Runs the tests and writes their G-ASSIST-* lines and logs to
+# $RUNNER_TEMP/assist, for the desktop-proofs job.
+#
+# The body of the step in ci.yml, kept here because GitHub stops running a
+# workflow file that grows too large (docs/testing/ci-lanes.md).
+set -e
+
+mkdir -p "$RUNNER_TEMP/assist"
+if cargo test --locked -p tuna-assist-app --lib -- --exact \
+  model::tests::the_helper_opens_the_pipe_before_listing_and_never_picks_a_host \
+  model::tests::hosts_changed_updates_the_list_and_a_pair_uses_the_chosen_host_and_code \
+  model::tests::the_code_stays_out_of_debug_output_in_every_helper_type \
+  model::tests::a_pairing_gives_the_host_and_its_pipe_once_and_a_failed_one_keeps_both \
+  model::tests::a_session_that_ended_before_pair_returned_is_never_viewed \
+  model::tests::a_session_that_ends_while_viewed_stops_the_search_and_says_why \
+  model::tests::end_calls_end_and_then_stops_the_search \
+  model::tests::cancel_while_browsing_or_pairing_stops_the_search_and_drops_the_pipe \
+  model::tests::the_decoder_ending_or_the_service_leaving_ends_the_view \
+  model::tests::the_reason_of_a_session_that_ended_after_its_pipe_is_said \
+  model::tests::an_early_end_of_a_lost_search_does_not_end_the_next_one \
+  model::tests::each_failure_to_start_looking_is_said_and_a_failed_pipe_stops_the_search > "$RUNNER_TEMP/assist/viewer.log" 2>&1 \
+  && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/assist/viewer.log" \
+  && cargo test --locked -p tuna-assist-app --test bus -- --exact \
+  the_helper_lists_hosts_from_one_connection_and_picks_none \
+  the_pipes_frames_are_decoded_shown_and_cleared_when_the_session_is_ended \
+  a_session_that_ended_before_pair_returned_is_never_shown \
+  a_session_that_ends_in_the_service_clears_the_picture \
+  a_frame_that_is_refused_clears_the_picture_and_says_so > "$RUNNER_TEMP/assist/viewer-bus.log" 2>&1 \
+  && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/assist/viewer-bus.log" \
+  && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+    cargo test --locked -p tuna-assist-app --test window -- --exact \
+    window_widgets_on_a_real_display > "$RUNNER_TEMP/assist/viewer-window.log" 2>&1 \
+  && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/viewer-window.log" \
+  && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+    cargo test --locked -p tuna-assist-app --test window -- --exact \
+    window_widgets_on_a_real_display > "$RUNNER_TEMP/assist/viewer-picture.log" 2>&1 \
+  && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/viewer-picture.log"; then
+  cat "$RUNNER_TEMP"/assist/viewer*.log
+  printf '%s\n' 'G-ASSIST-VIEWER-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the helper app opens the frame pipe before it lists hosts and picks none, calls Pair only for the host and code the person chose, never views a session that ended before Pair returned, decodes the vp8enc frames of the pipe into pictures and clears the picture when the session ends or a frame is refused; the code stays out of Debug output; on an X display Connect is insensitive until a host is chosen and a code typed, a contested host has a warning, the picture is drawn in a gtk4::Picture and cleared with the screen. No real service or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
+else
+  cat "$RUNNER_TEMP"/assist/viewer*.log
+  exit 1
+fi

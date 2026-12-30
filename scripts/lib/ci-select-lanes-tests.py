@@ -1347,6 +1347,12 @@ class Selection(unittest.TestCase):
                       "scripts/lib/playwright-requirements.txt"):
             self.assertEqual(pr(proof), ["desktop-proofs"])
 
+    def test_scripts_that_hold_an_attended_help_step_run_its_lane(self):
+        for name in ("control-service", "control-wire", "host-logic", "lan", "service-session", "session",
+                     "viewer-logic"):
+            with self.subTest(name=name):
+                self.assertEqual(pr(f"scripts/tuna-assist-{name}-proof"), ["desktop-proofs"])
+
     def test_cloud_drive_flatpak_proof_runs_in_desktop_proofs(self):
         # ADR 0020 3g-1: G-CLOUDDRIVE-MOUNT-FLATPAK, and its helpers.
         for path in ("scripts/tuna-clouddrive-flatpak-proof", "scripts/lib/clouddrive_flatpak.py",

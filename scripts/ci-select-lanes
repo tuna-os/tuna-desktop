@@ -1000,6 +1000,14 @@ OWNED = [
     # Their proof on an isolated network (step 3c-i, G-ASSIST-NET-*), its
     # capture rules and the rules' tests.
     ("scripts/tuna-assist-net-proof", ["desktop-proofs"]),
+    # The bodies of desktop-proofs steps.
+    ("scripts/tuna-assist-control-service-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-control-wire-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-host-logic-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-lan-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-service-session-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-session-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-viewer-logic-proof", ["desktop-proofs"]),
     # The network for the two installed services' test (G-ASSIST-INSTALLED-SIGN).
     ("scripts/tuna-assist-installed-netns", ["desktop-proofs"]),
     ("scripts/lib/tuna_assist_net_capture.py", ["desktop-proofs"]),
