@@ -354,7 +354,8 @@ class Repeatability(unittest.TestCase):
                 target = Path(directory) / 'tuna-perf-session'
                 target.write_text(session)
                 script = (block.replace('\\\n', '\n').replace('/usr/libexec/tuna-perf-session', str(target))
-                          .replace('/usr/bin/runa-tuna', '/bin/sh'))
+                          .replace('/usr/bin/runa-tuna', '/bin/sh').replace('/usr/libexec/tuna-pinned-baseline', 'true')
+                          .replace('pacman -S --needed --noconfirm vulkan-swrast', 'true'))
                 result = subprocess.run(['sh', '-c', script], env=dict(
                     os.environ, DESKTOP=desktop, PAIRED_SESSION='false', PERF_RUNA=value), timeout=5)
                 self.assertEqual(result.returncode == 0, default is not None)
