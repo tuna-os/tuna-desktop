@@ -4,6 +4,7 @@
 //! [`Answer`]s to whoever asked.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,6 +26,7 @@ use tuna_shell_host::model::ShellModel;
 use tuna_shell_host::notification_policy::GioPolicyStore;
 use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urgency};
 
+use crate::app_filter;
 use crate::app_icons;
 use crate::auth::{Auth, Timers};
 use crate::battery;
@@ -182,6 +184,9 @@ struct Core {
     drawn: Option<Arc<Session>>,
     sink: Sink,
     entries: Vec<AppEntry>,
+    /// What a parent can name them by, and what they allow.
+    app_traits: HashMap<String, app_filter::Traits>,
+    app_filter: app_filter::Filter,
     center: Arc<Mutex<NotificationCenter>>,
     bus: NotificationBus,
     clock: Option<gio::Settings>,
@@ -406,6 +411,8 @@ fn run(
         drawn: None,
         sink,
         entries: Vec::new(),
+        app_traits: HashMap::new(),
+        app_filter: Default::default(),
         center,
         bus,
         clock: interface.clone(),
@@ -617,6 +624,7 @@ fn run(
     start_read_aloud(&core);
     watch_control(&core);
     watch_apps(&core);
+    watch_app_filter(&core);
     watch_battery(&core);
     #[cfg(not(test))]
     start_screen_time(&core);
@@ -4384,8 +4392,9 @@ fn watch_apps(core: &Shared) {
             }
             shown.sort_by_key(|a| a.name.to_lowercase());
             let classes = launcher::read_classes(&entries);
+            let traits = app_filter::traits(&provider);
             let no_icon = app_icon_in("application-x-executable", &sizes);
-            let _ = found.send_blocking((provider, entries, classes, shown, no_icon));
+            let _ = found.send_blocking((provider, entries, classes, traits, shown, no_icon));
         });
     };
     // The theme comes first, for the icons are its.
@@ -4417,9 +4426,12 @@ fn watch_apps(core: &Shared) {
     let core = core.clone();
     glib::spawn_future_local(async move {
         let _keep = (monitors, theme);
-        while let Ok((provider, entries, classes, shown, no_icon)) = list.recv().await {
+        while let Ok((provider, entries, classes, traits, shown, no_icon)) = list.recv().await {
             let c = &mut *core.borrow_mut();
-            c.launcher.set_apps(entries.clone(), classes);
+            c.app_traits = traits;
+            c.session.blocked = Same::new(c.app_filter.blocked(&c.app_traits));
+            let blocked = &c.session.blocked;
+            c.launcher.set_apps(entries.clone(), classes, blocked);
             c.entries = entries;
             c.session.apps = Same::new(shown);
             if let Some(control) = c.control.as_mut() {
@@ -4429,6 +4441,27 @@ fn watch_apps(core: &Shared) {
             let core = core.clone();
             glib::idle_add_local_once(move || refresh(&core));
         }
+    });
+}
+
+/// Leaves out the apps a parent has blocked, from now on and as soon as that changes.
+fn watch_app_filter(core: &Shared) {
+    let core = core.clone();
+    app_filter::watch(move |filter| {
+        {
+            let c = &mut *core.borrow_mut();
+            if c.app_filter == filter {
+                return;
+            }
+            c.app_filter = filter;
+            let blocked = Same::new(c.app_filter.blocked(&c.app_traits));
+            c.launcher.offer(c.entries.clone(), &blocked);
+            // Its rows may no longer be right.
+            let menu = &mut c.session.launcher.menu;
+            _ = menu.take_if(|menu| blocked.contains(&menu.app));
+            c.session.blocked = blocked;
+        }
+        refresh(&core);
     });
 }
 

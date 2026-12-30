@@ -70,7 +70,7 @@ jobs:
           cargo build --release --locked
           cargo build --release --locked --example lock-says
           # No other job runs Runa's unit tests (#2566); these guard what an app and a person may do.
-          cargo test --release --locked -- access:: prompts:: matrix_setup:: messages::tests::
+          cargo test --release --locked -- access:: app_filter:: prompts:: matrix_setup:: messages::tests::
           cp target/release/runa-tuna target/release/tuna-settings ../bin/
           mkdir ../bin/examples
           cp target/release/examples/lock-says ../bin/examples/
