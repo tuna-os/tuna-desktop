@@ -100,11 +100,44 @@ fn icon_name(icon: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_bus {
+    use std::process::{Child, Command, Stdio};
+
+    /// A session bus of our own.
+    pub(crate) struct Bus(Child, pub(crate) String);
+
+    impl Bus {
+        pub(crate) fn new() -> Self {
+            use std::io::{BufRead, BufReader};
+            let mut child = Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address=1"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("dbus-daemon runs");
+            let mut address = String::new();
+            BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut address)
+                .unwrap();
+            Self(child, address.trim().to_owned())
+        }
+    }
+
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-    use std::process::{Child, Command, Stdio};
+    use std::process::Command;
     use std::time::{Duration, Instant};
 
+    use super::test_bus::Bus;
     use super::*;
 
     #[test]
@@ -128,33 +161,6 @@ mod tests {
             ..request(Some("x"), None)
         };
         assert_eq!(osd(&odd).unwrap().level, None);
-    }
-
-    /// A session bus of our own.
-    struct Bus(Child, String);
-
-    impl Bus {
-        fn new() -> Self {
-            use std::io::{BufRead, BufReader};
-            let mut child = Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address=1"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("dbus-daemon runs");
-            let mut address = String::new();
-            BufReader::new(child.stdout.take().unwrap())
-                .read_line(&mut address)
-                .unwrap();
-            Self(child, address.trim().to_owned())
-        }
-    }
-
-    impl Drop for Bus {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
     }
 
     fn wait(done: impl Fn() -> bool) {

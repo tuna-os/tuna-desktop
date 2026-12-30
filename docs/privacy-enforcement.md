@@ -84,6 +84,12 @@ GNOME's backend installed. A fail-closed Access dialog
 a prompting UI stays with the desktop backend. Bus-originated
 property sets persist back to GSettings on the next poll.
 
+Runa serves the same interface from `runa/src/portal_lockdown.rs`, on
+the connection that also serves its
+[permission dialog](spec/runa/prompts.md#the-accounts-portals-question)
+instead of the refusing object. A set is written at once, and one that
+the settings refuse is an error.
+
 The GTK publisher runs on a worker with its own GLib context, reads persisted
 policy before acquiring the backend name, and refreshes every 100 ms. Arch,
 DEB, and Marlin install the same `tuna.portal` metadata and desktop mapping:

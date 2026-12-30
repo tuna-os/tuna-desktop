@@ -142,13 +142,20 @@ There is only a stand-in for the service.
 
 ## The Accounts portal's question
 
-Runa serves the standard `org.freedesktop.impl.portal.Access` under its own name,
-`org.tuna.Shell.Access`. No portal configuration changes: other permissions stay with their backend.
+Runa serves the standard `org.freedesktop.impl.portal.Access` under two names: its own,
+`org.tuna.Shell.Access`, where the Accounts portal calls, and the Tuna backend's,
+`org.freedesktop.impl.portal.desktop.tuna` ([ADR 0034](../../adr/0034-shell-access-backend.md), step
+1). No portal configuration changes: `Access` stays routed to the GTK backend.
+
+`runa/src/portal_lockdown.rs` takes the Tuna name, on the connection that the compositor names as the
+shell's, and serves `org.freedesktop.impl.portal.Lockdown` there too: the camera, microphone and
+sound switches of `org.gnome.desktop.privacy`, readable and writable. A set that the settings refuse
+is an error. It waits for the name while another has it.
 
 | | Checked by |
 |---|---|
 | 1. The portal believes only a connection that the genuine compositor names as its shell's and that runs an installed, root-owned shell; else it asks the GTK backend | `G-ACCOUNTS-SHELL-SPOOF`, `runa/consent` |
-| 2. Only the owner of `org.tunaos.portal.Accounts` may ask | `runa/consent` |
+| 2. Only the owners of `org.freedesktop.portal.Desktop`, the portal frontend, and of `org.tunaos.portal.Accounts` may ask. When one leaves the bus, its questions end and the other's stay | `access.rs`'s tests, `runa/consent` |
 | 3. Only a press of Allow (0) or of Deny (1, also Enter) is an answer, which the portal remembers. Every other ending is a D-Bus error, never response 2, so nothing is remembered: Escape, closing, the quiet period, a lock or a lock state not yet known, a full queue, a missing or malformed argument, a text too long to show, a caller that left, and 6 and 7 | `access.rs`'s tests, `runa/consent` |
 | 4. Allow and Deny count only after a question has been seen for a second. Every answer is followed by a pause, also for a question that comes later | `access.rs`'s tests, `runa/consent` |
 | 5. After Escape an app isn't asked about for 10 s, after three in a row for 10 minutes. One question shows at a time and four at most wait | `access.rs`'s tests, `runa/consent` |
