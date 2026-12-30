@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Negative controls and shipped metadata/startup contracts; no GUI required."""
+import configparser
 import importlib.util
 from pathlib import Path
 import unittest
@@ -62,6 +63,20 @@ class PortalProofTests(unittest.TestCase):
                                        (portal.replace('org.freedesktop.impl.portal.Access;', ''), config)):
             with self.assertRaises(RuntimeError):
                 proof.metadata(bad_portal, bad_config)
+
+    def test_every_gnome_pinned_interface_has_a_tuna_route(self):
+        # The fixture is gnome-session 51.0's data/gnome-portals.conf, verbatim.
+        # An unrouted interface only resolves through the deprecated UseIn key.
+        def preferred(path):
+            parser = configparser.ConfigParser(interpolation=None)
+            parser.read_string((ROOT / path).read_text())
+            return dict(parser['preferred'])
+
+        gnome = preferred('scripts/lib/fixtures/gnome-51-portals.conf')
+        tuna = preferred('packaging/marlin/tuna-portals.conf')
+        self.assertEqual(sorted(set(gnome) - set(tuna)), [])
+        secret = 'org.freedesktop.impl.portal.secret'
+        self.assertEqual(tuna[secret], gnome[secret])
 
     def test_all_package_routes_install_exact_metadata(self):
         for name in ('packaging/arch/PKGBUILD', 'scripts/tuna-release'):
