@@ -7619,6 +7619,7 @@ dependencies = [
  "gstreamer-app",
  "gtk4",
  "libadwaita",
+ "rustix 1.1.7",
  "serde",
  "zbus",
  "zeroize",

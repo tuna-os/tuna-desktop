@@ -1,6 +1,6 @@
 # ADR 0030: Control for remote assistance
 
-- Status: Accepted (delivery steps 1 to 3, 4a and 4b-i built), for LAN-only, attended use. The
+- Status: Accepted (delivery steps 1 to 3, 4a, 4b-i and 4b-ii built), for LAN-only, attended use. The
   acceptance is an agent's ruling on the maintainer's behalf on #1825, not an independent audit by a
   person. So are the [security review of step 1](#security-review-of-step-1) and the
   [security review of step 2a](#security-review-of-step-2a) and the
@@ -614,3 +614,54 @@ An agent's review of the handoff, not an independent audit by a person:
   for the host's `control-ended`; it also applies to the helper's own `StopControl` sent at once
   after the first message.
 - **Not covered.** The real portal and compositor, and an app that writes to the pipe.
+
+## As built: step 4b-ii
+
+The helper's **Request control** button and the viewer's input, gate `G-ASSIST-CONTROL-VIEWER`
+(`gtk-shell`). Only `crates/assist-app` changed: not the service, the wire, the portal calls or the
+host's side of the app.
+
+- **The button** is offered once a picture has been shown, since the host refuses a request made
+  before its view is up. Only the press calls `RequestControl`, and the app never retries. While it
+  waits the button is insensitive and says "Waiting for the person". `granted` calls `OpenInput`,
+  and control is shown as on when the pipe arrives. If that fails, the app calls `StopControl`.
+- **Stop control** closes the pipe at once and waits for `ended`. A `StopControl` that fails with
+  `…Error.Failed` had nothing to stop. Any other failure ends the session.
+- **What is shown.** While control is on, the line "You are controlling the other computer", how to
+  leave the picture, and **Stop control**. The description of "Remote screen" says whether control
+  is on.
+- **What is sent** ([`input.rs`](../../crates/assist-app/src/input.rs)): the pointer's position as
+  fractions of the drawn picture, not the bars beside it, at most about 60 times a second; the left,
+  middle, right, back and forward buttons; whole scroll steps; and, while the picture has the focus,
+  one press and one release of each key. Tab, Enter and Escape then act on nothing in the app.
+  Escape is held back: released within a second it is sent, and held for a second it is not, what
+  is held is released and the focus moves to **Stop control**. Losing the focus, an inactive window
+  and the end of control release what is held.
+- **Never waiting.** The pipe is non-blocking. Motion and scroll that do not fit are dropped. A key
+  or button that does not fit, or a broken pipe, closes it and stops control.
+
+Tests: state, encoding, private-bus and X11 widget tests (`G-ASSIST-CONTROL-VIEWER-LOGIC`,
+`desktop-proofs`), and the built app driven with XTEST input, decoded from the pipe.
+
+Limits:
+
+- Every test uses a stand-in service. The app has not run against the real `tuna-assisted`.
+- The codes are those of the helper's keys, which the host's keyboard layout interprets.
+- Shortcuts that the helper's own desktop grabs never reach the app, so they are not sent.
+
+## Security review of step 4b-ii
+
+An agent's review of the app's side, not an independent audit by a person:
+
+- **When anything is sent.** Only with the pipe of a grant, which the app asks for only after its own
+  press and a `granted` signal from the service's connection. View only has no pipe.
+- **What is sent.** Events of the picture and keys while it has the focus. Nothing typed elsewhere in
+  the window, no clipboard and no text. The code of a pairing is never among them.
+- **Stuck keys.** Every way out releases what is held or closes the pipe, and the host releases on
+  every ending of control too.
+- **Leaving.** A helper who cannot use the pointer can still leave the picture with a held Escape. The
+  host's person keeps **Stop control** and **End** whatever the helper's app does.
+- **Flood.** Motion and scroll are coalesced. Keys and buttons are not limited by the app; the host's
+  limit of decision 3 applies.
+- **Not covered.** The real service, portal and compositor, and input methods that compose text.
+
