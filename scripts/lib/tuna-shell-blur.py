@@ -22,8 +22,10 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
   G-SHELL-BLUR-PANEL  enabled live, the bar commits its whole box as the
                       region and the stripes behind it are blurred
   G-SHELL-BLUR-DASH   in the overview the bar drops its region (GNOME's
-                      see-through bar) and the dash commits its rounded
-                      background box
+                      see-through bar). The dash commits none while Blur
+                      my Shell's component style tints it over the blurred
+                      backdrop, and its rounded background box with
+                      override-overview-component-style false
   G-SHELL-BLUR-NEAR   a maximized window turns the bar opaque (no region),
                       and closing it brings the blur back
   G-SHELL-BLUR-MENU   the date menu's popup (listed in its layer's popups[])
@@ -727,10 +729,15 @@ def main():
             f"step {round(on['bar_mean_step'] or 0, 2)} in the bar against "
             f"{round(sharp or 0, 2)} in the wallpaper below it, translucent (mean "
             f"{round(on['bar_mean'] or 0, 1)})")
-    dash = next((layer for layer in meta["overview"]["layers"]
-                 if layer["namespace"] == "tuna-shell-dash"), {})
+    def dash_of(step):
+        return next((layer for layer in meta[step]["layers"]
+                     if layer["namespace"] == "tuna-shell-dash"), {})
+
+    styled = dash_of("overview")
+    dash = dash_of("overview-style-off")
     region = dash.get("blur_region") or []
-    report["dash"] = {"rect": dash.get("rect"), "blur_region": region}
+    report["dash"] = {"rect": dash.get("rect"), "blur_region": region,
+                      "styled_blur_region": styled.get("blur_region")}
     rows_of = sorted({r[1] for r in region})
     widths = {row: sum(r[2] for r in region if r[1] == row) for row in rows_of}
     inside = bool(region) and all(
@@ -738,10 +745,12 @@ def main():
         for r in region)
     # Rounded: the first row is inset from the widest one at both ends.
     rounded = bool(widths) and widths[rows_of[0]] < max(widths.values())
-    dash_ok = inside and rounded and steps["overview"]["panel_blur_region"] is None
+    dash_ok = inside and rounded and bool(styled) and styled.get("blur_region") is None \
+        and all(panel_of(meta[step])["blur_region"] is None for step in ("overview", "overview-style-off"))
     verdict("G-SHELL-BLUR-DASH", dash_ok,
-            f"in the overview the bar commits no region (GNOME's see-through bar) and the dash "
-            f"commits its rounded background box ({len(region)} rectangles inside its "
+            f"in the overview the bar commits no region (GNOME's see-through bar); the dash commits "
+            f"none with Blur my Shell's component style, over the blurred backdrop, and without the "
+            f"style its rounded background box ({len(region)} rectangles inside its "
             f"{dash.get('rect')} surface, top row {widths.get(rows_of[0]) if rows_of else None} "
             f"px wide against {max(widths.values()) if widths else None})")
     again = steps["on-again"]
