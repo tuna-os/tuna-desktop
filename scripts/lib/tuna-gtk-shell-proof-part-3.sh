@@ -4646,11 +4646,17 @@ mtp_activities_click() {
         mtp_fail "Activities has no place on screen"
     xdotool mousemove --window "$WID" "${mtp_point% *}" "${mtp_point#* }" click 1
 }
+# For a click on Activities that left the overview as it was: where it went
+# and the state it met (#3337).
+mtp_overview_report() {
+    printf '(clicked %s; %s)' "$mtp_point" "$(jq -c '{overview_open, session_mode,
+        panel: [.layers[] | select(.namespace == "tuna-panel") | .rect][0]}' "$CSTATE" || echo unknown)"
+}
 # Open the app $1 as the card says: Activities, then its icon in the dash.
 mtp_open_app() {
     mtp_windows="$(jq '.windows | length' "$CSTATE")"
     mtp_activities_click
-    cstate '.overview_open' "overview for $1" || mtp_fail "clicking Activities did not open the overview"
+    cstate '.overview_open' "overview for $1" || mtp_fail "clicking Activities did not open the overview $(mtp_overview_report)"
     # Time for the dash to slide into place.
     sleep 1
     mtp_layer_click tuna-shell-dash "$1"
@@ -4836,7 +4842,7 @@ sp_under() {
 sp_overview() {
     jq -e ".overview_open == $1" "$CSTATE" >/dev/null && return 0
     mtp_activities_click
-    cstate ".overview_open == $1" "overview open: $1" || mtp_fail "clicking Activities did not set the overview open: $1"
+    cstate ".overview_open == $1" "overview open: $1" || mtp_fail "clicking Activities did not set the overview open: $1 $(mtp_overview_report)"
     # Time for the overview to settle.
     sleep 1
 }

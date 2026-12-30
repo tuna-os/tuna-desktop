@@ -516,6 +516,15 @@ application's own request), tiling it or leaving scroll mode shows it again.
 Scratch overlay windows (`org.tuna.shell.scratch overlay-windows`, such as a
 webcam bubble) are never hidden.
 
+Super+Ctrl+V is also PaperWM's attach and detach. With
+`org.tuna.shell.strip switcher-floating-separately` on (off by default), Runa's
+Alt+Tab and window switcher list the focused window's layer first, floating or
+strip, and then the other, each in most-recent order, so a quick Alt+Tab stays
+in the layer when it has another window (`G-SCROLL-FLOAT-SWITCHER`,
+`runa/switcher-layers`). A dialog goes with its parent's layer, scratch overlays
+with the strip, and hidden floating windows stay listed. The GTK shell does not
+read the key.
+
 ## Control protocol
 
 The [shell control protocol](../crates/shell-control-schema/README.md) (since 0.99)
