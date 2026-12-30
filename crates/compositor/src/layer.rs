@@ -567,12 +567,15 @@ fn layer_order(layer: Layer) -> u8 {
 /// so raising the bar raises its menus too.
 /// The on-screen keyboard goes over the dialogs of its layer, as GNOME's
 /// `keyboardBox` over its modal dialogs: a password question that opens
-/// while the keyboard is up would hide it.
+/// while the keyboard is up would hide it. An input method's candidates
+/// go with it, so that the keyboard doesn't cover them.
 fn stack_rank(layer: Layer, namespace: &str, has_menu: bool) -> (u8, u8) {
     let within = match namespace {
         _ if is_top_bar_namespace(namespace) => 3,
         _ if has_menu => 2,
-        tuna_shell_control::DASH_NAMESPACE | tuna_shell_control::OSK_NAMESPACE => 1,
+        tuna_shell_control::DASH_NAMESPACE
+        | tuna_shell_control::OSK_NAMESPACE
+        | tuna_shell_control::IBUS_CANDIDATES_NAMESPACE => 1,
         _ => 0,
     };
     (layer_order(layer), within)
