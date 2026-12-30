@@ -6897,6 +6897,35 @@ class SettingsApps(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     probe['settings_apps_store'](*bad)
 
+    def test_guest_settings_apps_restore_calls_the_permission_store(self):
+        probe = CaptureLock.probe(self)
+        store = 'org.freedesktop.impl.portal.PermissionStore'
+        calls = []
+
+        class Bus:
+            def call_sync(self, name, path, interface, method, parameters, *_):
+                calls.append((method, *parameters))
+                found = ({app.SETTINGS_APPS_ID: ['yes']}, False)
+                return mock.Mock(unpack=lambda: found if method == 'Lookup' else ())
+
+        repository = mock.Mock()
+        repository.Gio.bus_get_sync.return_value = Bus()
+        repository.GLib.Variant = lambda signature, arguments: (signature, arguments)
+        repository.GLib.Error = type('Error', (Exception,), {})
+        with mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository),
+                                           'gi.repository': repository}):
+            probe['user_settings_apps_store']('restore', '["no"]', 'null')
+
+        self.assertEqual(calls[:3], [
+            ('SetPermission', '(sbssas)',
+             ('background', True, 'background', app.SETTINGS_APPS_ID, ['no'])),
+            ('Lookup', '(ss)', ('notifications', 'notification')),
+            ('DeletePermission', '(sss)',
+             ('notifications', 'notification', app.SETTINGS_APPS_ID)),
+        ])
+        self.assertEqual(calls[3:], [('Lookup', '(ss)', ('background', 'background')),
+                                     ('Lookup', '(ss)', ('notifications', 'notification'))])
+
 
 if __name__ == '__main__':
     unittest.main()
