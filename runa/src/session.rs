@@ -751,6 +751,9 @@ pub struct Prompt {
     pub body: String,
     /// Whose password it is, and whether that is the administrator.
     pub user: Option<(String, bool)>,
+    /// The login name of `user`, whose picture is to show, and the picture once there is one.
+    pub login: String,
+    pub picture: Icon,
     /// Check boxes above the fields, none of them checked at first.
     pub options: Vec<String>,
     /// With the last option checked there is nothing to type here: what to do instead, and the

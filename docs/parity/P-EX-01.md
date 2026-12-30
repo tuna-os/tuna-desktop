@@ -16,6 +16,7 @@
 - proof:G-DOCK-ICON-SIZE
 - proof:G-DOCK-CLICK
 - proof:G-DOCK-PREVIEWS
+- proof:G-RUNA-DOCK-PREVIEWS
 - proof:G-DOCK-SCROLL
 - proof:G-DOCK-INDICATOR
 - proof:G-DOCK-GROUP
@@ -66,11 +67,11 @@
 Built in (`crates/shell-gtk/src/dock.rs`, `docs/dock-and-blur.md`): `org.tuna.shell.dock` at `/org/gnome/shell/extensions/dash-to-dock/` with Dash to Dock's key names, types and defaults, off by default (`enabled`, or the extension's UUID in `org.gnome.shell enabled-extensions`);
 the compositor reports which windows overlap the dock (`DockOverlap`, control 0.70) and subtracts a fixed dock's exclusive zone from the work area.
 Nested proof frames `gtk-shell-artifacts/dock/dock-*.png`.
-Click, shift and middle-click actions, scroll actions, running-indicator styles, Show Apps at top, the trash and mounts follow Dash to Dock's keys (the app spread is the overview); the previews actions open a window-preview menu (`crates/shell-gtk/src/dock_previews.rs`).
+Click, shift and middle-click actions, scroll actions, running-indicator styles, Show Apps at top, the trash and mounts follow Dash to Dock's keys (the app spread is the overview); the previews actions open a window-preview menu (`crates/shell-gtk/src/dock_previews.rs`; in Runa `runa/src/dock_previews.rs`, G-RUNA-DOCK-PREVIEWS in `runa/previews`).
 Unity LauncherEntry count badges, progress bars and urgent marks on the dock's and the dash's app icons (`crates/shell-gtk/src/launcher_entry.rs`, Dash to Dock's `launcherAPI.js`; no quicklists).
 An app's windows share one icon: they are matched to its desktop file by name, `StartupWMClass` or the Flatpak or Snap they come from (`AppProvider::window_app`, `WindowSandboxes`, control 0.102), and windows no desktop file claims share one by app id, where GNOME gives each its own.
 Multi-monitor and preferred-monitor docks and the pressure barrier are proven on vkms (`scripts/tuna-dock-monitors-proof`);
 `scripts/tuna-dock-hardware-check` repeats them on a laptop with an external monitor.
 `disable-overview-on-startup` starts the session on the desktop while the dock is on (`crates/compositor/src/dock_startup.rs`).
 Not yet: unmounted volumes, Super+D dock focus outside the overview;
-the Extensions app (`tuna-extensions`, #1573) turns the dock on and edits its main keys under Built-in Features, writing the same keys (`crates/shell-gtk/src/extension_settings.rs`, gtk-shell step "Prove the Extensions window's settings rows write their keys")
+the Extensions app (`tuna-extensions`, #1573) turns the dock on and edits its main keys under Built-in Features, writing the same keys (`crates/extensions-app/src/extension_settings.rs`, gtk-shell step "Prove the Extensions window's settings rows write their keys")

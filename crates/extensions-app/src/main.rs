@@ -21,8 +21,8 @@
 //! the window on the page that holds one (`extensions_search.rs`, #1923).
 //! `tuna-extensions --extension <id>` opens on a page directly.
 
+mod dev;
 mod extension_settings;
-mod extensions_app_dev;
 mod extensions_search;
 
 use std::cell::RefCell;
@@ -82,7 +82,7 @@ const SEARCH_ICON: &str = APP_ID;
 fn main() -> glib::ExitCode {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|command| command == "dev") {
-        return extensions_app_dev::run(args);
+        return dev::run(args);
     }
     let app = adw::Application::builder()
         .application_id(APP_ID)

@@ -97,6 +97,7 @@ runa/touch target/debug runa/target/debug/runa-tuna       # a finger on the app 
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer with only the software driver, and one without Vulkan
 runa/monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says       # unplugs monitors, under sway
+runa/previews target/debug runa/target/debug/runa-tuna    # an app's windows beside its icon in the dock
 runa/docks runa/target/debug/runa-tuna runa/target/debug/examples/lock-says          # a dock on every monitor or a chosen one, under sway
 runa/lock-monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says  # locks several
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU

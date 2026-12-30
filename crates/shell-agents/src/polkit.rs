@@ -60,6 +60,8 @@ pub struct View {
     pub message: String,
     /// Who is to authenticate.
     pub user: String,
+    /// The login name of that account.
+    pub login: String,
     /// That is the administrator account, root.
     pub root: bool,
 }
@@ -226,6 +228,7 @@ impl Agent {
                 } else {
                     request.display.clone()
                 },
+                login: request.login.clone(),
                 root: request.uid == 0,
             },
             None => return,

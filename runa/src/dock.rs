@@ -1,7 +1,7 @@
 //! The dash as a dock outside of the overview, with Dash to Dock's settings (docs/dock-and-blur.md).
 //! This half runs on the session thread: it reads the settings, and says when the dock is there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use adw::shell::{DashLook, Mark};
@@ -10,6 +10,7 @@ use rune::{DisplayTarget, ScreenEdge};
 use tuna_shell_control::OutputInfo;
 use tuna_shell_control::gsettings::settings;
 
+use crate::app_menu::Anchor;
 use crate::core::has;
 use crate::dock_outputs::dock_outputs;
 use crate::session::Same;
@@ -337,6 +338,8 @@ pub enum Do {
         shift: bool,
         /// Not in the middle, nor with a key held.
         plain: bool,
+        /// Its icon.
+        at: Anchor,
     },
     /// Over an app, or elsewhere on the dock.
     Scroll {
@@ -356,6 +359,18 @@ pub enum Plan {
     Minimize(Vec<u64>),
     Close(Vec<u64>),
     Overview,
+    /// Shows the app's windows beside its icon.
+    Previews,
+}
+
+/// How an icon was pressed, for the actions that care.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Press {
+    /// Not in the middle, nor with a key held.
+    pub plain: bool,
+    pub overview: bool,
+    /// The app's window that asks for attention.
+    pub urgent: Option<u64>,
 }
 
 /// The window after the focused one, or before it, in the order they were opened in.
@@ -371,25 +386,29 @@ pub fn cycle(windows: &[u64], focused: Option<u64>, backward: bool) -> Option<u6
     }
 }
 
-/// `windows` are those of the app, the last used one first. The actions with previews open the
-/// overview, as those with the app spread do.
-pub fn plan(action: Action, windows: &[u64], focused: Option<u64>, plain: bool) -> Plan {
+/// `windows` are those of the app, the last used one first. The app spread is the overview.
+pub fn plan(action: Action, windows: &[u64], focused: Option<u64>, press: Press) -> Plan {
     use Action as A;
     let Some(&last) = windows.first() else {
         return Plan::Default;
     };
     let single = windows.len() == 1;
-    let many = !single || !plain;
+    let many = !single || !press.plain;
     let recent = Plan::Activate(last);
     let minimize = || Plan::Minimize(windows.to_vec());
     match action {
         A::Skip => Plan::Default,
         A::Launch => Plan::Launch,
         A::Quit => Plan::Close(windows.to_vec()),
-        A::Previews | A::MinimizeOrPreviews if many => Plan::Overview,
-        A::Previews => recent,
+        A::Previews if press.overview => recent,
+        A::Previews => match press.urgent {
+            Some(urgent) => Plan::Activate(urgent),
+            None if many => Plan::Previews,
+            None => recent,
+        },
+        A::MinimizeOrPreviews if many => Plan::Previews,
         _ if !focused.is_some_and(|f| windows.contains(&f)) => recent,
-        A::FocusOrPreviews | A::FocusMinimizeOrPreviews if many => Plan::Overview,
+        A::FocusOrPreviews | A::FocusMinimizeOrPreviews if many => Plan::Previews,
         A::FocusOrPreviews => recent,
         A::Minimize | A::MinimizeOrPreviews | A::FocusMinimizeOrPreviews => minimize(),
         A::CycleWindows => cycle(windows, focused, false).map_or(Plan::Default, Plan::Activate),
@@ -459,6 +478,8 @@ pub struct Dock {
     /// Windows the dock has minimized. They stay the active ones for the compositor until there is
     /// another.
     minimized: Vec<u64>,
+    /// Those that ask for attention.
+    urgent: BTreeSet<u64>,
     /// What the compositor knows of the pressure: for which connection, and how much.
     told: Option<(u64, u32)>,
 }
@@ -615,6 +636,24 @@ impl Dock {
         if on {
             self.minimized.extend_from_slice(windows);
         }
+    }
+
+    /// A window asks for attention, or no longer.
+    pub fn attention(&mut self, window: u64, asks: bool) {
+        match asks {
+            true => self.urgent.insert(window),
+            false => self.urgent.remove(&window),
+        };
+    }
+
+    /// The first of these that asks for attention.
+    pub fn urgent(&self, windows: &[u64]) -> Option<u64> {
+        windows.iter().copied().find(|w| self.urgent.contains(w))
+    }
+
+    /// There still is a dock on this monitor, which is as it was.
+    pub fn has(&self, on: &Spot) -> bool {
+        self.prefs.is_some() && self.docks.iter().any(|d| d.on == *on)
     }
 
     pub fn focused(&self, reported: Option<u64>) -> Option<u64> {
@@ -1009,7 +1048,7 @@ mod tests {
 
     #[test]
     fn presses_do_what_dash_to_dock_does() {
-        let on = |action, windows: &[u64], focused| plan(action, windows, focused, true);
+        let on = |action, windows: &[u64], focused| plan(action, windows, focused, PLAIN);
         assert_eq!(on(Action::CycleWindows, &[], None), Plan::Default);
         assert_eq!(
             on(Action::CycleWindows, &[7, 3], Some(9)),
@@ -1040,6 +1079,68 @@ mod tests {
         assert_eq!((d.focused(Some(7)), d.focused(Some(3))), (None, Some(3)));
         d.minimized(&[7, 3], false);
         assert_eq!(d.focused(Some(7)), Some(7));
+    }
+
+    const PLAIN: Press = Press {
+        plain: true,
+        overview: false,
+        urgent: None,
+    };
+
+    #[test]
+    fn actions_with_previews_show_the_windows() {
+        let held = Press {
+            plain: false,
+            ..PLAIN
+        };
+        let over = Press {
+            overview: true,
+            ..PLAIN
+        };
+        let urgent = Press {
+            urgent: Some(3),
+            ..PLAIN
+        };
+        let (one, two): (&[u64], &[u64]) = (&[7], &[7, 3]);
+        let raise = Plan::Activate(7);
+        let minimize = Plan::Minimize(vec![7]);
+        use Action as A;
+        for (action, windows, focused, press, want) in [
+            (A::Previews, one, None, PLAIN, &raise),
+            (A::Previews, one, Some(7), PLAIN, &raise),
+            (A::Previews, one, Some(7), held, &Plan::Previews),
+            (A::Previews, two, None, PLAIN, &Plan::Previews),
+            (A::Previews, two, Some(7), PLAIN, &Plan::Previews),
+            (A::Previews, two, None, urgent, &Plan::Activate(3)),
+            (A::Previews, two, Some(7), over, &raise),
+            (A::MinimizeOrPreviews, one, Some(7), PLAIN, &minimize),
+            (A::MinimizeOrPreviews, one, None, PLAIN, &raise),
+            (A::MinimizeOrPreviews, one, Some(7), held, &Plan::Previews),
+            (A::MinimizeOrPreviews, two, None, PLAIN, &Plan::Previews),
+            (A::FocusOrPreviews, two, None, PLAIN, &raise),
+            (A::FocusOrPreviews, two, None, held, &raise),
+            (A::FocusOrPreviews, two, Some(3), PLAIN, &Plan::Previews),
+            (A::FocusOrPreviews, one, Some(7), PLAIN, &raise),
+            (A::FocusOrPreviews, one, Some(7), held, &Plan::Previews),
+            (A::FocusMinimizeOrPreviews, two, None, PLAIN, &raise),
+            (
+                A::FocusMinimizeOrPreviews,
+                two,
+                Some(3),
+                PLAIN,
+                &Plan::Previews,
+            ),
+            (A::FocusMinimizeOrPreviews, one, Some(7), PLAIN, &minimize),
+            (A::Previews, &[], None, PLAIN, &Plan::Default),
+        ] {
+            let plan = plan(action, windows, focused, press);
+            assert_eq!(plan, *want, "{action:?} {windows:?} {focused:?} {press:?}");
+        }
+        let mut d = dock(|_| {});
+        d.attention(3, true);
+        assert_eq!((d.urgent(two), d.urgent(one)), (Some(3), None));
+        d.attention(3, false);
+        assert_eq!(d.urgent(two), None);
     }
 
     #[test]
