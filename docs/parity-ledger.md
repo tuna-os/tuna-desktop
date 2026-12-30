@@ -66,7 +66,7 @@ References, one per line, checked by `scripts/tuna-ledger` in CI
   screen magnifier, on-screen keyboard and lock-auth proofs, the Orca speech
   proofs, the DRM smoke test, the output hotplug stress gates (`H-*`), the
   remote desktop reference (`R-*`), and the marlin-vm installed-image lanes
-  (`V-*`).
+  (`V-*`; `V-RUNA-*` are Runa's, from `runa/vm/drive`).
   `journey:` and `proof:` share one pool, so either prefix resolves any such
   ID. The `--assertions` list in the `parity-ledger` job of
   `.github/workflows/ci.yml` is authoritative. The
