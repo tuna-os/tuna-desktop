@@ -37,7 +37,8 @@ workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
 processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
              "tuna-identityd", "tuna-mcp", "tuna-crash-agent", "tuna-portal-accounts",
-             "tuna-clouddrive", "tuna-assist-app", "tuna-extensions-app"]
+             "tuna-clouddrive", "tuna-assist-app", "tuna-transfer-app",
+             "tuna-extensions-app"]
 
 # --- Domain records --------------------------------------------------------
 
@@ -118,6 +119,22 @@ reason = """The host's app for attended help (#1825, ADR 0028 step 5a) is a GTK/
 of org.tunaos.Assist1 and nothing else: it links no other workspace crate, so it cannot reach the
 pairing, the session or the screen except through the service. It decodes the helper's video with
 GStreamer (ADR 0028 step 6b)."""
+
+[[rule]]
+name = "transfer-list"
+crates = ["tuna-transfer-list"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The transfer list's format and checks (#3569, ADR 0036) take bytes from an unknown author and
+give checked values: they open no file, reach no service and change nothing, so the crate links no
+toolkit, IPC or other workspace crate."""
+
+[[rule]]
+name = "transfer-app"
+crates = ["tuna-transfer-app"]
+forbid = ["@workspace", "@compositor-stack", "@dbus", "@wire", "@media", "@kms"]
+allow = ["tuna-transfer-list"]
+reason = """The app that saves and applies a transfer list (#3569, ADR 0036) is a GTK/libadwaita client
+of GSettings and the flatpak command, and takes every value from tuna-transfer-list, which checks it."""
 
 [[rule]]
 name = "extensions-window"
@@ -349,6 +366,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
           "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-agent-screen", "tuna-crash-agent",
           "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-assisted", "tuna-assist-app",
+          "tuna-transfer-list", "tuna-transfer-app",
           "tuna-extensions-app",
           "tuna-ipp",
           "tuna-read-aloud",

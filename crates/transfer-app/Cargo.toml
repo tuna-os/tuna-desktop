@@ -1,0 +1,18 @@
+[package]
+name = "tuna-transfer-app"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Saves a transfer list on an old computer, and shows and applies one on a new one (ADR 0036, #3569)"
+
+[dependencies]
+gio.workspace = true
+glib.workspace = true
+# v4_10: gtk4::FileDialog.
+gtk4 = { workspace = true, features = ["v4_10"] }
+# v1_4: NavigationView and ToolbarView.
+libadwaita = { workspace = true, features = ["v1_4"] }
+serde_json.workspace = true
+# A private file beside the target that then takes its place.
+tempfile = "3"
+tuna-transfer-list = { path = "../transfer-list" }

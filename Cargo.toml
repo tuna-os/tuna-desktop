@@ -35,6 +35,8 @@ members = [
     "crates/magnifier",
     "crates/mcp",
     "crates/wallpaper-svg",
+    "crates/transfer-app",
+    "crates/transfer-list",
     "crates/x11-frames",
 ]
 
