@@ -173,7 +173,7 @@ start. They have no effect on an installed session.
 | Variable | Effect | Source |
 |---|---|---|
 | `TUNA_REQUIRE_PAM_WRAPPER` | Turns the PAM tests' "pam_wrapper not installed" skip into a failure. CI sets it; see [running tests locally](testing/ci-lanes.md#before-opening-a-pr). | `crates/compositor/tests/pam_unlock.rs:25-31`, `crates/compositor/tests/pam_helper.rs:542-548` |
-| `TUNA_REQUIRE_SANDBOX` | Fails the agent screen sandbox tests where bubblewrap makes no sandbox, instead of skipping them. CI sets it. | `crates/agent-screen/tests/isolation.rs` |
+| `TUNA_REQUIRE_SANDBOX` | Fails the agent screen sandbox tests where bubblewrap makes no sandbox, instead of skipping them. `scripts/tuna-agent-screen-proof` sets it. | `crates/agent-screen/tests/isolation.rs` |
 | `TUNA_REQUIRE_LOCKDOWN_SCHEMA` | Fails the lockdown test when GNOME's lockdown schema is missing instead of skipping. | `crates/shell-gtk/tests/lockdown.rs:34-38` |
 | `TUNA_REQUIRE_AUTH_OWNER_RUNTIME` | Fails the auth-owner runtime test when there is no `DISPLAY`. | `crates/compositor/tests/auth_owner_runtime.rs:387-392` |
 | `TUNA_REQUIRE_NATIVE_PRIVACY` | Runs the PipeWire privacy tests instead of skipping them. | `crates/shell-gtk/src/privacy.rs:1845` |

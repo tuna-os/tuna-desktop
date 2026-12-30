@@ -1860,35 +1860,12 @@ jobs:
           name: accounts-portal
           path: ${{ runner.temp }}/accounts-portal/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
-      # What a program on an agent screen reaches, tried from inside its
-      # sandbox (P-EX-AGENT, ADR 0035). Uses the Accounts portal
-      # proof's bubblewrap and, where only it may make user namespaces, its
-      # AppArmor profile.
       - name: Agent screen sandbox from the inside
         if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
         timeout-minutes: 10
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-          TUNA_REQUIRE_SANDBOX: 1
-        run: |
-          mkdir -p "$RUNNER_TEMP/agent-screen"
-          if ! bwrap --unshare-user --ro-bind / / true; then
-            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="aa-exec -p flatpak --"
-          fi
-          if cargo test --locked -p tuna-agent-screen --test isolation > "$RUNNER_TEMP/agent-screen/test.log" 2>&1 \
-            && grep -q '^test result: ok. 9 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/agent-screen/test.log"; then
-            cat "$RUNNER_TEMP/agent-screen/test.log"
-            {
-              echo 'G-AGENT-SCREEN-OFF pass The launcher runs nothing unless it is turned on, and nothing when the sandbox cannot be made or a file its caller left open would reach it'
-              echo 'G-AGENT-SCREEN-FILES pass From inside, the files of the user, the environment and other processes are not there, the system is read-only, and only the picked folder is shared'
-              echo 'G-AGENT-SCREEN-BUSES pass From inside, a bus socket and an abstract socket of the user are not reached, the kernel keyring is refused, and the display of the screen is reached'
-              echo 'G-AGENT-SCREEN-NETWORK pass From inside, a service on loopback, an outside address and vsock are not reached'
-              echo 'G-AGENT-SCREEN-HOME pass Each screen has its own home, deleted with everything still running when it closes or is stopped, and by the next screen when the launcher was killed'
-            } > "$RUNNER_TEMP/agent-screen/assertions.txt"
-          else
-            cat "$RUNNER_TEMP/agent-screen/test.log"
-            exit 1
-          fi
+        run: scripts/tuna-agent-screen-proof --artifacts "$RUNNER_TEMP/agent-screen"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

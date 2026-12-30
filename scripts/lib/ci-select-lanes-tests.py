@@ -1340,7 +1340,8 @@ class Selection(unittest.TestCase):
 
     def test_the_agent_screen_sandbox_runs_in_desktop_proofs(self):
         # ADR 0035: G-AGENT-SCREEN-* try the sandbox from inside.
-        for path in ("crates/agent-screen/src/lib.rs", "crates/agent-screen/tests/isolation.rs"):
+        for path in ("crates/agent-screen/src/lib.rs", "crates/agent-screen/tests/isolation.rs",
+                     "scripts/tuna-agent-screen-proof"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn("desktop-proofs", pr(path, run=run))
@@ -2705,9 +2706,8 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
 
     def test_the_agent_screen_sandbox_reaches_the_ledger(self):
         job = self.jobs["desktop-proofs"]
-        step = next(s for s in job["steps"] if "-p tuna-agent-screen" in str(s.get("run", "")))
-        # Without it, a runner that makes no sandbox would skip the tests.
-        self.assertEqual(step["env"]["TUNA_REQUIRE_SANDBOX"], 1)
+        step = next(s for s in job["steps"] if "tuna-agent-screen-proof" in str(s.get("run", "")))
+        self.assertIn("accounts-deps", step["if"])  # which installs bubblewrap
         self.assertIn("agent-screen", m._upload_names(job))
         ledger = self.jobs["parity-ledger"]["steps"]
         self.assertIn("agent-screen", [s.get("with", {}).get("name") for s in ledger])

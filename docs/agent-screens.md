@@ -68,7 +68,7 @@ would inherit it. The message names the file.
 
 ## Tests
 
-`cargo test -p tuna-agent-screen`. `tests/isolation.rs` makes each attempt both inside
+`cargo test -p tuna-agent-screen`. `crates/agent-screen/tests/isolation.rs` makes each attempt both inside
 and outside the sandbox. It skips where bubblewrap makes no sandbox, unless
-`TUNA_REQUIRE_SANDBOX=1`, as the `desktop-proofs` job sets (gates `G-AGENT-SCREEN-*`, ledger
-row P-EX-AGENT).
+`TUNA_REQUIRE_SANDBOX=1`. `just proof agent-screen-proof` requires it, as the `desktop-proofs`
+job does (gates `G-AGENT-SCREEN-*`, ledger row P-EX-AGENT).
