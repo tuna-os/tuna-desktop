@@ -75,7 +75,6 @@ mod shared {
     pub mod printers;
     pub mod privacy;
     pub mod privacy_enforcer;
-    pub mod privacy_portal;
     pub mod providers;
     pub mod quick_layout;
     pub mod remote_access_rules;
@@ -137,7 +136,7 @@ use shared::{
     introspect_forward, kbd_backlight, keybindings, launcher_entries, layout_mode, layout_tour,
     live_settings, location, lock_curtain_rules, logic, magnifier_sync, malcontent,
     malcontent_usage, monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram,
-    pad_osd_dbus, printers, privacy, privacy_enforcer, privacy_portal, providers, quick_layout,
+    pad_osd_dbus, printers, privacy, privacy_enforcer, providers, quick_layout,
     remote_access_rules, removable_media, rfkill, run_completion, screencast_recorder,
     screencast_sources, screensaver, screenshot_request, screenshot_rules, screenshot_screens,
     screenshot_selection, share_service, shell_callers, shell_dbus, shortcut_consent,
@@ -330,6 +329,7 @@ mod picking;
 mod pictures;
 mod pie;
 mod popups;
+mod portal_lockdown;
 mod power;
 mod practice;
 mod programs;

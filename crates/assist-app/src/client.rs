@@ -18,7 +18,8 @@ use zbus::{Connection, MatchRule, MessageStream};
 use zeroize::Zeroizing;
 
 use crate::decoder::{Decoder, Picture};
-use crate::model::{Call, Host, Model, Press, Reply, Screen, Signal};
+use crate::input::{self, Input};
+use crate::model::{Call, Control, Host, Model, Press, Reply, Screen, Signal};
 
 const NAME: &str = "org.tunaos.Assist1";
 const PATH: &str = "/org/tunaos/Assist1";
@@ -41,6 +42,8 @@ struct Client {
     service: Option<OwnedUniqueName>,
     /// The decoder of the helper's session, and where its pictures come from.
     viewer: Option<(Decoder, Receiver<Picture>)>,
+    /// Where the window's input goes while the helper has control.
+    input: Input,
 }
 
 impl Client {
@@ -57,6 +60,8 @@ impl Client {
             Call::StopBrowsing => "StopBrowsing",
             Call::ListHosts => "ListHosts",
             Call::OpenFrames => "OpenFrames",
+            Call::RequestControl => "RequestControl",
+            Call::OpenInput => "OpenInput",
             Call::Pair { .. } => "Pair",
         };
         if matches!(call, Call::StartInvitation | Call::StartBrowsing) {
@@ -116,6 +121,18 @@ impl Client {
                         }
                         Call::OpenFrames => match body.deserialize::<zbus::OwnedFd>() {
                             Ok(frames) => Reply::Frames(frames.into()),
+                            Err(_) => Reply::Error(String::new()),
+                        },
+                        // It is written from the thread that draws, which must
+                        // never wait for the reader.
+                        Call::OpenInput => match body.deserialize::<zbus::OwnedFd>() {
+                            Ok(pipe) => {
+                                let pipe = pipe.into();
+                                match input::nonblocking(&pipe) {
+                                    Ok(()) => Reply::Input(pipe),
+                                    Err(_) => Reply::Error(String::new()),
+                                }
+                            }
                             Err(_) => Reply::Error(String::new()),
                         },
                         Call::Pair { .. } => match body.deserialize::<(String, String)>() {
@@ -191,7 +208,7 @@ impl Client {
     /// Starts the decoder when the helper's session begins, and drops it,
     /// clearing the picture, as soon as the screen is anything else.
     fn follow(&mut self, paint: &mut impl FnMut(Option<Picture>)) -> Option<Call> {
-        if !matches!(self.model.screen(), Screen::Viewing(_)) {
+        if !matches!(self.model.screen(), Screen::Viewing(..)) {
             if self.viewer.take().is_some() {
                 paint(None);
             }
@@ -211,6 +228,16 @@ impl Client {
                 eprintln!("tuna-assist-app: {error}");
                 self.model.viewer_ended(true)
             }
+        }
+    }
+
+    /// Gives the input its pipe when control is on, and closes it, releasing
+    /// what is held, as soon as control is anything else.
+    fn steer(&mut self) {
+        if !matches!(self.model.screen(), Screen::Viewing(_, Control::On)) {
+            self.input.close();
+        } else if let Some(pipe) = self.model.take_input() {
+            self.input.open(pipe);
         }
     }
 
@@ -235,14 +262,18 @@ impl Client {
 /// has no button. Dropping the connection ends the invitation or session.
 ///
 /// `paint` gets each picture of the helper's session, and `None` when there is
-/// no session to show any more.
+/// no session to show any more. `input` has a pipe while the helper has
+/// control.
 pub async fn run(
     connect: impl Future<Output = zbus::Result<Connection>>,
     presses: Receiver<Press>,
+    input: Input,
     mut show: impl FnMut(&Screen),
     mut paint: impl FnMut(Option<Picture>),
 ) {
-    if let Err(error) = converse(connect, presses, &mut show, &mut paint).await {
+    let result = converse(connect, presses, input.clone(), &mut show, &mut paint).await;
+    input.close();
+    if let Err(error) = result {
         eprintln!("tuna-assist-app: {error}");
         paint(None);
         show(&Screen::Closed);
@@ -252,6 +283,7 @@ pub async fn run(
 async fn converse(
     connect: impl Future<Output = zbus::Result<Connection>>,
     presses: Receiver<Press>,
+    input: Input,
     show: &mut impl FnMut(&Screen),
     paint: &mut impl FnMut(Option<Picture>),
 ) -> zbus::Result<()> {
@@ -275,7 +307,10 @@ async fn converse(
         )
         .await?;
 
-    let mut client = Client::default();
+    let mut client = Client {
+        input,
+        ..Client::default()
+    };
     let mut shown = Screen::Start;
     show(&shown);
     loop {
@@ -300,6 +335,7 @@ async fn converse(
             }
             Next::Picture(Some(picture)) => {
                 paint(Some(picture));
+                client.model.pictured();
                 None
             }
             Next::Picture(None) => client.decoded(paint),
@@ -309,12 +345,16 @@ async fn converse(
                 return Err(zbus::Error::Failure("the bus connection closed".into()))
             }
         };
+        // Before the call: what is held is released while the service still
+        // reads.
+        client.steer();
         if let Some(call) = call {
             client.call(&connection, call).await;
         }
         if let Some(call) = client.follow(paint) {
             client.call(&connection, call).await;
         }
+        client.steer();
         if *client.model.screen() != shown {
             shown = client.model.screen().clone();
             show(&shown);

@@ -262,7 +262,9 @@ def build(loop):
         buttons = Gtk.EventControllerLegacy()
         buttons.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 
-        def button(_controller, event):
+        def button(controller, _event):
+            # PyGObject hands the handler None: a GdkEvent is no GObject.
+            event = controller.get_current_event()
             kind = event.get_event_type()
             if kind in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE):
                 what = "press" if kind == Gdk.EventType.BUTTON_PRESS else "release"

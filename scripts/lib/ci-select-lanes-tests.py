@@ -1348,8 +1348,8 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(proof), ["desktop-proofs"])
 
     def test_scripts_that_hold_an_attended_help_step_run_its_lane(self):
-        for name in ("control-service", "control-wire", "host-logic", "lan", "service-session", "session",
-                     "viewer-logic"):
+        for name in ("control-service", "control-viewer-logic", "control-wire", "host-logic", "lan",
+                     "service-session", "session", "viewer-logic"):
             with self.subTest(name=name):
                 self.assertEqual(pr(f"scripts/tuna-assist-{name}-proof"), ["desktop-proofs"])
 
