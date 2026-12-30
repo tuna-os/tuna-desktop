@@ -1,9 +1,11 @@
 //! The window: one column that is rebuilt for each [`Screen`].
 //!
-//! On every screen the button that has the focus, and that Enter activates, is
-//! the one that allows nothing. Escape on the consent prompt refuses, and
-//! closing the window only closes it, which ends what the service holds.
-//! View only cannot be pressed until the prompt has been drawn for
+//! A button that has the focus, and that Enter activates, is one that allows
+//! nothing. Once the helper has had control, no redraw of that session, or of
+//! the screen that ends it, gives any button the focus or Enter: what is typed
+//! for the other computer must not press one. Escape on the consent prompt
+//! refuses, and closing the window only closes it, which ends what the service
+//! holds. View only cannot be pressed until the prompt has been drawn for
 //! [`ALLOW_DELAY`]. The second prompt, for control, keeps all of this, and
 //! while control is on a line says so, above the button that stops it.
 //!
@@ -301,6 +303,8 @@ pub struct View {
     input: Input,
     /// Whether the helper has control.
     on: Rc<Cell<bool>>,
+    /// Whether this helper session has had control.
+    controlled_once: Rc<Cell<bool>>,
     /// The helper's "Stop control", where the focus goes from the picture.
     stop: Rc<RefCell<Option<gtk4::Button>>>,
     /// Writes motion and scroll while control is on.
@@ -350,6 +354,7 @@ impl View {
             shown: Rc::default(),
             input: Input::default(),
             on: Rc::default(),
+            controlled_once: Rc::default(),
             stop: Rc::default(),
             ticker: Rc::default(),
         };
@@ -602,7 +607,8 @@ impl View {
         }
     }
 
-    /// Draws `screen`, and gives the focus and Enter to its safe button.
+    /// Draws `screen`, and gives the focus and Enter to its safe button, unless
+    /// the helper has had control and no longer has it.
     pub fn show(&self, screen: &Screen) {
         if let Screen::Browsing { hosts, note } = screen {
             // The list changes under the person's hands: only it is redrawn.
@@ -618,7 +624,25 @@ impl View {
         let on = matches!(screen, Screen::Viewing(_, Control::On));
         self.on.set(on);
         self.tick(on);
-        self.picture.set_focusable(on);
+        match screen {
+            _ if on => self.controlled_once.set(true),
+            Screen::Start | Screen::Inviting | Screen::Searching => self.controlled_once.set(false),
+            _ => {}
+        }
+        // What the helper types may still be meant for the other computer.
+        let guarded = !on
+            && self.controlled_once.get()
+            && matches!(
+                screen,
+                Screen::Viewing(..)
+                    | Screen::Leaving(_)
+                    | Screen::Over(_)
+                    | Screen::Closed
+                    | Screen::Ending
+            );
+        let viewing = matches!(screen, Screen::Viewing(..));
+        let keep = guarded && viewing && self.picture.is_focus();
+        self.picture.set_focusable(on || (guarded && viewing));
         *self.stop.borrow_mut() = None;
         if matches!(screen, Screen::Viewing(..)) {
             describe(&self.picture, on);
@@ -626,6 +650,10 @@ impl View {
             self.paint(None);
         }
         self.window.set_default_widget(None::<&gtk4::Widget>);
+        if guarded {
+            // GTK would later move the focus from a removed widget to a button.
+            gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk4::Widget>);
+        }
         while let Some(child) = self.column.first_child() {
             self.column.remove(&child);
         }
@@ -735,7 +763,12 @@ impl View {
             }
         };
         *self.shown.borrow_mut() = Some(screen.clone());
-        if let Some(button) = safe {
+        if keep {
+            self.picture.grab_focus();
+        } else if guarded {
+            // Or GTK may leave it on, or move it to, a button.
+            gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk4::Widget>);
+        } else if let Some(button) = safe {
             button.set_receives_default(true);
             self.window.set_default_widget(Some(&button));
             button.grab_focus();

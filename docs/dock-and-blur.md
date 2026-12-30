@@ -356,7 +356,9 @@ and grain belong to the live blur. The blur is live, never missing, while:
 
 - there is no picture, or it is still being decoded or blurred: after a new
   wallpaper, a new `sigma` or `brightness`, and each step of an animated one;
-- the overview is open, whose backdrop is not the desktop's wallpaper;
+- the overview is open, whose backdrop is not the desktop's wallpaper (the bar
+  has no blur there; it keeps its copy for the frame or two until the shell has
+  taken its blur away);
 - the part's brightness is above 1;
 - the part's pipeline has a colour, noise, luminosity or refraction effect,
   which only the live blur's shader draws;

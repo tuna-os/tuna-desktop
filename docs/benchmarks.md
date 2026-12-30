@@ -106,7 +106,8 @@ executable among the session user's processes:
 - **GNOME:** `gnome-shell`, its `Xwayland`, `mutter-x11-frames`,
   `gnome-shell-calendar-server`, `gnome-shell-portal-helper` and the `gjs`
   `org.gnome.Shell.*` services (Notifications, ScreenSaver).
-- **Tuna:** every `tuna-*` process (`tuna-compositor`, `tuna-shell-gtk`,
+- **Tuna:** its shell (`runa-tuna`, or `tuna-shell-gtk` where Runa can't
+  draw) and every other `tuna-*` process (`tuna-compositor`,
   `tuna-ibus-bridge`, `tuna-x11-frames`,
   `tuna-wallpaper-svg`) except `tuna-session` and `tuna-greeter`, and its
   `Xwayland`.
@@ -115,6 +116,14 @@ The session managers (`gnome-session*`, `tuna-session`) and ibus are kept in
 groups of their own (`session_manager`, `ibus` in `summary.json`), so the
 desktop groups compare the same roles. `processes.json` lists every process
 of the session at the end of each phase, for audit.
+
+A Tuna run in which a phase had no shell fails, as its figures would leave out
+the shell's cost. Which shell ran is `meta.tuna_shell` in `summary.json`, a
+column of *Workload checks*, and `tuna_shell=` in the parity check's `SUMMARY`
+line. A run also fails if a first-run assistant (`gnome-initial-setup` or
+`tuna-setup`) is open once the session has settled: its window would be in the
+overview of one desktop only. **All the runs recorded under [Results](#results) measured the GTK
+shell**: Runa became the default on 2026-12-30, after the last of them.
 
 ## VM A/B
 
@@ -131,7 +140,7 @@ guest booted from that image's own kernel, so both images install the same
 way whatever the host kernel is (`INSTALL_VIA=podman` installs on the host
 instead). It then, offline, adds the `bench` user,
 GDM automatic login for it, sshd with a generated root key and
-`gnome-initial-setup-done`, after
+`gnome-initial-setup-done`, with the assistant's user service masked, after
 [Ohio's desktop-proof preparation](https://github.com/tuna-os/ohio/blob/testing/scripts/desktop-proof-prepare.sh).
 Every run boots a fresh copy-on-write overlay of that disk twice in the same
 QEMU configuration:
@@ -303,7 +312,10 @@ Read the numbers with these in mind:
   `measured/extensions.txt`); Ohio ships Tuna's own ports instead. Both GNOME
   rows are reported.
 - **Initial setup and first boot.** Both images get the same user, the same
-  `gnome-initial-setup-done` and the same warm-up boot; each desktop's own
+  `gnome-initial-setup-done`, the same mask of its service and the same
+  warm-up boot. Until 2026-12-30 the service was not masked, and Ohio's images
+  start it again for pages that have stamps of their own (AI Assistant, Online
+  Accounts), so Ohio's runs just before that very likely had its window open. Each desktop's own
   first-login work (for example GNOME's welcome tour or Tuna's) can still
   differ. The journal of every measured boot is kept.
 - **Image versions.** `:stable` of each image is pulled at run time; the

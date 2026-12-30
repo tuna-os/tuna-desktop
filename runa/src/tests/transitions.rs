@@ -495,40 +495,74 @@ fn a_name_fades_in_and_out_as_in_the_gnome_51_capture() {
     }
 }
 
-/// Runa's room for a dragged app differs from GNOME's: Rune's own layout motion moves the items
-/// beside it, later than GNOME's placeholder grows and shrinks, and by an item's 80 px for GNOME's
-/// 64. This holds it to that side of GNOME's, so that the ledger hears when it changes.
+/// How far apart Calculator and Text Editor are, which is around the first room.
+fn gap(dash: &Surface<Dash>) -> f64 {
+    let left = |key| f64::from(part(&dash.runtime, key).expect(key).rect[0]);
+    left("place-of-editor") - left("place-of-calc")
+}
+
+/// An app is dragged there, or away.
+fn aim(dash: &mut Surface<Dash>, over: Option<Target>) {
+    dash.runtime.update(|d: &mut Dash, tx| d.aim(over, tx));
+    dash.runtime.frame(0.0);
+}
+
 #[test]
-fn the_dash_opens_and_closes_a_dragged_apps_room_later_than_gnome() {
+fn the_dash_opens_and_closes_a_dragged_apps_room_as_in_the_gnome_51_capture() {
     // GNOME's placeholder's scale from `the_placeholder_matches_the_gnome_51_capture` in
-    // crates/shell-gtk/src/dash_motion.rs: GNOME 51.2, run 51915584814.
+    // crates/shell-gtk/src/dash_motion.rs: GNOME 51.2, run 51915584814. Its room is 64 px wide
+    // at rest, for icons of 64 px.
     let times = [0.05, 0.1, 0.125, 0.15, 0.2];
     let shown = [0.4375, 0.75, 0.8594, 0.9375, 1.0];
     let hidden = [0.5625, 0.25, 0.1406, 0.0625, 0.0];
     let mut dash = dash(pinned(&["calc", "editor"]));
     dash.settle();
-    let gap = |dash: &Surface<Dash>| {
-        let left = |key| f64::from(part(&dash.runtime, key).expect(key).rect[0]);
-        left("place-of-editor") - left("place-of-calc")
-    };
     let without = gap(&dash);
     for (over, theirs) in [(Some(Target::Dash(1)), shown), (None, hidden)] {
+        let from = if over.is_some() { 0.0 } else { 64.0 };
         let shows = over.is_some();
-        let (from, to) = if shows { (0.0, 80.0) } else { (80.0, 0.0) };
-        dash.runtime.update(|d: &mut Dash, _| d.over = over);
-        dash.runtime.frame(0.0);
+        aim(&mut dash, over);
         assert!((gap(&dash) - without - from).abs() <= 1.0, "it jumps");
         let mut at = 0.0;
         for (t, scale) in times.into_iter().zip(theirs) {
             go(&mut dash.runtime, at, t);
             at = t;
-            let ours = (gap(&dash) - without) / 80.0;
-            let behind = if shows { ours < scale } else { ours > scale };
-            assert!(behind, "shown {shows} at {t} s: {ours}, GNOME {scale}");
+            let ours = gap(&dash) - without;
+            assert!(
+                (ours - 64.0 * scale).abs() <= 1.0,
+                "shown {shows} at {t} s: {ours}, GNOME {}",
+                64.0 * scale
+            );
         }
         dash.settle();
-        assert!((gap(&dash) - without - to).abs() <= 1.0, "it stays");
+        let rest = if shows { 64.0 } else { 0.0 };
+        assert!((gap(&dash) - without - rest).abs() <= 1.0, "it stays");
     }
+}
+
+#[test]
+fn a_dragged_apps_room_moves_at_once_and_grows_again_from_where_it_is() {
+    let mut dash = dash(pinned(&["calc", "editor"]));
+    dash.settle();
+    let without = gap(&dash);
+    aim(&mut dash, Some(Target::Dash(1)));
+    go(&mut dash.runtime, 0.0, 0.05);
+    // Another slot, also while it grows: it is there whole.
+    aim(&mut dash, Some(Target::Dash(0)));
+    assert!((gap(&dash) - without).abs() <= 1.0, "{}", gap(&dash));
+    let calc = |dash: &Surface<Dash>| part(&dash.runtime, "place-of-calc").unwrap().rect[0];
+    let room = |dash: &Surface<Dash>| part(&dash.runtime, "room-0").unwrap().rect;
+    assert!((room(&dash)[2] - 64.0).abs() <= 1.0);
+    assert!((calc(&dash) - room(&dash)[0] - 64.0).abs() <= 1.0);
+    // It goes, and the drag is back before it has.
+    aim(&mut dash, None);
+    go(&mut dash.runtime, 0.0, 0.05);
+    let left = room(&dash)[2];
+    assert!((left - 36.0).abs() <= 1.0, "{left}");
+    aim(&mut dash, Some(Target::Dash(0)));
+    assert!((room(&dash)[2] - left).abs() <= 1.0, "it jumps");
+    dash.settle();
+    assert!((room(&dash)[2] - 64.0).abs() <= 1.0);
 }
 
 fn pressed(key: Key) -> KeyEvent {

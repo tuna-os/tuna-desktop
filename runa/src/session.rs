@@ -729,6 +729,8 @@ pub struct Asker {
     /// Its own labels of the two buttons, in their order.
     pub labels: [Option<String>; 2],
     pub choices: Vec<Control>,
+    /// The themed icon the portal names for the question.
+    pub icon: Option<String>,
 }
 
 /// What a question about a folder of the cloud drives has besides its text.

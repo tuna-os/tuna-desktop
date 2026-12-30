@@ -1044,8 +1044,8 @@ pub fn run() {
             }
             Tell::Dash(over) => {
                 let handle = dash.clone();
-                dash.update(move |d: &mut Dash, _| {
-                    d.over = over;
+                dash.update(move |d: &mut Dash, tx| {
+                    d.aim(over, tx);
                     handle.resize(d.size());
                 });
             }

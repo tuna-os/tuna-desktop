@@ -1,8 +1,8 @@
 # ADR 0034: The shell as the Access backend for all permissions
 
 - Status: Accepted. Ruled on 2026-12-29 by hive-lite, the delegated decision agent, on the
-  maintainer's behalf; not an independent security audit. Nothing here is implemented yet, portal
-  routing is unchanged, and [#3589](https://github.com/tuna-os/tuna-desktop/issues/3589) tracks
+  maintainer's behalf; not an independent security audit. Step 1 of the order below is
+  implemented, step 2 is not, portal routing is unchanged, and [#3589](https://github.com/tuna-os/tuna-desktop/issues/3589) tracks
   the implementation. The ruling:
   1. Option 1: Runa, and only Runa, serves `impl.portal.Access` for all permissions, in the order
      and under the contract below. The GTK shell gets no dialog and there is no exception to
@@ -38,8 +38,8 @@ What exists today:
   there are no choices and no request object.
 - The Accounts portal asks Runa when it can verify it, and else the GTK backend
   (`crates/portal-accounts/src/host.rs`, `shell.rs`).
-- The GTK shell is the default and has no such dialog. It is deprecated and gets fixes only, and
-  new shell features go to Runa
+- Runa is the default since 2026-12-26 ([ADR 0027](0027-rune-shell.md#the-switch)). The GTK shell
+  has no such dialog. It is deprecated and gets fixes only, and new shell features go to Runa
   ([ADR 0027, amendment](0027-rune-shell.md#amendment-2026-12-29-the-gtk-shell-is-deprecated)).
   It stays Runa's fallback where Runa can't draw.
 
@@ -63,8 +63,8 @@ already there.
 ## Options
 
 1. **Runa serves `Access` in `tuna.portal`.** The question matches the shell and follows Dark
-   Style, and the code that grants permissions is written once. The dialog stays light until Runa
-   is the default.
+   Style, and the code that grants permissions is written once. The dialog stays light until it is
+   routed to.
 2. **The GTK shell gets the dialog too, before the switch.** The light dialog goes sooner. It is a
    new feature in a deprecated shell, so it needs an exception to ADR 0027's amendment from the
    owner, and the security-sensitive code is written and reviewed twice.
@@ -83,7 +83,7 @@ The order is:
 1. Runa's dialog grows to the contract below and replaces the refusing object on
    `org.freedesktop.impl.portal.desktop.tuna` in Runa. It stays on `org.tuna.Shell.Access` too,
    where the Accounts portal calls it. No routing changes.
-2. When Runa becomes the default, in one change:
+2. Once Runa is the default, which it has been since 2026-12-26, in one change. It is due now:
    - `tuna.portal` advertises `Access`, and `tuna-portals.conf` says `Access=tuna;`.
    - The GTK shell, which is then the fallback, passes `AccessDialog` and `Close` on to the GTK
      backend instead of refusing, for the same two callers as below. It turns an answer of 2 into a
@@ -106,6 +106,12 @@ Runa's dialog must do all of this before it is routed to:
   `icon`, `modal` and `choices`, with the chosen values returned. `parent_window` for a modal
   question. Without labels the buttons read "Deny Access" and "Grant Access", as GTK's do: the
   camera portal passes none.
+- **Modal:** `parent_window` is accepted and not used: Runa's dialog is a shell surface above the
+  app windows, not a child of one. `modal` must be a boolean, and every question is modal whatever
+  its value. The dialog takes all keys, and the pointer on the monitor it is on. It is one surface,
+  so windows on other monitors still take the pointer.
+- **Icon:** a themed icon's name only, drawn in its symbolic form. No file path or URI is loaded.
+  An empty or unknown name shows no icon; a value that is no string is an error.
 - **Answers:** 0 only for a press of the grant button, and 1 only for a press of the deny button.
   Everything else is a **D-Bus error**, and 2 is never answered, so that no refusal is saved that
   nobody made. That includes Escape, closing the dialog, the quiet period after Escape, a lock or a
@@ -129,7 +135,7 @@ location, screenshot and wallpaper refusals are saved. No routed session may kee
 
 ## Consequences
 
-- The light dialog in #3589 stays until Runa is the default.
+- The light dialog in #3589 stays until step 2.
 - A person has 20 s to answer. After that the app is not allowed, nothing is saved, and it may ask
   again.
 - A background question that ends without Allow (Escape, lock, full queue, deadline) turns off an

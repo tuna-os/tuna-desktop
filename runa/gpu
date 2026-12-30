@@ -51,6 +51,7 @@ FRAME = re.compile(r"^\[ *([\d.,]+)\].*-> wl_surface[#@](\d+)\.(attach|commit)\(
 CALLBACK = re.compile(r"^\[ *([\d.,]+)\].*?(?:wl_surface[#@](\d+)\.(attach|commit)\("
                       r"|wl_surface[#@](\d+)\.frame\(new id wl_callback[#@](\d+)|wl_callback[#@](\d+)\.(done)\()", re.M)
 LAYER = re.compile(r'get_layer_surface\(new id \S+, wl_surface[#@](\d+), .*?"([^"]*)"')
+SYNC = re.compile(r"^\[ *([\d.,]+)\].*?(?:wl_display[#@]\d+\.sync\(new id wl_callback[#@](\d+)|wl_callback[#@](\d+)\.done\()")
 TICK = os.sysconf("SC_CLK_TCK")
 
 # tuna-agent takes its programs from one directory, and asks Mesa for software
@@ -218,6 +219,24 @@ def presses(pressed, drawn):
     return found
 
 
+def round_trips(pressed, log):
+    """The questions that the shell waits for the compositor to answer after each press of Super that opens the
+    overview: how many, and how long they take, in milliseconds."""
+    asked, waits = {}, []
+    for line in log.splitlines():
+        if said := SYNC.match(line):
+            time_, new, answered = said.groups()
+            at = float(time_.replace(",", "."))
+            if new:
+                asked[new] = at
+            elif answered in asked:
+                waits.append((asked[answered], at - asked.pop(answered)))
+    per_press = [[took for at, took in waits if press < at < press + MOTION] for press in pressed[0::2]]
+    every = [took for found in per_press for took in found]
+    return {"count": statistics.median(map(len, per_press)), "each": round(statistics.median(every), 1) if every else 0,
+            "together": round(statistics.median(map(sum, per_press)), 1)}
+
+
 def turns(log):
     """How long the compositor takes to ask for another frame after one, and the shell to hand it over."""
     asked, waiting, drawn, answers, draws = {}, {}, set(), [], []
@@ -316,7 +335,8 @@ def frames(name, compositor, shell, scale, settings="", trace=False):
             traced = slow(session_log.read_text(errors="replace")) if trace else ""
         text = log.read_text(errors="replace")
         apart = between(text)
-    return {**spread(apart), **turns(text), **presses(pressed, bar_frames(text)), "sample": sample(text),
+    return {**spread(apart), **turns(text), **presses(pressed, bar_frames(text)),
+            "round_trips": round_trips(pressed, text), "sample": sample(text),
             "slow": traced}
 
 
@@ -564,7 +584,7 @@ def table(devices, results):
     for r in results:
         if (f := r.get("frames")) and "asked_after" in f:
             lines.append(f"- {r['shell']} at {r['scale']}: {f['slots']}, asked after {f['asked_after']}, "
-                         f"there after {f['drawn_after']}")
+                         f"there after {f['drawn_after']}, waits for the compositor per opening: {f['round_trips']}")
     return "\n".join(lines) + "\n"
 
 

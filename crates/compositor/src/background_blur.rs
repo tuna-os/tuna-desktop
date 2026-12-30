@@ -1928,11 +1928,33 @@ mod tests {
             marker: Id::new(),
             commit: 0,
             still: false,
+            bar: false,
             style: None,
             rects: vec![Rectangle::from_size((10, 10).into())],
             size: (10, 10).into(),
             styled,
             tree: tree.iter().map(|&id| id.clone()).collect(),
+        }
+    }
+
+    /// The bar isn't blurred anew for the frame before the shell takes its
+    /// blur away; the dash is blurred over the overview's own backdrop.
+    #[test]
+    fn only_the_bar_keeps_its_static_blur_in_the_overview() {
+        let part = |still, bar| crate::background_effect::Blurred {
+            still,
+            bar,
+            ..blurred(&Id::new(), true, &[])
+        };
+        for (still, bar, desktop, overview) in [
+            (true, true, true, true),
+            (true, false, true, false),
+            (false, true, false, false),
+            (false, false, false, false),
+        ] {
+            let part = part(still, bar);
+            let takes = (part.takes_still(false), part.takes_still(true));
+            assert_eq!(takes, (desktop, overview), "still {still}, bar {bar}");
         }
     }
 
