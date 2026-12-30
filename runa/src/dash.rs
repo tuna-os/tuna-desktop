@@ -249,8 +249,16 @@ impl Dash {
         self.places.follow(apps, seen, tx)
     }
 
+    /// An app is dragged over it, or away.
+    pub fn aim(&mut self, over: Option<Target>, tx: &mut Tx) {
+        let old = self.room();
+        self.over = over;
+        let new = self.room();
+        self.places_room.follow(old, new, tx);
+    }
+
     /// Makes room for an app that is dragged over it.
-    fn room(&self) -> Option<usize> {
+    pub fn room(&self) -> Option<usize> {
         match self.over {
             Some(Target::Dash(slot)) => Some(slot),
             _ => None,
@@ -258,7 +266,8 @@ impl Dash {
     }
 
     pub fn layout(&self) -> Layout {
-        let room = usize::from(self.room().is_some());
+        let room = self.room().or_else(|| self.places_room.closing());
+        let room = usize::from(room.is_some());
         layout_on(&self.session, &self.on(), room + self.places.more())
     }
 
@@ -441,8 +450,15 @@ pub fn named(item: El, name: &str, at: Option<usize>) -> El {
 
 /// Gives back the room of the apps that have gone.
 pub fn poll(d: &mut Dash, _: f64, tx: &mut Tx) -> bool {
-    let done = d.places.done(tx);
-    if done && let Some(own) = &d.own {
+    let apps = d.places.done(tx);
+    let room = d.places_room.done(tx);
+    let done = apps || room;
+    // Not while something still moves, which `instant` would end.
+    let rests = !d.places.moving() && d.places_room.closing().is_none();
+    if done
+        && rests
+        && let Some(own) = &d.own
+    {
         own.resize(d.size());
         // What is in it stays where it is on the screen, so it doesn't slide in the new surface.
         tx.instant();
