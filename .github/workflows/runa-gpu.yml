@@ -2,7 +2,7 @@ name: Runa on a GPU
 # Runs Runa Tuna and the GTK shell on graphics devices (#2564). The scripts, runa/card and
 # runa/gpu, are on the proof of concept's branch and not on main.
 #
-# Every pull request with Runa in it: runa/card, on vkms, the kernel's virtual card with a display, on
+# Every merge group with Runa in it: runa/card, on vkms, the kernel's virtual card with a display, on
 # an ordinary runner. Mesa draws with the CPU, so this finds faults and says nothing about speed.
 # Then, in a session without a display, Runa with Tuna Settings, with a screen reader's eyes, on
 # a computer without Vulkan, with extensions, and its password dialogs, permissions and lock screen.
@@ -16,7 +16,7 @@ on:
   push:
     branches: [claude/upbeat-dirac-m6jn8d]
     paths: ['runa/**', '!runa/vm/**', 'crates/**', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/runa-gpu.yml']
-  # Pull requests: ci.yml calls this workflow as a job behind ci-gate when the
+  # Merge queue: ci.yml calls this workflow as a job behind ci-gate when the
   # change touches the paths scripts/ci-select-workflows lists for it.
   workflow_call:
   workflow_dispatch:

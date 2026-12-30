@@ -21,7 +21,7 @@ _loader.exec_module(m)
 
 # Called in the merge group only; no ruleset requires them
 # (docs/testing/ci-lanes.md, "Where coverage and visual-capture run").
-QUEUED = {"coverage", "visual-capture"}
+QUEUED = {"coverage", "visual-capture", "runa"}
 
 
 def load(name):
