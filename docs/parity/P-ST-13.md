@@ -8,7 +8,7 @@
 
 **Tests:**
 
-- cargo:audio_state::tests::camera_in_use_needs_a_running_stream_linked_to_a_camera
+- runa:shared::audio_state::tests::camera_in_use_needs_a_running_stream_linked_to_a_camera
 
 **Evidence:**
 

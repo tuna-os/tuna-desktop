@@ -3006,6 +3006,23 @@ class FastRequiredGate(unittest.TestCase):
                 with self.subTest(event=event, workflows=workflows, result=result):
                     self.assertEqual(passed, result == "success" or (result == "skipped" and not must))
 
+    def test_the_ledger_reads_runas_tests_wherever_it_runs(self):
+        # Its runa:<name> references resolve against what runa-tests lists.
+        ran = "contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')"
+        self.assertIn(f"|| {ran}", self.jobs["runa-tests"]["if"])
+        self.assertIn("runa-tests", self.jobs["parity-ledger"]["needs"])
+        steps = self.jobs["runa-tests"]["steps"]
+        runs = [str(step.get("run", "")) for step in steps]
+        # Listed only after they passed, and without those that did not run.
+        listing = next(index for index, run in enumerate(runs) if "--list --ignored" in run)
+        self.assertGreater(listing, runs.index("cargo test --locked"))
+        self.assertTrue(all("continue-on-error" not in step and "if" not in step for step in steps))
+        upload = next(step["with"] for step in steps if "upload-artifact" in step.get("uses", ""))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        path = next(step["with"]["path"] for step in ledger if step.get("with", {}).get("name") == upload["name"])
+        command = next(step["run"] for step in ledger if "tuna-ledger check" in str(step.get("run", "")))
+        self.assertIn(f"--runa-tests {path}/{Path(upload['path']).name} ", command)
+
     def test_runas_tests_restore_the_cache_that_runa_yml_saves(self):
         # The paths are part of a cache's identity, in their order.
         def cache(job, action):
@@ -3191,6 +3208,7 @@ class ScheduleGate(unittest.TestCase):
         # each job's own needs.
         consumers = {
             "check": {"grid-cancel-comparison", "parity-ledger"},
+            "runa-tests": {"parity-ledger"},
             "arch-package": {"package-proofs", "marlin-image", "marlin-vm", "core-apps-image", "core-apps-leg"},
             "gdm51-native-package": {"marlin-vm", "core-apps-image", "core-apps-leg"},
             "core-apps-image": {"core-apps-leg"},

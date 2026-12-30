@@ -33,7 +33,7 @@
 - proof:G-LOCK-AUTH-SMARTCARD
 - proof:G-LOCK-AUTH-SMARTCARD-REMOVED
 - proof:G-LOCK-AUTH-SMARTCARD-HINT
-- cargo:the_hint_follows_touch_mode
+- runa:the_hint_follows_touch_mode
 - proof:G-LOCK-AUTH-CHOICE-LIST
 - cargo:the_locks_channel_enables_custom_json_only_with_the_setting
 - proof:G-LOCK-AUTH-WEB-LOGIN
