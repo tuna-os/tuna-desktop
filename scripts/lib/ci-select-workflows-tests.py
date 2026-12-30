@@ -502,5 +502,35 @@ class RunaScale2(unittest.TestCase):
                     self.assertEqual(path.read_text(), "# element\tlimit\nmonth\t0\n")
 
 
+class WorkflowSize(unittest.TestCase):
+    """scripts/check-workflow-size stops a workflow file GitHub would not run."""
+    TOOL = ROOT / "scripts/check-workflow-size"
+
+    def run_on(self, *args):
+        return subprocess.run([self.TOOL, *args], capture_output=True, text=True)
+
+    def test_the_workflows_are_below_the_limit(self):
+        result = self.run_on()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_file_over_the_limit_fails_by_name(self):
+        limit = int(re.search(r"^LIMIT = ([\d_]+)$", self.TOOL.read_text(), re.M)[1])
+        # GitHub started a file of 510444 bytes and not one of 512285.
+        self.assertLess(limit, 500_000)
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "fits.yml").write_text("#" * limit)
+            Path(directory, "actions.lock").write_text("#" * (limit + 1))
+            self.assertEqual(self.run_on(directory).returncode, 0)
+            Path(directory, "big.yml").write_text("#" * (limit + 1))
+            result = self.run_on(directory)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"::error::big.yml is {limit + 1} bytes", result.stdout)
+            self.assertNotIn("fits.yml", result.stdout)
+
+    def test_a_required_check_outside_ci_runs_it(self):
+        steps = load("actions-security.yml")["jobs"]["zizmor"]["steps"]
+        self.assertIn("scripts/check-workflow-size", [step.get("run") for step in steps])
+
+
 if __name__ == "__main__":
     unittest.main()

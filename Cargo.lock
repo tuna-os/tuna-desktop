@@ -8053,6 +8053,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-transfer-app"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "serde_json",
+ "tempfile",
+ "tuna-transfer-list",
+]
+
+[[package]]
+name = "tuna-transfer-list"
+version = "0.1.0"
+dependencies = [
+ "idna",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "tuna-wallpaper"
 version = "0.1.0"
 dependencies = [

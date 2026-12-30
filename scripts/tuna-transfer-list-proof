@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# G-TRANSFER-LIST and G-TRANSFER-APP: the list a person takes to a new computer
+# (#3569, ADR 0036). The format and its checks, then the app's whole way of a
+# list under X11, with stand-ins for flatpak and ibus and settings in memory.
+#
+# Usage: tuna-transfer-list-proof OUT   (needs xvfb-run)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=${1:?usage: tuna-transfer-list-proof OUT}
+mkdir -p "$out"
+if cargo test --locked -p tuna-transfer-list > "$out/list.log" 2>&1 \
+  && grep -q '^test result: ok. 15 passed' "$out/list.log"; then
+  cat "$out/list.log"
+  printf '%s\n' 'G-TRANSFER-LIST pass A transfer list is read back as it was written, and an unknown version, oversized input, a key outside the allow-list, a keyboard layout named as a path, a remote that is a URL or a .flatpakref, an app ID that is an option, a server with credentials, a query or no https, and an address with control or direction characters are each refused without their text being shown' >> "$out/assertions.txt"
+else
+  cat "$out/list.log"
+  exit 1
+fi
+if env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+    cargo test --locked -p tuna-transfer-app > "$out/app.log" 2>&1 \
+  && grep -q '^test a_list_goes_from_the_old_computer_to_the_new_one ... ok' "$out/app.log"; then
+  cat "$out/app.log"
+  printf '%s\n' 'G-TRANSFER-APP pass On an X display, a list saved with mode 0600 through the file dialog without what the person left out is shown before anything changes and applied only on Apply: allowed settings are set, apps are installed only from a remote that is already there, one failure does not stop the rest, every item has a result and the list can be deleted; a hostile list sets nothing and starts no install. flatpak and ibus are stand-ins, settings are in memory and both computers are one process' >> "$out/assertions.txt"
+else
+  cat "$out/app.log"
+  exit 1
+fi
