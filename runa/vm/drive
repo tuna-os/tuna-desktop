@@ -24,7 +24,7 @@ import tempfile
 import time
 import traceback
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
@@ -595,6 +595,177 @@ def flatpak():
     return f"{asked}: Deny refuses it, Allow gives it"
 
 
+# Under pressure (P-SY-17): how long a person may wait in all, for the question and then, after
+# Enter, for the desktop. It is less than the 30 s that the compositor gives a verification and the
+# 45 s after which the lock screen starts a stuck one again (LOCK_STALL_RESET_MS), so neither of
+# them can be what unlocks. A run that needs longer has found a bug: don't raise it.
+WAIT = 20
+# What makes it pressure: the part of the time in which something waited for memory, and for a
+# processor, for ten seconds before the first unlock and then during each. It was about 70 % for
+# memory on the machine that couldn't be unlocked (#1932); here it swings between 40 and 90 %.
+PRESSURE, PRESSURE_DURING = 50, 30
+SWAP = 4 << 30
+
+
+def lit(image):
+    """Not switched off. The clock on a dark background has too few colours for `drawn`."""
+    return len(image.getcolors(1 << 24)) > 20
+
+
+def changed(one, other):
+    """The part of the picture that is not the same, in percent."""
+    parts = ImageChops.difference(one, other).split()
+    most = ImageChops.lighter(ImageChops.lighter(parts[0], parts[1]), parts[2])
+    return 100 * sum(most.histogram()[25:]) / (one.width * one.height)
+
+
+def timed_unlock(name):
+    """Locks, waits, and unlocks by what can be seen only: a program in the guest that looks would
+    itself wait for memory. Says how long the question and the desktop took, and when that was."""
+    qmp.keys("meta_l", "l")
+    until("nothing of the app shows", lambda: not red(picture(f"{name}-locked")), 60, 0.2)
+    awake()  # Shift lights the screen and leaves the clock where it is
+    until("the lock screen is drawn", lambda: lit(picture(f"{name}-clock")) or awake(), 60, 0.2)
+    time.sleep(1)
+    clock = picture(f"{name}-clock")
+    if red(clock) or not lit(clock):
+        raise Failed("the clock isn't drawn")
+    time.sleep(15)  # with nobody there the screen goes dark, and what isn't used goes to swap
+    began, clicked = time.time(), 0
+
+    def asked():
+        """There is something else than the clock, and it has come to rest."""
+        nonlocal clicked
+        if time.time() - clicked > 3:
+            clicked = time.time()
+            qmp.click(lane.WIDTH // 2, lane.HEIGHT // 3)
+        before = picture(f"{name}-question")
+        time.sleep(0.1)
+        now = picture(f"{name}-question")
+        return lit(now) and changed(clock, now) > 1 and changed(before, now) < 0.1
+    until("the lock screen asks for the password", asked, WAIT, 0.1)
+    question = time.time() - began
+    time.sleep(1)
+    qmp.type_text(right)
+    qmp.keys("ret")
+    entered = time.time()
+    until("the password unlocks and the app is back", lambda: red(picture(f"{name}-unlocked")), WAIT, 0.1)
+    ended = time.time()
+    return question, ended - entered, began, ended
+
+
+def attempt_or_fail(does):
+    """The guest agent may be too slow to answer."""
+    try:
+        does()
+    except (OSError, RuntimeError, ValueError) as error:
+        raise Failed(str(error)) from None
+
+
+def protect(system="1G", session="768M", weight="500"):
+    """What uresourced gives the active user, in the amounts of Ohio's image (#1932)."""
+    guest.sh(f"for unit in user.slice user-{guest.uid}.slice user@{guest.uid}.service; do systemctl set-property "
+             f"--runtime $unit MemoryMin={system} CPUWeight={weight} IOWeight={weight}; done")
+    guest.user("systemctl --user set-property --runtime session.slice "
+               f"MemoryMin={session} CPUWeight={weight} IOWeight={weight}")
+
+
+def unlock_under_pressure():
+    """Two big builds filled memory and swap on a real machine, and it couldn't be unlocked. The image
+    protects no session, so it is tried without and with what protects one on that machine."""
+    scope = guest.sh("cat /proc/$(pgrep -xo runa-tuna)/cgroup")
+    if "/session.slice/" not in scope:
+        raise Failed(f"Runa isn't in session.slice, which is what can be protected: {scope}")
+    app()
+    idle = timed_unlock("idle")
+    said, bad = [f"without pressure {idle[0]:.1f} + {idle[1]:.1f} s"], []
+    # On the disk, whatever the image has: with zram, pages that don't compress would stay in memory.
+    guest.sh(f"swapoff -a; fallocate -l {SWAP} /var/runa-vm-swap && chmod 600 /var/runa-vm-swap && "
+             "mkswap -q /var/runa-vm-swap", timeout=120)
+    try:
+        for case, prepare in (("unprotected", None), ("protected", protect)):
+            if prepare:
+                prepare()
+            for ok, line in pressed(case):
+                said.append(f"{case} {line}")
+                if not ok:
+                    bad.append(said[-1])
+    finally:
+        protect("0", "0", "100")
+        guest.sh("swapoff -a; rm -f /var/runa-vm-swap", timeout=120, check=False)
+    said = f"the question + the desktop: {'; '.join(said)}"
+    if bad:
+        raise Failed(f"more than {WAIT} s, or too little pressure to prove anything: {'; '.join(bad)}. All: {said}")
+    return said
+
+
+def pressed(case, times=3, seconds=300):
+    """Unlocks so many times under one load. Whether each was in time, and what there is to say of it."""
+    def samples():
+        lines = watched.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        return [json.loads(line) for line in lines if line.endswith("\n")][old:]
+
+    def between(begin, end):
+        """The part of the time in which something waited, in percent."""
+        these = samples()
+        first = [s for s in these if s["at"] - ahead <= begin][-1]
+        last = next((s for s in these if s["at"] - ahead >= end), these[-1])
+        took = (last["at"] - first["at"]) * 1e6
+        # Without two samples nothing is known: the watch, too, had to wait.
+        return {kind: round(100 * (last[kind] - first[kind]) / took) if took > 0 else 0 for kind in ("memory", "cpu")}, last
+
+    def full():
+        """Most of the swap is in use, and it has been under pressure for ten seconds."""
+        now = time.time()
+        if now - started < 11:
+            return False
+        waits, last = between(now - 10, now)
+        return last["SwapFree"] < last["SwapTotal"] / 2 and min(waits.values()) >= PRESSURE
+
+    old = 0
+    old = len(samples())
+    guest.sh("swapoff -a; swapon /var/runa-vm-swap", timeout=120)
+    ahead = float(guest.sh("date +%s.%N")) - time.time()
+    guest.sh("systemd-run --quiet --collect --unit=runa-vm-watch "
+             f"/usr/libexec/runa-vm watch {guest.uid} {times} {seconds}")
+    until("the watch has begun", samples, 20)
+    started = time.time()
+    # A little less than all of the swap: one page more, and the kernel ends the load.
+    size = samples()[0]["MemAvailable"] * 1024 + SWAP * 6 // 10
+    guest.start("runa-vm-load", f"exec /usr/libexec/runa-vm load {size}")
+    said, late = [], None
+    try:
+        until("memory and swap are full and everything waits", full, 120, 1)
+        for turn in range(times):
+            began = time.time()
+            try:
+                question, desktop, began, ended = timed_unlock(f"{case}-{turn}")
+                line, ok = f"{question:.1f} + {desktop:.1f} s", question + desktop <= WAIT
+            except Failed as error:
+                ended, line, ok = time.time(), str(error), False
+            waits, _ = between(began, ended)
+            line += f" (waiting for memory {waits['memory']} %, for a processor {waits['cpu']} %)"
+            print(f"   {case}: {line}", flush=True)
+            said.append((ok and min(waits.values()) >= PRESSURE_DURING, line))
+            if not ok:
+                late = f"--since @{began + ahead:.3f} --until @{ended + ahead:.3f}"
+                picture(f"{case}-late")
+                log_picture(f"{case}-late")
+                break
+    finally:
+        until("the load is over", lambda: attempt_step(lambda: attempt_or_fail(
+            lambda: guest.user("! systemctl --user is-active --quiet runa-vm-load"))), seconds + 60, 3)
+        if late:
+            print(guest.sh(f"journalctl -b --no-pager -o short-precise {late} | grep -E "
+                           "'lock (auth|conversation|verification)|oom|Out of memory' | cut -c1-300 | tail -80",
+                           check=False), flush=True)
+        qmp.keys("esc")
+        time.sleep(2)
+        if guest.locked():
+            unlock()
+    return said
+
+
 def screen_time():
     """A child's account whose time ends in a minute, and a parent who gives more."""
     guest.sh(f"useradd -m -G wheel {PARENT}; gpasswd -d {USER} wheel; "
@@ -844,12 +1015,14 @@ def power_off():
 
 
 # The steps in their order, each with the name the parity ledger cites it by (docs/parity-ledger.md).
-# Those after `logs` start the computer again: its journal is of one start.
+# The watch of `unlock_under_pressure` reaches the host through a port that is dead after a suspend, so
+# that step comes before those. Those after `logs` start the computer again: its journal is of one start.
 STEPS = {
     login: "V-RUNA-LOGIN", top_bar: "V-RUNA-PANEL", overview: "V-RUNA-OVERVIEW", search: "V-RUNA-SEARCH",
     app_grid: "V-RUNA-APP-GRID", menus: "V-RUNA-MENUS", notifications: "V-RUNA-NOTIFY",
     workspaces: "V-RUNA-WORKSPACE-KEYS", password: "V-RUNA-LOCK", polkit: "V-RUNA-POLKIT",
     crashed: "V-RUNA-LOCK-CRASH", menu_over_full_screen: "V-RUNA-PANEL-FULLSCREEN",
+    unlock_under_pressure: "V-RUNA-UNLOCK-PRESSURE",
     suspend_by_menu: "V-RUNA-SUSPEND-MENU", suspend_by_lid: "V-RUNA-SUSPEND-LID",
     monitors: "V-RUNA-LOCK-MONITORS", orca: "V-RUNA-LOCK-ORCA", fingerprint: "V-RUNA-LOCK-FPRINT",
     switch_user: "V-RUNA-LOCK-USER-SWITCH", flatpak: "V-RUNA-LOCATION", log_out: "V-RUNA-LOGOUT",
@@ -869,10 +1042,12 @@ def assertions():
 
 
 scratch = tempfile.mkdtemp(prefix="runa-vm-")
+watched = out / "pressure.jsonl"
 bus = f"unix:path={scratch}/bus"
 daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", f"--address={bus}"])
 until("the bus for QEMU's display", lambda: os.path.exists(f"{scratch}/bus"), 10, 0.1)
-vm, qmp_path, _, _, agent_path = lane.boot(disk, str(out), scratch, 0, True, guest_agent=True, display_bus=bus)
+vm, qmp_path, _, _, agent_path = lane.boot(disk, str(out), scratch, 0, True, guest_agent=True, display_bus=bus,
+                                          observer_records=str(watched))
 try:
     qmp = lane.baseline.Qmp(qmp_path)
     guest = Guest(agent_path)
