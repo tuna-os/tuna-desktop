@@ -30,4 +30,6 @@ The marlin-vm lifecycle leg checks the layout after the GDM login (V-SESSION-SLI
 Not yet: a session that always unlocks in time. Unprotected, 9 of 9 unlocks took 3 to 9 s, against about 2.5 s without pressure (runs 52682682380, 52687614156 and 52710710670).
 Protected, 6 of 9 at the same load took 4 to 20 s and 3 failed (runs 52682682380 and 52692804281; none in the last run): once GDM took over 5 s to open the conversation, the compositor refused it, and the typed password was lost with it;
 once GDM's worker had not answered the right password after 50 s, and it was reported as wrong; once the password question did not appear in 20 s, cause unknown.
-GDM and its PAM worker run outside `session.slice`, so nothing protects them
+PR #3856 lets the lock screen wait for a slow GDM; with it 65 of 71 protected unlocks at that load were in time (runs 52753453781 and 52762850677).
+Two of the other six took 21 s, and in two the kernel held Runa for 7 s and for over 20 s because no memory was free (`throttle_direct_reclaim`), which the lock screen can't avoid.
+GDM and its PAM worker run outside `session.slice`; protecting `gdm.service` too made no difference (15 of 16 with it and without).
