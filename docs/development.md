@@ -86,6 +86,7 @@ tuna-desktop/
 │   ├── background/           # tuna-background: GNOME background placement/shading settings
 │   ├── backlight/            # tuna-backlight: bounded backlight/owned-connector reads
 │   ├── compositor/           # tuna-compositor and tuna-session binaries (Smithay)
+│   ├── extensions-app/       # tuna-extensions: the Extensions window, for either shell
 │   ├── ibus/                 # tuna-ibus: IBus wire values and property model (bridge, GTK panel)
 │   ├── ipp/                  # tuna-ipp: IPP codec and CUPS client (quick-settings printers)
 │   ├── output/               # tuna-output: compositor-owned native DRM output identity

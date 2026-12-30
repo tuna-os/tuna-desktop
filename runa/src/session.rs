@@ -1,16 +1,18 @@
 //! What the surfaces draw: a plain copy of the session's state, and the
 //! commands and answers they send back. No GLib or socket in here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
-use tuna_shell_control::{AuthService, DwellClick, PreviewInfo, Secret, WindowAction};
+use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
+use tuna_shell_control::{AuthService, DwellClick, PreviewInfo, ResizePopup, Secret, WindowAction};
 use tuna_shell_host::fuzzy;
 
+use crate::access::Control;
 use crate::audio_selection_service::Device;
 use crate::capture::Shot;
 use crate::consent::Choice;
@@ -131,6 +133,8 @@ pub struct QuickMenu {
     pub settings: Option<(&'static str, &'static str)>,
     /// Asked for when it opens.
     pub opening: Option<Cmd>,
+    /// Asked for when it closes, however that happens.
+    pub closing: Option<Cmd>,
 }
 
 /// A slider in a menu, from 0 to 100.
@@ -358,6 +362,10 @@ pub struct Session {
     pub launcher: View,
     pub previews: Vec<PreviewInfo>,
     pub hovered: Option<u64>,
+    /// The preview that is off its slot, held or gliding home, as it is drawn.
+    pub glide: Option<PreviewGlide>,
+    /// The previews that aren't opaque, as `(window, of 255)`.
+    pub faded: Vec<(u64, u8)>,
     pub swipe: Swipe,
     /// A window is dragged in the overview.
     pub dragging: bool,
@@ -370,6 +378,8 @@ pub struct Session {
     pub osd: Option<Osd>,
     pub read_aloud: Option<crate::read_aloud::Reading>,
     pub apps: Same<Vec<App>>,
+    /// Those of them that a parent has blocked: only their windows are shown.
+    pub blocked: Same<HashSet<String>>,
     /// The icon of an app that has none.
     pub no_icon: Same<Option<Pixels>>,
     pub favorites: Vec<String>,
@@ -506,6 +516,8 @@ pub struct Session {
     pub search_focus: u32,
     /// What Settings shows in a corner of each monitor, by connector.
     pub labels: BTreeMap<String, String>,
+    /// The window that is being resized, and its size in columns and rows.
+    pub resizing: Option<ResizePopup>,
     /// The list of keyboard shortcuts, while it is open.
     pub shortcuts: Option<Same<Vec<Entry>>>,
 }
@@ -525,15 +537,26 @@ impl Session {
         if self.locked || old.locked {
             return Redraw::All;
         }
-        let moved =
-            self.previews != old.previews || self.hovered != old.hovered || self.swipe != old.swipe;
+        let moved = self.previews != old.previews
+            || self.hovered != old.hovered
+            || self.glide != old.glide
+            || self.faded != old.faded
+            || self.swipe != old.swipe;
         let mine = (
             std::mem::replace(&mut self.previews, old.previews.clone()),
             std::mem::replace(&mut self.hovered, old.hovered),
+            std::mem::replace(&mut self.glide, old.glide),
+            std::mem::replace(&mut self.faded, old.faded.clone()),
             std::mem::replace(&mut self.swipe, old.swipe),
         );
         let same = *self == *old;
-        (self.previews, self.hovered, self.swipe) = mine;
+        (
+            self.previews,
+            self.hovered,
+            self.glide,
+            self.faded,
+            self.swipe,
+        ) = mine;
         match (same, moved) {
             (false, _) => Redraw::All,
             (true, true) => Redraw::Previews,
@@ -619,17 +642,14 @@ impl Session {
                 found.then_some(2)
             }
         };
-        let mut hits: Vec<_> = self
-            .apps
-            .iter()
-            .filter_map(|a| Some((rank(a)?, a)))
-            .collect();
+        let offered = || self.apps.iter().filter(|a| !self.blocked.contains(&a.id));
+        let mut hits: Vec<_> = offered().filter_map(|a| Some((rank(a)?, a))).collect();
         // The apps are sorted by name, and this keeps that order.
         hits.sort_by_key(|(rank, _)| *rank);
         let mut hits: Vec<_> = hits.into_iter().map(|(_, a)| a).collect();
         if self.fuzzy {
             let score = |a: &&App| fuzzy::app_score(&query, &a.name, &a.keywords);
-            let others = self.apps.iter().filter(|a| rank(a).is_none());
+            let others = offered().filter(|a| rank(a).is_none());
             let mut others: Vec<_> = others.map(|a| (score(&a), a)).collect();
             others.retain(|(score, _)| *score > 0.0);
             others.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -704,6 +724,11 @@ pub struct Asker {
     pub app: Option<String>,
     /// The id it goes by, which it can't choose as freely as its name.
     pub id: String,
+    /// The question's number.
+    pub number: u64,
+    /// Its own labels of the two buttons, in their order.
+    pub labels: [Option<String>; 2],
+    pub choices: Vec<Control>,
 }
 
 /// What a question about a folder of the cloud drives has besides its text.
@@ -798,6 +823,13 @@ pub enum Needs {
     },
 }
 
+impl Prompt {
+    /// There is something to type.
+    pub fn types(&self) -> bool {
+        self.fields.iter().any(|f| !f.fixed)
+    }
+}
+
 impl PromptField {
     pub fn takes(&self, text: &str) -> bool {
         match &self.needs {
@@ -830,10 +862,12 @@ pub struct Stuck {
     pub monitor: Option<String>,
 }
 
-/// The menu of a window's title bar.
+/// The menu of a window's title bar, or of the wallpaper.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowMenu {
     pub at: (f32, f32),
+    /// The monitor it is on, and how big that is; the primary one without.
+    pub monitor: Option<(String, (f32, f32))>,
     /// `None` is a line.
     pub rows: Vec<Option<WindowRow>>,
 }
@@ -843,6 +877,8 @@ pub struct WindowRow {
     pub label: &'static str,
     pub enabled: bool,
     pub checked: bool,
+    /// At its end.
+    pub icon: Option<&'static str>,
     pub cmd: Cmd,
 }
 
@@ -890,6 +926,8 @@ pub enum Cmd {
     MoreTime,
     /// Answers a question for permission.
     Permit(u64, Choice),
+    /// Changes a choice of a portal's question: the question's number, the choice's, and the value.
+    PermitPick(u64, usize, String),
     /// The lock screen was refused or taken away while the session is still locked.
     LockAgain,
     /// Monitors came or went, and took the surfaces on them along.
@@ -903,6 +941,7 @@ pub enum Cmd {
     /// Goes to the column on the right of the strip, or with -1 to the one on the left.
     Column(i32),
     StripScroll(tuna_shell_control::features::strip_scroll::StripScroll),
+    FloatingLayer(tuna_shell_control::features::floating_layer::FloatingLayer),
     FocusWorkspace(u32),
     LayoutTour(crate::layout_guide::Answer),
     CloseShortcuts,
@@ -937,8 +976,8 @@ pub enum Cmd {
     ShareAnswer(u64, bool),
     /// Such a card is on the screen.
     ShareShown(u64),
-    /// Answers a notification. Prints as redacted.
-    ReplyTo(u64, Secret),
+    /// Answers a notification, with the key of its button for that. The text prints as redacted.
+    ReplyTo(u64, String, Secret),
     /// Takes a notification out of the list, and its banner away.
     Dismiss(u64),
     /// Takes only the banner away.
@@ -1012,6 +1051,8 @@ pub enum Cmd {
     Run(String, bool),
     /// Closes the window menu, after something for its window.
     CloseWindowMenu(Option<(u64, WindowAction)>),
+    /// Opens this panel of Settings from the wallpaper's menu, or the app itself for an empty name.
+    WallpaperSettings(&'static str),
     /// Takes a picture of the screen, or of one window.
     Screenshot(Option<u64>),
     /// Opens the tool to choose what is on a screenshot.
@@ -1218,6 +1259,18 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_blocked_app_is_not_found_and_its_windows_keep_its_name() {
+        let mut s = session();
+        assert_eq!(s.search("text", 5).len(), 1);
+        s.fuzzy = true;
+        s.blocked = Same::new(["text".to_owned()].into());
+        assert!(s.search("text", 5).is_empty());
+        assert!(s.search("txt", 5).iter().all(|a| a.id != "text"));
+        assert_eq!(s.app("text").unwrap().name, "Text Editor");
+        assert!(s.dash().iter().any(|i| i.app == "text" && !i.favorite));
     }
 
     #[test]

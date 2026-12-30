@@ -64,12 +64,15 @@ depends=(
     'seatd'
     'sound-theme-freedesktop'
     'systemd-libs'
+    # Draws Runa, the shell, with the driver below.
+    'vulkan-icd-loader'
     'wayland'
     # Extensions that declare dbus-talk do not start without it.
     'xdg-dbus-proxy'
 )
 makedepends=('cargo' 'clang' 'git' 'pkgconf')
 optdepends=(
+    'vulkan-driver: draws the desktop (without one the deprecated GTK shell starts)'
     'orca: GNOME Screen Reader activation and speech'
     'gnome-keyring: user network secret storage'
     'xdg-desktop-portal-gnome: screenshots and screen sharing for apps'
@@ -120,6 +123,9 @@ prepare() {
     cd "$(_srcroot)"
     export RUSTUP_TOOLCHAIN=stable
     cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+    # Runa (ADR 0027), a workspace of its own: Rune with its patches, then the crates.
+    runa/setup
+    cargo fetch --locked --manifest-path runa/Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
@@ -129,9 +135,13 @@ build() {
     export TUNA_VERSION="v${_semver}"
     cargo build --frozen --release \
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp \
+        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp \
         -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive \
         -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud
+    # The default shell and its settings app. Beside the GTK shell's build, so
+    # that neither rebuilds what the other made with other features.
+    cargo build --frozen --release --manifest-path runa/Cargo.toml --target-dir "$CARGO_TARGET_DIR/runa"
+    install -m0755 "$CARGO_TARGET_DIR/runa/release/"{runa-tuna,tuna-settings} "$CARGO_TARGET_DIR/release/"
     # DEV only: retain the original native package's compiler, flags,
     # version and target directory while staging same-source proof ELFs.
     # No hook runs or payload is installed when the destination is unset.
@@ -142,7 +152,7 @@ build() {
 
 check() {
     local bin
-    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
+    for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
         local reported
         reported="$("${CARGO_TARGET_DIR:-$srcdir/target}/release/$bin" --version | awk '{print $NF}')"
         if [[ "$reported" != "$_semver" ]]; then
@@ -156,10 +166,10 @@ package() {
     local root target bin
     root="$(_srcroot)"
     target="${CARGO_TARGET_DIR:-$srcdir/target}/release"
-    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+    for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
         install -Dm0755 "$target/$bin" "$pkgdir/usr/bin/$bin"
     done
-    # The Extensions window (docs/extensions.md), built with tuna-shell-gtk.
+    # The Extensions window (docs/extensions.md), for every shell.
     install -Dm0755 "$target/tuna-extensions" "$pkgdir/usr/bin/tuna-extensions"
     # Tuna Accounts' identity service (#1547): D-Bus activated through its
     # user unit.
@@ -290,6 +300,8 @@ package() {
         "$pkgdir/usr/share/dbus-1/services/org.kde.StatusNotifierWatcher.service"
     install -Dm0644 "$root/share/xdg-desktop-portal/portals/tuna.portal" \
         "$pkgdir/usr/share/xdg-desktop-portal/portals/tuna.portal"
+    install -Dm0644 "$root/share/xdg-desktop-portal/portals/tuna-session.portal" \
+        "$pkgdir/usr/share/xdg-desktop-portal/portals/tuna-session.portal"
     install -Dm0644 "$root/packaging/marlin/tuna-portals.conf" \
         "$pkgdir/usr/share/xdg-desktop-portal/tuna-portals.conf"
     # Tuna's own shell settings (the opt-in blur, org.tuna.shell.blur):

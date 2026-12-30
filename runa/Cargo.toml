@@ -19,9 +19,9 @@ publish = false
 [dependencies]
 # Every Rune line must name the same revision as rune-adwaita does (./setup checks).
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
-adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "4400998046051e9823bdc1f29713b2b66231fff1", default-features = false }
+adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "b81fef8c3520626c77a8040803e30175f326f899", default-features = false }
 # The settings app, built with the shell as src/bin/tuna-settings.rs.
-tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "4400998046051e9823bdc1f29713b2b66231fff1" }
+tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "b81fef8c3520626c77a8040803e30175f326f899" }
 tuna-agent = { path = "../crates/agent" }
 tuna-auth-prompt = { path = "../crates/auth-prompt", features = ["parts"] }
 tuna-backlight = { path = "../crates/backlight" }
@@ -86,3 +86,9 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# Whole-program optimisation for what ships: about 4% fewer instructions over an
+# opening and closing of the overview, for a longer build.
+[profile.release]
+lto = "fat"
+codegen-units = 1

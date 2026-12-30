@@ -7,6 +7,7 @@ use std::sync::Arc;
 use adw::icon::symbolic;
 use adw::shell::{self, Mark};
 use rune::*;
+use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 use tuna_shell_control::{preview_hover_growth_of_grown, preview_hover_travel};
 
 use crate::app_menu::Side;
@@ -19,7 +20,7 @@ use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::Do;
 use crate::launcher_entries::accessible_name;
 use crate::search_extras;
-use crate::session::{App, Cmd, Cmds, Session};
+use crate::session::{App, Cmd, Cmds, Session, Window};
 use crate::spot::Spot;
 use crate::words::{tr, tr_or};
 use crate::{grid, results, zoom};
@@ -426,6 +427,34 @@ pub fn preview_key(p: &mut Previews, key: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// Whether there is something to draw over the previews.
+pub fn drawn_over_previews(s: &Session) -> bool {
+    // The one that is held isn't among them, and may be the only window.
+    s.overview && !s.locked && !s.searching && (!s.previews.is_empty() || s.glide.is_some())
+}
+
+/// The app icon of a preview that is off its slot. GNOME's is a child of the preview, so it keeps
+/// its place on the bottom edge and takes its scale. It is where the compositor says at once.
+fn gliding_icon(s: &Session, window: &Window, glide: &PreviewGlide) -> El {
+    let app = window.app.as_deref().and_then(|a| s.app(a));
+    let [x, y, w, h, scale] =
+        [glide.x, glide.y, glide.width, glide.height, glide.scale].map(|v| v as f32);
+    let size = shell::WINDOW_ICON * scale;
+    // As `shell::window_icon_at` puts it on a preview at rest.
+    let (x, y) = (x + (w - size) / 2.0, y + h - size * 0.7);
+    let icon = shell::app_icon(s.icon(app), size).key(format!("icon-{}", window.id));
+    icon.absolute(x, y)
+        .frame_motion(Anim::INSTANT)
+        .offset_motion(Curve::Instant)
+        .opacity_motion(Curve::Instant)
+        .opacity(icon_opacity(s, window.id))
+}
+
+fn icon_opacity(s: &Session, window: u64) -> f32 {
+    let faded = s.faded.iter().find(|(id, _)| *id == window);
+    faded.map_or(1.0, |(_, alpha)| f32::from(*alpha) / 255.0)
+}
+
 pub fn previews(p: &Previews, cx: &mut Cx<Previews>) -> El {
     shell::focus_ring(cx);
     let s = &*p.session;
@@ -452,8 +481,16 @@ pub fn previews(p: &Previews, cx: &mut Cx<Previews>) -> El {
         let rest = rest.map(|v| v as f32);
         let app = window.app.as_deref().and_then(|a| s.app(a));
         let (x, y) = shell::window_icon_at(rest);
-        let icon = shell::app_icon(s.icon(app), shell::WINDOW_ICON).key(format!("icon-{id}"));
-        let icon = shell::preview_growing(icon.absolute(x, y), [0.0, down], grown);
+        let icon = match s.glide.filter(|g| g.window == id) {
+            Some(glide) => gliding_icon(s, window, &glide),
+            None => {
+                let icon = shell::app_icon(s.icon(app), shell::WINDOW_ICON);
+                let icon = icon.key(format!("icon-{id}")).absolute(x, y);
+                shell::preview_growing(icon, [0.0, down], grown)
+                    .opacity_motion(Curve::Instant)
+                    .opacity(icon_opacity(s, id))
+            }
+        };
         page = page.child(icon);
         let named = app.map_or(window.title.as_str(), |a| match window.title.is_empty() {
             true => &a.name,
@@ -491,6 +528,13 @@ pub fn previews(p: &Previews, cx: &mut Cx<Previews>) -> El {
         }
         let close = close.absolute(rest[0] + rest[2] - half, rest[1] - half);
         page = page.child(shell::preview_overlay(close, [across, -down], grown, on));
+    }
+    // A held preview has only its icon, over the others' as its drag actor is in GNOME.
+    let listed = |id| s.previews.iter().any(|p| p.window == id);
+    if let Some(glide) = s.glide.filter(|g| !listed(g.window))
+        && let Some(window) = s.window(glide.window)
+    {
+        page = page.child(gliding_icon(s, window, &glide));
     }
     page
 }

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# tuna-session-restore-full-proof — apps, their windows and their state come
+# back after logout, and after a crash (P-SY-08).
+#
+# Usage: scripts/tuna-session-restore-full-proof --compositor FILE --artifacts DIR [--cache DIR]
+#
+# Builds GTK 4.24.1 and xdg-desktop-portal 1.22.1 with the patches in
+# patches/ (tests/session-restore-full/build.sh, about 5 minutes on 16
+# cores), cached in --cache while the patches and recipe are unchanged, and
+# runs tests/session-restore-full/run.py, which describes the gates it
+# writes to DIR/assertions.txt. PODMAN overrides the podman command.
+set -euo pipefail
+ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+PROOF="$ROOT/tests/session-restore-full"
+COMPOSITOR=""
+ARTIFACTS=""
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/tuna-session-restore-full"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --compositor) COMPOSITOR="$2"; shift 2 ;;
+        --artifacts) ARTIFACTS="$2"; shift 2 ;;
+        --cache) CACHE="$2"; shift 2 ;;
+        --help|-h) sed -n '2,12p' "$0"; exit 0 ;;
+        *) echo "tuna-session-restore-full-proof: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+[ -n "$ARTIFACTS" ] && [ -x "$COMPOSITOR" ] || {
+    echo 'tuna-session-restore-full-proof: --compositor FILE and --artifacts DIR are required' >&2
+    exit 2
+}
+COMPOSITOR="$(cd "$(dirname "$COMPOSITOR")" && pwd)/$(basename "$COMPOSITOR")"
+mkdir -p "$ARTIFACTS" "$CACHE"
+ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
+CACHE="$(cd "$CACHE" && pwd)"
+rm -f "$ARTIFACTS/assertions.txt" "$ARTIFACTS/receipt.json"
+read -ra podman <<<"${PODMAN:-podman}"
+IMAGE=localhost/tuna-session-restore-full
+PREFIX=/opt/tuna-session-restore
+"${podman[@]}" build -q -t "$IMAGE" "$PROOF" >/dev/null
+key="$(cat "$PROOF/build.sh" "$PROOF/Containerfile" "$ROOT"/patches/gtk-session-restore/*.patch \
+    "$ROOT"/patches/xdg-desktop-portal-save-restore/*.patch | sha256sum | cut -d' ' -f1)"
+if [ "$(cat "$CACHE/build-key" 2>/dev/null || true)" != "$key" ]; then
+    rm -rf "$CACHE/prefix" "$CACHE/build-key"
+    mkdir -p "$CACHE/prefix"
+    "${podman[@]}" run --rm --pull=never --security-opt label=disable \
+        -v "$PROOF:/proof:ro" -v "$ROOT/patches:/patches:ro" -v "$CACHE/prefix:$PREFIX" "$IMAGE" \
+        /proof/build.sh "$PREFIX" /patches >"$ARTIFACTS/build.log" 2>&1 || {
+        tail -n 40 "$ARTIFACTS/build.log" >&2
+        echo 'tuna-session-restore-full-proof: the GTK and portal build failed' >&2
+        exit 1
+    }
+    printf '%s\n' "$key" >"$CACHE/build-key"
+fi
+"${podman[@]}" run --rm --pull=never --security-opt label=disable \
+    -v "$PROOF:/proof:ro" -v "$CACHE/prefix:$PREFIX:ro" -v "$ROOT/share:/share:ro" \
+    -v "$ROOT/packaging/marlin/tuna-portals.conf:/tuna-portals.conf:ro" \
+    -v "$COMPOSITOR:/candidate/tuna-compositor:ro" -v "$ARTIFACTS:/out" "$IMAGE" \
+    python3 /proof/run.py --out /out --compositor /candidate/tuna-compositor --prefix "$PREFIX" \
+    --share /share --portals-conf /tuna-portals.conf >"$ARTIFACTS/run.log" 2>&1 || {
+    cat "$ARTIFACTS/assertions.txt" >&2 || true
+    tail -n 60 "$ARTIFACTS/run.log" >&2
+    echo "tuna-session-restore-full-proof: failed; see $ARTIFACTS" >&2
+    exit 1
+}
+cat "$ARTIFACTS/assertions.txt"
+echo "full session restore proof passed: $ARTIFACTS"

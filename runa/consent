@@ -59,18 +59,42 @@ check "the shell offers its dialog" owned org.tuna.Shell.Access
 # Request.Close: only the portal may call it, so a stand-in is the portal before the real one starts.
 agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --ask "$dir/close.txt" \
     >"$dir/close.log" 2>&1 &
+check "a Close sent right after the call ends it" grep -qx 'closed early' "$dir/close.txt"
 check "the stand-in's question shows" shows "Closed question?"
 touch "$dir/close.txt.close"
 check "Close ends the call with an error" grep -qx 'ended: org.freedesktop.DBus.Error.Failed' "$dir/close.txt"
 check "takes the question away" hides "Closed question?"
 check "and its request object" grep -qx gone "$dir/close.txt"
+hides "Early question?" || fail "a question closed at once does not stay"
 check "the stand-in has left" unowned org.tunaos.portal.Accounts
+
+# Allow and Deny count once the question has been there for a second; so do the choices.
+seen() { sleep 1.5; }
+
+# The caller's labels and choices.
+agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --choices "$dir/choices.txt" \
+    >"$dir/choices.log" 2>&1 &
+check "malformed choices are an error" \
+    grep -qx 'malformed: org.freedesktop.DBus.Error.Failed' "$dir/choices.txt"
+check "a question with choices shows" shows "A labelled question?"
+check "with the caller's grant label" shows "Turn On"
+check "and deny label" shows "Not Now"
+seen
+agent click "check box:Remember" >/dev/null
+sleep 0.5
+agent click "button:Turn On" >/dev/null
+check "the toggled choice comes back with Allow" \
+    grep -qF "labelled: (0, {'choices': [('remember', 'true')]})" "$dir/choices.txt"
+check "a question without labels shows" shows "A plain question?"
+check "with Grant Access" shows "Grant Access"
+check "and Deny Access" shows "Deny Access"
+agent key Escape >/dev/null
+check "and Escape is no answer" \
+    grep -qx 'plain: org.freedesktop.DBus.Error.Failed' "$dir/choices.txt"
+check "the second stand-in has left" unowned org.tunaos.portal.Accounts
 
 agent run "$dir/attest/tuna-portal-accounts" >"$dir/portal.log" 2>&1 &
 check "the portal is there" owned org.tunaos.portal.Accounts
-
-# Allow and Deny count once the question has been there for a second.
-seen() { sleep 1.5; }
 
 # ask APP: a sandboxed app asks for the identity; its outcome is in APP.log.
 ask() {

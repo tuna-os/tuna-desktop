@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Checks that Runa's Alt+Tab lists scroll mode's floating windows apart from the strip when
+# `switcher-floating-separately` is on (#2012), in a headless session.
+#
+# Usage: runa/switcher-layers GTK_BIN_DIR RUNA_BINARY [ASSERTIONS]
+#
+# Alpha and Beta are floated, Gamma stays a column. ASSERTIONS gets the line the parity ledger
+# reads. Takes about a minute.
+set -euo pipefail
+[ $# = 2 ] || [ $# = 3 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-switcher-layers-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() { agent stop >/dev/null 2>&1 || true; rm -r "$dir"; }
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; cat "$state" >&2 || true; agent logs >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1; shift
+    for _ in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+set_key() { agent run gsettings set "$@" >/dev/null; sleep 1; }
+# has EXPRESSION: of `s`, what the compositor says of itself.
+has() {
+    "$python" -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+sys.exit(not eval(sys.argv[2]))' "$state" "$1"
+}
+focused() { has "s['focused_app_id'] == 'tuna-test-$1'"; }
+# switch TABS WINDOW WHAT: hold Alt, press Tab that often, let go, and WINDOW has the focus.
+switch() {
+    agent run xdotool keydown alt >/dev/null
+    for _ in $(seq "$1"); do sleep 0.3; agent run xdotool key Tab >/dev/null; done
+    sleep 0.3
+    agent run xdotool keyup alt >/dev/null
+    check "$3" focused "$2"
+    sleep 0.5
+}
+float() { agent key super+ctrl+v >/dev/null; sleep 0.5; }
+
+agent start --bin-dir "$dir/bin" >/dev/null
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+set_key org.tuna.shell.wm scrolling-tour-offer skip
+set_key org.tuna.shell.wm layout-mode scrolling
+for window in Alpha Beta Gamma; do
+    agent run "$python" "$root/scripts/lib/tuna-test-window.py" "$window" >/dev/null 2>&1 &
+    check "$window opens" focused "${window,,}"
+    sleep 0.5
+done
+
+# Recency is given front first, floating windows in brackets.
+switch 2 alpha "two steps reach Alpha"          # [alpha] gamma beta
+float
+switch 1 gamma "back to Gamma"                  # gamma [alpha] beta
+switch 1 alpha "by default the list is by recency alone"    # [alpha] gamma beta
+switch 1 gamma "and back"                       # gamma [alpha] beta
+set_key org.tuna.shell.strip switcher-floating-separately true
+switch 1 beta "from a column, Alt+Tab stays in the strip"   # beta gamma [alpha]
+float                                           # [beta] gamma [alpha]
+switch 1 alpha "from a floating window, it stays in the floating layer"  # [alpha] [beta] gamma
+set_key org.tuna.shell.strip switcher-floating-separately false
+switch 2 gamma "two steps reach Gamma"          # gamma [alpha] [beta]
+switch 1 alpha "off again, the list is by recency alone"    # [alpha] gamma [beta]
+
+if [ $# = 3 ]; then
+    printf '%s\n' "G-SCROLL-FLOAT-SWITCHER pass Runa's Alt+Tab lists by recency alone until switcher-floating-separately is on, and then lists the focused window's layer first: from a column it goes to the column used last, past a floating window used since, and from a floating window to the floating window used last, past a column used since" >>"$3"
+fi

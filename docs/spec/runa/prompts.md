@@ -3,11 +3,12 @@
 How other programs ask the user something: an administrator's password (polkit), the password of a
 network, a keyring's password, the password of an encrypted drive or a server, and whether an app may use the location or the shell's shortcuts.
 
-Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
-([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
-Rune is allowed with test credentials only, in nested and headless sessions
-([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)) and in a virtual machine that is thrown
-away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
+Built, the default by the owner's decision of 2026-12-26 ([ADR 0027](../../adr/0027-rune-shell.md#the-switch)), and reviewed for security by an agent on 2026-12-25
+([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). The owner approved
+real passwords in real login sessions on 2026-12-29
+([sign-off](../../adr/0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29)). The tests still use test credentials only,
+in nested and headless sessions and in a virtual
+machine that is thrown away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 ## Who does what
 
@@ -151,11 +152,15 @@ Runa serves the standard `org.freedesktop.impl.portal.Access` under its own name
 | 3. Only a press of Allow (0) or of Deny (1, also Enter) is an answer, which the portal remembers. Every other ending is a D-Bus error, never response 2, so nothing is remembered: Escape, closing, the quiet period, a lock or a lock state not yet known, a full queue, a missing or malformed argument, a text too long to show, a caller that left, and 6 and 7 | `access.rs`'s tests, `runa/consent` |
 | 4. Allow and Deny count only after a question has been seen for a second. Every answer is followed by a pause, also for a question that comes later | `access.rs`'s tests, `runa/consent` |
 | 5. After Escape an app isn't asked about for 10 s, after three in a row for 10 minutes. One question shows at a time and four at most wait | `access.rs`'s tests, `runa/consent` |
-| 6. Each call has an `org.freedesktop.impl.portal.Request` at its handle until it ends. The caller's `Close` takes the question away, shown or waiting, and the next one shows | `access.rs`'s tests, `runa/consent` |
+| 6. Each call answers `org.freedesktop.impl.portal.Request.Close` at its handle from the moment it arrives until it ends, for the connection that made it. `Close` takes the question away, shown or waiting, and the next one shows; one sent before the question is asked keeps it from showing | `access.rs`'s tests, `runa/consent` |
 | 7. A question ends 20 s after it arrived, the time in the queue included, and the next one shows | `access.rs`'s tests, `runa/consent` |
+| 8. The buttons carry the caller's `deny_label` and `grant_label`, without GTK's mnemonic underscores, and else read "Deny Access" and "Grant Access". Deny stays first and the default, and a press answers as before | `access.rs`'s and `prompts.rs`'s tests, `runa/consent` |
+| 9. The caller's `choices` show as check boxes and as options to pick one of. They change only once the question has been seen for a second. The values shown or picked come back with Allow and Deny. A default that is none of the options picks the first, and a check box is checked only for `true` | `access.rs`'s and `prompts.rs`'s tests, `runa/consent` |
+| 10. A label or choice of the wrong type, a choice or option id that comes twice, and more or longer text than fits end the call with a D-Bus error, and nothing is cut; so does a label with nothing to see, or with a character that turns the text around: 20 characters for the label of a button or option, 60 for that of a check box or of options, 6 rows of choices (a check box is one, options are one each and one for their label), each taking 80 of the 600 characters of the body | `access.rs`'s tests, `runa/consent` |
+| 11. Long button labels stand one under the other, and long labels of check boxes and options wrap inside the card. The text, the app and the choices scroll when they need more room than the longest text does, or than the screen has, so the title and the buttons stay on screen. A portal's labels are on its question only, not on another dialog that is up beside it | `tests.rs` |
 
-The title and text are the portal's, so another question needs no change here. The buttons are
-always Deny and Allow. Under the text is the app's icon, name and id.
+The title, text, labels and choices are the portal's, so another question needs no change here.
+The Accounts portal passes "Allow" and "Deny" as its labels and no choices. Under the text is the app's icon, name and id.
 
 ## Finishing a Matrix account's set up
 
@@ -190,9 +195,19 @@ before is back. `runa/methods` checks it with an input method that composes into
 - Runa's own password fields send nothing to IBus: Rune turns text input off in them. From an app's
   field IBus still hears each key and hands it back, as in GNOME. If it doesn't answer when it is
   told to, it keeps the input method it had
-- As no text input is on, the on-screen keyboard doesn't come by itself over Runa's own password
-  fields. The [lock screen](lock-screen.md#what-is-on-it) draws one of its own, which edits its field
-  and sends nothing anywhere
+
+## The on-screen keyboard
+
+With its setting on, or on a touch screen, the on-screen keyboard comes together with a question that
+has something to type, and goes with it (`Input::follow_question` in `runa/src/input.rs`). As no text
+input is on in Runa's password fields, the compositor says nothing of them, and what is typed goes to
+the question as key presses. The question is in the middle of what the keyboard leaves of the screen,
+and the compositor keeps the keyboard over it. Put away, it comes back with a press on a field.
+`runa/prompts` types a password of each kind on it with a finger.
+
+- A character that the layout in use has no key for, such as é with the US one, types nothing here
+- The [lock screen](lock-screen.md#what-is-on-it) draws a keyboard of its own, which edits its field
+  and sends nothing anywhere. A parent's approval on the lock screen has none
 
 ## Not there
 

@@ -1,8 +1,8 @@
 # ADR 0011: Lock/auth and portal/capture grant lifecycle
 
-- Status: Proposed (#1162); owner decision pending
-- Date: 2026-11-16
-- Owner: project (decision pending)
+- Status: Accepted for v1 by the owner on 2026-12-30 (#1162)
+- Date: 2026-11-16; accepted 2026-12-30
+- Owner: James (hanthor)
 - Dependent speks: 004 (secure session)
 - Related: [ADR 0010](0010-same-uid-trusted-identity.md) (who is trusted),
   [ADR 0005](0005-control-socket-peer-authentication.md),
@@ -28,11 +28,16 @@ socket. The properties to keep are:
   and end when that caller, its identity or the unlocked session ends.
 
 The [ADR register](README.md#decision-register) lists the production
-lock/auth and portal/capture grant lifecycle as an open 1.0 release
-blocker. This ADR describes the code on `main` and proposes it as the 1.0
-lifecycle.
+lock/auth and portal/capture grant lifecycle as a 1.0 decision. This ADR
+describes the code on `main` and sets it as the 1.0 lifecycle.
 
-## Decision (proposed)
+## Decision
+
+The owner accepted the lifecycle and the residual risks below for v1 on
+2026-12-30, including L1: as in GNOME, a native program of the same user can
+unlock the session without a password. Two cases still need a real computer and
+keep their own issues: suspend and resume (#1416) and a GPU reset while locked
+(#3197).
 
 The compositor owns the lock flag and every grant. The shell and the portal
 ask; the compositor decides. Every failure path keeps the session locked
@@ -148,6 +153,21 @@ fingerprint conversations per lock (`runtime/auth.rs`,
 straight to `Runtime::apply_verified_unlock` and no account stack ran.
 Detail: [lock conversations](../security/lock-conversations.md#fingerprint-conversation).
 
+**Smart card through PAM.** While `enable-smartcard-authentication` is on, a
+card unlocks on its own PAM service: `gdm-smartcard` in GDM's worker when GDM
+runs the session, otherwise `tuna-lock-smartcard` in the private PAM helper
+(`share/pam.d/tuna-lock-smartcard`: `pam_sss` with `require_cert_auth` plus
+`login`'s account stack, so it never falls back to a password). Evidence: VM
+gate `V-LOCK-SMARTCARD-UNLOCK`, with a real sssd and an emulated card. A
+physical card and reader are unproven. Detail:
+[lock conversations](../security/lock-conversations.md).
+
+**Parental time limit.** While the shell reports that a child's time is up, the
+session is locked, even under the disable-lock-screen lockdown, and neither a
+verified credential nor logind's `Unlock` ends the lock (`lock.rs`,
+`unlock_decision`). Evidence: `lock.rs`
+(`parental_limit_refuses_verified_and_logind_unlocks_until_cleared`).
+
 **Unlock.** A verified credential reaches `Runtime::apply_verified_unlock`,
 which unlocks only if the session is still locked and `Slot::grant` wins a
 compare-and-swap on the attempt's epoch. Then `Runtime::release_lock`
@@ -199,11 +219,21 @@ screen).
 auth epoch at once, so a PAM success from before sleep cannot unlock
 (`sleep.rs`, `Monitor::from_connection`). The compositor locks then, and
 locks again on wake before the DRM resume (`Runtime::on_sleep_update`).
+Sleep locks unless the disable-lock-screen lockdown forbids it; it does not
+read `org.gnome.desktop.screensaver lock-enabled`, whereas GNOME 51 locks on
+sleep only while that is on (`screenShield.js`, `_prepareForSleep`).
 Only logind's bus-name owner is believed (`sleep.rs`,
 `only_the_bus_name_owner_can_prepare_and_wake_and_monitor_releases_worker`).
 Evidence: VM gates `V-SUSPEND`, `V-SLEEP-AUTH-FAIL-CLOSED`,
-`V-SLEEP-FRESH-AUTH`. On `main` the compositor takes no logind sleep delay
-inhibitor; #1170 adds one (risk L2).
+`V-SLEEP-FRESH-AUTH`. The compositor holds a logind sleep delay inhibitor until
+every lit output shows a locked frame (risk L2). Evidence: VM gates
+`V-SLEEP-DELAY-INHIBITOR`, `V-SUSPEND-LOCKED-FRAME`.
+
+**Runa.** Runa is the supervised shell since #3661, with the GTK shell as its
+fallback. Its lock screen follows the same rules: the compositor owns the lock
+and PAM ([ADR 0025](0025-runa-lock-screen.md)). The gates below run the GTK
+shell; `runa/vm/drive` tries Runa on an installed system, including a kill while
+locked and suspend ([lock screen](../spec/runa/lock-screen.md#on-an-installed-system)).
 
 **Fail-closed VM gates.** Defined in `scripts/tuna-vm-lane`
 (`run_lifecycle`), run by the `marlin-vm` lane with the lifecycle profile,
@@ -224,8 +254,8 @@ portal backend's dialogs, from the shell's own capture UI, or, for
 gnome-remote-desktop, from its configured credentials. The compositor only
 authenticates the caller (ADR 0010). Screenshot consent is the portal's
 Access dialog ([screenshot consent](../portal-screenshot-consent.md)).
-InputCapture admits the portal only. No indicator or Stop control shows an
-active grant today; one is being built (F2, risk L13).
+InputCapture admits the portal only. The shell shows an active grant with an
+indicator and a Stop control (F2, risk L13; #1172).
 
 **Grant.**
 
@@ -333,7 +363,7 @@ microphone privacy is enforced in the shell
 [ADR 0010](0010-same-uid-trusted-identity.md#review-findings-and-dispositions)
 maps every finding of the #1162 security review, and every gap found while
 writing these ADRs, to a disposition. "Fixed in #N" names the pull request
-that closes a risk below; "in progress" means a fix is still being built.
+that closes a risk below.
 
 - **L1. Unlock without a password (F9, G5; accepted, GNOME parity).** Any
   same-UID process can run
@@ -409,11 +439,11 @@ that closes a risk below; "in progress" means a fix is still being built.
   inhibitor, mapped or not, and the idle-inhibit global is open to
   sandboxed clients. A background client can keep the session from ever
   locking on idle.
-- **L13. Silent grants (F2; in progress).** No indicator or Stop control
-  shows an active ScreenCast, RemoteDesktop or InputCapture grant. Only the
-  shell's own recorder shows one (`crates/shell-gtk/src/screencast.rs`). A
-  consented share, a restored share or a gnome-remote-desktop session runs
-  with nothing on screen until it ends or the session locks. GNOME 51 shows
+- **L13. Silent grants (F2; fixed in #1172).** No indicator or Stop control
+  showed an active ScreenCast, RemoteDesktop or InputCapture grant. Only the
+  shell's own recorder showed one (`crates/shell-gtk/src/screencast.rs`). A
+  consented share, a restored share or a gnome-remote-desktop session ran
+  with nothing on screen until it ended or the session locked. GNOME 51 shows
   a remote-access indicator with Stop.
 - **L14. Fingerprint bypasses PAM (F5; fixed in #1173).** See
   [Fingerprint through PAM](#lock-lifecycle) above.

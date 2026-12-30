@@ -21,7 +21,7 @@ _loader.exec_module(m)
 
 # Called in the merge group only; no ruleset requires them
 # (docs/testing/ci-lanes.md, "Where coverage and visual-capture run").
-QUEUED = {"coverage", "visual-capture"}
+QUEUED = {"coverage", "visual-capture", "runa"}
 
 
 def load(name):
@@ -76,6 +76,8 @@ class Selection(unittest.TestCase):
                          ["ratchet", "coverage", "fuzz", "runa"])
         self.assertEqual(m.select(["runa/src/main.rs"]), ["ratchet", "runa"])
         self.assertEqual(m.select(["scripts/lib/runa-parity-tests.py"]), ["ratchet", "runa"])
+        self.assertEqual(m.select(["tests/gnome-reference/overview-transitions-reference.json"]),
+                         ["ratchet", "runa"])
         self.assertEqual(m.select(["docs/visual-capture-matrix.md"]), ["ratchet", "visual-capture"])
         self.assertEqual(m.select(["site/index.html"]), ["ratchet", "site"])
         self.assertEqual(m.select(["scripts/tuna-vm-perf"]), ["ratchet", "perf-baseline", "corral-tools"])
@@ -379,7 +381,7 @@ class RunaSession(unittest.TestCase):
     def test_each_check_keeps_its_output_and_fails_as_before(self):
         checks = [step["run"] for step in self.steps
                   if re.search(r"(runa/|runa-parity-tests)", step.get("run", ""))]
-        self.assertEqual(len(checks), 38)
+        self.assertEqual(len(checks), 41)
         for run in checks:
             with tempfile.TemporaryDirectory() as tmp:
                 # The check itself is stood in for by one that fails.

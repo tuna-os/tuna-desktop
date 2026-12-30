@@ -20,6 +20,7 @@
 - cargo:the_pill_moves_between_dots_over_250_ms
 - cargo:added_dots_scale_in_and_removed_dots_scale_out_over_500_ms
 - proof:V-WORKSPACE-KEYS
+- proof:V-RUNA-WORKSPACE-KEYS
 
 **Evidence:**
 
@@ -29,3 +30,4 @@ Native virtual Super+PageDown/PageUp and Tuna Desktop keys switch to workspace 1
 frame 23-workspace-switched 0.0% off, null focus in the empty workspace on both sides;
 recorded states in `docs/gnome-parity.md`;
 on the installed Marlin image V-WORKSPACE-KEYS times the 250 ms slide (times the slow-down factor), checks the switcher popup and that Shift moves the window and follows it (`scripts/lib/vm_shell_gates.py`)
+On the installed Marlin image: Super+Page Down and Up switch the workspace with Runa's key bindings (V-RUNA-WORKSPACE-KEYS, `runa/vm/drive`).

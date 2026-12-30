@@ -1,7 +1,7 @@
 //! The icon opacity of overview window previews that are not fully opaque:
-//! GNOME fades a preview's app icon with the preview while a drag that
-//! changed nothing reverts (750 ms) and while a preview dropped on nothing
-//! glides home (250 ms).
+//! GNOME fades a preview's app icon with the preview while it is held by a
+//! drag, while a drag that changed nothing reverts (750 ms) and while a
+//! preview dropped on nothing glides home (250 ms).
 //!
 //! The compositor holds it as state beside the preview geometry and sends it
 //! when it changes. A preview not listed, and every preview for a peer

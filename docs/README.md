@@ -34,7 +34,7 @@ and plans under `.spektacular/` are historical records, not current state
 | Cutting or recovering a release | [release.md](release.md), [release-rollback.md](release-rollback.md) |
 | Performance budgets and the regression gate | [perf/README.md](perf/README.md#regression-gate-315), [`perf/budgets.json`](perf/budgets.json) |
 | Trust boundaries and security release gates | [security-model.md](security-model.md); report vulnerabilities per [SECURITY.md](../SECURITY.md) |
-| The proof of concept on Rune (Runa Tuna) | [rfc/0001-runa-tuna.md](rfc/0001-runa-tuna.md), [spec/runa/](spec/runa/README.md), [../runa/README.md](../runa/README.md) |
+| The shell, drawn with Rune (Runa Tuna) | [rfc/0001-runa-tuna.md](rfc/0001-runa-tuna.md), [spec/runa/](spec/runa/README.md), [../runa/README.md](../runa/README.md) |
 | The experiment in the Blood language | [rfc/0002-tuna-on-blood.md](rfc/0002-tuna-on-blood.md) |
 | Why something was decided | [adr/README.md](adr/README.md) |
 | Session logs and diagnostics | [session-operations.md](session-operations.md), [troubleshooting.md](troubleshooting.md) |
@@ -320,9 +320,9 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0009](adr/0009-performance-regression-budgets.md) — GNOME-relative
   performance budgets with a ratchet. Decided.
 - [0010](adr/0010-same-uid-trusted-identity.md) — trusted shell, lock and
-  portal identity under one UID. Proposed.
+  portal identity under one UID. Accepted for v1.
 - [0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) — lock/auth and
-  capture grant lifecycle. Proposed.
+  capture grant lifecycle. Accepted for v1.
 - [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
   panel applet contract. Proposed.
 - [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
@@ -352,19 +352,17 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
   password and consent dialogs in Runa, the proof of concept on Rune: shared
   service code, refusal where a dialog is missing, and where passwords may go.
-  Accepted as the design; the first version is in `runa/`, not the default shell. In the
-  owner's security review all five dialogs stay; real login sessions and real
-  credentials are not approved.
+  Accepted as the design; the first version is in `runa/`. In the
+  owner's security review all five dialogs stay; on
+  2026-12-29 the owner approved real passwords in real login sessions.
 - [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
   own lock screen; the compositor keeps the lock and PAM, and the session
   stays locked if Rune cannot draw. Accepted; an agent
   reviewed it for security, and what it found is fixed.
 - [0026](adr/0026-shell-control-named-features.md) — new shell-control
   messages are named features in their own files, not protocol minors.
-- [0027](adr/0027-rune-shell.md) — the shell moves to Rune: Runa replaces the
-  GTK shell once its password handling, accessibility, coverage and performance
-  conditions hold. Decided. Until then the GTK shell is deprecated and takes
-  fixes only.
+- [0027](adr/0027-rune-shell.md) — the shell is Runa, drawn with Rune. The GTK
+  shell is deprecated. Decided 2026-12-26, in effect.
 - [0028](adr/0028-remote-assistance-consent-and-view-only.md) — remote help
   consent and view-only: a prompt that names the helper, then the ScreenCast
   portal, and frames over the paired connection. Accepted on the maintainer's
@@ -387,9 +385,9 @@ format. Architecture decisions are recorded there, not in other documents.
   `DrmCompositor`. Accepted for the first slice; the commit is not built.
 - [0030](adr/0030-remote-assistance-control.md) — remote help control: a
   second consent, then keys and pointer through the RemoteDesktop portal.
-  Accepted on the maintainer's behalf, not an independent audit; steps 1 and
-  2a (the messages and the control consent) are built, and no input is
-  delivered.
+  Accepted on the maintainer's behalf, not an independent audit; steps 1 to 3
+  (the messages, the control consent and the input path) are built, the input
+  path's gate has not yet run in CI, and the apps' control UI is not built.
 - [0035](adr/0035-agent-screens.md) — agent screens, an opt-in headless
   desktop for coding agents with sandboxed apps and a viewer in the Agents
   app. Accepted for the design; not implemented, and waits for Runa to be

@@ -43,6 +43,7 @@
 //!   address listen with a default route, and probe any of them.
 
 mod discovery;
+mod eis;
 mod encoder;
 mod frames;
 mod helper;

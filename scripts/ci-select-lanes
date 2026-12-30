@@ -141,9 +141,11 @@ SOUND_GATES_ONLY = ["arch-package", "marlin-vm"]
 # required integration leg (the fresh-account GDM journey and the
 # app-integration boot, in parallel with the lifecycle boots; #2057), the
 # required native automatic-timezone leg, the required native DEV virgl
-# colour leg (P-DS-03), and the required explicit-sync dual-GPU virgl leg
-# (P-SY-09). The primary lifecycle leg runs the V-ORCA-* gates
-# against the image's own Arch Orca 51, and the ledger reads them from
+# colour leg (P-DS-03), the required explicit-sync dual-GPU virgl leg
+# (P-SY-09), and the required Runa leg, which uses the package's default shell
+# (runa/vm/drive, V-RUNA-*); the others drive the deprecated GTK shell.
+# The primary lifecycle leg runs the V-ORCA-* gates against the
+# image's own Arch Orca 51, and the ledger reads them from
 # `marlin-vm/assertions.txt`, as it reads the app-integration gates from
 # `marlin-vm-integration/app-integration/assertions.txt`, V-AUTOTZ from
 # `marlin-vm-autotz/assertions.txt` and V-SYNCOBJ from
@@ -157,6 +159,7 @@ VM_PRIMARY = [
     {"profile": "smartcard-unlock", "artifact": "marlin-vm-smartcard"},
     {"profile": "colour", "artifact": "native-colour"},
     {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
+    {"profile": "runa", "artifact": "marlin-vm-runa"},
 ]
 VM_REFERENCES = [
     {"profile": "gnome-reference", "session": "gnome", "artifact": "native-gnome51-reference"},
@@ -289,7 +292,9 @@ CODE_OWNED = [
     # V-PORTAL52-SCREENCAST: a cast through xdg-desktop-portal-gnome 52,
     # which only portal-security runs (#1636).
     ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
+    # V-PORTAL-WINDOW-CAST (#590): its caller and the picker's driver.
     ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
+    ("scripts/lib/tuna-portal-consent.py", ["portal-security"]),
     ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
     # V-STOCK-SOUND-* (#1733, #2441): the shell slider and the alert players
     # following stock Settings.
@@ -396,6 +401,7 @@ CODE_OWNED = [
     # the switch's schema run G-APP-RESTORE* there too.
     ("crates/compositor/src/app_restore.rs", ["session-restore-gtk"]),
     ("crates/compositor/src/session_manager.rs", ["session-restore-gtk"]),
+    ("crates/compositor/src/session_manager/save_restore_portal.rs", ["session-restore-gtk"]),
     ("share/glib-2.0/schemas/*", ["session-restore-gtk"]),
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
@@ -826,6 +832,9 @@ OWNED = [
     # one; the native list is an input of both.
     ("scripts/tuna-wayland-info-compare", ["gtk-shell", "marlin-vm"]),
     ("tests/protocols/marlin-gnome51-globals.tsv", [*CORE, "marlin-vm"]),
+    # The raw captures both check their list against first.
+    ("tests/protocols/marlin-gnome-wayland-info.txt", ["gtk-shell", "marlin-vm"]),
+    ("tests/protocols/gnome51-wayland-info.txt", ["gtk-shell"]),
     ("scripts/lib/tuna-a11y-proof-guard.py", ["gtk-shell"]),
     # Sourced by every GTK proof run, journey's installed run included.
     ("scripts/lib/tuna-panel-dash-proof.sh", ["gtk-shell", "journey"]),
@@ -968,7 +977,8 @@ OWNED = [
     # packages build and install it (step 3c-ii): journey checks the .deb
     # (G-ASSIST-INSTALL) and arch-package the Arch package.
     # portal-security runs G-ASSIST-CONSENT, the screen request after Allow
-    # against the real portal (ADR 0028 step 3).
+    # against the real portal (ADR 0028 step 3), and G-ASSIST-CONTROL, the
+    # helper's input through that portal and the compositor (ADR 0030 step 3).
     ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs", "portal-security"]),
     # The host's app for attended help (step 5): G-ASSIST-HOST-APP-LOGIC in
     # desktop-proofs, the G-ASSIST-HOST-APP journey in gtk-shell, and the
@@ -1021,6 +1031,8 @@ OWNED = [
     ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
+    # G-SCROLL-FLOAT-SWITCHER (#2012), run by the runa-switcher job.
+    ("runa/switcher-layers", ["desktop-proofs"]),
     # The agent-driven session, its proof and the MCP server it drives live.
     ("scripts/tuna-agent*", ["desktop-proofs"]),
     # readout.py also reads the login screen's entry (G-GREETER-ENTRY-DOTS).
@@ -1167,6 +1179,12 @@ OWNED = [
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
     ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
+    # The full session restore gate (G-RESTORE-*): patched GTK and portal
+    # under the compositor, in the same lane.
+    ("scripts/tuna-session-restore-full-proof", ["session-restore-gtk"]),
+    ("tests/session-restore-full/*", ["session-restore-gtk"]),
+    ("patches/gtk-session-restore/*", ["session-restore-gtk"]),
+    ("patches/xdg-desktop-portal-save-restore/*", ["session-restore-gtk"]),
     # aur-package builds the AUR recipe scripts/tuna-aur-recipe derives from it (#1365).
     ("packaging/arch/*", [*PACKAGE_CONSUMERS, "aur-package"]),
     ("scripts/tuna-aur-recipe", ["aur-package"]),
@@ -1356,6 +1374,8 @@ WORKFLOW_JOB_LANE = {
     "grid-cancel-comparison": "desktop-proofs",
     # Real FUSE mounts, on a hosted runner (G-CLOUDDRIVE-MOUNT).
     "clouddrive-mount": "desktop-proofs",
+    # Builds Runa, which no other proof job does (G-SCROLL-FLOAT-SWITCHER).
+    "runa-switcher": "desktop-proofs",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",
@@ -1363,7 +1383,6 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
-    "sound-feedback-report": "marlin-vm",
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }

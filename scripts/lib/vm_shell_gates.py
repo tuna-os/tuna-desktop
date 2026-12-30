@@ -96,7 +96,7 @@ checking the same user-visible claim on the real Marlin session:
                                  Accounts", and org.gnome.OnlineAccounts (if
                                  owned on the session bus) exposes zero
                                  account objects (app-owned)
-  V-SETTINGS-BLUETOOTH P-ST-10   (report-only) with an emulated adapter on
+  V-SETTINGS-BLUETOOTH P-ST-10   with an emulated adapter on
                                  /dev/vhci (no physical radio), real clicks on
                                  stock Settings' Bluetooth switch turn BlueZ's
                                  Adapter1 Powered, the rfkill soft block and
@@ -173,7 +173,7 @@ GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-N
          "V-WINDOW-MOVE-RESIZE", "V-ACCENT-COLOR", "V-A11Y-TREE", "V-SOUND-BALANCE", "V-SOUND-PROFILE",
          "V-SOUND-PROFILE-RESTART", "V-SETTINGS-USERS", "V-SETTINGS-REGION",
          "V-SETTINGS-PRINTER-ADD", "V-SETTINGS-UPDATES", "V-SETTINGS-SHARING", "V-SETTINGS-ONLINE-ACCOUNTS",
-         "V-SETTINGS-NETWORK")
+         "V-SETTINGS-BLUETOOTH", "V-SETTINGS-NETWORK")
 # Judged after the guest's reboot by run_sound_profile_restart, not by run().
 # The lane fails it if that is never reached.
 RESTART_GATE = "V-SOUND-PROFILE-RESTART"
@@ -181,7 +181,7 @@ RESTART_GATE = "V-SOUND-PROFILE-RESTART"
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SETTINGS-BLUETOOTH",)
+REPORT_ONLY_GATES = ()
 # Their verdicts, gate -> (passed, detail), for the lane's last lines.
 VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
@@ -1427,8 +1427,8 @@ class ShellGates(Gates):
         if has(collapsed["nodes"], held_one):
             problems.append("the older card still shows after collapsing")
         self.save("dnd-list.json", {"collapsed": listed["nodes"], "expanded": expanded["nodes"]})
-        self.focus_node(lambda n: n.get("name") == "Clear", [(("shift", "tab"), 12), (("tab",), 80)],
-                        "the keyboard never reached Clear")
+        self.focus_node(lambda n: n.get("name") == "Clear all notifications",
+                        [(("shift", "tab"), 12), (("tab",), 80)], "the keyboard never reached Clear")
         self.qmp.keys("ret")
         self.see(lambda n: has(n, "No Notifications"), "Clear did not empty the list")
         self.qmp.keys("esc")
@@ -3282,7 +3282,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-SETTINGS-UPDATES", gates.settings_updates)
         gates.gate("V-SETTINGS-SHARING", gates.settings_sharing)
         gates.gate("V-SETTINGS-ONLINE-ACCOUNTS", gates.settings_online_accounts)
-        gates.report_only("V-SETTINGS-BLUETOOTH", "settings-bluetooth-result.json", gates.settings_bluetooth)
+        gates.gate("V-SETTINGS-BLUETOOTH", gates.settings_bluetooth)
         # Last: it takes the guest's network down, which no gate above may see.
         gates.gate("V-SETTINGS-NETWORK", gates.settings_network)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:

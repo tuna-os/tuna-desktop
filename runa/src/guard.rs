@@ -84,9 +84,17 @@ pub fn command_line() {
     }
 }
 
+/// `--version`: the release, as the desktop's other programs say it.
+fn version() -> &'static str {
+    match option_env!("TUNA_VERSION") {
+        Some(v) if !v.is_empty() => v.strip_prefix('v').unwrap_or(v),
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
+
 fn answer(arg: &str) -> Option<String> {
     match arg {
-        "--version" | "-V" => Some(concat!("runa-tuna ", env!("CARGO_PKG_VERSION")).to_owned()),
+        "--version" | "-V" => Some(format!("runa-tuna {}", version())),
         "--help" | "-h" => Some(
             "Usage: runa-tuna [--version | --help]\n\n\
              Tuna Desktop's shell. The compositor starts it; see tuna-session."

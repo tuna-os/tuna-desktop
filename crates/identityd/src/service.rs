@@ -2459,6 +2459,16 @@ pub(crate) mod tests {
     fn profile_fields_are_empty_when_the_homeserver_cannot_be_reached() {
         let server = MemoryHomeserver::default();
         let machine = machine(&server, "TUNAA");
+        // The daemon makes the key on its first read, while the homeserver
+        // is up: wait for it to be bound before taking the homeserver down.
+        // Without the key, the read below finds no local identity and fails
+        // checking for a backed-up one instead of answering with empty
+        // profile fields — a race with the daemon's first refresh, which
+        // only starts once the bus name (what wait_for_name waits for)
+        // appears.
+        wait_until("bound before the homeserver goes down", || {
+            who_am_i(&machine.client).is_ok()
+        });
         server.state.lock().unwrap().down = true;
         let shared = Shared {
             snapshot: Mutex::new(Snapshot::Starting),

@@ -135,7 +135,7 @@ cd_uri() {
 # Open the date menu, whose list shows every notification.
 cd_open_list() {
     xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
-    ak_until "$1" 'any(.[]; .name == "Clear" and .showing)' ||
+    ak_until "$1" 'any(.[]; .name == "Clear all notifications" and .showing)' ||
         fail G-CLOUD-DRIVES-NOTIFY "the date menu lists no notification ($1)"
 }
 
@@ -146,7 +146,7 @@ cd_only() {
 
 # Empty the open list, close it and take the pointer off the banners.
 cd_clear_list() {
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ak-$1.json" 20 --press "Clear" ||
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ak-$1.json" 20 --press "Clear all notifications" ||
         fail G-CLOUD-DRIVES-NOTIFY "could not press Clear ($1)"
     ak_until "$1" 'any(.[]; .name == "No Notifications" and .showing)' ||
         fail G-CLOUD-DRIVES-NOTIFY "Clear did not empty the list ($1)"
@@ -203,7 +203,7 @@ cloud_drives_notify_gate() {
     # Acted on from its banner, it left the date menu too. An empty list
     # has no Clear button.
     xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
-    ak_until cloud-list-shown "any(.[]; (.name == \"Clear\" or .name == \"No Notifications\") and .showing) and (any(.[]; .showing and .name == \"$cd_one\") | not)" ||
+    ak_until cloud-list-shown "any(.[]; (.name == \"Clear all notifications\" or .name == \"No Notifications\") and .showing) and (any(.[]; .showing and .name == \"$cd_one\") | not)" ||
         fail G-CLOUD-DRIVES-NOTIFY "the notification acted on stayed in the date menu"
     if jq -e 'any(.[]; .name == "No Notifications" and .showing)' "$ARTIFACTS/a11y-ak-cloud-list-shown.json" >/dev/null; then
         cd_close_list cloud-list-cleared

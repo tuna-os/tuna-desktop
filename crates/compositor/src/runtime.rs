@@ -388,7 +388,7 @@ pub struct NestedSession {
     pub scale: f64,
     /// Shell binary to supervise. `None` selects
     /// [`resolve_shell_bin`]: `TUNA_SHELL_BIN`, then the
-    /// `tuna-shell-gtk` sibling of this binary, then `PATH`.
+    /// [`SHELL_BINARIES`] beside this binary, then on `PATH`.
     pub shell_bin: Option<std::path::PathBuf>,
     /// Opt in to X11 compatibility: records the first X11 need at
     /// launch so the supervisor may spawn the server on demand.
@@ -625,8 +625,9 @@ impl View {
 /// session (`hardware`).
 pub const SESSION_KIND_ENV: &str = "TUNA_SESSION_KIND";
 
-/// The supervised shell binary (ADR 0006: `tuna-shell-gtk` is the only shell).
-pub const SHELL_BINARIES: [&str; 1] = ["tuna-shell-gtk"];
+/// The supervised shell binaries, the default first: Runa (ADR 0027), then
+/// the deprecated GTK shell where Runa is not installed.
+pub const SHELL_BINARIES: [&str; 2] = ["runa-tuna", "tuna-shell-gtk"];
 
 /// Shell binary for a session: explicit config, then `TUNA_SHELL_BIN`,
 /// then the [`SHELL_BINARIES`] sibling of this binary, then on `PATH`,
@@ -837,6 +838,28 @@ mod shell_bin_tests {
         // Sibling of the compositor wins over PATH.
         touch(exe.path(), "tuna-shell-gtk");
         assert_eq!(resolve(), exe.path().join("tuna-shell-gtk"));
+    }
+
+    #[test]
+    fn runa_is_the_default_and_the_gtk_shell_only_without_it() {
+        let exe = tempfile::tempdir().unwrap();
+        let path = tempfile::tempdir().unwrap();
+        let exe_dir = Some(exe.path().to_owned());
+        let path_var = Some(path.path().as_os_str().to_owned());
+        let resolve = |env: Option<&str>| {
+            resolve_shell_bin_in(None, env.map(Into::into), exe_dir.clone(), path_var.clone())
+        };
+        touch(path.path(), "tuna-shell-gtk");
+        touch(path.path(), "runa-tuna");
+        assert_eq!(resolve(None), path.path().join("runa-tuna"));
+        // What is beside the compositor belongs to it, so it comes first.
+        touch(exe.path(), "tuna-shell-gtk");
+        assert_eq!(resolve(None), exe.path().join("tuna-shell-gtk"));
+        touch(exe.path(), "runa-tuna");
+        assert_eq!(resolve(None), exe.path().join("runa-tuna"));
+        // The GTK shell can still be asked for.
+        let asked = "/usr/bin/tuna-shell-gtk";
+        assert_eq!(resolve(Some(asked)), std::path::PathBuf::from(asked));
     }
 
     #[test]
@@ -1201,6 +1224,11 @@ pub struct Runtime {
     /// applies them in order.
     strip_scrolls: std::rc::Rc<
         std::cell::RefCell<Vec<tuna_shell_control::features::strip_scroll::StripScroll>>,
+    >,
+    /// The `floating_layer` features the shell sent, until the next tick
+    /// acts on them.
+    floating_layer_asked: std::rc::Rc<
+        std::cell::RefCell<Vec<tuna_shell_control::features::floating_layer::FloatingLayer>>,
     >,
     blur_sources: BlurSources,
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
@@ -1788,7 +1816,8 @@ fn overview_preview_base_ready(
 }
 
 /// Publish overview preview geometry, hovered window, the opacity of a
-/// preview fading after a drag (revert or snap-back) and window-drag state
+/// preview held or fading after a drag (revert or snap-back), where a held
+/// or snapping-back one is drawn and window-drag state
 /// into `control` (#499).
 fn publish_overview_previews_into(
     control: &mut ControlHub,
@@ -1797,6 +1826,8 @@ fn publish_overview_previews_into(
     dragged: Option<(u64, Point<f64, Logical>)>,
     pointer: Point<f64, Logical>,
 ) {
+    let glide = (base.as_ref()).and_then(|base| overview_motion.preview_glide(base));
+    control.set_overview_preview_glide(glide);
     let (previews, hovered) = if let Some(mut scene) = base {
         match dragged {
             Some((id, _)) => scene.previews.retain(|p| p.id != id),
@@ -1853,7 +1884,7 @@ fn publish_overview_previews_when_ready(
     publish_overview_previews_into(control, overview_motion, base, dragged, pointer);
 }
 
-/// Whether a drag revert or snap-back fade finished during the
+/// Whether a held, reverting or snapping-back preview ended during the
 /// just-completed render step, so `Runtime::tick` must publish compositor
 /// state (#499).
 fn fade_just_ended(was_fading: bool, overview_motion: &crate::overview::OverviewMotion) -> bool {
@@ -1867,8 +1898,8 @@ struct OverviewShown {
 }
 
 /// Post-render revert republish shared between [`Runtime::tick`] and unit
-/// tests: after a render step of a drag revert or snap-back, recompute readiness and
-/// republish overview previews, the fading preview's opacity and window-drag
+/// tests: after a render step of a drag, revert or snap-back, recompute readiness and
+/// republish overview previews, that preview's icon state and window-drag
 /// state into `control`. Returns `true` when the fade ended, so the caller
 /// publishes compositor state (#499).
 fn republish_after_overview_revert_into(
@@ -2206,6 +2237,17 @@ impl Runtime {
                 };
             }
             asked.borrow_mut().push(scroll);
+            tuna_shell_control::CommandStatus::Applied
+        });
+        let floating_layer_asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let asked = floating_layer_asked.clone();
+        control.on_feature(move |toggle, locked| {
+            if locked {
+                return tuna_shell_control::CommandStatus::Denied {
+                    reason: "the session is locked".into(),
+                };
+            }
+            asked.borrow_mut().push(toggle);
             tuna_shell_control::CommandStatus::Applied
         });
         event_loop
@@ -2651,6 +2693,7 @@ impl Runtime {
             refraction_shape_asked,
             lock_effects_asked,
             strip_scrolls,
+            floating_layer_asked,
             blur_sources: BlurSources::default(),
             overview_blur: None,
             lock_blur: None,
@@ -4565,6 +4608,7 @@ impl Runtime {
                     "input_rect": surface.and_then(|(_, input)| input),
                     "id": w.id,
                     "app_id": app_of(w.id),
+                    "title": model.window(w.id).map(|w| w.title.clone()),
                     "introspect_eligible": self.manager.is_introspect_eligible(w.id),
                     "x11_window_id": self.manager.x11_window_id(w.id),
                     // `_NET_WM_ICON_GEOMETRY`, the X11 client's minimize target.
@@ -4801,6 +4845,7 @@ impl Runtime {
         let focus_policy = self.manager.focus_policy();
         doc["focus_policy"] = serde_json::json!({
             "focus_mode": focus_policy.mode.as_str(),
+            "focus_new_windows": focus_policy.focus_new_windows.as_str(),
             "auto_raise": focus_policy.auto_raise,
             "auto_raise_delay_ms": focus_policy.auto_raise_delay.as_millis() as u64,
             "raise_on_click": focus_policy.raise_on_click,
@@ -6092,7 +6137,7 @@ impl Runtime {
         let model = self.manager.model();
         let active = model.active_workspace();
         let focused = model.focused();
-        let mut hidden = self.manager.hidden_by_minimize();
+        let mut hidden = self.manager.hidden_windows();
         hidden.extend(self.manager.capture_excluded());
         let mut windows: Vec<(u64, Rectangle<i32, Logical>)> = self
             .manager
@@ -9456,6 +9501,10 @@ impl Runtime {
         for scroll in scrolls {
             self.manager.strip_scroll(&mut self.state, scroll);
         }
+        let toggles = std::mem::take(&mut *self.floating_layer_asked.borrow_mut());
+        for toggle in toggles {
+            self.manager.floating_layer(&mut self.state, toggle);
+        }
         if let Some(effects) = self.lock_effects_asked.take() {
             if self.wallpaper.set_lock_effects(effects) {
                 // The lock screen may be showing with nothing moving.
@@ -9980,6 +10029,8 @@ impl Runtime {
         self.publish_strip_view();
         self.publish_strip_minimap();
         self.publish_layout_events();
+        self.control
+            .set_floating_windows(self.manager.floating_windows());
         self.publish_mosaic_events();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
@@ -10013,8 +10064,8 @@ impl Runtime {
             if std::mem::take(&mut self.blur_sources.changed) {
                 self.publish_state();
             }
-            // Rendering steps `overview_motion`: publish a running drag
-            // revert's or snap-back's opacity, and once it lands the restored
+            // Rendering steps `overview_motion`: publish a held preview's
+            // place, a running revert's or snap-back's opacity, and once it lands the restored
             // window-drag state and hover, before flushing this tick (#499).
             let dragged = self.overview_dragged();
             let pointer = self.manager.pointer_pos();
@@ -10709,6 +10760,16 @@ impl Runtime {
                 &mut self.state,
                 raw.launcher_app_ids.as_deref().unwrap_or_default(),
             );
+            // Scratch overlay windows stay floating, above, and sticky.
+            let scratch_rules =
+                crate::scratch::OverlayRules::from_settings(raw.scratch_overlay_windows.as_deref());
+            if self
+                .manager
+                .set_scratch_overlay_windows(&mut self.state, scratch_rules)
+            {
+                self.active_at = now;
+                self.publish_state();
+            }
             // A new look repaints at once, even with nothing else moving.
             if look
                 != (
@@ -16867,8 +16928,10 @@ impl AuthOwnerProbe<'_> {
     /// would sleep now, and how long until it is due.
     pub fn touch_retirement_sleep(&self) -> Option<(Duration, Duration)> {
         let due = self.runtime.manager.touch_retire_deadline()?;
+        // Before the sleep is worked out: a stall after it is no late wake.
+        let now = Instant::now();
         let sleep = self.runtime.next_wake().after;
-        Some((sleep, due.saturating_duration_since(Instant::now())))
+        Some((sleep, due.saturating_duration_since(now)))
     }
 
     pub fn request_exit(&mut self) {
@@ -18880,7 +18943,28 @@ mod overview_revert_publish_tests {
         motion.snap(true);
         motion.step_scene(0.0, &base, cues, None, start);
         motion.drag_begin(MotionPolicy::default());
+        let was_fading = motion.preview_opacity().is_some();
         motion.step_scene(DRAG_SCALE_MS, &base, cues, Some((1, start)), away);
+        // The held preview's icon is published after the frame that drew
+        // it, and the preview itself stays out of the list.
+        let dragged = Some((1, start));
+        assert!(!republish_after_overview_revert_into(
+            was_fading,
+            &mut hub,
+            &motion,
+            OverviewShown {
+                search: false,
+                app_grid: false,
+            },
+            || base.clone(),
+            dragged,
+            away,
+        ));
+        assert_eq!(hub.overview_previews().0, []);
+        assert_eq!(hub.overview_preview_opacities().previews, [(1, 100)]);
+        let held = hub.overview_preview_glide().expect("the held preview");
+        assert_eq!(held.window, 1);
+        assert_eq!(held.width.max(held.height), 256.0);
         motion.drag_snap_back(MotionPolicy::default());
 
         // GNOME 51.2's `drag-cancel` capture, then settled.
@@ -18916,6 +19000,28 @@ mod overview_revert_publish_tests {
             if was_fading {
                 assert_eq!(hub.overview_previews().0.len(), 1, "{ms} ms");
             }
+            // The icon's place goes with it, and the preview list keeps the
+            // slot's.
+            let glide = hub.overview_preview_glide();
+            assert_eq!(glide, motion.snap_back_glide(&base), "{ms} ms");
+            assert_eq!(glide.map(|g| g.window), gnome.map(|_| 1), "{ms} ms");
+            let slot = base.previews[0].rect;
+            for p in hub.overview_previews().0 {
+                assert_eq!((p.x, p.y), (slot.loc.x, slot.loc.y), "{ms} ms");
+            }
+        }
+
+        // Search takes the previews away mid-glide, and the icon with them.
+        motion.drag_begin(MotionPolicy::default());
+        motion.step_scene(DRAG_SCALE_MS, &base, cues, Some((1, start)), away);
+        motion.drag_snap_back(MotionPolicy::default());
+        for (search, gliding) in [(false, true), (true, false)] {
+            let build = || base.clone();
+            publish_overview_previews_when_ready(
+                &mut hub, &motion, search, false, build, None, away,
+            );
+            let glide = hub.overview_preview_glide();
+            assert_eq!(glide.is_some(), gliding, "search {search}");
         }
     }
 

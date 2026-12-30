@@ -230,7 +230,8 @@ mod tests {
     #[test]
     fn no_text_of_gnomes_is_left_in_english() {
         // Names of others, not texts, and words that are the start of something GNOME doesn't say.
-        const NAMES: [(&str, &str); 8] = [
+        const NAMES: [(&str, &str); 9] = [
+            ("access.rs", "Close"),
             ("services.rs", "Connect"),
             ("services.rs", "Disconnect"),
             ("a11y.rs", "High Contrast"),

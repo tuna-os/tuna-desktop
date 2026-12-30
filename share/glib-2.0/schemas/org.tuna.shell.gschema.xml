@@ -194,6 +194,16 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
+    <key name="switcher-floating-separately" type="b">
+      <default>false</default>
+      <summary>List floating windows apart in the switcher</summary>
+      <description>
+        In scroll mode, Alt+Tab and the window switcher list the windows of
+        the focused window's layer, floating or strip, before those of the
+        other layer. Each keeps its most recent order. Off, the list is by
+        recency alone.
+      </description>
+    </key>
     <key name="show-bar-indicators" type="b">
       <default>false</default>
       <summary>Show the new-window position and focus mode in the top bar</summary>
@@ -1418,6 +1428,24 @@
         fullscreen or tiled to an edge.
       </description>
     </key>
+    <key name="toggle-floating-layer" type="as">
+      <default>[]</default>
+      <summary>Hide or show the floating windows</summary>
+      <description>
+        Hide every floating window of scroll mode's floating layer on the
+        current workspace, or show them again where they were. Unbound by
+        default; does nothing outside scroll mode.
+      </description>
+    </key>
+    <key name="toggle-recent-floating-window" type="as">
+      <default>[]</default>
+      <summary>Hide or recall a floating window</summary>
+      <description>
+        Hide the focused window of scroll mode's floating layer, or bring
+        back and focus the floating window used last. Unbound by default;
+        does nothing outside scroll mode.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->
@@ -2499,6 +2527,19 @@
         icon: green with a bolt while charging, the foreground colour
         normally, yellow at 20 % or less, red with "!" at 10 % or less,
         and an all-red indicator at 5 % or less. False is GNOME 51.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.scratch" path="/org/tuna/shell/scratch/">
+    <key name="overlay-windows" type="as">
+      <default>['org.tunaos.Quickcast:Quickcast Webcam']</default>
+      <summary>Scratch overlay windows</summary>
+      <description>
+        Windows matched as scratch overlays stay floating above other
+        windows and on every workspace, and are kept out of the
+        scrolling strip and Mosaic layouts. Each entry matches an app ID
+        and optional title as "app-id" or "app-id:title" (exact match,
+        or glob pattern with * and ?).
       </description>
     </key>
   </schema>

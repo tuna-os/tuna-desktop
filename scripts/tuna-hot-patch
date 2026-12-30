@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """tuna-hot-patch — build and hot-patch local Tuna Desktop components into /usr.
 
-Builds selected components (`compositor`, `shell-gtk`, `runa-tuna`, `schemas`),
+Builds selected components (`compositor`, `shell-gtk`, `runa-tuna`,
+`extensions`, the Extensions window, and `schemas`),
 unlocks `/usr` with `bootc usr-overlay` when `/usr` is read-only, installs the
 updated binaries and GSettings schemas, compiles `/usr/share/glib-2.0/schemas`,
-restarts only the current user's supervised `tuna-shell-gtk` shell (spending
-one of the compositor's five shell restarts and also killing any nested
-session's `tuna-shell-gtk` for the same user; `runa-tuna` is not supervised by
-default and is not restarted automatically), and reports when a logout/re-login
+restarts the current user's shell of a patched component, `runa-tuna` or the
+deprecated `tuna-shell-gtk` (spending one of the compositor's five shell
+restarts and also killing the same shell of any nested session of that user;
+a session pointed at `runa/target/...` does not pick up `/usr/bin/runa-tuna`),
+and reports when a logout/re-login
 is required for compositor changes.
 
 Cargo builds into, and binaries are installed from, TUNA_TARGET_DIR, else
 CARGO_TARGET_DIR, else the directory `cargo metadata` reports, else `target`.
 If that is one directory for both workspaces, `runa` uses its `runa` subdirectory.
 
-Default components (when none are specified): compositor, shell-gtk, schemas.
+Default components (when none are specified): compositor, runa-tuna, schemas.
 """
 import argparse
 import json
@@ -26,8 +28,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-COMPONENTS = ("compositor", "shell-gtk", "runa-tuna", "schemas")
-DEFAULT_COMPONENTS = ("compositor", "shell-gtk", "schemas")
+COMPONENTS = ("compositor", "shell-gtk", "runa-tuna", "extensions", "schemas")
+DEFAULT_COMPONENTS = ("compositor", "runa-tuna", "schemas")
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -139,7 +141,7 @@ def resolve_target_dirs(selected: list[str], root: Path) -> tuple[Path, Path]:
         runa_dir = cargo_target_dir(root / "runa")
         if runa_dir == root_dir:
             runa_dir = root_dir / "runa"
-    elif "compositor" in selected or "shell-gtk" in selected:
+    elif {"compositor", "shell-gtk", "extensions"} & set(selected):
         root_dir = cargo_target_dir(root)
     return root_dir, runa_dir
 
@@ -154,6 +156,8 @@ def build_components(
         workspace_pkgs.extend(["-p", "tuna-compositor"])
     if "shell-gtk" in selected:
         workspace_pkgs.extend(["-p", "tuna-shell-gtk"])
+    if "extensions" in selected:
+        workspace_pkgs.extend(["-p", "tuna-extensions-app"])
     if workspace_pkgs:
         run_step(
             [
@@ -222,8 +226,8 @@ def install_components(
                 dry_run,
             )
 
-    if "shell-gtk" in selected:
-        for binary in ("tuna-shell-gtk", "tuna-extensions"):
+    for component, binary in (("shell-gtk", "tuna-shell-gtk"), ("extensions", "tuna-extensions")):
+        if component in selected:
             run_step(
                 privileged_cmd(["install", "-Dm0755", str(target_dir / binary), str(usr_bin / binary)], use_sudo),
                 dry_run,
@@ -289,7 +293,7 @@ def build_parser() -> argparse.ArgumentParser:
         "components",
         nargs="*",
         metavar="COMPONENT",
-        help="components to patch: compositor, shell-gtk, runa-tuna, schemas (default: compositor shell-gtk schemas)",
+        help="components to patch: compositor, shell-gtk, runa-tuna, schemas (default: compositor runa-tuna schemas)",
     )
     parser.add_argument(
         "-c",
@@ -352,14 +356,7 @@ def main(argv: list[str] | None = None) -> int:
             if "shell-gtk" in selected:
                 restart_shell_process("tuna-shell-gtk", user, args.dry_run)
             if "runa-tuna" in selected:
-                print(
-                    "tuna-hot-patch: runa-tuna is not supervised by default (the compositor only "
-                    "supervises tuna-shell-gtk unless started with TUNA_SHELL_BIN or --shell-bin), "
-                    "so it was not killed automatically. If your session was started with "
-                    "TUNA_SHELL_BIN=runa-tuna (or /usr/bin/runa-tuna), run "
-                    f"`pkill -u {user} -x runa-tuna` to restart it; sessions pointed at "
-                    "runa/target/... will not pick up /usr/bin/runa-tuna."
-                )
+                restart_shell_process("runa-tuna", user, args.dry_run)
         if "compositor" in selected:
             print(
                 "tuna-hot-patch: tuna-compositor was replaced; live re-exec is not supported yet, "

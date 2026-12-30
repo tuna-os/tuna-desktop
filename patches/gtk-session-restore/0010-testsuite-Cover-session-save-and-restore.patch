@@ -1,0 +1,1045 @@
+From 63ad203f0de27384698b9b281cc7a72dc15eaf06 Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Tue, 29 Dec 2026 21:58:10 -0600
+Subject: [PATCH 10/12] testsuite: Cover session save and restore
+
+restorable: GtkStateNode round trips of the property types, child
+subtrees and their launch gating, state from another version, dirty
+tracking, and the GtkBuilder syntax.
+
+apprestore: consecutive runs of one GtkApplication: windows and global
+state coming back with sync and async implementations, a save while a
+restore is pending, failed and hung saves, closing windows, forget, and a
+damaged state file.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ testsuite/gtk/apprestore.c | 620 +++++++++++++++++++++++++++++++++++++
+ testsuite/gtk/meson.build  |   2 +
+ testsuite/gtk/restorable.c | 366 ++++++++++++++++++++++
+ 3 files changed, 988 insertions(+)
+ create mode 100644 testsuite/gtk/apprestore.c
+ create mode 100644 testsuite/gtk/restorable.c
+
+diff --git a/testsuite/gtk/apprestore.c b/testsuite/gtk/apprestore.c
+new file mode 100644
+index 0000000000..3762a88a69
+--- /dev/null
++++ b/testsuite/gtk/apprestore.c
+@@ -0,0 +1,620 @@
++/* Session save and restore through GtkApplication. Each "run" is a fresh
++ * GtkApplication with the same ID and state directory, as a relaunch is.
++ * Needs a display and a D-Bus session bus; without a session manager GTK
++ * keeps its state under the instance ID "fallback", and
++ * GTK_OVERRIDE_RESTORE_REASON picks the reason.
++ */
++
++#include <gtk/gtk.h>
++#include <glib/gstdio.h>
++
++#define APP_ID "org.gtk.test.AppRestore"
++
++typedef enum { SLOW_NO, SLOW_OK, SLOW_FAIL, SLOW_HANG } Slowness;
++
++static Slowness slowness;
++
++/* A window with state: one bound property and an asynchronous child */
++#define TEST_TYPE_WINDOW (test_window_get_type ())
++G_DECLARE_FINAL_TYPE (TestWindow, test_window, TEST, WINDOW, GtkApplicationWindow)
++
++struct _TestWindow
++{
++  GtkApplicationWindow parent_instance;
++  GtkStateNode *node;
++  GtkEditable *entry;
++  char *async_value;
++  GTask *held;
++};
++
++static void test_window_restorable_init (GtkRestorableInterface *iface);
++
++G_DEFINE_FINAL_TYPE_WITH_CODE (TestWindow, test_window, GTK_TYPE_APPLICATION_WINDOW,
++                               G_IMPLEMENT_INTERFACE (GTK_TYPE_RESTORABLE,
++                                                      test_window_restorable_init))
++
++static gboolean
++finish_later (gpointer data)
++{
++  g_task_return_boolean (data, TRUE);
++  g_object_unref (data);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++finish_task (TestWindow *self,
++             GTask      *task)
++{
++  switch (slowness)
++    {
++    case SLOW_FAIL:
++      g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_FAILED, "injected");
++      g_object_unref (task);
++      break;
++    case SLOW_HANG:
++      g_set_object (&self->held, task);
++      g_object_unref (task);
++      break;
++    case SLOW_OK:
++    case SLOW_NO:
++    default:
++      g_timeout_add (20, finish_later, task);
++      break;
++    }
++}
++
++static void
++window_save_async (GtkRestorable       *restorable,
++                   GtkSaveContext      *context,
++                   GCancellable        *cancellable,
++                   GAsyncReadyCallback  callback,
++                   gpointer             data)
++{
++  TestWindow *self = TEST_WINDOW (restorable);
++  GtkSaveContext *child = gtk_save_context_child (context, "entry");
++  GTask *task = g_task_new (restorable, cancellable, callback, data);
++
++  gtk_save_context_insert (child, "text", "s", gtk_editable_get_text (self->entry));
++  gtk_save_context_unref (child);
++  if (self->async_value)
++    gtk_save_context_insert (context, "async", "s", self->async_value);
++
++  if (slowness == SLOW_NO)
++    {
++      g_task_return_boolean (task, TRUE);
++      g_object_unref (task);
++    }
++  else
++    finish_task (self, task);
++}
++
++typedef struct
++{
++  GTask *task;
++  char *value;
++} Restoring;
++
++static gboolean
++apply_later (gpointer data)
++{
++  Restoring *restoring = data;
++  TestWindow *self = g_task_get_source_object (restoring->task);
++
++  if (!g_task_return_error_if_cancelled (restoring->task))
++    {
++      g_set_str (&self->async_value, restoring->value);
++      g_task_return_boolean (restoring->task, TRUE);
++    }
++
++  g_object_unref (restoring->task);
++  g_free (restoring->value);
++  g_free (restoring);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++window_restore_async (GtkRestorable       *restorable,
++                      GtkRestoreContext   *context,
++                      GCancellable        *cancellable,
++                      GAsyncReadyCallback  callback,
++                      gpointer             data)
++{
++  TestWindow *self = TEST_WINDOW (restorable);
++  GtkRestoreContext *child = gtk_restore_context_child (context, "entry");
++  Restoring *restoring = g_new0 (Restoring, 1);
++  const char *text = NULL;
++  const char *value = NULL;
++
++  if (child)
++    {
++      if (gtk_restore_context_lookup (child, "text", "&s", &text))
++        gtk_editable_set_text (self->entry, text);
++      gtk_restore_context_unref (child);
++    }
++
++  gtk_restore_context_lookup (context, "async", "&s", &value);
++  restoring->task = g_task_new (restorable, cancellable, callback, data);
++  restoring->value = g_strdup (value);
++  if (slowness == SLOW_NO)
++    apply_later (restoring);
++  else
++    g_timeout_add (200, apply_later, restoring);
++}
++
++static gboolean
++window_finish (GtkRestorable  *restorable,
++               GAsyncResult   *result,
++               GError        **error)
++{
++  return g_task_propagate_boolean (G_TASK (result), error);
++}
++
++static void
++test_window_restorable_init (GtkRestorableInterface *iface)
++{
++  iface->save_state_async = window_save_async;
++  iface->save_state_finish = window_finish;
++  iface->restore_state_async = window_restore_async;
++  iface->restore_state_finish = window_finish;
++}
++
++static void
++test_window_finalize (GObject *object)
++{
++  TestWindow *self = TEST_WINDOW (object);
++
++  g_clear_object (&self->held);
++  g_free (self->async_value);
++  G_OBJECT_CLASS (test_window_parent_class)->finalize (object);
++}
++
++static void
++test_window_class_init (TestWindowClass *klass)
++{
++  G_OBJECT_CLASS (klass)->finalize = test_window_finalize;
++}
++
++static void
++test_window_init (TestWindow *self)
++{
++  self->entry = GTK_EDITABLE (gtk_entry_new ());
++  gtk_window_set_child (GTK_WINDOW (self), GTK_WIDGET (self->entry));
++}
++
++/* An application with global state, delegated to a GtkStateNode */
++#define TEST_TYPE_APP (test_app_get_type ())
++G_DECLARE_FINAL_TYPE (TestApp, test_app, TEST, APP, GtkApplication)
++
++struct _TestApp
++{
++  GtkApplication parent_instance;
++  GtkStateNode *node;
++  GtkEditable *note;
++  GPtrArray *windows;  /* restored through restore-window, in order */
++  GtkRestoreReason reason;
++};
++
++static GtkRestorable *
++app_get_delegate (GtkRestorable *restorable)
++{
++  return GTK_RESTORABLE (TEST_APP (restorable)->node);
++}
++
++static void
++test_app_restorable_init (GtkRestorableInterface *iface)
++{
++  iface->get_delegate = app_get_delegate;
++}
++
++G_DEFINE_FINAL_TYPE_WITH_CODE (TestApp, test_app, GTK_TYPE_APPLICATION,
++                               G_IMPLEMENT_INTERFACE (GTK_TYPE_RESTORABLE,
++                                                      test_app_restorable_init))
++
++static void
++test_app_startup (GApplication *app)
++{
++  TestApp *self = TEST_APP (app);
++
++  G_APPLICATION_CLASS (test_app_parent_class)->startup (app);
++
++  self->note = GTK_EDITABLE (g_object_ref_sink (gtk_entry_new ()));
++  gtk_state_node_bind_property (self->node, "note", G_OBJECT (self->note), "text", 0);
++}
++
++static void
++test_app_restore_window (GtkApplication    *app,
++                         GtkRestoreContext *context)
++{
++  TestApp *self = TEST_APP (app);
++  GtkWindow *window = g_object_new (TEST_TYPE_WINDOW, "application", app, NULL);
++
++  self->reason = gtk_restore_context_get_reason (context);
++  g_ptr_array_add (self->windows, window);
++  gtk_window_present (window);
++}
++
++static void
++test_app_activate (GApplication *app)
++{
++}
++
++static void
++test_app_finalize (GObject *object)
++{
++  TestApp *self = TEST_APP (object);
++
++  g_clear_object (&self->node);
++  g_clear_object (&self->note);
++  g_ptr_array_unref (self->windows);
++  G_OBJECT_CLASS (test_app_parent_class)->finalize (object);
++}
++
++static void
++test_app_class_init (TestAppClass *klass)
++{
++  G_OBJECT_CLASS (klass)->finalize = test_app_finalize;
++  G_APPLICATION_CLASS (klass)->startup = test_app_startup;
++  G_APPLICATION_CLASS (klass)->activate = test_app_activate;
++  GTK_APPLICATION_CLASS (klass)->restore_window = test_app_restore_window;
++}
++
++static void
++test_app_init (TestApp *self)
++{
++  self->node = gtk_state_node_new ();
++  self->windows = g_ptr_array_new ();
++}
++
++typedef void (* Script) (TestApp *app);
++
++typedef struct
++{
++  TestApp *app;
++  Script script;
++} Run;
++
++static void
++spin (guint milliseconds)
++{
++  gint64 end = g_get_monotonic_time () + milliseconds * 1000;
++
++  while (g_get_monotonic_time () < end)
++    g_main_context_iteration (NULL, FALSE);
++}
++
++static gboolean
++run_script (gpointer data)
++{
++  Run *run = data;
++
++  run->script (run->app);
++  /* Quitting runs GApplication::shutdown, which saves and waits */
++  g_application_quit (G_APPLICATION (run->app));
++  g_application_release (G_APPLICATION (run->app));
++  return G_SOURCE_REMOVE;
++}
++
++/* One life of the application, with @script as what the user does in it */
++static void
++run_app (const char *reason,
++         Script      script)
++{
++  Run run;
++  GList *windows;
++
++  g_setenv ("GTK_OVERRIDE_RESTORE_REASON", reason, TRUE);
++  run.app = g_object_new (TEST_TYPE_APP,
++                          "application-id", APP_ID,
++                          "flags", G_APPLICATION_NON_UNIQUE,
++                          "support-save", TRUE,
++                          "autosave-interval", 0,
++                          NULL);
++  run.script = script;
++  g_application_hold (G_APPLICATION (run.app));
++  g_idle_add (run_script, &run);
++  g_assert_cmpint (g_application_run (G_APPLICATION (run.app), 0, NULL), ==, 0);
++
++  windows = g_list_copy (gtk_application_get_windows (GTK_APPLICATION (run.app)));
++  g_list_foreach (windows, (GFunc) gtk_window_destroy, NULL);
++  g_list_free (windows);
++  spin (30);
++  g_object_unref (run.app);
++}
++
++static TestWindow *
++open_window (TestApp    *app,
++             const char *text)
++{
++  TestWindow *window = g_object_new (TEST_TYPE_WINDOW, "application", app, NULL);
++
++  gtk_editable_set_text (window->entry, text);
++  g_set_str (&window->async_value, text);
++  gtk_window_present (GTK_WINDOW (window));
++  spin (20);
++  return window;
++}
++
++static const char *
++window_text (TestApp *app,
++             guint    i)
++{
++  return gtk_editable_get_text (((TestWindow *) g_ptr_array_index (app->windows, i))->entry);
++}
++
++static gboolean
++has_text (TestApp    *app,
++          const char *text)
++{
++  for (guint i = 0; i < app->windows->len; i++)
++    if (g_str_equal (window_text (app, i), text))
++      return TRUE;
++  return FALSE;
++}
++
++static char *
++state_path (const char *suffix)
++{
++  return g_strconcat (g_get_user_state_dir (), "/" APP_ID "@fallback", suffix, NULL);
++}
++
++static void
++reset (void)
++{
++  char *path = state_path (".state");
++
++  g_remove (path);
++  g_free (path);
++  slowness = SLOW_NO;
++}
++
++/* Two windows and the global state come back */
++static void
++open_two (TestApp *app)
++{
++  gtk_editable_set_text (app->note, "global");
++  open_window (app, "first");
++  open_window (app, "second");
++}
++
++static void
++check_two (TestApp *app)
++{
++  g_assert_cmpuint (app->windows->len, ==, 2);
++  g_assert_cmpint (app->reason, ==, GTK_RESTORE_REASON_RESTORE);
++  g_assert_true (has_text (app, "first"));
++  g_assert_true (has_text (app, "second"));
++  g_assert_cmpstr (gtk_editable_get_text (app->note), ==, "global");
++  spin (400);
++  for (guint i = 0; i < app->windows->len; i++)
++    {
++      TestWindow *window = g_ptr_array_index (app->windows, i);
++      g_assert_cmpstr (window->async_value, ==, window_text (app, i));
++    }
++}
++
++static void
++test_round_trip (gconstpointer data)
++{
++  char *path, *bulk;
++  GStatBuf buf;
++
++  reset ();
++  slowness = GPOINTER_TO_INT (data);
++  run_app ("launch", open_two);
++
++  path = state_path (".state");
++  g_assert_cmpint (g_stat (path, &buf), ==, 0);
++  g_assert_cmpint (buf.st_mode & 0777, ==, 0600);
++  bulk = state_path (".bulk");
++  g_assert_true (g_file_test (bulk, G_FILE_TEST_IS_DIR));
++
++  run_app ("restore", check_two);
++
++  g_free (path);
++  g_free (bulk);
++}
++
++static void
++open_first (TestApp *app)
++{
++  open_window (app, "first");
++}
++
++static void
++check_nothing (TestApp *app)
++{
++  g_assert_cmpuint (app->windows->len, ==, 0);
++}
++
++static void
++test_pristine (void)
++{
++  reset ();
++  run_app ("launch", open_first);
++  run_app ("pristine", check_nothing);
++}
++
++/* A save made while a window is still restoring must not lose what has
++ * not been applied yet */
++static void
++open_precious (TestApp *app)
++{
++  open_window (app, "precious");
++}
++
++static void
++save_early (TestApp *app)
++{
++  g_assert_cmpuint (app->windows->len, ==, 1);
++  g_assert_null (((TestWindow *) g_ptr_array_index (app->windows, 0))->async_value);
++  gtk_application_save (GTK_APPLICATION (app));
++}
++
++static void
++check_precious (TestApp *app)
++{
++  spin (50);
++  g_assert_cmpuint (app->windows->len, ==, 1);
++  g_assert_cmpstr (((TestWindow *) g_ptr_array_index (app->windows, 0))->async_value, ==, "precious");
++}
++
++static void
++test_save_while_restoring (void)
++{
++  reset ();
++  slowness = SLOW_OK;
++  run_app ("launch", open_precious);
++  run_app ("restore", save_early);
++  slowness = SLOW_NO;
++  run_app ("restore", check_precious);
++}
++
++/* A save that fails or never finishes leaves the previous snapshot */
++static Slowness next_slowness;
++
++static void
++open_good (TestApp *app)
++{
++  open_window (app, "good");
++}
++
++static void
++spoil (TestApp *app)
++{
++  gtk_editable_set_text (((TestWindow *) g_ptr_array_index (app->windows, 0))->entry, "bad");
++  slowness = next_slowness;
++}
++
++static void
++check_good (TestApp *app)
++{
++  g_assert_cmpstr (window_text (app, 0), ==, "good");
++}
++
++static void
++test_bad_save (gconstpointer data)
++{
++  GLogLevelFlags mask;
++
++  reset ();
++  run_app ("launch", open_good);
++  next_slowness = GPOINTER_TO_INT (data);
++  /* GTK warns about the save it gives up on. It logs structured, which
++   * g_test_expect_message() can't catch. */
++  mask = g_log_set_always_fatal (G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
++  run_app ("restore", spoil);
++  g_log_set_always_fatal (mask);
++  slowness = SLOW_NO;
++  run_app ("restore", check_good);
++}
++
++/* A closed window stays closed; the last one is kept */
++static void
++close_both (TestApp *app)
++{
++  TestWindow *one = open_window (app, "one");
++  TestWindow *two = open_window (app, "two");
++
++  gtk_application_save (GTK_APPLICATION (app));
++  /* closed while that save may still be running */
++  gtk_window_destroy (GTK_WINDOW (one));
++  spin (100);
++  gtk_window_destroy (GTK_WINDOW (two));
++}
++
++static void
++check_last (TestApp *app)
++{
++  g_assert_cmpuint (app->windows->len, ==, 1);
++  g_assert_cmpstr (window_text (app, 0), ==, "two");
++}
++
++static void
++test_close (gconstpointer data)
++{
++  reset ();
++  slowness = GPOINTER_TO_INT (data);
++  run_app ("launch", close_both);
++  slowness = SLOW_NO;
++  run_app ("restore", check_last);
++}
++
++static void
++save_then_forget (TestApp *app)
++{
++  char *path = state_path (".state");
++  char *bulk = state_path (".bulk");
++  char *file = g_build_filename (bulk, "blob", NULL);
++
++  open_window (app, "secret");
++  gtk_application_save (GTK_APPLICATION (app));
++  spin (100);
++  g_assert_true (g_file_test (path, G_FILE_TEST_EXISTS));
++  g_assert_true (g_file_set_contents (file, "x", -1, NULL));
++
++  gtk_application_forget (GTK_APPLICATION (app));
++  g_assert_false (g_file_test (path, G_FILE_TEST_EXISTS));
++  g_assert_false (g_file_test (bulk, G_FILE_TEST_EXISTS));
++
++  g_free (file);
++  g_free (bulk);
++  g_free (path);
++}
++
++static void
++test_forget (void)
++{
++  char *path = state_path (".state");
++
++  reset ();
++  run_app ("launch", save_then_forget);
++  /* quitting did not save it again */
++  g_assert_false (g_file_test (path, G_FILE_TEST_EXISTS));
++  g_free (path);
++}
++
++/* A damaged state file restores nothing and is replaced */
++static void
++nothing_then_new (TestApp *app)
++{
++  g_assert_cmpuint (app->windows->len, ==, 0);
++  open_window (app, "new");
++}
++
++static void
++check_new (TestApp *app)
++{
++  g_assert_cmpuint (app->windows->len, ==, 1);
++}
++
++static void
++test_corrupt (void)
++{
++  char *path = state_path (".state");
++
++  reset ();
++  g_mkdir_with_parents (g_get_user_state_dir (), 0700);
++  g_assert_true (g_file_set_contents (path, "not a variant", -1, NULL));
++  run_app ("restore", nothing_then_new);
++  run_app ("restore", check_new);
++  g_free (path);
++}
++
++int
++main (int argc, char **argv)
++{
++  gtk_test_init (&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
++
++  g_test_add_data_func ("/apprestore/round-trip/sync", GINT_TO_POINTER (SLOW_NO), test_round_trip);
++  g_test_add_data_func ("/apprestore/round-trip/async", GINT_TO_POINTER (SLOW_OK), test_round_trip);
++  g_test_add_func ("/apprestore/pristine", test_pristine);
++  g_test_add_func ("/apprestore/save-while-restoring", test_save_while_restoring);
++  g_test_add_data_func ("/apprestore/failed-save", GINT_TO_POINTER (SLOW_FAIL), test_bad_save);
++  g_test_add_data_func ("/apprestore/hung-save", GINT_TO_POINTER (SLOW_HANG), test_bad_save);
++  g_test_add_data_func ("/apprestore/close/sync", GINT_TO_POINTER (SLOW_NO), test_close);
++  g_test_add_data_func ("/apprestore/close/async", GINT_TO_POINTER (SLOW_OK), test_close);
++  g_test_add_func ("/apprestore/forget", test_forget);
++  g_test_add_func ("/apprestore/corrupt-state", test_corrupt);
++
++  return g_test_run ();
++}
+diff --git a/testsuite/gtk/meson.build b/testsuite/gtk/meson.build
+index df507ca828..0fb81343ac 100644
+--- a/testsuite/gtk/meson.build
++++ b/testsuite/gtk/meson.build
+@@ -20,6 +20,7 @@ endif
+ #  - 'suites': (array): additional test suites
+ tests = [
+   { 'name': 'accel' },
++  { 'name': 'apprestore' },
+   # we are still missing some accessors
+   { 'name': 'accessor-apis',
+     'suites': ['failing'] },
+@@ -115,6 +116,7 @@ endif
+ 
+ # Tests that test private apis and therefore are linked against libgtk-4.a
+ internal_tests = [
++  { 'name': 'restorable' },
+   {
+     'name': 'composetable',
+     'libs': [
+diff --git a/testsuite/gtk/restorable.c b/testsuite/gtk/restorable.c
+new file mode 100644
+index 0000000000..1f38bbbf9e
+--- /dev/null
++++ b/testsuite/gtk/restorable.c
+@@ -0,0 +1,366 @@
++/* GtkSaveContext, GtkRestoreContext, GtkRestorable and GtkStateNode */
++
++#include <gtk/gtk.h>
++#include "gtk/gtkrestorableprivate.h"
++
++/* A restorable that only has the asynchronous vfuncs and finishes later */
++#define TEST_TYPE_SLOW (test_slow_get_type ())
++G_DECLARE_FINAL_TYPE (TestSlow, test_slow, TEST, SLOW, GObject)
++
++struct _TestSlow
++{
++  GObject parent_instance;
++  int value;
++  gboolean fail;
++};
++
++static gboolean
++slow_done (gpointer data)
++{
++  GTask *task = data;
++  TestSlow *self = g_task_get_source_object (task);
++
++  if (self->fail)
++    g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_FAILED, "no");
++  else
++    g_task_return_boolean (task, TRUE);
++  g_object_unref (task);
++
++  return G_SOURCE_REMOVE;
++}
++
++static void
++slow_save_async (GtkRestorable       *restorable,
++                 GtkSaveContext      *context,
++                 GCancellable        *cancellable,
++                 GAsyncReadyCallback  callback,
++                 gpointer             data)
++{
++  gtk_save_context_insert (context, "value", "i", TEST_SLOW (restorable)->value);
++  g_timeout_add (1, slow_done, g_task_new (restorable, cancellable, callback, data));
++}
++
++static void
++slow_restore_async (GtkRestorable       *restorable,
++                    GtkRestoreContext   *context,
++                    GCancellable        *cancellable,
++                    GAsyncReadyCallback  callback,
++                    gpointer             data)
++{
++  gtk_restore_context_lookup (context, "value", "i", &TEST_SLOW (restorable)->value);
++  g_timeout_add (1, slow_done, g_task_new (restorable, cancellable, callback, data));
++}
++
++static gboolean
++slow_finish (GtkRestorable  *restorable,
++             GAsyncResult   *result,
++             GError        **error)
++{
++  return g_task_propagate_boolean (G_TASK (result), error);
++}
++
++static void
++test_slow_restorable_init (GtkRestorableInterface *iface)
++{
++  iface->save_state_async = slow_save_async;
++  iface->save_state_finish = slow_finish;
++  iface->restore_state_async = slow_restore_async;
++  iface->restore_state_finish = slow_finish;
++}
++
++G_DEFINE_FINAL_TYPE_WITH_CODE (TestSlow, test_slow, G_TYPE_OBJECT,
++                               G_IMPLEMENT_INTERFACE (GTK_TYPE_RESTORABLE,
++                                                      test_slow_restorable_init))
++
++static void test_slow_class_init (TestSlowClass *klass) {}
++static void test_slow_init (TestSlow *self) {}
++
++static void
++store_result (GObject      *source,
++              GAsyncResult *result,
++              gpointer      data)
++{
++  *(GAsyncResult **) data = g_object_ref (result);
++}
++
++static void
++wait_for (GAsyncResult **result)
++{
++  while (!*result)
++    g_main_context_iteration (NULL, TRUE);
++}
++
++static GVariant *
++save (GtkRestorable *restorable,
++      gboolean       expect_success)
++{
++  GFile *dir = g_file_new_for_path (g_get_tmp_dir ());
++  GtkSaveContext *context = gtk_save_context_new_root (dir);
++  GAsyncResult *result = NULL;
++  GError *error = NULL;
++  GVariant *state;
++
++  gtk_restorable_save_state (restorable, context, NULL, store_result, &result);
++  wait_for (&result);
++  g_assert_true (gtk_restorable_save_state_finish (restorable, result, &error) == expect_success);
++  g_clear_error (&error);
++  state = gtk_save_context_serialize (context);
++
++  g_object_unref (result);
++  gtk_save_context_unref (context);
++  g_object_unref (dir);
++  return state;
++}
++
++static void
++restore (GtkRestorable    *restorable,
++         GVariant         *state,
++         GtkRestoreReason  reason)
++{
++  GtkRestoreContext *context = gtk_restore_context_new (state, reason);
++  GAsyncResult *result = NULL;
++  GError *error = NULL;
++
++  gtk_restorable_restore_state (restorable, context, NULL, store_result, &result);
++  wait_for (&result);
++  gtk_restorable_restore_state_finish (restorable, result, &error);
++  g_assert_no_error (error);
++
++  g_object_unref (result);
++  gtk_restore_context_unref (context);
++}
++
++/* Every simple property type survives a round trip */
++static void
++test_properties (void)
++{
++  GtkWidget *entry = g_object_ref_sink (gtk_entry_new ());
++  GtkWidget *scale = g_object_ref_sink (gtk_scale_new (GTK_ORIENTATION_HORIZONTAL, NULL));
++  GtkWidget *label = g_object_ref_sink (gtk_label_new (NULL));
++  GtkStateNode *node = gtk_state_node_new ();
++  const char *classes[] = { "one", "two", NULL };
++  GVariant *state;
++  char **restored;
++
++  gtk_state_node_bind_property (node, "text", G_OBJECT (entry), "text", 0);
++  gtk_state_node_bind_property (node, "visible", G_OBJECT (entry), "visibility", 0);
++  gtk_state_node_bind_property (node, "width", G_OBJECT (entry), "width-chars", 0);
++  gtk_state_node_bind_property (node, "xalign", G_OBJECT (entry), "xalign", 0);
++  gtk_state_node_bind_property (node, "digits", G_OBJECT (scale), "digits", 0);
++  gtk_state_node_bind_property (node, "orientation", G_OBJECT (scale), "orientation", 0);
++  gtk_state_node_bind_property (node, "lines", G_OBJECT (label), "lines", 0);
++  gtk_state_node_bind_property (node, "css", G_OBJECT (label), "css-classes", 0);
++
++  gtk_editable_set_text (GTK_EDITABLE (entry), "draft");
++  gtk_entry_set_visibility (GTK_ENTRY (entry), FALSE);
++  gtk_editable_set_width_chars (GTK_EDITABLE (entry), 12);
++  gtk_editable_set_alignment (GTK_EDITABLE (entry), 0.5);
++  gtk_scale_set_digits (GTK_SCALE (scale), 3);
++  gtk_orientable_set_orientation (GTK_ORIENTABLE (scale), GTK_ORIENTATION_VERTICAL);
++  gtk_widget_set_css_classes (label, classes);
++
++  state = save (GTK_RESTORABLE (node), TRUE);
++
++  gtk_editable_set_text (GTK_EDITABLE (entry), "");
++  gtk_entry_set_visibility (GTK_ENTRY (entry), TRUE);
++  gtk_editable_set_width_chars (GTK_EDITABLE (entry), -1);
++  gtk_editable_set_alignment (GTK_EDITABLE (entry), 0);
++  gtk_scale_set_digits (GTK_SCALE (scale), 0);
++  gtk_orientable_set_orientation (GTK_ORIENTABLE (scale), GTK_ORIENTATION_HORIZONTAL);
++  gtk_widget_set_css_classes (label, NULL);
++
++  restore (GTK_RESTORABLE (node), state, GTK_RESTORE_REASON_RESTORE);
++
++  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (entry)), ==, "draft");
++  g_assert_false (gtk_entry_get_visibility (GTK_ENTRY (entry)));
++  g_assert_cmpint (gtk_editable_get_width_chars (GTK_EDITABLE (entry)), ==, 12);
++  g_assert_cmpfloat (gtk_editable_get_alignment (GTK_EDITABLE (entry)), ==, 0.5);
++  g_assert_cmpint (gtk_scale_get_digits (GTK_SCALE (scale)), ==, 3);
++  g_assert_cmpint (gtk_orientable_get_orientation (GTK_ORIENTABLE (scale)), ==, GTK_ORIENTATION_VERTICAL);
++  restored = gtk_widget_get_css_classes (label);
++  g_assert_cmpstrv (restored, classes);
++  g_strfreev (restored);
++
++  g_variant_unref (state);
++  g_object_unref (node);
++  g_object_unref (entry);
++  g_object_unref (scale);
++  g_object_unref (label);
++}
++
++/* Children get their own subtree, are restored, and gate their own
++ * bindings on a normal launch */
++static void
++test_children (void)
++{
++  GtkWidget *outer_entry = g_object_ref_sink (gtk_entry_new ());
++  GtkWidget *inner_entry = g_object_ref_sink (gtk_entry_new ());
++  GtkStateNode *outer = gtk_state_node_new ();
++  GtkStateNode *inner = gtk_state_node_new ();
++  TestSlow *slow = g_object_new (TEST_TYPE_SLOW, NULL);
++  GVariant *state, *child;
++
++  gtk_state_node_bind_property (inner, "text", G_OBJECT (inner_entry), "text",
++                                GTK_STATE_NODE_BINDING_FLAGS_RESTORE_ALWAYS);
++  gtk_state_node_bind_property (outer, "text", G_OBJECT (outer_entry), "text", 0);
++  gtk_state_node_bind (outer, "inner", GTK_RESTORABLE (inner), 0);
++  gtk_state_node_bind (outer, "slow", GTK_RESTORABLE (slow), 0);
++
++  gtk_editable_set_text (GTK_EDITABLE (outer_entry), "outer");
++  gtk_editable_set_text (GTK_EDITABLE (inner_entry), "inner");
++  slow->value = 7;
++  state = save (GTK_RESTORABLE (outer), TRUE);
++
++  child = g_variant_lookup_value (state, "inner", G_VARIANT_TYPE_VARDICT);
++  g_assert_nonnull (child);
++  g_variant_unref (child);
++  child = g_variant_lookup_value (state, "slow", G_VARIANT_TYPE_VARDICT);
++  g_assert_nonnull (child);
++  g_variant_unref (child);
++
++  gtk_editable_set_text (GTK_EDITABLE (outer_entry), "");
++  gtk_editable_set_text (GTK_EDITABLE (inner_entry), "");
++  slow->value = 0;
++  restore (GTK_RESTORABLE (outer), state, GTK_RESTORE_REASON_LAUNCH);
++  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (outer_entry)), ==, "");
++  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (inner_entry)), ==, "inner");
++  g_assert_cmpint (slow->value, ==, 7);
++
++  restore (GTK_RESTORABLE (outer), state, GTK_RESTORE_REASON_RECOVER);
++  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (outer_entry)), ==, "outer");
++
++  g_variant_unref (state);
++  g_object_unref (outer);
++  g_object_unref (inner);
++  g_object_unref (slow);
++  g_object_unref (outer_entry);
++  g_object_unref (inner_entry);
++}
++
++/* State from another version of the app is ignored, not fatal */
++static void
++test_foreign_state (void)
++{
++  GtkWidget *entry = g_object_ref_sink (gtk_entry_new ());
++  GtkStateNode *node = gtk_state_node_new ();
++  GtkStateNode *inner = gtk_state_node_new ();
++  GVariant *state;
++
++  gtk_state_node_bind_property (node, "text", G_OBJECT (entry), "text", 0);
++  gtk_state_node_bind (node, "inner", GTK_RESTORABLE (inner), 0);
++  gtk_editable_set_text (GTK_EDITABLE (entry), "kept");
++
++  state = g_variant_ref_sink (g_variant_new_parsed ("{'text': <uint32 3>, 'gone': <'x'>}"));
++  restore (GTK_RESTORABLE (node), state, GTK_RESTORE_REASON_RESTORE);
++  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (entry)), ==, "kept");
++
++  g_variant_unref (state);
++  g_object_unref (node);
++  g_object_unref (inner);
++  g_object_unref (entry);
++}
++
++static void
++test_child_failure (void)
++{
++  GtkStateNode *node = gtk_state_node_new ();
++  TestSlow *slow = g_object_new (TEST_TYPE_SLOW, NULL);
++  GVariant *state;
++
++  slow->fail = TRUE;
++  gtk_state_node_bind (node, "slow", GTK_RESTORABLE (slow), 0);
++  state = save (GTK_RESTORABLE (node), FALSE);
++
++  g_variant_unref (state);
++  g_object_unref (node);
++  g_object_unref (slow);
++}
++
++static void
++test_dirty (void)
++{
++  GtkWidget *entry = g_object_ref_sink (gtk_entry_new ());
++  GtkStateNode *node = gtk_state_node_new ();
++
++  g_assert_false (gtk_restorable_check_state_dirty (GTK_RESTORABLE (node)));
++  gtk_state_node_bind_property (node, "text", G_OBJECT (entry), "text", 0);
++  g_assert_true (gtk_restorable_check_state_dirty (GTK_RESTORABLE (node)));
++  g_variant_unref (save (GTK_RESTORABLE (node), TRUE));
++  g_assert_false (gtk_restorable_check_state_dirty (GTK_RESTORABLE (node)));
++  gtk_editable_set_text (GTK_EDITABLE (entry), "changed");
++  g_assert_true (gtk_restorable_check_state_dirty (GTK_RESTORABLE (node)));
++  g_assert_true (gtk_state_node_unbind (node, "text"));
++  g_assert_false (gtk_state_node_unbind (node, "text"));
++
++  g_object_unref (node);
++  g_object_unref (entry);
++}
++
++/* A node bound to its owner's own properties does not keep it alive */
++static void
++test_no_cycle (void)
++{
++  GtkStateNode *node = gtk_state_node_new ();
++  GObject *object = G_OBJECT (gtk_string_object_new ("x"));
++  GWeakRef weak;
++
++  gtk_state_node_bind_property (node, "string", object, "string",
++                                GTK_STATE_NODE_BINDING_FLAGS_SAVE_ONLY);
++  g_weak_ref_init (&weak, object);
++  g_object_unref (object);
++  g_assert_null (g_weak_ref_get (&weak));
++
++  g_weak_ref_clear (&weak);
++  g_object_unref (node);
++}
++
++static void
++test_builder (void)
++{
++  GtkBuilder *builder;
++  GtkStateNode *node;
++  GtkEditable *entry;
++  GVariant *state;
++  GError *error = NULL;
++
++  g_type_ensure (GTK_TYPE_STATE_NODE);
++  builder = gtk_builder_new ();
++  gtk_builder_add_from_string (builder,
++                               "<interface>"
++                               "  <object class='GtkEntry' id='entry'/>"
++                               "  <object class='GtkStateNode' id='node'>"
++                               "    <state key='text' restore-always='true'>"
++                               "      <lookup name='text' type='GtkEntry'>entry</lookup>"
++                               "    </state>"
++                               "  </object>"
++                               "</interface>",
++                               -1, &error);
++  g_assert_no_error (error);
++  node = GTK_STATE_NODE (gtk_builder_get_object (builder, "node"));
++  entry = GTK_EDITABLE (gtk_builder_get_object (builder, "entry"));
++
++  gtk_editable_set_text (entry, "from a .ui file");
++  state = save (GTK_RESTORABLE (node), TRUE);
++  gtk_editable_set_text (entry, "");
++  restore (GTK_RESTORABLE (node), state, GTK_RESTORE_REASON_LAUNCH);
++  g_assert_cmpstr (gtk_editable_get_text (entry), ==, "from a .ui file");
++
++  g_variant_unref (state);
++  g_object_unref (builder);
++}
++
++int
++main (int argc, char **argv)
++{
++  gtk_test_init (&argc, &argv);
++
++  g_test_add_func ("/restorable/properties", test_properties);
++  g_test_add_func ("/restorable/children", test_children);
++  g_test_add_func ("/restorable/foreign-state", test_foreign_state);
++  g_test_add_func ("/restorable/child-failure", test_child_failure);
++  g_test_add_func ("/restorable/dirty", test_dirty);
++  g_test_add_func ("/restorable/no-cycle", test_no_cycle);
++  g_test_add_func ("/restorable/builder", test_builder);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+

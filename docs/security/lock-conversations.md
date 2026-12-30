@@ -504,6 +504,11 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   typed there unlocks nothing, the card ends unavailable and is not tried
   again, the session stays locked and the password unlocks. It proves no
   smart-card unlock.
+- `scripts/tuna-vm-lane` V-LOCK-SMARTCARD-UNLOCK (`marlin-vm-smartcard`, KVM,
+  CI only, pinned `marlin:tuna-testing` digest;
+  `scripts/lib/vm_lock_smartcard_unlock.py`): the installed `gdm-smartcard`
+  with a real sssd and an emulated card and reader. A wrong PIN stays locked
+  and the card's PIN unlocks without the account password (run 52698903219).
 - `scripts/tuna-vm-lane` V-LOCK-KEYRING (marlin-vm, KVM, CI only;
   `scripts/lib/vm_lock_keyring.py`): the login keyring with the real
   GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`. It runs on the
@@ -619,8 +624,7 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   PIN stays locked, the second certificate's PIN unlocks. A keypad, a card put
   in or pulled and the setting off are not driven there.
 
-Not covered: smart-card unlock on an installed image with a configured sssd
-and a card (#3132), real readers and the
+Not covered: real readers and the
 real fprintd daemon, real smart cards, sssd and PIN pads, a choice list from a
 real GDM, web login through a real GDM, sssd or identity provider, a passkey
 through a real GDM and sssd or with a real FIDO2 key, SSSD's smart card

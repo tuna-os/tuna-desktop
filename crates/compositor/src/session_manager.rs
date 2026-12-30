@@ -96,6 +96,9 @@ use futures_lite::StreamExt;
 use zbus::object_server::SignalEmitter;
 use zbus::{interface, ObjectServer};
 
+mod save_restore_portal;
+use save_restore_portal::SaveRestorePortal;
+
 pub const NAME: &str = "org.gnome.SessionManager";
 pub const PATH: &str = "/org/gnome/SessionManager";
 const INHIBITOR_PREFIX: &str = "/org/gnome/SessionManager/Inhibitor";
@@ -807,6 +810,16 @@ impl Manager {
         // gnome-session seals its relaunch store as the end of the session
         // is asked for: apps quitting from here on are saved as running.
         self.restore.seal();
+        if let Ok(portal) = conn
+            .object_server()
+            .interface::<_, SaveRestorePortal>(save_restore_portal::PATH)
+            .await
+        {
+            let handles = portal.get().await.handles();
+            for handle in handles {
+                let _ = SaveRestorePortal::save_hint(portal.signal_emitter(), &handle).await;
+            }
+        }
         // A forced logout never asks; otherwise each registered client is
         // asked first, and an objection shows the dialog.
         let flags = if mode == LOGOUT_MODE_FORCE {
@@ -2007,6 +2020,12 @@ fn serve_timed(
             zbus::MessageStream::for_match_rule(rule, conn, NonZeroUsize::new(64)).await?;
         conn.object_server()
             .at(
+                save_restore_portal::PATH,
+                SaveRestorePortal::new(restore.clone()),
+            )
+            .await?;
+        conn.object_server()
+            .at(
                 PATH,
                 Manager {
                     registry: registry.clone(),
@@ -2228,6 +2247,11 @@ pub fn start(wayland_display: &str) -> Share {
             match zbus::block_on(conn.request_name_with_flags(NAME, flags)) {
                 Ok(zbus::fdo::RequestNameReply::PrimaryOwner) => {
                     eprintln!("tuna-compositor: serving {NAME} (inhibitors, session activity)");
+                    if let Err(e) = zbus::block_on(
+                        conn.request_name_with_flags(save_restore_portal::BUS_NAME, flags),
+                    ) {
+                        eprintln!("tuna-compositor: save/restore portal: not served: {e}");
+                    }
                     // The store is this session manager's only once it
                     // owns the name.
                     if let Some(path) = crate::app_restore::default_store_path() {
@@ -3702,6 +3726,86 @@ mod tests {
 
     fn stored(path: &std::path::Path) -> crate::app_restore::AppStore {
         crate::app_restore::AppStore::load(path)
+    }
+
+    #[test]
+    fn the_portal_registers_into_the_same_store_and_close2_tells_quits_from_crashes() {
+        use crate::app_restore::{InstanceState, REASON_LAUNCH, REASON_RECOVER};
+        use zbus::{OwnedObjectPath, OwnedVariant, Variant};
+        let bus = TestBus::spawn();
+        let service = bus.connect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tuna/app-sessions.json");
+        let restore = restore_on(&path, Arc::new(AtomicBool::new(true)));
+        let (perform, _performed) = recorder();
+        let _watcher = serve_timed(
+            &service,
+            Arc::new(Mutex::new(Registry::default())),
+            Share::default(),
+            true,
+            Hooks {
+                policy: Arc::new(|| (false, true)),
+                perform,
+                ends: Arc::new(|_| false),
+                end_timeout: END_SESSION_TIMEOUT,
+                restore,
+            },
+        )
+        .unwrap();
+        zbus::block_on(service.request_name(save_restore_portal::BUS_NAME)).unwrap();
+
+        let frontend = bus.connect();
+        let portal = zbus::block_on(zbus::Proxy::new(
+            &frontend,
+            save_restore_portal::BUS_NAME,
+            save_restore_portal::PATH,
+            "org.freedesktop.impl.portal.SaveRestore",
+        ))
+        .unwrap();
+        let register = |token: &str| -> (u32, String, OwnedObjectPath) {
+            let handle = OwnedObjectPath::try_from(format!(
+                "/org/freedesktop/portal/desktop/session/t/{token}"
+            ))
+            .unwrap();
+            let options: HashMap<&str, Variant<'_>> = HashMap::new();
+            let out: HashMap<String, OwnedVariant> =
+                zbus::block_on(portal.call("Register", &(&handle, "org.example.Notes", options)))
+                    .unwrap();
+            (
+                u32::try_from(&out["restore-reason"]).unwrap(),
+                String::try_from(out["instance-id"].try_clone().unwrap()).unwrap(),
+                handle,
+            )
+        };
+        let close = |handle: &OwnedObjectPath, voluntary: bool| {
+            let session = zbus::block_on(zbus::Proxy::new(
+                &frontend,
+                save_restore_portal::BUS_NAME,
+                handle.as_str(),
+                "org.freedesktop.impl.portal.Session",
+            ))
+            .unwrap();
+            let options = HashMap::from([("voluntary", Variant::from(voluntary))]);
+            let (): () = zbus::block_on(session.call("Close2", &(options,))).unwrap();
+        };
+        let states = || -> Vec<InstanceState> {
+            stored(&path).apps["org.example.Notes"]
+                .instances
+                .iter()
+                .map(|instance| instance.state)
+                .collect()
+        };
+
+        // Gone without closing its session: the next launch recovers it.
+        let (reason, first, handle) = register("a");
+        assert_eq!(reason, REASON_LAUNCH);
+        close(&handle, false);
+        assert_eq!(states(), [InstanceState::Crashed]);
+        let (reason, again, handle) = register("b");
+        assert_eq!((reason, again.as_str()), (REASON_RECOVER, first.as_str()));
+        // Closed by the app: a clean quit, nothing to bring back.
+        close(&handle, true);
+        assert_eq!(states(), []);
     }
 
     #[test]

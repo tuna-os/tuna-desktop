@@ -12,6 +12,7 @@ use glib::Variant;
 use rune::{ClipboardImage, Pixels};
 use tuna_shell_control::gsettings::settings;
 
+use crate::color_picker::Rgb;
 use crate::recording::Area;
 use crate::screenshot_rules::{ShotWindow, file_name, parse_windows};
 use crate::screenshot_screens::{ShotOutput, parse_outputs};
@@ -48,7 +49,7 @@ impl Picture {
     }
 
     /// Takes the file away, whatever is in it.
-    fn take(path: &Path) -> Option<Self> {
+    pub fn take(path: &Path) -> Option<Self> {
         let bytes = std::fs::metadata(path)
             .ok()
             .filter(|about| about.is_file() && about.len() <= BIGGEST_FILE)
@@ -151,6 +152,8 @@ pub struct Tool {
     /// This computer can record the screen, and the tool was opened for that.
     pub records: bool,
     pub record: bool,
+    /// It is open for a colour of the screen, not a picture: the size of the pointer.
+    pub pick: Option<f32>,
     /// The surface keeps the keyboard, which the clipboard needs, but shows nothing.
     pub busy: bool,
     /// What goes on the clipboard, and a number that is another one for each.
@@ -176,6 +179,8 @@ pub enum Shot {
     Area(usize, Rect, (f64, f64), bool),
     Screen(usize, bool),
     Window(usize),
+    /// This colour of the screen.
+    Color(Rgb),
     /// Records this part of the desktop, with the pointer or without, with the microphone or
     /// without, and with the webcam bubble or without.
     Record(Area, bool, bool, bool),
@@ -285,6 +290,7 @@ pub async fn take(frozen: Same<Frozen>, shot: Shot) -> Option<Taken> {
             Shot::Close
             | Shot::Copied
             | Shot::Pointer(..)
+            | Shot::Color(_)
             | Shot::Camera(..)
             | Shot::Microphone(..)
             | Shot::Record(..) => return None,

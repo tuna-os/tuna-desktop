@@ -73,7 +73,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 use crate::capability::Capability;
-use crate::limits::{valid_search_prefix, MAX_SEARCH_PREFIX};
+use crate::limits::{valid_icon_name, valid_search_prefix, MAX_SEARCH_PREFIX};
 use crate::tray::SupersedeRule;
 use crate::API_VERSION;
 
@@ -108,6 +108,8 @@ struct Raw {
     #[serde(default)]
     search_prefix: Option<String>,
     #[serde(default)]
+    icon: Option<String>,
+    #[serde(default)]
     settings: Option<SettingsSpec>,
     #[serde(default)]
     sandbox: Option<SandboxSpec>,
@@ -137,6 +139,8 @@ pub struct Manifest {
     /// (`"ts "`). Set exactly when [`Capability::AddSearchProvider`] is
     /// declared.
     pub search_prefix: Option<String>,
+    /// The themed icon that stands for the extension beside what it finds.
+    pub icon: Option<String>,
     /// What the Extensions window shows as the extension's settings.
     pub settings: Option<SettingsSpec>,
     /// What the extension asks of the OS sandbox beyond the default, or
@@ -501,6 +505,9 @@ impl Manifest {
             }
             _ => {}
         }
+        if raw.icon.as_deref().is_some_and(|i| !valid_icon_name(i)) {
+            return Err("icon must be a themed icon name, not a path".into());
+        }
         if let Some(settings) = &raw.settings {
             settings.validate()?;
         }
@@ -520,6 +527,7 @@ impl Manifest {
             gnome_uuids: raw.gnome_uuid,
             supersedes_tray_items: raw.supersedes_tray_item,
             search_prefix: raw.search_prefix,
+            icon: raw.icon,
             settings: raw.settings,
             sandbox: raw.sandbox,
             screenshots,
@@ -754,6 +762,21 @@ process = "tailscale"
         assert!(Manifest::parse(&bad, &path(), true)
             .unwrap_err()
             .contains("supersede-tray-items"));
+    }
+
+    #[test]
+    fn an_icon_is_a_themed_name() {
+        let with = |icon: &str| {
+            let text =
+                format!("id = \"org.t.A\"\nname = \"A\"\nexec = \"/bin/a\"\napi = 1\n{icon}\n");
+            Manifest::parse(&text, Path::new("/t/org.t.A.toml"), true)
+        };
+        assert_eq!(with("").unwrap().icon, None);
+        let named = with("icon = \"tailscale-symbolic\"").unwrap();
+        assert_eq!(named.icon.as_deref(), Some("tailscale-symbolic"));
+        for bad in ["", "/etc/a.svg", "../a", "file:a"] {
+            assert!(with(&format!("icon = \"{bad}\"")).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

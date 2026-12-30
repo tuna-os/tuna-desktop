@@ -1,0 +1,251 @@
+From 3d6340400dfb36db64032f353c7394a9fe2028d9 Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Tue, 29 Dec 2026 22:01:16 -0600
+Subject: [PATCH 11/12] examples: Add a session save and restore demo
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: James Reilly <jreilly1821@gmail.com>
+---
+ examples/meson.build       |   1 +
+ examples/session-restore.c | 217 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 218 insertions(+)
+ create mode 100644 examples/session-restore.c
+
+diff --git a/examples/meson.build b/examples/meson.build
+index 2a8e632e45..9d639ef22e 100644
+--- a/examples/meson.build
++++ b/examples/meson.build
+@@ -4,6 +4,7 @@ examples = [
+   'grid-packing',
+   'plugman',
+   'search-bar',
++  'session-restore',
+   'sunny',
+   'window-default',
+ ]
+diff --git a/examples/session-restore.c b/examples/session-restore.c
+new file mode 100644
+index 0000000000..702835e5a9
+--- /dev/null
++++ b/examples/session-restore.c
+@@ -0,0 +1,217 @@
++/* Session save and restore with GtkStateNode.
++ *
++ * Open a few windows with Ctrl+N, type in them, quit with Ctrl+Q and start
++ * the app again: the windows come back with their text. Where a session
++ * manager relaunches apps, the same happens at the next login; without
++ * one, run with GTK_OVERRIDE_RESTORE_REASON=restore to see it.
++ *
++ * The window declares its state in a GtkStateNode built from XML, and
++ * delegates GtkRestorable to it. The application connects
++ * GtkApplication::restore-window, to create the windows GTK then restores.
++ * Window positions and sizes are the compositor's job.
++ */
++
++#include <gtk/gtk.h>
++
++#define DEMO_TYPE_WINDOW (demo_window_get_type ())
++G_DECLARE_FINAL_TYPE (DemoWindow, demo_window, DEMO, WINDOW, GtkApplicationWindow)
++
++struct _DemoWindow
++{
++  GtkApplicationWindow parent_instance;
++  GtkStateNode *node;
++  GtkWidget *title;
++  GtkWidget *text;
++  GtkWidget *wrap;
++};
++
++static const char *ui =
++  "<interface>"
++  "  <template class='DemoWindow'>"
++  "    <property name='default-width'>420</property>"
++  "    <property name='default-height'>320</property>"
++  "    <child>"
++  "      <object class='GtkBox'>"
++  "        <property name='orientation'>vertical</property>"
++  "        <property name='spacing'>6</property>"
++  "        <child>"
++  "          <object class='GtkEntry' id='title'>"
++  "            <property name='placeholder-text'>Title</property>"
++  "          </object>"
++  "        </child>"
++  "        <child>"
++  "          <object class='GtkCheckButton' id='wrap'>"
++  "            <property name='label'>Wrap lines</property>"
++  "          </object>"
++  "        </child>"
++  "        <child>"
++  "          <object class='GtkScrolledWindow'>"
++  "            <property name='vexpand'>true</property>"
++  "            <child>"
++  "              <object class='GtkTextView' id='text'/>"
++  "            </child>"
++  "          </object>"
++  "        </child>"
++  "      </object>"
++  "    </child>"
++  "  </template>"
++  "</interface>";
++
++/* What of the window is saved. The objects are exposed by demo_window_init() */
++static const char *state_ui =
++  "<interface>"
++  "  <object class='GtkStateNode' id='node'>"
++  "    <state key='title'>"
++  "      <lookup name='text' type='GtkEntry'>title</lookup>"
++  "    </state>"
++  /* A preference rather than content: back on a normal launch too */
++  "    <state key='wrap' restore-always='true'>"
++  "      <lookup name='active' type='GtkCheckButton'>wrap</lookup>"
++  "    </state>"
++  "    <state key='text'>"
++  "      <lookup name='text' type='GtkTextBuffer'>"
++  "        <lookup name='buffer' type='GtkTextView'>text</lookup>"
++  "      </lookup>"
++  "    </state>"
++  "  </object>"
++  "</interface>";
++
++static GtkRestorable *
++demo_window_get_delegate (GtkRestorable *restorable)
++{
++  return GTK_RESTORABLE (DEMO_WINDOW (restorable)->node);
++}
++
++static void
++demo_window_restorable_init (GtkRestorableInterface *iface)
++{
++  iface->get_delegate = demo_window_get_delegate;
++}
++
++G_DEFINE_FINAL_TYPE_WITH_CODE (DemoWindow, demo_window, GTK_TYPE_APPLICATION_WINDOW,
++                               G_IMPLEMENT_INTERFACE (GTK_TYPE_RESTORABLE,
++                                                      demo_window_restorable_init))
++
++static void
++demo_window_dispose (GObject *object)
++{
++  DemoWindow *self = DEMO_WINDOW (object);
++
++  g_clear_object (&self->node);
++  gtk_widget_dispose_template (GTK_WIDGET (object), DEMO_TYPE_WINDOW);
++
++  G_OBJECT_CLASS (demo_window_parent_class)->dispose (object);
++}
++
++static void
++demo_window_class_init (DemoWindowClass *klass)
++{
++  GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
++  GBytes *bytes = g_bytes_new_static (ui, strlen (ui));
++
++  G_OBJECT_CLASS (klass)->dispose = demo_window_dispose;
++
++  g_type_ensure (GTK_TYPE_STATE_NODE);
++  gtk_widget_class_set_template (widget_class, bytes);
++  gtk_widget_class_bind_template_child (widget_class, DemoWindow, title);
++  gtk_widget_class_bind_template_child (widget_class, DemoWindow, text);
++  gtk_widget_class_bind_template_child (widget_class, DemoWindow, wrap);
++  g_bytes_unref (bytes);
++}
++
++static void
++demo_window_init (DemoWindow *self)
++{
++  GtkBuilder *builder;
++  GError *error = NULL;
++
++  gtk_widget_init_template (GTK_WIDGET (self));
++
++  /* So that the windows can be told apart */
++  g_object_bind_property (self->title, "text", self, "title", G_BINDING_DEFAULT);
++
++  g_object_bind_property_full (self->wrap, "active", self->text, "wrap-mode",
++                               G_BINDING_SYNC_CREATE, NULL, NULL, NULL, NULL);
++
++  builder = gtk_builder_new ();
++  gtk_builder_expose_object (builder, "title", G_OBJECT (self->title));
++  gtk_builder_expose_object (builder, "wrap", G_OBJECT (self->wrap));
++  gtk_builder_expose_object (builder, "text", G_OBJECT (self->text));
++  if (!gtk_builder_add_from_string (builder, state_ui, -1, &error))
++    g_error ("%s", error->message);
++  self->node = g_object_ref (GTK_STATE_NODE (gtk_builder_get_object (builder, "node")));
++  g_object_unref (builder);
++}
++
++static void
++new_window (GtkApplication *app)
++{
++  gtk_window_present (g_object_new (DEMO_TYPE_WINDOW, "application", app, NULL));
++}
++
++static void
++restore_window (GtkApplication    *app,
++                GtkRestoreContext *context)
++{
++  /* On a normal launch, one window is enough */
++  if (gtk_restore_context_get_reason (context) <= GTK_RESTORE_REASON_LAUNCH &&
++      gtk_application_get_windows (app))
++    return;
++
++  new_window (app);
++}
++
++static void
++activate (GtkApplication *app)
++{
++  if (!gtk_application_get_windows (app))
++    new_window (app);
++}
++
++static void
++new_activated (GSimpleAction *action,
++               GVariant      *parameter,
++               gpointer       app)
++{
++  new_window (app);
++}
++
++static void
++quit_activated (GSimpleAction *action,
++                GVariant      *parameter,
++                gpointer       app)
++{
++  g_application_quit (app);
++}
++
++static void
++startup (GtkApplication *app)
++{
++  const GActionEntry actions[] = {
++    { "new", new_activated },
++    { "quit", quit_activated },
++  };
++
++  g_action_map_add_action_entries (G_ACTION_MAP (app), actions, G_N_ELEMENTS (actions), app);
++  gtk_application_set_accels_for_action (app, "app.new", (const char *[]) { "<Control>n", NULL });
++  gtk_application_set_accels_for_action (app, "app.quit", (const char *[]) { "<Control>q", NULL });
++}
++
++int
++main (int argc, char **argv)
++{
++  GtkApplication *app;
++  int status;
++
++  app = g_object_new (GTK_TYPE_APPLICATION,
++                      "application-id", "org.gtk.SessionRestoreExample",
++                      "support-save", TRUE,
++                      NULL);
++  g_signal_connect (app, "startup", G_CALLBACK (startup), NULL);
++  g_signal_connect (app, "restore-window", G_CALLBACK (restore_window), NULL);
++  g_signal_connect (app, "activate", G_CALLBACK (activate), NULL);
++  status = g_application_run (G_APPLICATION (app), argc, argv);
++  g_object_unref (app);
++
++  return status;
++}
+-- 
+2.56.1
+

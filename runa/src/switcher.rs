@@ -101,6 +101,23 @@ pub fn watch(tell: impl Fn(SwitcherWorkspacePolicy) + 'static) {
     std::mem::forget(both);
 }
 
+/// Tells whether scroll mode's floating windows are listed apart, now and
+/// whenever that changes.
+pub fn watch_layers(tell: impl Fn(bool) + 'static) {
+    const KEY: &str = "switcher-floating-separately";
+    let Some(strip) = settings("org.tuna.shell.strip").filter(|s| has(s, KEY)) else {
+        return;
+    };
+    let read = strip.clone();
+    watch_and_apply(
+        [&strip],
+        Some(KEY),
+        Rc::new(move || tell(read.boolean(KEY))),
+    );
+    // For its signals, as long as the shell runs.
+    std::mem::forget(strip);
+}
+
 /// A card with a row of things in it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Card {
@@ -460,7 +477,7 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let words = switcher.chosen.map_or("", |id| title(s, id));
     let words = shell::switcher_title(words, at.view());
     let content = col().gap(12.0).child(row).child(words);
-    card(p, shell::window_switcher, at, shell::fading_out, content)
+    card(p, shell::switcher, at, shell::fading_out, content)
 }
 
 fn app_icon(s: &Session, window: u64) -> Option<&Pixels> {

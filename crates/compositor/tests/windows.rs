@@ -21,7 +21,8 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{IsAlive, Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
-use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
+use std::collections::HashSet;
+use tuna_compositor::focus_policy::{FocusMode, FocusNewWindows, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::mutter::remote_keymap::{KeymapChange, KeymapError};
 use tuna_compositor::strip_swipe::SwipeTuning;
@@ -39,6 +40,7 @@ use tuna_compositor::windows::{
 };
 use tuna_compositor::workspace_slide::{Axis, SlidePath};
 use tuna_compositor::TestCompositor;
+use tuna_shell_control::features::floating_layer::FloatingLayer;
 use tuna_shell_control::{
     features::{layout_event::LayoutEvent, mosaic_event::MosaicEvent},
     SwitcherAction, WELCOME_NAMESPACE,
@@ -1061,6 +1063,98 @@ fn auto_raise_raises_after_its_delay_only_under_the_pointer() {
     });
     f.manager.pointer_motion(&mut f.comp.state, alpha_only(), 6);
     assert_eq!(f.manager.focus_deadline(), None);
+}
+
+fn window_id(f: &Fixture, title: &str) -> u64 {
+    f.manager
+        .model()
+        .windows()
+        .find(|w| w.title == title)
+        .unwrap()
+        .id
+}
+
+#[test]
+fn strict_focus_new_windows_maps_unrelated_windows_inactive_beneath_the_focus_window() {
+    let mut f = two_windows();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.set_focus_policy(FocusPolicy {
+        focus_new_windows: FocusNewWindows::Strict,
+        ..policy(FocusMode::Click)
+    });
+    // An unrelated window (cascaded over beta) maps without focus, just
+    // below the focus window it overlaps, demanding attention.
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_c, &mut queue_c, &mut client_c);
+    let id_c = window_id(&f, "gamma");
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.stacking_order(), &[f.id_a, id_c, f.id_b]);
+    assert!(f.manager.demands_attention(id_c));
+    assert!(
+        client_c.keyboard_enters.is_empty(),
+        "gamma never took the keyboard"
+    );
+
+    // A transient of the focus window still takes focus on top.
+    let qh = f.queue_b.handle();
+    let surface = f
+        .client_b
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let dialog_xdg = f
+        .client_b
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let dialog_top = dialog_xdg.get_toplevel(&qh, ());
+    dialog_top.set_title("dialog".to_owned());
+    dialog_top.set_parent(f.client_b.toplevel.as_ref());
+    surface.commit();
+    f.conn_b.display().sync(&qh, ());
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| c.synced);
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    let _keep_alive = (surface, dialog_xdg, dialog_top);
+    let id_dialog = window_id(&f, "dialog");
+    assert_eq!(f.manager.model().focused(), Some(id_dialog));
+    assert_eq!(top(&f), Some(id_dialog));
+
+    // Smart (GNOME's default): a new window takes focus on top again.
+    f.manager.set_focus_policy(policy(FocusMode::Click));
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_d, &mut queue_d, &mut client_d);
+    let id_d = window_id(&f, "delta");
+    assert_eq!(f.manager.model().focused(), Some(id_d));
+    assert_eq!(top(&f), Some(id_d));
+    assert!(!f.manager.demands_attention(id_d));
+}
+
+#[test]
+fn strict_focus_new_windows_denies_focus_with_no_focus_window() {
+    // window_state_on_map: no focus window is no transient ancestor, so
+    // strict leaves even the only window unfocused.
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    manager.set_focus_policy(FocusPolicy {
+        focus_new_windows: FocusNewWindows::Strict,
+        ..policy(FocusMode::Click)
+    });
+    // Past the session's first arrival on its workspace, which focuses
+    // the top window like a workspace switch does.
+    manager.reconcile(&mut comp.state);
+    let (conn, mut queue, mut client) = connect(&mut comp);
+    map_toplevel(&mut comp, &conn, &mut queue, &mut client, "alone");
+    manager.reconcile(&mut comp.state);
+    sync_client(&mut comp, &conn, &mut queue, &mut client);
+    assert_eq!(manager.model().windows().count(), 1);
+    assert_eq!(manager.model().focused(), None);
 }
 
 #[test]
@@ -22629,6 +22723,27 @@ fn map_dialog_of(
     (id, (surface, xdg, top, dialog))
 }
 
+/// `floating_windows` (#2012): the floating layer's windows and their
+/// dialogs, and nothing outside scroll mode.
+#[test]
+fn floating_windows_reports_the_floating_layer_and_its_dialogs() {
+    let mut f = two_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    assert!(f.manager.floating_windows().windows.is_empty());
+    let (dialog, _objects) = map_dialog_of(&mut f, id_b, false);
+    assert!(
+        f.manager.floating_windows().windows.is_empty(),
+        "in the strip"
+    );
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, id_b));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.floating_windows().windows, [id_b, dialog]);
+    assert!(!f.manager.floating_windows().windows.contains(&id_a));
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert!(f.manager.floating_windows().windows.is_empty());
+}
+
 /// Mosaic (#1722): a stashed window's dialog is hidden with it, takes no
 /// input and brings the window forward when focus reaches it.
 #[test]
@@ -32009,4 +32124,336 @@ mod toplevel_drag_outputs {
         assert!(output_offset(&f, "secondary") < secondary);
         assert_eq!(output_offset(&f, "tuna-0"), primary);
     }
+}
+
+/// Scroll mode with `three_windows`' second and third window floating, the
+/// third focused last, after the first.
+fn two_floating() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    for id in [f.id_b, f.id_c] {
+        assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+    }
+    for id in [f.id_b, f.id_a, f.id_c] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    }
+    f.manager.reconcile(&mut f.comp.state);
+    f
+}
+
+fn drawn_ids(f: &ThreeFixture) -> HashSet<u64> {
+    f.manager.render_entries().iter().map(|e| e.0).collect()
+}
+
+fn floating_layer(f: &mut ThreeFixture, toggle: FloatingLayer) -> bool {
+    let acted = f.manager.floating_layer(&mut f.comp.state, toggle);
+    f.manager.reconcile(&mut f.comp.state);
+    acted
+}
+
+#[test]
+fn floating_layer_hides_and_shows_without_moving_or_restacking() {
+    let mut f = two_floating();
+    let ids = [f.id_a, f.id_b, f.id_c];
+    let before = ids.map(|id| (f.manager.geometry(id), f.manager.window_layout(id)));
+    let stacking = f.manager.stacking_order().to_vec();
+
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a]));
+    assert_eq!(f.manager.visible_windows().len(), 1);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    for id in [f.id_b, f.id_c] {
+        assert!(!f.manager.is_minimized(id));
+        let at = f.manager.geometry(id).unwrap().loc.to_f64() + Point::from((5.0, 5.0));
+        assert_ne!(f.manager.window_at(at), Some(id), "takes no input");
+    }
+
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f), HashSet::from(ids));
+    assert_eq!(
+        ids.map(|id| (f.manager.geometry(id), f.manager.window_layout(id))),
+        before
+    );
+    assert_eq!(f.manager.stacking_order(), stacking);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
+#[test]
+fn floating_layer_with_an_empty_strip_focuses_nothing_and_comes_back() {
+    let mut f = two_floating();
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_a));
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(drawn_ids(&f).is_empty());
+    assert_eq!(f.manager.model().focused(), None);
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f).len(), 3);
+    assert!(f.manager.model().focused().is_some());
+}
+
+#[test]
+fn recent_floating_window_is_hidden_and_recalled() {
+    let mut f = two_floating();
+    // Focused and floating: that one only; the strip takes the focus.
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a, f.id_b]));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    // From the strip: back, raised and focused.
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(drawn_ids(&f).len(), 3);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.stacking_order().last(), Some(&f.id_c));
+}
+
+#[test]
+fn activating_a_hidden_floating_window_reveals_it_alone() {
+    let mut f = two_floating();
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a, f.id_b]));
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+}
+
+#[test]
+fn leaving_scroll_mode_reveals_the_floating_layer() {
+    let mut f = two_floating();
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f).len(), 3);
+    // Nothing is left hidden for the next scroll mode, and GNOME mode has
+    // no floating layer to toggle.
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(drawn_ids(&f).len(), 3);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f).len(), 3);
+}
+
+#[test]
+fn floating_layer_does_nothing_without_floating_windows() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let focused = f.manager.model().focused();
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(f.manager.model().focused(), focused);
+}
+
+#[test]
+fn a_hidden_floating_window_tiled_and_floated_again_is_shown() {
+    let mut f = two_floating();
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    for _ in 0..2 {
+        assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_b));
+    }
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a, f.id_b]));
+}
+
+#[test]
+fn a_hidden_floating_windows_dialog_is_hidden_with_it() {
+    let mut f = two_floating();
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let base = f.client_a.xdg_base.as_ref().unwrap();
+    let dialog = base
+        .get_xdg_surface(&surface, &qh, ())
+        .get_toplevel(&qh, ());
+    // `id_a` floats now, and owns the dialog.
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_a));
+    dialog.set_parent(f.client_a.toplevel.as_ref());
+    dialog.set_title("dialog".to_owned());
+    surface.commit();
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f).len(), 4);
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(drawn_ids(&f).is_empty());
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f).len(), 4);
+}
+
+fn map_client_a_window(
+    f: &mut ThreeFixture,
+    app_id: &str,
+    title: &str,
+) -> (u64, WlSurface, XdgSurface, XdgToplevel) {
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let xdg = f
+        .client_a
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_app_id(app_id.into());
+    top.set_title(title.into());
+    surface.commit();
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+    let id = f
+        .manager
+        .model()
+        .windows()
+        .find(|window| window.title == title && window.app_id.as_deref() == Some(app_id))
+        .unwrap()
+        .id;
+    (id, surface, xdg, top)
+}
+
+#[test]
+fn scratch_overlay_handles_quickcast_webcam_across_modes_and_setting_updates() {
+    let mut f = three_windows();
+    let (bubble, _s1, _x1, _t1) =
+        map_client_a_window(&mut f, "org.tunaos.Quickcast", "Quickcast Webcam");
+    let (main_win, _s2, _x2, _t2) =
+        map_client_a_window(&mut f, "org.tunaos.Quickcast", "Quickcast");
+
+    assert!(f.manager.is_scratch_overlay(bubble));
+    assert!(f.manager.is_above(bubble));
+    assert!(f.manager.is_sticky(bubble));
+    assert_eq!(
+        f.manager.window_layout(bubble),
+        Some(WindowLayout::Floating)
+    );
+
+    assert!(!f.manager.is_scratch_overlay(main_win));
+    assert!(!f.manager.is_above(main_win));
+    assert!(!f.manager.is_sticky(main_win));
+
+    // Scroll mode keeps the webcam overlay floating while tiling the main window.
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert_eq!(
+        f.manager.window_layout(bubble),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(f.manager.window_layout(main_win), Some(WindowLayout::Strip));
+
+    // Mosaic mode excludes the webcam overlay from the tiled arrangement.
+    f.manager.set_scroll(&mut f.comp.state, false);
+    assert!(f.manager.resize_window(bubble, 240, 240));
+    assert!(f.manager.resize_window(main_win, 400, 300));
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Mosaic);
+    f.manager.reconcile(&mut f.comp.state);
+    let tiled = f.manager.mosaic_summary()["tiled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_u64())
+        .collect::<Vec<_>>();
+    assert!(!tiled.contains(&bubble));
+    assert!(tiled.contains(&main_win));
+
+    // Clearing the setting unmarks the overlay; re-enabling in scroll mode restores it.
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Windowed);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(f.manager.set_scratch_overlay_windows(
+        &mut f.comp.state,
+        tuna_compositor::scratch::OverlayRules::from_settings(Some(&[])),
+    ));
+    assert!(!f.manager.is_scratch_overlay(bubble));
+    assert!(!f.manager.is_above(bubble));
+    assert!(!f.manager.is_sticky(bubble));
+    assert_eq!(f.manager.window_layout(bubble), Some(WindowLayout::Strip));
+}
+
+/// Maps a modal-less dialog of `id_a`'s window.
+fn map_dialog_of_a(f: &mut ThreeFixture) -> (u64, WlSurface, XdgSurface, XdgToplevel) {
+    let (id, surface, xdg, top) = map_client_a_window(f, "", "dialog");
+    top.set_parent(f.client_a.toplevel.as_ref());
+    surface.commit();
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+    (id, surface, xdg, top)
+}
+
+#[test]
+fn recent_floating_window_is_recalled_when_its_dialog_was_focused_last() {
+    let mut f = two_floating();
+    // `id_a` and `id_c` float, `id_b` is the strip.
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_a));
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_b));
+    let (dialog, _surface, _xdg, _top) = map_dialog_of_a(&mut f);
+    for id in [f.id_a, f.id_c, dialog] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    }
+    f.manager.reconcile(&mut f.comp.state);
+    let without = HashSet::from([f.id_b, f.id_c]);
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(drawn_ids(&f), without);
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(drawn_ids(&f).len(), 4);
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+
+    // Showing the layer with nothing focused takes the same window.
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(f.manager.focus(&mut f.comp.state, None));
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+}
+
+#[test]
+fn floating_layer_leaves_scratch_overlay_windows_in_sight() {
+    let mut f = two_floating();
+    let (bubble, _surface, _xdg, _top) =
+        map_client_a_window(&mut f, "org.tunaos.Quickcast", "Quickcast Webcam");
+    assert!(f.manager.is_scratch_overlay(bubble));
+    assert!(f.manager.focus(&mut f.comp.state, Some(bubble)));
+    // Focused, but not the floating layer's: the other window is recalled.
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a, bubble]));
+    // Nor is one that is transient for a hidden window.
+    let (child, _child_surface, _child_xdg, _child_top) = map_dialog_of_a(&mut f);
+    assert!(f.manager.set_scratch_overlay_windows(
+        &mut f.comp.state,
+        tuna_compositor::scratch::OverlayRules::from_entries([":Quickcast Webcam", ":dialog"]),
+    ));
+    assert!(f.manager.is_scratch_overlay(child));
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_a));
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert_eq!(drawn_ids(&f), HashSet::from([bubble, child]));
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_a));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a, bubble, child]));
+    // With overlays alone there is nothing to toggle.
+    for id in [f.id_b, f.id_c] {
+        assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+    }
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(!floating_layer(&mut f, FloatingLayer::ToggleRecent));
+    assert!(drawn_ids(&f).contains(&bubble));
+}
+
+#[test]
+fn a_hidden_floating_window_that_becomes_a_scratch_overlay_is_shown() {
+    let mut f = two_floating();
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    let (window, _surface, _xdg, top) = map_client_a_window(&mut f, "", "later");
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, window));
+    assert!(floating_layer(&mut f, FloatingLayer::ToggleLayer));
+    assert!(!drawn_ids(&f).contains(&window));
+    top.set_app_id("org.tunaos.Quickcast".into());
+    top.set_title("Quickcast Webcam".into());
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.is_scratch_overlay(window));
+    assert!(drawn_ids(&f).contains(&window));
 }

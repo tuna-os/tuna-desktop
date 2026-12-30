@@ -1,7 +1,8 @@
 //! GNOME 51's window focus policy (`org.gnome.desktop.wm.preferences`
-//! `focus-mode`, `auto-raise`, `auto-raise-delay`, `raise-on-click`,
-//! `mouse-button-modifier`, `resize-with-right-button`, plus
-//! `org.gnome.mutter focus-change-on-pointer-rest`), as pure decisions.
+//! `focus-mode`, `focus-new-windows`, `auto-raise`, `auto-raise-delay`,
+//! `raise-on-click`, `mouse-button-modifier`, `resize-with-right-button`,
+//! plus `org.gnome.mutter focus-change-on-pointer-rest`), as pure
+//! decisions.
 //!
 //! Mutter 51.0 is the reference:
 //! - `src/core/prefs.c`: defaults, `meta_prefs_get_mouse_button_resize`
@@ -23,6 +24,13 @@
 //! - `src/compositor/meta-window-drag.c`: a grab raises at its start with
 //!   `raise-on-click`; without it, only a grab that never moved 8 px raises
 //!   at its end.
+//! - `src/core/window.c` `window_state_on_map` and `meta_window_show`:
+//!   with `focus-new-windows` `strict` a mapping window takes focus only
+//!   when the focus window is one of its transient ancestors (so never
+//!   with no focus window); one denied focus stacks just below the focus
+//!   window when they overlap, or always in click focus with
+//!   `raise-on-click`, and `src/core/place.c` places it clear of the
+//!   focus window where it can.
 
 use std::time::Duration;
 
@@ -80,10 +88,37 @@ impl FocusMode {
     }
 }
 
+/// `GDesktopFocusNewWindows`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FocusNewWindows {
+    #[default]
+    Smart,
+    Strict,
+}
+
+impl FocusNewWindows {
+    /// The GSettings enum nick; anything else is the schema default.
+    pub fn from_nick(nick: &str) -> Self {
+        match nick {
+            "strict" => Self::Strict,
+            _ => Self::Smart,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Smart => "smart",
+            Self::Strict => "strict",
+        }
+    }
+}
+
 /// The settings exactly as read, before Mutter's per-key validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawFocusSettings {
     pub focus_mode: String,
+    /// `focus-new-windows`'s nick.
+    pub focus_new_windows: String,
     pub auto_raise: bool,
     pub auto_raise_delay_ms: i32,
     pub raise_on_click: bool,
@@ -102,6 +137,7 @@ pub struct RawFocusSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FocusPolicy {
     pub mode: FocusMode,
+    pub focus_new_windows: FocusNewWindows,
     pub auto_raise: bool,
     pub auto_raise_delay: Duration,
     pub raise_on_click: bool,
@@ -115,6 +151,7 @@ impl Default for FocusPolicy {
     fn default() -> Self {
         Self {
             mode: FocusMode::Click,
+            focus_new_windows: FocusNewWindows::Smart,
             auto_raise: false,
             auto_raise_delay: Duration::from_millis(500),
             raise_on_click: true,
@@ -133,6 +170,7 @@ impl FocusPolicy {
     /// missing Mutter schema keeps GNOME Shell's pointer-rest default.
     pub fn apply(&mut self, raw: &RawFocusSettings) {
         self.mode = FocusMode::from_nick(&raw.focus_mode);
+        self.focus_new_windows = FocusNewWindows::from_nick(&raw.focus_new_windows);
         self.auto_raise = raw.auto_raise;
         self.auto_raise_delay = Duration::from_millis(u64::from(
             raw.auto_raise_delay_ms
@@ -225,6 +263,22 @@ impl FocusPolicy {
             None if self.mode == FocusMode::Mouse && focused.is_some() => Enter::Unfocus,
             None => Enter::Nothing,
         }
+    }
+
+    /// `window_state_on_map`'s `focus-new-windows` rule: whether a mapping
+    /// window takes focus, given whether the focus window is one of its
+    /// transient ancestors. Smart always lets it.
+    pub fn new_window_takes_focus(&self, transient_of_focus: bool) -> bool {
+        self.focus_new_windows == FocusNewWindows::Smart || transient_of_focus
+    }
+
+    /// `meta_window_show`: whether a window denied focus on map stacks
+    /// just below the focus window. Always when they overlap; otherwise
+    /// only in click focus with `raise-on-click`, which keeps MRU order
+    /// the stacking order (in sloppy or mouse focus, below a focus window
+    /// it does not overlap would bury it under unrelated windows).
+    pub fn denied_window_stacks_below_focus(&self, overlaps: bool) -> bool {
+        overlaps || (self.mode == FocusMode::Click && self.raise_on_click)
     }
 
     /// Whether an interactive grab raises its window when it starts.
@@ -349,6 +403,7 @@ mod tests {
     fn raw() -> RawFocusSettings {
         RawFocusSettings {
             focus_mode: "click".into(),
+            focus_new_windows: "smart".into(),
             auto_raise: false,
             auto_raise_delay_ms: 500,
             raise_on_click: true,
@@ -586,6 +641,39 @@ mod tests {
         };
         assert_eq!(policy.enter(Some(2), Some(1), true), Enter::Nothing);
         assert_eq!(policy.enter(None, Some(1), true), Enter::Nothing);
+    }
+
+    #[test]
+    fn strict_focus_new_windows_lets_only_transients_of_the_focus_window_focus() {
+        let mut policy = FocusPolicy::default();
+        assert_eq!(policy.focus_new_windows, FocusNewWindows::Smart);
+        assert!(policy.new_window_takes_focus(false));
+        policy.apply(&RawFocusSettings {
+            focus_new_windows: "strict".into(),
+            ..raw()
+        });
+        assert_eq!(policy.focus_new_windows, FocusNewWindows::Strict);
+        assert!(!policy.new_window_takes_focus(false));
+        assert!(policy.new_window_takes_focus(true));
+        // An unknown nick is the schema default.
+        policy.apply(&RawFocusSettings {
+            focus_new_windows: "bogus".into(),
+            ..raw()
+        });
+        assert!(policy.new_window_takes_focus(false));
+    }
+
+    #[test]
+    fn denied_window_goes_below_the_focus_window_when_overlapping_or_click_raises() {
+        let mut policy = FocusPolicy::default();
+        assert!(policy.denied_window_stacks_below_focus(true));
+        assert!(policy.denied_window_stacks_below_focus(false));
+        policy.raise_on_click = false;
+        assert!(!policy.denied_window_stacks_below_focus(false));
+        policy.raise_on_click = true;
+        policy.mode = FocusMode::Sloppy;
+        assert!(!policy.denied_window_stacks_below_focus(false));
+        assert!(policy.denied_window_stacks_below_focus(true));
     }
 
     #[test]

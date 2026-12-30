@@ -66,6 +66,10 @@ proposal put to them was: "I'll change the default session in tuna-desktop and
 Ohio to Runa, and update ADR 0024 to record that you approve real logins and
 passwords". They answered: "Ok please do make the switch".
 
+Asked again for the change that makes Runa the default
+([#3661](https://github.com/tuna-os/tuna-desktop/pull/3661)), naming the lock
+screen and the password dialogs, they approved real passwords in Runa.
+
 This is the owner's acceptance of the risk. It is not a security review: no
 independent human security audit was done, and the approval does not say that
 the owner has reviewed any code beyond what the sign-off of 2026-12-25 records.
@@ -200,7 +204,7 @@ these dialogs quotes the output of `runa/prompts`.
   for a proof of concept. But each shell has to declare the same modules, and only Runa's build,
   which `main` does not have, would notice GTK coming back into one. A crate has a checked boundary.
 - **A separate GTK program that draws these dialogs for both shells.** Leaves passwords out of Rune
-  altogether, but it needs its own trusted identity (ADR 0010, still open), its own supervision and
+  altogether, but it needs its own trusted identity (ADR 0010 defines none for it), its own supervision and
   a way to follow the lock. Worth another look if the security review rejects Rune for passwords.
 - **Register an agent that refuses, for every service.** Uniform, but breaks `pkexec` in a terminal.
 - **Do nothing where a dialog is missing.** Location and shortcut requests hang.

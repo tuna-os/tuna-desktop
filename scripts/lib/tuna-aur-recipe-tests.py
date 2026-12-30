@@ -135,8 +135,9 @@ class AurRecipe(unittest.TestCase):
         recipe = self.recipe()
         tree = self.git_source("v1.0.0-beta.4", "")
         described = bash("git describe --long --tags", cwd=tree).stdout.strip()
-        built = self.in_source(recipe, 'cargo() { echo "$TUNA_VERSION"; }; build')
-        self.assertEqual((built.returncode, built.stdout.strip()), (0, described), built.stderr)
+        # The desktop's workspace, then Runa's.
+        built = self.in_source(recipe, 'cargo() { echo "$TUNA_VERSION"; }; install() { :; }; build')
+        self.assertEqual((built.returncode, built.stdout.split()), (0, [described] * 2), built.stderr)
 
         release = self.tmp / "src/target/release"
         release.mkdir(parents=True)

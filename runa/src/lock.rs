@@ -13,6 +13,7 @@ use rune::edit::{Key, KeyEvent};
 use rune::*;
 use tuna_auth_prompt::Ask;
 
+use crate::direction;
 use crate::guard::{self, Thread};
 use crate::lock_curtain_rules::hint_text;
 use crate::lock_keys::Keys;
@@ -367,7 +368,7 @@ fn page(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
         menu => lock_bar::menu(l, menu, width, bottom),
     });
     let ending = v.ending.as_ref();
-    el().size(width, height)
+    direction::read(el().size(width, height))
         .child(ground)
         .children(clock)
         .children(question)

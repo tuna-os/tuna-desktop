@@ -1,15 +1,13 @@
 # Runa Tuna
 
 Tuna Desktop's shell drawn with [Rune](https://github.com/anomalyco/rune) and
-[rune-adwaita](https://github.com/hanthor/rune-adwaita) instead of GTK. It replaces
-the GTK shell, which is deprecated: new shell features go here
-([ADR 0027](../docs/adr/0027-rune-shell.md)). Until the switch it is an experiment to opt in to: no package
-of this repository installs it, and the GTK shell is still the default.
+[rune-adwaita](https://github.com/hanthor/rune-adwaita) instead of GTK. It is the default
+shell ([ADR 0027](../docs/adr/0027-rune-shell.md)); the GTK shell is deprecated and starts where Runa can't draw.
 
 > **An agent has reviewed its lock screen and password dialogs for security, in nested and headless
 > sessions only** ([what it found](../docs/adr/0025-runa-lock-screen.md#what-the-review-found); what
 > holds: [lock screen](../docs/spec/runa/lock-screen.md), [dialogs](../docs/spec/runa/prompts.md)).
-> Run it nested or in `tuna-agent`, or as the extra session below on a machine you can reinstall.
+> A person's audit, and a graphics card reset on real hardware while it is locked (#3197), are still open.
 
 It has the top bar, quick settings with sound, networks, Bluetooth and the power menu, the calendar
 with notifications, banners, the overview with search, dash, app grid and window previews, Alt+Tab,
@@ -33,15 +31,13 @@ cd runa && cargo build && cd ..
 TUNA_SHELL_BIN=$PWD/runa/target/debug/runa-tuna target/debug/tuna-compositor
 ```
 
-As a session at the login screen, next to Tuna Desktop's own: install `runa-tuna` and
-`tuna-settings` beside `tuna-session`, and [`data/runa.desktop`](data/runa.desktop) in
-`/usr/share/wayland-sessions`. It is called "Runa Tuna (experimental)". On a computer without a
-Vulkan driver, or when Runa fails three times before it has drawn its top bar, the GTK shell starts
-in its place (`src/guard.rs`).
+The packages install `runa-tuna` and `tuna-settings` beside `tuna-session`, which starts them. On a
+computer without a Vulkan driver, or when Runa fails three times before it has drawn its top bar, the
+GTK shell starts in its place (`src/guard.rs`). `TUNA_SHELL_BIN=tuna-shell-gtk` asks for that shell.
 
-An image whose only session is Runa installs [`data/tuna.desktop`](data/tuna.desktop) instead, in the
-place of the GTK shell's file of that name: the session keeps its id, so accounts, GDM's
-`FallbackSession` and automatic logins that name `tuna` go on working.
+An image whose Tuna Desktop package is older than that can add Runa as a second session with
+[`data/runa.desktop`](data/runa.desktop) in `/usr/share/wayland-sessions`, or replace the package's own with
+[`data/tuna.desktop`](data/tuna.desktop).
 
 To have the Matrix set up in the app grid, install
 [`data/org.tunaos.MatrixSetup.desktop`](data/org.tunaos.MatrixSetup.desktop) in
@@ -69,6 +65,7 @@ runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; need
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/controls target/debug runa/target/debug/runa-tuna    # quick settings, with stand-ins for their services
 runa/defaults target/debug runa/target/debug/runa-tuna    # with what Ohio switches on for everybody
+runa/wallpaper target/debug runa/target/debug/runa-tuna  # the wallpaper's menu, blur of the bar and the dash
 runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do
 runa/aids target/debug runa/target/debug/runa-tuna        # hover click, keyboard aids, sensors, the gauge, an IBus engine
 runa/marks target/debug runa/target/debug/runa-tuna target/debug       # what extensions hear and mark, and their window
@@ -86,9 +83,11 @@ runa/matrix target/debug runa/target/debug/runa-tuna      # finishing a Matrix a
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
 runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches
-runa/parent target/debug runa/target/debug/runa-tuna      # the time a parent allows, and tries to get past it
+runa/parent target/debug runa/target/debug/runa-tuna      # the apps and the time a parent allows, and tries to get past that
 runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout, the offer of its tour, the coding agent's key
+runa/requests target/debug runa/target/debug/runa-tuna   # pictures and colours of the screen for apps, through GNOME's portal
 runa/screenshot-windows target/debug runa/target/debug/runa-tuna # the screenshot tool's Window mode lists the open windows
+runa/screenshot-request target/debug runa/target/debug/runa-tuna # apps' screenshot requests are served, and only to the compositor
 runa/tours target/debug runa/target/debug/runa-tuna       # each step of the tours, with keys and the pointer
 runa/welcome target/debug runa/target/debug/runa-tuna     # what a new user is offered, and what comes of it
 runa/cloud target/debug runa/target/debug/runa-tuna       # what cloud drives ask before they upload, remove or share files
@@ -120,12 +119,12 @@ Rune has no releases, and Runa gets it with rune-adwaita's patches, so the two m
 2. In `runa/Cargo.toml`, change every Rune and rune-adwaita revision: `rune`, `adw` and
    `tuna-settings`.
 3. Run `runa/setup`. It applies every `rune-adwaita/patches/rune-*.patch`, not only the one for
-   popup menus, in the order of their names, and then every `runa/patches/rune-*.patch`.
+   popup menus, in the order of their names.
 4. If a patch no longer applies, fix it in rune-adwaita: apply it to the new Rune with
    `git apply --3way` or `--reject`, resolve the conflicts, write the patch again from `git diff`
-   and commit that there (a patch in `runa/patches/` is rewritten here). If Rune now does what a
-   patch added, delete the patch. Then go back to step 1 with the new rune-adwaita revision. Don't
-   edit the checkouts in `.deps/`: the next move of a pin overwrites them.
+   and commit that there. If Rune now does what a patch added, delete the patch. Then go back to
+   step 1 with the new rune-adwaita revision. Don't edit the checkouts in `.deps/`: the next move of a pin
+   overwrites them.
 5. Refresh `runa/Cargo.lock`: `cd runa && cargo update -p rune -p rune-adwaita -p tuna-settings`.
 6. Run `cd runa && cargo test`, then `runa/parity` as under [Check it](#check-it).
 

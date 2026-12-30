@@ -137,6 +137,7 @@ fn does(action: Action) -> Does {
         Action::PowerOffMonitors => Does::PowerOffMonitors,
         Action::NextInputSource => source(false),
         Action::PreviousInputSource => source(true),
+        Action::FloatingLayer(toggle) => Does::Send(Cmd::FloatingLayer(toggle)),
         Action::OpenAgent => Does::Agent,
         Action::SpeakSelection => Does::ReadAloud(Command::SpeakSelection),
         Action::ReadWindow => Does::ReadAloud(Command::ReadWindow),

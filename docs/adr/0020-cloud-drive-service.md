@@ -1246,7 +1246,7 @@ dialog (GOA's password). It can also get around or forge it:
   point the service or the shell at other settings, accounts or a proxy, so that
   a dialog says something false.
 
-[ADR 0010](0010-same-uid-trusted-identity.md), still Proposed, puts such
+[ADR 0010](0010-same-uid-trusted-identity.md), accepted for v1, puts such
 programs out of scope. The [security reviews](#security-review) accept that for
 this design. Such programs include coding agents that run as the user.
 `tuna-mcp` must not get a tool that requests or confirms shares. A program that controls remote input with the person's consent can
@@ -1641,10 +1641,9 @@ open call, not a file on disk.
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Sub-slices 3a-1 to 3g-2a
    under [Placeholders on disk](#placeholders-on-disk) are done; 3g-2b's
-   `V-CLOUDDRIVE-MOUNT` gate is added, not yet run in `marlin-vm-integration`.
-   The service mounts drive folders only with `--placeholders` (the packaged
-   unit is unchanged; runtime VM observations in `3g-2b` remain *unverified*
-   until CI's `marlin-vm-integration` run records them).
+   `V-CLOUDDRIVE-MOUNT` gate has run and fails: browsing downloads a file that
+   nothing opened on purpose (3g-2b, below). The service mounts drive folders
+   only with `--placeholders` (the packaged unit is unchanged).
 4. Emblems and conflict notifications in Files. Done: the emblems (above) and
    the shell's notifications of conflicts. Always Keep on This Device and Free
    Up Space are in the Files menu of mounted drives only, untested in a running
@@ -1655,7 +1654,7 @@ open call, not a file on disk.
 ## Placeholders on disk
 
 **Decided; sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b, 3f, 3g-1 and 3g-2a are implemented, and 3g-2b's VM gate is added (not yet run).** This is the design
+3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b, 3f, 3g-1 and 3g-2a are implemented, and 3g-2b's VM gate is added (it has run and fails).** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -2043,7 +2042,7 @@ stops no program that opens files anyway. Instead:
    a large online-only folder fails part way, loudly; "Always keep on this
    device" is the way to get it all. The numbers may change with use.
 2. **Known background readers** are refused downloads: the programs named by the
-   installed `.thumbnailer` files, and LocalSearch's extractor, by the
+   installed `.thumbnailer` files, and LocalSearch's indexer and extractor, by the
    requesting process. A program can pass for another, so this only saves
    traffic (*unverified*: what a sandboxed thumbnailer's process looks like).
 3. **A `.nomedia` file** at the root that exists only in the mount, never
@@ -2062,8 +2061,11 @@ As built in 3c:
   name without a folder is looked up in the service's `PATH`. Shells,
   interpreters and launchers that `Exec` names (such as `env`, `sh`, `python`,
   `flatpak` or `bwrap`) are never refused, and no `.thumbnailer` file that
-  begins with one adds a program. LocalSearch's extractor is known by the file
-  name of its executable.
+  begins with one adds a program. LocalSearch's indexer and extractor are known by
+  the file names of their executables. The indexer was added after
+  `V-CLOUDDRIVE-MOUNT` got a `GET` for `picture.png` at mount (main run
+  52705251498): `localsearch-3` was the one program then waiting on a reply of
+  the mount.
 - The requesting process is known by `/proc/<pid>/exe`. One that cannot be read
   is let through. **A sandboxed thumbnailer may not be recognised**: what its
   process looks like from outside the sandbox is *unverified*. The limit still
@@ -2244,7 +2246,7 @@ the evidence.
   describe. The mock server answers each connection on a thread of its own,
   so that a held download stops no other request, and holds a `GET` for 180
   seconds at most.
-- 3g-2b (gate added, not yet run; `V-CLOUDDRIVE-MOUNT`, `scripts/lib/vm_app_integration.py`
+- 3g-2b (gate added, run and failing; `V-CLOUDDRIVE-MOUNT`, `scripts/lib/vm_app_integration.py`
   and `packaging/marlin/vm-lane/tuna-vm-app-integration`): for the booted stock
   Marlin session (`marlin-vm-integration`), checks that
   `tuna-clouddrive.service` is inactive by default with its hardened shipped
@@ -2260,10 +2262,23 @@ the evidence.
   `GET` requests and an empty content folder and only recording thumbnailers,
   LocalSearch units/processes, open FDs on the mount and journal lines in
   `app-integration/clouddrive-mount.json`, verifies opening `unread.txt`
-  downloads and reads its expected content, and cleans up afterwards
-  (including restoring `goa-daemon` via D-Bus activation if stopped). The gate
-  has not yet run in `marlin-vm-integration`, and thumbnailers and LocalSearch
-  are only recorded, not asserted.
+  downloads and reads its expected content (also after a browsing failure, so
+  that the run shows whether an opener is recorded), and cleans up afterwards
+  (including restoring `goa-daemon` via D-Bus activation if stopped).
+  Thumbnailers and LocalSearch are only recorded, not asserted. The gate has
+  run in `marlin-vm-integration` and fails: while Files only listed, navigated
+  and searched, the service sent a `GET` for `picture.png`. That run does not
+  show which process opened it, so the guard is unchanged. The gate now records,
+  for each `GET` of a file, the threads then waiting on a FUSE reply, with
+  their program, command line and parents (`openers` in
+  `clouddrive-mount.json`). The kernel hides what a thread waits for from a
+  reader that may not inspect its process, a non-dumpable one for example, and
+  the guard does not refuse such a process. So the gate also lists the session
+  user's processes of that kind, with their threads' states and their parents
+  (`uninspected`): these are candidates, not proof that they opened the file.
+  The next run on main should show the cause or narrow it to those. The
+  same run also reported `.nomedia` missing: that was the gate looking as root,
+  which cannot look into the user's mount, and it now looks as the user.
 
 ### Crate, runtime and packages
 
@@ -2323,7 +2338,7 @@ container pods of `desktop-proofs` have no `/dev/fuse`.
 | 3f (done) | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder`, `a_mounted_folder_that_cannot_be_mounted_again_is_told_once` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g-1 (done) | The Flatpak half of the VM test above: a sandboxed app chooses, reads and saves in a mounted drive through the portals, across a restart, and offline | `tuna-clouddrive-flatpak-proof`, with the helper tests in `scripts/tests/test_clouddrive_flatpak_proof.py` | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
 | 3g-2a (done) | A `--filesystem=home` app, already running, across a kill and restart of the service; the chooser and the document portal during a held download | `tuna-clouddrive-flatpak-proof`, with the helper tests in `scripts/tests/test_clouddrive_flatpak_proof.py`, `a_held_download_stalls_no_other_request` and the examples' unit tests | `G-CLOUDDRIVE-MOUNT-FLATPAK-LIVE` |
-| 3g-2b (gate added, not yet run) | What Files, thumbnailers and LocalSearch open in a mounted drive, in a stock session with the packaged service and the example drop-in (asserts the unit, drop-in, FUSE mount, Nautilus navigation/search with zero `GET`s, explicit read and cleanup; only records thumbnailers and LocalSearch; not yet run in `marlin-vm-integration`) | `scripts/lib/vm_app_integration.py`, `packaging/marlin/vm-lane/tuna-vm-app-integration`, and unit tests in `scripts/tests/test_vm_app_integration.py` | `V-CLOUDDRIVE-MOUNT` |
+| 3g-2b (gate added, run and failing) | What Files, thumbnailers and LocalSearch open in a mounted drive, in a stock session with the packaged service and the example drop-in (asserts the unit, drop-in, FUSE mount, Nautilus navigation/search with zero `GET`s, explicit read and cleanup; only records thumbnailers and LocalSearch; fails in `marlin-vm-integration` on a `GET` while browsing) | `scripts/lib/vm_app_integration.py`, `packaging/marlin/vm-lane/tuna-vm-app-integration`, and unit tests in `scripts/tests/test_vm_app_integration.py` | `V-CLOUDDRIVE-MOUNT` |
 
 With the option, an existing real folder is entered, and a mounted one is moved
 back when its account is disabled, removed or has no drive (3e-2b). If a move or
@@ -2445,7 +2460,8 @@ For the service itself:
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-GVFS-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
   `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-WEB-OPEN`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`,
-  `G-CLOUDDRIVE-FILES-SHARES`, `G-CLOUDDRIVE-FILES-SEND`, `G-CLOUDDRIVE-WEBDAV`,
+  `G-CLOUDDRIVE-FILES-SHARES`, `G-CLOUDDRIVE-FILES-SEND`,
+  `G-CLOUDDRIVE-FILES-PIN`, `G-CLOUDDRIVE-FILES-EMBLEMS`, `G-CLOUDDRIVE-WEBDAV`,
   `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
   `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT`,

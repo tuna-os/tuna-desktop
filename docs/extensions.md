@@ -61,6 +61,9 @@ a typo can never silently grant something. A system manifest needs an
 absolute `exec`. A user manifest may name a binary relative to its own
 directory. `gnome-uuid` lists the GNOME Shell extensions this one
 replaces, for [settings migration](#settings-and-the-extensions-window).
+`icon` (optional) is the themed icon name shown beside the extension's
+[search results](#answering-searches); without it they have the icon for any
+extension.
 
 ### Capabilities
 
@@ -666,7 +669,7 @@ search-prefix = "ts "
   themed icon name) are optional. The first answer to the newest search is
   shown. Answers to older searches and second answers are dropped, so an
   extension may answer late. No results is an empty list.
-- The rows are listed under the extension's name, ahead of the apps'
+- The rows are listed under the extension's name and icon, ahead of the apps'
   search providers. Choosing one closes the overview and sends
   `activate-result {id}`.
 - Extensions that declare the same prefix are each asked.
@@ -779,7 +782,7 @@ at `/org/tuna/Extensions/SearchProvider`
 and D-Bus starts it without a window for the first query
 (`share/dbus-1/services/org.tuna.Extensions.service`). Every term must
 match; a title that starts with the terms ranks first
-(`crates/shell-gtk/src/extensions_search.rs`). Choosing a result opens
+(`crates/extensions-app/src/extensions_search.rs`). Choosing a result opens
 the window on that page: a settings page, or the extension's row
 expanded when it has none. `tuna-extensions --extension <id>` (or
 `builtin:<id>`, as `builtin:dock`) does the same from the command line.
@@ -936,7 +939,7 @@ Each page lists only keys the port reads.
   sample is disabled. Then a `Tone` sample's panel icon goes from `normal`
   to `warning`, `error` and back, in its pixels and its accessible
   description. `--extensions-only` runs this gate alone.
-- `cargo test -p tuna-shell-gtk --bin tuna-extensions` (the schema-to-widget
+- `cargo test -p tuna-extensions-app --bin tuna-extensions` (the schema-to-widget
   mapping, range parsing, command slot packing, sound output listing, and
   every built-in row naming a key of `org.tuna.shell.gschema.xml`) and
   `--test extension_settings`. On real GTK widgets under xvfb (gtk-shell
