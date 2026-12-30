@@ -1652,6 +1652,13 @@ const QS_DRAG_DISTANCE: f64 = 8.0;
 /// The hidden tray's height with one row of toggles in it (style.css `.qs-tray`).
 const QS_TRAY_ROOM: i32 = 96;
 
+/// The tallest the toggles may be before they scroll: the monitor less the
+/// panel, the popup's padding, border and gap, and the tray while it is out.
+fn qs_max_height(monitor: i32, panel: i32, tray_out: bool) -> i32 {
+    let tray = if tray_out { QS_TRAY_ROOM } else { 0 };
+    (monitor - panel - 64 - tray).max(1)
+}
+
 /// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
 /// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
@@ -3576,9 +3583,9 @@ fn quick_settings_popover(
         .max_content_height(600)
         .child(&col)
         .build();
-    {
+    let fit = {
         let scroll = scroll.clone();
-        popover.connect_show(move |popup| {
+        move |popup: &gtk::Popover, tray_out: bool| {
             let parent = popup.parent();
             let surface = parent
                 .as_ref()
@@ -3587,17 +3594,31 @@ fn quick_settings_popover(
             if let Some(monitor) = surface.as_ref().and_then(|surface| {
                 gtk::prelude::WidgetExt::display(popup).monitor_at_surface(surface)
             }) {
-                // Reserve the panel, the popup's padding, border and gap,
-                // and the hidden tray.
                 let panel_height = parent
                     .as_ref()
                     .map_or(tuna_shell_control::PANEL_HEIGHT as i32, |widget| {
                         widget.height()
                     });
-                scroll.set_max_content_height(
-                    (monitor.geometry().height() - panel_height - 64 - QS_TRAY_ROOM).max(1),
-                );
+                scroll.set_max_content_height(qs_max_height(
+                    monitor.geometry().height(),
+                    panel_height,
+                    tray_out,
+                ));
             }
+        }
+    };
+    {
+        let (fit, popover) = (fit.clone(), popover.downgrade());
+        grid.tray.connect_reveal_child_notify(move |tray| {
+            if let Some(popover) = popover.upgrade() {
+                fit(&popover, tray.reveals_child());
+            }
+        });
+    }
+    {
+        let (scroll, tray) = (scroll.clone(), grid.tray.downgrade());
+        popover.connect_show(move |popup| {
+            fit(popup, tray.upgrade().is_some_and(|t| t.reveals_child()));
             scroll.vadjustment().set_value(0.0);
         });
     }
@@ -8016,6 +8037,18 @@ mod qs_grid_tests {
         let path = std::path::Path::new(env!("OUT_DIR")).join("icons.gresource.xml");
         let modified = std::fs::metadata(path).unwrap().modified().unwrap();
         assert_eq!(modified, std::time::UNIX_EPOCH);
+    }
+}
+
+#[cfg(test)]
+mod qs_height_tests {
+    use super::{qs_max_height, QS_TRAY_ROOM};
+
+    #[test]
+    fn only_a_tray_that_is_out_takes_room_from_the_toggles() {
+        assert_eq!(qs_max_height(800, 32, false), 704);
+        assert_eq!(qs_max_height(800, 32, true), 704 - QS_TRAY_ROOM);
+        assert_eq!(qs_max_height(64, 32, false), 1);
     }
 }
 
