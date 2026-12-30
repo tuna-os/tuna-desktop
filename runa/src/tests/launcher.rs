@@ -284,6 +284,31 @@ fn the_keyboard_goes_between_the_surfaces() {
 }
 
 #[test]
+fn the_keyboard_goes_around_in_a_dock() {
+    let mut s = session();
+    s.overview = false;
+    let (prefs, on) = (dock::Prefs::default(), Spot::primary(s.screen));
+    s.dock = Some(dock::View::alone(prefs, on));
+    let mut dash = dash(s);
+    let went = listen(&dash.runtime.state.keys);
+    dash.runtime.update(|d, tx| d.enter(tx));
+    dash.settle();
+    let first = dash.focused();
+    dash.surface_key(crate::dash::key, Key::Tab, true);
+    assert_eq!(dash.focused(), "show-apps");
+    dash.surface_key(crate::dash::key, Key::Up, false);
+    dash.surface_key(crate::dash::key, Key::Text("f".into()), false);
+    assert_eq!(dash.focused(), "show-apps");
+    dash.surface_key(crate::dash::key, Key::Tab, false);
+    assert_eq!(dash.focused(), first);
+    dash.commands();
+    dash.surface_key(crate::dash::key, Key::Escape, false);
+    assert_eq!(dash.commands(), [Cmd::Dock(dock::Do::Leave)]);
+    // There is no search entry to go to.
+    assert!(went.lock().unwrap().is_empty());
+}
+
+#[test]
 fn windows_are_chosen_with_the_keyboard() {
     let preview = |window, x| tuna_shell_control::PreviewInfo {
         window,

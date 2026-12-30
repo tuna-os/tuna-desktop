@@ -27,16 +27,18 @@ pub enum Part {
     /// The user's own.
     Windows,
     TopBar,
-    // What follows is in the overview.
+    /// The overview's, or the dock.
     Dash,
+    // What follows is in the overview.
     Apps,
     Previews,
     Search,
 }
 
 impl Part {
-    /// What there is to choose from, in GNOME's order (`CtrlAltTabManager._sortItems`).
-    pub fn all(overview: bool) -> &'static [Self] {
+    /// What there is to choose from, in GNOME's order (`CtrlAltTabManager._sortItems`). Dash to Dock
+    /// adds its dock.
+    pub fn all(overview: bool, dock: bool) -> &'static [Self] {
         match overview {
             true => &[
                 Self::TopBar,
@@ -45,6 +47,7 @@ impl Part {
                 Self::Previews,
                 Self::Search,
             ],
+            false if dock => &[Self::Windows, Self::TopBar, Self::Dash],
             false => &[Self::Windows, Self::TopBar],
         }
     }
@@ -111,11 +114,10 @@ impl Parts {
     }
 
     /// The key was pressed with these modifiers.
-    pub fn press(&self, overview: bool, backward: bool, mods: u32) {
+    pub fn press(&self, parts: &'static [Part], backward: bool, mods: u32) {
         if self.picking.step(backward) {
             return;
         }
-        let parts = Part::all(overview);
         *self.parts.borrow_mut() = parts;
         let first = initial_selection(parts.len(), backward);
         self.picking.open(parts.len(), first, mods);
@@ -196,7 +198,7 @@ mod tests {
     fn a_quick_press_goes_to_the_bar_or_the_dash() {
         with(|p, chosen| {
             for overview in [false, true] {
-                p.press(overview, false, MOD_CTRL | MOD_ALT);
+                p.press(Part::all(overview, false), false, MOD_CTRL | MOD_ALT);
                 p.ask(Request::Focused(MOD_CTRL | MOD_ALT));
                 // Alt is what counts.
                 p.ask(Request::Held(MOD_ALT));
@@ -209,13 +211,24 @@ mod tests {
     }
 
     #[test]
+    fn a_dock_is_the_last_of_them() {
+        with(|p, chosen| {
+            p.press(Part::all(false, true), true, MOD_CTRL | MOD_ALT);
+            p.ask(Request::Focused(MOD_CTRL | MOD_ALT));
+            p.ask(Request::Held(0));
+            assert_eq!(*chosen.borrow(), [Part::Dash]);
+        });
+    }
+
+    #[test]
     fn it_goes_around_and_escape_changes_nothing() {
         with(|p, chosen| {
             let mods = MOD_CTRL | MOD_ALT;
-            p.press(true, true, mods);
+            let all = Part::all(true, true);
+            p.press(all, true, mods);
             let at = |p: &Parts| p.choice().map(|c| c.parts[c.chosen]);
             assert_eq!(at(&p), Some(Part::Search));
-            p.press(true, false, mods);
+            p.press(all, false, mods);
             assert_eq!(at(&p), Some(Part::TopBar));
             assert!(p.choice().unwrap().shown);
             p.ask(Request::Step(true));

@@ -10421,7 +10421,16 @@ impl WindowManager {
             let keyboard_matches = self.keyboard.is_none()
                 || state.keyboard_focus_root() == self.keyboard_surface(state, id);
             if self.model.focused() != Some(id) || !keyboard_matches {
+                // A dock with the keyboard is no dialog: a click takes it
+                // from there, as in GNOME. The dock lets go as it hears of
+                // it, and until then doesn't get it again.
+                let dock = self
+                    .exclusive_held
+                    .take_if(|surface| state.is_dash_surface(surface));
                 self.apply_focus_raise(state, Some(id), raise);
+                if dock.is_some() {
+                    self.exclusive_held = dock;
+                }
             } else if raise && self.mode == SessionMode::Gnome {
                 // Pointer focus leaves windows focused beneath others:
                 // every raise-on-click press raises, focused or not.

@@ -91,6 +91,17 @@ switch is off.
 | `show-mounts-only-mounted` | Runa: off, volumes that can be mounted show too, network ones only with `show-mounts-network`; a click mounts one, asking for its passphrase where it has one, and opens it (`runa/notices`). The GTK shell reads it and never shows them |
 | `disable-overview-on-startup` | Honoured by the compositor at login: with the dock on (either way above), the session starts on the desktop instead of GNOME's startup overview (`crates/compositor/src/dock_startup.rs`) |
 
+### With the keyboard
+
+Runa: Ctrl+Alt+Tab (GNOME's `switch-panels`) lists the dock after the
+windows and the top bar, as Dash to Dock does, so Ctrl+Alt+Shift+Tab goes
+straight to it. A hidden dock comes and stays while it has the keyboard.
+Tab and the arrows along it go from one icon to the next, Tab around the
+end; Enter or Space presses one. Escape, a click on a window or another
+window coming to the front gives the keyboard back. With several docks it
+is the primary monitor's, or the first. Super+D stays GNOME's: it shows
+the desktop. The GTK shell lists no dock. `runa/accessible` tries it.
+
 ### Window previews
 
 The `*previews` click actions open Dash to Dock's window-preview menu

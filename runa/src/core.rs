@@ -1407,6 +1407,10 @@ fn start_screensaver(core: &Shared) {
     core.borrow_mut().screensaver = Some(served);
 }
 
+fn focused_window(windows: &[Window]) -> Option<u64> {
+    windows.iter().find(|w| w.focused).map(|w| w.id)
+}
+
 /// Has the dock come or go.
 fn follow_dock(core: &Shared, c: &mut Core) {
     if let Some(timer) = c.dock_timer.take() {
@@ -1415,6 +1419,9 @@ fn follow_dock(core: &Shared, c: &mut Core) {
     let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
     c.dock.place(outputs, &c.screens, c.session.screen);
     follow_previews(c);
+    let focused = focused_window(&c.session.windows);
+    c.dock
+        .keep_keys(focused, c.session.overview || c.session.locked);
     let held = c.session.launcher.anchor().map(|at| &at.on);
     let wait = c.dock.follow(Instant::now(), c.session.overview, held);
     if let Some(wait) = wait {
@@ -2675,6 +2682,7 @@ fn handle(core: &Shared, message: Handled) {
 fn go_to(core: &Shared, part: Part) {
     let c = &mut *core.borrow_mut();
     let s = &mut c.session;
+    c.dock.leave();
     if part == Part::TopBar {
         s.focus_bar = s.focus_bar.wrapping_add(1);
         return;
@@ -2692,6 +2700,10 @@ fn go_to(core: &Shared, part: Part) {
         }
         Part::Search => {
             s.search_focus += 1;
+            return;
+        }
+        Part::Dash if !s.overview => {
+            c.dock.take_keys(focused_window(&s.windows));
             return;
         }
         Part::Dash => keynav::Place::Dash,
@@ -3687,10 +3699,8 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             }
         }
         Does::Parts { backward, mods } => {
-            let overview = c.session.overview;
-            c.parts
-                .iter()
-                .for_each(|p| p.press(overview, backward, mods));
+            let parts = Part::all(c.session.overview, c.session.dock.is_some());
+            c.parts.iter().for_each(|p| p.press(parts, backward, mods));
         }
         Does::SwitchMonitor { mods } => c.monitors.iter().for_each(|m| m.press(mods)),
         Does::NewWindow => {
@@ -4542,16 +4552,18 @@ fn use_dock(c: &mut Core, what: dock::Do) {
     let Some(prefs) = c.dock.prefs() else {
         return;
     };
-    let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
-    let focused = c.dock.focused(focused);
+    let focused = c.dock.focused(focused_window(&c.session.windows));
     match what {
         dock::Do::Over(on, over) => c.dock.point(&on, over),
         dock::Do::AtEdge(on, over) => c.dock.point_at_edge(&on, over),
+        dock::Do::Leave => c.dock.leave(),
         dock::Do::Open(uri) => {
+            c.dock.leave();
             open_place(&uri);
             leave_overview(c);
         }
         dock::Do::Mount(id) => {
+            c.dock.leave();
             // It may ask for a passphrase, which needs `core`.
             if let Some((media, volume)) = c.media.clone().zip(dock::volume(&id)) {
                 glib::idle_add_local_once(move || media.open(&volume, open_place));
@@ -4580,6 +4592,10 @@ fn use_dock(c: &mut Core, what: dock::Do) {
             let plan = dock::plan(action, &windows, focused, press);
             if !matches!(plan, Plan::Minimize(_) | Plan::Previews) {
                 c.dock.minimized(&windows, false);
+            }
+            // The windows beside the icon get the keyboard from it, and give it back.
+            if plan != Plan::Previews {
+                c.dock.leave();
             }
             match plan {
                 Plan::Default => open_app(c, &app, true),

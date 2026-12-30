@@ -738,6 +738,13 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
             let output = d.on().output;
             d.cmds.send(Cmd::Dock(dock::Do::Over(output, on)));
         })
+        // To a window that was clicked, say. A menu of an app gives it back.
+        .on_window_focus(|d: &mut Dash, on, _| {
+            let has = d.session.dock.as_ref().is_some_and(|d| d.keys);
+            if !on && has && d.session.launcher.anchor().is_none() {
+                d.cmds.send(Cmd::Dock(dock::Do::Leave));
+            }
+        })
         .child(bar);
     if dock.prefs.scroll == Scroll::SwitchWorkspace {
         page = page.on_wheel(|d: &mut Dash, w, tx| d.wheel(None, w, tx));

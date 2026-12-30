@@ -451,11 +451,16 @@ pub fn poll(d: &mut Dash, _: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn key(d: &mut Dash, key: &KeyEvent, tx: &mut Tx) -> bool {
-    if d.keys.typed(key) {
+    // It has no search entry around it then, and goes around by itself.
+    let alone = !d.session.overview;
+    if !alone && d.keys.typed(key) {
         return true;
     }
     if key.key == Key::Escape {
-        d.keys.go(Place::Search, At::First);
+        match alone {
+            true => d.cmds.send(Cmd::Dock(Do::Leave)),
+            false => d.keys.go(Place::Search, At::First),
+        }
         return true;
     }
     let Some(way) = keynav::way(key).map(keynav::reading) else {
@@ -473,6 +478,9 @@ pub fn key(d: &mut Dash, key: &KeyEvent, tx: &mut Tx) -> bool {
         Way::Right if !vertical && at + 1 < keys.len() => at + 1,
         Way::Up if vertical && at > 0 => at - 1,
         Way::Down if vertical && at + 1 < keys.len() => at + 1,
+        Way::Previous if alone => keys.len() - 1,
+        Way::Next if alone => 0,
+        _ if alone => return true,
         // Out of the dash, and around to the entry.
         Way::Up | Way::Previous | Way::Next => {
             d.keys.go(Place::Search, At::First);

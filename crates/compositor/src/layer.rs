@@ -1044,6 +1044,13 @@ impl State {
         })
     }
 
+    /// Whether `surface` is the shell's dash, which is the dock as well.
+    pub fn is_dash_surface(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces.iter().any(|record| {
+            &record.surface == surface && record.namespace == tuna_shell_control::DASH_NAMESPACE
+        })
+    }
+
     /// Whether `surface` is the shell's notification banners.
     pub fn is_banner_surface(&self, surface: &WlSurface) -> bool {
         self.panel_surfaces.iter().any(|record| {

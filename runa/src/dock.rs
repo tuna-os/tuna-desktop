@@ -305,6 +305,8 @@ pub struct View {
     pub places: Same<Vec<Place>>,
     /// One for each monitor that has one. The overview's dash is the first.
     pub docks: Vec<One>,
+    /// The first has the keyboard, outside of the overview.
+    pub keys: bool,
 }
 
 /// The dock of one monitor.
@@ -325,6 +327,7 @@ impl View {
             prefs,
             places: Same::new(Vec::new()),
             docks: vec![One { on, shown, strip }],
+            keys: false,
         }
     }
 }
@@ -353,6 +356,8 @@ pub enum Do {
     Open(String),
     /// Mounts the volume of this [`volume_id`] and opens it.
     Mount(String),
+    /// The keyboard went away, or the user wants it back in the window.
+    Leave,
 }
 
 /// What a press does.
@@ -439,7 +444,7 @@ struct Now {
     overview: bool,
     overlap: Overlap,
     hovered: bool,
-    /// One of its menus is open.
+    /// One of its menus is open, or it has the keyboard.
     held: bool,
 }
 
@@ -488,6 +493,8 @@ pub struct Dock {
     urgent: BTreeSet<u64>,
     /// What the compositor knows of the pressure: for which connection, and how much.
     told: Option<(u64, u32)>,
+    /// The first dock has the keyboard, which it got from this window.
+    keys: Option<Option<u64>>,
 }
 
 /// Whether the dock of one monitor is there, and why.
@@ -673,6 +680,22 @@ impl Dock {
         (self.told.replace(now) != Some(now)).then_some(now.1)
     }
 
+    /// The keyboard comes to the first dock from this window. False without a dock.
+    pub fn take_keys(&mut self, from: Option<u64>) -> bool {
+        let there = self.prefs.is_some() && !self.docks.is_empty();
+        self.keys = there.then_some(from);
+        there
+    }
+
+    pub fn leave(&mut self) {
+        self.keys = None;
+    }
+
+    /// Lets the keyboard go once there is something else for it.
+    pub fn keep_keys(&mut self, focused: Option<u64>, elsewhere: bool) {
+        self.keys = self.keys.filter(|from| *from == focused && !elsewhere);
+    }
+
     /// Shows or hides them, and says when to look again. `held` is where a menu is open.
     pub fn follow(
         &mut self,
@@ -693,6 +716,7 @@ impl Dock {
             };
             dock.overlap = overlap.copied().unwrap_or_default();
             let held = held.is_some_and(|h| h.output == dock.on.output);
+            let held = held || (i == 0 && self.keys.is_some());
             dock.follow(&p, time, overview, held, i > 0)
         });
         waits.min()
@@ -712,6 +736,7 @@ impl Dock {
             prefs,
             places: self.places.clone(),
             docks: self.docks.iter().map(one).collect(),
+            keys: self.keys.is_some(),
         })
     }
 }
@@ -984,6 +1009,30 @@ mod tests {
         assert_eq!(shown(&d), Some((false, true)));
         assert_eq!(d.follow(start + 900 * MS, true, None), None);
         assert_eq!(shown(&d), Some((true, false)));
+    }
+
+    #[test]
+    fn it_stays_while_it_has_the_keyboard() {
+        let (mut d, start) = (dock(|_| {}), Instant::now());
+        d.overlaps("DP-1".into(), covered());
+        d.follow(start, false, None);
+        d.follow(start + 200 * MS, false, None);
+        let now = |d: &Dock| d.view().map(|v| (v.docks[0].shown, v.keys));
+        assert_eq!(now(&d), Some((false, false)));
+        assert!(d.take_keys(Some(7)));
+        d.keep_keys(Some(7), false);
+        assert_eq!(d.follow(start + 300 * MS, false, None), None);
+        assert_eq!(now(&d), Some((true, true)));
+        // Another window came to the front.
+        d.keep_keys(Some(8), false);
+        d.follow(start + 400 * MS, false, None);
+        d.follow(start + 600 * MS, false, None);
+        assert_eq!(now(&d), Some((false, false)));
+        // So did the overview.
+        assert!(d.take_keys(None));
+        d.keep_keys(None, true);
+        assert_eq!(now(&d).map(|n| n.1), Some(false));
+        assert!(!Dock::default().take_keys(None));
     }
 
     #[test]
