@@ -2042,7 +2042,7 @@ stops no program that opens files anyway. Instead:
    a large online-only folder fails part way, loudly; "Always keep on this
    device" is the way to get it all. The numbers may change with use.
 2. **Known background readers** are refused downloads: the programs named by the
-   installed `.thumbnailer` files, and LocalSearch's extractor, by the
+   installed `.thumbnailer` files, and LocalSearch's indexer and extractor, by the
    requesting process. A program can pass for another, so this only saves
    traffic (*unverified*: what a sandboxed thumbnailer's process looks like).
 3. **A `.nomedia` file** at the root that exists only in the mount, never
@@ -2061,8 +2061,11 @@ As built in 3c:
   name without a folder is looked up in the service's `PATH`. Shells,
   interpreters and launchers that `Exec` names (such as `env`, `sh`, `python`,
   `flatpak` or `bwrap`) are never refused, and no `.thumbnailer` file that
-  begins with one adds a program. LocalSearch's extractor is known by the file
-  name of its executable.
+  begins with one adds a program. LocalSearch's indexer and extractor are known by
+  the file names of their executables. The indexer was added after
+  `V-CLOUDDRIVE-MOUNT` got a `GET` for `picture.png` at mount (main run
+  52705251498): `localsearch-3` was the one program then waiting on a reply of
+  the mount.
 - The requesting process is known by `/proc/<pid>/exe`. One that cannot be read
   is let through. **A sandboxed thumbnailer may not be recognised**: what its
   process looks like from outside the sandbox is *unverified*. The limit still
