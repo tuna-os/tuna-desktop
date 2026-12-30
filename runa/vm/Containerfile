@@ -1,5 +1,5 @@
 # Runa on the VM lane's test image (packaging/marlin/vm-lane/Containerfile): for runa/vm/drive only,
-# never shipped. It replaces the shell in the package's own session, as ohio's runa.bst does.
+# never shipped. The package installs Runa and starts it, and nothing here says so.
 ARG BASE_IMAGE=localhost/marlin-tuna-vm:ci
 FROM ${BASE_IMAGE} AS app
 COPY runa/vm/location.c /build/location.c
@@ -22,7 +22,9 @@ COPY --from=app /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-vm/flatpak-repo
 RUN pacman -S --needed --noconfirm vulkan-swrast vulkan-icd-loader malcontent accountsservice python-pillow \
     && /usr/libexec/tuna-image-kernels vm \
     && systemd-sysusers && pacman -Q vulkan-swrast malcontent gdm polkit orca geoclue
-COPY --chmod=0755 runa-bin/runa-tuna runa-bin/tuna-settings /usr/bin/
-COPY runa/data/tuna.desktop /usr/share/wayland-sessions/tuna.desktop
+# That lane tests the GTK shell; without this the session starts its default.
+RUN rm /usr/lib/environment.d/90-tuna-vm-shell.conf \
+    && test "$(pacman -Qqo /usr/bin/runa-tuna /usr/bin/tuna-settings | sort -u)" = tuna-desktop \
+    && ! grep -rq TUNA_SHELL_BIN /usr/lib/environment.d /etc/environment.d /usr/share/wayland-sessions
 COPY --chmod=0755 runa/vm/guest /usr/libexec/runa-vm
 RUN ! ldd /usr/bin/runa-tuna | grep 'not found'

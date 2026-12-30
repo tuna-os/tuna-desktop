@@ -160,8 +160,8 @@ pub struct Notice {
     /// Those of them that can still be used in the list.
     pub listed: Vec<(String, String)>,
     pub has_default: bool,
-    /// It can be answered in place: what the button for that says.
-    pub reply: Option<String>,
+    /// It can be answered in place: `(key, label)` of the button for that.
+    pub reply: Option<(String, String)>,
     /// Its banner shows all of it at once.
     pub expanded: bool,
 }

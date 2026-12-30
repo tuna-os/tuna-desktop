@@ -4,7 +4,7 @@
 #
 # Usage: runa/controls GTK_BIN_DIR RUNA_BINARY
 #
-# Sound is in runa/wellbeing, which has PipeWire. Takes half a minute.
+# Sound is in runa/wellbeing, which has PipeWire. Takes about a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,10 +20,10 @@ agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --nam
 trap 'agent stop >/dev/null 2>&1 || true; kill "${started[@]}" 2>/dev/null || true; rm -r "$work"' EXIT
 
 fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; exit 1; }
-# check WHAT COMMAND...: the command has to succeed within ten seconds.
+# check WHAT COMMAND...: the command has to succeed within ten seconds, or 0.2 x $tries.
 check() {
     local what=$1 i; shift
-    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    for i in $(seq "${tries:-50}"); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
 # shows NAME [WORD]: there is one line with both.
@@ -41,6 +41,7 @@ profile() {
     local at=org.freedesktop.UPower.PowerProfiles
     is "$1" "$at" /org/freedesktop/UPower/PowerProfiles "$at" ActiveProfile
 }
+scans() { [ "$(grep -c ^RequestScan "$work/nm")" "$1" "$2" ]; }
 light() { [ "$(cat "$work/light/class/backlight/proof/brightness")" "$1" "$2" ]; }
 # serve SERVICES: these, in a process of their own.
 serve() {
@@ -76,9 +77,21 @@ agent click "Wi-Fi" >/dev/null
 check "and on again" wifi true
 agent click "Wi-Fi Menu" >/dev/null
 check "its menu has the networks" shows 'Tuna Desktop Cafe'
+check "which are looked for" scans -ge 1
+tries=100 check "and again while it is open" scans -ge 2
+# Any change of NetworkManager has the list read again.
+modem() {
+    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.NetworkManager \
+        --object-path /org/freedesktop/NetworkManager --method org.tuna.Proof.Network.WwanPresent "$1" >/dev/null
+}
+modem false
+check "a modem goes" hides 'toggle button "Mobile"'
+check "and the networks stay" shows 'Tuna Desktop Cafe'
+modem true
 agent click "Tuna Desktop Cafe" >/dev/null
 check "one is joined from there" grep -q "ActivateConnection\|AddAndActivateConnection" "$work/nm"
 check "which closes the menu" hides 'button "Lock Screen"'
+scanned=$(grep -c ^RequestScan "$work/nm") closed=$SECONDS
 check "the bar has the wired network" shows 'menu "System"' 'Wired'
 agent click menu:System >/dev/null
 check "it opens again" shows 'button "Lock Screen"'
@@ -110,6 +123,9 @@ check "the brightness goes down" light -lt 50
 agent key Right >/dev/null
 agent key Right >/dev/null
 check "and up" light -gt 50
+
+while [ $((SECONDS - closed)) -lt 17 ]; do sleep 1; done
+check "nobody looks for networks with the menu closed" scans -eq "$scanned"
 
 # Without its service a button goes, and the shell draws on.
 kill "$blue"

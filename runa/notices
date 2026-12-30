@@ -4,7 +4,8 @@
 # Usage: runa/notices GTK_BIN_DIR RUNA_BINARY
 #
 # The welcome and its tour, a network with a login page, removable drives, a window that is ready,
-# a volume that isn't allowed any more, and the size of the user's font. Takes a minute.
+# an app that doesn't start, a volume that isn't allowed any more, and the size of the user's font.
+# Takes a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 # The welcome isn't for root. This is another user for the programs in here.
@@ -137,6 +138,18 @@ agent click 640,85 >/dev/null
 check "a click goes to it" in_front org.tuna.Ready
 check "and takes the notification away" hides "“Long Task” is ready"
 
+# As xdg-desktop-portal-gnome passes on a chat app's message.
+agent run "$python" "$root/scripts/lib/tuna-gtk-notify-portal51.py" add-reply \
+    org.tuna.Ready chat-1 "Grace writes" "$dir/replies" >/dev/null 2>&1 &
+children+=($!)
+check "an app's message can be answered" shows 'button "Reply"'
+agent click button:Reply >/dev/null
+check "in a field" shows 'button "Send"'
+! grep -q '"action"' "$dir/replies" || fail "the app heard of an answer before there was one"
+agent type "on my way" >/dev/null; agent key Return >/dev/null
+check "the app gets the text" grep -q '"action": "reply", "parameter": \["thread-7", .*"on my way"\]' "$dir/replies"
+check "and the banner goes" hides 'button "Send"'
+
 notify() {
     agent run gdbus call --session --dest org.freedesktop.Notifications \
         --object-path /org/freedesktop/Notifications \
@@ -158,6 +171,28 @@ check "the list opens" shows 'button "Next month"'
 check "with the one that stays" shows Radio
 check "and without the other" hides Ada
 agent key Escape >/dev/null
+
+told() {
+    check "the user hears that it didn't start" shows "Failed to launch “Proof Broken”"
+    check "and why" shows "No such file or directory"
+    check "over the desktop" hides '[id=search]'
+    # It stays while the pointer is on it.
+    agent hover 100,700 >/dev/null
+    check "until the banner goes" hides "Failed to launch"
+}
+agent key super >/dev/null
+check "the overview opens" shows '[id=search]'
+agent type "Proof Broken" >/dev/null
+check "it finds an app whose program is gone" shows '[id=app-org.tuna.ProofBroken]'
+agent key Return >/dev/null
+told
+agent key super+a >/dev/null
+check "the app grid has it too" shows '[id=app-org.tuna.ProofBroken]'
+sleep 1
+agent click "Proof Broken" --button right >/dev/null
+check "with what its menu offers" shows 'menu item "Try Again"'
+agent click "Try Again" >/dev/null
+told
 
 sound() { agent run gsettings set org.gnome.desktop.sound allow-volume-above-100-percent "$1"; }
 volume() { local all; all=$(agent run wpctl get-volume @DEFAULT_AUDIO_SINK@) && grep -q "$1" <<<"$all"; }

@@ -6,10 +6,12 @@ Usage: tuna-malcontent-stub.py LOG
 Serves, on the bus at $DBUS_SYSTEM_BUS_ADDRESS (the proof's private
 system bus):
 
-- Accounts: only this user's object, and on it only
-  com.endlessm.ParentalControls.SessionLimits with LimitType (0: no
-  session limits) and DailyLimit. Every read is appended to LOG timestamped
-  ("<epoch> SessionLimits.Get LimitType").
+- Accounts: FindUserById for this user, and only this user's object, on it
+  only com.endlessm.ParentalControls.SessionLimits with LimitType (0: no
+  session limits) and DailyLimit, and AppFilter with the apps that are
+  blocked, or the only ones that are not. Every read is appended to LOG
+  timestamped ("<epoch> SessionLimits.Get LimitType",
+  "<epoch> AppFilter.Get AppFilter").
 - MalcontentTimer1: Child.GetEstimatedTimes, whose login-session entry
   ends when the proof says (appended timestamped:
   "<epoch> GetEstimatedTimes <record type>"), so a gate can prove the
@@ -34,6 +36,10 @@ the timer name is gone):
 - EditPolicy moves the estimate's end as a parent editing the policy
   does while timerd has exited idle: only AccountsService announces it,
   with LimitType unchanged.
+- SetAppFilter sets the list of apps, and whether only those are allowed.
+  As AccountsService does, the signal names the property without its value.
+- HideAppFilter leaves the list out of what is read, as AccountsService
+  does for who may not read it, or puts it back, with that signal.
 - FailEstimates makes GetEstimatedTimes return an error, or work again.
 - AnswerExtension answers the last RequestExtension with
   ExtensionResponse: granted, with the estimate's end moved to the given
@@ -52,6 +58,15 @@ LOG = sys.argv[1]
 
 XML = """
 <node>
+  <interface name="org.freedesktop.Accounts">
+    <method name="FindUserById">
+      <arg type="x" direction="in"/>
+      <arg type="o" direction="out"/>
+    </method>
+  </interface>
+  <interface name="com.endlessm.ParentalControls.AppFilter">
+    <property name="AppFilter" type="(bas)" access="read"/>
+  </interface>
   <interface name="com.endlessm.ParentalControls.SessionLimits">
     <property name="LimitType" type="u" access="read"/>
     <property name="DailyLimit" type="u" access="read"/>
@@ -83,6 +98,11 @@ XML = """
     <method name="SetLimitType"><arg type="u" direction="in"/></method>
     <method name="SetSessionEnd"><arg type="t" direction="in"/></method>
     <method name="EditPolicy"><arg type="t" direction="in"/></method>
+    <method name="SetAppFilter">
+      <arg type="b" direction="in"/>
+      <arg type="as" direction="in"/>
+    </method>
+    <method name="HideAppFilter"><arg type="b" direction="in"/></method>
     <method name="FailEstimates"><arg type="b" direction="in"/></method>
     <method name="AnswerExtension"><arg type="t" direction="in"/></method>
     <method name="TimerPresent"><arg type="b" direction="in"/></method>
@@ -92,6 +112,8 @@ XML = """
 NODE = Gio.DBusNodeInfo.new_for_xml(XML)
 
 ACCOUNTS = "org.freedesktop.Accounts"
+ACCOUNTS_PATH = "/org/freedesktop/Accounts"
+FILTER_IFACE = "com.endlessm.ParentalControls.AppFilter"
 USER = f"/org/freedesktop/Accounts/User{os.getuid()}"
 LIMITS_IFACE = "com.endlessm.ParentalControls.SessionLimits"
 TIMER = "org.freedesktop.MalcontentTimer1"
@@ -102,7 +124,7 @@ PROOF_PATH = "/org/tuna/Proof/Malcontent"
 PROOF_IFACE = "org.tuna.Proof.Malcontent"
 
 state = {"LimitType": 0, "DailyLimit": 3600, "session_end": 0, "failing": False,
-         "extensions": 0}
+         "extensions": 0, "AppFilter": (False, []), "filter_hidden": False}
 
 conn = Gio.DBusConnection.new_for_address_sync(
     os.environ["DBUS_SYSTEM_BUS_ADDRESS"],
@@ -150,8 +172,19 @@ def limits_changed(c, prop):
                       LIMITS_IFACE, {prop: GLib.Variant("u", state[prop])}, [])))
 
 
+def filter_changed(c):
+    c.emit_signal(None, USER, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                  GLib.Variant("(sa{sv}as)", (FILTER_IFACE, {}, ["AppFilter"])))
+
+
 def method_call(c, sender, path, iface, method, params, invocation):
     args = params.unpack()
+    if method == "FindUserById":
+        if args[0] == os.getuid():
+            invocation.return_value(GLib.Variant("(o)", (USER,)))
+        else:
+            invocation.return_dbus_error("org.freedesktop.Accounts.Error.Failed", "unknown user")
+        return
     if method == "GetEstimatedTimes":
         log(f"GetEstimatedTimes {args[0]}")
         if state["failing"]:
@@ -203,6 +236,12 @@ def method_call(c, sender, path, iface, method, params, invocation):
         state["session_end"] = args[0]
         state["DailyLimit"] += 60
         limits_changed(c, "DailyLimit")
+    elif method == "SetAppFilter":
+        state["AppFilter"] = args
+        filter_changed(c)
+    elif method == "HideAppFilter":
+        state["filter_hidden"] = args[0]
+        filter_changed(c)
     elif method == "FailEstimates":
         state["failing"] = args[0]
     elif method == "TimerPresent":
@@ -211,6 +250,9 @@ def method_call(c, sender, path, iface, method, params, invocation):
 
 
 def get_property(c, sender, path, iface, prop):
+    if iface == FILTER_IFACE:
+        log(f"AppFilter.Get {prop}")
+        return None if state["filter_hidden"] else GLib.Variant("(bas)", state[prop])
     log(f"SessionLimits.Get {prop}")
     return GLib.Variant("u", state[prop])
 
@@ -233,7 +275,7 @@ def present(c, name, owned):
                     Gio.DBusCallFlags.NONE, -1, None)
 
 
-for object_path, interface in ((USER, LIMITS_IFACE), (TIMER_PATH, CHILD_IFACE),
+for object_path, interface in ((ACCOUNTS_PATH, ACCOUNTS), (USER, FILTER_IFACE), (USER, LIMITS_IFACE), (TIMER_PATH, CHILD_IFACE),
                                (PROOF_PATH, PROOF_IFACE)):
     conn.register_object(object_path, NODE.lookup_interface(interface), method_call, get_property, None)
 

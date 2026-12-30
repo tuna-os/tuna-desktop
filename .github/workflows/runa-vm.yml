@@ -1,7 +1,7 @@
 name: Runa in a VM
 # Runa on an installed system, with the real login screen, lock, polkit and the rest (#3197):
-# runa/vm/drive says what it does. It takes the VM lane's image (docs/vm-lifecycle.md) and puts Runa
-# on it. On main and Runa's branch, and only when what it tests has changed.
+# runa/vm/drive says what it does. It takes the VM lane's image (docs/vm-lifecycle.md) with the
+# package's own default shell. On main and Runa's branch, and only when what it tests has changed.
 on:
   push:
     branches: [main, claude/upbeat-dirac-m6jn8d]
@@ -13,6 +13,8 @@ on:
       - 'runa/src/prompt*.rs'
       - 'crates/shell-agents/**'
       - 'runa/Cargo.toml'
+      - 'packaging/arch/**'
+      - 'crates/compositor/src/bin/tuna-session.rs'
       - 'rust-toolchain.toml'
       - '.github/workflows/runa-vm.yml'
 
@@ -39,25 +41,22 @@ jobs:
         shell: bash
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git ls-files -s -- . ':!docs' ':!runa/vm' ':!.github' ':!scripts' ':!tests' ':!packaging/marlin' | sha256sum | cut -c1-40 | sed 's/^/key=/' >> "$GITHUB_OUTPUT"
+          git ls-files -s -- . ':!docs' ':!runa/vm' ':!.github' ':!scripts' ':!tests' ':!packaging/marlin' ':!packaging/copr' | sha256sum | cut -c1-40 | sed 's/^/key=/' >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6.1.0
         id: built
         with:
           path: built
           key: runa-vm-built-${{ steps.source.outputs.key }}
-      - name: Build the package and Runa
+      - name: Build the package
         if: steps.built.outputs.cache-hit != 'true'
         shell: bash
         run: |
           useradd -m builder
           chown -R builder "$GITHUB_WORKSPACE"
           su builder -c "set -e; cd '$GITHUB_WORKSPACE' && rustup toolchain install --no-self-update
-            cd '$GITHUB_WORKSPACE/packaging/arch' && TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' makepkg -f --nocheck
-            cd '$GITHUB_WORKSPACE/runa' && rustup toolchain install --no-self-update && ./setup && cargo build --locked --release"
-          mkdir -p built/runa-bin
+            cd '$GITHUB_WORKSPACE/packaging/arch' && TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' makepkg -f --nocheck"
+          mkdir -p built
           cp packaging/arch/tuna-desktop-[0-9]*.pkg.tar.zst built/tuna.pkg.tar.zst
-          cp runa/target/release/{runa-tuna,tuna-settings} built/runa-bin/
-          strip built/runa-bin/*
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: runa-vm-built

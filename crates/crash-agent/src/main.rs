@@ -8,15 +8,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gio::prelude::*;
 
 use tuna_agent::{Agent, Selection, TerminalSetting};
-use tuna_crash_agent::brief::{self, Brief};
+use tuna_crash_agent::brief::{self, Brief, Flatpak};
 use tuna_crash_agent::journal::{self, Coredump};
 use tuna_crash_agent::release_version;
 use tuna_crash_agent::service::{Follow, Offer, Service, DIAGNOSE_ACTION};
@@ -178,7 +178,13 @@ fn start_following(state: &Shared) {
                 return;
             }
             let offer = state.borrow_mut().service.on_line(&line, Instant::now());
-            if let Some(offer) = offer {
+            if let Some(mut offer) = offer {
+                // A Flatpak's executable name says less than its own name.
+                if let Some(app) =
+                    brief::flatpak_app_id(&offer.coredump).and_then(|id| app_info(&id))
+                {
+                    offer.summary = format!("{} crashed", app.display_name());
+                }
                 notify(&state, offer).await;
             }
         }
@@ -337,25 +343,16 @@ fn action_invoked(state: &Shared, sender: &str, id: u32, action: &str) {
         match outcome {
             Ok(launch) => {
                 eprintln!("{NAME}: opened {}", agent.id);
-                if let tuna_agent::Launch::App {
-                    copy: Some(prompt), ..
-                } = &launch
-                {
-                    // The app cannot take the prompt: it went to the
-                    // clipboard when wl-copy could put it there; the
-                    // notification carries it either way.
-                    let copied = gio::spawn_blocking({
-                        let prompt = prompt.clone();
-                        move || copy_to_clipboard(&prompt)
-                    })
-                    .await
-                    .unwrap_or(false);
-                    let body = if copied {
-                        format!("{}\n\n{prompt}", launch.notice(agent).unwrap_or_default())
-                    } else {
-                        format!("Paste this into {}:\n\n{prompt}", agent.name)
-                    };
-                    confirm(&state, &format!("Opened {}", agent.name), &body).await;
+                if let Some(prompt) = launch.clipboard().map(str::to_owned) {
+                    // The person may need the prompt: wl-copy puts it on
+                    // the clipboard when it can, else the notification
+                    // carries it.
+                    let copied = gio::spawn_blocking(move || copy_to_clipboard(&prompt))
+                        .await
+                        .unwrap_or(false);
+                    if let Some(body) = launch.notice(agent, copied) {
+                        confirm(&state, &format!("Opened {}", agent.name), &body).await;
+                    }
                 }
             }
             Err(error) => {
@@ -378,48 +375,79 @@ fn prepare(
     agent: &'static Agent,
     gnome: Option<&TerminalSetting>,
 ) -> Result<tuna_agent::Launch, String> {
-    let path_var = std::env::var_os("PATH");
-    let lookup = |program: &str| tuna_agent::find_on_path(program, path_var.as_deref());
+    let session_path = std::env::var_os("PATH");
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let cli_path = tuna_agent::user_path(session_path.as_deref(), home.as_deref());
+    let search = cli_path.as_deref().or(session_path.as_deref());
+    let lookup = |program: &str| tuna_agent::find_on_path(program, search);
     let app_installed = |id: &str| app_info(id).is_some();
     let env = tuna_agent::Environment {
         terminal: gnome,
         lookup: &lookup,
         app_installed: &app_installed,
+        cli_path: cli_path.as_deref(),
     };
     // Check the agent (and terminal) first: no brief for nothing to read it.
     tuna_agent::plan(agent, None, &env).map_err(|e| e.to_string())?;
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .ok_or("XDG_RUNTIME_DIR is not set")?;
-    let dir = brief::brief_dir(&runtime)
-        .map_err(|e| format!("cannot make the brief's directory: {e}"))?;
+    let state = brief::state_home(
+        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+        home.clone(),
+    )
+    .ok_or("neither XDG_STATE_HOME nor HOME is set")?;
+    let root =
+        brief::brief_root(&state).map_err(|e| format!("cannot make the brief's directory: {e}"))?;
+    let home = home.as_deref().and_then(Path::to_str);
     let info = brief::capture(&brief::info_argv(dump), brief::COMMAND_TIMEOUT)
+        .map(|info| brief::redact(&info, home))
         .unwrap_or_else(|| "(coredumpctl info gave nothing)".to_owned());
     let (journal_argv, journal_source) = brief::journal_argv(dump);
-    let journal = brief::capture(&journal_argv, brief::COMMAND_TIMEOUT).unwrap_or_default();
-    let package = brief::package(dump, || {
-        brief::package_queries(&dump.exe)
-            .into_iter()
-            .filter(|q| lookup(&q[0]).is_some())
-            .find_map(|q| brief::capture(&q, brief::COMMAND_TIMEOUT))
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
+    let journal = brief::capture(&journal_argv, brief::COMMAND_TIMEOUT)
+        .map(|journal| brief::redact(&brief::trim_journal(&journal), home))
+        .unwrap_or_default();
+    let flatpak = brief::flatpak_app_id(dump).map(|app_id| {
+        let argv = ["flatpak".to_owned(), "info".to_owned(), app_id.clone()];
+        let info = brief::capture(&argv, brief::COMMAND_TIMEOUT).unwrap_or_default();
+        Flatpak { app_id, info }
     });
+    let package = match &flatpak {
+        // The host's package database knows nothing of the sandbox.
+        Some(f) => Some(match brief::flatpak_version(&f.info) {
+            Some(version) => format!("{} {version}", f.app_id),
+            None => f.app_id.clone(),
+        }),
+        None => brief::package(dump, || {
+            brief::package_queries(&dump.exe)
+                .into_iter()
+                .filter(|q| lookup(&q[0]).is_some())
+                .find_map(|q| brief::capture(&q, brief::COMMAND_TIMEOUT))
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        }),
+    };
+    let mut shown = dump.clone();
+    shown.exe = brief::redact(&dump.exe, home);
     let content = brief::render(
-        dump,
+        &shown,
         &Brief {
             info,
             package,
             tuna_version: release_version().to_owned(),
             journal,
             journal_source,
+            flatpak,
         },
     );
-    let path = brief::write(&dir, &dump.brief_id(), &content)
+    let path = brief::write(&root, &dump.brief_id(), &content)
         .map_err(|e| format!("cannot write the crash brief: {e}"))?;
+    brief::prune(&root, SystemTime::now());
     eprintln!("{NAME}: wrote {}", path.display());
     let prompt = tuna_agent::crash_prompt(&path);
-    tuna_agent::plan(agent, Some(&prompt), &env).map_err(|e| e.to_string())
+    let folder = path.parent().unwrap_or(&root);
+    let task = tuna_agent::Task {
+        prompt: &prompt,
+        folder,
+    };
+    tuna_agent::plan(agent, Some(&task), &env).map_err(|e| e.to_string())
 }
 
 /// A desktop app's entry, `<app_id>.desktop`, when installed (gio 0.22
@@ -434,7 +462,7 @@ fn app_info(app_id: &str) -> Option<gio::AppInfo> {
 /// Carry out a launch on the main loop.
 fn run(launch: &tuna_agent::Launch) -> Result<(), String> {
     match launch {
-        tuna_agent::Launch::Command(argv) => {
+        tuna_agent::Launch::Command { argv, .. } => {
             // In a scope of its own, so restarting or stopping this
             // service never takes the agent's terminal with it.
             let scoped: Vec<std::ffi::OsString> = match tuna_agent::find_on_path(
@@ -472,9 +500,10 @@ fn run(launch: &tuna_agent::Launch) -> Result<(), String> {
             }
             Ok(())
         }
-        tuna_agent::Launch::App { app_id, .. } => {
+        tuna_agent::Launch::App { app_id, uri, .. } => {
             let info = app_info(app_id).ok_or_else(|| format!("{app_id} is not installed"))?;
-            info.launch(&[], None::<&gio::AppLaunchContext>)
+            let uris: Vec<&str> = uri.as_deref().into_iter().collect();
+            info.launch_uris(&uris, None::<&gio::AppLaunchContext>)
                 .map_err(|e| format!("cannot open {app_id}: {e}"))
         }
     }

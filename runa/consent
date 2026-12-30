@@ -59,11 +59,13 @@ check "the shell offers its dialog" owned org.tuna.Shell.Access
 # Request.Close: only the portal may call it, so a stand-in is the portal before the real one starts.
 agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --ask "$dir/close.txt" \
     >"$dir/close.log" 2>&1 &
+check "a Close sent right after the call ends it" grep -qx 'closed early' "$dir/close.txt"
 check "the stand-in's question shows" shows "Closed question?"
 touch "$dir/close.txt.close"
 check "Close ends the call with an error" grep -qx 'ended: org.freedesktop.DBus.Error.Failed' "$dir/close.txt"
 check "takes the question away" hides "Closed question?"
 check "and its request object" grep -qx gone "$dir/close.txt"
+hides "Early question?" || fail "a question closed at once does not stay"
 check "the stand-in has left" unowned org.tunaos.portal.Accounts
 
 agent run "$dir/attest/tuna-portal-accounts" >"$dir/portal.log" 2>&1 &

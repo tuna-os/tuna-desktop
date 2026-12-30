@@ -115,17 +115,18 @@ class TunaHotPatchTests(unittest.TestCase):
         self.assertEqual(bootc_calls, [["usr-overlay"]])
 
         cargo_calls = [args for name, args in calls if name == "cargo" and args[0] == "build"]
-        self.assertEqual(len(cargo_calls), 1)
+        self.assertEqual(len(cargo_calls), 2)
         self.assertEqual(cargo_calls[0][:2], ["build", "--manifest-path"])
         self.assertIn("-p", cargo_calls[0])
         self.assertIn("tuna-compositor", cargo_calls[0])
-        self.assertIn("tuna-shell-gtk", cargo_calls[0])
+        self.assertNotIn("tuna-shell-gtk", cargo_calls[0])
+        self.assertIn(str(ROOT / "runa" / "Cargo.toml"), cargo_calls[1])
 
         install_targets = [args[-1] for name, args in calls if name == "install"]
         self.assertIn("/usr/bin/tuna-compositor", install_targets)
         self.assertIn("/usr/bin/tuna-session", install_targets)
-        self.assertIn("/usr/bin/tuna-shell-gtk", install_targets)
-        self.assertIn("/usr/bin/tuna-extensions", install_targets)
+        self.assertIn("/usr/bin/runa-tuna", install_targets)
+        self.assertNotIn("/usr/bin/tuna-shell-gtk", install_targets)
         self.assertIn("/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml", install_targets)
         self.assertIn("/usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml", install_targets)
 
@@ -139,7 +140,7 @@ class TunaHotPatchTests(unittest.TestCase):
         self.assertEqual(compile_calls, [["/usr/share/glib-2.0/schemas"]])
 
         pkill_calls = [args for name, args in calls if name == "pkill"]
-        self.assertEqual(pkill_calls, [["-u", self.current_user(), "-x", "tuna-shell-gtk"]])
+        self.assertEqual(pkill_calls, [["-u", self.current_user(), "-x", "runa-tuna"]])
         self.assertIn("five shell restarts", result.stdout)
         self.assertIn("nested session", result.stdout)
         self.assertIn("logout/re-login is required", result.stdout)
@@ -200,16 +201,13 @@ class TunaHotPatchTests(unittest.TestCase):
             [["-Dm0755", str(ROOT / "runa" / "target" / "debug" / "runa-tuna"), "/usr/bin/runa-tuna"]],
         )
         pkill_calls = [args for name, args in calls if name == "pkill"]
-        self.assertEqual(pkill_calls, [])
-        self.assertIn("not supervised by default", result.stdout)
-        self.assertIn("TUNA_SHELL_BIN", result.stdout)
+        self.assertEqual(pkill_calls, [["-u", self.current_user(), "-x", "runa-tuna"]])
         self.assertNotIn("logout/re-login is required", result.stdout)
 
         dry_result, dry_calls = self.run_hot_patch("--dry-run", "runa-tuna", usr_ro=False)
         self.assertEqual(dry_result.returncode, 0, dry_result.stderr)
         self.assertEqual(mutating_calls(dry_calls), [])
-        self.assertNotIn("[dry-run] pkill", dry_result.stdout)
-        self.assertIn("not supervised by default", dry_result.stdout)
+        self.assertIn(f"[dry-run] pkill -u {self.current_user()} -x runa-tuna", dry_result.stdout)
 
     BINARY_COMPONENTS = ("compositor", "shell-gtk", "runa-tuna")
 
@@ -286,10 +284,9 @@ class TunaHotPatchTests(unittest.TestCase):
                 else:
                     self.assertIn("already writable", result.stdout)
                 self.assertIn("/usr/bin/tuna-compositor", result.stdout)
-                self.assertIn("/usr/bin/tuna-shell-gtk", result.stdout)
-                self.assertIn("/usr/bin/tuna-extensions", result.stdout)
+                self.assertIn("/usr/bin/runa-tuna", result.stdout)
                 self.assertIn("glib-compile-schemas /usr/share/glib-2.0/schemas", result.stdout)
-                self.assertIn(f"pkill -u {self.current_user()} -x tuna-shell-gtk", result.stdout)
+                self.assertIn(f"pkill -u {self.current_user()} -x runa-tuna", result.stdout)
                 self.assertIn("five shell restarts", result.stdout)
                 self.assertIn("nested session", result.stdout)
                 self.assertIn("logout/re-login is required", result.stdout)

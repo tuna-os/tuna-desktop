@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """A StatusNotifierItem with a dbusmenu, for tray proofs.
 
-Usage: tuna-tray-item-stub.py MARKER [submenu]
+Usage: tuna-tray-item-stub.py MARKER [submenu] [window]
 
 Registers with org.kde.StatusNotifierWatcher (retrying until the shell
 owns it) by its unique name and object path, KStatusNotifierItem-style,
@@ -9,10 +9,13 @@ titled "Tuna Desktop Tray Probe" with one menu row "Open Probe". Each
 call appends one line to MARKER: firing the row "clicked 1", Activate
 "activated", SecondaryActivate "secondary", Scroll "scroll DELTA
 ORIENTATION". With "submenu" a second row "More Probes" opens a menu of one
-row, "Inner Probe" (2).
+row, "Inner Probe" (2). With "window" it is an app with a window, "Tray Probe
+Window", that takes activation tokens ("token" in MARKER) and presents the window
+with the last one when it is activated or its row is fired.
 """
 import sys
 
+import gi
 from gi.repository import Gio, GLib
 
 MARKER = sys.argv[1]
@@ -43,6 +46,11 @@ XML = """
  </interface>
 </node>
 """
+WINDOW = "window" in sys.argv[2:]
+if WINDOW:
+    XML = XML.replace('<method name="Scroll">', """<method name="ProvideXdgActivationToken">
+   <arg type="s" direction="in"/></method>
+  <method name="Scroll">""")
 NODE = Gio.DBusNodeInfo.new_for_xml(XML)
 PROPS = {
     "Title": GLib.Variant("s", "Tuna Desktop Tray Probe"),
@@ -61,11 +69,26 @@ def mark(text):
         fh.write(text + "\n")
 
 
+def present():
+    global token
+    if WINDOW:
+        if token:
+            window.set_startup_id(token)
+            token = None
+        window.present()
+
+
 def item_call(conn, sender, path, iface, method, params, invocation):
+    global token
     if method == "Activate":
         mark("activated")
+        present()
     elif method == "SecondaryActivate":
         mark("secondary")
+        present()
+    elif method == "ProvideXdgActivationToken":
+        token, = params.unpack()
+        mark("token")
     elif method == "Scroll":
         delta, orientation = params.unpack()
         mark(f"scroll {delta} {orientation}")
@@ -88,8 +111,18 @@ def menu_call(conn, sender, path, iface, method, params, invocation):
         item_id, event, _, _ = params.unpack()
         if event == "clicked":
             mark(f"clicked {item_id}")
+            present()
         invocation.return_value(None)
 
+
+token = None
+if WINDOW:
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk
+    GLib.set_prgname("org.tuna.TrayProbe")
+    Gtk.init()
+    window = Gtk.Window(title="Tray Probe Window", default_width=500, default_height=400)
+    window.present()
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 bus.register_object("/StatusNotifierItem", NODE.lookup_interface("org.kde.StatusNotifierItem"),

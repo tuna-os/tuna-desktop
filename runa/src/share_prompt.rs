@@ -1180,6 +1180,7 @@ mod tests {
 
     #[test]
     fn the_offer_and_the_warning_have_no_delay() {
+        let _one = crate::test_dispatch_guard();
         let [offer, warning] = notices();
         let mut offer = surface(offer, false);
         assert_eq!(offer.runtime.presented_focus_key(), Some("cancel"));

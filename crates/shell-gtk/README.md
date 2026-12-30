@@ -2,8 +2,8 @@
 
 > **Deprecated.** [Runa](../../runa/README.md) replaces this shell. It takes
 > fixes only; new shell features go to Runa
-> ([ADR 0027](../../docs/adr/0027-rune-shell.md)). It is still the default, and
-> Runa builds some of its toolkit-free files into itself.
+> ([ADR 0027](../../docs/adr/0027-rune-shell.md)). It starts where
+> Runa can't draw, and Runa builds some of its toolkit-free files into itself.
 
 The Tuna Desktop shell drawn with GTK4 and libadwaita (ADR 0006): GNOME 51's top
 panel as a layer-shell strip, the calendar and notification list, quick

@@ -358,7 +358,7 @@ mod tests {
     fn show(ui: &mut Surface<Popup>, shown: bool) {
         ui.runtime.update(|p, tx| {
             p.shown = shown;
-            tx.animated();
+            crate::surfaces::change(tx);
         });
         ui.runtime.frame(0.0);
     }
