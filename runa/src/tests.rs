@@ -254,7 +254,7 @@ fn with_services() -> Session {
     let row = |label: &str, checked| QuickRow {
         label: label.into(),
         checked,
-        cmd: Some(Cmd::Ask(Ask::WifiScan)),
+        cmd: Some(Cmd::Ask(Ask::WifiMenu(true))),
         ..Default::default()
     };
     Session {

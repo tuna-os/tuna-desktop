@@ -65,14 +65,15 @@ const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
 /// Signals come in bursts; one read answers all of them.
 const SETTLE: Duration = Duration::from_millis(120);
 const TIMEOUT_MS: i32 = 2000;
-const WIFI_MENU_WINDOW: Duration = Duration::from_secs(60);
+/// How often networks are looked for while the Wi-Fi menu is open, as in GNOME.
+const WIFI_SCAN: Duration = Duration::from_secs(15);
 
 /// What a surface asks of a service.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     Wifi(bool),
-    /// Looks for networks: the menu has been opened.
-    WifiScan,
+    /// The Wi-Fi menu opened or closed. Networks are looked for while it is open.
+    WifiMenu(bool),
     WifiJoin(WifiNetwork),
     /// A click on the wired toggle.
     Wired,
@@ -161,8 +162,8 @@ pub struct Services {
     brightness: Slide,
     /// The microphone, camera and sound switches of Settings. Set once this exists.
     privacy: OnceCell<Rc<Enforcer>>,
-    /// Until when the Wi-Fi menu may be showing, and so needs every access point.
-    wifi_menu_until: Cell<Option<Instant>>,
+    /// Looks for networks again. There while the Wi-Fi menu is open, which needs every access point.
+    wifi_scan: RefCell<Option<glib::SourceId>>,
 }
 
 #[derive(Default)]
@@ -193,7 +194,7 @@ impl Services {
             microphone: Slide::default(),
             brightness: Slide::default(),
             privacy: OnceCell::new(),
-            wifi_menu_until: Cell::new(None),
+            wifi_scan: RefCell::default(),
         });
         services.privacy.get_or_init(|| {
             let s = Rc::downgrade(&services);
@@ -243,10 +244,41 @@ impl Services {
         services
     }
 
-    fn wifi_menu_may_show(&self) -> bool {
-        self.wifi_menu_until
-            .get()
-            .is_some_and(|until| Instant::now() < until)
+    fn wifi_menu_open(&self) -> bool {
+        self.wifi_scan.borrow().is_some()
+    }
+
+    fn wifi_menu(self: &Rc<Self>, open: bool) {
+        if let Some(scan) = self.wifi_scan.take() {
+            scan.remove();
+        }
+        if !open {
+            return;
+        }
+        let s = Rc::downgrade(self);
+        let again = glib::timeout_add_local(WIFI_SCAN, move || match s.upgrade() {
+            Some(s) => {
+                s.scan_wifi();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+        self.wifi_scan.replace(Some(again));
+        self.scan_wifi();
+        if let Some(bus) = self.bus.borrow().clone() {
+            glib::spawn_future_local(read_network(self.clone(), bus));
+        }
+    }
+
+    /// What it finds arrives as signals.
+    fn scan_wifi(&self) {
+        let state = self.state.borrow();
+        if let Some(bus) = &*self.bus.borrow()
+            && let Some(w) = state.network.wifi.as_ref().filter(|w| w.enabled)
+        {
+            let none: HashMap<String, Variant> = HashMap::new();
+            send(bus, NM, &w.device, NM_WIRELESS, "RequestScan", (none,));
+        }
     }
 
     fn network_signal_matters(&self, path: &str, member: &str) -> bool {
@@ -258,7 +290,7 @@ impl Services {
             .flat_map(|w| &w.networks)
             .find(|n| n.active)
             .map(|n| n.ap.as_str());
-        signal_matters(path, member, self.wifi_menu_may_show(), active)
+        signal_matters(path, member, self.wifi_menu_open(), active)
     }
 
     /// The backlight has no signal: it is read when quick settings open.
@@ -490,15 +522,7 @@ impl Services {
                 }
             }
             Ask::Settings(panel) => settings_panel(panel),
-            Ask::WifiScan => {
-                let Some(bus) = self.bus.borrow().clone() else {
-                    return;
-                };
-                self.wifi_menu_until
-                    .set(Some(Instant::now() + WIFI_MENU_WINDOW));
-                glib::spawn_future_local(read_network(self.clone(), bus.clone()));
-                self.ask_daemon(&bus, Ask::WifiScan);
-            }
+            Ask::WifiMenu(open) => self.wifi_menu(open),
             ask => {
                 let Some(bus) = self.bus.borrow().clone() else {
                     return;
@@ -512,12 +536,6 @@ impl Services {
         let state = &*self.state.borrow();
         match ask {
             Ask::Wifi(on) => set(bus, NM, NM_PATH, NM, "WirelessEnabled", on),
-            Ask::WifiScan => {
-                if let Some(w) = state.network.wifi.as_ref().filter(|w| w.enabled) {
-                    let none: HashMap<String, Variant> = HashMap::new();
-                    send(bus, NM, &w.device, NM_WIRELESS, "RequestScan", (none,));
-                }
-            }
             Ask::WifiJoin(net) => {
                 if let Some(w) = &state.network.wifi {
                     join(bus, &w.device, &net);
@@ -708,7 +726,8 @@ fn wifi(w: &Wifi) -> Quick {
             // Never a list from before the menu opened.
             rows: w.networks.iter().filter(|_| w.listed).map(row).collect(),
             settings: Some((trs("All Networks"), "wifi")),
-            opening: Some(Cmd::Ask(Ask::WifiScan)),
+            opening: Some(Cmd::Ask(Ask::WifiMenu(true))),
+            closing: Some(Cmd::Ask(Ask::WifiMenu(false))),
             ..QuickMenu::default()
         }),
     }
@@ -908,8 +927,8 @@ pub fn watch_matching<F: Future<Output = ()> + 'static>(
 }
 
 /// Scans of access points are noise unless the menu lists them. The active one sets the icon.
-fn signal_matters(path: &str, member: &str, menu_may_show: bool, active_ap: Option<&str>) -> bool {
-    if menu_may_show {
+fn signal_matters(path: &str, member: &str, menu_open: bool, active_ap: Option<&str>) -> bool {
+    if menu_open {
         return true;
     }
     if matches!(member, "AccessPointAdded" | "AccessPointRemoved") {
@@ -1047,9 +1066,12 @@ fn network_status(net: &Network) -> Option<Status> {
 }
 
 async fn read_network(s: Rc<Services>, bus: gio::DBusConnection) {
-    let network = network(&bus, s.wifi_menu_may_show())
-        .await
-        .unwrap_or_default();
+    let every_access_point = s.wifi_menu_open();
+    let network = network(&bus, every_access_point).await.unwrap_or_default();
+    // The menu opened meanwhile, which began a newer read that has its networks.
+    if s.wifi_menu_open() && !every_access_point {
+        return;
+    }
     if replace_if_different(&mut s.state.borrow_mut().network, network) {
         (s.changed)();
     }
