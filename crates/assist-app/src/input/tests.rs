@@ -9,7 +9,10 @@ fn open() -> (Input, File) {
     nonblocking(&write).unwrap();
     let input = Input::default();
     input.open(write);
-    (input, File::from(OwnedFd::from(read)))
+    // A read of what was never written fails the test instead of hanging it.
+    let read = OwnedFd::from(read);
+    nonblocking(&read).unwrap();
+    (input, File::from(read))
 }
 
 /// Everything written so far, once the input has been closed.
