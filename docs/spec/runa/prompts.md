@@ -153,9 +153,12 @@ Runa serves the standard `org.freedesktop.impl.portal.Access` under its own name
 | 5. After Escape an app isn't asked about for 10 s, after three in a row for 10 minutes. One question shows at a time and four at most wait | `access.rs`'s tests, `runa/consent` |
 | 6. Each call answers `org.freedesktop.impl.portal.Request.Close` at its handle from the moment it arrives until it ends, for the connection that made it. `Close` takes the question away, shown or waiting, and the next one shows; one sent before the question is asked keeps it from showing | `access.rs`'s tests, `runa/consent` |
 | 7. A question ends 20 s after it arrived, the time in the queue included, and the next one shows | `access.rs`'s tests, `runa/consent` |
+| 8. The buttons carry the caller's `deny_label` and `grant_label`, without GTK's mnemonic underscores, and else read "Deny Access" and "Grant Access". Deny stays first and the default, and a press answers as before | `access.rs`'s and `prompts.rs`'s tests, `runa/consent` |
+| 9. The caller's `choices` show as check boxes and as options to pick one of. They change only once the question has been seen for a second. The values shown or picked come back with Allow and Deny. A default that is none of the options picks the first, and a check box is checked only for `true` | `access.rs`'s and `prompts.rs`'s tests, `runa/consent` |
+| 10. A label or choice of the wrong type, a choice or option id that comes twice, and more or longer text than fits end the call with a D-Bus error, and nothing is cut: 20 characters for the label of a button or option, 60 for that of a check box or of options, 6 rows of choices (a check box is one, options are one each and one for their label), each taking 80 of the 600 characters of the body | `access.rs`'s tests, `runa/consent` |
 
-The title and text are the portal's, so another question needs no change here. The buttons are
-always Deny and Allow. Under the text is the app's icon, name and id.
+The title, text, labels and choices are the portal's, so another question needs no change here.
+The Accounts portal passes "Allow" and "Deny" as its labels and no choices. Under the text is the app's icon, name and id.
 
 ## Finishing a Matrix account's set up
 
