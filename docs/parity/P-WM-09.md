@@ -14,8 +14,8 @@
 - proof:G-WINDOW-SWITCHER
 - proof:G-WM-REBIND
 - proof:G-PANEL-FOCUS
-- cargo:workspace_targets_resolve_like_mutter
-- cargo:gnome_51_defaults_without_the_schema
+- runa:workspace_targets_resolve_like_mutter
+- runa:gnome_51_defaults_without_the_schema
 - proof:G-FOCUS-SLOPPY
 - proof:G-FOCUS-STICKY
 - proof:G-FOCUS-AUTORAISE
@@ -52,19 +52,19 @@
 - proof:V-WM-KEYS
 - cargo:toggle_sticky_twice_ends_on_the_workspace_in_view
 - proof:G-EXT-RESTORE
-- cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults
-- cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision
+- runa:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults
+- runa:every_unregistered_wm_key_has_a_recorded_compatibility_decision
 - proof:G-SCROLL-WS-VERTICAL
-- cargo:up_and_down_workspace_keys_act_in_scroll_mode_only
-- cargo:up_and_down_workspace_keys_use_the_users_accelerators
+- runa:up_and_down_workspace_keys_act_in_scroll_mode_only
+- runa:up_and_down_workspace_keys_use_the_users_accelerators
 - cargo:show_desktop_hides_the_workspace_and_brings_it_back_in_order
 - cargo:show_desktop_keeps_hidden_windows_hidden_and_activation_ends_it
 - cargo:fullscreen_raise_and_lower_keys_follow_mutter
 - cargo:partial_maximize_and_move_to_place_use_the_work_area
 - cargo:move_to_monitor_follows_the_neighbouring_output
 - cargo:move_to_monitor_follows_vertically_stacked_outputs
-- cargo:tiling_shells_cleared_keys_come_back_once
-- cargo:a_key_the_user_changed_is_left_alone_and_recorded
+- runa:tiling_shells_cleared_keys_come_back_once
+- runa:a_key_the_user_changed_is_left_alone_and_recorded
 
 **Evidence:**
 

@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Checks that the Nix package's session starts Runa, and that Runa works with only what Nix brings.
+
+Usage: runa/nix LAUNCHER [--screenshot FILE]
+
+LAUNCHER is what `nix run .#nested` runs. The first session is asked for no shell: Runa has to start
+and stay, show its quick settings and find Tuna Settings. The second has no Vulkan driver, and has to
+get the GTK shell instead. Each line says ok or FAILED. Takes about half a minute.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+AGENT = [sys.executable, str(ROOT / "scripts/tuna-agent")]
+SHELLS = {"runa-tuna", "tuna-shell-gtk"}
+failed = False
+
+
+def check(good, what, detail=""):
+    global failed
+    failed |= not good
+    print(f"{'ok' if good else 'FAILED'}: {what}{'' if good else ': ' + detail}", flush=True)
+    return good
+
+
+def running():
+    """The programs of the package that run, by the names it installs them under: name to folder."""
+    found = {}
+    for process in Path("/proc").iterdir():
+        try:
+            exe = Path(os.readlink(process / "exe"))
+        except OSError:
+            continue
+        if process.name.isdigit() and str(exe).startswith("/nix/store/"):
+            # wrapGAppsHook4 moves NAME to .NAME-wrapped.
+            found[exe.name.removeprefix(".").removesuffix("-wrapped")] = exe.parent
+    return found
+
+
+def wait(what, seconds=15):
+    end = time.monotonic() + seconds
+    while not (value := what()) and time.monotonic() < end:
+        time.sleep(0.3)
+    return value
+
+
+class Desktop:
+    """A session of the launcher's, which tuna-agent looks after."""
+
+    def __init__(self, launcher, folder, name, environment=""):
+        self.name = f"runa-nix-{name}-{os.getpid()}"
+        self.bins = Path(folder) / name
+        self.bins.mkdir()
+        # tuna-agent names the shell to start. Leave that out: which one it is, is the question.
+        start = self.bins / "tuna-compositor"
+        start.write_text(f"""#!/bin/bash
+unset TUNA_SHELL_BIN
+{environment}
+args=()
+while [ $# -gt 0 ]; do
+    if [ "$1" = --shell-bin ]; then shift 2; else args+=("$1"); shift; fi
+done
+exec {launcher} "${{args[@]}}"
+""")
+        start.chmod(0o755)
+        (self.bins / "tuna-shell-gtk").symlink_to("/bin/false")
+
+    def agent(self, command, *args):
+        return subprocess.run([*AGENT, command, "--name", self.name, *args],
+                              capture_output=True, text=True, timeout=120, check=False)
+
+    def __enter__(self):
+        started = self.agent("start", "--bin-dir", str(self.bins))
+        check(started.returncode == 0, "the session starts", started.stdout + started.stderr)
+        return self
+
+    def __exit__(self, *_):
+        self.agent("stop")
+
+    def shows(self, text):
+        return wait(lambda: text in self.agent("snapshot").stdout)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("launcher", type=Path)
+    parser.add_argument("--screenshot", type=Path, help="a picture of the quick settings")
+    args = parser.parse_args()
+    launcher = args.launcher.resolve()
+    with tempfile.TemporaryDirectory() as folder:
+        with Desktop(launcher, folder, "vulkan") as desktop:
+            shells = SHELLS & running().keys()
+            check(shells == {"runa-tuna"}, "it is Runa's", str(shells))
+            check(desktop.shows("[id=activities]"), "the top bar is there", desktop.agent("snapshot").stdout)
+            desktop.agent("click", "id:system")
+            check(desktop.shows("[id=screenshot]"), "quick settings open", desktop.agent("snapshot").stdout)
+            if args.screenshot:
+                args.screenshot.parent.mkdir(parents=True, exist_ok=True)
+                desktop.agent("screenshot", str(args.screenshot.resolve()))
+            desktop.agent("click", "id:settings")
+            check(wait(lambda: "tuna-settings" in running()), "their button opens Tuna Settings", str(running()))
+            shells = SHELLS & running().keys()
+            check(shells == {"runa-tuna"}, "Runa is still there", str(shells))
+            problems = desktop.agent("logs", "--problems").stdout
+            check("no crashes" in problems, "nothing crashed", problems)
+        with Desktop(launcher, folder, "no-vulkan", "export VK_DRIVER_FILES=/nonexistent") as desktop:
+            shells = SHELLS & running().keys()
+            check(shells == {"tuna-shell-gtk"}, "without Vulkan it is the GTK shell's", str(shells))
+    sys.exit(failed)
+
+
+if __name__ == "__main__":
+    main()

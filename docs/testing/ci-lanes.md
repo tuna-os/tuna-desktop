@@ -212,6 +212,12 @@ trigger on `pull_request`.
 pull request and merge group, with no paths filter, because the organization
 ruleset requires its checks by their exact names, `lockfile` and `zizmor`.
 
+`zizmor` also runs `scripts/check-workflow-size`. GitHub starts no job of a
+workflow file above about 512,000 bytes and shows no error, so `ci-gate` would
+never report. The check fails at 480,000 bytes. To make room, move a long
+`run:` body into a script under `scripts/`, as
+`scripts/tuna-clouddrive-mount-proof` does.
+
 ### Where coverage and visual-capture run
 
 Decided in [#3670](https://github.com/tuna-os/tuna-desktop/issues/3670):
@@ -251,6 +257,10 @@ It took 2 minutes with a current build cache and 7 with an older one
 group, so the queue does not wait longer. The build cache is the one
 `runa.yml` saves on `main`; the longer times are for a dependency change
 that main has not built yet.
+
+It also runs wherever `parity-ledger` does (a full push battery, the nightly
+and a dispatch), and hands it the list of tests that passed, for the ledger's
+`runa:<name>` references ([parity-ledger.md](../parity-ledger.md#tests-column)).
 
 ## Before opening a PR
 

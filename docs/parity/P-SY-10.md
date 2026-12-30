@@ -9,21 +9,21 @@
 **Tests:**
 
 - proof:G-SCREENSHOT-KEYS
-- cargo:resize_selects_an_edge_on_axis_change_and_preserves_orientation
-- cargo:movement_and_coarse_resize_stay_inside_the_output
-- cargo:odd_output_reset_matches_gnome_integer_endpoint_geometry
-- cargo:crossing_edges_and_reset_keep_selection_nonempty_and_bounded
+- runa:resize_selects_an_edge_on_axis_change_and_preserves_orientation
+- runa:movement_and_coarse_resize_stay_inside_the_output
+- runa:odd_output_reset_matches_gnome_integer_endpoint_geometry
+- runa:crossing_edges_and_reset_keep_selection_nonempty_and_bounded
 - proof:G-SCREENSHOT-KEYS-SCREEN
-- cargo:cursor_follows_selected_endpoint_across_edges_and_centres_moves
+- runa:cursor_follows_selected_endpoint_across_edges_and_centres_moves
 - proof:G-SCREENSHOT-KEYS-BINDINGS
 - cargo:keys_match_gnome_bindings_exactly
 - cargo:arrows_take_gnomes_modifier_combinations_only
 - proof:D-SCREENSHOT-KEYS-MULTI
-- cargo:arrows_move_to_the_nearest_monitor_that_way_without_wrapping
-- cargo:the_nearest_midpoint_wins_and_ties_go_to_the_later_monitor
-- cargo:the_primary_starts_checked_and_the_check_survives_until_monitors_change
-- cargo:the_compositors_outputs_parse_with_scale_and_primary
-- cargo:recordings_take_the_checked_monitor_or_the_area_in_global_pixels
+- runa:arrows_move_to_the_nearest_monitor_that_way_without_wrapping
+- runa:the_nearest_midpoint_wins_and_ties_go_to_the_later_monitor
+- runa:the_primary_starts_checked_and_the_check_survives_until_monitors_change
+- runa:the_compositors_outputs_parse_with_scale_and_primary
+- runa:recordings_take_the_checked_monitor_or_the_area_in_global_pixels
 
 **Evidence:**
 

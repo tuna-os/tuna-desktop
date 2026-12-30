@@ -109,6 +109,9 @@ jobs:
       - name: Test the comparison's script
         if: ${{ !cancelled() && steps.layer-shell.outcome == 'success' }}
         run: /usr/bin/python3 scripts/lib/runa-parity-tests.py
+      - name: Test the GPU measurement's script
+        if: ${{ !cancelled() && steps.layer-shell.outcome == 'success' }}
+        run: /usr/bin/python3 scripts/lib/runa-gpu-tests.py
       - name: Build Runa
         id: build
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}

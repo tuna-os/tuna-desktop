@@ -2804,6 +2804,23 @@ cstate '.strip_offset == 0' "strip at its start" || fail G-SCROLL-SWIPE "the vie
 swipe_first="$(jq .focused "$CSTATE")"
 swipe_ws="$(jq .active_workspace "$CSTATE")"
 swipe_count="$(jq '.windows | length' "$CSTATE")"
+# "LEFT RIGHT" of a $3 px bar drawn in picture $1 on line $4, starting up to
+# 24 px right of $2, each 4 px in from the bar's rounded end. Fails when what
+# is drawn there is not as wide as the bar.
+bar_row() {
+    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$(($3 + 28)):1:$2:$4,format=gray" -f rawvideo - |
+        od -An -v -tu1 | tr -s ' ' '\n' | awk -v from="$2" -v width="$3" '
+            BEGIN { n = 0 }
+            $1 == "" { next }
+            $1 >= 60 && first == "" { first = n }
+            $1 >= 60 { last = n }
+            { n++ }
+            END {
+                drawn = last - first + 1
+                if (first == "" || drawn < width - 2 || drawn > width) exit 1
+                print from + first + 4, from + last - 4
+            }'
+}
 # The top bar's position bar (#2010): its name says the focused column and
 # the visible range the compositor reports, and the part in view is drawn
 # brighter than the rest of the strip. $1 is the end of the strip in view,
@@ -2816,13 +2833,20 @@ position_bar_shows() {
     a11y_until "$ARTIFACTS/a11y-scroll-position-$1.json" \
         "any(.[]; .showing and (.name | test(\"$position_pattern\")) and .bounds[2] > 0)" ||
         fail G-SCROLL-POSITION "the top bar does not show a workspace indicator matching $position_pattern"
-    # The first workspace's row: the rows are centred in the indicator.
-    read -r position_left position_right position_y <<EOF
+    # The first workspace's row: the rows are centred in the indicator. Some
+    # GTK builds leave the panel button's padding out of a widget's reported
+    # origin (close_dialog_button), so the row's ends are read off the picture
+    # there, and only its size and height are taken from the report.
+    read -r position_from position_width position_y <<EOF
 $(jq -r --arg re "$position_pattern" '[.[] | select(.showing and (.name | test($re)))][0].bounds |
-    "\(.[0] + 4 | floor) \(.[0] + .[2] - 5 | floor) \(.[1] + .[3] / 2 - 3 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
+    "\(.[0] | floor) \(.[2] | floor) \(.[1] + .[3] / 2 - 3 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
 EOF
     position_png="$ARTIFACTS/24l-scroll-position-$1.png"
     scrot -o "$position_png" >/dev/null
+    position_row="$(bar_row "$position_png" "$position_from" "$position_width" "$position_y")" ||
+        fail G-SCROLL-POSITION "no $position_width px bar is drawn at the workspace indicator ($position_from,$position_y)"
+    position_left="${position_row% *}"
+    position_right="${position_row#* }"
     read -r _ position_seen _ <<EOF
 $(px "$position_png" "$position_left" "$position_y")
 EOF
@@ -3988,7 +4012,7 @@ cstate '.mosaic.active | not' "mosaic off from quick settings" ||
     fail G-QS-WINDOW-LAYOUT "Windowed did not stop Mosaic"
 # The menu's last item opens the Extensions window's page (#2017). A
 # stand-in records how it was launched; the page itself is proved by
-# `cargo test -p tuna-shell-gtk --test extension_settings`.
+# `cargo test -p tuna-extensions-app --test extension_settings`.
 cat >"$ARTIFACTS/bin/tuna-extensions" <<EXTENSIONS
 #!/bin/sh
 printf '%s\n' "\$*" >>"$ARTIFACTS/window-layout-settings-calls"

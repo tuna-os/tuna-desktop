@@ -27,11 +27,11 @@
 - proof:G-SYSTEM-ACTIONS-SEARCH
 - proof:G-SEARCH-NO-RESULTS
 - cargo:no_results_is_said_only_once_a_query_has_found_nothing
-- cargo:keywords_find_the_actions_gnome_does
-- cargo:an_unavailable_action_is_not_found
+- runa:keywords_find_the_actions_gnome_does
+- runa:an_unavailable_action_is_not_found
 - proof:G-APP-INSTALLED
-- cargo:selection_follows_gnome_settings
-- cargo:a_provider_installed_later_is_found_on_the_next_discovery
+- runa:selection_follows_gnome_settings
+- runa:a_provider_installed_later_is_found_on_the_next_discovery
 - cargo:typing_in_app_grid_hides_grid_and_clearing_restores_it
 - cargo:mid_fade_out_grid_hides_on_search_and_stays_hidden_without_show_apps
 - proof:V-RUNA-SEARCH
