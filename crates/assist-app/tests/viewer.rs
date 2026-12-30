@@ -54,6 +54,15 @@ fn focus(view: &View) -> Option<gtk4::Widget> {
     gtk4::prelude::GtkWindowExt::focus(&view.window)
 }
 
+/// The picture's controller of type `T`.
+fn controller<T: IsA<gtk4::EventController>>(picture: &gtk4::Picture) -> T {
+    let controllers = picture.observe_controllers();
+    (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .find_map(|c| c.dynamic_cast::<T>().ok())
+        .expect("the picture's controller")
+}
+
 /// Sends a key to the window's capture-phase controller.
 fn key(view: &View, signal: &str, keyval: gtk4::gdk::Key, keycode: u32) {
     let controllers = view.window.observe_controllers();
@@ -120,6 +129,12 @@ fn control_is_asked_for_shown_and_left_with_a_held_escape() {
     let picture: gtk4::Picture = named(&view, "Remote screen").expect("the picture");
     assert!(!picture.is_focusable());
 
+    // The pointer comes to rest on the picture before there is control.
+    run_for(Duration::from_millis(100));
+    let (width, height) = (f64::from(picture.width()), f64::from(picture.height()));
+    controller::<gtk4::EventControllerMotion>(&picture)
+        .emit_by_name::<()>("enter", &[&(width / 2.0), &(height / 2.0)]);
+
     // Control is on: the pipe first, as the client does.
     let (ours, theirs) = std::io::pipe().unwrap();
     let theirs = OwnedFd::from(theirs);
@@ -132,6 +147,18 @@ fn control_is_asked_for_shown_and_left_with_a_held_escape() {
     let stop = button(&view, "Stop control");
     assert_eq!(focus(&view).as_ref(), Some(stop.upcast_ref()));
     assert!(picture.is_focusable(), "not reachable by keyboard");
+
+    // A scroll says where it is, though the pointer has not moved since.
+    // The picture is laid out again first.
+    run_for(Duration::from_millis(100));
+    let scroll = controller::<gtk4::EventControllerScroll>(&picture);
+    scroll.emit_by_name::<bool>("scroll", &[&0.0_f64, &1.0_f64]);
+    view.input().flush().unwrap();
+    // The middle of the picture.
+    // One read, which does not wait for more than was written.
+    let mut bytes = [0; 64];
+    let length = ours.read(&mut bytes).expect("a scroll");
+    assert_eq!(bytes[..length], [0, 5, 3, 0x80, 0, 0x80, 0, 0, 3, 4, 0, 1]);
 
     // Without the focus on the picture, keys are the window's.
     down(&view, gtk4::gdk::Key::Escape, ESCAPE);

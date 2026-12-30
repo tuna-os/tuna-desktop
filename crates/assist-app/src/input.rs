@@ -13,6 +13,10 @@
 //! control is then to be stopped, so that no key stays held on the other
 //! computer.
 //!
+//! The host's person has the same pointer and can move it at any time. So the
+//! position is written before every button press, button release and scroll,
+//! even when it is the one written last.
+//!
 //! The order is that of the events. Motion and scroll not yet written go before
 //! a key or a button, and a held-back Escape is pressed before a new key, a
 //! release, a button or a scroll that comes while it is down.
@@ -28,8 +32,9 @@ use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
 
 /// Escape held this long leaves the picture, and is not sent.
 pub const ESCAPE_HOLD: Duration = Duration::from_secs(1);
-/// How often motion and scroll are written: about 60 times a second, far under
-/// the host's limit of 200 messages.
+/// How often motion and scroll are written: about 60 times a second, so at most
+/// about 120 messages with a position before each scroll, under the host's
+/// limit of 200.
 pub const FLUSH_EVERY: Duration = Duration::from_millis(17);
 /// The largest step of a scroll message, in either direction.
 const MAX_SCROLL: f64 = 16.0;
@@ -162,13 +167,17 @@ impl Inner {
         };
     }
 
-    /// Writes the latest position. One that does not fit stays to be written.
-    fn flush_motion(&mut self) -> Result<(), Broken> {
-        let Some((x, y)) = self.motion else {
+    /// Writes the latest position if it is new, or with `place` in any case:
+    /// what acts at a position needs it said again, since the host's person
+    /// has the same pointer and may have moved it. One that does not fit stays
+    /// to be written.
+    fn flush_motion(&mut self, place: bool) -> Result<(), Broken> {
+        let Some((x, y)) = self.motion.or(self.at.filter(|_| place)) else {
             return Ok(());
         };
-        if self.at != Some((x, y)) {
+        if place || self.at != Some((x, y)) {
             if !self.send(Message::Motion { x, y })? {
+                self.motion = Some((x, y));
                 return Ok(());
             }
             self.at = Some((x, y));
@@ -177,12 +186,14 @@ impl Inner {
         Ok(())
     }
 
-    /// Writes the latest position, then the whole steps of scroll, which are
-    /// not to reach the host before the position they were made at.
-    fn flush(&mut self) -> Result<(), Broken> {
-        self.flush_motion()?;
+    /// Writes the position, then the whole steps of scroll, which are not to
+    /// reach the host before the position they were made at. With no scroll to
+    /// write and no `place`, only a new position is written.
+    fn flush(&mut self, place: bool) -> Result<(), Broken> {
         let (dx, dy) = (self.scroll.0.trunc(), self.scroll.1.trunc());
-        if self.motion.is_some() || (dx == 0.0 && dy == 0.0) {
+        let scrolls = dx != 0.0 || dy != 0.0;
+        self.flush_motion(place || scrolls)?;
+        if self.motion.is_some() || !scrolls {
             return Ok(());
         }
         self.press_escape()?;
@@ -211,18 +222,33 @@ impl Inner {
     }
 
     /// Writes what came before a key or a button: a held-back Escape, then
-    /// what is pending. Scroll that cannot go now is dropped, not sent later.
-    fn before_press(&mut self) -> Result<(), Broken> {
+    /// what is pending, and for a button (`place`) the position. Scroll that
+    /// cannot go now is dropped, not sent later.
+    fn before_press(&mut self, place: bool) -> Result<(), Broken> {
         self.press_escape()?;
-        self.flush()?;
+        self.flush(place)?;
         self.scroll = (self.scroll.0.fract(), self.scroll.1.fract());
+        Ok(())
+    }
+
+    /// A button is not pressed or released without its position: with it
+    /// still to be written, the pipe is closed.
+    fn placed(&mut self) -> Result<(), Broken> {
+        if self.motion.is_some() {
+            self.reset();
+            return Err(Broken);
+        }
         Ok(())
     }
 
     fn release_all(&mut self) -> Result<(), Broken> {
         self.escape = Escape::Up;
-        self.motion = None;
         self.scroll = (0.0, 0.0);
+        if !self.buttons.is_empty() {
+            self.flush_motion(true)?;
+            self.placed()?;
+        }
+        self.motion = None;
         for code in std::mem::take(&mut self.buttons) {
             self.send(Message::Button {
                 code,
@@ -295,7 +321,7 @@ impl Input {
         {
             return Ok(None);
         }
-        inner.before_press()?;
+        inner.before_press(false)?;
         if escape {
             inner.holds += 1;
             let hold = inner.holds;
@@ -318,7 +344,7 @@ impl Input {
         if !tapped && !inner.keys.contains(&code) {
             return Ok(());
         }
-        inner.before_press()?;
+        inner.before_press(false)?;
         inner.keys.remove(&code);
         inner.send(Message::Key {
             code,
@@ -362,12 +388,8 @@ impl Input {
         if pressed == inner.buttons.contains(&code) {
             return Ok(());
         }
-        inner.before_press()?;
-        // A button is not sent without its position.
-        if inner.motion.is_some() {
-            inner.reset();
-            return Err(Broken);
-        }
+        inner.before_press(true)?;
+        inner.placed()?;
         if pressed {
             inner.buttons.insert(code);
         } else {
@@ -386,10 +408,10 @@ impl Input {
         }
     }
 
-    /// Writes the latest position and the whole steps of scroll. To be called
-    /// every [`FLUSH_EVERY`].
+    /// Writes a new position, and the whole steps of scroll after their
+    /// position. To be called every [`FLUSH_EVERY`].
     pub fn flush(&self) -> Result<(), Broken> {
-        self.lock().flush()
+        self.lock().flush(false)
     }
 }
 

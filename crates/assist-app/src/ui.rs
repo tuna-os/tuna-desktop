@@ -263,21 +263,22 @@ fn point_at(picture: &gtk4::Picture, input: &Input, presses: &Sender<Press>) {
     let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
     let (sink, at) = (input.clone(), pointer);
     scroll.connect_scroll(move |controller, dx, dy| {
-        let over = controller
+        let place = controller
             .widget()
             .and_downcast::<gtk4::Picture>()
             .zip(at.get())
-            .and_then(|(picture, at)| on_screen(&picture, at))
-            .is_some_and(|(_, inside)| inside);
-        if !sink.is_open() || !over {
+            .and_then(|(picture, at)| on_screen(&picture, at));
+        let Some(((x, y), true)) = place.filter(|_| sink.is_open()) else {
             return glib::Propagation::Proceed;
-        }
+        };
         // A touchpad counts in pixels, a wheel in steps.
         let step = if controller.unit() == gdk::ScrollUnit::Surface {
             10.0
         } else {
             1.0
         };
+        // The scroll is at this position, which may not have been sent yet.
+        sink.motion(x, y);
         sink.scroll(dx / step, dy / step);
         glib::Propagation::Stop
     });

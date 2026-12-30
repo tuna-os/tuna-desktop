@@ -389,6 +389,10 @@ def control(service, app):
              "a press and a release of the left button")
     xdotool("click", "5")
     received(service, lambda m: any(e[0] == "scroll" and e[2] > 0 for e in m), "a scroll down")
+    seen = service.messages()
+    check(all(seen[i - 1][0] == "motion" for i, m in enumerate(seen)
+              if m[0] in ("button", "scroll")),
+          f"the pointer's place goes before each button and scroll: {seen}")
     # The click gave the picture the focus.
     expected = presses(service.messages())
     for name, code in [("a", 30), ("Tab", 15), ("Return", 28), ("Escape", 1)]:
@@ -487,7 +491,7 @@ def main():
         "xdotool on Xvfb, asks for control only on the Request control press and sends "
         "nothing before the grant; after it, motion, a button, scroll and keys over the "
         "picture, Tab, Enter and a tapped Escape among them, arrive decoded on OpenInput's "
-        "pipe, a held Escape sends nothing, releases what is held and moves the focus to Stop "
+        "pipe, with the pointer's position before each button and scroll, a held Escape sends nothing, releases what is held and moves the focus to Stop "
         "control, and Stop control closes the pipe and keeps the picture. No input reaches a "
         "compositor\n")
 

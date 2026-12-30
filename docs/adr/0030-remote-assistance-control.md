@@ -642,6 +642,9 @@ host's side of the app.
   first, so the order is kept, and that press of Escape no longer leaves the picture. Key repeats
   and pointer motion do not do this.
 - **Order.** Motion and scroll not yet written go before a key or a button.
+- **Place.** The host's person has the same pointer and can move it at any time. So the position is
+  written before every button press, button release and scroll, also when it has not changed and
+  when the app itself releases a button. With scroll, that is at most about 120 messages a second.
 - **Never waiting.** The pipe is non-blocking. Motion that does not fit is replaced by a later one
   or tried again, and no scroll is written before it. Scroll that does not fit is dropped. A key or
   button that does not fit, a button whose position does not, or a broken pipe, closes it and stops
@@ -671,6 +674,8 @@ An agent's review of the app's side, not an independent audit by a person:
 - **Flood.** Motion and scroll are coalesced. Keys and buttons are not limited by the app; the host's
   limit of decision 3 applies.
 - **Order and place.** Events reach the host in the order they happened, so a shortcut or a typed
-  character is not moved across Escape, and a click is never sent without its position.
+  character is not moved across Escape, and a button press, a button release or a scroll is never
+  sent without the helper's position before it. The host's person can still move the pointer between
+  the two messages.
 - **Not covered.** The real service, portal and compositor, and input methods that compose text.
 

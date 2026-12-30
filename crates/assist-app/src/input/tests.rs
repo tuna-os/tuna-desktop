@@ -225,11 +225,14 @@ fn what_is_pending_goes_before_a_key_or_a_button() {
             Message::Motion { x: 5, y: 6 },
             Message::Scroll { dx: 0, dy: 1 },
             key(29, false),
+            Message::Motion { x: 5, y: 6 },
             Message::Scroll { dx: 0, dy: -1 },
             button(0x110, true),
+            Message::Motion { x: 5, y: 6 },
             Message::Scroll { dx: 1, dy: 0 },
             key(1, true),
             key(1, false),
+            Message::Motion { x: 5, y: 6 },
             button(0x110, false),
         ])
     );
@@ -304,6 +307,7 @@ fn motion_is_coalesced_and_goes_before_a_button() {
             Message::Motion { x: 49, y: 7 },
             Message::Motion { x: 100, y: 8 },
             button(0x110, true),
+            Message::Motion { x: 100, y: 8 },
             button(0x110, false),
         ])
     );
@@ -399,7 +403,7 @@ fn a_dropped_motion_is_still_to_be_sent() {
             // The pointer has not moved.
             input.motion(500, 600);
             input.button(1, true).unwrap();
-            expected.extend([button(0x110, true), button(0x110, false)]);
+            expected.extend([button(0x110, true), motion, button(0x110, false)]);
         } else {
             input.flush().unwrap();
         }
@@ -453,4 +457,95 @@ fn a_scroll_that_could_not_go_is_not_sent_after_a_later_key() {
         };
         assert_eq!(written(&input, read), wire(&expected));
     }
+}
+
+// The host's person has the same pointer and can move it at any time, so what
+// this app wrote last is not where it is now.
+
+const PLACE: Message = Message::Motion { x: 500, y: 600 };
+
+#[test]
+fn a_second_click_at_the_same_place_says_the_place_again() {
+    let (input, read) = open();
+    for _ in 0..2 {
+        input.motion(500, 600);
+        input.button(1, true).unwrap();
+        // The release, without a new position from the window.
+        input.button(1, false).unwrap();
+    }
+    let click = [PLACE, button(0x110, true), PLACE, button(0x110, false)];
+    assert_eq!(written(&input, read), wire(&[click, click].concat()));
+}
+
+#[test]
+fn a_scroll_at_an_unchanged_position_says_the_position_again() {
+    let (input, read) = open();
+    input.motion(500, 600);
+    input.flush().unwrap();
+    input.scroll(0.0, 1.0);
+    input.flush().unwrap();
+    // Before a key too.
+    input.scroll(0.0, 1.0);
+    input.key_down(30, false).unwrap();
+    let scroll = Message::Scroll { dx: 0, dy: 1 };
+    assert_eq!(
+        written(&input, read),
+        wire(&[
+            PLACE,
+            PLACE,
+            scroll,
+            PLACE,
+            scroll,
+            key(30, true),
+            key(30, false)
+        ])
+    );
+}
+
+#[test]
+fn a_button_released_by_the_app_is_released_at_its_position() {
+    let release: [fn(&Input); 3] = [
+        |input| input.release_all().unwrap(),
+        |input| {
+            let hold = input.key_down(1, true).unwrap().expect("a hold");
+            assert_eq!(input.escape_held(hold), Ok(true));
+        },
+        Input::close,
+    ];
+    for release in release {
+        for moved in [false, true] {
+            let (input, read) = open();
+            input.motion(500, 600);
+            input.button(1, true).unwrap();
+            let mut last = PLACE;
+            if moved {
+                // Not yet written when the button is let go.
+                input.motion(7, 8);
+                last = Message::Motion { x: 7, y: 8 };
+            }
+            release(&input);
+            let written = written(&input, read);
+            assert!(written.starts_with(&wire(&[PLACE, button(0x110, true)])));
+            assert!(
+                written.ends_with(&wire(&[last, button(0x110, false)])),
+                "{written:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_release_whose_position_does_not_fit_breaks_the_pipe() {
+    let (input, mut read) = open();
+    input.motion(500, 600);
+    input.button(1, true).unwrap();
+    fill_but(&input, &mut read, 6);
+    assert_eq!(input.release_all(), Err(Broken));
+    assert!(!input.is_open());
+    let mut bytes = Vec::new();
+    read.read_to_end(&mut bytes).unwrap();
+    assert!(
+        bytes.ends_with(&[0; 6]),
+        "something was written after the fill"
+    );
 }
