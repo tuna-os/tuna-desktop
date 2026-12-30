@@ -18,9 +18,10 @@ methods/signal and unlinked RemoteDesktop portal session (`G-ASSIST-CONTROL-SERV
 and pointer to the compositor through `reis`, after the host's second consent. Its gate against the
 real portal and compositor, `G-ASSIST-CONTROL`, has not yet run in CI. Of step 4, the apps' control
 UI, the host's side is built (4a: the second prompt, the control line and Stop control, gate
-`G-ASSIST-CONTROL-HOST-APP` against a stand-in service). Of the helper's side (4b), the service handoff
-for its input is built (4b-i, `OpenInput`, gate `G-ASSIST-CONTROL-HELPER-INPUT`); the **Request
-control** button and the viewer's input (4b-ii) are not. The decisions are in
+`G-ASSIST-CONTROL-HOST-APP` against a stand-in service). The helper's side (4b) is built: the service handoff
+for its input (4b-i, `OpenInput`, gate `G-ASSIST-CONTROL-HELPER-INPUT`) and the **Request
+control** button and the viewer's input (4b-ii, gate `G-ASSIST-CONTROL-VIEWER`, against a stand-in
+service). The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
@@ -324,7 +325,9 @@ requires.
    built (`G-ASSIST-CONTROL-HOST-APP`, against a stand-in service). Step 4b-i, the service's
    `OpenInput` handoff for the helper's input, is built (`G-ASSIST-CONTROL-HELPER-INPUT`, on a private
    bus with stand-ins). Step 4b-ii, the helper's **Request control** button and viewer input
-   (`G-ASSIST-CONTROL-VIEWER`), is not built.
+   (`G-ASSIST-CONTROL-VIEWER`), is built, against a stand-in service: the app has not run against the
+   real `tuna-assisted`, the host's keyboard layout interprets the codes, and shortcuts the helper's
+   own desktop grabs are not sent.
 4. **Internet use.** The relay setting, which has no default, and a two-VM
    run across NAT with measured connect time, and evidence in a
    dated directory.

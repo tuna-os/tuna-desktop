@@ -300,6 +300,14 @@ fn access(flags: OpenFlags) -> OFlags {
     }
 }
 
+/// Whether an open is one that should leave no trace, as GLib's when a file's
+/// name leaves its type open (`*.png`, which may also be animated) and Files
+/// lists it. It may not start a download. Not to be answered with `EPERM`:
+/// GLib then opens the file again without the flag.
+fn looks_on(flags: OpenFlags) -> bool {
+    OFlags::from_bits_retain(flags.0 as _).contains(OFlags::NOATIME)
+}
+
 fn timespec(time: Option<TimeOrNow>) -> Timespec {
     let (seconds, nanoseconds) = match time {
         None => (0, UTIME_OMIT),
@@ -1110,6 +1118,7 @@ impl Filesystem for DriveFs {
             Ok(Ok((file, held))) => {
                 reply.opened(self.handles.file(ino.0, file, held), FopenFlags::empty())
             }
+            Ok(Err(_)) if looks_on(flags) => reply.error(Errno::EAGAIN),
             Ok(Err(path)) => {
                 // Asked here, while the process waits for the answer.
                 let caller = Caller::of(req.pid(), Some(flags.0));

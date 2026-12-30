@@ -377,3 +377,11 @@ The same file also compares, on what the headless runtime draws:
 
 Also in Runa, the search entry and dash during a swipe are checked part of the way in a slowed-down session by `runa/motion`, as are the slide and fades, but the swipe's entry and dash are not compared with GNOME's capture. Neither are Runa's pixels or its panel.
 In Runa's dash the icon also grows and shrinks as in GNOME's frames, to a point and a frame, and a dragged app's room isn't painted (`an_icon_in_the_dash_grows_later_than_its_item_and_shrinks_sooner` in rune-adwaita).
+
+Runa's dash motions are compared with GNOME 51.2's capture of them (`tests/gnome-reference/overview-dash-reference.json`, run 51888072513) by the same file, on what the headless runtime draws at each captured time:
+
+- `an_item_comes_into_the_dash_and_leaves_it_as_in_the_gnome_51_capture`: `dash-add` and `dash-remove`, opacity within one byte level, and the item's room (80 px times GNOME's scale) and drawn width (its 76 px times that scale) within 1 px. No difference was found. GNOME's captured rectangle is narrower than the drawn item, as GNOME lays the item out in the scaled room and then scales it; only the icon shows that, as above.
+- `a_name_fades_in_and_out_as_in_the_gnome_51_capture`: `label-show` and `label-hide`, the name's opacity within one byte level. No difference was found. The label's surface is not placed by this test.
+- `the_dash_opens_and_closes_a_dragged_apps_room_later_than_gnome`: the drag placeholder's room, against the scales of run 51915584814. **It differs, and is not fixed yet.** Runa has no motion of its own for it: Rune's layout motion moves the items beside it. Opening, it is at 28%, 62%, 74%, 82% and 92% of its width at 50, 100, 125, 150 and 200 ms, where GNOME is at 44%, 75%, 86%, 94% and 100%. Closing, 72%, 38%, 26%, 18% and 8% are left, where GNOME has 56%, 25%, 14%, 6% and 0%. It rests at an item's 80 px, where GNOME's placeholder is 64 px wide. The test holds the two ends and that Runa stays behind GNOME; the percentages are not pinned. The room has no content to scale or fade, so those were not compared. A fix in `runa/` would keep the room in the dash while it closes, with its own 200 ms ease-out-quad width.
+
+This capture does not hold the swipe's entry and dash. Runa's pixels and its panel are still not compared.

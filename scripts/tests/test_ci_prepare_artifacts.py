@@ -8,6 +8,7 @@ anything and does not substitute for the gtk-shell job.
 import hashlib
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import tempfile
@@ -369,6 +370,62 @@ class GtkShellUploadContract(unittest.TestCase):
                       "\n".join(step.get("run", "") for step in self.merged_steps))
         self.assertIn("mkdir -p gtk-shell-artifacts/bin",
                       "\n".join(step.get("run", "") for step in self.steps))
+
+
+class VisualReviewUploads(unittest.TestCase):
+    """#1762: the frames a release's visual review compares, as small artifacts.
+
+    The gtk-shell artifact is too large to hand to a reviewer.
+    """
+
+    FRAMES = {
+        "gtk-shell": ("gtk-shell-artifacts", (
+            "03-quick-settings.png", "08-tile-preview.png", "08b-switcher.png",
+            "08d-window-switcher-all-workspaces.png", "09-overview-shell.png", "10-search.png",
+            "12-banner.png", "23b-lock-background.png", "24-unlock-prompt.png",
+            "24f-workspace-popup.png")),
+        "journey": ("journey-artifacts", ("04-after-enter.png", "04b-probe-window.png")),
+    }
+
+    def setUp(self):
+        self.jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+
+    def upload(self, job):
+        found = [(index, step) for index, step in enumerate(self.jobs[job]["steps"])
+                 if step.get("with", {}).get("name") == f"visual-review-{job}"]
+        self.assertEqual(len(found), 1, job)
+        return found[0]
+
+    def test_each_upload_lists_only_the_review_frames(self):
+        for job, (root, frames) in self.FRAMES.items():
+            _, step = self.upload(job)
+            self.assertIn("upload-artifact@", step["uses"])
+            self.assertEqual(step["if"], "always()")
+            self.assertEqual(step["timeout-minutes"], 5)
+            self.assertEqual(step["with"]["if-no-files-found"], "warn")
+            self.assertIn("&& 7 || 14", step["with"]["retention-days"])
+            expected = [f"{root}/assertions.txt"]
+            for frame in frames:
+                expected += [f"{root}/{frame}", f"{root}/shards/*/{frame}"]
+            self.assertEqual(sorted(step["with"]["path"].split()), sorted(expected))
+
+    def test_the_gtk_shell_frames_upload_before_the_binaries_download(self):
+        index, _ = self.upload("gtk-shell")
+        download = [i for i, step in enumerate(self.jobs["gtk-shell"]["steps"])
+                    if step.get("with", {}).get("name") == "gtk-shell-shard-1-binaries"]
+        self.assertEqual(len(download), 1)
+        self.assertLess(index, download[0])
+
+    def test_every_listed_frame_is_still_taken(self):
+        sources = {
+            "gtk-shell": [ROOT / "scripts/tuna-gtk-shell-proof",
+                          *(ROOT / "scripts/lib").glob("tuna-gtk-shell-proof-part-*.sh")],
+            "journey": [ROOT / "scripts/tuna-journey"],
+        }
+        for job, (_, frames) in self.FRAMES.items():
+            text = "\n".join(path.read_text() for path in sources[job])
+            for frame in frames:
+                self.assertRegex(text, rf'(scrot (-o )?"\$ARTIFACTS/|shot "){re.escape(frame)}"')
 
 
 class GtkShellBinaryCollection(unittest.TestCase):

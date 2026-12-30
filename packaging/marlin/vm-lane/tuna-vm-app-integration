@@ -2669,7 +2669,7 @@ def user_settings_apps_store(action="get", background=None, notifications=None):
                 if read_entry(entry) is not None:
                     ask("DeletePermission", "(sss)", *entry, SETTINGS_APPS_APP)
             else:
-                ask("SetPermission", "(sbsas)", entry[0], True, entry[1], SETTINGS_APPS_APP, value)
+                ask("SetPermission", "(sbssas)", entry[0], True, entry[1], SETTINGS_APPS_APP, value)
     elif action != "get":
         raise ValueError("unknown settings-apps store action")
 

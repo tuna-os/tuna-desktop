@@ -2392,6 +2392,9 @@ impl Runtime {
                 );
                 shell.set_env(gl::GSK_RENDERER_ENV, gsk);
             }
+            // Always set, so an outer session's value never reaches this shell.
+            let software_gl = gl_renderer.as_deref().is_some_and(gl::is_software_renderer);
+            shell.set_env(gl::SOFTWARE_GL_ENV, if software_gl { "1" } else { "0" });
             // Nested sessions keep their host's animations.
             let software_hardware_session = match &backend {
                 Backend::Winit(_) => false,

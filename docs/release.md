@@ -384,7 +384,9 @@ automatically; capture and attach them by hand when a release needs them.
 The visual review is the one step automation cannot do. When everything
 else is green and the review is missing, the workflow keeps one open issue,
 "Release `<tag>`: visual review needed", that names the candidate commit and
-the ci run whose `gtk-shell` and `journey-shots` frames to review. Merge the
+the ci run whose `gtk-shell` and `journey-shots` frames to review. The frames
+to review are also in that run's small `visual-review-gtk-shell` and
+`visual-review-journey` artifacts. Merge the
 review (and optionally curated notes); the next run whose candidate commit
 contains it releases, and closes the issue.
 

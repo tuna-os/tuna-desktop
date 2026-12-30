@@ -1036,7 +1036,7 @@ class CrashJournalRecord(unittest.TestCase):
     """crash_journal hands the caller the crash's backtrace-bearing record."""
 
     @staticmethod
-    def context(dumped, worker=()):
+    def context(dumped, worker=(), own=()):
         class Context:
             uid = 1000
 
@@ -1045,6 +1045,8 @@ class CrashJournalRecord(unittest.TestCase):
                     entries = dumped
                 elif argv[-1] == "_COMM=coredump-worker":
                     entries = worker
+                elif argv[-1].startswith("_PID="):
+                    entries = own
                 else:
                     entries = ()
                 stdout = "".join(json.dumps(entry) + "\n" for entry in entries)
@@ -1069,6 +1071,14 @@ class CrashJournalRecord(unittest.TestCase):
         record = native_guest.crash_journal(
             self.context([self.entry(""), self.entry(SNAPSHOT_COREDUMP)]), 47210)
         self.assertIn("Stack trace of thread", record["coredump_message"])
+
+    def test_repeated_warnings_do_not_push_out_the_crashed_threads(self):
+        # Run 52735604201: 40 assertion lines followed the audit record.
+        abend = 'ANOM_ABEND auid=1000 uid=1000 pid=47210 comm="llvmpipe-0" sig=11 res=1'
+        own = [{"_UID": "1000", "MESSAGE": message} for message in [abend] + ["assertion failed"] * 45]
+        messages = native_guest.crash_journal(
+            self.context([self.entry("")], own=own), 47210)["app_messages"]
+        self.assertEqual(messages, ["assertion failed"] * 40 + [abend])
 
     def test_no_backtrace_anywhere_keeps_the_last_record(self):
         record = native_guest.crash_journal(self.context([self.entry("")]), 47210)
