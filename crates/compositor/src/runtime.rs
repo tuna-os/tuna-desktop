@@ -1816,8 +1816,8 @@ fn overview_preview_base_ready(
 }
 
 /// Publish overview preview geometry, hovered window, the opacity of a
-/// preview fading after a drag (revert or snap-back), where a snapping-back
-/// one is drawn and window-drag state
+/// preview held or fading after a drag (revert or snap-back), where a held
+/// or snapping-back one is drawn and window-drag state
 /// into `control` (#499).
 fn publish_overview_previews_into(
     control: &mut ControlHub,
@@ -1826,7 +1826,7 @@ fn publish_overview_previews_into(
     dragged: Option<(u64, Point<f64, Logical>)>,
     pointer: Point<f64, Logical>,
 ) {
-    let glide = (base.as_ref()).and_then(|base| overview_motion.snap_back_glide(base));
+    let glide = (base.as_ref()).and_then(|base| overview_motion.preview_glide(base));
     control.set_overview_preview_glide(glide);
     let (previews, hovered) = if let Some(mut scene) = base {
         match dragged {
@@ -1884,7 +1884,7 @@ fn publish_overview_previews_when_ready(
     publish_overview_previews_into(control, overview_motion, base, dragged, pointer);
 }
 
-/// Whether a drag revert or snap-back fade finished during the
+/// Whether a held, reverting or snapping-back preview ended during the
 /// just-completed render step, so `Runtime::tick` must publish compositor
 /// state (#499).
 fn fade_just_ended(was_fading: bool, overview_motion: &crate::overview::OverviewMotion) -> bool {
@@ -1898,8 +1898,8 @@ struct OverviewShown {
 }
 
 /// Post-render revert republish shared between [`Runtime::tick`] and unit
-/// tests: after a render step of a drag revert or snap-back, recompute readiness and
-/// republish overview previews, the fading preview's opacity and window-drag
+/// tests: after a render step of a drag, revert or snap-back, recompute readiness and
+/// republish overview previews, that preview's icon state and window-drag
 /// state into `control`. Returns `true` when the fade ended, so the caller
 /// publishes compositor state (#499).
 fn republish_after_overview_revert_into(
@@ -4608,6 +4608,7 @@ impl Runtime {
                     "input_rect": surface.and_then(|(_, input)| input),
                     "id": w.id,
                     "app_id": app_of(w.id),
+                    "title": model.window(w.id).map(|w| w.title.clone()),
                     "introspect_eligible": self.manager.is_introspect_eligible(w.id),
                     "x11_window_id": self.manager.x11_window_id(w.id),
                     // `_NET_WM_ICON_GEOMETRY`, the X11 client's minimize target.
@@ -10028,6 +10029,8 @@ impl Runtime {
         self.publish_strip_view();
         self.publish_strip_minimap();
         self.publish_layout_events();
+        self.control
+            .set_floating_windows(self.manager.floating_windows());
         self.publish_mosaic_events();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
@@ -10061,8 +10064,8 @@ impl Runtime {
             if std::mem::take(&mut self.blur_sources.changed) {
                 self.publish_state();
             }
-            // Rendering steps `overview_motion`: publish a running drag
-            // revert's or snap-back's opacity, and once it lands the restored
+            // Rendering steps `overview_motion`: publish a held preview's
+            // place, a running revert's or snap-back's opacity, and once it lands the restored
             // window-drag state and hover, before flushing this tick (#499).
             let dragged = self.overview_dragged();
             let pointer = self.manager.pointer_pos();
@@ -18940,7 +18943,28 @@ mod overview_revert_publish_tests {
         motion.snap(true);
         motion.step_scene(0.0, &base, cues, None, start);
         motion.drag_begin(MotionPolicy::default());
+        let was_fading = motion.preview_opacity().is_some();
         motion.step_scene(DRAG_SCALE_MS, &base, cues, Some((1, start)), away);
+        // The held preview's icon is published after the frame that drew
+        // it, and the preview itself stays out of the list.
+        let dragged = Some((1, start));
+        assert!(!republish_after_overview_revert_into(
+            was_fading,
+            &mut hub,
+            &motion,
+            OverviewShown {
+                search: false,
+                app_grid: false,
+            },
+            || base.clone(),
+            dragged,
+            away,
+        ));
+        assert_eq!(hub.overview_previews().0, []);
+        assert_eq!(hub.overview_preview_opacities().previews, [(1, 100)]);
+        let held = hub.overview_preview_glide().expect("the held preview");
+        assert_eq!(held.window, 1);
+        assert_eq!(held.width.max(held.height), 256.0);
         motion.drag_snap_back(MotionPolicy::default());
 
         // GNOME 51.2's `drag-cancel` capture, then settled.

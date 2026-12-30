@@ -4627,11 +4627,36 @@ PLACE
     done
     mtp_recorded_click "$1"
 }
+# Click Activities in the panel. In scroll mode the workspace rows in it are a
+# scrollbar, and only the space before them opens the overview.
+mtp_activities_click() {
+    mtp_dump="$ARTIFACTS/a11y-$mtp_gate-click.json"
+    jq -e '.session_mode == "scroll"' "$CSTATE" >/dev/null || {
+        mtp_layer_click tuna-panel Activities
+        return
+    }
+    MTP_ROWS='. as $all | [range(length) | select($all[.] | .showing and .name == "Activities" and .bounds[2] > 0)][0] as $i
+        | select($i != null)
+        | [$all[$i + 1:][] | select(.showing and .role == "slider" and (.name | startswith("Workspace ")))][0].bounds as $rows
+        | select($rows != null) | $rows[0] - $all[$i].bounds[0]'
+    a11y_until "$mtp_dump" "$MTP_ROWS" || mtp_fail "no workspace rows in Activities on screen"
+    mtp_point="$(jq -er --slurpfile state "$CSTATE" "($MTP_ROWS) as \$space"'
+        | ([$state[0].layers[] | select(.namespace == "tuna-panel") | .rect][0]) as $at
+        | "\($at[0] + $space / 2 | floor) \($at[1] + $at[3] / 2 | floor)"' "$mtp_dump")" ||
+        mtp_fail "Activities has no place on screen"
+    xdotool mousemove --window "$WID" "${mtp_point% *}" "${mtp_point#* }" click 1
+}
+# For a click on Activities that left the overview as it was: where it went
+# and the state it met (#3337).
+mtp_overview_report() {
+    printf '(clicked %s; %s)' "$mtp_point" "$(jq -c '{overview_open, session_mode,
+        panel: [.layers[] | select(.namespace == "tuna-panel") | .rect][0]}' "$CSTATE" || echo unknown)"
+}
 # Open the app $1 as the card says: Activities, then its icon in the dash.
 mtp_open_app() {
     mtp_windows="$(jq '.windows | length' "$CSTATE")"
-    mtp_layer_click tuna-panel Activities
-    cstate '.overview_open' "overview for $1" || mtp_fail "clicking Activities did not open the overview"
+    mtp_activities_click
+    cstate '.overview_open' "overview for $1" || mtp_fail "clicking Activities did not open the overview $(mtp_overview_report)"
     # Time for the dash to slide into place.
     sleep 1
     mtp_layer_click tuna-shell-dash "$1"
@@ -4816,8 +4841,8 @@ sp_under() {
 # Activities opens or closes the overview: $1 is true or false.
 sp_overview() {
     jq -e ".overview_open == $1" "$CSTATE" >/dev/null && return 0
-    mtp_layer_click tuna-panel Activities
-    cstate ".overview_open == $1" "overview open: $1" || mtp_fail "clicking Activities did not set the overview open: $1"
+    mtp_activities_click
+    cstate ".overview_open == $1" "overview open: $1" || mtp_fail "clicking Activities did not set the overview open: $1 $(mtp_overview_report)"
     # Time for the overview to settle.
     sleep 1
 }
@@ -4892,12 +4917,14 @@ read -r sp_x sp_y sp_way <<EOF2
 $(sp_edge)
 EOF2
 [ -n "$sp_way" ] || mtp_fail "neither side edge of the widened window is on screen"
-# The compositor's own resize cursor shows beside a full-width column.
+# The double click made a full-width column. Its window is not told it is
+# maximized, so it keeps its resize border and shows its own cursor there, as
+# a picture without a name or as a named shape.
 sp_cursor=e-resize
 [ "$sp_way" = 1 ] || sp_cursor=w-resize
 xdotool mousemove --window "$WID" "$sp_x" "$sp_y"
-cstate ".cursor.source == \"grab\" and .cursor.name == \"$sp_cursor\"" "resize cursor beside the column" ||
-    mtp_fail "no $sp_cursor cursor at $sp_x,$sp_y beside the column: $(jq -c .cursor "$CSTATE"); under the pointer there: $(sp_under "$sp_x" "$sp_y")"
+cstate ".cursor.source == \"client\" and (.cursor.kind == \"surface\" or .cursor.name == \"$sp_cursor\")" "resize cursor beside the column" ||
+    mtp_fail "the window shows no $sp_cursor cursor at $sp_x,$sp_y beside the column: $(jq -c .cursor "$CSTATE"); under the pointer there: $(sp_under "$sp_x" "$sp_y")"
 drag "$sp_x" "$sp_y" $((sp_x - sp_way * 200)) "$sp_y"
 cstate ".focused_rect[2] < $sp_width" "column narrowed by its edge" || {
     sp_side=right
@@ -6774,6 +6801,10 @@ cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI c
     fail G-SCREENSHOT-INTERACTIVE-OFF "Escape left the screenshot UI open"
 pass G-SCREENSHOT-INTERACTIVE-OFF "interactive-portal off refuses the portal's interactive screenshot without showing the UI; back on, the same request shows it and Escape answers without a picture"
 
+# The notification is transient, as GNOME's is: it shows as a banner and does
+# not stay in the list.
+shot_banners="$(gsettings get org.gnome.desktop.notifications show-banners)"
+tuna_gsettings_set org.gnome.desktop.notifications show-banners true
 open_qs
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot.json" 20 \
     --press "Take Screenshot" || fail G-SCREENSHOT-BUTTON "could not press Take Screenshot"
@@ -6782,16 +6813,24 @@ until [ -n "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png'
     [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
 [ -n "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null)" ] ||
     fail G-SCREENSHOT-BUTTON "no Pictures/Screenshots/Screenshot From *.png"
-sleep 1
+a11y_until "$ARTIFACTS/a11y-shot-banner.json" 'any(.[]; .showing and .name == "Screenshot captured")' ||
+    fail G-SCREENSHOT-BUTTON "no 'Screenshot captured' banner"
+# It waits for an away user, and goes 2 s after their input.
+xdotool mousemove --window "$WID" $((WIDTH / 4)) $((HEIGHT - 60))
+a11y_until "$ARTIFACTS/a11y-shot-banner-gone.json" 'all(.[]; (.showing and .name == "Screenshot captured") | not)' 20 ||
+    fail G-SCREENSHOT-BUTTON "the 'Screenshot captured' banner did not go"
+tuna_gsettings_set org.gnome.desktop.notifications show-banners "$shot_banners"
 xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-list.json" 20 ||
     fail G-SCREENSHOT-BUTTON "accessibility dump failed"
-showing "$ARTIFACTS/a11y-shot-list.json" "Screenshot captured" ||
-    fail G-SCREENSHOT-BUTTON "no 'Screenshot captured' notification"
+showing "$ARTIFACTS/a11y-shot-list.json" "Previous month" ||
+    fail G-SCREENSHOT-BUTTON "the date menu did not open"
+! showing "$ARTIFACTS/a11y-shot-list.json" "Screenshot captured" ||
+    fail G-SCREENSHOT-BUTTON "the 'Screenshot captured' notification stayed in the list"
 xdotool key Escape
 sleep 1
-pass G-SCREENSHOT-BUTTON "the button saves to Pictures/Screenshots and notifies"
+pass G-SCREENSHOT-BUTTON "the button saves to Pictures/Screenshots and says so in a banner, which does not stay in the list"
 
 # GNOME's screenshot UI on Print: Screen, then Capture saves the whole
 # screen where GNOME does.

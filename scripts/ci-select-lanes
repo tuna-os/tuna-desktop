@@ -398,6 +398,7 @@ CODE_OWNED = [
     # the switch's schema run G-APP-RESTORE* there too.
     ("crates/compositor/src/app_restore.rs", ["session-restore-gtk"]),
     ("crates/compositor/src/session_manager.rs", ["session-restore-gtk"]),
+    ("crates/compositor/src/session_manager/save_restore_portal.rs", ["session-restore-gtk"]),
     ("share/glib-2.0/schemas/*", ["session-restore-gtk"]),
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
@@ -973,7 +974,8 @@ OWNED = [
     # packages build and install it (step 3c-ii): journey checks the .deb
     # (G-ASSIST-INSTALL) and arch-package the Arch package.
     # portal-security runs G-ASSIST-CONSENT, the screen request after Allow
-    # against the real portal (ADR 0028 step 3).
+    # against the real portal (ADR 0028 step 3), and G-ASSIST-CONTROL, the
+    # helper's input through that portal and the compositor (ADR 0030 step 3).
     ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs", "portal-security"]),
     # The host's app for attended help (step 5): G-ASSIST-HOST-APP-LOGIC in
     # desktop-proofs, the G-ASSIST-HOST-APP journey in gtk-shell, and the
@@ -1022,6 +1024,8 @@ OWNED = [
     ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
+    # G-SCROLL-FLOAT-SWITCHER (#2012), run by the runa-switcher job.
+    ("runa/switcher-layers", ["desktop-proofs"]),
     # The agent-driven session, its proof and the MCP server it drives live.
     ("scripts/tuna-agent*", ["desktop-proofs"]),
     # readout.py also reads the login screen's entry (G-GREETER-ENTRY-DOTS).
@@ -1168,6 +1172,12 @@ OWNED = [
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
     ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
+    # The full session restore gate (G-RESTORE-*): patched GTK and portal
+    # under the compositor, in the same lane.
+    ("scripts/tuna-session-restore-full-proof", ["session-restore-gtk"]),
+    ("tests/session-restore-full/*", ["session-restore-gtk"]),
+    ("patches/gtk-session-restore/*", ["session-restore-gtk"]),
+    ("patches/xdg-desktop-portal-save-restore/*", ["session-restore-gtk"]),
     # aur-package builds the AUR recipe scripts/tuna-aur-recipe derives from it (#1365).
     ("packaging/arch/*", [*PACKAGE_CONSUMERS, "aur-package"]),
     ("scripts/tuna-aur-recipe", ["aur-package"]),
@@ -1357,6 +1367,8 @@ WORKFLOW_JOB_LANE = {
     "grid-cancel-comparison": "desktop-proofs",
     # Real FUSE mounts, on a hosted runner (G-CLOUDDRIVE-MOUNT).
     "clouddrive-mount": "desktop-proofs",
+    # Builds Runa, which no other proof job does (G-SCROLL-FLOAT-SWITCHER).
+    "runa-switcher": "desktop-proofs",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",

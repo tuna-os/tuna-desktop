@@ -36,7 +36,9 @@
 //! - `AnswerControl(b allow)`: answers a helper's control request (ADR 0030,
 //!   step 2a). On `true`, the service opens a separate `RemoteDesktop` portal
 //!   session (keyboard and pointer, no linked stream) on its own bus connection
-//!   and grants control only after portal `Start` succeeds; on `false`, portal
+//!   and grants control only after portal `Start` and `ConnectToEIS` succeed,
+//!   from when the helper's input goes to the compositor, the pointer only on
+//!   the shared monitor (step 3); on `false`, portal
 //!   refusal, or a 60 s answer timeout, control is refused and the ScreenCast
 //!   view continues.
 //! - `StopControl()`: ends control while keeping the ScreenCast view running
@@ -134,7 +136,7 @@ use std::future::Future;
 use std::os::fd::{AsRawFd, RawFd};
 use std::pin::{pin, Pin};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use gstreamer as gst;
@@ -156,10 +158,12 @@ use zbus::object_server::SignalEmitter;
 use zeroize::Zeroizing;
 
 use crate::discovery::{label, FoundHost, Subnet};
+use crate::eis::Monitor;
 use crate::encoder::{EncodeError, Encoder};
 use crate::frames::{FrameReceiver, FrameSender};
 use crate::helper::pair_session_until;
 use crate::host::{HostError, PairingHost};
+use crate::input::InputSink;
 use crate::interfaces::lan_subnets;
 use crate::mdns::LanBrowser;
 use crate::portal::{self, Grant};
@@ -452,7 +456,7 @@ impl HostControl {
 }
 
 struct RemoteControl {
-    granted: Option<oneshot::Receiver<()>>,
+    granted: Option<oneshot::Receiver<Box<dyn InputSink>>>,
     ended: oneshot::Receiver<()>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
@@ -471,6 +475,8 @@ struct HostControlSession<'a> {
     state: Arc<HostControl>,
     cmds: mpsc::UnboundedReceiver<HostControlCmd>,
     portal: &'a mut Option<RemoteControl>,
+    /// The shared monitor's place in the layout, once the screen is granted.
+    monitor: Arc<OnceLock<Monitor>>,
     is_viewing: bool,
     answer_deadline: Option<Deadline>,
     last_answer: Option<Deadline>,
@@ -510,6 +516,7 @@ impl HostControlSession<'_> {
                 let (stop, stopped) = oneshot::channel();
                 let task = self.shared.runtime.spawn(portal::remote_desktop(
                     move || bus(),
+                    self.monitor.get().copied(),
                     grant,
                     ended_send,
                     stopped,
@@ -535,9 +542,11 @@ impl HostControlSession<'_> {
         }
     }
 
-    async fn on_granted(&mut self, ok: bool, session: &Session) {
+    async fn on_granted(&mut self, sink: Option<Box<dyn InputSink>>, session: &Session) {
         self.last_answer = Some(Deadline::now());
-        if ok {
+        if let Some(sink) = sink {
+            // Before the helper hears of the grant and opens its stream.
+            session.set_input_sink(sink);
             if let Some(rc) = self.portal.as_mut() {
                 rc.granted = None;
             }
@@ -555,6 +564,8 @@ impl HostControlSession<'_> {
     }
 
     async fn close_portal_and_end(&mut self, session: &Session, send_notice: bool) {
+        // What is held is released while the EIS connection is still there.
+        session.clear_input_sink();
         if let Some(rc) = self.portal.take() {
             rc.close().await;
         }
@@ -740,14 +751,14 @@ async fn show(
 }
 
 enum PortalEvent {
-    Granted(bool),
+    Granted(Option<Box<dyn InputSink>>),
     Ended,
 }
 
 async fn next_portal(portal: Option<&mut Option<RemoteControl>>) -> PortalEvent {
     match portal.and_then(|p| p.as_mut()) {
         Some(rc) => match rc.granted.as_mut() {
-            Some(granted) => PortalEvent::Granted(granted.await.is_ok()),
+            Some(granted) => PortalEvent::Granted(granted.await.ok()),
             None => {
                 let _ = (&mut rc.ended).await;
                 PortalEvent::Ended
@@ -884,7 +895,7 @@ async fn keep(
             event = portal_event => {
                 if let Some(ControlSide::Host(host)) = control.as_mut() {
                     match event {
-                        PortalEvent::Granted(ok) => host.on_granted(ok, session).await,
+                        PortalEvent::Granted(sink) => host.on_granted(sink, session).await,
                         PortalEvent::Ended => host.close_portal_and_end(session, true).await,
                     }
                 }
@@ -1734,11 +1745,13 @@ impl Caller<'_> {
         // Dropped to withdraw the screen, also if this task is aborted.
         let (stop, stopped) = oneshot::channel();
         let bus = Arc::clone(&self.shared.lan.screen_bus);
+        let monitor = Arc::new(OnceLock::new());
         let withdrawal = self.shared.runtime.spawn(portal::screen(
             move || bus(),
             allowed,
             grant,
             ended_send,
+            Arc::clone(&monitor),
             stopped,
         ));
         // A host's session has one; without it nothing is sent.
@@ -1788,6 +1801,7 @@ impl Caller<'_> {
                 state: Arc::clone(&control),
                 cmds: control_cmds,
                 portal: &mut remote_control,
+                monitor,
                 is_viewing: false,
                 answer_deadline: None,
                 last_answer: None,
@@ -1818,6 +1832,7 @@ impl Caller<'_> {
         drop(stop);
         let _ = withdrawal.await;
         if let Some(rc) = remote_control.take() {
+            session.clear_input_sink();
             rc.close().await;
         }
         // With no reason, the caller has left, so nobody is told.

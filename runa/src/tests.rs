@@ -2,13 +2,17 @@
 
 use std::sync::Arc;
 use std::time::Instant;
+use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
+use tuna_shell_control::KeyboardAid;
 
+use crate::access::Control;
 use crate::app_icons;
 use crate::dates::Dates;
-use crate::dialogs::{self, Run};
+use crate::dialogs::{self, Run, Warning};
+use crate::keyboard_aids;
 use crate::keynav::Keys;
 use crate::launcher::{Do, Item, View};
 use crate::lock::{self, LockScreen};
@@ -20,9 +24,9 @@ use crate::prompt::{self, PromptUi};
 use crate::removal;
 use crate::services::Ask;
 use crate::session::{
-    Answer, App, BusyApp, Cmd, Cmds, Dialog, Ending, Level, LockView, Needs, PowerAction, Prompt,
-    PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window,
-    WindowMenu, WindowRow,
+    Answer, App, Asker, BusyApp, Cmd, Cmds, Dialog, Ending, Level, LockView, Needs, PowerAction,
+    Prompt, PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Stuck,
+    Toggles, Window, WindowMenu, WindowRow,
 };
 
 use crate::switcher::{self, Follow, Switcher};
@@ -751,6 +755,125 @@ fn a_hovered_preview_can_be_closed() {
     assert_eq!(overlay(&chrome, "close-1"), 1.0);
 }
 
+/// GNOME's icon is a child of the preview, so it is drawn on one that is held or gliding home:
+/// centred, 70% of it above the bottom edge, at the preview's scale and opacity.
+#[test]
+fn the_icon_goes_with_a_preview_that_is_off_its_slot() {
+    let slot = tuna_shell_control::PreviewInfo {
+        window: 1,
+        x: 195,
+        y: 256,
+        width: 429,
+        height: 300,
+    };
+    let other = tuna_shell_control::PreviewInfo {
+        window: 2,
+        x: 700,
+        ..slot
+    };
+    // Held, in GNOME 51.2's `overview-drag` capture: half a slot's size.
+    let glide = PreviewGlide {
+        window: 1,
+        x: 100.0,
+        y: 400.0,
+        width: 214.25,
+        height: 150.0,
+        scale: 0.5,
+    };
+    let held = Session {
+        previews: vec![other],
+        glide: Some(glide),
+        faded: vec![(1, 100)],
+        ..session()
+    };
+    let make = |session, cmds| Previews {
+        session,
+        cmds,
+        keys: Keys::default(),
+        focused: None,
+    };
+    let mut chrome = Surface::new(make, overview::previews, (1280.0, 800.0), held.clone());
+    let set = |chrome: &mut Surface<Previews>, next: Session| {
+        chrome.runtime.update(move |p, tx| {
+            p.session = Arc::new(next);
+            tx.animated();
+        });
+        chrome.runtime.frame(0.0);
+    };
+    let icon = |chrome: &Surface<Previews>| {
+        let mut all = chrome.runtime.elements().into_iter();
+        let icon = all.find(|e| {
+            let key = e.key.as_deref();
+            key.is_some_and(|k| k.rsplit('/').next() == Some("icon-1"))
+        });
+        icon.map(|e| (e.rect, e.opacity))
+    };
+    let at = |chrome: &Surface<Previews>, expected: [f32; 4], alpha: f32| {
+        let (rect, opacity) = icon(chrome).expect("the icon is drawn");
+        for (ours, theirs) in rect.into_iter().zip(expected) {
+            assert!((ours - theirs).abs() <= 0.5, "{rect:?}, not {expected:?}");
+        }
+        assert!((opacity - alpha).abs() < 0.003, "{opacity}, not {alpha}");
+    };
+    at(&chrome, [191.125, 527.6, 32.0, 32.0], 100.0 / 255.0);
+    // It alone is there: no title, close button or target to press.
+    for key in ["preview-1", "caption-1", "close-1"] {
+        assert!(chrome.drawn(key).is_none(), "{key}");
+    }
+    // It is where the pointer took it at once.
+    let moved = PreviewGlide { x: 300.0, ..glide };
+    set(
+        &mut chrome,
+        Session {
+            glide: Some(moved),
+            ..held.clone()
+        },
+    );
+    at(&chrome, [391.125, 527.6, 32.0, 32.0], 100.0 / 255.0);
+    // Dropped on nothing: it glides home under the slot's chrome.
+    let home = Session {
+        previews: vec![slot, other],
+        faded: vec![(1, 216)],
+        ..held.clone()
+    };
+    set(&mut chrome, home.clone());
+    at(&chrome, [191.125, 527.6, 32.0, 32.0], 216.0 / 255.0);
+    assert!(chrome.drawn("preview-1").is_some());
+    // There, or without the compositor's word for it, it rests on the slot.
+    let rest = Session {
+        glide: None,
+        faded: Vec::new(),
+        ..home
+    };
+    set(&mut chrome, rest);
+    at(&chrome, [377.5, 511.2, 64.0, 64.0], 1.0);
+}
+
+/// With one window the held preview is the only one, and the list is empty.
+#[test]
+fn a_held_preview_keeps_the_surface_over_the_previews() {
+    let glide = PreviewGlide {
+        window: 1,
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+        scale: 1.0,
+    };
+    let mut s = Session {
+        previews: Vec::new(),
+        ..session()
+    };
+    assert!(!overview::drawn_over_previews(&s));
+    s.glide = Some(glide);
+    assert!(overview::drawn_over_previews(&s));
+    s.searching = true;
+    assert!(!overview::drawn_over_previews(&s));
+    s.searching = false;
+    s.overview = false;
+    assert!(!overview::drawn_over_previews(&s));
+}
+
 #[test]
 fn toggles_with_a_menu_switch_and_list() {
     let mut menu = menu(panel::system_menu, with_services());
@@ -888,6 +1011,244 @@ fn dialogs_say_what_they_ask_and_answer_once() {
 
     let mut dialog = over_the_screen(dialogs::dialog, shown());
     assert_eq!(dialog.press(Key::Escape), [Cmd::EndSession(None)]);
+}
+
+fn control(id: &str, label: &str, options: &[(&str, &str)], value: &str) -> Control {
+    Control {
+        id: id.into(),
+        label: label.into(),
+        options: options
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect(),
+        value: value.into(),
+    }
+}
+
+/// A portal's question as the session has it.
+fn portal_question(labels: [&str; 2], body: usize, choices: Vec<Control>) -> Session {
+    let mut words = "Lorem ipsum dolor sit amet. ".repeat(body / 28 + 1);
+    words.truncate(body);
+    let buttons = vec![
+        ("Deny Access", Cmd::EndSession(None)),
+        ("Grant Access", Cmd::EndSession(None)),
+    ];
+    Session {
+        dialog: Some(Dialog {
+            title: "Allow the app with a rather long name to use this now?".into(),
+            body: words,
+            busy: Vec::new(),
+            buttons,
+            default: 0,
+            cancel: Cmd::EndSession(None),
+        }),
+        asker: Some(Asker {
+            app: None,
+            id: "org.example.Application".into(),
+            number: 7,
+            labels: labels.map(|l| (!l.is_empty()).then(|| l.into())),
+            choices,
+        }),
+        ..session()
+    }
+}
+
+#[test]
+fn a_portals_question_shows_its_labels_and_choices() {
+    let choices = vec![
+        control("box", "Remember", &[], "false"),
+        control("cam", "Camera", &[("f", "Front"), ("b", "Back")], "f"),
+    ];
+    let shown = portal_question(["Not Now", "Turn On"], 40, choices);
+    let mut dialog = over_the_screen(dialogs::dialog, shown);
+    let read = dialog.read();
+    for part in ["Not Now", "Turn On", "Remember", "Camera", "Front", "Back"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    let pick = |i, value: &str| Cmd::PermitPick(7, i, value.into());
+    assert_eq!(dialog.click("choice-0"), [pick(0, "true")]);
+    assert_eq!(dialog.click("choice-1-1"), [pick(1, "b")]);
+}
+
+/// What a portal says of its question is nothing to the dialogs that are up beside it.
+fn keeps_its_own_buttons(read: &str, own: [&str; 2]) {
+    for part in own {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    for part in ["Not Now", "Turn On", "Remember", "org.example.Application"] {
+        assert!(!read.contains(part), "{part} is in {read}");
+    }
+}
+
+fn beside_a_question() -> Session {
+    let check = control("box", "Remember", &[], "false");
+    portal_question(["Not Now", "Turn On"], 40, vec![check])
+}
+
+#[test]
+fn the_dialog_over_a_stuck_window_keeps_its_own_buttons() {
+    let buttons = vec![
+        ("Force Quit", Cmd::ForceQuit(3, true)),
+        ("Wait", Cmd::ForceQuit(3, false)),
+    ];
+    let shown = Session {
+        stuck: vec![Stuck {
+            window: 3,
+            dialog: Dialog {
+                title: "Editor Is Not Responding".into(),
+                body: String::new(),
+                busy: Vec::new(),
+                buttons,
+                default: 1,
+                cancel: Cmd::ForceQuit(3, false),
+            },
+            at: [0.0, 0.0, 800.0, 600.0],
+            monitor: None,
+        }],
+        ..beside_a_question()
+    };
+    let make = |session, cmds| Warning {
+        session,
+        cmds,
+        shown: true,
+        window: 3,
+    };
+    let dialog = Surface::new(make, dialogs::stuck, (800.0, 600.0), shown);
+    keeps_its_own_buttons(&dialog.read(), ["Force Quit", "Wait"]);
+    let [quit, wait] = ["answer-0", "answer-1"].map(|k| dialog.drawn(k).unwrap());
+    assert_eq!(quit[1], wait[1], "side by side, as without a question");
+}
+
+#[test]
+fn the_question_about_the_keyboard_keeps_its_own_buttons() {
+    let shown = Session {
+        aid: Some(keyboard_aids::dialog((KeyboardAid::StickyKeys, true))),
+        ..beside_a_question()
+    };
+    let dialog = over_the_screen(keyboard_aids::view, shown);
+    keeps_its_own_buttons(&dialog.read(), ["Leave On", "Turn Off"]);
+}
+
+/// Whether `inner` is between the sides of `outer`, with the card's padding.
+fn inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
+    inner[0] >= outer[0] + 24.0 - 0.5 && inner[0] + inner[2] <= outer[0] + outer[2] - 23.5
+}
+
+#[test]
+fn a_long_check_box_wraps_inside_the_card() {
+    let labels = [
+        "Remember this for all of the apps that ask for the camera ok".to_owned(),
+        "W".repeat(60),
+    ];
+    for label in labels {
+        let check = control("box", &label, &[], "false");
+        let dialog = over_the_screen(dialogs::dialog, portal_question(["", ""], 40, vec![check]));
+        let card = dialog.drawn("dialog").unwrap();
+        let check = dialog.drawn("choice-0").unwrap();
+        assert!(inside(check, card), "{check:?} in {card:?}");
+        assert!(check[3] > 30.0, "it has more than one line: {check:?}");
+    }
+}
+
+#[test]
+fn an_option_without_a_detail_has_one_line() {
+    let options = [("f", "Front"), ("b", "Back")];
+    let choices = vec![control("cam", "Camera", &options, "f")];
+    let dialog = over_the_screen(dialogs::dialog, portal_question(["", ""], 40, choices));
+    let row = dialog.drawn("choice-0-0").unwrap();
+    assert!(row[3] < 45.0, "{row:?}");
+    let all = dialog.runtime.elements();
+    let words = all.iter().find(|e| e.text.as_deref() == Some("Front"));
+    let words = words.unwrap().rect;
+    let off = (words[1] + words[3] / 2.0) - (row[1] + row[3] / 2.0);
+    assert!(off.abs() < 1.0, "in the middle: {words:?} in {row:?}");
+}
+
+#[test]
+fn buttons_with_wide_letters_go_one_under_the_other() {
+    for labels in [["WWWWWWWW", "Yes"], ["カメラへのアクセス許可", "Yes"]] {
+        let dialog = over_the_screen(dialogs::dialog, portal_question(labels, 40, Vec::new()));
+        let [no, yes] = ["answer-0", "answer-1"].map(|k| dialog.drawn(k).unwrap());
+        assert!(yes[1] >= no[1] + no[3], "{no:?} {yes:?}");
+    }
+    // The longest label there is has all of its width.
+    let long = "W".repeat(20);
+    let shown = portal_question([&long, "Yes"], 40, Vec::new());
+    let dialog = over_the_screen(dialogs::dialog, shown);
+    let button = dialog.drawn("answer-0").unwrap();
+    let all = dialog.runtime.elements();
+    let words = all.iter().find(|e| e.text.as_ref() == Some(&long)).unwrap();
+    assert!(words.rect[2] < button[2] - 24.5, "{:?}", words.rect);
+}
+
+#[test]
+fn no_choices_make_a_question_taller_than_its_longest_text_alone() {
+    let height = |s: Session| {
+        let dialog = over_the_screen(dialogs::dialog, s);
+        dialog.drawn("dialog").unwrap()[3]
+    };
+    let alone = height(portal_question(["", ""], 600, Vec::new()));
+    // Which is all in sight: nothing of it is scrolled away.
+    let dialog = over_the_screen(dialogs::dialog, portal_question(["", ""], 600, Vec::new()));
+    let all = dialog.runtime.elements();
+    let id = |e: &&rune::ElementInfo| e.text.as_deref() == Some("org.example.Application");
+    let id = all.iter().find(id).unwrap().rect;
+    let button = dialog.drawn("answer-0").unwrap();
+    assert!(id[1] + id[3] <= button[1] - 24.0 + 0.5, "{id:?} {button:?}");
+    let long = "W".repeat(60);
+    let option = "W".repeat(20);
+    let ids = ["a", "b", "c", "d", "e"].map(|id| (id, option.as_str()));
+    let boxes = (0..6).map(|i| control(&i.to_string(), &long, &[], "false"));
+    let groups = (0..3).map(|i| control(&i.to_string(), &long, &ids[..1], "a"));
+    let most = [
+        boxes.collect::<Vec<_>>(),
+        groups.collect(),
+        vec![control("g", &long, &ids, "a")],
+    ];
+    for choices in most {
+        let rows: usize = choices.iter().map(|c| 1 + c.options.len()).sum();
+        let labels = [option.as_str(), option.as_str()];
+        let with = height(portal_question(labels, 600 - rows * 80, choices));
+        assert!(with <= alone, "{with} > {alone}");
+    }
+    let stacked = height(portal_question([&option, &option], 600, Vec::new()));
+    assert!(stacked <= alone, "{stacked} > {alone}");
+}
+
+#[test]
+fn a_question_that_is_higher_than_the_screen_keeps_its_title_and_buttons_on_it() {
+    let option = "W".repeat(20);
+    let ids = ["a", "b", "c", "d", "e"].map(|id| (id, option.as_str()));
+    let mut shown = portal_question([&option, &option], 120, vec![control("g", "G", &ids, "a")]);
+    shown.screen = (1024.0, 600.0);
+    let make = |session, cmds| Popup {
+        session,
+        cmds,
+        shown: true,
+        alt: false,
+    };
+    let mut dialog = Surface::new(make, dialogs::dialog, (1024.0, 600.0), shown);
+    let card = dialog.drawn("dialog").unwrap();
+    assert!(card[1] >= 0.0 && card[1] + card[3] <= 600.0, "{card:?}");
+    let last = dialog.drawn("answer-1").unwrap();
+    assert!(
+        last[1] + last[3] <= card[1] + card[3],
+        "{last:?} in {card:?}"
+    );
+    // The keyboard brings what is scrolled away into sight.
+    let focused = |d: &Surface<Popup>| {
+        let mut all = d.runtime.elements().into_iter();
+        all.any(|e| e.focused && e.key.is_some_and(|k| k.ends_with("choice-0-4")))
+    };
+    for _ in 0..12 {
+        if !focused(&dialog) {
+            dialog.press(Key::Tab);
+        }
+    }
+    assert!(focused(&dialog), "Tab gets there");
+    let option = dialog.drawn("choice-0-4").unwrap();
+    let below = dialog.drawn("answer-0").unwrap()[1];
+    assert!(option[1] + option[3] <= below, "{option:?} over {below}");
 }
 
 #[test]
@@ -1671,6 +2032,16 @@ fn only_what_changed_is_drawn_again() {
     assert_eq!(redraw(&|_| {}), Redraw::Nothing);
     assert_eq!(redraw(&|s| s.previews = vec![preview]), Redraw::Previews);
     assert_eq!(redraw(&|s| s.hovered = Some(1)), Redraw::Previews);
+    assert_eq!(redraw(&|s| s.faded = vec![(1, 100)]), Redraw::Previews);
+    let glide = PreviewGlide {
+        window: 1,
+        x: 1.0,
+        y: 2.0,
+        width: 3.0,
+        height: 4.0,
+        scale: 0.5,
+    };
+    assert_eq!(redraw(&|s| s.glide = Some(glide)), Redraw::Previews);
     assert_eq!(
         redraw(&|s| s.swipe.workspace = Some((0.5, 0.0))),
         Redraw::Previews

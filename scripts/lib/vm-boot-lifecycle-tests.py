@@ -950,6 +950,20 @@ class FixtureLoginSession(unittest.TestCase):
                              "/usr/libexec/tuna-vm-shell-focus", generator):
                     self.assertIn(path, executable)
 
+    def test_both_fixtures_install_the_helpers_the_desktop_gates_name(self):
+        # #3818: the published lifecycle runs V-SETTINGS-BLUETOOTH too, so its
+        # fixture needs the gate's emulated controller.
+        named = set(re.findall(r'^[A-Z_]+ = "(/usr/libexec/tuna-[^"]+)"$',
+                               self.fixture("tuna-vm-desktop-gates"), re.M))
+        emulator = "/usr/libexec/tuna-vm-bt-emulator"
+        self.assertIn(emulator, named)
+        for name in ("Containerfile", "Containerfile.published"):
+            with self.subTest(fixture=name):
+                containerfile = self.fixture(name)
+                installed = set(re.findall(r"^COPY (?:--\S+ )*\S+ (\S+)$", containerfile, re.M))
+                self.assertLessEqual(named, installed)
+                self.assertIn(emulator, containerfile.split("chmod 0755", 1)[1].split("&&", 1)[0].split())
+
     def test_both_fixtures_install_everything_the_app_integration_boot_names(self):
         # #404: the picker, sandbox, shortcuts and IME gates run on the
         # published image too, from CI fixtures alone.

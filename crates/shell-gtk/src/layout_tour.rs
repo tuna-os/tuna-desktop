@@ -366,7 +366,9 @@ const SCROLLING: [Step; 12] = [
     Step {
         ask: "Open the overview",
         rows: &["Show the overview"],
-        pointer: "click the workspace pill in the top bar",
+        // The pill is a scrollbar in scroll mode: only the space before it
+        // opens the overview.
+        pointer: "click the start of the top bar, before the workspace pill",
         done: Reported::Scrolling(Event::OverviewOpened),
     },
     Step {
@@ -2950,7 +2952,7 @@ mod tests {
         assert_eq!(
             prompt(Event::OverviewOpened),
             "Open the overview: Super; or swipe up with four fingers; \
-             or click the workspace pill in the top bar"
+             or click the start of the top bar, before the workspace pill"
         );
         assert!(prompt(Event::LayoutLeft).contains(crate::layout_mode::TITLE));
     }

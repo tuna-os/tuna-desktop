@@ -611,6 +611,10 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-session-restore-gtk-proof", "tests/session-restore-gtk/build-gtk.sh",
                      "tests/session-restore-gtk/session-client.c"):
             self.assertEqual(pr(path), ["session-restore-gtk", "arch-package"], path)
+        for path in ("scripts/tuna-session-restore-full-proof", "tests/session-restore-full/run.py",
+                     "patches/gtk-session-restore/0002-Introduce-GtkRestorable.patch",
+                     "patches/xdg-desktop-portal-save-restore/0002-Introduce-save-restore-portal.patch"):
+            self.assertEqual(pr(path), ["session-restore-gtk", "arch-package"], path)
         self.assertIn("session-restore-gtk", pr("crates/compositor/src/xdg_session.rs"))
         self.assertIn("gtk-shell", pr("crates/compositor/src/xdg_session.rs"))
         for path in ("crates/compositor/src/app_restore.rs", "crates/compositor/src/session_manager.rs",
@@ -1262,7 +1266,8 @@ class Selection(unittest.TestCase):
                      "crates/assisted/examples/assist-net-proof-side.rs",
                      "scripts/lib/tuna-assist-consent-proof.py",
                      "scripts/lib/tuna-assist-consent-proof-tests.py",
-                     "tests/portal-reference/assist-consent-run.sh"):
+                     "tests/portal-reference/assist-consent-run.sh",
+                     "tests/portal-reference/assist-control-run.sh"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('portal-security', pr(path, run=run))
@@ -2566,6 +2571,12 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         assert "from PIL import" in (ROOT / "scripts/tuna-greeter-proof").read_text()
         installs = [str(s.get("run", "")) for s in self.jobs["orca-speech"]["steps"] if "apt-get" in str(s.get("run", ""))]
         self.assertTrue(any(" python3-pil " in run for run in installs))
+
+    def test_check_scripts_installs_imagemagick_for_the_icon_pixel_tests(self):
+        # HeldIconPixels runs the gate's own `convert`; hosted runners lack
+        # ImageMagick unless the job installs it.
+        installs = [str(s.get("run", "")) for s in self.jobs["check-scripts"]["steps"] if "apt-get" in str(s.get("run", ""))]
+        self.assertTrue(any("imagemagick" in run.split() for run in installs))
 
     def test_gtk_shell_slices_run_on_binaries_this_job_built(self):
         # The slices run when an unrelated earlier step failed and skipped

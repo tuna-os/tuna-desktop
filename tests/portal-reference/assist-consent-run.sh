@@ -70,7 +70,7 @@ until [ -S "$XDG_RUNTIME_DIR/assist-proof" ] && [ -s "$TUNA_COMPOSITOR_STATE" ];
 # The picture G-ASSIST-VIEW looks for in the decoded frames. It is the only window:
 # a second 640x420 one would be placed 50 px down and right of it (CASCADE_STEP) and
 # cover all but a strip of it (run 51964054803, 18/1000 magenta, #3394).
-TUNA_TEST_SOLID_BACKGROUND=1 python3 /repo/scripts/lib/tuna-test-window.py 'Assist View' '#ff00ff' >/out/view-window.log 2>&1 &
+TUNA_TEST_SOLID_BACKGROUND=1 TUNA_TEST_INPUT_LOG=/out/window-input.log python3 /repo/scripts/lib/tuna-test-window.py 'Assist View' '#ff00ff' >/out/view-window.log 2>&1 &
 python3 /repo/scripts/lib/tuna-a11y-dump.py tuna-shell-gtk /out/a11y-shell.json 30
 /usr/libexec/xdg-desktop-portal-gnome --replace >/out/backend.log 2>&1 & portal_backend_pid=$!
 python3 /repo/scripts/lib/tuna-portal-ready.py org.freedesktop.impl.portal.desktop.gnome org.freedesktop.impl.portal.ScreenCast /out/backend-ready.json --pid "$portal_backend_pid"
