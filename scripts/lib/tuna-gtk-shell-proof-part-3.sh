@@ -6795,6 +6795,10 @@ cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI c
     fail G-SCREENSHOT-INTERACTIVE-OFF "Escape left the screenshot UI open"
 pass G-SCREENSHOT-INTERACTIVE-OFF "interactive-portal off refuses the portal's interactive screenshot without showing the UI; back on, the same request shows it and Escape answers without a picture"
 
+# The notification is transient, as GNOME's is: it shows as a banner and does
+# not stay in the list.
+shot_banners="$(gsettings get org.gnome.desktop.notifications show-banners)"
+tuna_gsettings_set org.gnome.desktop.notifications show-banners true
 open_qs
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot.json" 20 \
     --press "Take Screenshot" || fail G-SCREENSHOT-BUTTON "could not press Take Screenshot"
@@ -6803,16 +6807,24 @@ until [ -n "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png'
     [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
 [ -n "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null)" ] ||
     fail G-SCREENSHOT-BUTTON "no Pictures/Screenshots/Screenshot From *.png"
-sleep 1
+a11y_until "$ARTIFACTS/a11y-shot-banner.json" 'any(.[]; .showing and .name == "Screenshot captured")' ||
+    fail G-SCREENSHOT-BUTTON "no 'Screenshot captured' banner"
+# It waits for an away user, and goes 2 s after their input.
+xdotool mousemove --window "$WID" $((WIDTH / 4)) $((HEIGHT - 60))
+a11y_until "$ARTIFACTS/a11y-shot-banner-gone.json" 'all(.[]; (.showing and .name == "Screenshot captured") | not)' 20 ||
+    fail G-SCREENSHOT-BUTTON "the 'Screenshot captured' banner did not go"
+tuna_gsettings_set org.gnome.desktop.notifications show-banners "$shot_banners"
 xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-list.json" 20 ||
     fail G-SCREENSHOT-BUTTON "accessibility dump failed"
-showing "$ARTIFACTS/a11y-shot-list.json" "Screenshot captured" ||
-    fail G-SCREENSHOT-BUTTON "no 'Screenshot captured' notification"
+showing "$ARTIFACTS/a11y-shot-list.json" "Previous month" ||
+    fail G-SCREENSHOT-BUTTON "the date menu did not open"
+! showing "$ARTIFACTS/a11y-shot-list.json" "Screenshot captured" ||
+    fail G-SCREENSHOT-BUTTON "the 'Screenshot captured' notification stayed in the list"
 xdotool key Escape
 sleep 1
-pass G-SCREENSHOT-BUTTON "the button saves to Pictures/Screenshots and notifies"
+pass G-SCREENSHOT-BUTTON "the button saves to Pictures/Screenshots and says so in a banner, which does not stay in the list"
 
 # GNOME's screenshot UI on Print: Screen, then Capture saves the whole
 # screen where GNOME does.
