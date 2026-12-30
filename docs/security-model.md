@@ -8,11 +8,11 @@ vulnerabilities through [SECURITY.md](../SECURITY.md), not public issues.
 **Status.** Tuna Desktop is a developer preview. The architecture's first
 delivery tier (nested developer preview) is explicitly "not a secure
 daily-driver session" ([architecture](architecture.md#delivery-tiers)). The
-[ADR register](adr/README.md#decision-register) still lists the production
-lock/auth and portal/capture grant lifecycle as a 1.0 release blocker:
-[ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) proposes it and
-the owner has not decided. The same-UID threat model and trusted identities
-are accepted for v1 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)). Everything below describes what the code on
+owner accepted the same-UID threat model and trusted identities
+([ADR 0010](adr/0010-same-uid-trusted-identity.md)) and the lock/auth and
+portal/capture grant lifecycle
+([ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md)) for v1 on
+2026-12-30. Everything below describes what the code on
 `main` does today. Planned behaviour is labelled **target**.
 
 ## What is protected
@@ -517,7 +517,7 @@ UI classification remain required for both legs.
 | Shell identity | PID of the compositor's child, checked on the control socket and for capture | Inherited pre-connected socketpair or another production credential, deferred to spek 004 ([ADR 0005](adr/0005-control-socket-peer-authentication.md#alternatives-considered)) |
 | Shell supervision | Compositor-owned child with a finite restart budget and capped backoff ([ADR 0003](adr/0003-nested-supervision-and-recovery.md), `supervise.rs`) | Production supervision and identity are a 004 gate |
 | Activation tokens | Compositor-minted, one-use, 30 s, seat and app-ID bound ([ADR 0002](adr/0002-shell-control-ipc-envelope.md)) | Binding to `xdg_activation` external tokens deferred to 004 |
-| Portal grants | Consent by the GNOME backend; compositor-enforced, revocable grants (above) | Complete grant lifecycle reviewed; open release blocker in the ADR register |
+| Portal grants | Consent by the GNOME backend; compositor-enforced, revocable grants (above) | Lifecycle accepted for v1 ([ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md)); residual risks part of the gate 4 review |
 
 ## Known limitations
 
@@ -581,12 +581,9 @@ quality:
 - Requirements R6 (session/lock), R11 (extension boundary) and R14
   (capture/privileged surfaces) with their security cases
   ([requirements](requirements.md)).
-- The ADR register row for the production lock/auth and portal/capture
-  lifecycle, proposed in
-  [ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) (#1162) and
-  awaiting the owner's decision. Same-UID identity is accepted for v1
-  ([ADR 0010](adr/0010-same-uid-trusted-identity.md)). The residual risks of
-  both are part of the gate 4 review
+- The residual risks of [ADR 0010](adr/0010-same-uid-trusted-identity.md) and
+  [ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md), both accepted
+  for v1, are part of the gate 4 review
   ([ADR register](adr/README.md#decision-register)).
 
 The `portal-security` and `remote-security` CI lanes run the packaged

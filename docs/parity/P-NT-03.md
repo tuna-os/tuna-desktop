@@ -75,6 +75,7 @@
 - proof:V-NOTIFY-PERSIST
 - proof:V-NOTIFY-SOUND
 - proof:V-NOTIFY-SETTINGS
+- proof:V-RUNA-NOTIFY
 
 **Evidence:**
 
@@ -165,3 +166,4 @@ Run 52353143441's collapsed-body cut-off ("line ..." against "line...") now matc
 The clock times differ only because the sides ran minutes apart, and the pointer parked in the bottom right corner of Tuna's frames is from the capture script.
 
 Runa Tuna's lock screen has boxes of the same width and fills them by the same rule (`lock_notices::tests::a_card_with_a_number_keeps_the_fill_it_was_built_with`), and leaves out the sources that are hidden. Its banners have GNOME 51's full-width buttons and show the expand button only under the pointer (`tests::messages::a_banners_actions_share_its_width`, `tests::messages::the_button_that_opens_a_banner_shows_only_under_the_pointer`).
+On the installed Marlin image: Runa's lock screen says which app wrote and not what (V-RUNA-NOTIFY, `runa/vm/drive`).
