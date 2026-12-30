@@ -82,6 +82,36 @@ sys.exit(part.width * part.height - part.tobytes().count(bytes((0, 0x3A, 0x87)))
 EOF
 }
 hasnt() { local said=0; has "$@" || said=$?; [ "$said" = 1 ]; }
+# Show Apps, last in the first monitor's dock, is drawn as its grid: nine dots apart from one
+# another, on less than a quarter of the icon's 48 pixels square (#3727).
+grid() {
+    timeout 4 grim -o HEADLESS-1 "$dir/grid.png" 2>/dev/null || return 2
+    python3 - "$dir/grid.png" <<'EOF'
+import sys
+from PIL import Image, ImageChops
+image = Image.open(sys.argv[1]).convert("RGB")
+below = image.crop((0, image.height - 150, image.width, image.height))
+box = ImageChops.difference(below, Image.new("RGB", below.size, (0, 0x3A, 0x87))).getbbox()
+if box is None:
+    sys.exit("Show Apps: no dock")
+x, y = box[2] - 42, image.height - 150 + (box[1] + box[3]) // 2
+# The icon is white, the dock under it dark.
+lit = {(i, j) for i in range(48) for j in range(48)
+       if min(image.getpixel((x - 24 + i, y - 24 + j))) > 180}
+share, blobs = len(lit) / (48 * 48), 0
+while lit:
+    blobs += 1
+    next_to = [lit.pop()]
+    while next_to:
+        i, j = next_to.pop()
+        for near in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+            if near in lit:
+                lit.remove(near)
+                next_to.append(near)
+if blobs != 9 or share >= 0.25:
+    sys.exit(f"Show Apps: {blobs} blobs on {share:.0%} of its box")
+EOF
+}
 # room NUMBER Y: windows on monitor NUMBER have room down to Y. Sway keeps the bar where it was once
 # its monitor is back, so what is above isn't asked.
 room() {
@@ -129,6 +159,7 @@ same() { local said=0; differs "$@" || said=$?; [ "$said" = 1 ]; }
 says mouse
 both
 check "a dock is on the first monitor" has 1
+check "with Show Apps drawn as a grid" grid
 check "and on the second" has 2
 
 says overlap HEADLESS-2 any

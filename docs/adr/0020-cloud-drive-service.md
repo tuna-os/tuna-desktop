@@ -1542,7 +1542,8 @@ search and, for the service only, Recent:
      (`G-CLOUD-DRIVES-REMOVE`, `cloud_drives_removal_*`).
    - Limits: a notification that was used or removed from the list does not come
      back, so after Cancel the shell offers no other way to remove the folder.
-     The list holds 50 notifications, so that many later ones push it out. No signal
+     The list holds 50 notifications; when it is full the sender with the most
+     gives up its oldest, so it can still be pushed out. No signal
      tells that an account is back: the shell sees it only at its next read of
      the folders, and until then the service refuses the removal. Notifications
      are saved, but what their actions do is not: after a shell restart the

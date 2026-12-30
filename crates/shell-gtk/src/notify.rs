@@ -1444,6 +1444,14 @@ impl NotifyUi {
         Some(id)
     }
 
+    /// Drop a confirmation of ours with its banner.
+    pub fn transient(self: &Rc<Self>, id: u64) {
+        if let Ok(mut center) = self.center.lock() {
+            center.set_transient(id);
+        }
+        self.update();
+    }
+
     /// Post the shell's own notification under an app's source, whose
     /// notification policy decides it (gnome-shell's
     /// `NotificationPolicy.newForApp(app)` sources); `desktop_id` names
@@ -3973,7 +3981,7 @@ mod action_dispatch_tests {
         dispatch.register(old, "take", counting(&fired));
         let mut last = old;
         for _ in 0..tuna_shell_host::notifications::MAX_HISTORY {
-            last = center.notify("new", "new", "", vec![], Urgency::Normal, None);
+            last = center.notify("old", "new", "", vec![], Urgency::Normal, None);
         }
         dispatch.register(last, "take", counting(&fired));
         dispatch.retain_history(&center);
