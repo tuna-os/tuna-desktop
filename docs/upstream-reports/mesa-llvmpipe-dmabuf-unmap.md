@@ -111,9 +111,15 @@ Stack trace of thread 47210:            ← main thread, waiting on the rasteriz
 
 ## Tuna's handling
 
-GTK's dma-buf use and llvmpipe's threading stay unchanged, since changing
-either would change the rendering path of every app under test. The
-`native-core-apps` media leg records a Snapshot crash only if it has this
+A hardware session whose OpenGL is software starts its applications with
+`GDK_DISABLE=dmabuf` (`crates/shell-control-schema/src/gl.rs`
+`app_gdk_disable`), unless the session already sets `GDK_DISABLE`. GTK then
+offers no dma-buf formats, `gtk4paintablesink` takes the camera's frames in
+ordinary memory, and nothing is imported into llvmpipe. A session on a GPU is
+unchanged. Relaunching was not enough: in run 52735604201 (Mesa 26.3.3) four
+of the leg's camera starts crashed, two of them in one step.
+
+The `native-core-apps` media leg still records a Snapshot crash only if it has this
 exact signature: SIGSEGV, rip in an anonymous `r-x` mapping, the
 fault inside a camera buffer plane in the hole its `munmap` left, the main
 thread in `gdk_texture_downloader_download_into` inside libgallium. It then

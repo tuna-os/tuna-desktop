@@ -2398,6 +2398,19 @@ impl Runtime {
                 #[cfg(feature = "drm")]
                 Backend::Drm(_) => gl_renderer.as_deref().is_some_and(gl::is_software_renderer),
             };
+            // The applications the shell starts inherit this; those systemd and
+            // D-Bus start get it from `session_services::publish`.
+            #[cfg(feature = "drm")]
+            if let Backend::Drm(_) = &backend {
+                let chosen = std::env::var_os(gl::GDK_DISABLE_ENV).is_some();
+                if let Some(off) = gl::app_gdk_disable(chosen, gl_renderer.as_deref()) {
+                    eprintln!(
+                        "tuna-compositor: software rendering: applications run with {}={off}",
+                        gl::GDK_DISABLE_ENV
+                    );
+                    shell.set_env(gl::GDK_DISABLE_ENV, off);
+                }
+            }
             let force = std::env::var(motion::FORCE_ANIMATIONS_ENV).ok();
             let inhibit = motion::inhibits_animations(software_hardware_session, force.as_deref());
             if inhibit {
@@ -16976,10 +16989,16 @@ fn run_loop(
     crate::settings_backend::start();
     let (mut runtime, mut event_loop) = Runtime::launch(session)?;
     #[cfg(feature = "drm")]
-    let _session_services = if matches!(runtime.backend, Backend::Drm(_)) {
+    let _session_services = if let Backend::Drm(drm) = &mut runtime.backend {
+        use tuna_shell_control::gl;
+        let gdk_disable = gl::app_gdk_disable(
+            std::env::var_os(gl::GDK_DISABLE_ENV).is_some(),
+            gl_renderer_name(drm.renderer_mut()).as_deref(),
+        );
         Some(crate::session_services::publish(
             &runtime.socket_name,
             session.greeter,
+            gdk_disable,
         ))
     } else {
         None

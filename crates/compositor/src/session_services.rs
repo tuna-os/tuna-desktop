@@ -600,7 +600,9 @@ fn register_gdm_step(
 /// holds the leader FIFO, and the greeter registers with GDM itself as
 /// GNOME Shell's login screen does. The compositor only publishes the
 /// display so the settings daemon plugins of the login session find it.
-pub fn publish(socket: &str, greeter: bool) -> SessionServices {
+///
+/// `gdk_disable` is `tuna_shell_control::gl::app_gdk_disable`'s answer.
+pub fn publish(socket: &str, greeter: bool, gdk_disable: Option<&'static str>) -> SessionServices {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP")
         .ok()
         .filter(|value| !value.is_empty())
@@ -612,6 +614,7 @@ pub fn publish(socket: &str, greeter: bool) -> SessionServices {
         SessionEnv {
             desktop: &desktop,
             identity: &identity,
+            gdk_disable,
         },
         std::env::var_os("XDG_RUNTIME_DIR"),
         run,
@@ -629,12 +632,13 @@ pub fn publish(socket: &str, greeter: bool) -> SessionServices {
     )
 }
 
-/// What [`publish_with`] imports besides the display: the desktop name and
-/// the [`session_identity`].
+/// What [`publish_with`] imports besides the display: the desktop name, the
+/// [`session_identity`] and what applications' GDK does without.
 #[derive(Clone, Copy)]
 struct SessionEnv<'a> {
     desktop: &'a str,
     identity: &'a [(&'static str, String)],
+    gdk_disable: Option<&'static str>,
 }
 
 /// [`publish`] with its environment, utilities, hardware-session flag and
@@ -664,6 +668,10 @@ fn publish_with(
             env.identity
                 .iter()
                 .map(|(name, value)| (*name, value.as_str())),
+        );
+        vars.extend(
+            env.gdk_disable
+                .map(|off| (tuna_shell_control::gl::GDK_DISABLE_ENV, off)),
         );
     }
     let systemd = run("systemctl", &systemd_import_args(&vars));
@@ -1136,6 +1144,7 @@ mod tests {
             SessionEnv {
                 desktop: "Tuna:GNOME",
                 identity: &identity,
+                gdk_disable: Some("dmabuf"),
             },
             Some(dir.path().as_os_str().to_owned()),
             greeter_utility,
@@ -1199,6 +1208,7 @@ mod tests {
             SessionEnv {
                 desktop: "Tuna:GNOME",
                 identity: &identity,
+                gdk_disable: Some("dmabuf"),
             },
             Some(dir.path().as_os_str().to_owned()),
             user_utility,
@@ -1215,12 +1225,12 @@ mod tests {
             [
                 "systemctl --user set-environment WAYLAND_DISPLAY=wayland-tuna \
                  XDG_CURRENT_DESKTOP=Tuna:GNOME XDG_SESSION_TYPE=wayland DISPLAY= \
-                 XDG_SESSION_CLASS=user XDG_SESSION_DESKTOP=tuna",
+                 XDG_SESSION_CLASS=user XDG_SESSION_DESKTOP=tuna GDK_DISABLE=dmabuf",
                 "gdbus call --session --dest org.freedesktop.DBus --object-path \
                  /org/freedesktop/DBus --method org.freedesktop.DBus.UpdateActivationEnvironment \
                  {'WAYLAND_DISPLAY': 'wayland-tuna', 'XDG_CURRENT_DESKTOP': 'Tuna:GNOME', \
                  'XDG_SESSION_TYPE': 'wayland', 'DISPLAY': '', 'XDG_SESSION_CLASS': 'user', \
-                 'XDG_SESSION_DESKTOP': 'tuna'}",
+                 'XDG_SESSION_DESKTOP': 'tuna', 'GDK_DISABLE': 'dmabuf'}",
                 "systemctl --user unset-environment XDG_SEAT XDG_SESSION_ID XDG_VTNR",
                 "systemctl --user --no-block start tuna-session.target",
                 "systemctl --user reset-failed xdg-desktop-portal-gtk.service \
