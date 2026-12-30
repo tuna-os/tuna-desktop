@@ -26,6 +26,8 @@ pub struct Equivalent {
     pub on: On,
     /// What does not carry over, if anything.
     pub note: &'static str,
+    /// The Flatpak it needs, `(ID, remote)`, on the `stable` branch.
+    pub app: Option<(&'static str, &'static str)>,
 }
 
 const fn stand_in(
@@ -39,7 +41,13 @@ const fn stand_in(
         title,
         on,
         note,
+        app: None,
     }
+}
+
+const fn with_app(mut found: Equivalent, id: &'static str, remote: &'static str) -> Equivalent {
+    found.app = Some((id, remote));
+    found
 }
 
 /// Every GNOME Shell extension Tuna has an equivalent of
@@ -105,17 +113,25 @@ pub static EQUIVALENTS: [Equivalent; 16] = [
         On::Already,
         "Your layouts don't carry over.",
     ),
-    stand_in(
-        &["gsconnect@andyholmes.github.io", "valent@andyholmes.ca"],
-        "Phone connection (Valent)",
-        On::Port("org.tuna.extensions.Valent"),
-        "Needs the Valent app. Pair your phone again.",
+    with_app(
+        stand_in(
+            &["gsconnect@andyholmes.github.io", "valent@andyholmes.ca"],
+            "Phone connection (Valent)",
+            On::Port("org.tuna.extensions.Valent"),
+            "Pair your phone again.",
+        ),
+        "org.tunaos.valent",
+        "flatpark",
     ),
-    stand_in(
-        &["BudsLink-Companion@maniacx.github.com"],
-        "BudsLink",
-        On::Port("org.tuna.extensions.BudsLink"),
-        "Needs the BudsLink app.",
+    with_app(
+        stand_in(
+            &["BudsLink-Companion@maniacx.github.com"],
+            "BudsLink",
+            On::Port("org.tuna.extensions.BudsLink"),
+            "",
+        ),
+        "io.github.maniacx.BudsLink",
+        "flathub",
     ),
     stand_in(
         &["custom-command-list@storageb.github.com"],

@@ -393,6 +393,37 @@ impl View {
                 any_missing = true;
             }
         }
+        // The apps Tuna's equivalents need, which the list does not name.
+        for extension in &list.extensions {
+            let Some(found) = extension.equivalent() else {
+                continue;
+            };
+            let Some((id, remote)) = found.app else {
+                continue;
+            };
+            let Ok(app) = App::new(id, remote, "stable") else {
+                continue;
+            };
+            if flatpaks.has(&app) {
+                continue;
+            }
+            let from = format!("{}: needs this app, from {remote}", found.title);
+            if let Some(scope) = flatpaks.scope(&app) {
+                let row = row(id, &from);
+                choices.push(choice(&row, Task::Install(app, scope)));
+                apps.add(&row);
+                any_app = true;
+            } else {
+                missing.add(&row(id, &from));
+                known.push(Task::Known {
+                    title: id.to_owned(),
+                    result: format!(
+                        "Not available: this computer has no app source named {remote}"
+                    ),
+                });
+                any_missing = true;
+            }
+        }
         if any_app {
             page.add(&apps);
         }

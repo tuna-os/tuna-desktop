@@ -220,7 +220,7 @@ fn schemas(folder: &Path) -> std::path::PathBuf {
 fn gnome_extensions_turn_on_tunas(list: &Path) {
     let text = r#"{"format": "org.tunaos.TransferList", "version": 1,
       "extensions": ["ubuntu-dock@ubuntu.com", "ubuntu-appindicators@ubuntu.com",
-        "caffeine@patapon.info", "ding@rastersoft.com"],
+        "caffeine@patapon.info", "gsconnect@andyholmes.github.io", "ding@rastersoft.com"],
       "settings": [
         {"schema": "org.gnome.shell", "key": "favorite-apps",
           "value": ["org.gnome.Maps.desktop"]},
@@ -236,7 +236,13 @@ fn gnome_extensions_turn_on_tunas(list: &Path) {
     let review = page(&view, "Review the List");
     assert_eq!(result(&rows(&review), "ding@rastersoft.com"), "");
     assert!(!dock.boolean("enabled") && !tray.boolean("enabled"));
+    // GSConnect's equivalent needs an app from a remote this computer lacks.
+    assert_eq!(
+        result(&rows(&review), "org.tunaos.valent"),
+        "Phone connection (Valent): needs this app, from flatpark"
+    );
     leave_out(&review, "Caffeine");
+    leave_out(&review, "Phone connection (Valent)");
     press(&review, "Apply");
     let results = finished(&view);
     assert_eq!(result(&results, "Dock"), "Done");
