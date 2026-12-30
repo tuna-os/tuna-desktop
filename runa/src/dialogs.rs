@@ -256,6 +256,22 @@ fn asker(s: &Session, asker: &Asker) -> El {
         .child(id)
 }
 
+/// The size of the icon a portal names for its question.
+const ICON: f32 = 32.0;
+
+/// The icon a portal names for its question, if the theme has it.
+fn question_icon(asker: &Asker) -> Option<El> {
+    let name = asker.icon.as_deref()?;
+    adw::icon::lookup(name)?;
+    let said = name.trim_end_matches("-symbolic").replace('-', " ");
+    let picture = col()
+        .key("question-icon")
+        .role("img")
+        .label(said)
+        .child(symbolic(name, ICON, shell::tint(1.0)));
+    Some(col().w_full().mb(12.0).items_center().child(picture))
+}
+
 /// The label over a group of options: [`shell::modal_text`], but a long word wraps too.
 fn caption(label: &str) -> El {
     let words = text(label.to_owned())
@@ -326,6 +342,7 @@ fn card<S: Answers>(
             let room = (MIDDLE - taken) * scale;
             let room = room.min(s.screen.1 - AROUND * scale - taken);
             let middle = col().w_full().min_h(0.0).max_h(room);
+            let middle = middle.children(question_icon(about));
             let middle = middle.child(title.wrap_anywhere());
             let middle = middle.children(texts).children(under);
             // A key for each question: the next one starts at its top.

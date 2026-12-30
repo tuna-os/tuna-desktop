@@ -18,8 +18,8 @@ asks one more, closes it once LOG.close is there, records how the call ended and
 whether the request object is gone, and exits.
 
 With --choices it stands in for the portal too: it records how a question with
-malformed choices ends, then asks one with labels of its own and a check box,
-and one without either, records the answer of each, and exits.
+malformed choices ends, then asks one with labels of its own, an icon, modal
+and a check box, and one without any of them, records the answer of each, and exits.
 
 With --portal it stands in for the portal that owns NAME: it asks one question
 under the Tuna backend's name, records the answer and exits.
@@ -127,6 +127,7 @@ def ask_choices():
     questions = [
         ("malformed", options(choices=("s", "none"))),
         ("labelled", options(grant_label=("s", "_Turn On"), deny_label=("s", "Not Now"),
+                             icon=("s", "find-location-symbolic"), modal=("b", True),
                              choices=("a(ssa(ss)s)", [("remember", "Remember", [], "false")]))),
         ("plain", {}),
     ]

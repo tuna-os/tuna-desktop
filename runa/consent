@@ -79,6 +79,7 @@ agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --choices "$dir/ch
 check "malformed choices are an error" \
     grep -qx 'malformed: org.freedesktop.DBus.Error.Failed' "$dir/choices.txt"
 check "a question with choices shows" shows "A labelled question?"
+check "with the caller's icon on the card" shows "find location"
 check "with the caller's grant label" shows "Turn On"
 check "and deny label" shows "Not Now"
 seen
@@ -88,6 +89,7 @@ agent click "button:Turn On" >/dev/null
 check "the toggled choice comes back with Allow" \
     grep -qF "labelled: (0, {'choices': [('remember', 'true')]})" "$dir/choices.txt"
 check "a question without labels shows" shows "A plain question?"
+hides "find location" || fail "a question without an icon has none"
 check "with Grant Access" shows "Grant Access"
 check "and Deny Access" shows "Deny Access"
 agent key Escape >/dev/null

@@ -3366,6 +3366,7 @@ fn show_dialogs(c: &mut Core) {
             number,
             labels: [question.deny_label, question.grant_label],
             choices: question.choices,
+            icon: question.icon,
         });
     }
     if let Some(prompts) = prompts {
