@@ -14,6 +14,7 @@ import re
 import sys
 
 PAGE_SWITCH_MS = 300.0
+PAGE_ARROW_MS = 200  # appDisplay.js PAGE_INDICATOR_FADE_TIME
 DOT_INACTIVE_SCALE = 2.0 / 3.0
 DOT_INACTIVE_SCALE_PRESSED = 0.5
 DOT_INACTIVE_OPACITY = 128.0 / 255.0
@@ -32,6 +33,8 @@ FRAME = re.compile(
     + r' from=' + NUMBER + r' to=' + NUMBER + r' ms=' + NUMBER)
 DOTS = re.compile(r'grid-anim page-dots position=' + NUMBER + r' dots=(\S+)')
 TICK = re.compile(r'grid-anim page-switch tick (.*)$')
+ARROW = re.compile(r'grid-anim page-arrow (start|settle|instant)(?: ms=([0-9]+))?'
+                   r'(?: motion=([a-z-]+))?$')
 
 
 def out_cubic(t):
@@ -133,16 +136,38 @@ def check_switch(frames, dots, start, end):
     return errors
 
 
-def check_instant(frames, dots, end):
-    """A switch to page `end` with animations off: [] when no frame was
-    animated and the dots jumped there."""
-    errors = [f"animated frame at {f['elapsed']} ms with animations off" for f in frames]
+def check_snap(frames, dots, end, motion):
+    """The page and its dots jump when spatial animation is suppressed."""
+    errors = [f"animated frame at {f['elapsed']} ms with motion={motion}" for f in frames]
     if not dots:
         errors.append('no page-dots samples')
     for line in dots:
         if abs(line['position'] - end) > TOLERANCE:
-            errors.append(f"the dots passed through {line['position']} with animations off")
+            errors.append(f"the dots passed through {line['position']} with motion={motion}")
     errors += check_dots(dots)
+    return errors
+
+
+def check_arrow_policy(events, motion):
+    """Check that a page-arrow fade survives reduced motion, but not Off."""
+    if motion == 'off':
+        return [] if events and all(event == ('instant', '', 'off') for event in events) else [
+            'expected only instant page-arrow updates with motion=off']
+
+    errors = []
+    started = settled = 0
+    for event, ms, policy in events:
+        if event == 'start':
+            started += 1
+            if policy != 'fade-only' or ms != str(PAGE_ARROW_MS):
+                errors.append(f'page-arrow started at {ms} ms with motion={policy}, '
+                              f'expected {PAGE_ARROW_MS} ms with motion=fade-only')
+        elif event == 'settle':
+            if settled >= started or int(ms or '0') < PAGE_ARROW_MS:
+                errors.append(f'page-arrow settled without a full {PAGE_ARROW_MS} ms fade')
+            settled += 1
+    if not settled:
+        errors.append('no page-arrow fade settled with motion=fade-only')
     return errors
 
 
@@ -189,16 +214,19 @@ def main(argv=None):
     parser.add_argument('--offset', type=int, default=0, help='byte offset of the first line to read')
     parser.add_argument('--from', dest='start', type=float, help='page the switch starts on')
     parser.add_argument('--to', dest='end', type=float, required=True, help='page it ends on')
-    parser.add_argument('--instant', action='store_true', help='animations are off')
+    parser.add_argument('--motion', choices=('full', 'fade-only', 'off'), default='full',
+                        help='expected motion policy during the page switch')
     args = parser.parse_args(argv)
     with open(args.log, 'rb') as log:
         log.seek(args.offset)
         text = log.read().decode('utf-8', errors='replace')
     frames, dots = parse(text)
-    if args.instant:
-        errors = check_instant(frames, dots, args.end)
+    if args.motion != 'full':
+        arrows = [match.groups('') for line in text.splitlines() if (match := ARROW.search(line))]
+        errors = check_snap(frames, dots, args.end, args.motion)
+        errors += check_arrow_policy(arrows, args.motion)
     elif args.start is None:
-        parser.error('--from is required unless --instant')
+        parser.error('--from is required for a full-motion switch')
     else:
         errors = check_switch(frames, dots, args.start, args.end)
     print(f'grid-anim-samples: source {args.log}, byte offset {args.offset}')
@@ -206,7 +234,10 @@ def main(argv=None):
     for frame in frames:
         print(f"  frame {frame['elapsed']:.3f} ms position {frame['position']:.6f} "
               f"(GNOME {expected_position(frame['from'], frame['to'], frame['elapsed']):.6f})")
-    if not args.instant:
+    if args.motion != 'full':
+        for event, ms, policy in arrows:
+            print(f'  page-arrow {event} {ms or "-"} ms (motion={policy or "-"})')
+    else:
         for line in switch_diagnostics(frames, dots, args.start, args.end):
             print(f'grid-anim-samples: {line}')
         ticks = tick_diagnostics(text)

@@ -10709,6 +10709,16 @@ impl Runtime {
                 &mut self.state,
                 raw.launcher_app_ids.as_deref().unwrap_or_default(),
             );
+            // Scratch overlay windows stay floating, above, and sticky.
+            let scratch_rules =
+                crate::scratch::OverlayRules::from_settings(raw.scratch_overlay_windows.as_deref());
+            if self
+                .manager
+                .set_scratch_overlay_windows(&mut self.state, scratch_rules)
+            {
+                self.active_at = now;
+                self.publish_state();
+            }
             // A new look repaints at once, even with nothing else moving.
             if look
                 != (
