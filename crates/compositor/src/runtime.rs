@@ -1787,8 +1787,9 @@ fn overview_preview_base_ready(
         && !overview_app_grid
 }
 
-/// Publish overview preview geometry, hovered window, reverting preview's
-/// opacity and window-drag state into `control` (#499).
+/// Publish overview preview geometry, hovered window, the opacity of a
+/// preview fading after a drag (revert or snap-back) and window-drag state
+/// into `control` (#499).
 fn publish_overview_previews_into(
     control: &mut ControlHub,
     overview_motion: &crate::overview::OverviewMotion,
@@ -1821,7 +1822,11 @@ fn publish_overview_previews_into(
         (Vec::new(), None)
     };
     control.set_overview_previews(previews, hovered);
-    control.set_overview_preview_opacity(overview_motion.revert_opacity());
+    control.set_overview_preview_opacity(
+        overview_motion
+            .preview_opacity()
+            .filter(|_| control.overview_open()),
+    );
     // The dash fades while a preview is dragged (GNOME's window-drag),
     // and, for a drop that changes nothing, until its 750 ms revert
     // ends: `_onWindowDragEnd` runs when that transition completes.
@@ -1848,13 +1853,11 @@ fn publish_overview_previews_when_ready(
     publish_overview_previews_into(control, overview_motion, base, dragged, pointer);
 }
 
-/// Whether a 750 ms drag revert finished during the just-completed render
-/// step, so `Runtime::tick` must publish compositor state (#499).
-fn revert_just_ended(
-    was_reverting: bool,
-    overview_motion: &crate::overview::OverviewMotion,
-) -> bool {
-    was_reverting && !overview_motion.reverting()
+/// Whether a drag revert or snap-back fade finished during the
+/// just-completed render step, so `Runtime::tick` must publish compositor
+/// state (#499).
+fn fade_just_ended(was_fading: bool, overview_motion: &crate::overview::OverviewMotion) -> bool {
+    was_fading && overview_motion.preview_opacity().is_none()
 }
 
 /// Which overview surfaces are showing: the search field and the app grid.
@@ -1864,12 +1867,12 @@ struct OverviewShown {
 }
 
 /// Post-render revert republish shared between [`Runtime::tick`] and unit
-/// tests: after a render step of a 750 ms drag revert, recompute readiness and
+/// tests: after a render step of a drag revert or snap-back, recompute readiness and
 /// republish overview previews, the fading preview's opacity and window-drag
-/// state into `control`. Returns `true` when the revert ended, so the caller
+/// state into `control`. Returns `true` when the fade ended, so the caller
 /// publishes compositor state (#499).
 fn republish_after_overview_revert_into(
-    was_reverting: bool,
+    was_fading: bool,
     control: &mut ControlHub,
     overview_motion: &crate::overview::OverviewMotion,
     shown: OverviewShown,
@@ -1877,7 +1880,7 @@ fn republish_after_overview_revert_into(
     dragged: Option<(u64, Point<f64, Logical>)>,
     pointer: Point<f64, Logical>,
 ) -> bool {
-    if !was_reverting && !overview_motion.reverting() {
+    if !was_fading && overview_motion.preview_opacity().is_none() {
         return false;
     }
     publish_overview_previews_when_ready(
@@ -1889,7 +1892,7 @@ fn republish_after_overview_revert_into(
         dragged,
         pointer,
     );
-    revert_just_ended(was_reverting, overview_motion)
+    fade_just_ended(was_fading, overview_motion)
 }
 
 /// A presented nested frame: its repaint region, cost, and cursor surface.
@@ -10004,7 +10007,7 @@ impl Runtime {
         {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
-            let overview_was_reverting = self.overview_motion.reverting();
+            let overview_was_fading = self.overview_motion.preview_opacity().is_some();
             self.render()?;
             // The state file says how this frame drew each blur, and the
             // loop may idle now.
@@ -10012,12 +10015,12 @@ impl Runtime {
                 self.publish_state();
             }
             // Rendering steps `overview_motion`: publish a running drag
-            // revert's opacity, and once it lands the restored window-drag
-            // state and re-enabled hover, before flushing this tick (#499).
+            // revert's or snap-back's opacity, and once it lands the restored
+            // window-drag state and hover, before flushing this tick (#499).
             let dragged = self.overview_dragged();
             let pointer = self.manager.pointer_pos();
             if republish_after_overview_revert_into(
-                overview_was_reverting,
+                overview_was_fading,
                 &mut self.control,
                 &self.overview_motion,
                 OverviewShown {
@@ -18840,6 +18843,80 @@ mod overview_revert_publish_tests {
                 expected,
                 "{ms} ms"
             );
+        }
+    }
+
+    #[test]
+    fn a_drop_onto_nothing_publishes_the_preview_opacity_through_the_snap_back() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut hub = ControlHub::bind(
+            dir.path().join("control.sock"),
+            Rc::new(TokenStore::new()),
+            crate::SEAT_NAME,
+        )
+        .unwrap();
+        hub.set_overview(true);
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let geometry = Rectangle::new((0, 100).into(), (560, 420).into());
+        let windows = [OverviewWindow {
+            id: 1,
+            workspace: 0,
+            geometry,
+            origin: (0, 0).into(),
+            drawn: geometry,
+            shown: true,
+            depth: 0,
+        }];
+        let base = layout(output, 32, &[0], 0, &windows);
+        let cues = OverviewCues {
+            open: true,
+            search: false,
+            app_grid: false,
+            motion: MotionPolicy::default(),
+        };
+        let start = Point::from((640.0, 400.0));
+        let away = Point::from((20.0, 700.0));
+        let mut motion = OverviewMotion::default();
+        motion.snap(true);
+        motion.step_scene(0.0, &base, cues, None, start);
+        motion.drag_begin(MotionPolicy::default());
+        motion.step_scene(DRAG_SCALE_MS, &base, cues, Some((1, start)), away);
+        motion.drag_snap_back(MotionPolicy::default());
+
+        // GNOME 51.2's `drag-cancel` capture, then settled.
+        let mut at = 0.0;
+        for (ms, gnome) in [
+            (0.0, Some(100)),
+            (125.0, Some(216)),
+            (250.0, None),
+            (300.0, None),
+        ] {
+            let was_fading = motion.preview_opacity().is_some();
+            motion.step_scene(ms - at, &base, cues, None, away);
+            at = ms;
+            let ended = republish_after_overview_revert_into(
+                was_fading,
+                &mut hub,
+                &motion,
+                OverviewShown {
+                    search: false,
+                    app_grid: false,
+                },
+                || base.clone(),
+                None,
+                away,
+            );
+            assert_eq!(ended, ms == 250.0, "{ms} ms");
+            let expected: Vec<(u64, u8)> = gnome.map(|a| (1, a)).into_iter().collect();
+            assert_eq!(
+                hub.overview_preview_opacities().previews,
+                expected,
+                "{ms} ms"
+            );
+            if was_fading {
+                assert_eq!(hub.overview_previews().0.len(), 1, "{ms} ms");
+            }
         }
     }
 

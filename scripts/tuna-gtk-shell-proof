@@ -31,9 +31,9 @@
 #   --shortcuts-overlay-only runs panel readiness and G-SHORTCUTS-OVERLAY
 #   (Tuna's Super+? keyboard shortcuts overlay, live bindings) only.
 #   --welcome-only runs panel readiness, G-WELCOME-DIALOG, G-WELCOME-ONCE,
-#   G-WELCOME-TOUR, G-TUNA-TOUR, G-WELCOME-OFFERS, G-WELCOME-NO-TOUR,
-#   G-WELCOME-LARGE-TEXT, G-SHELL-RESTART-IN-PLACE and G-SHELL-STABLE only
-#   (#1196, #3057, #3590).
+#   G-WELCOME-SETUP, G-WELCOME-TOUR, G-TUNA-TOUR, G-WELCOME-OFFERS,
+#   G-WELCOME-NO-TOUR, G-WELCOME-LARGE-TEXT, G-SHELL-RESTART-IN-PLACE and
+#   G-SHELL-STABLE only (#1196, #3057, #3590).
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
 #   route gates (G-PANEL-MENU-KEYS, G-CTRL-ALT-TAB, G-APP-GRID-HOME-END,
 #   G-NOTIFICATION-KEYS, G-SCREENSHOT-CTRL-C) only.
@@ -248,6 +248,8 @@
 #                   frame-clock sample on its out-cubic, the page dots
 #                   following) and the arrows fade over 200 ms; with
 #                   animations off, both jump
+#   G-GRID-PAGE-REDUCED page and dots jump both ways with Reduced Motion,
+#                   but page arrows still fade over 200 ms
 #   G-SEARCH-PROVIDER  typing lists a D-Bus search provider's result (#57)
 #   G-SEARCH-PROVIDER-RELOAD  the providers follow their settings without
 #                      a restart: switched off in
@@ -280,7 +282,8 @@
 #   G-DASH-DRAG-FADE a window preview drag dims the dash to opacity
 #                  128/255 over 125 ms ease-out-quad and restores it
 #                  ease-in-quad (frozen proof clock; Reduced Motion
-#                  keeps fade, off is instant)
+#                  keeps fade, off is instant); the app icon of a preview
+#                  dropped on nothing fades with its 250 ms snap-back
 #   G-OV-DRAG-REVERT-HOVER hovering another preview during a 750 ms drag
 #                  revert suppresses hover through 749 ms and restores
 #                  the hovered preview after the 750 ms revert completes
@@ -6538,7 +6541,8 @@ motion_policy() {
     Off) want=off ;;
     FadesOnly) want='fade-only' ;;
     esac
-    cstate ".motion_policy == \"$want\"" "motion policy $want" || fail G-FOLDER-ZOOM "motion policy $want never arrived"
+    cstate ".motion_policy == \"$want\"" "motion policy $want" ||
+        fail "${2:-G-FOLDER-ZOOM}" "motion policy $want never arrived"
 }
 # The app grid's animations trace their start and settle
 # (TUNA_GRID_TRACE): log_mark, then log_wait for a line after it.

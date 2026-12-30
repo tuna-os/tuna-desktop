@@ -77,7 +77,7 @@ const SEARCH_XML: &str = r#"<node>
     </method>
   </interface>
 </node>"#;
-const SEARCH_ICON: &str = "application-x-addon-symbolic";
+const SEARCH_ICON: &str = APP_ID;
 
 fn main() -> glib::ExitCode {
     let mut args = std::env::args_os().skip(1);

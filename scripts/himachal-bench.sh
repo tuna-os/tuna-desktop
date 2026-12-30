@@ -193,7 +193,7 @@ ARGS=()
 LABEL=$DESKTOP
 if [ "$QUICK" = 1 ]; then
 	ARGS+=(--idle-seconds 20 --overview-cycles 3 --windows 2 --appgrid-cycles 1 --type-seconds 5
-		--spinner-seconds 10
+		--spinner-seconds 10 --paint-seconds 10
 		--settle-seconds 5 --settle-quiet-max 0)
 	LABEL="$DESKTOP-quick"
 fi

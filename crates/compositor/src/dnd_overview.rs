@@ -522,7 +522,10 @@ mod tests {
         };
         layout.thumbnails.push(thumb);
         // A miniature inside the strip, and a card preview below it.
-        layout.previews.push(preview(1, rect(10, 10, 40, 30)));
+        layout.previews.push(Preview {
+            clip: Some(rect(0, 0, 100, 60)),
+            ..preview(1, rect(10, 10, 40, 30))
+        });
         layout.previews.push(preview(2, rect(0, 200, 300, 200)));
         let at = |x, y| Hover::in_overview(&layout, (x as f64, y as f64).into(), false);
         assert_eq!(at(20, 20).window, None);
