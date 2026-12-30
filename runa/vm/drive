@@ -694,7 +694,7 @@ def unlock_under_pressure():
              "mkswap -q /var/runa-vm-swap", timeout=120)
     try:
         print("   " + guest.sh("free -m | sed -n 2p; for p in $(pgrep -f gdm); do cat /proc/$p/comm /proc/$p/cgroup; done | paste - - ; systemctl show -p MemoryCurrent system.slice gdm.service"), flush=True)
-        for case, prepare in (("protected", protect), ("gdm-too", gdm_too), ("protected", gdm_off), ("gdm-too", gdm_too)):
+        for case, prepare in (("a", protect), ("b", None), ("c", None), ("d", None), ("e", None)):
             if prepare:
                 prepare()
             for ok, line in pressed(case):
@@ -759,6 +759,7 @@ def pressed(case, times=3, seconds=300):
             print(f"   {case}: {line}", flush=True)
             said.append((ok and min(waits.values()) >= PRESSURE_DURING, line))
             if not ok:
+                span = (began, ended)
                 late = f"--since @{began + ahead:.3f} --until @{ended + ahead:.3f}"
                 picture(f"{case}-late")
                 log_picture(f"{case}-late")
@@ -767,8 +768,12 @@ def pressed(case, times=3, seconds=300):
         until("the load is over", lambda: attempt_step(lambda: attempt_or_fail(
             lambda: guest.user("! systemctl --user is-active --quiet runa-vm-load"))), seconds + 60, 3)
         if late:
+            for sample in samples():
+                if span[0] - 2 <= sample["at"] - ahead <= span[1] + 2:
+                    print("SAMPLE", json.dumps(sample)[:3000], flush=True)
+            print(guest.sh(f"journalctl -b --no-pager -o short-precise {late} | grep -v -E 'qemu-ga|runuser|tuna-vm-health' | cut -c1-400 | tail -150", check=False), flush=True)
             print(guest.sh(f"journalctl -b --no-pager -o short-precise {late} | grep -E "
-                           "'lock (auth|conversation|verification)|oom|Out of memory' | cut -c1-300 | tail -80",
+                           "'lock (auth|conversation|verification)|oom-kill|Out of memory' | cut -c1-300 | tail -80",
                            check=False), flush=True)
         qmp.keys("esc")
         time.sleep(2)
