@@ -70,6 +70,8 @@ pub struct Panel {
     shrinking: Leaving,
     /// The menu open in quick settings, by the key of its button.
     unfolded: Option<String>,
+    /// What that menu asks for when it closes.
+    folding: Option<Cmd>,
     /// A toggle of quick settings is being dragged, and the tray of hidden ones is in view.
     dragging: bool,
     /// The day whose events the date menu shows, instead of today.
@@ -110,6 +112,7 @@ impl Panel {
             rows_held: None,
             shrinking: Leaving::default(),
             unfolded: None,
+            folding: None,
             dragging: false,
             day: None,
             size: (0.0, 0.0),
@@ -233,9 +236,13 @@ impl Panel {
         }
         let same = self.unfolded.as_deref() == Some(key);
         self.unfolded = (!same).then(|| key.to_owned());
+        self.folded();
         if !same {
             match below(&self.session, key) {
-                Some(Below::Own(menu)) => menu.opening.into_iter().for_each(|c| self.cmds.send(c)),
+                Some(Below::Own(menu)) => {
+                    menu.opening.into_iter().for_each(|c| self.cmds.send(c));
+                    self.folding = menu.closing;
+                }
                 Some(Below::Extension(item)) => {
                     self.cmds.send(Cmd::Extension(ext::Does::Opened(item.n)));
                 }
@@ -382,8 +389,17 @@ impl Panel {
         Some(menu)
     }
 
+    /// Says that the menu open in quick settings is gone.
+    fn folded(&mut self) {
+        self.folding
+            .take()
+            .into_iter()
+            .for_each(|c| self.cmds.send(c));
+    }
+
     /// Says that a menu is gone to those who want to know.
     fn closed(&mut self, menu: Menu) {
+        self.folded();
         match menu {
             Menu::System => self.cmds.send(Cmd::QuickClosed),
             Menu::Clipboard => self.cmds.send(Cmd::Clip(Request::Leave)),
@@ -1711,3 +1727,50 @@ fn calendar(m: &MenuState) -> El {
 #[cfg(test)]
 #[path = "top_row_tests.rs"]
 mod top_row_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_menu_of_quick_settings_says_when_it_opens_and_closes() {
+        let (send, sent) = async_channel::unbounded();
+        let mut panel = Panel::new(Cmds(send, async_channel::unbounded().0));
+        let wifi = |open| Cmd::Ask(Ask::WifiMenu(open));
+        let quick = |key, opening, closing| Quick {
+            key,
+            title: "",
+            subtitle: None,
+            icon: String::new(),
+            on: true,
+            cmd: Cmd::QuickOpened,
+            menu: Some(QuickMenu {
+                opening,
+                closing,
+                ..QuickMenu::default()
+            }),
+        };
+        panel.session = Arc::new(Session {
+            quick: vec![
+                quick("wifi", Some(wifi(true)), Some(wifi(false))),
+                quick("bluetooth", None, None),
+            ],
+            ..Session::default()
+        });
+        let view: fn(&Panel, &mut Cx<Panel>) -> El = |_, _| el();
+        let mut panel = Runtime::new(panel, view, (100.0, 100.0), Env::new(true, 1.0));
+        let mut after = |act: fn(&mut Panel, &mut Tx)| {
+            panel.update(act);
+            std::iter::from_fn(|| sent.try_recv().ok()).collect::<Vec<_>>()
+        };
+        assert_eq!(after(|p, tx| p.unfold("wifi", tx)), [wifi(true)]);
+        assert_eq!(after(|p, tx| p.unfold("wifi", tx)), [wifi(false)]);
+        assert_eq!(after(|p, tx| p.unfold("wifi", tx)), [wifi(true)]);
+        assert_eq!(after(|p, tx| p.unfold("bluetooth", tx)), [wifi(false)]);
+        assert_eq!(after(|p, tx| p.unfold("wifi", tx)), [wifi(true)]);
+        // The whole of quick settings goes.
+        let gone = [wifi(false), Cmd::QuickClosed];
+        assert_eq!(after(|p, _| p.closed(Menu::System)), gone);
+        assert_eq!(after(|p, _| p.closed(Menu::System)), [Cmd::QuickClosed]);
+    }
+}

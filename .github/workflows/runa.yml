@@ -64,7 +64,7 @@ jobs:
             runa/.deps
             runa/target
             ~/.cargo/git
-          key: runa-rune-${{ steps.cache-platform.outputs.distro }}-${{ hashFiles('runa/Cargo.toml', 'runa/Cargo.lock', 'runa/rust-toolchain.toml', 'runa/patches/*') }}
+          key: runa-rune-${{ steps.cache-platform.outputs.distro }}-${{ hashFiles('runa/Cargo.toml', 'runa/Cargo.lock', 'runa/rust-toolchain.toml') }}
           restore-keys: runa-rune-${{ steps.cache-platform.outputs.distro }}-
       # The last three lines are what runa/parity runs: its sessions, the apps in the dash and the
       # search with the settings' schemas (org.gnome.shell is in gnome-shell-common), and Mesa's

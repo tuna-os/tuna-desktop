@@ -1214,6 +1214,8 @@
 #   G-SCROLL-FLOAT   Super+Ctrl+V and the window menu move a window between
 #                    the strip and the floating layer above it, as does a
 #                    right click during a Super+drag (#1668)
+#   G-SCROLL-FLOAT-HIDE keys bound live hide the floating windows, which
+#                    take no focus then, and bring them back (#2012)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
 #                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
 #                    column, Super+Ctrl+C centers the whole columns,

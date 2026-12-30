@@ -29,8 +29,10 @@ also opens Tuna Desktop in a window inside GNOME. Upstreaming a `marlin:tuna`
 flavor to `tuna-os/tunaOS` (#69) follows once hardware runs in the VM
 lane (#68) are green.
 
-The Arch package, `.deb`, and RPM ship `tuna-shell-gtk` (ADR 0006) as the
-sole desktop shell; the legacy `tuna-shell-host` painter has been retired.
+The Arch package, `.deb`, and RPM ship Runa (`runa-tuna`, ADR 0027) as the
+desktop shell, with `tuna-settings`, and the deprecated `tuna-shell-gtk`, which
+starts on a computer without a Vulkan driver. Their builds run `runa/setup`,
+which fetches Rune over the network. The legacy `tuna-shell-host` painter has been retired.
 The `.deb` targets Ubuntu 26.04; Debian 13 requires a separate packaged
 backport and installed-session qualification (see `docs/install.md`).
 

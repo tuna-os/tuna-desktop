@@ -16,6 +16,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys. The pointer chooses nothing, in the GTK shell neither | |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; on one monitor where the compositor says so; numbers on the monitors for Settings | |
 | Window menu | All of its rows | |
+| Wallpaper menu | GNOME's Change Background…, Display Settings and Settings, for a right click or a long press | |
+| Resize popup | Columns by rows in the middle of a window with a grid, such as an X11 terminal's | |
 | [Scrolling layout](#scrolling-layout) | The workspace's name and colour, and the position on the strip, in the top bar; the map while Super is held | |
 | [Tours](#tours) | Of the desktop, the scrolling layout and Mosaic, with windows to practise on | |
 | Dialogs | Log out, restart and power off with [what they tell](#leaving) and Boot Options, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with the tour, online accounts and an AI agent | |
@@ -79,6 +81,11 @@ that hangs delays nothing but itself, and limits the number of icons and rows, t
 and the size of pictures, which it decodes there too.
 
 ## Screenshots
+
+An app that asks for a picture through GNOME's portal gets the tool, without the switch for videos,
+and the file of what the user takes. One that asks for a colour gets an eyedropper on the same
+surfaces (`runa/src/color_picker.rs`). Both get nothing when the user closes them or the screen
+locks. `runa/requests` checks this with the installed portal.
 
 The compositor takes all pictures. The tool uses its `ScreenshotOutputs` and `ScreenshotWindows`,
 which answer the supervised shell only and not while the screen is locked; Runa takes their files
