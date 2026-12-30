@@ -96,9 +96,19 @@
 //!   pipe still holds; the last frame may be cut short. A reader that does not
 //!   read holds up the host's frames and nothing else. Once the read end is
 //!   closed, the frames are discarded.
+//! - `OpenInput() -> h`: the write end of a new pipe for the helper's input,
+//!   once for each grant of control (ADR 0030, step 4b-i). The app writes
+//!   each [`InputMessage`] as the input stream carries it: a two-byte
+//!   big-endian length of at most [`MAX_INPUT_LEN`](crate::MAX_INPUT_LEN),
+//!   then its bytes. It fails with `…Error.Failed` while control is not on, a
+//!   second time in a grant and if no pipe can be made. The read end is closed
+//!   when control or the session ends, and what was not yet read is discarded.
+//!   An unknown, malformed or over-long message closes it and stops control,
+//!   and the view goes on. The host's limits are the host's to apply.
 //!
 //! `StopBrowsing`, `ListHosts`, `OpenFrames` and `Pair` fail with `…Error.AccessDenied` for
-//! any other connection. Browsing, pairing and the session also end when their
+//! any other connection than the one that browses, and `OpenInput` for any
+//! other than the one whose pairing it is. Browsing, pairing and the session also end when their
 //! caller leaves the bus or the service stops.
 //!
 //! The helper's session belongs to its search: the pairing's slot holds the
@@ -144,11 +154,11 @@ use iroh::Endpoint;
 use n0_future::StreamExt;
 use p2panda_core::{Signature, VerifyingKey};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::pipe;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep_until, timeout, Instant as Deadline};
 use tuna_assist::{EndReason, Invitation, InvitationCode, SigningRequest};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
@@ -163,7 +173,7 @@ use crate::encoder::{EncodeError, Encoder};
 use crate::frames::{FrameReceiver, FrameSender};
 use crate::helper::pair_session_until;
 use crate::host::{HostError, PairingHost};
-use crate::input::InputSink;
+use crate::input::{InputMessage, InputSender, InputSink, MAX_INPUT_LEN};
 use crate::interfaces::lan_subnets;
 use crate::mdns::LanBrowser;
 use crate::portal::{self, Grant};
@@ -589,6 +599,7 @@ enum HelperControlPhase {
 enum HelperControlCmd {
     Request(oneshot::Sender<bool>),
     Stop(oneshot::Sender<bool>),
+    OpenInput(oneshot::Sender<Result<zbus::OwnedFd, Error>>),
 }
 
 struct HelperControlInner {
@@ -660,6 +671,18 @@ impl HelperControl {
         Some(rx)
     }
 
+    fn open_input(&self) -> Result<oneshot::Receiver<Result<zbus::OwnedFd, Error>>, Error> {
+        let (tx, rx) = oneshot::channel();
+        if self.cmds.send(HelperControlCmd::OpenInput(tx)).is_err() {
+            return Err(Error::Failed("there is no session".into()));
+        }
+        Ok(rx)
+    }
+
+    fn is_on(&self) -> bool {
+        self.lock().phase == HelperControlPhase::On
+    }
+
     fn set_phase(&self, phase: HelperControlPhase) {
         let mut inner = self.lock();
         if !inner.ended {
@@ -679,18 +702,50 @@ struct HelperControlSession<'a> {
     owner: &'a OwnedUniqueName,
     state: Arc<HelperControl>,
     cmds: mpsc::UnboundedReceiver<HelperControlCmd>,
+    /// Carries this grant's input, from `OpenInput` until control ends, also
+    /// once it has returned. Dropping it aborts the task.
+    input: &'a mut Option<JoinSet<()>>,
+}
+
+/// Closes this grant's pipe and drops its sender.
+async fn close_input(input: &mut Option<JoinSet<()>>) {
+    if let Some(mut input) = input.take() {
+        input.shutdown().await;
+    }
 }
 
 impl HelperControlSession<'_> {
-    fn on_cmd(&mut self, cmd: HelperControlCmd, session: &Session) {
+    /// Makes the pipe of this grant's input, and returns its write end.
+    fn open_input(&mut self, session: &Session) -> Result<zbus::OwnedFd, Error> {
+        if !self.state.is_on() {
+            return Err(Error::Failed("control is not on".into()));
+        }
+        if self.input.is_some() {
+            return Err(Error::Failed("the input is already open".into()));
+        }
+        let failed = |error| Error::Failed(format!("no pipe: {error}"));
+        let (write, read) = pipe::pipe().map_err(failed)?;
+        let write = write.into_blocking_fd().map_err(failed)?;
+        let state = Arc::clone(&self.state);
+        let mut input = JoinSet::new();
+        input.spawn(carry_input(read, session.input_opening(), state));
+        *self.input = Some(input);
+        Ok(write.into())
+    }
+
+    async fn on_cmd(&mut self, cmd: HelperControlCmd, session: &Session) {
         match cmd {
             HelperControlCmd::Request(ack) => {
                 let ok = session.send(Notice::ControlRequest);
                 let _ = ack.send(ok);
             }
             HelperControlCmd::Stop(ack) => {
+                close_input(self.input).await;
                 let ok = session.send(Notice::ControlStop);
                 let _ = ack.send(ok);
+            }
+            HelperControlCmd::OpenInput(reply) => {
+                let _ = reply.send(self.open_input(session));
             }
         }
     }
@@ -702,6 +757,9 @@ impl HelperControlSession<'_> {
             SessionEvent::ControlEnded => (HelperControlPhase::Off, "ended"),
             _ => return,
         };
+        // A new grant has no pipe yet, and any other answer ends the old one,
+        // before the caller hears of it.
+        close_input(self.input).await;
         self.state.set_phase(phase);
         tell_control(self.connection, self.owner, "helper", name).await;
     }
@@ -907,7 +965,7 @@ async fn keep(
             }
             cmd = helper_cmd => {
                 if let Some(ControlSide::Helper(helper)) = control.as_mut() {
-                    helper.on_cmd(cmd, session);
+                    helper.on_cmd(cmd, session).await;
                 }
             }
             event = session.event() => match event {
@@ -1506,6 +1564,25 @@ impl Assist1 {
         run.await.unwrap_or_else(|_| Err(not_paired()))
     }
 
+    async fn open_input(&self, #[zbus(header)] header: Header<'_>) -> Result<zbus::OwnedFd, Error> {
+        let owner = caller(&header)?;
+        let reply = {
+            let slots = self.shared.slots.lock().await;
+            let helped = slots.pairing.as_ref().filter(|p| p.owner == owner);
+            let browsing = slots.browsing.as_ref().filter(|b| b.owner == owner);
+            if helped.is_none() && browsing.is_none() {
+                return Err(Error::AccessDenied("you have no session".into()));
+            }
+            let Some(pairing) = helped.filter(|p| p.live()) else {
+                return Err(Error::Failed("there is no session".into()));
+            };
+            pairing.control.open_input()?
+        };
+        reply
+            .await
+            .unwrap_or_else(|_| Err(Error::Failed("there is no session".into())))
+    }
+
     #[zbus(signal)]
     async fn hosts_changed(emitter: &SignalEmitter<'_>, hosts: &[Listed]) -> zbus::Result<()>;
 
@@ -1996,12 +2073,14 @@ async fn one_run(
         drop(lookup_said);
         let _ = reply.send(Ok((peer.clone(), user_id)));
     };
+    let mut input = None;
     let kept = async {
         let mut helper_control = HelperControlSession {
             connection: &shared.connection,
             owner: &owner,
             state: Arc::clone(&control),
             cmds: control_cmds,
+            input: &mut input,
         };
         // Beside `keep`, so that a blocked write holds up nothing else, and
         // dropped with it, which closes the pipe however the session ended.
@@ -2015,6 +2094,8 @@ async fn one_run(
             ) => why,
             never = forward(frames, pipe) => match never {},
         };
+        // Before the end is told.
+        close_input(&mut input).await;
         drop(over);
         why
     };
@@ -2045,6 +2126,61 @@ async fn write_frame(pipe: &mut pipe::Sender, frame: &[u8]) -> std::io::Result<(
     // The session gives out no frame whose length does not fit.
     pipe.write_all(&(frame.len() as u32).to_be_bytes()).await?;
     pipe.write_all(frame).await
+}
+
+/// Why the app's input is read no further.
+enum Carried {
+    /// The app closed its end, or the input stream is over.
+    Over,
+    /// The app wrote what is not an input message.
+    Malformed,
+}
+
+/// Passes each message the app writes to `pipe` to the host, on an input
+/// stream that `opening` opens for the first one: a stream that is opened and
+/// never used could reach the host after control, which ends the session. One
+/// message is read at a time, so a stalled stream holds up the app's writes
+/// and nothing else. A malformed message closes the pipe and stops control.
+async fn carry_input(
+    mut pipe: pipe::Receiver,
+    opening: impl Future<Output = Option<InputSender>>,
+    control: Arc<HelperControl>,
+) {
+    let mut opening = Some(opening);
+    let mut sender = None;
+    let carried = loop {
+        let message = match app_message(&mut pipe).await {
+            Ok(message) => message,
+            Err(carried) => break carried,
+        };
+        if let Some(opening) = opening.take() {
+            sender = opening.await;
+        }
+        let Some(sender) = sender.as_mut() else {
+            break Carried::Over;
+        };
+        if sender.send(message).await.is_err() {
+            break Carried::Over;
+        }
+    };
+    drop(pipe);
+    if let Carried::Malformed = carried {
+        // The session task stops it; nothing here waits for that.
+        drop(control.begin_stop());
+    }
+}
+
+/// One message from the app. An over-long one is refused from its length.
+async fn app_message(pipe: &mut pipe::Receiver) -> Result<InputMessage, Carried> {
+    let length = usize::from(pipe.read_u16().await.map_err(|_| Carried::Over)?);
+    if length > MAX_INPUT_LEN {
+        return Err(Carried::Malformed);
+    }
+    let mut bytes = [0; MAX_INPUT_LEN];
+    pipe.read_exact(&mut bytes[..length])
+        .await
+        .map_err(|_| Carried::Over)?;
+    InputMessage::decode(&bytes[..length]).ok_or(Carried::Malformed)
 }
 
 /// The run itself. Returns the session and the host's identity key.

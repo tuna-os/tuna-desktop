@@ -24,7 +24,7 @@
 //! "Threats").
 
 use std::collections::VecDeque;
-use std::future::pending;
+use std::future::{pending, Future};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -350,11 +350,24 @@ impl Session {
     /// the host's side, while control is off or if the stream cannot be
     /// opened. Open it once for each grant.
     pub async fn open_input(&self) -> Option<InputSender> {
-        if self.role != Role::Helper || !self.control.is_on() {
-            return None;
+        self.input_opening().await
+    }
+
+    /// [`open_input`](Self::open_input), borrowing nothing, so that a task of
+    /// its own can wait for it. Control is looked at when it is first polled.
+    pub(crate) fn input_opening(
+        &self,
+    ) -> impl Future<Output = Option<InputSender>> + Send + 'static {
+        let helper = self.role == Role::Helper;
+        let control = Arc::clone(&self.control);
+        let connection = self.connection.clone();
+        async move {
+            if !helper || !control.is_on() {
+                return None;
+            }
+            let send = connection.open_uni().await.ok()?;
+            Some(InputSender::new(send))
         }
-        let send = self.connection.open_uni().await.ok()?;
-        Some(InputSender::new(send))
     }
 
     /// When it started: at the claim, or at the helper's receipt of it.

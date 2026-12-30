@@ -2770,6 +2770,27 @@ jobs:
             cat "$RUNNER_TEMP/assist/control-service.log"
             exit 1
           fi
+      # The helper's input handoff (#1825, ADR 0030 step 4b-i): OpenInput,
+      # between two services, with a stand-in EIS server on the host.
+      - name: Verify the attended-help helper input handoff
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            service::tests::input::only_the_helper_with_control_on_may_open_input_and_once_for_each_grant \
+            service::tests::input::input_written_in_pieces_reaches_eis_and_a_second_grant_has_its_own_pipe \
+            service::tests::input::every_end_of_control_closes_the_pipe_and_keeps_the_view \
+            service::tests::input::every_end_of_the_session_closes_the_pipe \
+            service::tests::input::a_malformed_or_over_long_message_closes_the_pipe_and_stops_control > "$RUNNER_TEMP/assist/control-helper-input.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/assist/control-helper-input.log"; then
+            cat "$RUNNER_TEMP/assist/control-helper-input.log"
+            printf '%s\n' 'G-ASSIST-CONTROL-HELPER-INPUT pass On a private bus with two services over loopback, a stand-in portal and EIS server on the host, OpenInput on org.tunaos.Assist1 is refused to the host side, to another connection, before the grant, a second time in a grant and after control is stopped; key, button, motion and scroll written to its pipe, byte by byte, reach the stand-in EIS server; the pipe closes on StopControl from either side, on a RemoteDesktop Session.Closed, on End from either side, on StopBrowsing, when its caller leaves the bus and when the service stops, also with half a message unread; after an end of control the frames go on and a new grant gives a new pipe; an over-long, unknown or malformed message closes the pipe, forwards nothing behind it and ends control, not the view. No app writes to the pipe' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/control-helper-input.log"
+            exit 1
+          fi
       # The encoder of those frames (#1825, ADR 0028 step 4b-i), on test
       # pictures over loopback: no screen is read.
       - name: Verify the attended-help video encoder
