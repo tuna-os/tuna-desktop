@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""A stand-in for `hex`, for the dictation proofs: no microphone, no model.
+
+Copy it as `hex` into a directory on PATH. Beside itself it logs each command
+but `status` to `calls`; `stop --print` answers once `hold` is gone, and the
+speech model counts as missing while `no-model` is there.
+"""
+
+import json
+import os
+import sys
+import time
+
+here = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+
+
+def there(name):
+    return os.path.exists(os.path.join(here, name))
+
+
+if args[:1] == ["status"]:
+    print(json.dumps({"listener": {"running": True},
+                      "model": {"installed": not there("no-model")}}))
+    sys.exit(0)
+with open(os.path.join(here, "calls"), "a") as log:
+    print(*args, file=log)
+if args == ["model", "install"]:
+    time.sleep(1)
+    os.remove(os.path.join(here, "no-model"))
+elif args == ["dictation", "stop", "--print"]:
+    while there("hold"):
+        time.sleep(0.05)
+    print("hello from tuna")

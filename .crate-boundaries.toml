@@ -301,9 +301,9 @@ crates = ["tuna-dictation"]
 forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11", "@processes"]
 allow = ["tuna-ibus"]
 reason = """The dictation engine (#1915) is an IBus engine process ibus-daemon starts: it speaks
-IBus's D-Bus through GIO (and the shared IBus wire values in tuna-ibus), records through a
-pw-record child rather than linking PipeWire, and sends audio over HTTP. It links no display
-server, toolkit, shell, control protocol or other workspace crate."""
+IBus's D-Bus through GIO (and the shared IBus wire values in tuna-ibus) and drives Hex, which
+records and recognises, through its command line. It links no display server, toolkit, shell,
+control protocol or other workspace crate."""
 
 [[rule]]
 name = "agent-registry"

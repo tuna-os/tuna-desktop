@@ -1,16 +1,13 @@
-"""tuna-dictation-proof's driver: a private ibus-daemon, a stub
-transcription server and a libibus input context (#1915).
+"""tuna-dictation-proof's driver: a private ibus-daemon, a stand-in Hex and a
+libibus input context (#1915).
 
 Run by scripts/tuna-dictation-proof inside dbus-run-session with a private
 environment; writes ARTIFACT_DIR/assertions.txt (`GATE pass|fail text`).
 """
 
-import http.server
-import json
 import os
 import subprocess
 import sys
-import threading
 import time
 
 import gi
@@ -25,12 +22,11 @@ for _t in (IBus.Text, IBus.AttrList, IBus.Attribute, IBus.Property, IBus.PropLis
 
 ART = sys.argv[1]
 ASSERTIONS = os.path.join(ART, "assertions.txt")
-RECORDER_LOG = os.environ["TUNA_DICTATION_PROOF_LOG"]
+HEX = os.environ["TUNA_DICTATION_PROOF_HEX"]
 KEYFILE = os.path.join(os.environ["XDG_CONFIG_HOME"], "glib-2.0", "settings", "keyfile")
 F9 = 0xFFC6
 RELEASE = 1 << 30
 
-requests = []
 failures = 0
 
 
@@ -43,26 +39,10 @@ def gate(name, ok, text):
     print(f"{name}: {'pass' if ok else 'FAIL'} {text}", flush=True)
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers["Content-Length"]))
-        requests.append((self.path, self.headers.get("Content-Type", ""), body))
-        answer = json.dumps({"text": " hello from tuna "}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(answer)))
-        self.end_headers()
-        self.wfile.write(answer)
-
-    def log_message(self, *args):
-        pass
-
-
-def settings(endpoint, enabled=False):
+def settings(enabled=False):
     os.makedirs(os.path.dirname(KEYFILE), exist_ok=True)
     with open(KEYFILE, "w") as f:
-        f.write(f"[org/tuna/dictation]\nendpoint='{endpoint}'\nmodel='proof-model'\n"
-                f"enabled={'true' if enabled else 'false'}\n")
+        f.write(f"[org/tuna/dictation]\nenabled={'true' if enabled else 'false'}\n")
     # GLib's keyfile backend watches the file; give it a moment.
     time.sleep(0.5)
 
@@ -83,16 +63,23 @@ def pump(seconds, until=lambda: False):
     return until()
 
 
-def recorder_lines():
-    with open(RECORDER_LOG) as f:
-        return f.read().splitlines()
+def calls(command=None):
+    """What Hex was asked, or how many times it was asked `command`."""
+    try:
+        with open(os.path.join(HEX, "calls")) as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    return lines if command is None else lines.count(command)
+
+
+START = "dictation start"
+STOP = "dictation stop --print"
+CANCEL = "dictation cancel"
 
 
 def main():
-    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    endpoint = f"http://127.0.0.1:{server.server_port}/v1"
-    settings(endpoint)
+    settings()
 
     address = f"unix:path={os.environ['XDG_RUNTIME_DIR']}/ibus-proof"
     os.environ["IBUS_ADDRESS"] = address
@@ -152,29 +139,18 @@ def main():
         events.clear()
         took = key(F9) and key(F9, RELEASE)
         listening = pump(5, lambda: preedit_seen("Listening…"))
-        recording = pump(5, lambda: any(l.startswith("record ") for l in recorder_lines()))
+        recording = pump(5, lambda: calls(START) == 1)
         pump(0.5)
         key(F9)
         key(F9, RELEASE)
         transcribing = pump(5, lambda: preedit_seen("Transcribing…"))
         committed = pump(20, lambda: ("commit", "hello from tuna") in events)
         all_events += events
-        args_ok = any(l == "record --format s16 --rate 16000 --channels 1 "
-                      + l.split()[-1] for l in recorder_lines()) and \
-            recorder_lines()[-1] == "stopped"
-        req_ok = False
-        if requests:
-            path, ctype, body = requests[-1]
-            req_ok = (path == "/v1/audio/transcriptions"
-                      and ctype.startswith("multipart/form-data; boundary=")
-                      and b'name="model"\r\n\r\nproof-model\r\n' in body
-                      and b'name="response_format"\r\n\r\njson\r\n' in body
-                      and b'filename="audio.wav"' in body and b"RIFF" in body)
+        asked = calls() == [START, STOP]
         gate("G-DICTATION-COMMIT",
-             took and listening and recording and transcribing and committed and args_ok
-             and req_ok and len(requests) == 1,
-             f"F9 took={took} listening={listening} recorder={recording} args={args_ok} "
-             f"transcribing={transcribing} request={req_ok} committed={committed}")
+             took and listening and recording and transcribing and committed and asked,
+             f"F9 took={took} listening={listening} hex records={recording} "
+             f"transcribing={transcribing} committed={committed} calls={calls()}")
 
         registered = any(e[0] == "props" and e[1] == ["InputMode", "dictation.toggle",
                                                        "dictation.cancel"] for e in all_events)
@@ -186,42 +162,40 @@ def main():
 
         # G-DICTATION-CANCEL
         events.clear()
-        before = len(requests)
-        starts = sum(1 for l in recorder_lines() if l.startswith("record "))
+        starts, stops, cancels = calls(START), calls(STOP), calls(CANCEL)
         key(F9)
         key(F9, RELEASE)
-        started = pump(5, lambda: sum(1 for l in recorder_lines()
-                                      if l.startswith("record ")) > starts)
+        started = pump(5, lambda: calls(START) > starts)
         ctx.focus_out()
         hidden = pump(5, lambda: any(e[0] == "preedit" and not e[2] for e in events))
-        pump(2)
+        cancelled = pump(5, lambda: calls(CANCEL) > cancels)
+        pump(1)
         ctx.focus_in()
         pump(1)
         gate("G-DICTATION-CANCEL",
-             started and hidden and len(requests) == before
+             started and hidden and cancelled and calls(STOP) == stops
              and not any(e[0] == "commit" for e in events),
-             f"focus-out while listening: recorder started={started}, preedit hidden={hidden}, "
-             f"requests sent={len(requests) - before}, nothing committed")
+             f"focus-out while listening: started={started}, preedit hidden={hidden}, "
+             f"cancelled={cancelled}, nothing committed")
 
-        # G-DICTATION-REMOTE
-        settings("http://192.0.2.10:8000/v1")
+        # G-DICTATION-SETUP
+        open(os.path.join(HEX, "no-model"), "w").close()
         events.clear()
-        before = len(requests)
-        starts = sum(1 for l in recorder_lines() if l.startswith("record "))
+        starts, installs = calls(START), calls("model install")
         key(F9)
         key(F9, RELEASE)
-        refused = pump(5, lambda: any(e[0] == "aux" and e[2] and "off this computer" in e[1]
-                                      for e in events))
-        pump(1)
-        no_record = sum(1 for l in recorder_lines() if l.startswith("record ")) == starts
-        gate("G-DICTATION-REMOTE",
-             refused and no_record and len(requests) == before
+        told = pump(5, lambda: any(e[0] == "aux" and e[2] and "speech model" in e[1]
+                                   for e in events))
+        downloaded = pump(10, lambda: calls("model install") > installs
+                          and not os.path.exists(os.path.join(HEX, "no-model")))
+        gate("G-DICTATION-SETUP",
+             told and downloaded and calls(START) == starts
              and not any(e[0] == "commit" for e in events),
-             f"a 192.0.2.10 endpoint with allow-remote off: refused={refused}, "
-             f"recorder not started={no_record}, no request, nothing committed")
+             f"no speech model: told={told}, downloaded={downloaded}, "
+             f"nothing recorded={calls(START) == starts}")
 
         # G-DICTATION-GLOBAL: the dictation key from another input source.
-        settings(endpoint)
+        settings()
         other = "xkb:us::eng"
         bus.set_global_engine(other)
         pump(15, lambda: ctx.get_engine() is not None and ctx.get_engine().get_name() == other)
@@ -236,14 +210,14 @@ def main():
             return engine_now.get_name() if engine_now else None
 
         events.clear()
-        starts = sum(1 for l in recorder_lines() if l.startswith("record "))
+        starts = calls(START)
         off_ok = global_key()
         pump(1.5)
         off_quiet = (off_ok and current_engine() == other and not preedit_seen("Listening…")
-                     and sum(1 for l in recorder_lines() if l.startswith("record ")) == starts)
+                     and calls(START) == starts)
 
-        settings(endpoint, enabled=True)
-        before = len(requests)
+        settings(enabled=True)
+        before = calls(STOP)
         first = global_key()
         listening = pump(10, lambda: preedit_seen("Listening…"))
         in_dictation = current_engine() == "tuna-dictation"
@@ -258,24 +232,21 @@ def main():
         global_key()
         pump(5, lambda: current_engine() == other)
         untouched = (current_engine() == other and not preedit_seen("Listening…")
-                     and len(requests) == before + 1)
+                     and calls(STOP) == before + 1)
         ctx.focus_in()
         pump(1)
         gate("G-DICTATION-GLOBAL",
              off_quiet and first and second and listening and in_dictation and committed
-             and restored and untouched and len(requests) == before + 1,
+             and restored and untouched,
              f"from {other}: off does nothing={off_quiet}; on: listening={listening} "
              f"engine={in_dictation} committed={committed} source restored={restored}; "
              f"no focused field changes nothing={untouched}")
     finally:
-        with open(os.path.join(ART, "events.json"), "w") as f:
-            json.dump({"requests": len(requests)}, f)
         daemon.terminate()
         try:
             daemon.wait(10)
         except subprocess.TimeoutExpired:
             daemon.kill()
-        server.shutdown()
 
 
 if __name__ == "__main__":

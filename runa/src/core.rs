@@ -549,6 +549,7 @@ fn run(
     }
 
     watch_settings(&core);
+    watch_dictation();
     watch_notices(&core);
     let shell = core.borrow().shell.clone();
     core.borrow_mut().dock = Dock::new(shell, dock_changed(&core));
@@ -2178,6 +2179,21 @@ fn watch_settings(core: &Shared) {
             glib::idle_add_local_once(move || refresh(&core));
         });
     }
+}
+
+/// Hex and its speech model are got ready as soon as dictation is on, so the
+/// first key press records.
+fn watch_dictation() {
+    let Some(settings) = tuna_ibus::dictation::settings() else {
+        return;
+    };
+    tuna_ibus::dictation::prepare();
+    settings.connect_changed(Some(tuna_ibus::dictation::ENABLED_KEY), |_, _| {
+        tuna_ibus::dictation::prepare();
+    });
+    // The signal comes only while the object lives, and only for a key read.
+    let _ = settings.boolean(tuna_ibus::dictation::ENABLED_KEY);
+    std::mem::forget(settings);
 }
 
 /// Reads the messages again when the settings for all notifications change.
