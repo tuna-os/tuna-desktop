@@ -10,6 +10,10 @@
 
 - proof:G-TUNA-TOUR
 - runa:the_whole_tour_goes_through_every_part_and_back_to_the_layout
+- runa:a_finished_tour_says_so_and_which_layout_is_on
+- runa:only_the_last_part_of_the_whole_tour_completes_it
+- runa:an_unfinished_tour_says_nothing_of_completing
+- runa:the_last_step_leaves_a_card_that_says_so_until_done
 - runa:the_last_step_goes_on_once_whichever_reports_it_first
 - runa:the_whole_tour_offers_each_part_before_it_starts
 - runa:a_part_can_be_skipped_and_the_whole_tour_ended
@@ -155,4 +159,5 @@ Where scroll mode takes a GNOME chord for itself (Super+Shift+Page Up and Down m
 The same card offers each layout's tour once, on the first switch to that layout; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, sees the note follow the workspaces, presses Skip and sees no second offer.
 G-MOSAIC-TOUR-OFFER does the same for Mosaic, without the workspace check. It then takes the tour from the card, with Mosaic already on, opens a window with Super+Return and sees Skip give the key back. Last, it starts the Mosaic tour from the shortcuts overlay by keyboard and leaves it with Skip.
 The offer card does not take the keyboard as it appears, by decision, so that it never interrupts typing: the Window Layout menu and the shortcuts overlay are the keyboard routes to each tour, and no keyboard access to the offer's buttons is added.
+In Runa, a tour's last step leaves a card that says the tour is complete and which layout is on, and that the previous one was restored when the tour had turned its layout on; *Done* closes it. `runa/tours` checks it after the whole tour's last step.
 Runa Tuna has the same tours, offers and practice windows; `runa/tours` takes every step of the whole tour in a session, taking each offered layout before its steps, and `runa/scrolling` answers Scrolling's offer.

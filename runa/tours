@@ -158,7 +158,9 @@ for way in Left Right Up Down; do
 done
 step 'step 5 of 5'
 agent key super+shift+t >/dev/null
-check "the tour ends with its last step" has "not layer('$tour')"
+check "the last step says the tour is complete" shows 'Tour complete. Your previous layout was restored: Windowed is on.'
+agent click 'button:Done' >/dev/null
+check "Done closes the card" has "not layer('$tour')"
 check "the practice windows go" has "len(s['windows']) == 1"
 check "the user's window is where it was, and focused" as_before
 check "and so is the layout" is_set $wm layout-mode "'windowed'"
