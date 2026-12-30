@@ -4837,7 +4837,6 @@ impl WindowManager {
     fn finish_map(&mut self, state: &mut State, id: u64) {
         self.sync_scratch_overlay(state, id);
         let order = self.place_remembered(state, id);
-        let launcher = self.is_launcher(id);
         // A window sent to its named workspace is a new column at the end
         // there, whatever has focus here.
         let sent = self.open_on_named_workspace(id);
