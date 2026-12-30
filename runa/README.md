@@ -64,6 +64,7 @@ runa/accessible target/debug runa/target/debug/runa-tuna  # by accessible ID and
 runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50; CI runs it
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/controls target/debug runa/target/debug/runa-tuna    # quick settings, with stand-ins for their services
+runa/windows target/debug runa/target/debug/runa-tuna     # the menu of a window, Alt+Tab's pictures, and one that hangs
 runa/defaults target/debug runa/target/debug/runa-tuna    # with what Ohio switches on for everybody
 runa/wallpaper target/debug runa/target/debug/runa-tuna  # the wallpaper's menu, blur of the bar and the dash
 runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do

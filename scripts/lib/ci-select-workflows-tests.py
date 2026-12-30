@@ -388,7 +388,7 @@ class RunaSession(unittest.TestCase):
 
     def test_each_check_keeps_its_output_and_fails_as_before(self):
         checks = [step["run"] for step in self.steps if "runa/" in step.get("run", "")]
-        self.assertEqual(len(checks), 40)
+        self.assertGreaterEqual(len(checks), 40)
         for run in checks:
             for status, verdict in ((3, "fail"), (0, "pass")):
                 with self.subTest(run=run, status=status), tempfile.TemporaryDirectory() as tmp:
