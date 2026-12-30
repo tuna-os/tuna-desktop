@@ -16,6 +16,10 @@ pub struct Utterance {
 
 pub trait Speaker {
     fn voices(&self) -> Vec<Voice>;
+    /// False when there is nothing to speak with.
+    fn can_speak(&self) -> bool {
+        true
+    }
     fn speak(&self, utterance: &Utterance);
     fn pause(&self);
     fn resume(&self);
