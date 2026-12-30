@@ -2292,6 +2292,23 @@ the evidence.
   same run also reported `.nomedia` missing: that was the gate looking as root,
   which cannot look into the user's mount, and it now looks as the user.
 
+  Main runs 52735604201 and 52769660712 still failed with one `GET` for
+  `picture.png` while Files only listed, navigated and searched. The second
+  already refused `localsearch-3` and `tracker-miner-fs-3`. In its record the
+  only waiter on the mount that is not a FUSE server reading its own requests
+  is a thread of Nautilus, and no session process that may not be inspected
+  other than `systemd`, `(sd-pam)` and `fusermount3` is listed. The record does
+  not show what in Nautilus opened the file or how, and a person's copy or open
+  comes from programs like it, so the guard still does not refuse it. The
+  service now logs one line for each download that an open or a change of size
+  starts or is refused: the calling thread and its name, its process, the names
+  of its program and its parent's, and the open flags, but no file name or path.
+  The gate records these lines (`downloads` in `clouddrive-mount.json`), so
+  that the next run on main names the caller.
+  The refusal of an open with `O_NOATIME` (above) was added for this `GET`.
+  Such an open is refused before the guard and is not logged. No full run on
+  main has yet shown the gate passing with it.
+
 ### Crate, runtime and packages
 
 - [`fuser`](https://github.com/cberner/fuser), MIT. Version 0.23.0 needs Rust

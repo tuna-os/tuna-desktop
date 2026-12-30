@@ -144,6 +144,8 @@
 - runa:the_icon_goes_with_a_preview_that_is_off_its_slot
 - runa:a_held_preview_keeps_the_surface_over_the_previews
 - proof:S-RUNA-MOTION
+- runa:the_dash_opens_and_closes_a_dragged_apps_room_as_in_the_gnome_51_capture
+- runa:a_dragged_apps_room_moves_at_once_and_grows_again_from_where_it_is
 
 **Evidence:**
 
@@ -383,6 +385,6 @@ Runa's dash motions are compared with GNOME 51.2's capture of them (`tests/gnome
 
 - `an_item_comes_into_the_dash_and_leaves_it_as_in_the_gnome_51_capture`: `dash-add` and `dash-remove`, opacity within one byte level, and the item's room (80 px times GNOME's scale) and drawn width (its 76 px times that scale) within 1 px. No difference was found. GNOME's captured rectangle is narrower than the drawn item, as GNOME lays the item out in the scaled room and then scales it; only the icon shows that, as above.
 - `a_name_fades_in_and_out_as_in_the_gnome_51_capture`: `label-show` and `label-hide`, the name's opacity within one byte level. No difference was found. The label's surface is not placed by this test.
-- `the_dash_opens_and_closes_a_dragged_apps_room_later_than_gnome`: the drag placeholder's room, against the scales of run 51915584814. **It differs, and is not fixed yet.** Runa has no motion of its own for it: Rune's layout motion moves the items beside it. Opening, it is at 28%, 62%, 74%, 82% and 92% of its width at 50, 100, 125, 150 and 200 ms, where GNOME is at 44%, 75%, 86%, 94% and 100%. Closing, 72%, 38%, 26%, 18% and 8% are left, where GNOME has 56%, 25%, 14%, 6% and 0%. It rests at an item's 80 px, where GNOME's placeholder is 64 px wide. The test holds the two ends and that Runa stays behind GNOME; the percentages are not pinned. The room has no content to scale or fade, so those were not compared. A fix in `runa/` would keep the room in the dash while it closes, with its own 200 ms ease-out-quad width.
+- `the_dash_opens_and_closes_a_dragged_apps_room_as_in_the_gnome_51_capture`: the drag placeholder's room, as the gap growth between its neighbours, within 1 px of 64 px times the scales of run 51915584814 at 50, 100, 125, 150 and 200 ms, opening and closing, and at rest. Runa gives the room its own 200 ms ease-out-quad width, as wide as an icon (64 px for 64 px icons), keeps it in the dash until it has shrunk, and moves its neighbours with no layout motion of their own. `a_dragged_apps_room_moves_at_once_and_grows_again_from_where_it_is` holds that a room moved to another slot is there at once, as in GNOME, and that a drag back to the same slot while it closes grows it from the width it has; that last case was not captured. The room has no content to scale or fade, so those were not compared.
 
 This capture does not hold the swipe's entry and dash. Runa's pixels and its panel are still not compared.

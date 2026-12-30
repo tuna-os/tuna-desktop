@@ -16,6 +16,11 @@
 //! more or longer text than [`LABEL`], [`TEXT`] and [`ROWS`] let fit end the call with an error,
 //! as does a label with nothing to see.
 //!
+//! The caller's `icon` is a themed icon's name, shown in its symbolic form: never a file or an
+//! address, and nothing for any other name. `modal` and `parent_window` change nothing: every
+//! question is the shell's own dialog, over the windows. An `icon` or a `modal` of the wrong type
+//! ends the call with an error.
+//!
 //! Allow and Deny count only once the question has been on the screen for [`ARM`], so that a click
 //! or an Enter that was meant for something else decides nothing; nor do the choices change before
 //! that. An app whose question was
@@ -84,6 +89,8 @@ pub struct Question {
     pub deny_label: Option<String>,
     pub grant_label: Option<String>,
     pub choices: Vec<Control>,
+    /// The themed, symbolic icon the caller names. The theme may not have it.
+    pub icon: Option<String>,
 }
 
 /// One of the caller's choices.
@@ -135,6 +142,17 @@ fn without_mnemonic(label: &str) -> String {
         }
     }
     plain
+}
+
+/// The longest name of an icon, as of a file.
+const ICON: usize = 255;
+
+/// The symbolic form of the themed icon `name`, or `None` for what is no name: a path, an address.
+fn symbolic_icon(name: &str) -> Option<String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+');
+    let is_name =
+        !name.is_empty() && name.len() <= ICON && !name.starts_with('.') && name.chars().all(plain);
+    is_name.then(|| format!("{}-symbolic", name.trim_end_matches("-symbolic")))
 }
 
 /// The `a(ssa(ss)s)` of the `choices` option.
@@ -190,6 +208,7 @@ impl Question {
             deny_label: None,
             grant_label: None,
             choices: Vec::new(),
+            icon: None,
         })
     }
 
@@ -212,6 +231,13 @@ impl Question {
         };
         self.deny_label = label("deny_label")?;
         self.grant_label = label("grant_label")?;
+        if let Some(icon) = options.lookup_value("icon", None) {
+            self.icon = symbolic_icon(&icon.get::<String>()?);
+        }
+        // The dialog is modal whatever this says, but it has to say it properly.
+        if let Some(modal) = options.lookup_value("modal", None) {
+            modal.get::<bool>()?;
+        }
         if let Some(offered) = options.lookup_value("choices", None) {
             self.choices = controls(offered.get()?)?;
         }
@@ -1320,6 +1346,37 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_is_a_themed_name_made_symbolic() {
+        assert_eq!(question(&params(&[])).unwrap().icon, None);
+        let icon = |name: &str| question(&params(&[("icon", value(name))])).unwrap().icon;
+        for name in ["camera-web", "camera-web-symbolic"] {
+            assert_eq!(icon(name).as_deref(), Some("camera-web-symbolic"));
+        }
+        // Whether a theme has it is for the card to find out.
+        assert_eq!(icon("no-such").as_deref(), Some("no-such-symbolic"));
+        for not_a_name in [
+            "",
+            "/usr/share/pixmaps/a.png",
+            "../a",
+            "a/b",
+            ".hidden",
+            "file:///tmp/a.svg",
+            "resource:a",
+            "two words",
+            &"a".repeat(256),
+        ] {
+            assert_eq!(icon(not_a_name), None, "{not_a_name:?}");
+        }
+    }
+
+    #[test]
+    fn a_question_may_ask_to_be_modal_or_not() {
+        for modal in [true, false] {
+            assert!(question(&params(&[("modal", value(modal))])).is_some());
+        }
+    }
+
+    #[test]
     fn a_choice_starts_at_its_default() {
         let rows = vec![
             row("on", "A box", &[], "true"),
@@ -1348,6 +1405,10 @@ mod tests {
         let options: Vec<&str> = options.iter().map(String::as_str).collect();
         for bad in [
             ("grant_label", value(1u32)),
+            ("icon", value(1u32)),
+            ("icon", value(vec!["a"])),
+            ("modal", value("true")),
+            ("modal", value(1u32)),
             ("deny_label", value(true)),
             ("grant_label", value("")),
             ("grant_label", value("_")),

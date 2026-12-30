@@ -104,6 +104,62 @@ impl Places {
     }
 }
 
+/// The room for an app that is dragged over the dash. It grows and shrinks, but one that moves to
+/// another place is there at once, as in GNOME.
+#[derive(Default)]
+pub struct Room {
+    /// The place that it was at last: it is seen there until it has shrunk.
+    last: Option<usize>,
+    /// It has just changed places.
+    jumped: Option<[usize; 2]>,
+    closing: Leaving,
+}
+
+impl Room {
+    /// It was at `old` and is at `new` now.
+    pub fn follow(&mut self, old: Option<usize>, new: Option<usize>, tx: &mut Tx) {
+        if old == new {
+            return;
+        }
+        self.jumped = old.zip(new).map(|(old, new)| [old, new]);
+        match (old, new) {
+            (_, Some(new)) => {
+                self.last = Some(new);
+                self.closing.stop();
+            }
+            (Some(_), None) if moves() => {
+                tx.animated();
+                self.closing.start(shell::time(shell::DASH_ITEM_MOVES), tx);
+            }
+            _ => self.last = None,
+        }
+    }
+
+    /// Where it is seen while it goes.
+    pub fn closing(&self) -> Option<usize> {
+        self.last.filter(|_| self.closing.under_way())
+    }
+
+    /// Whether its width at this place changes without a motion.
+    pub fn jumps(&self, at: usize) -> bool {
+        !moves() || self.jumped.is_some_and(|places| places.contains(&at))
+    }
+
+    /// True once, when it has gone.
+    pub fn done(&mut self, tx: &mut Tx) -> bool {
+        let done = self.closing.done(tx);
+        if done {
+            self.last = None;
+        }
+        done
+    }
+}
+
+fn moves() -> bool {
+    let look = shell::look();
+    !look.still && !look.fades_only
+}
+
 #[cfg(test)]
 mod tests {
     use rune::{Env, Runtime, el};

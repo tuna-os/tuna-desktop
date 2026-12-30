@@ -631,6 +631,9 @@ host's side of the app.
 - **What is shown.** While control is on, the line "You are controlling the other computer", how to
   leave the picture, and **Stop control**. The description of "Remote screen" says whether control
   is on.
+- **No button under Enter.** Once control has been on, no redraw of that session, or of the screen
+  that ends it, gives a button the focus or makes one the default; a picture that had the focus
+  keeps it while it is shown.
 - **What is sent** ([`input.rs`](../../crates/assist-app/src/input.rs)): the pointer's position as
   fractions of the drawn picture, not the bars beside it, at most about 60 times a second; the left,
   middle, right, back and forward buttons; whole scroll steps; and, while the picture has the focus,

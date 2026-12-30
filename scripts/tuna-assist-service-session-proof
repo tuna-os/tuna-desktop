@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# tuna-assist-service-session-proof — the service holds the session.
+#
+# Runs the tests and writes their G-ASSIST-* lines and logs to
+# $RUNNER_TEMP/assist, for the desktop-proofs job.
+#
+# The body of the step in ci.yml, kept here because GitHub stops running a
+# workflow file that grows too large (docs/testing/ci-lanes.md).
+set -e
+
+mkdir -p "$RUNNER_TEMP/assist"
+if cargo test --locked -p tuna-assisted --lib -- --exact \
+  service::tests::only_the_caller_that_invited_may_answer_and_end_the_session \
+  service::tests::end_without_a_session_fails \
+  service::tests::a_refusal_ends_the_session_on_the_other_side \
+  service::tests::no_answer_ends_the_session_and_the_lookup_does_not_put_it_off \
+  service::tests::an_allowed_session_outlasts_the_answer_timeout \
+  service::tests::a_host_caller_that_leaves_the_bus_ends_its_session \
+  service::tests::the_service_stopping_ends_the_hosts_session \
+  service::tests::the_helpers_end_is_told_to_the_host \
+  service::tests::only_the_helper_that_paired_may_end_its_session \
+  service::tests::stopping_the_search_ends_the_helpers_session \
+  service::tests::a_helper_that_leaves_the_bus_ends_its_session \
+  service::tests::the_service_stopping_ends_the_helpers_session \
+  service::tests::the_hosts_end_is_told_to_the_helper \
+  service::tests::the_installed_service_has_the_adrs_answer_time_and_session_timing \
+  service::tests::both_sides_give_their_sessions_the_services_timing \
+  service::tests::the_hosts_session_ends_on_a_path_outside_the_subnets_it_is_bound_on \
+  service::tests::the_helpers_session_checks_the_subnets_it_is_bound_on \
+  service::tests::every_way_a_session_ends_has_its_documented_reason \
+  service::tests::the_peer_ending_it_does_not_wait_for_the_hosts_lookup \
+  service::tests::the_peer_ending_it_does_not_wait_for_the_helpers_lookup > "$RUNNER_TEMP/assist/service-session.log" 2>&1 \
+  && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/assist/service-session.log"; then
+  cat "$RUNNER_TEMP/assist/service-session.log"
+  printf '%s\n' 'G-ASSIST-SERVICE-SESSION pass On a private bus, org.tunaos.Assist1 holds the session of a pairing on both sides: only the caller that invited may allow or refuse, only a session owner may end it, and a refusal, no answer in time, caller loss, the service stopping and the peer ending it each end it on the other side and tell only the caller that remains why, without waiting for the Matrix ID lookup; both sides give their sessions the shipped 60 s answer time and timing and the subnets they are bound on, and a host session ends on a path outside them' >> "$RUNNER_TEMP/assist/assertions.txt"
+else
+  cat "$RUNNER_TEMP/assist/service-session.log"
+  exit 1
+fi

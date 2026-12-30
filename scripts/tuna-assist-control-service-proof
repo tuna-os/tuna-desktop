@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# tuna-assist-control-service-proof — the service's side of remote control.
+#
+# Runs the tests and writes their G-ASSIST-* lines and logs to
+# $RUNNER_TEMP/assist, for the desktop-proofs job.
+#
+# The body of the step in ci.yml, kept here because GitHub stops running a
+# workflow file that grows too large (docs/testing/ci-lanes.md).
+set -e
+
+mkdir -p "$RUNNER_TEMP/assist"
+if cargo test --locked -p tuna-assisted --lib -- --exact \
+  portal::tests::remote_desktop_requires_reported_keyboard_and_pointer \
+  service::tests::control_state_machines_enforce_valid_transitions \
+  service::tests::control::only_the_session_owners_may_request_answer_and_stop_control \
+  service::tests::control::no_remote_desktop_portal_call_before_allow_and_only_devices_asked \
+  service::tests::control::control_request_before_viewing_is_refused_without_prompt_and_keeps_view \
+  service::tests::control::answer_control_false_refuses_and_keeps_view \
+  service::tests::control::control_answer_timeout_refuses_and_keeps_view \
+  service::tests::control::control_cooldown_refuses_without_prompt_until_it_passes \
+  service::tests::control::portal_refusal_on_control_sends_refused_and_keeps_view \
+  service::tests::control::stop_control_and_portal_close_end_only_remote_desktop_and_keep_view \
+  service::tests::control::control_overrun_ends_only_remote_desktop_and_keeps_view \
+  service::tests::control::every_full_session_ending_closes_both_portal_sessions \
+  service::tests::control::a_granted_helpers_input_reaches_eis_and_is_released_when_control_is_stopped \
+  service::tests::control::held_input_is_released_when_the_session_ends_or_the_portal_closes_control \
+  service::tests::control::the_pointer_moves_only_on_the_region_of_the_shared_monitor \
+  service::tests::control::control_is_refused_when_eis_cannot_be_had \
+  eis::tests::only_the_region_with_the_streams_position_and_size_is_the_shared_one \
+  eis::tests::the_layouts_origin_is_taken_off_the_streams_position \
+  eis::tests::fractions_map_into_the_region_and_stay_on_its_pixels \
+  eis::tests::the_table_passes_no_power_or_media_key > "$RUNNER_TEMP/assist/control-service.log" 2>&1 \
+  && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/assist/control-service.log"; then
+  cat "$RUNNER_TEMP/assist/control-service.log"
+  printf '%s\n' 'G-ASSIST-CONTROL-SERVICE pass On a private bus with a stand-in portal and loopback, only the session owners may call RequestControl, AnswerControl and StopControl; no RemoteDesktop portal call is made before AnswerControl(true) and only CreateSession, SelectDevices(types=3, persist_mode=0), Start and ConnectToEIS are called on a separate bus connection (no SelectSources, clipboard or Notify*); control requests before viewing, AnswerControl(false), the 60 s answer timeout, the 10 s post-answer cooldown and portal refusals all send control-refused while keeping the ScreenCast view; StopControl, helper control-stop, ControlOverrun and RemoteDesktop Session.Closed close only the RemoteDesktop session and send control-ended while keeping ScreenCast intact and allowing re-request after cooldown; full session endings close both portal sessions; with a stand-in EIS server, the admitted input of the granted helper reaches it, held keys and buttons are released, and absolute motion goes only into the region that has the position and size of the shared monitor, or nowhere. No app UI is wired' >> "$RUNNER_TEMP/assist/assertions.txt"
+else
+  cat "$RUNNER_TEMP/assist/control-service.log"
+  exit 1
+fi
