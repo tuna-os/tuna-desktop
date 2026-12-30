@@ -2481,7 +2481,13 @@ icon_home() {
 # rests on the slot, whose hover moves the icon up to 5 px down (and may have
 # grown drag_rect as much); its size does not change with that.
 icon_drawn() {
-    read -r icon_x icon_y icon_size <<<"$(icon_home "$2")"
+    # Split icon_home's "x y size" without a here-string: this file is
+    # sourced into a #!/bin/sh proof and linted as sh, where <<< is undefined.
+    icon_home_out=$(icon_home "$2")
+    icon_x=${icon_home_out%% *}
+    icon_home_rest=${icon_home_out#* }
+    icon_y=${icon_home_rest%% *}
+    icon_size=${icon_home_rest#* }
     icon_end=$(($(date +%s) + 6))
     until tail -c +"$(($1 + 1))" "$LOG" |
         sed -n "s/.*grid-anim preview-icon-place window=$drag_zeta_id at=\([-0-9.]*\),\([-0-9.]*\) size=\([0-9.]*\).*/\1 \2 \3/p" |
