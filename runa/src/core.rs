@@ -23,7 +23,9 @@ use tuna_shell_host::control::{
 use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::model::ShellModel;
 use tuna_shell_host::notification_policy::GioPolicyStore;
-use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urgency};
+use tuna_shell_host::notifications::{
+    NotificationAction, NotificationCenter, NotificationError, Urgency,
+};
 
 use crate::app_icons;
 use crate::auth::{Auth, Timers};
@@ -2977,15 +2979,7 @@ fn execute(core: &Shared, cmd: Cmd) {
                         .remove(id);
                 }
             }
-            match invoked {
-                Ok(Invoked::Freedesktop) => {}
-                Ok(Invoked::Gtk {
-                    app_id,
-                    open_app: true,
-                }) => open_app(c, &app_id, true),
-                Ok(Invoked::Gtk { .. }) => leave_overview(c),
-                Err(e) => eprintln!("runa-tuna: notification {id}: {e:?}"),
-            }
+            after_action(c, id, invoked);
             Ok(())
         }
         (Cmd::Activate(id), _) => {
@@ -3016,14 +3010,11 @@ fn execute(core: &Shared, cmd: Cmd) {
             }
             Ok(())
         }
-        (Cmd::ReplyTo(id, text), _) => {
+        (Cmd::ReplyTo(id, action, text), _) => {
             c.messages_changed = true;
-            if !c.session.locked
-                && let Err(e) =
-                    c.bus
-                        .reply(id as u32, tuna_shell_host::intake::INLINE_REPLY, &text.0)
-            {
-                eprintln!("runa-tuna: notification {id}: {e:?}");
+            if !c.session.locked {
+                let sent = c.bus.reply(id as u32, &action, &text.0);
+                after_action(c, id, sent);
             }
             Ok(())
         }
@@ -4350,6 +4341,20 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
         eprintln!("runa-tuna: {id} is not installed");
     }
     leave_overview(c);
+}
+
+/// What follows an action or a reply of the notification `id`: an app that can't be told of it is
+/// opened instead.
+fn after_action(c: &mut Core, id: u64, invoked: Result<Invoked, NotificationError>) {
+    match invoked {
+        Ok(Invoked::Freedesktop) => {}
+        Ok(Invoked::Gtk {
+            app_id,
+            open_app: true,
+        }) => open_app(c, &app_id, true),
+        Ok(Invoked::Gtk { .. }) => leave_overview(c),
+        Err(e) => eprintln!("runa-tuna: notification {id}: {e:?}"),
+    }
 }
 
 fn leave_overview(c: &mut Core) {
