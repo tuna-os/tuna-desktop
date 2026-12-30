@@ -30,8 +30,10 @@ flavor to `tuna-os/tunaOS` (#69) follows once hardware runs in the VM
 lane (#68) are green.
 
 The Arch package, `.deb`, and RPM ship Runa (`runa-tuna`, ADR 0027) as the
-desktop shell, with `tuna-settings`, and the deprecated `tuna-shell-gtk`, which
-starts on a computer without a Vulkan driver. Their builds run `runa/setup`,
+desktop shell, with `tuna-settings`, and the deprecated `tuna-shell-gtk`. They
+require Mesa's software Vulkan driver, lavapipe (`vulkan-swrast` on Arch, part of
+`mesa-vulkan-drivers` elsewhere), so Runa also starts on a computer whose graphics
+card has no Vulkan driver. Their builds run `runa/setup`,
 which fetches Rune over the network. The legacy `tuna-shell-host` painter has been retired.
 The `.deb` targets Ubuntu 26.04; Debian 13 requires a separate packaged
 backport and installed-session qualification (see `docs/install.md`).

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Checks that Runa is the default shell, and that a computer without a Vulkan driver gets the GTK shell instead of no shell.
+"""Checks that Runa is the default shell, also with only the software Vulkan driver, and that a computer without any gets the GTK shell instead of no shell.
 
 Usage: runa/fallback BIN_DIR RUNA_BINARY
 
 BIN_DIR has tuna-session, tuna-compositor and tuna-shell-gtk. It installs them and Runa side by side,
 as the packages do, and starts tuna-session without saying which shell. Without any Vulkan driver,
-where Runa can't draw, it waits for the GTK shell's top bar. With one, Runa has to be there and stay.
+where Runa can't draw, it waits for the GTK shell's top bar. With one, Runa has to be there and stay,
+and so it has to with only Mesa's lavapipe, which the packages require: what a computer has whose
+graphics card has no driver.
 """
 import os
 import shutil
@@ -65,6 +67,12 @@ exec {installed}/tuna-session "${{args[@]}}"
             session.stop()
 
 
+def lavapipe():
+    """The manifest of Mesa's software driver."""
+    found = sorted(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
+    return found[0] if found else sys.exit("FAILED: lavapipe is not installed")
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -72,6 +80,7 @@ def main():
     failed = False
     for what, environment, shell in (
         ("without Vulkan", "export VK_DRIVER_FILES=/nonexistent\n", "tuna-shell-gtk"),
+        ("with only the software driver", f"export VK_DRIVER_FILES={lavapipe()}\n", "runa-tuna"),
         ("with Vulkan", "", "runa-tuna"),
     ):
         running, seconds = login(bins, runa, environment)
