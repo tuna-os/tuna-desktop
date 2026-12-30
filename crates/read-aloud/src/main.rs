@@ -28,14 +28,7 @@ fn run_daemon() {
     glib::spawn_future_local(async move {
         let speaker: Rc<dyn Speaker> = match RecordingSpeaker::from_env() {
             Some(recorder) => Rc::new(recorder),
-            None => match SpielSpeaker::connect().await {
-                Ok(spiel) => Rc::new(spiel),
-                Err(error) => {
-                    eprintln!("tuna-read-aloud: Spiel is not available: {error}");
-                    daemon_loop.quit();
-                    return;
-                }
-            },
+            None => Rc::new(SpielSpeaker::connect().await),
         };
         // Without a voice, stay only long enough to answer the caller, so the next call lists
         // the voices again.

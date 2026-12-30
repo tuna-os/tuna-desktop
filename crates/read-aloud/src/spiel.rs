@@ -54,25 +54,33 @@ pub fn arguments(utterance: &Utterance, provider: Option<&str>) -> Vec<String> {
     argv
 }
 
+async fn list_voices(program: &str) -> Result<String, glib::Error> {
+    let process = gio::Subprocess::newv(
+        &[program.as_ref(), "--list-voices".as_ref()],
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+    )?;
+    let (stdout, _) = process.communicate_utf8_future(None).await?;
+    Ok(stdout.map(Into::into).unwrap_or_default())
+}
+
 impl SpielSpeaker {
-    /// Lists the installed voices; there may be none.
-    pub async fn connect() -> Result<SpielSpeaker, String> {
-        let listing = gio::Subprocess::newv(
-            &[PROGRAM.as_ref(), "--list-voices".as_ref()],
-            gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
-        )
-        .map_err(|e| e.to_string())?
-        .communicate_utf8_future(None)
-        .await
-        .map_err(|e| e.to_string())?
-        .0
-        .unwrap_or_default();
-        Ok(SpielSpeaker {
+    /// Lists the installed voices. There may be none, and a listing that fails (no `spiel`
+    /// tool, say) counts as none, so the daemon still starts and answers its callers.
+    pub async fn connect() -> SpielSpeaker {
+        Self::connect_to(PROGRAM).await
+    }
+
+    async fn connect_to(program: &str) -> SpielSpeaker {
+        let listing = list_voices(program).await.unwrap_or_else(|error| {
+            eprintln!("tuna-read-aloud: cannot list the Spiel voices: {error}");
+            String::new()
+        });
+        SpielSpeaker {
             voices: parse_voices(&listing),
             current: RefCell::new(None),
             generation: Rc::default(),
             finished: Rc::default(),
-        })
+        }
     }
 
     fn signal(&self, signal: rustix::process::Signal) {
@@ -144,6 +152,14 @@ impl Speaker for SpielSpeaker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_listing_gives_a_speaker_without_voices() {
+        let speaker =
+            glib::MainContext::new().block_on(SpielSpeaker::connect_to("/nonexistent/spiel"));
+        assert!(speaker.voices().is_empty());
+        assert!(!speaker.can_speak());
+    }
 
     #[test]
     fn voices_are_read_from_the_right_so_names_may_have_spaces() {

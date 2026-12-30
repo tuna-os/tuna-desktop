@@ -87,11 +87,35 @@ gdbus wait --session --timeout 10 org.tuna.ReadAloud
 voices=$(gdbus call --session --dest org.tuna.ReadAloud --object-path /org/tuna/ReadAloud \
     --method org.tuna.ReadAloud.ListVoices)
 echo "--- voices: $voices"
-if [ "$voices" = "([('org.espeak.Speech.Provider', 'gmw/en-US', 'English (America)')],)" ]; then
-    echo "G-READ-ALOUD-LIST-VOICES pass org.tuna.ReadAloud ListVoices returns each installed Spiel voice's provider, identifier and name over the session bus" >> "$art/assertions.txt"
-    echo "G-READ-ALOUD-LIST-VOICES pass"
-else
+if [ "$voices" != "([('org.espeak.Speech.Provider', 'gmw/en-US', 'English (America)')],)" ]; then
     echo "read-aloud-proof list-voices FAIL" >&2
     cat "$art/voices.log" >&2
     exit 1
 fi
+
+# With no voice, ListVoices still answers, with an empty array, and the daemon leaves after its 5 s
+# linger. $1 names the case; $2 is the daemon's whole PATH, so no real `spiel` is on it.
+no_voices() {
+    kill "$daemon" 2>/dev/null && wait "$daemon" 2>/dev/null || true
+    env -u TUNA_READ_ALOUD_RECORD PATH="$2" "$TUNA_READ_ALOUD_BINARY" daemon > "$art/$1.log" 2>&1 &
+    daemon=$!
+    local reply=
+    gdbus wait --session --timeout 10 org.tuna.ReadAloud &&
+        reply=$(gdbus call --session --dest org.tuna.ReadAloud --object-path /org/tuna/ReadAloud \
+            --method org.tuna.ReadAloud.ListVoices) || true
+    echo "--- voices ($1): $reply"
+    sleep 7
+    if [ "$reply" != "(@a(sss) [],)" ] || kill -0 "$daemon" 2>/dev/null || ! wait "$daemon"; then
+        echo "read-aloud-proof list-voices ($1) FAIL" >&2
+        cat "$art/$1.log" >&2
+        exit 1
+    fi
+}
+mkdir -p "$art/no-spiel" "$art/no-voice"
+no_voices no-spiel "$art/no-spiel"
+printf '%s\n' '#!/bin/sh' "echo 'NAME                      LANGUAGES  IDENTIFIER PROVIDER'" > "$art/no-voice/spiel"
+chmod +x "$art/no-voice/spiel"
+no_voices no-voice "$art/no-voice"
+
+echo "G-READ-ALOUD-LIST-VOICES pass org.tuna.ReadAloud ListVoices returns each installed Spiel voice's provider, identifier and name over the session bus, and an empty array with no voice or no spiel tool" >> "$art/assertions.txt"
+echo "G-READ-ALOUD-LIST-VOICES pass"
