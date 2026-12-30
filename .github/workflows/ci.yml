@@ -7186,7 +7186,7 @@ jobs:
             runa/.deps
             runa/target
             ~/.cargo/git
-          key: runa-rune-ubuntu-26.04-${{ hashFiles('runa/Cargo.toml', 'runa/Cargo.lock', 'runa/rust-toolchain.toml', 'runa/patches/*') }}
+          key: runa-rune-ubuntu-26.04-${{ hashFiles('runa/Cargo.toml', 'runa/Cargo.lock', 'runa/rust-toolchain.toml') }}
           restore-keys: runa-rune-ubuntu-26.04-
       - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libglib2.0-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libwayland-dev dbus dbus-daemon libglib2.0-bin adwaita-icon-theme fonts-adwaita-sans librsvg2-common gsettings-desktop-schemas gnome-settings-daemon-common gnome-shell-common
       - name: Fetch Rune and Runa's toolchain
