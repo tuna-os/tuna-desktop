@@ -34,6 +34,7 @@ mod messages;
 mod programs;
 /// The bars of what scrolls.
 mod scrolling;
+mod show_apps;
 /// The screenshot tool and the smaller dialogs.
 mod tools;
 
