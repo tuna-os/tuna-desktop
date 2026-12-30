@@ -537,6 +537,7 @@ jobs:
       - run: scripts/rename-to-tuna --check --no-cargo
       # The crate layering checker's self-test (its run is above, #784).
       - run: python3 scripts/tests/test_crate_boundaries.py
+      - run: python3 scripts/tests/test_scroll_strip_scrollbar_gate.py
       - run: python3 scripts/tests/test_assist_net_capture.py
       # One pinned Rust release for every lane and the runner image (#2859).
       - run: python3 scripts/tests/test_rust_toolchain.py

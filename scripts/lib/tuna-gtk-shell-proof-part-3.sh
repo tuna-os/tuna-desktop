@@ -2823,7 +2823,8 @@ pass G-SCROLL-PANEL-WHEEL "a wheel over the top bar focuses a column to the righ
 # The workspace indicator is a scrollbar for the strip: dragging its thumb
 # moves the view with the pointer and leaves focus alone, letting go settles on
 # a column and focuses one shown there, and Escape during a drag gives the view
-# back. The thumb is in the first row, at the strip's start.
+# back. The thumb is in the first row, at the strip's start. The column is
+# strip_view_position.focused; the state's own focused is a window id.
 for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
 position_bar_shows start '.focused == 0 and .start == 0 and .end < 1000'
 thumb_x="$(jq -r --argjson left "$position_left" '.strip_view_position | $left - 4 + ((.start + .end) / 2000 * 40 | floor)' "$ARTIFACTS/scroll-position-start.json")"
@@ -2838,23 +2839,23 @@ scrollbar_drag() {
     done
 }
 scrollbar_drag
-cstate ".strip_offset > 0 and .focused == 0 and .strip_view == .strip_offset" "the view follows the dragged thumb" ||
-    fail G-SCROLL-STRIP-SCROLLBAR "dragging the thumb did not move the view with the pointer: $(jq -c '[.focused, .strip_offset, .strip_view]' "$CSTATE")"
+cstate ".strip_offset > 0 and .strip_view_position.focused == 0 and .strip_view == .strip_offset" "the view follows the dragged thumb" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "dragging the thumb did not move the view with the pointer: $(jq -c '[.strip_view_position.focused, .strip_offset, .strip_view]' "$CSTATE")"
 xdotool key Escape
 sleep 0.5
 xdotool mouseup 1
-cstate ".strip_offset == 0 and .focused == 0" "escape gives the view back" ||
-    fail G-SCROLL-STRIP-SCROLLBAR "Escape during the drag did not give the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+cstate ".strip_offset == 0 and .strip_view_position.focused == 0" "escape gives the view back" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "Escape during the drag did not give the view back: $(jq -c '[.strip_view_position.focused, .strip_offset]' "$CSTATE")"
 scrollbar_drag
 xdotool mouseup 1
-cstate ".focused != 0 and .strip_offset > 0 and (.strip_view == .strip_offset)" "letting go settles on a column" ||
-    fail G-SCROLL-STRIP-SCROLLBAR "letting go of the thumb did not focus a column: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+cstate ".strip_view_position.focused > 0 and .strip_offset > 0 and (.strip_view == .strip_offset)" "letting go settles on a column" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "letting go of the thumb did not focus a column: $(jq -c '[.strip_view_position.focused, .strip_offset]' "$CSTATE")"
 strip_whole "scrollbar-focused column whole" || fail G-SCROLL-STRIP-SCROLLBAR "the column the thumb settled on is not whole"
 xdotool mousemove --window "$WID" $((position_left + 1)) "$position_y"
 sleep 0.2
 xdotool click 1
-cstate ".focused == 0 and .strip_offset == 0" "a click on the track jumps there" ||
-    fail G-SCROLL-STRIP-SCROLLBAR "a click on the track's start did not bring the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+cstate ".strip_view_position.focused == 0 and .strip_offset == 0" "a click on the track jumps there" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "a click on the track's start did not bring the view back: $(jq -c '[.strip_view_position.focused, .strip_offset]' "$CSTATE")"
 xdotool mousemove --window "$WID" $((WIDTH - 10)) 400
 pass G-SCROLL-STRIP-SCROLLBAR "dragging the workspace indicator's thumb scrolls the view with the pointer, Escape gives it back, letting go focuses the column it settles on, and a click on the track jumps there"
 # PaperWM's minimap (#2010): while Super is held in a strip navigation a pill
