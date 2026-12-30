@@ -1276,6 +1276,9 @@ NO_LANE = [
     # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
     # check job runs its tests (#2112).
     "scripts/tuna-ci-rerun",
+    # The read-only push battery report (push-battery-report.yml): the check
+    # job runs its tests (#3672).
+    "scripts/tuna-push-battery-report",
     # The gtk-office-suite qualification lane reporter: only the check job
     # runs its unit tests, and no ci.yml lane runs it yet (#1757).
     "scripts/tuna-office-suite-lane",

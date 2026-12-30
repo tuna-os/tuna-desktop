@@ -848,6 +848,7 @@ jobs:
           python3 scripts/tests/test_vm_shell_gates.py
           python3 scripts/tests/test_vm_a11y_prefs.py
           python3 scripts/lib/ci-select-lanes-tests.py
+          python3 scripts/lib/tuna-push-battery-report-tests.py
           python3 scripts/lib/tuna-orca-speech-tests.py
           python3 scripts/lib/tuna-perf-payload-tests.py
           python3 scripts/tests/test_wb_shell_contract.py
