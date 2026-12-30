@@ -120,9 +120,8 @@ shot switch-windows
 agent run xdotool keyup alt >/dev/null
 check "and goes to the other window" is ".focused == $beta"
 
-# One that stops responding. GTK answers from its main loop, so SIGSTOP is a hang. The answers are
-# clicked: Runa's question has no keyboard until then and stays above other windows, unlike GNOME's
-# (docs/parity/P-WM-11.md).
+# One that stops responding. GTK answers from its main loop, so SIGSTOP is a hang. Here the
+# answers are clicked; runa/stuck has the keys and a window in front.
 asks() { is 'any(.layers[]; .namespace == "tuna-close-dialog")'; }
 quiet() { is 'all(.layers[]; .namespace != "tuna-close-dialog")'; }
 stopped() { grep -q '^State:[[:space:]]*T' "/proc/$hung/status"; }
