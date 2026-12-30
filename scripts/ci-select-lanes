@@ -1057,7 +1057,6 @@ OWNED = [
     ("crates/compositor/src/screenshot.rs",
      ["drm-smoke", "gtk-shell", "marlin-vm", "portal-security"]),
     ("crates/shell-gtk/src/screenshot_request.rs", [*CORE, "portal-security"]),
-    ("crates/shell-gtk/src/screenshot_portal.rs", [*CORE, "portal-security"]),
     # V-PORTAL-PICK-COLOR: the portal's color picker, proven there too, and
     # on the booted image by V-CAPTURE-PICK-COLOR.
     ("crates/shell-gtk/src/color_picker.rs", [*CORE, "portal-security", "marlin-vm"]),

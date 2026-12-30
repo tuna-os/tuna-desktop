@@ -19,9 +19,10 @@ use crate::screenshot_screens::{parse_outputs, ShotOutput, OUTPUTS_REPLY};
 use crate::screenshot_ui::ScreenshotUi;
 
 /// Red, green and blue, each 0 to 1.
-pub use crate::screenshot_portal::Color;
+pub type Color = (f64, f64, f64);
 
-pub use crate::screenshot_portal::PickDone as Done;
+/// Told the picked colour, or `None` when nothing was picked.
+pub type Done = Box<dyn FnOnce(Option<Color>)>;
 
 /// The coloured disc of `color-pick.svg`: centre x, centre y and radius, in
 /// parts of the icon's width.

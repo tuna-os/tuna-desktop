@@ -16,6 +16,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys. The pointer chooses nothing, in the GTK shell neither | |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; on one monitor where the compositor says so; numbers on the monitors for Settings | |
 | Window menu | All of its rows | |
+| Wallpaper menu | GNOME's Change Background…, Display Settings and Settings, for a right click or a long press | |
+| Resize popup | Columns by rows in the middle of a window with a grid, such as an X11 terminal's | |
 | [Scrolling layout](#scrolling-layout) | The workspace's name and colour, and the position on the strip, in the top bar; the map while Super is held | |
 | [Tours](#tours) | Of the desktop, the scrolling layout and Mosaic, with windows to practise on | |
 | Dialogs | Log out, restart and power off with [what they tell](#leaving) and Boot Options, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with the tour, online accounts and an AI agent | |
@@ -79,6 +81,11 @@ that hangs delays nothing but itself, and limits the number of icons and rows, t
 and the size of pictures, which it decodes there too.
 
 ## Screenshots
+
+An app that asks for a picture through GNOME's portal gets the tool, without the switch for videos,
+and the file of what the user takes. One that asks for a colour gets an eyedropper on the same
+surfaces (`runa/src/color_picker.rs`). Both get nothing when the user closes them or the screen
+locks. `runa/requests` checks this with the installed portal.
 
 The compositor takes all pictures. The tool uses its `ScreenshotOutputs` and `ScreenshotWindows`,
 which answer the supervised shell only and not while the screen is locked; Runa takes their files
@@ -214,6 +221,25 @@ opens the store (`store-app-id`), and Uninstall…, which asks what is to become
 
 `runa/defaults` checks this, the clipboard, cloud drives, blur and the dock in a session, with
 stand-ins for `flatpak` and the service of cloud drives.
+
+## Apps a parent blocks
+
+The app grid with its folders, the search and the pinned apps leave out what malcontent's list
+blocks, and the search also what a blocked app would find, as in GNOME (`app_filter.rs`). An app is
+blocked by the path of its program, a type of file it opens, or its Flatpak id, also one it had before.
+A list can also name the only apps that are allowed. A change shows at once.
+
+- A blocked app that is running keeps its place among the running ones, with its name, icon and menu,
+  which can't pin it.
+- Until AccountsService has answered, no app is offered. Without AccountsService, or without malcontent,
+  all are.
+- When AccountsService fails to answer, its last answer holds, and without one no app is offered. Runa
+  asks again after 5 seconds, then less and less often, up to every 5 minutes. GNOME doesn't ask again.
+- This only hides apps. That a blocked one doesn't start is up to malcontent and Flatpak.
+- The run dialog's `r` and `restart` go by the [time limits](#screen-time-and-breaks) alone. In GNOME
+  a list of blocked apps switches them off too.
+
+`runa/parent` checks this with a stand-in for AccountsService.
 
 ## Motion
 

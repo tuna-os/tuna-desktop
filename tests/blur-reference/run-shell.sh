@@ -55,6 +55,7 @@ set -eu
 OUT="${OUT:-/out}"
 BREF="${BREF:-/bref}"
 CANDIDATE="${CANDIDATE:-/candidate}"
+# What it looks for is what the GTK shell writes and draws. `runa/wallpaper` checks Runa.
 COMPOSITOR="$CANDIDATE/usr/bin/tuna-compositor"
 export DISPLAY="${DISPLAY:-:98}" GSK_RENDERER=gl GDK_BACKEND=wayland
 export HOME="$OUT/shell-home" XDG_RUNTIME_DIR="$OUT/shell-runtime"
@@ -119,6 +120,7 @@ rm -f "$TUNA_COMPOSITOR_STATE"
 # WAYLAND_DEBUG reaches the shell the compositor starts beside it; the
 # compositor itself is the Wayland server and an X11 client here.
 WAYLAND_DEBUG=client "$COMPOSITOR" --backend winit --width 1920 --height 1200 --scale 1 \
+    --shell-bin "$CANDIDATE/usr/bin/tuna-shell-gtk" \
     --socket tuna-shell-blur >"$OUT/shell-compositor.log" 2>&1 &
 pids="$pids $!"
 wid=""

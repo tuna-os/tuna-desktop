@@ -4,7 +4,7 @@
 #
 # Usage: runa/screenshot-request GTK_BIN_DIR RUNA_BINARY
 #
-# The compositor's own call is not made here: how Runa answers it is in unit tests.
+# The compositor's own call is not made here: runa/requests makes it through GNOME's portal.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)

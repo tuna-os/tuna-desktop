@@ -1041,7 +1041,7 @@ fn network_status(net: &Network) -> Option<Status> {
             .or_else(|| {
                 let icon = "network-offline-symbolic";
                 net.offline
-                    .then(|| Status::new(Place::Network, icon, tr("Offline")))
+                    .then(|| Status::new(Place::Network, icon, "Offline"))
             })
     }
 }

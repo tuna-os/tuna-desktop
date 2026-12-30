@@ -31,6 +31,7 @@
 
 use gio::prelude::*;
 
+use tuna_shell_control::features::floating_layer::FloatingLayer;
 use tuna_shell_control::scroll_chords::{WheelAxis, SCROLL_WHEEL_BINDS};
 use tuna_shell_control::{
     SwitcherKeyKind, MODE_NORMAL, MODE_OVERVIEW, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT,
@@ -354,6 +355,12 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::SwitchMonitor => s(C::System, "Switch monitor"),
         Action::RotateMonitor => s(C::System, "Rotate monitor"),
         Action::PowerOffMonitors => s(C::System, "Turn off the displays"),
+        Action::FloatingLayer(FloatingLayer::ToggleLayer) => {
+            s(C::Windows, "Hide or show the floating windows")
+        }
+        Action::FloatingLayer(FloatingLayer::ToggleRecent) => {
+            s(C::Windows, "Hide or recall a floating window")
+        }
         Action::LockScreen => p(C::System, "Lock screen"),
         Action::ShowScreenshotUi => p(C::System, "Take a screenshot interactively"),
         Action::ShowScreenRecordingUi => s(C::System, "Record a screencast interactively"),
@@ -877,6 +884,13 @@ const WINDOW_TOGGLE_KEYS: [(&str, tuna_shell_control::WindowAction); 5] = {
     ]
 };
 
+/// [`SCHEMA`]'s keys for scroll mode's floating layer, unbound by default
+/// (#2012).
+const FLOATING_LAYER_KEYS: [(&str, FloatingLayer); 2] = [
+    ("toggle-floating-layer", FloatingLayer::ToggleLayer),
+    ("toggle-recent-floating-window", FloatingLayer::ToggleRecent),
+];
+
 /// Tuna's own bindings from [`SCHEMA`]: the overlay's [`KEY`] (else
 /// [`DEFAULT_ACCELERATOR`]), [`OPEN_AGENT_KEY`],
 /// [`POWER_OFF_MONITORS_KEY`] and [`WINDOW_TOGGLE_KEYS`] (else none) when
@@ -909,6 +923,7 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
     ]
     .into_iter()
     .chain(WINDOW_TOGGLE_KEYS.map(|(key, action)| (Action::Window(action), read(key, &[]))))
+    .chain(FLOATING_LAYER_KEYS.map(|(key, toggle)| (Action::FloatingLayer(toggle), read(key, &[]))))
     .flat_map(|(action, accels)| {
         accels
             .into_iter()
@@ -1307,6 +1322,25 @@ pub(crate) mod tests {
         let (category, title, _) = describe(Action::PowerOffMonitors);
         assert_eq!(category, Category::System);
         assert_eq!(title, "Turn off the displays");
+    }
+
+    #[test]
+    fn the_floating_layer_keys_are_unbound_by_default_and_follow_a_rebinding() {
+        let own = shipped_settings();
+        let panel =
+            include_str!("../../../share/gnome-control-center/keybindings/50-tuna-shell.xml");
+        for (key, toggle) in FLOATING_LAYER_KEYS {
+            let action = Action::FloatingLayer(toggle);
+            let bound = |b: &Binding| b.action == action;
+            assert!(!own_bindings(None).iter().any(bound));
+            assert!(!own_bindings(Some(&own)).iter().any(bound));
+            own.set_strv(key, ["<Super>F6"]).unwrap();
+            let found: Vec<Binding> = own_bindings(Some(&own)).into_iter().filter(bound).collect();
+            assert_eq!(found.len(), 1, "{key}");
+            assert_eq!(found[0].flags, tuna_shell_control::GRAB_IGNORE_AUTOREPEAT);
+            assert!(panel.contains(&format!(r#"<KeyListEntry name="{key}""#)));
+            assert_eq!(describe(action).0, Category::Windows);
+        }
     }
 
     #[test]

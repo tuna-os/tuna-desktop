@@ -1057,11 +1057,13 @@ fn the_window_menu_leaves_out_what_a_window_cannot_do() {
         label,
         enabled,
         checked: false,
+        icon: None,
         cmd: Cmd::CloseWindow(1),
     };
     let s = Session {
         window_menu: Some(WindowMenu {
             at: (100.0, 100.0),
+            monitor: None,
             rows: vec![
                 Some(row("Always on Top", false)),
                 None,

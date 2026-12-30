@@ -42,7 +42,9 @@ def parse_state(text):
         if key == "crtc":
             row["crtc"] = None if value == "(null)" else value
         elif key == "size":
-            row["size"] = [int(side) for side in value.split("x")]
+            # The buffer object below the framebuffer has a size too, in bytes.
+            if "x" in value:
+                row["size"] = [int(side) for side in value.split("x")]
         elif key == "fb":
             row["fb"] = int(value)
         else:

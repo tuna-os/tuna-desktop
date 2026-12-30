@@ -26,7 +26,7 @@ GNOME settings daemons call.
     (calls the GTK shell relays from `org.gnome.Shell`): `introspect.rs`.
   - `org.gnome.Shell.Screenshot` and the private `org.tuna.Screenshot`:
     `screenshot.rs`. `InteractiveScreenshot` and `PickColor` ask the GTK
-    shell's private `org.tuna.Shell.ScreenshotUi` (`screenshot_request.rs`, `screenshot_portal.rs`).
+    shell's private `org.tuna.Shell.ScreenshotUi` (`screenshot_request.rs`).
   - `org.gnome.Mutter.IdleMonitor`: `idle_monitor.rs`.
   - `org.gnome.SessionManager`: `session_manager.rs`.
   - `org.freedesktop.a11y.KeyboardMonitor`: `a11y_keyboard.rs`.

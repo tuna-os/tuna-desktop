@@ -9,7 +9,8 @@ import sys
 import tarfile
 import time
 
-MAX_TAR = 256 * 1024 * 1024
+# Two shells, one of them with a renderer of its own; as in tuna-perf-payload.py.
+MAX_TAR = 512 * 1024 * 1024
 
 
 def validate_tar(raw, kind):

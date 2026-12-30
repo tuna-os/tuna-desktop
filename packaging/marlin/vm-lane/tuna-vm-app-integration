@@ -2872,8 +2872,9 @@ class _CloudDriveDavHandler(http.server.BaseHTTPRequestHandler):
         if body and self.command != "HEAD":
             self.wfile.write(body)
 
-    def _record(self, decoded_target, relpath, status):
+    def _record(self, decoded_target, relpath, status, **evidence):
         self.server.record({
+            **evidence,
             "t": round(time.monotonic() - self.server.started, 3),
             "method": self.command,
             "target": self.path,
@@ -2952,7 +2953,9 @@ class _CloudDriveDavHandler(http.server.BaseHTTPRequestHandler):
             return
         if relpath in CLOUDDRIVE_FILES:
             meta = CLOUDDRIVE_FILES[relpath]
-            self._record(decoded, relpath, 200)
+            # Before the reply: whoever opened the file is still waiting.
+            self._record(decoded, relpath, 200,
+                         **(_clouddrive_blocked_openers() if send_body else {}))
             headers = [
                 ("ETag", meta["etag"]),
                 ("Content-Type", meta["mime"]),
@@ -2984,6 +2987,101 @@ def _dav_propfind_xml_self(relpath):
                  f"<d:getcontentlength>{len(meta['body'])}</d:getcontentlength></d:prop>"
                  "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
     return f'<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">{entry}</d:multistatus>'.encode("utf-8")
+
+
+def _clouddrive_process(proc_root, pid):
+    """What the evidence says of one process; a link that cannot be read says why."""
+    base = proc_root / str(pid)
+    try:
+        exe = os.readlink(base / "exe")
+    except OSError as error:
+        exe = f"unreadable: {error.strerror}"
+    try:
+        comm = (base / "comm").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        comm = ""
+    try:
+        cmd = (base / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()[:200]
+    except OSError:
+        cmd = ""
+    return {"pid": pid, "comm": comm, "exe": exe, "cmd": cmd}
+
+
+def _clouddrive_stat_fields(directory):
+    """The fields of a stat file after the name: state, parent, ..."""
+    try:
+        text = (directory / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    # The name, in parentheses, may hold spaces and parentheses.
+    return text.rpartition(")")[2].split()
+
+
+def _clouddrive_parents(proc_root, pid):
+    parents = []
+    while len(parents) < 32:
+        fields = _clouddrive_stat_fields(proc_root / str(pid))
+        pid = int(fields[1]) if len(fields) > 1 else 0
+        if pid <= 0:
+            break
+        parents.append(_clouddrive_process(proc_root, pid))
+    return parents
+
+
+def _clouddrive_may_not_inspect(entry, uid):
+    """Whether this is a process of user `uid` that we are refused to look into."""
+    try:
+        os.readlink(entry / "exe")
+        return False
+    except PermissionError:
+        pass
+    except OSError:
+        return False  # it has exited
+    try:
+        status = (entry / "status").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    # Not the owner of /proc/<pid>: that is root for a non-dumpable process.
+    return any(line.split()[:2] == ["Uid:", str(uid)] for line in status.splitlines())
+
+
+def _clouddrive_blocked_openers(proc_root=pathlib.Path("/proc"), skip=None, uid=None):
+    """Who may be waiting for the download, with their parent processes.
+
+    The service replies to an open only after the download, so while the
+    server answers a GET, the thread that opened the file waits for FUSE.
+    "openers" are the threads seen to wait. "uninspected" are the session
+    user's processes that may not be looked into (the kernel then reports
+    wchan 0), such as a non-dumpable one: the opener may be among them.
+    """
+    skip = os.getpid() if skip is None else skip
+    uid = os.getuid() if uid is None else uid
+    openers, uninspected = [], []
+    for pid in sorted(int(entry.name) for entry in proc_root.iterdir() if entry.name.isdigit()):
+        if pid == skip:
+            continue
+        entry = proc_root / str(pid)
+        try:
+            tasks = sorted((entry / "task").iterdir(), key=lambda path: int(path.name))
+        except OSError:
+            continue
+        hidden = _clouddrive_may_not_inspect(entry, uid)
+        threads = []
+        for task in tasks:
+            try:
+                wchan = (task / "wchan").read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                wchan = ""
+            if "fuse" in wchan or wchan == "request_wait_answer":
+                openers.append({**_clouddrive_process(proc_root, pid), "tid": int(task.name),
+                                "wchan": wchan, "parents": _clouddrive_parents(proc_root, pid)})
+            elif hidden:
+                fields = _clouddrive_stat_fields(task)
+                threads.append({"tid": int(task.name), "state": fields[0] if fields else ""})
+        if threads:
+            uninspected.append({**_clouddrive_process(proc_root, pid), "threads": threads,
+                                "parents": _clouddrive_parents(proc_root, pid)})
+    return {"openers": openers, "uninspected": uninspected}
 
 
 class CloudDriveDavServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -3471,7 +3569,8 @@ def clouddrive_observe(key, seconds_arg, mount_count_arg):
             "processes": [{"comm": c, "exe": e, "cmd": cmd}
                           for (c, e), cmd in sorted(seen_procs.items())
                           if "localsearch" in c.lower() or "tracker" in c.lower()],
-            "nomedia_present": (drive / ".nomedia").exists(),
+            # As the session user: root cannot look into the user's FUSE mount.
+            "nomedia_present": as_user("test", "-e", str(drive / ".nomedia"), check=False).returncode == 0,
         },
         "seen_processes": [{"comm": c, "exe": e, "cmd": cmd} for (c, e), cmd in sorted(seen_procs.items())],
         "open_fds_on_mount": [{"comm": c, "exe": e, "target": t} for c, e, t in sorted(open_fds)],

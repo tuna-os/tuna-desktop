@@ -35,6 +35,7 @@ mod shared {
     pub mod dock_outputs;
     pub mod end_session;
     pub mod events;
+    pub mod extension_restore;
     /// The host of extensions, whose checks are in here and in `crates/extension`.
     pub mod extensions {
         pub mod crash_guard;
@@ -85,7 +86,7 @@ mod shared {
     #[path = "screencast_sources/devices.rs"]
     pub mod screencast_sources;
     pub mod screensaver;
-    pub mod screenshot_portal;
+    pub mod screenshot_request;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
     pub mod screenshot_selection;
@@ -131,24 +132,25 @@ use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     battery_gauge_rules, blur_my_shell, blur_state, brightness, brightness_service, bus_names,
     caffeine, captive_portal, client_grants, clipboard_rules, cloud_state, compass_windows,
-    consent, default_agent, dock_outputs, end_session, events, extensions, folders, gradia,
-    hotplug_sniffer, i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward,
-    kbd_backlight, keybindings, launcher_entries, layout_mode, layout_tour, live_settings,
-    location, lock_curtain_rules, logic, magnifier_sync, malcontent, malcontent_usage,
-    monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram, pad_osd_dbus, printers,
-    privacy, privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screencast_recorder, screencast_sources, screensaver,
-    screenshot_portal, screenshot_rules, screenshot_screens, screenshot_selection, share_service,
-    shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store,
-    strip_choices, strip_focus_mode, strip_minimap_layout, strip_position, strip_view, switcheroo,
-    system_actions, thunderbolt, tray_identity, tray_switch, uninstall, updates, user_switch,
-    weather, webcam_camera, welcome_offers, welcome_rules, wellbeing, window_attention,
-    workspace_names, ws_grid, wwan,
+    consent, default_agent, dock_outputs, end_session, events, extension_restore, extensions,
+    folders, gradia, hotplug_sniffer, i18n, ibus_lookup, idle_lock, input_aid_rules,
+    introspect_forward, kbd_backlight, keybindings, launcher_entries, layout_mode, layout_tour,
+    live_settings, location, lock_curtain_rules, logic, magnifier_sync, malcontent,
+    malcontent_usage, monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram,
+    pad_osd_dbus, printers, privacy, privacy_enforcer, privacy_portal, providers, quick_layout,
+    remote_access_rules, removable_media, rfkill, run_completion, screencast_recorder,
+    screencast_sources, screensaver, screenshot_request, screenshot_rules, screenshot_screens,
+    screenshot_selection, share_service, shell_callers, shell_dbus, shortcut_consent,
+    shortcuts_overlay, sound_feedback, store, strip_choices, strip_focus_mode,
+    strip_minimap_layout, strip_position, strip_view, switcheroo, system_actions, thunderbolt,
+    tray_identity, tray_switch, uninstall, updates, user_switch, weather, webcam_camera,
+    welcome_offers, welcome_rules, wellbeing, window_attention, workspace_names, ws_grid, wwan,
 };
 mod a11y;
 #[cfg(test)]
 mod a11y_tests;
 mod access;
+mod app_filter;
 mod app_icons;
 mod app_menu;
 mod attention;
@@ -162,6 +164,7 @@ mod clipboard;
 mod clipboard_menu;
 mod clock;
 mod cloud_drives;
+mod color_picker;
 mod commands;
 mod compass;
 mod core;
@@ -232,6 +235,18 @@ mod lock_swipe;
 #[cfg(test)]
 mod lock_tests;
 mod matrix_setup;
+/// What `screenshot_request` opens for an app that asked for a picture.
+mod screenshot_ui {
+    use crate::screenshot_request::Done;
+
+    pub struct ScreenshotUi(pub Box<dyn Fn(Done)>);
+
+    impl ScreenshotUi {
+        pub fn open_for_request(&self, done: Done) {
+            (self.0)(done);
+        }
+    }
+}
 /// What `screencast_recorder`, and the tests of `user_switch`, ask of the GTK
 /// shell's `lockdown.rs`.
 mod lockdown {
@@ -322,11 +337,11 @@ mod prompts;
 mod read_aloud;
 mod recording;
 mod removal;
+mod resize_popup;
 mod restart;
 mod results;
 mod screen_time;
 mod screenshot;
-mod screenshot_asked;
 mod search_extras;
 mod secret;
 mod sensors;
@@ -382,14 +397,50 @@ use tuna_shell_control::gsettings::settings;
 const NAME: &str = "runa-tuna";
 const TOOLKIT: &str = "Rune";
 
-/// Only one test at a time may use GLib's main context.
+/// Only one test at a time may use GLib's main context. It is this thread's until the guard is
+/// dropped; a test without a guard may still have it for a moment.
 #[cfg(test)]
 fn test_dispatch_guard() -> impl Drop {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ONE.lock().unwrap_or_else(|e| e.into_inner())
+    use std::sync::{Mutex, MutexGuard};
+
+    /// Gives the context back before the next test may start.
+    struct Guard(
+        Option<glib::MainContextAcquireGuard<'static>>,
+        #[expect(dead_code)] MutexGuard<'static, ()>,
+    );
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0 = None;
+        }
+    }
+
+    static ONE: Mutex<()> = Mutex::new(());
+    let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let context: &'static glib::MainContext = Box::leak(Box::new(glib::MainContext::default()));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match context.acquire() {
+            Ok(owner) => return Guard(Some(owner), one),
+            Err(e) => assert!(std::time::Instant::now() < end, "{e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Keeps glibc's mmap threshold at 1 MiB, as the compositor does (`malloc.rs` there). Left alone,
+/// glibc raises it to the size of each mapped block that is freed, and later pictures and pixel
+/// buffers come from the threads' arenas, whose pages stay resident after they are freed: about
+/// 20 MiB of the shell's private memory after start. Runs before any other thread does.
+fn pin_mmap_threshold() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: mallopt takes two integers and only changes the allocator's parameters.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1024 * 1024);
+    }
 }
 
 fn main() {
+    pin_mmap_threshold();
     guard::command_line();
     tuna_shell_agents::set_program(NAME);
     words::start();
