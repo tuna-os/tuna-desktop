@@ -93,6 +93,19 @@ impl Stand {
         self.record("End", &header);
     }
 
+    fn answer_control(&self, allow: bool, #[zbus(header)] header: Header<'_>) {
+        let method = if allow {
+            "AnswerControl(true)"
+        } else {
+            "AnswerControl(false)"
+        };
+        self.record(method, &header);
+    }
+
+    fn stop_control(&self, #[zbus(header)] header: Header<'_>) {
+        self.record("StopControl", &header);
+    }
+
     fn start_browsing(&self, #[zbus(header)] header: Header<'_>) {
         self.record("StartBrowsing", &header);
     }
@@ -409,6 +422,90 @@ fn a_bus_that_goes_away_leaves_no_button_that_does_nothing() {
         ))
         .await;
         assert_eq!(shown, [Screen::Closed]);
+    });
+}
+
+impl App {
+    async fn control(&self, state: &str) {
+        let body = ("host", state);
+        signal(&self.service, &self.name, "ControlChanged", &body).await;
+    }
+
+    /// Invites, pairs and allows viewing.
+    async fn viewed(&self) {
+        self.invite().await;
+        self.pair().await;
+        self.press(Press::ViewOnly).await;
+        assert!(matches!(self.screen().await, Screen::Allowing(_)));
+        assert!(matches!(self.screen().await, Screen::Session(_)));
+    }
+}
+
+#[test]
+fn control_is_answered_and_stopped_only_on_a_press_over_one_connection() {
+    async_io::block_on(async {
+        let app = App::start(Stand::default()).await;
+        app.viewed().await;
+        app.control("requested").await;
+        assert!(matches!(app.screen().await, Screen::ControlPrompt(_)));
+        // Long enough for a call to arrive.
+        async_io::Timer::after(Duration::from_millis(300)).await;
+        assert_eq!(app.stand.methods(), ["StartInvitation", "Allow"]);
+
+        app.press(Press::Refuse).await;
+        assert!(matches!(app.screen().await, Screen::Session(_)));
+        app.asked_for("AnswerControl(false)").await;
+
+        app.control("requested").await;
+        assert!(matches!(app.screen().await, Screen::ControlPrompt(_)));
+        app.press(Press::AllowControl).await;
+        assert!(matches!(app.screen().await, Screen::AllowingControl(_)));
+        app.asked_for("AnswerControl(true)").await;
+        app.control("granted").await;
+        assert!(matches!(app.screen().await, Screen::Controlled(_)));
+
+        app.press(Press::StopControl).await;
+        assert!(matches!(app.screen().await, Screen::StoppingControl(_)));
+        assert!(matches!(app.screen().await, Screen::Session(_)));
+        assert_eq!(
+            app.stand.methods(),
+            [
+                "StartInvitation",
+                "Allow",
+                "AnswerControl(false)",
+                "AnswerControl(true)",
+                "StopControl"
+            ]
+        );
+        let calls = app.stand.calls.lock().unwrap();
+        assert!(calls.iter().all(|(_, sender)| *sender == app.name));
+    });
+}
+
+#[test]
+fn another_connections_control_signals_bring_no_prompt() {
+    async_io::block_on(async {
+        let app = App::start(Stand::default()).await;
+        app.viewed().await;
+        let other = app.bus.connect().await;
+        signal(&other, &app.name, "ControlChanged", &("host", "requested")).await;
+        other
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "GetId",
+                &(),
+            )
+            .await
+            .unwrap();
+        let body = ("host", "ended");
+        signal(&app.service, &app.name, "SessionEnded", &body).await;
+        // The next screen is the end, not a prompt.
+        assert_eq!(app.screen().await, Screen::Over(model::ending("ended")));
+        // Nor does a late request after it: the next screen is the new one.
+        app.control("requested").await;
+        app.invite().await;
     });
 }
 

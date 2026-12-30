@@ -1,12 +1,13 @@
 # ADR 0030: Control for remote assistance
 
-- Status: Accepted (delivery steps 1 to 3 built), for LAN-only, attended use. The
+- Status: Accepted (delivery steps 1 to 3 and 4a built), for LAN-only, attended use. The
   acceptance is an agent's ruling on the maintainer's behalf on #1825, not an independent audit by a
   person. So are the [security review of step 1](#security-review-of-step-1) and the
   [security review of step 2a](#security-review-of-step-2a) and the
   [security review of step 2b](#security-review-of-step-2b) and the
-  [security review of step 3](#security-review-of-step-3). Step 3's gate has not yet run in CI,
-  step 4 is not built, and each step that handles input needs a security review of its code
+  [security review of step 3](#security-review-of-step-3) and the
+  [security review of step 4a](#security-review-of-step-4a). Step 3's gate has not yet run in CI,
+  step 4b is not built, and each step that handles input needs a security review of its code
   before it merges
 - Date: 2026-12-26
 - Owner: project
@@ -515,3 +516,52 @@ An agent's review, not an independent audit by a person:
 - **Release.** Tested against the stand-in for `StopControl`, the portal's `Closed`, `End`, and by
   the gate for every ending on the real compositor, once it runs.
 - **Accepted limits carried over:** remote input reaches unlocked shell prompts ([answer 2](#answers)).
+
+## As built: step 4a
+
+The host's side of the app ([`tuna-assist-app`](../../crates/assist-app/src/model.rs)) has the second
+prompt, the line and **Stop control**. The service, the library and the wire did not change.
+
+- **The prompt** appears on `ControlChanged("host", "requested")`, only while the person is on the
+  screen that says they allowed viewing. It names the helper as the first prompt did, says they will
+  be able to type and click as the person, and has "Refuse" and "Allow control" with the click
+  protection of decision 2. Only a press of "Allow control" calls `AnswerControl(true)`. "Refuse" and
+  Escape call `AnswerControl(false)` and return to the view.
+- **After the press** the app waits for `granted`, which it takes only after that press. It shows no
+  line until then, and offers "End".
+- **While control is on** the line "The helper can control this computer" (accessible name "Control
+  status") is shown with "Stop control" and "End". "Stop control" calls `StopControl`; the line stays
+  until the call returns or `ended` arrives, and the view goes on.
+- **Clearing.** `refused` and `ended` clear the prompt and the line, and so does the end of the
+  session. A signal from another connection, or one that the screen does not wait for, changes
+  nothing.
+- **Failed calls.** `…Error.Failed` from `AnswerControl(true)` or `StopControl` means the service did
+  nothing, and the app returns to the view. Any other error leaves it unknown whether the helper has
+  control, so the app ends the session.
+
+Tests: model, private-bus and X11 widget tests in `crates/assist-app` (`desktop-proofs`), and the
+AT-SPI journey [`tuna-assist-host-app-proof`](../../scripts/tuna-assist-host-app-proof), gate
+`G-ASSIST-CONTROL-HOST-APP` (`gtk-shell`). The journey uses a stand-in service, so it does not show
+the app against the real `tuna-assisted`, and no input is sent. **Step 4b** (the helper's **Request
+control** and the viewer's input, `G-ASSIST-CONTROL-VIEWER`) **is not built**, so with these apps a
+helper cannot yet ask for control.
+
+## Security review of step 4a
+
+An agent's review of the prompt, not an independent audit by a person:
+
+- **What grants control.** `Call::AnswerControl(true)` is made in one place, for a press of "Allow
+  control" on the prompt. A signal or a reply cannot make it.
+- **Click protection.** Initial focus and Enter are on "Refuse", Escape refuses, closing the window
+  presses nothing, and "Allow control" is insensitive until a second after the prompt is drawn. A
+  repeated `requested` does not redraw the prompt.
+- **What the helper controls.** The helper decides when the prompt appears, within the service's 10
+  second cooldown. The name on it is the one the person allowed to view; the signal carries none.
+- **The line.** It is drawn from the state the service reports. It is inside the app's one window,
+  which the person, or the helper once granted, can cover or minimise. The desktop's "Stop Screen
+  Sharing" button stays, and does not tell control from viewing (decision 2). A helper with control
+  can also press the app's own buttons.
+- **Failure.** Losing the service or the bus clears the line with the rest of the session's screen,
+  and closing the app ends the session.
+- **Not covered.** The app against the real service and portal, and what a screen reader announces
+  when the prompt appears.
