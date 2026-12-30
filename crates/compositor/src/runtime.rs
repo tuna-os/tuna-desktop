@@ -12902,7 +12902,8 @@ fn preview_elements(
     let Some(layout) = overview else {
         return Vec::new();
     };
-    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews, excluded)
+    let previews = layout.drawn_previews();
+    previews_to_elements(renderer, mipmaps, manager, view, &previews, excluded)
 }
 
 /// Window surfaces drawn scaled into preview rects, front to back.
@@ -15918,6 +15919,7 @@ fn backdrop(
     };
     let output = (size.w, size.h).into();
     let work_top = (f64::from(crate::windows::WORK_AREA_TOP) * view.scale).round() as i32;
+    let ceiling = layout.ceiling().map(|y| view.physical(0.0, f64::from(y)).y);
     layout
         .cards
         .iter()
@@ -15941,6 +15943,7 @@ fn backdrop(
                 renderer, output, work_top, rect, settled, card.alpha, style, geometry,
             )
         })
+        .map(|element| element.below(ceiling))
         .chain(blurred.map(BackdropElement::from))
         .collect()
 }

@@ -1,6 +1,6 @@
-//! The card of the layouts' tours: the one offer of a tour, or what to try next. When it comes, what
-//! it asks for and what it says is the GTK shell's [`layout_tour`]; the windows to practise on are in
-//! [`crate::practice`].
+//! The card of the layouts' tours: the one offer of a tour, what to try next, or that the tour is
+//! complete. When it comes, what it asks for and what it says is the GTK shell's [`layout_tour`];
+//! the windows to practise on are in [`crate::practice`].
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,11 +13,11 @@ use tuna_shell_host::model::ShellModel;
 
 use crate::layout_mode::{self, Layout};
 use crate::layout_tour::{
-    Desktop, DesktopWindow, Guide, PRACTICE_PREFIX, PRACTICE_TITLES, Reported, Request, SKIP_PART,
-    Swipes, card_title, may_offer, progress, windows_note, words,
+    Completion, Desktop, DesktopWindow, Guide, PRACTICE_PREFIX, PRACTICE_TITLES, Reported, Request,
+    SKIP_PART, Swipes, card_title, may_offer, progress, windows_note, words,
 };
 use crate::popups::Popup;
-use crate::practice::Practice;
+use crate::practice::{Practice, Sheet};
 use crate::session::Cmd;
 use crate::shortcuts_overlay::Entry;
 use crate::words::tr;
@@ -40,6 +40,8 @@ pub enum Card {
         prompt: String,
         note: &'static str,
     },
+    /// The last step of a tour is done.
+    Done(Completion),
 }
 
 impl Card {
@@ -47,12 +49,14 @@ impl Card {
         match self {
             Self::Offer { layout, .. } => words(*layout).title,
             Self::Step { layout, part, .. } => card_title(*layout, *part),
+            Self::Done(done) => done.title(),
         }
     }
 
     fn note(&self) -> &'static str {
         match self {
             Self::Offer { note, .. } | Self::Step { note, .. } => note,
+            Self::Done(_) => "",
         }
     }
 
@@ -60,6 +64,7 @@ impl Card {
     pub fn words(&self, before: Option<&Card>) -> String {
         let (title, note) = (self.title(), self.note());
         match self {
+            Self::Done(done) => format!("{title}. {}", done.message()),
             Self::Offer { layout, .. } => format!("{title}. {} {note}", words(*layout).offer),
             Self::Step { step, prompt, .. } => {
                 let said = before.is_some_and(|b| matches!(b, Self::Step { .. }))
@@ -83,6 +88,8 @@ pub enum Answer {
     Skip,
     /// Offers the whole tour's next part.
     NextPart,
+    /// Closes the card of a finished tour.
+    Dismiss,
 }
 
 /// Sends a workspace or a window to the compositor to focus. Says the command's number.
@@ -121,20 +128,21 @@ impl Tour {
         let changed = Rc::new(changed);
         let practice = Rc::new(RefCell::new(Practice::default()));
         let guide = Guide::new(layout.clone());
-        let windows = practice.clone();
+        let (windows, chosen) = (practice.clone(), layout.clone());
         guide.set_host(move |request| {
+            let mosaic = || layout_mode::current(&chosen) == Layout::Mosaic;
             match request {
                 Request::Focus(_) | Request::Activate(_) => return focus(request),
                 Request::Open => {
                     let mut windows = windows.borrow_mut();
                     PRACTICE_TITLES
                         .iter()
-                        .for_each(|t| windows.open((*t).into()));
+                        .for_each(|t| windows.open((*t).into(), mosaic()));
                 }
                 Request::OpenAnother => {
                     let mut windows = windows.borrow_mut();
                     let number = windows.all().len() + 1;
-                    windows.open(format!("{PRACTICE_PREFIX}{number}"));
+                    windows.open(format!("{PRACTICE_PREFIX}{number}"), mosaic());
                 }
                 Request::Close => windows.borrow_mut().close(),
             }
@@ -171,6 +179,7 @@ impl Tour {
             Answer::Decline => self.guide.decline(),
             Answer::Skip => self.guide.skip(),
             Answer::NextPart => self.guide.next_part(),
+            Answer::Dismiss => self.guide.dismiss(),
         }
     }
 
@@ -215,7 +224,7 @@ impl Tour {
     }
 
     /// The practice windows that are to be open.
-    pub fn windows(&self) -> Vec<(u64, String)> {
+    pub fn windows(&self) -> Vec<Sheet> {
         self.practice.borrow().all().to_vec()
     }
 
@@ -225,7 +234,10 @@ impl Tour {
             let note = windows_note(&self.guide, layout);
             return Some(Card::Offer { layout, note });
         }
-        let (layout, part) = (self.guide.tour_layout()?, self.guide.part());
+        let Some(layout) = self.guide.tour_layout() else {
+            return self.guide.completion().map(Card::Done);
+        };
+        let part = self.guide.part();
         let swipes = Swipes::read(self.strip.as_ref());
         Some(Card::Step {
             layout,
@@ -255,6 +267,12 @@ pub fn desktop(model: &ShellModel, apps: bool) -> Desktop {
     }
 }
 
+/// Whether the card is on screen. An offer waits while the overview is open, where it would lie
+/// over the windows and the app grid's icons (#3885). A step stays, as some are done there.
+pub fn shown(card: Option<&Card>, overview: bool) -> bool {
+    card.is_some_and(|card| !(overview && matches!(card, Card::Offer { .. })))
+}
+
 /// The surface, which the card is in the middle of: how high that is depends on its words.
 /// It is odd, as the card is with ordinary text, or the card would begin at half a point.
 pub fn size() -> (f32, f32) {
@@ -275,8 +293,18 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     };
     let skip = tr("Skip");
     let body = shell::tour_card().child(shell::tour_title(card.title()));
+    let done = tr("Done");
     let note = shell::tour_note(card.note()).key("windows");
     let body = match card {
+        Card::Done(finished) => {
+            body.child(shell::tour_prompt(&finished.message()))
+                .child(shell::tour_buttons([button(
+                    "done",
+                    &done,
+                    &done,
+                    Answer::Dismiss,
+                )]))
+        }
         Card::Offer { layout, .. } => {
             let says = words(*layout);
             body.child(shell::tour_prompt(says.offer))
@@ -351,6 +379,29 @@ mod tests {
     }
 
     #[test]
+    fn mosaics_practice_windows_are_too_large_to_fit_many() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(SCHEMA);
+        let min_sizes = |layout| {
+            let settings = fixture.settings("org.tuna.shell.wm");
+            let tour = Tour::with(settings, None, None, Box::new(|_| None), || ());
+            let empty = Desktop {
+                active: 1,
+                workspaces: vec![1],
+                ..Desktop::default()
+            };
+            tour.follow(Some(empty), false, false);
+            tour.answer(Answer::Take(layout));
+            tour.windows()
+                .iter()
+                .map(|w| w.min_size)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(min_sizes(Layout::Scrolling), [(360.0, 294.0); 2]);
+        assert_eq!(min_sizes(Layout::Mosaic), [(480.0, 360.0); 2]);
+    }
+
+    #[test]
     fn the_offer_is_taken_or_not() {
         for layout in [Layout::Scrolling, Layout::Mosaic] {
             let says = words(layout);
@@ -408,6 +459,25 @@ mod tests {
         assert!(last.runtime.find("next").is_none());
     }
 
+    #[test]
+    fn an_offer_waits_while_the_overview_is_open() {
+        let offer = Card::Offer {
+            layout: Layout::Scrolling,
+            note: "",
+        };
+        let step = Card::Step {
+            layout: Layout::Scrolling,
+            part: None,
+            step: String::new(),
+            prompt: String::new(),
+            note: "",
+        };
+        assert!(shown(Some(&offer), false));
+        assert!(!shown(Some(&offer), true));
+        assert!(shown(Some(&step), true), "some steps are done there");
+        assert!(!shown(None, false));
+    }
+
     /// The first step, and a new note, are said with the tour's name.
     #[test]
     fn a_screen_reader_hears_the_name_of_the_tour_once() {
@@ -444,6 +514,17 @@ mod tests {
 
     /// A tour with `layout` turned on by the user.
     fn turned_on(layout: &str, class: &str, welcoming: bool, locked: bool) -> (Rc<Tour>, Asked) {
+        let (tour, asked, _) = turned_on_with(layout, class, welcoming, locked);
+        (tour, asked)
+    }
+
+    /// [`turned_on`], with the settings to switch the layout again.
+    fn turned_on_with(
+        layout: &str,
+        class: &str,
+        welcoming: bool,
+        locked: bool,
+    ) -> (Rc<Tour>, Asked, gio::Settings) {
         let fixture = SettingsFixture::new(SCHEMA);
         let settings = fixture.settings("org.tuna.shell.wm");
         let asked = Asked::default();
@@ -464,7 +545,7 @@ mod tests {
             layout_mode::current(&settings) != Layout::Windowed
         });
         tour.follow(None, locked, welcoming);
-        (tour, asked)
+        (tour, asked, settings)
     }
 
     fn says(tour: &Tour) -> String {
@@ -486,7 +567,7 @@ mod tests {
         // The empty workspace is there, then the windows, then all that was said of them.
         let user = (1, 0, "Text Editor");
         tour.follow(Some(windows(&[user], 1)), false, false);
-        let titles: Vec<_> = tour.windows().into_iter().map(|(_, t)| t).collect();
+        let titles: Vec<_> = tour.windows().into_iter().map(|w| w.title).collect();
         assert_eq!(titles, PRACTICE_TITLES);
         let own = [user, (2, 1, titles[0].as_str()), (3, 1, titles[1].as_str())];
         tour.did(Event::WindowOpened);
@@ -497,7 +578,7 @@ mod tests {
         tour.follow(None, false, false);
         assert!(says(&tour).contains("Step 1 of 12"));
         assert!(tour.new_window());
-        assert_eq!(tour.windows()[2].1, "Practice Window 3");
+        assert_eq!(tour.windows()[2].title, "Practice Window 3");
         // The lock ends it for good, and takes the windows away.
         tour.follow(None, true, false);
         assert_eq!((tour.card(Vec::new), tour.windows()), (None, vec![]));
@@ -545,6 +626,49 @@ mod tests {
         tour.answer(Answer::Take(Layout::Mosaic));
         assert!(says(&tour).contains("Part 3 of 3: Mosaic, step 1 of 5"));
         tour.answer(Answer::NextPart);
+        assert_eq!(tour.card(Vec::new), None);
+    }
+
+    #[test]
+    fn the_last_step_leaves_a_card_that_says_so_until_done() {
+        let _guard = crate::test_dispatch_guard();
+        let (tour, _, settings) = turned_on_with("mosaic", "user", false, false);
+        tour.answer(Answer::Take(Layout::Mosaic));
+        // Nothing counts until the practice windows are up.
+        let user = (1, 0, "Text Editor");
+        tour.follow(Some(windows(&[user], 1)), false, false);
+        let [first, second] = PRACTICE_TITLES;
+        let mut open = vec![user, (2, 1, first), (3, 1, second)];
+        tour.follow(Some(windows(&open, 1)), false, false);
+        tour.result(7, true);
+        open.push((4, 1, "Terminal"));
+        tour.follow(Some(windows(&open, 1)), false, false);
+        for event in [
+            MosaicEvent::WindowOpened,
+            MosaicEvent::WindowClosed,
+            MosaicEvent::WindowOverflowed,
+            MosaicEvent::WindowDropped,
+        ] {
+            assert!(tour.guide.handle(event), "{event:?}");
+        }
+        assert_eq!(tour.guide.step(), Some((5, 5)));
+        // The last step's keys switch to Scrolling.
+        let left = settings.set_string(layout_mode::KEY, "scrolling");
+        left.expect("a setting that can be changed");
+        crate::test_settings::dispatch_until(&glib::MainContext::default(), || {
+            tour.guide.completion().is_some()
+        });
+        let shown = tour.card(Vec::new).expect("a card");
+        // The user had Mosaic on already.
+        assert_eq!(
+            shown.words(None),
+            "Mosaic Tour. Tour complete. Mosaic is on."
+        );
+        let mut ui = card(shown);
+        fits(&ui);
+        assert!(ui.read().contains("Tour complete. Mosaic is on."));
+        assert_eq!(ui.click("done"), [Cmd::LayoutTour(Answer::Dismiss)]);
+        tour.answer(Answer::Dismiss);
         assert_eq!(tour.card(Vec::new), None);
     }
 
