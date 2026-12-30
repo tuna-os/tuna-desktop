@@ -80,6 +80,11 @@ from other programs: `runa/src/tray.rs` asks them on a thread of its own, with a
 that hangs delays nothing but itself, and limits the number of icons and rows, the length of texts
 and the size of pictures, which it decodes there too.
 
+A click, a middle click or a menu row may open the app's window. Before passing one on, Runa gives
+an app that has `ProvideXdgActivationToken`, as Qt apps do, a token, so that a window behind others
+comes to the front. Without that method the window can only say that it is ready. `runa/programs`
+checks all three.
+
 ## Screenshots
 
 An app that asks for a picture through GNOME's portal gets the tool, without the switch for videos,
