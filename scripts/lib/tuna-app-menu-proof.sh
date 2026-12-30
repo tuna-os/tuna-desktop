@@ -31,7 +31,8 @@
 #                   `flatpak uninstall --user -y <id> --delete-data`
 #                   (a recording flatpak stub), after which the app
 #                   leaves the grid
-#   G-UPDATES       the update indicator (org.tuna.shell.updates): with
+#   G-UPDATES       the update indicator (org.tuna.shell.updates), also a
+#                   staged image from a published bootc status file: with
 #                   the flatpak stub reporting two apps and a runtime, the
 #                   top bar's icon and a Quick Settings "Updates" tile
 #                   show the counts, the tile opens the store, and turning
@@ -681,6 +682,19 @@ updates_indicator_proof() {
         fail G-UPDATES "the top bar shows no '$upd_label' icon"
     grep -qx "remote-ls --updates --columns=ref" "$ARTIFACTS/amf-flatpak.log" ||
         fail G-UPDATES "the check did not ask flatpak remote-ls --updates"
+    # composefs: only root may ask bootc, so the image's state is the
+    # status file a privileged service publishes, watched by the shell.
+    upd_label="Updates available: 2 apps, 1 runtime, system restart"
+    mkdir -p "$TUNA_SYSTEM_STATUS_ROOT/run/tuna-update"
+    echo '{"status":{"staged":{},"booted":{}}}' >"$TUNA_SYSTEM_STATUS_ROOT/run/tuna-update/bootc-status.json"
+    am_try=0
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/upd-image.json" 20 >/dev/null &&
+        showing "$ARTIFACTS/upd-image.json" "$upd_label" || [ "$am_try" -gt 40 ]; do
+        am_try=$((am_try + 1))
+        sleep 0.5
+    done
+    showing "$ARTIFACTS/upd-image.json" "$upd_label" ||
+        fail G-UPDATES "a published staged image did not show as '$upd_label'"
     scrot "$ARTIFACTS/upd-panel.png" >/dev/null
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     sleep 2
@@ -699,7 +713,8 @@ updates_indicator_proof() {
     hidden "$ARTIFACTS/upd-off.json" "$upd_label" || fail G-UPDATES "the icon stayed after the indicator was turned off"
     tuna_gsettings_reset org.tuna.shell.updates enabled
     tuna_gsettings_reset org.tuna.shell.app-menu store-app-id
-    pass G-UPDATES "the update indicator shows Flatpak updates in the top bar and Quick Settings, its tile opens the store, and it hides when turned off"
+    rm -f "$TUNA_SYSTEM_STATUS_ROOT/run/tuna-update/bootc-status.json"
+    pass G-UPDATES "the update indicator shows Flatpak and published system-image updates in the top bar and Quick Settings, its tile opens the store, and it hides when turned off"
 }
 
 favorites_import_proof() {

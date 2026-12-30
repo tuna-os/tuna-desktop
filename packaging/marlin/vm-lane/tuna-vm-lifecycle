@@ -904,6 +904,8 @@ SSSD_CONFIG = pathlib.Path("/etc/sssd")
 SSSD_UNLOCK_STATE = pathlib.Path("/run/tuna-vm-smartcard-unlock.json")
 SSSD_UNLOCK_CONF = SSSD_CONFIG / "sssd.conf"
 SSSD_CA_DB = SSSD_CONFIG / "pki/sssd_auth_ca_db.pem"
+SSSD_LOG_DIR = pathlib.Path("/var/log/sssd")
+SSSD_LOG_TAIL = 128 * 1024
 TUNA_VM_DIR = pathlib.Path("/usr/share/tuna-vm")
 # V-LOCK-KEYRING (#366): the login keyring as the installed gdm-password
 # service, pam_gnome_keyring.so and gnome-keyring-daemon leave it. The gate
@@ -1837,15 +1839,18 @@ def smartcard_unlock_start(ca_b64):
     os.chmod(SSSD_CA_DB, 0o644)
     SSSD_UNLOCK_CONF.write_text(
         "[sssd]\n"
+        "debug_level = 9\n"
         "services = nss, pam\n"
         "domains = shadowutils\n"
         "certificate_verification = no_ocsp\n\n"
         "[nss]\n\n"
         "[pam]\n"
+        "debug_level = 9\n"
         "pam_cert_auth = True\n"
         f"pam_cert_db_path = {SSSD_CA_DB}\n"
         "pam_p11_allowed_services = +gdm-smartcard\n\n"
         "[domain/shadowutils]\n"
+        "debug_level = 9\n"
         "id_provider = proxy\n"
         "proxy_lib_name = files\n"
         "auth_provider = proxy\n"
@@ -1882,10 +1887,33 @@ def smartcard_unlock_start(ca_b64):
     }
 
 
+def smartcard_unlock_diagnostics():
+    """Why pam_sss saw no usable card: sssd's and p11_child's own logs, who
+    runs sssd and what may read the CA database. Never fails the restore."""
+    logs, access = {}, {}
+    for name in ("p11_child.log", "sssd_pam.log", "sssd_shadowutils.log"):
+        try:
+            logs[name] = (SSSD_LOG_DIR / name).read_bytes()[-SSSD_LOG_TAIL:].decode("utf-8", "replace")
+        except OSError as error:
+            logs[name] = f"unreadable: {type(error).__name__}: {error}"
+    for path in (SSSD_CONFIG, SSSD_CA_DB.parent, SSSD_CA_DB):
+        try:
+            info = path.stat()
+            access[str(path)] = f"{info.st_mode & 0o7777:o} {info.st_uid}:{info.st_gid}"
+        except OSError as error:
+            access[str(path)] = f"unreadable: {type(error).__name__}: {error}"
+    try:
+        processes = call("ps", "-o", "user=,args=", "-C", "sssd,sssd_pam,sssd_be", check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        processes = f"unreadable: {type(error).__name__}: {error}"
+    return {"logs": logs, "access": access, "processes": processes}
+
+
 def smartcard_unlock_stop():
     """Undo smartcard-unlock-start cleanly; safe to repeat."""
     errors = []
     was_active = False
+    diagnostics = smartcard_unlock_diagnostics()
     if SSSD_UNLOCK_STATE.exists():
         try:
             saved = json.loads(SSSD_UNLOCK_STATE.read_text())
@@ -1915,7 +1943,7 @@ def smartcard_unlock_stop():
             SSSD_UNLOCK_STATE.unlink()
         except OSError as error:
             errors.append(f"{type(error).__name__}: {error}")
-    return {"restored": not errors, "errors": errors}
+    return {"restored": not errors, "errors": errors, "diagnostics": diagnostics}
 
 
 def pam_module_lines(service, module, kind=None, seen=()):

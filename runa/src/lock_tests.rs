@@ -349,7 +349,7 @@ fn the_power_button_offers_what_is_allowed_and_asks() {
     s.follow(view.clone());
     assert_eq!(s.click("lock-power"), []);
     assert!(!s.read().contains("Power Off…"));
-    assert_eq!(s.click("power-1"), [Cmd::Power(PowerAction::Restart)]);
+    assert_eq!(s.click("power-restart"), [Cmd::Power(PowerAction::Restart)]);
     let asks = LockView {
         ending: Some(restart(Cmd::EndSession(None))),
         ..view.clone()
@@ -367,6 +367,19 @@ fn the_power_button_offers_what_is_allowed_and_asks() {
 }
 
 #[test]
+fn the_power_menu_starts_on_its_first_row_whichever_that_is() {
+    // A computer that can't suspend has the other rows under the same names.
+    let mut s = lock_screen(LockView {
+        power: vec![PowerAction::Restart, PowerAction::PowerOff],
+        ..Default::default()
+    });
+    s.click("lock-power");
+    assert!(s.runtime.find("power-power-off").is_some());
+    let restart = Cmd::Power(PowerAction::Restart);
+    assert_eq!(s.press(Key::Enter), [restart]);
+}
+
+#[test]
 fn a_menu_goes_with_what_it_is_about() {
     let view = LockView {
         power: vec![PowerAction::Suspend],
@@ -374,12 +387,15 @@ fn a_menu_goes_with_what_it_is_about() {
     };
     let mut s = lock_screen(view.clone());
     s.click("lock-power");
-    assert!(s.runtime.find("power-0").is_some());
+    assert!(s.runtime.find("power-suspend").is_some());
     assert_eq!(s.click("away"), [], "it only closes");
-    assert!(s.runtime.find("power-0").is_none());
+    assert!(s.runtime.find("power-suspend").is_none());
     s.click("lock-power");
     s.follow(LockView::default());
-    assert!(s.runtime.find("power-0").is_none(), "no longer allowed");
+    assert!(
+        s.runtime.find("power-suspend").is_none(),
+        "no longer allowed"
+    );
     s.follow(view.clone());
     s.click("lock-power");
     let asked = LockView {
@@ -387,7 +403,7 @@ fn a_menu_goes_with_what_it_is_about() {
         ..view
     };
     s.follow(asked);
-    assert!(s.runtime.find("power-0").is_none(), "another page");
+    assert!(s.runtime.find("power-suspend").is_none(), "another page");
 }
 
 #[test]
@@ -402,9 +418,12 @@ fn the_bar_has_the_accessibility_menu() {
     assert!(s.runtime.find("lock-access").is_none());
     s.turn(session(true));
     s.click("lock-access");
-    assert_eq!(s.click("lock-access-0"), [Cmd::FlipAccess(0)]);
-    assert!(s.runtime.find("lock-access-0").is_some(), "it stays open");
-    let fixed = s.runtime.try_click("lock-access-1");
+    assert_eq!(s.click("lock-access-high-contrast"), [Cmd::FlipAccess(0)]);
+    assert!(
+        s.runtime.find("lock-access-high-contrast").is_some(),
+        "it stays open"
+    );
+    let fixed = s.runtime.try_click("lock-access-zoom");
     assert!(fixed.is_err() || s.commands().is_empty());
 }
 

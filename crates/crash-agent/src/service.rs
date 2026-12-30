@@ -83,7 +83,7 @@ impl Service {
             flatpak_app_id(&coredump).unwrap_or_default(),
             coredump.exe
         );
-        if !self.limiter.admit(&key, now) {
+        if coredump.throwaway() || !self.limiter.admit(&key, now) {
             return None;
         }
         let app = coredump.app_name();

@@ -39,11 +39,11 @@ check() { within 10 "$@"; }
 # The commands write all they have to say before they are searched, or `pipefail` sees them fail.
 has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
 shows() { has "$1" agent snapshot; }
-hides() { ! shows "$1"; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 set_() { agent run gsettings set "$@"; }
 
 # Older distributions don't have the settings yet.
-installed() { gsettings list-schemas | grep -x "$1" >/dev/null; }
+installed() { grep -qx "$1" <<<"$(gsettings list-schemas)"; }
 installed org.gnome.desktop.screen-time-limits && installed org.gnome.desktop.break-reminders ||
     cp "$root/tests/settings/gnome51-wellbeing.gschema.xml" "$dir/share/glib-2.0/schemas"
 installed org.gnome.desktop.bedtime ||
@@ -66,7 +66,7 @@ e = json.load(open(sys.argv[1]))['wellbeing_effects']
 sys.exit(abs(e[sys.argv[2]] - float(sys.argv[3])) > 0.01)" "$session/state.json" "$1" "$2"
 }
 unharmed() {
-    agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+    grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
     echo "ok: nothing crashed"
 }
 # Of the shell that starts after the one this ends.
@@ -74,13 +74,13 @@ second=
 shell() { pgrep -f "^$dir/bin/tuna-shell-gtk" | head -1; }
 restarted() { local now; now=$(shell) && [ -n "$now" ] && [ "$now" != "$old" ]; }
 gray() {
-    agent screenshot "$dir/shot.png" >/dev/null
+    agent screenshot "$dir/shot.png" >/dev/null || return 2
     "$python" -c "import sys
 from PIL import Image
 picture = Image.open(sys.argv[1]).convert('RGB')
 sys.exit(any(max(p) - min(p) > 3 for _, p in picture.getcolors(1 << 24)))" "$dir/shot.png"
 }
-coloured() { ! gray; }
+coloured() { local said=0; gray || said=$?; [ "$said" = 1 ]; }
 [ "$(stat -c %a "$history")" = 600 ] || fail "only the user may read the history"
 echo "ok: the history is there, for the user only"
 set_ "$limits" history-enabled false
@@ -211,9 +211,9 @@ print(*{'id': ids, 'serial': {info[i]['props']['object.serial'] for i in ids}, '
     serial() { of serial "$1"; }
     feeds() { of source "$1"; }
     there() { [ -n "$(id "$1")" ]; }
-    gone() { ! there "$1"; }
+    gone() { local found; found=$(id "$1") && [ -z "$found" ]; }
     muted() { has MUTED agent run wpctl get-volume "$(id "$1")"; }
-    loud() { ! muted "$1"; }
+    loud() { local all; all=$(agent run wpctl get-volume "$(id "$1")") && [[ $all != *MUTED* ]]; }
     node proof-mic Audio/Source
     node proof-other-mic Audio/Source
     node proof-speaker Audio/Sink
@@ -250,8 +250,10 @@ print(*{'id': ids, 'serial': {info[i]['props']['object.serial'] for i in ids}, '
     agent run wpctl set-volume "$(id proof-speaker)" 0.5
     agent click menu:System >/dev/null
     check "quick settings have the volume" shows 'slider "Volume"'
+    focused_slider() { local all; all=$(agent snapshot) && all=$(grep -F 'slider "Volume"' <<<"$all") &&
+        grep -qF '[focused]' <<<"$all"; }
     for _ in $(seq 12); do
-        agent snapshot | grep -F 'slider "Volume"' | grep -qF '[focused]' && break
+        focused_slider && break
         agent key Tab >/dev/null
     done
     agent key Left >/dev/null
@@ -296,7 +298,7 @@ print(*{'id': ids, 'serial': {info[i]['props']['object.serial'] for i in ids}, '
     check "which shows too" hides "Camera in use"
     viewer proof-late proof-camera
     sleep 3
-    [ -e "$dir/proof-late" ] && [ "$(pictures proof-late)" -le 3 ] && ! there proof-late ||
+    [ -e "$dir/proof-late" ] && [ "$(pictures proof-late)" -le 3 ] && gone proof-late ||
         fail "a later one doesn't get it either"
     echo "ok: a later one doesn't get it either"
     [ "$(feeds proof-window-viewer)" = proof-window ] || fail "the window is still shared"

@@ -8,11 +8,17 @@
  * ConfigureShortcuts. It never states an app ID: the same binary runs as a
  * host process and inside a Flatpak sandbox, so only the portal's own
  * identification tells the callers apart. NONCE only names the process.
+ *
+ *   tuna-vm-shortcuts-client --background
+ *
+ * V-SETTINGS-APPS's caller (#361): asks org.freedesktop.portal.Background once
+ * to run in the background, prints the Response as one JSON line and exits.
  * Original code. */
 #include <gio/gio.h>
 #include <glib-unix.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #define BUS_NAME "org.freedesktop.portal.Desktop"
 #define OBJECT "/org/freedesktop/portal/desktop"
@@ -139,12 +145,54 @@ static void subscribe(const char *path, const char *interface, GDBusSignalCallba
                                        data, NULL);
 }
 
+static void on_background(GDBusConnection *connection, const char *sender, const char *path, const char *interface,
+                          const char *name, GVariant *parameters, gpointer loop) {
+    (void)connection, (void)sender, (void)path, (void)interface, (void)name;
+    guint32 response;
+    g_autoptr(GVariant) results = NULL;
+    gboolean background;
+    g_variant_get(parameters, "(u@a{sv})", &response, &results);
+    printf("{\"event\": \"background\", \"sandboxed\": %s, \"response\": %u",
+           g_file_test("/.flatpak-info", G_FILE_TEST_EXISTS) ? "true" : "false", response);
+    if (g_variant_lookup(results, "background", "b", &background))
+        printf(", \"background\": %s", background ? "true" : "false");
+    printf("}\n");
+    g_main_loop_quit(loop);
+}
+
+static gboolean unanswered(gpointer data) {
+    (void)data;
+    g_autoptr(GError) error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "no Response from the portal");
+    refused("Response", error);
+    exit(1);
+}
+
+static int request_background(void) {
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    g_autofree char *request = request_path("background");
+    subscribe(request, "org.freedesktop.portal.Request", on_background, loop);
+    GVariantBuilder options;
+    g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string("background"));
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
+        bus, BUS_NAME, OBJECT, "org.freedesktop.portal.Background", "RequestBackground",
+        g_variant_new("(sa{sv})", "", &options), NULL, G_DBUS_CALL_FLAGS_NONE, 25000, NULL, &error);
+    if (!reply) {
+        refused("RequestBackground", error);
+        return 1;
+    }
+    g_timeout_add_seconds(20, unanswered, NULL);
+    g_main_loop_run(loop);
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3) {
+    gboolean background = argc == 2 && g_str_equal(argv[1], "--background");
+    if (argc != 3 && !background) {
         fprintf(stderr, "usage: tuna-vm-shortcuts-client NONCE TRIGGER\n");
         return 2;
     }
-    trigger = argv[2];
     setvbuf(stdout, NULL, _IOLBF, 0);
     g_autoptr(GError) error = NULL;
     bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
@@ -152,6 +200,9 @@ int main(int argc, char **argv) {
         refused("connect", error);
         return 1;
     }
+    if (background)
+        return request_background();
+    trigger = argv[2];
     g_autofree char *create = request_path("create"), *bind = request_path("bind");
     subscribe(create, "org.freedesktop.portal.Request", on_response, GINT_TO_POINTER(FALSE));
     subscribe(bind, "org.freedesktop.portal.Request", on_response, GINT_TO_POINTER(TRUE));

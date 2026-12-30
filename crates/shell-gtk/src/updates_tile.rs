@@ -2,7 +2,6 @@
 //! them ([`crate::updates`] says what is counted and when).
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -119,7 +118,7 @@ impl Updates {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let sources = chosen(&names, Path::new("/run/ostree-booted"));
+        let sources = chosen(&names, &ImagePaths::system());
         // Asking a remote costs data: skip on a metered network.
         let metered = gio::NetworkMonitor::default().is_network_metered();
         let weak = Rc::downgrade(self);

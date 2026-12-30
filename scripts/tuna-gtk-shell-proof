@@ -32,7 +32,8 @@
 #   (Tuna's Super+? keyboard shortcuts overlay, live bindings) only.
 #   --welcome-only runs panel readiness, G-WELCOME-DIALOG, G-WELCOME-ONCE,
 #   G-WELCOME-TOUR, G-TUNA-TOUR, G-WELCOME-OFFERS, G-WELCOME-NO-TOUR,
-#   G-SHELL-RESTART-IN-PLACE and G-SHELL-STABLE only (#1196, #3057).
+#   G-WELCOME-LARGE-TEXT, G-SHELL-RESTART-IN-PLACE and G-SHELL-STABLE only
+#   (#1196, #3057, #3590).
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
 #   route gates (G-PANEL-MENU-KEYS, G-CTRL-ALT-TAB, G-APP-GRID-HOME-END,
 #   G-NOTIFICATION-KEYS, G-SCREENSHOT-CTRL-C) only.
@@ -354,6 +355,8 @@
 #                    with one) and makes the picked one the default source
 #   G-QS-SOUND-HIDE-RENAME hidden outputs leave the sound menu, renamed
 #                    ones show their custom name, the one in use stays
+#   G-NET-OFFLINE    the panel shows the disconnected indicator while
+#                    NetworkManager has no connection
 #   G-QS-WIFI        the Wi-Fi tile turns NetworkManager's radio off
 #   G-QS-BT-MENU     the Bluetooth menu lists paired devices as GNOME does
 #                    and connects one

@@ -351,7 +351,7 @@ fn action_invoked(state: &Shared, sender: &str, id: u32, action: &str) {
                         .await
                         .unwrap_or(false);
                     if let Some(body) = launch.notice(agent, copied) {
-                        post(&state, &format!("Opened {}", agent.name), &body).await;
+                        confirm(&state, &format!("Opened {}", agent.name), &body).await;
                     }
                 }
             }
@@ -532,6 +532,13 @@ fn copy_to_clipboard(text: &str) -> bool {
         .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
     // wl-copy forks to serve the selection and its parent exits at once.
     child.wait().is_ok_and(|status| status.success()) && written
+}
+
+/// [`post`], for what only says that something happened: not kept in the list.
+async fn confirm(state: &Shared, summary: &str, body: &str) {
+    let Some(bus) = bus(state).await else { return };
+    let hints = HashMap::from([("transient".to_owned(), true.to_variant())]);
+    let _ = send(&bus, NOTIFICATIONS, summary, body, Vec::new(), hints).await;
 }
 
 async fn post(state: &Shared, summary: &str, body: &str) {
