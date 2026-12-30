@@ -559,12 +559,15 @@ fn layer_order(layer: Layer) -> u8 {
 }
 
 /// Where a layer surface of `namespace` on `layer` stacks, lowest
-/// first: by layer, and within its layer the dash above the rest, then a
-/// notification banner, a surface with a menu and the top bar. GNOME adds
-/// its app display to the overview's controls before the dash
-/// (overviewControls.js), so the app grid slides up from below the monitor
-/// behind the dash. Menus draw with their surface (the grid's, or a search
-/// result's), so while a surface `has_menu` it goes above the dash.
+/// first: by layer, and within its layer the dash above the rest, then the
+/// overview's preview chrome, a notification banner, a surface with a menu
+/// and the top bar. GNOME adds its window previews to the overview's
+/// controls after the dash, so a hovered preview's title, which hangs below
+/// the preview, is drawn over the dash. It adds its app display to the
+/// overview's controls before the dash (overviewControls.js), so the app
+/// grid slides up from below the monitor behind the dash. Menus draw with
+/// their surface (the grid's, or a search result's), so while a surface
+/// `has_menu` it goes above the dash.
 /// GNOME Shell keeps the panel and its menus above the overview
 /// (layout.js puts the panel box in the chrome over the overview
 /// group), but on the Top layer the overview's surfaces (search, dash,
@@ -582,12 +585,12 @@ fn layer_order(layer: Layer) -> u8 {
 /// and must not go over a later dialog.
 fn stack_rank(layer: Layer, namespace: &str, has_menu: bool) -> (u8, u8) {
     let within = match namespace {
-        _ if is_top_bar_namespace(namespace) => 4,
-        _ if has_menu => 3,
-        tuna_shell_control::GTK_BANNERS_NAMESPACE if layer == Layer::Top => 2,
-        tuna_shell_control::DASH_NAMESPACE
-        | tuna_shell_control::OSK_NAMESPACE
-        | tuna_shell_control::IBUS_CANDIDATES_NAMESPACE => 1,
+        _ if is_top_bar_namespace(namespace) => 6,
+        _ if has_menu => 5,
+        tuna_shell_control::GTK_BANNERS_NAMESPACE if layer == Layer::Top => 4,
+        tuna_shell_control::OSK_NAMESPACE | tuna_shell_control::IBUS_CANDIDATES_NAMESPACE => 3,
+        tuna_shell_control::PREVIEW_CHROME_NAMESPACE => 2,
+        tuna_shell_control::DASH_NAMESPACE => 1,
         _ => 0,
     };
     (layer_order(layer), within)
@@ -635,7 +638,7 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
     placed.sort_by_cached_key(|(surface, _, layer, _)| {
         let rank = stack_rank(*layer, namespace_of(surface), has_menu(state, surface));
         if prompt_on_top && contends(surface, *layer) {
-            (rank.0, 5)
+            (rank.0, 7)
         } else {
             rank
         }
@@ -1320,6 +1323,16 @@ mod tests {
     }
 
     #[test]
+    fn the_preview_chrome_stacks_above_the_dash() {
+        // A hovered preview's title hangs below it, into the dash.
+        let rank = |namespace| stack_rank(Layer::Top, namespace, false);
+        let chrome = rank(tuna_shell_control::PREVIEW_CHROME_NAMESPACE);
+        assert!(chrome > rank(tuna_shell_control::DASH_NAMESPACE));
+        assert!(chrome < rank(tuna_shell_control::OSK_NAMESPACE));
+        assert!(chrome < rank(tuna_shell_control::GTK_PANEL_NAMESPACE));
+    }
+
+    #[test]
     fn a_surface_with_an_open_menu_stacks_above_the_dash() {
         // The menu draws with its surface and may reach the dash (or the
         // dock): an app's in the grid or on a search result, say.
@@ -1329,7 +1342,6 @@ mod tests {
         for surface in [
             tuna_shell_control::APP_GRID_NAMESPACE,
             tuna_shell_control::OVERVIEW_NAMESPACE,
-            tuna_shell_control::PREVIEW_CHROME_NAMESPACE,
         ] {
             assert!(rank(surface, false) < rank(dash, false), "{surface}");
             assert!(rank(surface, true) > rank(dash, false), "{surface}");
