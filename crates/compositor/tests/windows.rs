@@ -13,6 +13,7 @@
 //! original.
 
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
 use smithay::desktop::WindowSurface;
@@ -7080,6 +7081,229 @@ fn paperwm_selection_slides_with_its_workspace() {
             .render_geometry(focused)
             .map(|rect| { Rectangle::new(rect.loc + f.manager.slide_offset(focused), rect.size) })
     );
+}
+
+/// Scroll mode with one of three windows on the second workspace and the
+/// first workspace shown. Returns the window on each workspace whose
+/// column the workspace's focus mark goes on.
+fn two_marked_workspaces() -> (ThreeFixture, u64, u64) {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let settle = |f: &mut ThreeFixture| {
+        for _ in 0..400 {
+            f.manager.step_strip_view(0.016);
+        }
+    };
+    settle(&mut f);
+    let lower = f.manager.model().focused().unwrap();
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, lower, 1));
+    assert!(f.manager.switch_to_workspace(&mut f.comp.state, 0));
+    settle(&mut f);
+    let upper = f.manager.model().focused().unwrap();
+    assert_ne!(upper, lower);
+    (f, upper, lower)
+}
+
+fn observe_stack(f: &mut ThreeFixture, policy: tuna_shell_control::MotionPolicy, at: Duration) {
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, STACK, policy, false, at);
+}
+
+/// Each mark is on its workspace's window, at that window's slide offset.
+fn assert_marks_on(f: &ThreeFixture, windows: [u64; 2]) {
+    let mut marks = f.manager.focus_marks();
+    marks.sort_by_key(|mark| mark.workspace);
+    assert_eq!(
+        marks
+            .iter()
+            .map(|m| (m.workspace, m.window))
+            .collect::<Vec<_>>(),
+        [(0, windows[0]), (1, windows[1])]
+    );
+    for mark in marks {
+        let window = f.manager.render_geometry(mark.window).unwrap();
+        let offset = f.manager.slide_offset(mark.window);
+        assert_eq!(mark.rect, Rectangle::new(window.loc + offset, window.size));
+    }
+}
+
+#[test]
+fn both_workspaces_keep_their_focus_mark_during_a_swipe() {
+    for indicator in [FocusIndicator::PaperWm, FocusIndicator::Ring] {
+        let (mut f, upper, lower) = two_marked_workspaces();
+        f.manager.set_focus_indicator(indicator);
+        f.manager.step_strip_view(0.016);
+        let rest = f.manager.focus_marks();
+        assert_eq!(rest.len(), 1, "{rest:?}");
+        assert_eq!((rest[0].window, rest[0].focused), (upper, true));
+
+        let t0 = Duration::from_secs(10);
+        let on = tuna_shell_control::MotionPolicy::default();
+        observe_stack(&mut f, on, t0);
+        let workspaces = f.manager.model().workspaces().to_vec();
+        let slide = f.manager.workspace_slide_mut();
+        slide.begin_swipe(0, &workspaces, STACK, on, 1000, t0);
+        slide.update_swipe(-150.0, 1010);
+        assert!(slide.step(t0));
+        assert_marks_on(&f, [upper, lower]);
+        assert_ne!(f.manager.slide_offset(upper).y, 0);
+        assert_ne!(f.manager.slide_offset(lower).y, 0);
+
+        f.manager.set_focus_indicator(FocusIndicator::None);
+        assert_eq!(f.manager.focus_marks(), []);
+    }
+}
+
+#[test]
+fn both_workspaces_keep_their_focus_mark_during_a_key_switch() {
+    use tuna_shell_control::motion::{MotionLevel, MotionPolicy};
+    for level in [MotionLevel::Full, MotionLevel::FadeOnly] {
+        let (mut f, upper, lower) = two_marked_workspaces();
+        let policy = MotionPolicy {
+            level,
+            ..MotionPolicy::default()
+        };
+        let t0 = Duration::from_secs(10);
+        observe_stack(&mut f, policy, t0);
+        assert!(f.manager.switch_to_workspace(&mut f.comp.state, 1));
+        observe_stack(&mut f, policy, t0);
+        // The incoming mark is on its column from the first frame, not
+        // springing over from the workspace left behind.
+        f.manager.step_strip_view(0.016);
+        assert!(f
+            .manager
+            .workspace_slide_mut()
+            .step(t0 + Duration::from_millis(100)));
+        assert_marks_on(&f, [upper, lower]);
+        for mark in f.manager.focus_marks() {
+            assert_eq!(mark.focused, mark.window == lower);
+            let slide = f.manager.workspace_slide();
+            let alpha = slide.frame_placement(mark.workspace).unwrap().alpha;
+            assert_eq!(mark.alpha, alpha);
+            assert_eq!(mark.alpha < 1.0, level == MotionLevel::FadeOnly);
+        }
+    }
+}
+
+/// Focus a window on the upper workspace of [`two_marked_workspaces`]
+/// with `focus_it`, which returns it. The window marked there must then be
+/// the same at rest, while the workspace slides away, while a swipe slides
+/// it back in and after arrival: `marked` of that window for `paperwm`,
+/// the window itself for `ring`.
+fn assert_upper_mark_is_stable(focus_it: fn(&mut ThreeFixture, u64) -> u64, marked: bool) {
+    for indicator in [FocusIndicator::PaperWm, FocusIndicator::Ring] {
+        let (mut f, upper, lower) = two_marked_workspaces();
+        f.manager.set_focus_indicator(indicator);
+        let window = focus_it(&mut f, upper);
+        let expected = (marked || indicator == FocusIndicator::Ring).then_some(window);
+        let settle = |f: &mut ThreeFixture| {
+            for _ in 0..400 {
+                f.manager.step_strip_view(0.016);
+            }
+        };
+        let upper_mark = |f: &ThreeFixture| {
+            f.manager
+                .focus_marks()
+                .iter()
+                .find(|mark| mark.workspace == 0)
+                .map(|mark| mark.window)
+        };
+        let on = tuna_shell_control::MotionPolicy::default();
+        let mut now = Duration::from_secs(10);
+        settle(&mut f);
+        observe_stack(&mut f, on, now);
+        assert_eq!(upper_mark(&f), expected, "{indicator:?} at rest");
+
+        assert!(f.manager.switch_to_workspace(&mut f.comp.state, 1));
+        observe_stack(&mut f, on, now);
+        f.manager.step_strip_view(0.016);
+        now += Duration::from_millis(50);
+        assert!(f.manager.workspace_slide_mut().step(now));
+        assert_eq!(upper_mark(&f), expected, "{indicator:?} leaving");
+        now += Duration::from_secs(5);
+        assert!(!f.manager.workspace_slide_mut().step(now));
+        settle(&mut f);
+        assert_eq!(f.manager.model().focused(), Some(lower));
+
+        let workspaces = f.manager.model().workspaces().to_vec();
+        let slide = f.manager.workspace_slide_mut();
+        slide.begin_swipe(1, &workspaces, STACK, on, 1000, now);
+        slide.update_swipe(150.0, 1010);
+        assert!(slide.step(now));
+        assert_eq!(upper_mark(&f), expected, "{indicator:?} swiping in");
+
+        f.manager.workspace_slide_mut().end_swipe(true, 1020, now);
+        now += Duration::from_secs(5);
+        f.manager.workspace_slide_mut().step(now);
+        assert!(f.manager.switch_to_workspace(&mut f.comp.state, 0));
+        observe_stack(&mut f, on, now);
+        now += Duration::from_secs(5);
+        f.manager.workspace_slide_mut().step(now);
+        settle(&mut f);
+        assert!(!f.manager.workspace_slide().running());
+        assert_eq!(upper_mark(&f), expected, "{indicator:?} after arrival");
+    }
+}
+
+#[test]
+fn a_focused_floating_window_keeps_its_workspaces_focus_mark() {
+    assert_upper_mark_is_stable(
+        |f, upper| {
+            assert!(f.manager.toggle_strip_float(&mut f.comp.state, upper));
+            assert_eq!(f.manager.model().focused(), Some(upper));
+            upper
+        },
+        false,
+    );
+}
+
+#[test]
+fn a_focused_attached_dialog_keeps_its_workspaces_focus_mark() {
+    assert_upper_mark_is_stable(
+        |f, _| {
+            assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+            let (dialog, ..) = map_strip_dialog(f, "attached");
+            assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
+            dialog
+        },
+        false,
+    );
+}
+
+#[test]
+fn a_focused_fullscreen_column_keeps_its_workspaces_focus_mark() {
+    assert_upper_mark_is_stable(
+        |f, upper| {
+            assert!(f.manager.set_fullscreen(&mut f.comp.state, upper, true));
+            upper
+        },
+        false,
+    );
+}
+
+#[test]
+fn an_empty_incoming_workspace_has_no_focus_mark() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    for _ in 0..400 {
+        f.manager.step_strip_view(0.016);
+    }
+    let focused = f.manager.model().focused().unwrap();
+    let t0 = Duration::from_secs(10);
+    let on = tuna_shell_control::MotionPolicy::default();
+    f.manager
+        .workspace_slide_mut()
+        .observe(0, &[0, 1], STACK, on, false, t0);
+    let slide = f.manager.workspace_slide_mut();
+    slide.begin_swipe(0, &[0, 1], STACK, on, 1000, t0);
+    slide.update_swipe(-150.0, 1010);
+    assert!(slide.step(t0));
+    let marks = f.manager.focus_marks();
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    assert_eq!(marks[0].window, focused);
 }
 
 #[test]
@@ -20580,6 +20804,30 @@ mod client_resize {
     #[test]
     fn mosaic_ignores_a_late_tiled_buffer_after_a_restore() {
         mosaic_restore_with_a_late_buffer(true);
+    }
+
+    #[test]
+    fn a_strip_client_drawing_its_own_size_is_told_its_column_once_more() {
+        let mut f = two_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        let column = size(&f, f.id_a);
+        assert_eq!(f.client_a.configure_sizes.last(), Some(&column));
+        f.client_a.configure_sizes.clear();
+
+        for _ in 0..3 {
+            draw(
+                &mut f.comp,
+                &f.conn_a,
+                &mut f.queue_a,
+                &mut f.client_a,
+                (column.0 + 300, column.1 - 200),
+            );
+            f.manager.reconcile(&mut f.comp.state);
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        }
+        assert_eq!(size(&f, f.id_a), column, "the column keeps its size");
+        assert_eq!(f.client_a.configure_sizes, vec![column]);
     }
 
     #[test]

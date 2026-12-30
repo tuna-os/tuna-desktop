@@ -1,0 +1,33 @@
+[
+ {"group": "Top bar and quick settings", "features": [
+  {"name": "Top bar", "text": "Activities with workspace dots, the clock in GNOME's formats, input source, accessibility and system buttons, tray icons, and indicators for microphone, camera, location and screen sharing.", "state": "01-desktop"},
+  {"name": "Quick settings", "text": "Sound, brightness, networks, Bluetooth, power mode, Dark Style, Night Light, Do Not Disturb, window layouts, screenshot, lock and power menu, in your own order.", "state": "03-quick-settings"},
+  {"name": "Calendar and notifications", "text": "Month view with events, world clocks and weather, notifications grouped per app, and media players with cover art.", "state": "02-calendar"},
+  {"name": "Banners", "text": "Notification banners with markup, links, pictures, actions and inline reply.", "state": "08-notification"}
+ ]},
+ {"group": "Overview, apps and windows", "features": [
+  {"name": "Overview", "text": "Window previews with icon, title and close button, the dash, and keyboard navigation.", "state": "07-overview-windows"},
+  {"name": "App grid", "text": "Pages by wheel, keys and touch, folders, app menus, and dragging to reorder or make folders.", "state": "05-app-grid"},
+  {"name": "Search", "text": "Installed apps, GNOME's system actions, search providers including the calculator and Settings, and extension results.", "state": "18-overview-search"},
+  {"name": "Alt+Tab", "text": "Switch between apps, the windows of one app, or single windows, with previews.", "state": "06b-switcher"},
+  {"name": "Window menu", "text": "GNOME's window menu on a title bar.", "state": "20-window-menu"},
+  {"name": "Dock", "text": "The dash as a dock on any edge, fixed or hiding from windows, with Dash to Dock's settings.", "state": "59-dock"}
+ ]},
+ {"group": "Scrolling layout", "features": [
+  {"name": "Scrollable tiling", "text": "Super+Shift+T turns windows into a niri-style strip of columns, with the position on the strip in the top bar.", "state": "102-strip"},
+  {"name": "Strip map", "text": "Holding Super shows a map of the strip.", "state": "103-strip-map"},
+  {"name": "Tours", "text": "Guided tours of the desktop, the scrolling layout and Mosaic, with windows to practise on.", "state": "101-tour-step"}
+ ]},
+ {"group": "Tools", "features": [
+  {"name": "Screenshots and recording", "text": "An area, a monitor or a window, with GNOME's keys; screen recording with optional webcam and microphone.", "state": "40-screenshot-area"},
+  {"name": "Clipboard history", "text": "Earlier copies with search and masked secrets, off until you turn it on.", "state": "90-clipboard"},
+  {"name": "Run a command", "text": "GNOME's run dialog, with Tab completion.", "state": "21-run"},
+  {"name": "Extensions", "text": "Out-of-process extensions add a top-bar menu, a quick-settings toggle and search results (experimental API).", "state": "96-extension-menu"}
+ ]},
+ {"group": "Lock, permissions and access", "features": [
+  {"name": "Lock screen", "text": "Password and other ways to log in, notifications, media players, menus and the on-screen keyboard, one per monitor.", "state": "23-lock"},
+  {"name": "Password dialogs", "text": "polkit, networks, keyrings, encrypted drives and location questions.", "state": "25-polkit"},
+  {"name": "On-screen keyboard", "text": "GNOME's layouts, emoji and input sources, plus word suggestions, which the GTK shell does not have.", "state": "33-on-screen-keyboard"},
+  {"name": "Screen time and breaks", "text": "Screen-time limits and break reminders.", "state": "85-screen-time-limit"}
+ ]}
+]

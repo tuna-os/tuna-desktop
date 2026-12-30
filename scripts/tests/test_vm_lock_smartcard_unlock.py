@@ -232,6 +232,19 @@ class EmulatedCardCreation(unittest.TestCase):
             self.assertEqual(len(pk12_cmds), 3)
 
 
+class QemuCardDevices(unittest.TestCase):
+    def test_reader_sits_on_its_own_uhci_controller_not_xhci(self):
+        # QEMU's usb-ccid queues a zero-length packet after a 64-byte response.
+        # Only a controller that reads 64 bytes at a time consumes it; on xHCI
+        # it answered the next command and pcscd lost the card (run 52624494469).
+        args = gate.qemu_card_args({"db_dir": "/tmp/db", "cert1": "a", "cert2": "b", "cert3": "c"})
+        self.assertEqual(args, [
+            "-device", "piix3-usb-uhci,id=tuna-ccid-uhci",
+            "-device", "usb-ccid,bus=tuna-ccid-uhci.0",
+            "-device", "ccid-card-emulated,backend=certificates,db=sql:/tmp/db,cert1=a,cert2=b,cert3=c",
+        ])
+
+
 class Drive(unittest.TestCase):
     class FakeQmp:
         def __init__(self, drive):
@@ -400,6 +413,7 @@ class Drive(unittest.TestCase):
 class GuestHelpers(unittest.TestCase):
     NAMES = (
         "smartcard_missing_modules",
+        "smartcard_unlock_diagnostics",
         "smartcard_unlock_start",
         "smartcard_unlock_stop",
     )
@@ -497,6 +511,10 @@ class GuestHelpers(unittest.TestCase):
             scope["SSSD_UNLOCK_CONF"] = sssd_dir / "sssd.conf"
             scope["SSSD_CA_DB"] = pki_dir / "sssd_auth_ca_db.pem"
             scope["TUNA_VM_DIR"] = tuna_vm_dir
+            log_dir = root / "var/log/sssd"
+            log_dir.mkdir(parents=True)
+            scope["SSSD_LOG_DIR"] = log_dir
+            scope["SSSD_LOG_TAIL"] = 64
 
             ca_pem = "-----BEGIN CERTIFICATE-----\nFAKECERT\n-----END CERTIFICATE-----\n"
             ca_b64 = base64.b64encode(ca_pem.encode()).decode()
@@ -513,9 +531,21 @@ class GuestHelpers(unittest.TestCase):
             self.assertIn("maprule = LDAPU1:({subject_dn_component.CN})", conf_text)
             self.assertIn("proxy_lib_name = files", conf_text)
             self.assertEqual((pki_dir / "sssd_auth_ca_db.pem").read_text(), ca_pem)
+            # Without debug_level, sssd and p11_child do not say why they
+            # found no usable card.
+            for section in ("sssd", "pam", "domain/shadowutils"):
+                self.assertIn(f"[{section}]\ndebug_level = 9\n", conf_text)
+            (log_dir / "p11_child.log").write_text("x" * 200 + "no certificate found\n")
 
             stopped = scope["smartcard_unlock_stop"]()
-            self.assertEqual(stopped, {"restored": True, "errors": []})
+            self.assertEqual((stopped["restored"], stopped["errors"]), (True, []))
+            logs = stopped["diagnostics"]["logs"]
+            self.assertEqual(len(logs["p11_child.log"]), 64)
+            self.assertTrue(logs["p11_child.log"].endswith("no certificate found\n"))
+            self.assertTrue(logs["sssd_pam.log"].startswith("unreadable: FileNotFoundError"))
+            # Read before the CA database is removed.
+            access = stopped["diagnostics"]["access"]
+            self.assertRegex(access[str(pki_dir / "sssd_auth_ca_db.pem")], r"^644 \d+:\d+$")
             self.assertFalse((sssd_dir / "sssd.conf").exists())
             self.assertFalse((pki_dir / "sssd_auth_ca_db.pem").exists())
             self.assertFalse(commands.sssd_active)
@@ -562,8 +592,7 @@ class ContainerfileAndLaneContract(unittest.TestCase):
     def test_lane_wires_smartcard_unlock_profile_and_qemuccid(self):
         lane = (ROOT / "scripts/tuna-vm-lane").read_text()
         self.assertIn("smartcard-unlock", lane)
-        self.assertIn("usb-ccid", lane)
-        self.assertIn("ccid-card-emulated", lane)
+        self.assertIn("qemu_card_args(smartcard)", lane)
         self.assertIn("vm_lock_smartcard_unlock", lane)
         # V-LOCK-SMARTCARD-UNCONFIGURED stays intact in lifecycle until CI confirms unlock.
         unconfigured = (ROOT / "scripts/lib/vm_lock_smartcard.py").read_text()

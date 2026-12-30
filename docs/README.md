@@ -68,7 +68,7 @@ and plans under `.spektacular/` are historical records, not current state
 - [suspend-resume-hardware.md](suspend-resume-hardware.md) — the real-hardware
   suspend/resume and locked-on-resume check for the daily-driver beta.
 - [dictation.md](dictation.md) — the opt-in "Dictation (Tuna)" input
-  source: speech to text through a local transcription server.
+  source: speech to text with the built-in recogniser or a local server.
 - [keymap.md](keymap.md) — every keyboard chord in the session.
 - [keybinding-parity.md](keybinding-parity.md) — every GNOME 51 and Dakota
   shortcut and what Tuna Desktop does with it.
@@ -133,7 +133,7 @@ and plans under `.spektacular/` are historical records, not current state
   (#3289). Not filed yet.
 - [upstream-reports/taildrive-lists-peers-that-cannot-share.md](upstream-reports/taildrive-lists-peers-that-cannot-share.md)
   — why Tailnet files lists a phone that fails with "Not Found" (#3599).
-  Not filed yet.
+  Filed as [tailscale/tailscale#23481](https://github.com/tailscale/tailscale/issues/23481).
 - [visual-capture-refresh.md](visual-capture-refresh.md) — how README and
   walkthrough media are produced and refreshed.
 - [visual-capture-matrix.md](visual-capture-matrix.md) — which frame
@@ -380,7 +380,8 @@ format. Architecture decisions are recorded there, not in other documents.
   code changes.
 - [0034](adr/0034-shell-access-backend.md) — the shell as the
   `impl.portal.Access` backend for all permissions, so the question follows
-  Dark Style. Proposed; needs the owner's decision.
+  Dark Style. Accepted, ruled on the maintainer's behalf; nothing is
+  implemented yet (#3589).
 - [0031](adr/0031-kms-overlay-planes.md) — KMS overlay planes for
   non-fullscreen clients extend the `GbmBufferedSurface` path, not
   `DrmCompositor`. Accepted for the first slice; the commit is not built.

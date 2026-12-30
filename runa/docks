@@ -68,8 +68,8 @@ both() { says outputs HEADLESS-1:1280:800 HEADLESS-2:1600:900; }
 # has NUMBER [EDGE]: monitor NUMBER has a dock at the bottom or the left. There the desktop has the
 # background's one colour otherwise.
 has() {
-    timeout 4 grim -o "HEADLESS-$1" "$dir/$1.png" 2>/dev/null &&
-        python3 - "$dir/$1.png" "${2:-bottom}" <<'EOF'
+    timeout 4 grim -o "HEADLESS-$1" "$dir/$1.png" 2>/dev/null || return 2
+    python3 - "$dir/$1.png" "${2:-bottom}" <<'EOF'
 import sys
 from PIL import Image
 image = Image.open(sys.argv[1]).convert("RGB")
@@ -81,7 +81,37 @@ part = image.crop(middle)
 sys.exit(part.width * part.height - part.tobytes().count(bytes((0, 0x3A, 0x87))) < 1000)
 EOF
 }
-hasnt() { ! has "$@"; }
+hasnt() { local said=0; has "$@" || said=$?; [ "$said" = 1 ]; }
+# Show Apps, last in the first monitor's dock, is drawn as its grid: nine dots apart from one
+# another, on less than a quarter of the icon's 48 pixels square (#3727).
+grid() {
+    timeout 4 grim -o HEADLESS-1 "$dir/grid.png" 2>/dev/null || return 2
+    python3 - "$dir/grid.png" <<'EOF'
+import sys
+from PIL import Image, ImageChops
+image = Image.open(sys.argv[1]).convert("RGB")
+below = image.crop((0, image.height - 150, image.width, image.height))
+box = ImageChops.difference(below, Image.new("RGB", below.size, (0, 0x3A, 0x87))).getbbox()
+if box is None:
+    sys.exit("Show Apps: no dock")
+x, y = box[2] - 42, image.height - 150 + (box[1] + box[3]) // 2
+# The icon is white, the dock under it dark.
+lit = {(i, j) for i in range(48) for j in range(48)
+       if min(image.getpixel((x - 24 + i, y - 24 + j))) > 180}
+share, blobs = len(lit) / (48 * 48), 0
+while lit:
+    blobs += 1
+    next_to = [lit.pop()]
+    while next_to:
+        i, j = next_to.pop()
+        for near in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+            if near in lit:
+                lit.remove(near)
+                next_to.append(near)
+if blobs != 9 or share >= 0.25:
+    sys.exit(f"Show Apps: {blobs} blobs on {share:.0%} of its box")
+EOF
+}
 # room NUMBER Y: windows on monitor NUMBER have room down to Y. Sway keeps the bar where it was once
 # its monitor is back, so what is above isn't asked.
 room() {
@@ -113,7 +143,8 @@ click() {
 # differs NUMBER X Y: monitor NUMBER isn't as `plain` left it around this point.
 plain() { grim -o "HEADLESS-$1" "$dir/plain.png"; }
 differs() {
-    timeout 4 grim -o "HEADLESS-$1" "$dir/$1.png" && python3 - "$dir" "$@" <<'EOF'
+    timeout 4 grim -o "HEADLESS-$1" "$dir/$1.png" || return 2
+    python3 - "$dir" "$@" <<'EOF'
 import sys
 from PIL import Image, ImageChops
 folder, number, x, y = sys.argv[1], *sys.argv[2:]
@@ -123,10 +154,12 @@ parts = [Image.open(f"{folder}/{name}.png").convert("RGB").crop((x - 40, y - 20,
 sys.exit(ImageChops.difference(*parts).getbbox() is None)
 EOF
 }
+same() { local said=0; differs "$@" || said=$?; [ "$said" = 1 ]; }
 
 says mouse
 both
 check "a dock is on the first monitor" has 1
+check "with Show Apps drawn as a grid" grid
 check "and on the second" has 2
 
 says overlap HEADLESS-2 any
@@ -165,7 +198,7 @@ plain 2
 click 2012 850 button3
 check "an app's menu opens at the dock of the second monitor" differs 2 732 770
 click 1500 300
-check "a click elsewhere closes it" eval '! differs 2 732 770'
+check "a click elsewhere closes it" same 2 732 770
 click 2012 850
 check "a click there starts the app" test -e "$dir/started"
 

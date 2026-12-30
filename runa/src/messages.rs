@@ -41,8 +41,14 @@ pub fn source(n: &Notification) -> (String, String) {
     }
 }
 
-/// A notification as it is drawn.
-pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictures>) -> Notice {
+/// A notification as it is drawn. `runs` says whether the shell still has something to do for an
+/// action of this one, which is asked of the shell's own only.
+pub fn notice(
+    n: &Notification,
+    center: &NotificationCenter,
+    pictures: &Rc<Pictures>,
+    runs: impl Fn(&str) -> bool,
+) -> Notice {
     let entry = n.desktop_entry();
     let (app, icon) = source(n);
     let thread = match (n.thread(), n.gtk()) {
@@ -56,11 +62,9 @@ pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictu
     let others = actions
         .iter()
         .filter(|a| a.id != "default" && !replies(&a.id));
-    // The shell's own are done with once their banner is.
-    let pending = match n.shell_owned() {
-        true => Vec::new(),
-        false => n.pending_actions(),
-    };
+    // Of the shell's own, only what it can still do gets a button.
+    let mut pending = n.pending_actions();
+    pending.retain(|id| !n.shell_owned() || runs(id));
     let shown: Vec<_> = others.map(|a| (a.id.clone(), a.label.clone())).collect();
     let listed = shown.iter().filter(|(id, _)| pending.contains(&&**id));
     Notice {
@@ -317,7 +321,7 @@ mod tests {
         let mut center = NotificationCenter::new();
         let id = arrive(&mut center, "Ada", Urgency::Critical);
         let n = center.history().iter().find(|n| n.id == id).unwrap();
-        let n = notice(n, &center, &Rc::default());
+        let n = notice(n, &center, &Rc::default(), |_| false);
         assert_eq!((n.app.as_str(), n.source.as_str()), ("chat", "chat"));
         assert_eq!(n.body.text, "a bold word");
         assert_eq!(n.actions, [("mute".to_owned(), "Mute".to_owned())]);
@@ -325,5 +329,28 @@ mod tests {
         assert!(n.has_default && n.expanded);
         // What it says stays out of logs.
         assert!(!format!("{n:?}").contains("Ada"));
+    }
+
+    #[test]
+    fn the_shells_own_notice_lists_the_actions_it_can_still_run() {
+        let mut center = NotificationCenter::new();
+        let actions = ["default", "take", "undo"].map(|id| NotificationAction {
+            id: id.into(),
+            label: id.into(),
+        });
+        let id = center.notify("Shell", "Own", "", actions.into(), Urgency::Normal, None);
+        let listed = |center: &NotificationCenter, runs: &[&str]| {
+            let n = center.history().iter().find(|n| n.id == id).unwrap();
+            notice(n, center, &Rc::default(), |a| runs.contains(&a)).listed
+        };
+        let take = [("take".to_owned(), "take".to_owned())];
+        // Its banner is gone, and Take is still to be done.
+        center.dismiss(id).unwrap();
+        assert_eq!(listed(&center, &["default", "take"]), take);
+        // One that nothing is left to do for, as after a restart, gets no button.
+        assert!(listed(&center, &[]).is_empty());
+        // Nor does one that was used.
+        center.invoke_action(id, "take").unwrap();
+        assert!(listed(&center, &["take"]).is_empty());
     }
 }

@@ -23,8 +23,9 @@ passed: ci.yml's nightly step) and a dispatch still report them.
 push runs every lane but the merge queue's gtk-shell-smoke, whose gates
 its full gtk-shell job proves -- batched (#2062): ci.yml passes
 --push-battery light when a full push battery already ran in the last
-3 hours, and a light push runs the merge queue's fast battery (check
-plus gtk-shell-smoke) instead. schedule and workflow_dispatch always
+3 hours (repository variable CI_PUSH_BATTERY_WINDOW_HOURS), and a light
+push runs the merge queue's fast battery (check plus gtk-shell-smoke)
+instead. schedule and workflow_dispatch always
 run every lane but the smoke, except a dispatch with ci.yml's core_apps_only
 input (--core-apps-only): it measures the native Core consumer alone. It
 selects arch-package and marlin-vm, the lane the consumer's jobs key on;
@@ -254,7 +255,8 @@ CODE_OWNED = [
     # Direct scanout (#1045): only D-DIRECT-SCANOUT and
     # D-SCANOUT-TRANCHE on vkms read it back.
     ("crates/compositor/src/drm/direct_scanout.rs", ["drm-smoke"]),
-    # KMS overlay planes (#3503, ADR 0031): D-OVERLAY-PLANES-STATE on vkms.
+    # KMS overlay planes (#3503, ADR 0031): D-OVERLAY-PLANES-STATE and
+    # D-OVERLAY-PLANES on vkms.
     ("crates/compositor/src/drm/overlay_planes.rs", ["drm-smoke"]),
     # Tearing control (#2660): D-TEARING-CONTROL.
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
@@ -681,6 +683,13 @@ OWNED = [
     # ibus-daemon, its libibus driver and the component file it registers.
     ("scripts/tuna-dictation-proof", ["gtk-shell"]),
     ("scripts/lib/tuna-dictation-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-dictation-speech.wav", ["gtk-shell"]),
+    # The built-in recogniser's model: the proof fetches it, the packages
+    # install it.
+    ("scripts/tuna-dictation-model", ["gtk-shell", "journey", "aur-package",
+                                      "fedora-package", *PACKAGE_CONSUMERS]),
+    ("share/tuna-dictation/*", ["gtk-shell", "journey", "aur-package",
+                                "fedora-package", *PACKAGE_CONSUMERS]),
     ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
@@ -1169,6 +1178,7 @@ OWNED = [
     ("scripts/lib/vm_notify_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_sound.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_settings.py", ["marlin-vm"]),
+    ("scripts/lib/vm_orca_settings.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
@@ -1480,7 +1490,7 @@ def select(event, run_number, size, changed, wf_lanes=None, push_battery="full")
         return list(MERGE_QUEUE), "merge_group: the merge queue's fast battery; every lane runs on main"
     if event == "push" and push_battery == "light":
         return list(MERGE_QUEUE), ("push (light, batched #2062): a full push battery ran "
-                                    "in the last 3h; fast battery only")
+                                    "within the batching window; fast battery only")
     if event != "pull_request":
         return [lane for lane in LANES if lane not in MERGE_QUEUE], f"{event}: every lane"
     chosen, reasons, code = set(), [], []

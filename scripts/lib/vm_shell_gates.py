@@ -74,23 +74,23 @@ checking the same user-visible claim on the real Marlin session:
                                  org.gnome.system.locale region, then restored.
                                  It applies at the next login and the shell
                                  does not read it (app-owned)
-  V-SETTINGS-PRINTER-ADD P-ST-10 (report-only) stock Settings' Printers panel
+  V-SETTINGS-PRINTER-ADD P-ST-10 stock Settings' Printers panel
                                  is unlocked through the shell's polkit dialog;
                                  its Add Printer dialog is given the address of
                                  a print server on the guest's loopback and adds
                                  that queue. CUPS has it, the shell's Printers
                                  tile names it, and it is removed
-  V-SETTINGS-UPDATES  P-ST-10    (report-only) stock Settings opened on system
+  V-SETTINGS-UPDATES  P-ST-10    stock Settings opened on system
                                  shows no Software Updates row, and neither
                                  org.freedesktop.PackageKit nor
                                  org.gnome.Software is owned or activatable on
                                  the system or session bus (app-owned)
-  V-SETTINGS-SHARING  P-ST-10    (report-only) gsettings list-schemas has no
+  V-SETTINGS-SHARING  P-ST-10    gsettings list-schemas has no
                                  org.gnome.desktop.file-sharing, command -v
                                  rygel fails, and stock Settings opened on
                                  sharing shows no Sharing panel or sidebar row
                                  (app-owned)
-  V-SETTINGS-ONLINE-ACCOUNTS P-ST-10 (report-only) stock Settings opened on
+  V-SETTINGS-ONLINE-ACCOUNTS P-ST-10 stock Settings opened on
                                  online-accounts settles showing
                                  "Connect an Account" and no "Your
                                  Accounts", and org.gnome.OnlineAccounts (if
@@ -168,7 +168,9 @@ from vm_strip_acceptance import exposed_point
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
          "V-CAPTIVE-PORTAL", "V-SOUND-FEEDBACK", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-TOUCHPAD-SWIPE",
          "V-WINDOW-MOVE-RESIZE", "V-ACCENT-COLOR", "V-A11Y-TREE", "V-SOUND-BALANCE", "V-SOUND-PROFILE",
-         "V-SOUND-PROFILE-RESTART", "V-SETTINGS-USERS", "V-SETTINGS-REGION", "V-SETTINGS-NETWORK")
+         "V-SOUND-PROFILE-RESTART", "V-SETTINGS-USERS", "V-SETTINGS-REGION",
+         "V-SETTINGS-PRINTER-ADD", "V-SETTINGS-UPDATES", "V-SETTINGS-SHARING", "V-SETTINGS-ONLINE-ACCOUNTS",
+         "V-SETTINGS-NETWORK")
 # Judged after the guest's reboot by run_sound_profile_restart, not by run().
 # The lane fails it if that is never reached.
 RESTART_GATE = "V-SOUND-PROFILE-RESTART"
@@ -176,8 +178,7 @@ RESTART_GATE = "V-SOUND-PROFILE-RESTART"
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SETTINGS-PRINTER-ADD", "V-SETTINGS-UPDATES", "V-SETTINGS-SHARING",
-                     "V-SETTINGS-ONLINE-ACCOUNTS", "V-SETTINGS-BLUETOOTH")
+REPORT_ONLY_GATES = ("V-SETTINGS-BLUETOOTH",)
 # Their verdicts, gate -> (passed, detail), for the lane's last lines.
 VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
@@ -3226,11 +3227,10 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-SOUND-PROFILE", gates.sound_profile)
         gates.gate("V-SETTINGS-USERS", gates.settings_users)
         gates.gate("V-SETTINGS-REGION", gates.settings_region)
-        gates.report_only("V-SETTINGS-PRINTER-ADD", "settings-printer-add-result.json", gates.settings_printer_add)
-        gates.report_only("V-SETTINGS-UPDATES", "settings-updates-result.json", gates.settings_updates)
-        gates.report_only("V-SETTINGS-SHARING", "settings-sharing-result.json", gates.settings_sharing)
-        gates.report_only("V-SETTINGS-ONLINE-ACCOUNTS", "settings-online-accounts-result.json",
-                          gates.settings_online_accounts)
+        gates.gate("V-SETTINGS-PRINTER-ADD", gates.settings_printer_add)
+        gates.gate("V-SETTINGS-UPDATES", gates.settings_updates)
+        gates.gate("V-SETTINGS-SHARING", gates.settings_sharing)
+        gates.gate("V-SETTINGS-ONLINE-ACCOUNTS", gates.settings_online_accounts)
         gates.report_only("V-SETTINGS-BLUETOOTH", "settings-bluetooth-result.json", gates.settings_bluetooth)
         # Last: it takes the guest's network down, which no gate above may see.
         gates.gate("V-SETTINGS-NETWORK", gates.settings_network)

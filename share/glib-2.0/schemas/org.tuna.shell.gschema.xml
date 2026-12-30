@@ -2373,7 +2373,9 @@
       <description>
         'flatpak': every Flatpak installation (flatpak remote-ls
         --updates). 'image': the system image on an image-based system
-        (bootc status, else rpm-ostree status); ignored elsewhere.
+        (the composefs staged marker, the published
+        /run/tuna-update/bootc-status.json, else on ostree bootc status
+        or rpm-ostree status); ignored elsewhere.
       </description>
     </key>
   </schema>

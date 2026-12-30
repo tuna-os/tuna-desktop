@@ -4,7 +4,7 @@
 Usage: tuna-gdm-mock.py --address BUS --server-dir DIR --log FILE.jsonl
                         --users FILE.json --secrets FILE [--sessions ID,ID]
                         [--fallback-session ID] [--smartcard-user USER]
-                        [--smartcard-certs N] [--in-session USER]
+                        [--smartcard-certs N] [--in-session USER] [--manager-only]
 
 Owns org.gnome.DisplayManager, org.freedesktop.Accounts and
 org.freedesktop.login1 on the private bus at BUS (never the host's system
@@ -93,6 +93,9 @@ The login screen's system services, as the greeter's chrome reads them:
   org.freedesktop.NetworkManager: connected (State 70, Connectivity 4) on
       the wired connection "Wired connection 1" (PrimaryConnection,
       PrimaryConnectionType; the active connection's Id and Type)
+
+--manager-only owns org.gnome.DisplayManager and no other name (the
+Initial Setup proof, whose panel has no battery or network).
 
 AddUser(s name, s real_name, t uid) lists a user (UserAdded) and
 DeleteUser(s name) removes one (UserDeleted, the object goes). A user's
@@ -1245,7 +1248,7 @@ class Mock:
         if reply.unpack()[0] != 1:  # PRIMARY_OWNER
             raise RuntimeError(f"{name} is already owned")
 
-    def export(self, session_bus):
+    def export(self, session_bus, manager_only=False):
         self.bus.register_object(MANAGER_PATH, self.manager_node.lookup_interface(MANAGER_IFACE),
                                  self.manager_call, self.manager_property, None)
         self.bus.register_object(ACCOUNTS_PATH, self.accounts_node.lookup_interface(ACCOUNTS_IFACE),
@@ -1256,9 +1259,10 @@ class Mock:
             self.export_user(entry)
         self.logind.export(self.bus)
         SystemServices(*self.localed, self.battery).export(self.bus)
-        for name in (GDM_NAME, ACCOUNTS_NAME, LOGIND_NAME, LOCALED_NAME, UPOWER_NAME, NM_NAME):
+        others = (ACCOUNTS_NAME, LOGIND_NAME, LOCALED_NAME, UPOWER_NAME, NM_NAME)
+        for name in (GDM_NAME,) if manager_only else (GDM_NAME, *others):
             self.own(self.bus, name)
-        if session_bus is not None:
+        if session_bus is not None and not manager_only:
             self.smartcard = Smartcard(self, session_bus)
             self.own(session_bus, SC_NAME)
 
@@ -1288,6 +1292,8 @@ def main():
                         help="localed's X11Variant")
     parser.add_argument("--battery", type=float, default=57.0,
                         help="the display device's charge, percent")
+    parser.add_argument("--manager-only", action="store_true",
+                        help="own only org.gnome.DisplayManager")
     args = parser.parse_args()
 
     with open(args.users, encoding="utf-8") as stream:
@@ -1316,7 +1322,7 @@ def main():
                 args.smartcard_certs, localed=(args.localed_layout, args.localed_variant),
                 battery=args.battery, in_session=args.in_session)
     try:
-        mock.export(session_bus)
+        mock.export(session_bus, args.manager_only)
     except RuntimeError as error:
         print(f"tuna-gdm-mock: {error}", file=sys.stderr)
         return 1

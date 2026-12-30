@@ -539,6 +539,15 @@ impl ActionDispatch {
         self.lasting.remove(&id);
     }
 
+    /// [Keep](Self::keep) a notice that draws a button, as GNOME's list
+    /// keeps its actions: any key but the default (a press on the message
+    /// itself) and pin and unpin's Undo, which GNOME marks transient.
+    fn keep_buttons(&mut self, id: u64, actions: &[(String, String)]) {
+        if actions.iter().any(|(k, _)| k != "default" && k != "undo") {
+            self.keep(id);
+        }
+    }
+
     /// Keep this resident's callbacks when its banner ends.
     fn keep(&mut self, id: u64) {
         self.lasting.insert(id);
@@ -714,9 +723,9 @@ fn hides_reply(n: &Notification, action: &str, locked: bool) -> bool {
 
 /// The action buttons a date-menu card shows expanded: those still to be
 /// used, but for the default (a press on the message itself) and a typed
-/// reply, which only the banner takes. None for the shell's own notices, whose
-/// actions are spent with their banner ([`ActionDispatch`]), unless they are
-/// `kept`.
+/// reply, which only the banner takes. None for a notice of the shell's own
+/// whose actions are spent with its banner ([`ActionDispatch`]), that is, one
+/// not `kept`.
 fn list_buttons(n: &Notification, kept: bool) -> Vec<&NotificationAction> {
     if n.shell_owned() && !kept {
         return Vec::new();
@@ -1438,10 +1447,19 @@ impl NotifyUi {
             center.set_source(id, icon, "");
             id
         };
+        self.local_actions.borrow_mut().keep_buttons(id, actions);
         self.closed.borrow_mut().remove(&id);
         // Arms the new banner's expiry, as for any other arrival.
         self.update();
         Some(id)
+    }
+
+    /// Drop a confirmation of ours with its banner.
+    pub fn transient(self: &Rc<Self>, id: u64) {
+        if let Ok(mut center) = self.center.lock() {
+            center.set_transient(id);
+        }
+        self.update();
     }
 
     /// Post the shell's own notification under an app's source, whose
@@ -3973,7 +3991,7 @@ mod action_dispatch_tests {
         dispatch.register(old, "take", counting(&fired));
         let mut last = old;
         for _ in 0..tuna_shell_host::notifications::MAX_HISTORY {
-            last = center.notify("new", "new", "", vec![], Urgency::Normal, None);
+            last = center.notify("old", "new", "", vec![], Urgency::Normal, None);
         }
         dispatch.register(last, "take", counting(&fired));
         dispatch.retain_history(&center);
@@ -4029,6 +4047,19 @@ mod action_dispatch_tests {
         dispatch.register(9, "take", counting(&plain));
         dispatch.banner_ended(9);
         assert!(!run(&mut dispatch, 9, "take"));
+    }
+
+    #[test]
+    fn a_notice_with_a_button_is_kept_when_its_banner_ends() {
+        let mut dispatch = ActionDispatch::default();
+        let fired = Rc::new(Cell::new(false));
+        for (id, key, kept) in [(1, "take", true), (2, "default", false), (3, "undo", false)] {
+            let listed = [("default".into(), String::new()), (key.into(), "x".into())];
+            dispatch.register(id, key, counting(&fired));
+            dispatch.keep_buttons(id, &listed);
+            dispatch.banner_ended(id);
+            assert_eq!(run(&mut dispatch, id, key), kept, "{key}");
+        }
     }
 
     #[test]
@@ -5865,6 +5896,42 @@ mod gtk_action_lifecycle_tests {
             emptied();
         }
 
+        // A notice with a button keeps it once its banner is gone, as GNOME's
+        // list does. Pin and unpin's Undo, transient there, ends with it.
+        for (key, kept) in [("take", true), ("undo", false)] {
+            let id = ui
+                .post_with_actions(
+                    "Shell",
+                    "",
+                    "Later",
+                    "",
+                    &[(key.into(), "Act later".into())],
+                    Urgency::Normal,
+                    None,
+                )
+                .unwrap();
+            let fired = Rc::new(Cell::new(0));
+            let fires = fired.clone();
+            ui.on_notification_action(id, key, Rc::new(move || fires.set(fires.get() + 1)));
+            ui.expire(id);
+            ui.refresh();
+            wait_for("the later card", || {
+                card_titled(&list, "Later").is_some_and(|card| card.is_mapped())
+            });
+            let card = card_titled(&list, "Later").unwrap();
+            if kept {
+                button(&card, "Act later").emit_clicked();
+                assert!(left().is_empty(), "a used action takes the card away");
+                assert!(!ui.dispatch_local_action(id, key), "once");
+            } else {
+                assert!(!ui.dispatch_local_action(id, key), "ended with its banner");
+                ui.remove(&[id]);
+            }
+            assert_eq!(fired.get(), u32::from(kept), "{key}");
+            emptied();
+        }
+        println!("NOTIFY-SHELL-ACTIONS pass a date-menu card of the shell's own notice keeps its button after the banner timed out and runs it once, and Undo ends with its banner; actual GTK under Xvfb");
+
         // As in the running shell: the date menu is open, which blocks the
         // banners, and a handler closes it, which unblocks them and redraws
         // the list from inside the handler. It may post a notice too.
@@ -6751,18 +6818,22 @@ mod gtk_action_lifecycle_tests {
                 matches!(terminal, "timeout" | "replacement"),
                 "live after {terminal}"
             );
-            assert!(
-                ui.local_actions.borrow().handlers.is_empty(),
-                "unused callbacks after {terminal}"
+            // A banner that ended leaves the listed card its buttons.
+            let kept = matches!(terminal, "user-close" | "timeout");
+            assert_eq!(
+                ui.local_actions.borrow().handlers.len(),
+                if kept { 2 } else { 0 },
+                "callbacks after {terminal}"
             );
-            assert!(
-                ui.local_actions.borrow().live.is_empty(),
-                "unused admission after {terminal}"
+            assert_eq!(
+                ui.local_actions.borrow().live.contains(&id),
+                kept,
+                "admission after {terminal}"
             );
             assert_eq!(
                 Rc::strong_count(&fired),
-                1,
-                "callback capture not released after {terminal}"
+                if kept { 3 } else { 1 },
+                "callback captures after {terminal}"
             );
             // A banner only closed, timed out or updated stays listed.
             let gone = matches!(
@@ -6775,8 +6846,8 @@ mod gtk_action_lifecycle_tests {
             delay.emit_clicked();
             assert_eq!(
                 fired.get(),
-                0,
-                "captured old callbacks fired after {terminal}"
+                u32::from(kept),
+                "captured old callbacks after {terminal}"
             );
             assert!(ui.bus.borrow().invoke_action(id as u32, "take").is_err());
             ui.clear.emit_clicked();

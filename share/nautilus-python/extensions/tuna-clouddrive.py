@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: Tuna OS contributors
 
 """Files: "Open in Browser", "Copy Link", "Version History" and "Sharing" for
-cloud files, and "Send to Cloud Drive" for local ones.
+cloud files, "Send to Cloud Drive" for local ones, and an emblem for the sync
+state of each file in a cloud folder.
 
 A nautilus-python extension over the cloud drive service's D-Bus interface,
 org.tuna.CloudDrive1 (docs/adr/0020-cloud-drive-service.md). The first two use
@@ -25,6 +26,9 @@ while it copies, and none starts the service. An address, a version id or an
 error's own text is never logged or shown, a share's name is shown as plain
 text but never logged, and no file name or path is logged.
 
+Emblems ask GetState for each local file below a cloud folder, without
+blocking, and are asked again when the service says that a state changed.
+
 The packages install it beside the service. Nothing starts the service yet, so
 the items appear only while someone runs it. It has not been tested against a
 real GVfs mount or inside a running Nautilus.
@@ -39,6 +43,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from collections import OrderedDict
 
 try:
     from gi.repository import Gio, GLib
@@ -76,6 +81,18 @@ TEMPORARY_PREFIX = ".goutputstream-"
 # G_MAXINT: no timeout. RestoreVersion may download the whole file.
 RESTORE_TIMEOUT = 2**31 - 1
 NOTIFY_TIMEOUT = 5_000
+# The emblem of each state of GetState; a folder has none.
+STATE_EMBLEMS = {
+    "synced": "object-select-symbolic",
+    "syncing": "view-refresh-symbolic",
+    "online-only": "weather-overcast-symbolic",
+    "web-only": "web-browser-symbolic",
+    "error": "dialog-warning-symbolic",
+}
+# The files that are kept to have their emblems refreshed.
+MAX_TRACKED = 10_000
+# The GetState calls made at once; each may read and hash a whole file.
+MAX_QUERIES = 4
 
 # Fixed texts without markup characters: a server may read a body as markup.
 MESSAGES = {
@@ -394,7 +411,10 @@ class CloudDrive:
         self.owner = None
         self.roots = ()
         self.folders = ()  # (name, root) of each, for the menu
+        self.listed = False  # whether the roots are those of this service
         self.locations = ()  # the GVfs URI of each drive's account
+        self.subscriptions = ()
+        self.emblems = None  # told of changed folders and states
 
     def watch(self):
         """Follow the service's bus name, without starting it."""
@@ -404,19 +424,8 @@ class CloudDrive:
                 self.appeared, self.vanished)
 
     def appeared(self, connection, _name, owner):
-        self.connection, self.owner, self.roots, self.folders = connection, owner, (), ()
-        self.locations = ()
-
-        def listed(connection, result):
-            if self.owner != owner:  # the answer of a service that is gone
-                return
-            try:
-                folders, = connection.call_finish(result).unpack()
-            except Exception:
-                print("tuna-clouddrive: cannot list the cloud folders", file=sys.stderr)
-                return
-            self.folders = tuple((name, root) for name, root in folders)
-            self.roots = tuple(root for _name, root in folders)
+        self.forget()
+        self.connection, self.owner = connection, owner
 
         def located(connection, result):
             if self.owner != owner:
@@ -428,11 +437,63 @@ class CloudDrive:
                 return
             self.locations = tuple(locations)
 
-        self.call("ListFolders", None, "(a(ss))", LIST_TIMEOUT, listed)
+        def signalled(member, callback):
+            return connection.signal_subscribe(owner, INTERFACE, member, PATH, None,
+                                               Gio.DBusSignalFlags.NONE, callback)
+
+        def item_changed(_connection, _sender, _path, _interface, _signal, params):
+            if self.owner == owner and self.emblems is not None:
+                self.emblems.changed(params.unpack()[0])
+
+        def status_changed(*_signal):
+            # No signal tells that the folders changed; the status may.
+            if self.owner == owner:
+                self.read_folders()
+
+        self.subscriptions = (signalled("ItemStateChanged", item_changed),
+                              signalled("StatusChanged", status_changed))
+        self.read_folders()
         self.call("ListLocations", None, "(as)", LIST_TIMEOUT, located)
 
+    def read_folders(self):
+        owner = self.owner
+
+        def listed(connection, result):
+            if self.owner != owner:  # the answer of a service that is gone
+                return
+            try:
+                folders, = connection.call_finish(result).unpack()
+            except Exception:
+                print("tuna-clouddrive: cannot list the cloud folders", file=sys.stderr)
+                return
+            before, listed_before = self.roots, self.listed
+            self.folders = tuple((name, root) for name, root in folders)
+            self.roots = tuple(root for _name, root in folders)
+            self.listed = True
+            self.folders_changed(before)
+            # This runs at each StatusChanged, and prune() reads every file.
+            stale = not listed_before or before != self.roots
+            if stale and self.emblems is not None:
+                self.emblems.prune()
+
+        self.call("ListFolders", None, "(a(ss))", LIST_TIMEOUT, listed)
+
+    def folders_changed(self, before):
+        if self.emblems is not None and before != self.roots:
+            self.emblems.refresh({*before, *self.roots})
+
+    def forget(self):
+        """Drop all that the last service said."""
+        for subscription in self.subscriptions:
+            self.connection.signal_unsubscribe(subscription)
+        before = self.roots
+        self.subscriptions, self.owner = (), None
+        self.roots, self.folders, self.locations = (), (), ()
+        self.listed = False
+        self.folders_changed(before)
+
     def vanished(self, _connection, _name):
-        self.owner, self.roots, self.folders, self.locations = None, (), (), ()
+        self.forget()
 
     def call(self, method, params, reply, timeout, done):
         self.connection.call(NAME, PATH, INTERFACE, method, params, GLib.VariantType(reply),
@@ -559,6 +620,102 @@ class CloudDrive:
 
 
 CLOUD = CloudDrive()
+
+
+# --- emblems ----------------------------------------------------------------
+
+
+class Emblems:
+    """The emblems of the local files that Files has shown.
+
+    Files is not made to wait: an emblem is added when its answer is in. So
+    nothing cancels a query for us, and only the newest one of a path counts.
+    """
+
+    def __init__(self, cloud):
+        self.cloud = cloud
+        self.tracked = OrderedDict()  # path: Nautilus.FileInfo, the latest last
+        self.waiting = OrderedDict()  # path: Nautilus.FileInfo, not yet asked
+        self.asked = {}  # path: (token, Nautilus.FileInfo) of the call that counts
+        self.calls = 0  # GetState calls not yet answered, outdated ones too
+        cloud.emblems = self
+
+    def update(self, file_info):
+        """Add the emblem of file_info, now or later. Failures are silent: a
+        file that the drive does not know is one."""
+        path = cloud_path(file_info)
+        if path is None:
+            return
+        self.drop(path)
+        inside = any(is_below(root, path) for root in self.cloud.roots)
+        # Before the folders are listed, any file may turn out to be in one.
+        if inside or not self.cloud.listed:
+            self.tracked[path] = file_info
+            self.tracked.move_to_end(path)
+            while len(self.tracked) > MAX_TRACKED:
+                self.tracked.popitem(last=False)
+        if inside and is_local_file(path):
+            self.waiting[path] = file_info
+            self.ask()
+
+    def drop(self, path):
+        """Forget the query for path. Returns its Nautilus.FileInfo, or None."""
+        waiting = self.waiting.pop(path, None)
+        asked = self.asked.pop(path, None)
+        return asked[1] if asked is not None else waiting
+
+    def ask(self):
+        """Start waiting queries, at most MAX_QUERIES at a time. The newest
+        first: it is the most likely to be on screen."""
+        while self.waiting and self.calls < MAX_QUERIES:
+            self.get_state(*self.waiting.popitem())
+
+    def get_state(self, path, file_info):
+        token, owner = object(), self.cloud.owner
+
+        def answered(connection, result):
+            self.calls -= 1
+            if self.asked.get(path, (None,))[0] is token:
+                del self.asked[path]
+                try:
+                    state, = connection.call_finish(result).unpack()
+                    # A renamed file keeps its Nautilus.FileInfo.
+                    if (self.cloud.owner == owner and state in STATE_EMBLEMS
+                            and cloud_path(file_info) == path):
+                        file_info.add_emblem(STATE_EMBLEMS[state])
+                except Exception:  # no emblem
+                    pass
+            self.ask()
+
+        try:
+            self.cloud.call("GetState", GLib.Variant("(s)", (path,)), "(s)", STATE_TIMEOUT,
+                            answered)
+        except Exception:  # no emblem
+            return
+        self.calls += 1
+        self.asked[path] = token, file_info
+
+    def changed(self, path):
+        """Have Files ask again about path."""
+        file_info = self.drop(path)
+        file_info = self.tracked.get(path, file_info)
+        if file_info is not None:
+            file_info.invalidate_extension_info()
+
+    def refresh(self, roots):
+        """Have Files ask again about the files below roots."""
+        for path in {*self.tracked, *self.waiting, *self.asked}:
+            if any(is_below(root, path) for root in roots):
+                self.changed(path)
+
+    def prune(self):
+        """The folders are listed: stop keeping the files outside them."""
+        for path in list(self.tracked):
+            if not any(is_below(root, path) for root in self.cloud.roots):
+                del self.tracked[path]
+
+
+EMBLEMS = Emblems(CLOUD)
 
 
 # --- version history --------------------------------------------------------
@@ -892,3 +1049,22 @@ if Nautilus is not None:
             except Exception:  # never break the context menu
                 print("tuna-clouddrive: cannot build the menu", file=sys.stderr)
                 return []
+
+    class TunaCloudDriveInfoProvider(GObject.GObject, Nautilus.InfoProvider):
+        """The emblem of each file's sync state."""
+
+        def __init__(self):
+            super().__init__()
+            try:
+                CLOUD.watch()
+            except Exception:  # no emblems, but Files still works
+                print("tuna-clouddrive: cannot watch the session bus", file=sys.stderr)
+
+        def update_file_info(self, file):
+            # Always COMPLETE: nautilus-python cannot set the handle that
+            # Nautilus needs for an update that completes later.
+            try:
+                EMBLEMS.update(file)
+            except Exception:  # never break the file list
+                print("tuna-clouddrive: cannot add an emblem", file=sys.stderr)
+            return Nautilus.OperationResult.COMPLETE

@@ -3,7 +3,7 @@ name = "tuna-dictation"
 version = "0.1.0"
 edition = "2021"
 license.workspace = true
-description = "Tuna Desktop's dictation input method: an IBus engine that records speech and types what a local OpenAI-compatible transcription server hears"
+description = "Tuna Desktop's dictation input method: an IBus engine that records speech and types what the built-in tinyasr model or a local OpenAI-compatible transcription server hears"
 
 [[bin]]
 name = "tuna-dictation-engine"
@@ -15,6 +15,8 @@ gio.workspace = true
 serde_json.workspace = true
 rustix.workspace = true
 url = "2.5"
+# The built-in recogniser (src/local.rs): pure Rust, no dependencies.
+tinyasr = "=0.1.0"
 tempfile = "3"
 # The transcription request, on a GIO blocking thread: no async runtime.
 # TLS (only reachable with allow-remote) is rustls with aws-lc-rs and the
