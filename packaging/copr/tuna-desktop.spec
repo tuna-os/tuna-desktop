@@ -69,10 +69,10 @@ Requires:       colord
 Requires:       seatd
 Requires:       pipewire
 Requires:       libcanberra-gtk3
-# Draws Runa, the shell, with a driver of the next. Without one the deprecated
-# GTK shell starts.
+# Draw Runa, the shell. The drivers include Mesa's software one, so that a
+# computer whose graphics card has none gets a desktop too.
 Requires:       vulkan-loader
-Recommends:     mesa-vulkan-drivers
+Requires:       mesa-vulkan-drivers
 # Only recommended by libcanberra since Fedora 45. Without it event sounds
 # miss the sound server and the System Sounds level in GNOME Settings.
 Requires:       libcanberra-backend-pulse

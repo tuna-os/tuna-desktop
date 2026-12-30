@@ -55,7 +55,9 @@ sudo apt install ./tuna-desktop_X.Y.Z_amd64.deb
 
 Dependencies resolve automatically on a target with the declared runtime
 packages available: GTK at least 4.14, libadwaita, gtk4-layer-shell,
-libgweather 4.4 and `python3` for the shipped GeoClue agent-policy helper. Location services
+libgweather 4.4, `mesa-vulkan-drivers` and `python3` for the shipped GeoClue
+agent-policy helper. Mesa's drivers include a software one, which draws the
+desktop, more slowly, where the graphics card has no Vulkan driver. Location services
 need `geoclue-2.0`, which the package recommends rather than requires;
 without it the session runs and hides the location indicator. After
 installing, the Tuna Desktop session is
@@ -78,7 +80,7 @@ features by default, so it needs the libseat, libinput, libudev, GBM, libdrm,
 PipeWire, libclang and xkbcommon development packages
 (`crates/compositor/Cargo.toml`). The shell, Runa, needs what
 [its README](../runa/README.md#run-it) lists; the deprecated GTK shell, which
-starts where no Vulkan driver is, needs GTK 4, libadwaita,
+starts when Runa can't draw, needs GTK 4, libadwaita,
 gtk4-layer-shell and, for the date menu's world clocks and weather,
 libgweather 4 (`crates/shell-gtk/Cargo.toml`). Where the distribution has no gtk4-layer-shell
 package, `scripts/ci-install-gtk4-layer-shell` builds it. At run time the
