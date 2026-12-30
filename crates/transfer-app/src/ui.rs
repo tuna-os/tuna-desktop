@@ -11,7 +11,7 @@ use gtk4::prelude::*;
 use gtk4::{accessible, gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use tuna_transfer_list::{read, write, Account, App, List, Setting, Source, Value};
+use tuna_transfer_list::{read, write, Account, App, Installed, List, Setting, Source, Value};
 
 use crate::file;
 use crate::system::{self, Flatpaks, Scope};
@@ -144,7 +144,7 @@ impl View {
         let mut kept_settings = Vec::new();
         let group = group("Settings", "Only those you have changed.");
         for setting in settings {
-            let row = row(setting.key().title, &describe(setting.value()));
+            let row = row(setting.key().title, &describe(&setting, &installed));
             kept_settings.push(choice(&row, setting));
             group.add(&row);
         }
@@ -253,12 +253,12 @@ impl View {
         };
         let installed = system::installed().await;
         match read(&bytes, &installed) {
-            Ok(list) => self.review(list, &Flatpaks::read().await, path),
+            Ok(list) => self.review(list, &installed, &Flatpaks::read().await, path),
             Err(why) => self.say(&why.to_string()),
         }
     }
 
-    fn review(&self, list: List, flatpaks: &Flatpaks, path: PathBuf) {
+    fn review(&self, list: List, installed: &Installed, flatpaks: &Flatpaks, path: PathBuf) {
         let page = adw::PreferencesPage::new();
         page.add(&note(
             "Anyone could have made this file. Apply it only if you saved it yourself, and look \
@@ -284,7 +284,7 @@ impl View {
         let settings = group("Settings", "Replaces what this computer has now.");
         let no_settings = list.settings.is_empty();
         for setting in list.settings {
-            let row = row(setting.key().title, &describe(setting.value()));
+            let row = row(setting.key().title, &describe(&setting, installed));
             choices.push(choice(&row, Task::Set(setting)));
             settings.add(&row);
         }
@@ -556,8 +556,9 @@ fn describe_account(account: &Account) -> String {
     text
 }
 
-fn describe(value: &Value) -> String {
-    match value {
+fn describe(setting: &Setting, installed: &Installed) -> String {
+    match setting.value() {
+        Value::Text(text) if setting.key().name == "button-layout" => describe_buttons(text),
         Value::Text(text) => match text.as_str() {
             "default" => "Default".to_owned(),
             "prefer-dark" => "Dark".to_owned(),
@@ -575,9 +576,25 @@ fn describe(value: &Value) -> String {
         Value::Sources(sources) if sources.is_empty() => "The system's own".to_owned(),
         Value::Sources(sources) => {
             let names = sources.iter().map(|source| match source {
-                Source::Xkb(name) | Source::Ibus(name) => name.as_str(),
+                // A person may not know that `ara` can't type their password.
+                Source::Xkb(name) => match installed.xkb.layout_title(name) {
+                    Some(title) => format!("{title} ({name})"),
+                    None => name.clone(),
+                },
+                Source::Ibus(name) => name.clone(),
             });
             names.collect::<Vec<_>>().join(", ")
         }
+    }
+}
+
+fn describe_buttons(layout: &str) -> String {
+    let buttons: Vec<&str> = layout.split([':', ',']).filter(|b| !b.is_empty()).collect();
+    if buttons.is_empty() {
+        "None: windows get no close button".to_owned()
+    } else if buttons.contains(&"close") {
+        layout.to_owned()
+    } else {
+        format!("{layout} (no close button)")
     }
 }

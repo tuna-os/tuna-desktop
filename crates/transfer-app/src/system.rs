@@ -104,10 +104,32 @@ async fn lines(command: &[&str]) -> Vec<String> {
     }
 }
 
-/// Installs `app` from a remote that is already here. No shell is involved,
+/// Installs `app`, and says so if its remote gave something else: Flatpak
+/// follows a remote that says an app now has another name, and calls that done.
+pub async fn install(app: &App, scope: Scope) -> Result<(), String> {
+    let before = Flatpaks::read().await;
+    run_install(app, scope).await?;
+    let after = Flatpaks::read().await;
+    if after.has(app) {
+        return Ok(());
+    }
+    let new: Vec<&str> = after
+        .apps
+        .iter()
+        .filter(|app| !before.has(app))
+        .map(App::id)
+        .collect();
+    Err(if new.is_empty() {
+        "its app source did not install it, and may have renamed it".to_owned()
+    } else {
+        format!("its app source installed {} instead", new.join(", "))
+    })
+}
+
+/// Asks Flatpak for `app` from a remote that is already here. No shell is involved,
 /// `--` ends the options, and the remote's name comes first, so nothing in the
 /// app can be read as an option or a file.
-pub async fn install(app: &App, scope: Scope) -> Result<(), String> {
+async fn run_install(app: &App, scope: Scope) -> Result<(), String> {
     let name = format!("{}//{}", app.id(), app.branch());
     let command = [
         "flatpak",

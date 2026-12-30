@@ -28,7 +28,10 @@ case "$1 $2" in
   "install "*)
     printf '[%s]' "$@" >>log
     echo >>log
-    case "$*" in *Broken*) echo 'error: No such ref' >&2; exit 1 ;; esac ;;
+    case "$*" in *Broken*) echo 'error: No such ref' >&2; exit 1 ;; esac
+    # As Flatpak does where the remote says that an app has a new name.
+    id=$(echo "${7%//*}" | sed 's/OldName/NewName/')
+    printf '%s\t%s\tstable\n' "$id" "$6" >>apps ;;
   *) echo "unexpected: $*" >>log; exit 1 ;;
 esac
 "#;
@@ -179,6 +182,30 @@ fn a_list_goes_from_the_old_computer_to_the_new_one() {
     let list = folder.path().join("list.json");
     round_trip(&bin, &list);
     a_hostile_list_changes_nothing(&bin, &list);
+    a_title_bar_without_a_close_button_is_said(&list);
+}
+
+fn a_title_bar_without_a_close_button_is_said(list: &Path) {
+    for (layout, shown) in [
+        ("", "None: windows get no close button"),
+        (":", "None: windows get no close button"),
+        ("appmenu:minimize", "appmenu:minimize (no close button)"),
+        ("close:", "close:"),
+    ] {
+        let text = format!(
+            r#"{{"format": "org.tunaos.TransferList", "version": 1, "settings": [
+              {{"schema": "org.gnome.desktop.wm.preferences", "key": "button-layout",
+                "value": "{layout}"}}]}}"#
+        );
+        std::fs::write(list, text).unwrap();
+        let view = View::new();
+        view.window.present();
+        let (opening, path) = (view.clone(), list.to_owned());
+        glib::spawn_future_local(async move { opening.open(path).await });
+        let rows = rows(&page(&view, "Review the List"));
+        assert_eq!(result(&rows, "Title bar buttons"), shown);
+        view.window.destroy();
+    }
 }
 
 fn round_trip(bin: &Path, list: &Path) {
@@ -198,7 +225,7 @@ fn round_trip(bin: &Path, list: &Path) {
         bin.join("apps"),
         "org.example.One\tflathub\tstable\norg.example.Broken\tflathub\tstable\n\
          org.example.Mine\tmine\tbeta\norg.example.Far\tfar-away\tstable\n\
-         org.example.Left\tflathub\tstable\norg.example.Here\tflathub\tstable\n\
+         org.example.Left\tflathub\tstable\norg.example.OldName\tflathub\tstable\norg.example.Here\tflathub\tstable\n\
          org.example.Odd\t-odd\tstable\n",
     )
     .unwrap();
@@ -252,7 +279,7 @@ fn round_trip(bin: &Path, list: &Path) {
     let review = page(&new, "Review the List");
     assert_eq!(
         result(&rows(&review), "Keyboard layouts and input methods"),
-        "us+dvorak, anthy"
+        "English (Dvorak) (us+dvorak), anthy"
     );
     // Seen, and nothing has changed yet.
     assert!(!bin.join("log").exists());
@@ -274,6 +301,10 @@ fn round_trip(bin: &Path, list: &Path) {
     );
     assert_eq!(result(&results, "org.example.Mine"), "Done");
     assert_eq!(
+        result(&results, "org.example.OldName"),
+        "Not done: its app source installed org.example.NewName instead"
+    );
+    assert_eq!(
         result(&results, "org.example.Here"),
         "Done: it was already installed"
     );
@@ -289,6 +320,7 @@ fn round_trip(bin: &Path, list: &Path) {
         install("--system", "flathub", "org.example.One//stable")
             + &install("--system", "flathub", "org.example.Broken//stable")
             + &install("--user", "mine", "org.example.Mine//beta")
+            + &install("--system", "flathub", "org.example.OldName//stable")
     );
 
     press(&page(&new, "Results"), "Delete the List");

@@ -5,7 +5,7 @@ use crate::*;
 const REGISTRY: &str = r#"<?xml version="1.0"?><!DOCTYPE xkbConfigRegistry SYSTEM "xkb.dtd">
 <xkbConfigRegistry version="1.1">
  <layoutList>
-  <layout><configItem><name>us</name></configItem>
+  <layout><configItem><name>us</name><description>English (US)</description></configItem>
    <variantList><variant><configItem><name>dvorak</name></configItem></variant></variantList></layout>
   <layout><configItem><name>de</name></configItem></layout>
   <layout><configItem><name>../../evil</name></configItem></layout>
@@ -451,6 +451,12 @@ fn an_address_is_one_address_of_its_provider() {
         ("owncloud", "sam\u{202e}evil"),
         ("owncloud", "sam\u{200b}"),
         ("owncloud", "sam\u{0}"),
+        ("owncloud", "\u{3164}"),
+        ("owncloud", "sam\u{3164}"),
+        ("owncloud", "sam\u{115f}"),
+        ("owncloud", "sam\u{1160}"),
+        ("owncloud", "sam\u{ffa0}"),
+        ("owncloud", "sam\u{fe0f}"),
         ("owncloud", "<b>sam</b>"),
         ("matrix", "sam:example.org"),
         ("matrix", "@sam"),
@@ -571,5 +577,7 @@ fn the_installed_registry_is_read() {
         assert!(xkb.has_option(option), "{option}");
     }
     assert!(!xkb.has_layout("../us"));
+    assert_eq!(xkb.layout_title("ara"), Some("Arabic"));
+    assert_eq!(xkb.layout_title("us+dvorak"), Some("English (Dvorak)"));
     assert!(!xkb.add("not xml"));
 }
