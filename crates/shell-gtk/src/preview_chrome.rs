@@ -423,7 +423,6 @@ pub fn preview_step(
     }
 }
 
-/// Hands the keyboard back to the search entry, with any typed text.
 /// The largest monitor's width and height, which no output exceeds.
 fn output_size() -> Option<(i32, i32)> {
     let monitors = gtk::gdk::Display::default()?.monitors();
@@ -434,6 +433,7 @@ fn output_size() -> Option<(i32, i32)> {
         .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
 }
 
+/// Hands the keyboard back to the search entry, with any typed text.
 pub type OnLeave = Rc<dyn Fn(Option<char>)>;
 
 pub struct PreviewChrome {
