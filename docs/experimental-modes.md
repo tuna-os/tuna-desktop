@@ -388,7 +388,9 @@ both halves taken the others use the whole work area, and may lie under the
 tiled windows. A window wider than the free half (a transient that cannot
 shrink that far, or a floated window at its own size) stays inside the work
 area and reaches under the tile. So does a dialog that follows its parent
-to or from that half.
+to or from that half. A dialog that is itself tiled, maximized or fullscreen
+stays where it is when its parent moves, and takes its half like any other
+window; restored, it is back over its parent.
 
 Maximized and fullscreen windows hold the current layout until restored,
 so windows behind them do not churn. The miniatures stay in their slots,

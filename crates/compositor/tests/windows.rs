@@ -32788,6 +32788,147 @@ fn mosaic_keeps_a_wide_dialog_on_screen_beside_an_edge_tiled_window() {
     }
 }
 
+/// Mosaic (#3895): tiling, maximizing or fullscreening a dialog moves its
+/// parent, which must not drag the dialog off its own rectangle. Restored, the
+/// dialog is back over its parent where it was.
+#[test]
+fn mosaic_leaves_a_managed_dialog_in_place_when_its_parent_moves() {
+    let layouts = [
+        (Some(TileSide::Left), Some(rect_of(0, 32, 640, 768))),
+        (Some(TileSide::Right), Some(rect_of(640, 32, 640, 768))),
+        (Some(TileSide::TopLeft), Some(rect_of(0, 32, 640, 384))),
+        // Maximized and fullscreen.
+        (None, Some(rect_of(0, 32, 1280, 768))),
+        (None, None),
+    ];
+    for (side, expected) in layouts {
+        let mut f = layout_windows();
+        let (dialog, _keep_alive) = open_beta_dialog(&mut f);
+        assert!(f.manager.resize_window(f.id_a, 200, 200));
+        assert!(f.manager.resize_window(f.id_b, 200, 200));
+        f.manager.set_mosaic(true);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.resize_window(dialog, 300, 200));
+        let offset = |f: &Fixture| {
+            f.manager.geometry(dialog).unwrap().loc - f.manager.geometry(f.id_b).unwrap().loc
+        };
+        let before = offset(&f);
+
+        let state = &mut f.comp.state;
+        assert!(match (side, expected) {
+            (Some(side), _) => f.manager.set_tiled(state, dialog, side),
+            (None, Some(_)) => f.manager.set_maximized(state, dialog, true),
+            (None, None) => f.manager.set_fullscreen(state, dialog, true),
+        });
+        let managed = f.manager.geometry(dialog).unwrap();
+        if let Some(expected) = expected {
+            assert_eq!(managed, expected, "{side:?}");
+        }
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.geometry(dialog), Some(managed), "{side:?}");
+
+        assert!(f.manager.restore_window(dialog));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(offset(&f), before, "{side:?} {expected:?}");
+    }
+}
+
+/// Mosaic's beta with a dialog, and a dialog of that one.
+fn mosaic_nested_dialogs() -> (Fixture, u64, u64, impl Sized) {
+    let mut f = layout_windows();
+    let (dialog, keep_alive) = open_beta_dialog(&mut f);
+    let qh = f.queue_b.handle();
+    let compositor = f.client_b.compositor.as_ref().unwrap();
+    let surface = compositor.create_surface(&qh, ());
+    let xdg_base = f.client_b.xdg_base.as_ref().unwrap();
+    let xdg = xdg_base.get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_title("nested".to_owned());
+    top.set_parent(Some(&keep_alive.2));
+    surface.commit();
+    f.conn_b.display().sync(&qh, ());
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| c.synced);
+    f.manager.reconcile(&mut f.comp.state);
+    let nested = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "nested")
+        .unwrap()
+        .id;
+    assert!(f.manager.resize_window(f.id_a, 200, 200));
+    assert!(f.manager.resize_window(f.id_b, 200, 200));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let keep_alive = (keep_alive, surface, xdg, top);
+    (f, dialog, nested, keep_alive)
+}
+
+/// Mosaic (#3895): a dialog over a tiled dialog stays with it when the window
+/// under them both moves.
+#[test]
+fn mosaic_leaves_the_dialog_of_a_tiled_dialog_in_place() {
+    let (mut f, dialog, nested, _keep_alive) = mosaic_nested_dialogs();
+    assert!(f
+        .manager
+        .set_tiled(&mut f.comp.state, dialog, TileSide::Left));
+    // Over the tiled dialog, as one it opens now is.
+    let at = f.manager.geometry(nested).unwrap().loc;
+    assert!(f.manager.move_window(nested, 20 - at.x, 100 - at.y));
+    let at = f.manager.geometry(nested).unwrap();
+    let parent = f.manager.geometry(f.id_b).unwrap();
+    f.manager.reconcile(&mut f.comp.state);
+    assert_ne!(f.manager.geometry(f.id_b).unwrap(), parent, "beta moved");
+    assert_eq!(f.manager.geometry(nested), Some(at));
+}
+
+/// Mosaic (#3895): a dialog that was over a dialog before that was tiled
+/// follows the rectangle it is restored to.
+#[test]
+fn mosaic_carries_the_dialog_under_a_tiled_dialogs_restore_rectangle() {
+    let (mut f, dialog, nested, _keep_alive) = mosaic_nested_dialogs();
+    let offset = |f: &Fixture| {
+        f.manager.geometry(nested).unwrap().loc - f.manager.geometry(dialog).unwrap().loc
+    };
+    let before = offset(&f);
+    assert!(f
+        .manager
+        .set_tiled(&mut f.comp.state, dialog, TileSide::Left));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.restore_window(dialog));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(offset(&f), before);
+}
+
+/// Mosaic (#3895): floating a window moves it into the free half; its wide
+/// dialog, carried along, stays inside the work area.
+#[test]
+fn mosaic_float_keeps_a_carried_wide_dialog_on_screen() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    for side in [TileSide::Left, TileSide::Right] {
+        let mut f = layout_windows();
+        let (dialog, _keep_alive) = open_beta_dialog(&mut f);
+        assert!(f.manager.resize_window(f.id_a, 500, 400));
+        assert!(f.manager.resize_window(f.id_b, 900, 400));
+        f.manager.set_mosaic(true);
+        f.manager.reconcile(&mut f.comp.state);
+        let third = mosaic_open(&mut f, "app.third");
+        assert!(f.manager.set_tiled(&mut f.comp.state, third.id, side));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.resize_window(dialog, 1100, 300));
+        // Against the left edge: beta moving left would take it off screen.
+        let at = f.manager.geometry(dialog).unwrap().loc;
+        assert!(f.manager.move_window(dialog, -at.x, 0));
+        let parent = f.manager.geometry(f.id_b).unwrap().loc;
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+        assert_ne!(f.manager.geometry(f.id_b).unwrap().loc, parent, "{side:?}");
+        let g = f.manager.geometry(dialog).unwrap();
+        assert!(rect_of(0, 32, 1280, 768).contains_rect(g), "{side:?} {g:?}");
+    }
+}
+
 /// Mosaic (#3895, #2177): under `new-workspace` a window moved for lack of
 /// room beside a tile returns only once the tile gives its half back.
 #[test]

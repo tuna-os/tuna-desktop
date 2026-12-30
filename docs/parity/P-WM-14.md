@@ -27,6 +27,10 @@
 - cargo:mosaic_drag_preview_beside_an_edge_tiled_window
 - cargo:mosaic_drag_preview_of_a_wide_transient_beside_an_edge_tiled_window
 - cargo:mosaic_keeps_a_wide_dialog_on_screen_beside_an_edge_tiled_window
+- cargo:mosaic_leaves_a_managed_dialog_in_place_when_its_parent_moves
+- cargo:mosaic_leaves_the_dialog_of_a_tiled_dialog_in_place
+- cargo:mosaic_carries_the_dialog_under_a_tiled_dialogs_restore_rectangle
+- cargo:mosaic_float_keeps_a_carried_wide_dialog_on_screen
 - proof:G-MOSAIC-OVERFLOW
 - proof:G-MOSAIC-DRAG
 - proof:G-MOSAIC-RELAYOUT
