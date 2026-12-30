@@ -6,7 +6,7 @@
 #
 # AccountsService, malcontent's timer and polkit are the stand-ins the GTK shell is proven with
 # (scripts/lib), on a system bus of their own. The clock of the screen time is a file. The compositor
-# checks the password with PAM, as in runa/locks. Takes a minute and a half.
+# checks the password with PAM, as in runa/locks. Takes two minutes.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -127,6 +127,7 @@ at() { echo "$1" >"$work/clock.new"; mv "$work/clock.new" "$work/clock"; }
 now=$(date +%s) up=$(($(date +%s) + 600))
 at "$now"
 export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
+export TUNA_PROOF_SWIPE_INPUT=$work/touch.json
 # Nobody may read the list of blocked apps yet.
 parent HideAppFilter true
 LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services \
@@ -258,6 +259,32 @@ agent key Escape >/dev/null
 check "Escape says no" hides "Extend the screen time"
 wait "$again" && fail "polkit hears of no"
 stays "and the session stays locked" kept
+# With nothing but a finger on the on-screen keyboard, whose digits are on another level.
+fingers=$(random | tr 0-9 g-p)
+echo "$fingers" >"$work/expected"
+finger() { "$python" "$root/runa/finger" "$name" "$work/touch.json" "$@" || fail "a finger reaches $*"; }
+agent run gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+stays "the shield has no on-screen keyboard" hides "Hide Keyboard"
+begin touch "$extend" "Extend the screen time"
+touch=$asked
+check "a parent's question has one" shows "Hide Keyboard"
+sleep 1
+finger "button:Hide Keyboard"
+check "it can be put away" hides "Hide Keyboard"
+finger "password text:Password"
+check "a press on the field brings it back" shows "Hide Keyboard"
+sleep 1
+keys=()
+for ((i = 0; i < ${#fingers}; i++)); do keys+=("button:${fingers:i:1}"); done
+finger "${keys[@]}"
+stays "what is typed on it isn't read out" hides "$fingers"
+finger button:Enter
+check "the parent's password is right on it too" hides "Extend the screen time"
+wait "$touch" || fail "polkit hears of it"
+stays "which alone doesn't unlock either" kept
+[ "$(tail -n 1 "$work/received.log")" = "$fingers" ] || fail "polkit's helper got just that"
+echo "ok: polkit's helper got just that"
+agent run gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
 parent AnswerExtension 0
 stays "a parent's no changes nothing" kept
 check "the shield stays" shows "Screen Time Limit Reached"
@@ -297,5 +324,5 @@ parent SetLimitType 0
 check "without limits it ends" released
 state locked true || fail "but the session stays locked"
 echo "ok: but the session stays locked"
-! grep -qaF -e "$right" -e "$parents" "$TUNA_AGENT_HOME/$name/session.log" || fail "no password in the log"
+! grep -qaF -e "$right" -e "$parents" -e "$fingers" "$TUNA_AGENT_HOME/$name/session.log" || fail "no password in the log"
 echo "ok: no password in the log"

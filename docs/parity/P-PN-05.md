@@ -11,10 +11,10 @@
 - proof:G-QS-AIRPLANE
 - proof:G-QS-KBD-BACKLIGHT
 - proof:G-QS-AIRPLANE-KBD-ABSENT
-- cargo:airplane_toggle_hidden_without_should_show
-- cargo:airplane_toggle_checks_with_airplane_mode_and_flips_it
-- cargo:keyboard_levels_follow_gnome_steps
-- cargo:keyboard_click_turns_off_or_back_to_the_saved_brightness
+- runa:airplane_toggle_hidden_without_should_show
+- runa:airplane_toggle_checks_with_airplane_mode_and_flips_it
+- runa:keyboard_levels_follow_gnome_steps
+- runa:keyboard_click_turns_off_or_back_to_the_saved_brightness
 
 **Evidence:**
 

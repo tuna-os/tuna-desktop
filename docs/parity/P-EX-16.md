@@ -18,7 +18,7 @@
 - cargo:a_pad_button_wakes_on_its_press_only
 - cargo:hub_carries_power_off_monitors_and_gates_lock_and_minor
 - cargo:refracted_blur_commands_follow_set_lock_blur_and_roundtrip
-- cargo:the_power_off_monitors_key_is_unbound_by_default_and_follows_a_rebinding
+- runa:the_power_off_monitors_key_is_unbound_by_default_and_follows_a_rebinding
 
 **Evidence:**
 

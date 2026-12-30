@@ -29,10 +29,10 @@
 - proof:G-IME-ESCAPE
 - proof:G-IME-SHELL-ESCAPE
 - proof:G-IME-XIM
-- cargo:a_serialized_lookup_table_is_read_like_libibus
-- cargo:the_page_holds_the_cursor_with_gnome_index_labels
-- cargo:later_pages_and_labels_and_horizontal_tables
-- cargo:the_popup_sits_under_the_cursor_and_stays_on_the_monitor
+- runa:a_serialized_lookup_table_is_read_like_libibus
+- runa:the_page_holds_the_cursor_with_gnome_index_labels
+- runa:later_pages_and_labels_and_horizontal_tables
+- runa:the_popup_sits_under_the_cursor_and_stays_on_the_monitor
 - cargo:the_popup_is_placed_where_gnome_51_placed_it
 - cargo:the_popup_is_styled_like_gnome_51s
 - cargo:actual_gtk_candidate_rows_are_laid_out_like_gnome_51s

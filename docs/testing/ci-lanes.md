@@ -258,6 +258,10 @@ group, so the queue does not wait longer. The build cache is the one
 `runa.yml` saves on `main`; the longer times are for a dependency change
 that main has not built yet.
 
+It also runs wherever `parity-ledger` does (a full push battery, the nightly
+and a dispatch), and hands it the list of tests that passed, for the ledger's
+`runa:<name>` references ([parity-ledger.md](../parity-ledger.md#tests-column)).
+
 ## Before opening a PR
 
 Run the workspace checks locally before opening a PR (`just check`):

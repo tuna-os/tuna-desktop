@@ -16,18 +16,19 @@
 - proof:G-FAVORITES-LIVE
 - proof:G-APP-MENU
 - proof:G-FAVORITES-IMPORT
-- cargo:app_favorites::tests::the_slot_follows_the_pointer_and_stops_after_the_favorites
-- cargo:app_favorites::tests::a_drop_pins_after_the_favorites_before_it
-- cargo:app_favorites::tests::no_slot_beside_the_dragged_favorite
-- cargo:app_favorites::tests::insertion_clamps_like_splice
-- cargo:app_favorites::tests::only_installed_apps_stay_and_once
-- cargo:app_favorites::tests::legacy_pins_become_desktop_ids_once_each_unless_the_key_is_set
-- cargo:app_favorites::tests::legacy_pins_are_imported_into_an_unset_key_only_once
-- cargo:app_favorites::tests::a_key_the_user_set_keeps_its_value_over_legacy_pins
-- cargo:app_favorites::tests::without_a_legacy_file_nothing_is_written
-- cargo:app_favorites::tests::an_invalid_legacy_file_leaves_the_key_unset
+- runa:shared::app_favorites::tests::the_slot_follows_the_pointer_and_stops_after_the_favorites
+- runa:shared::app_favorites::tests::a_drop_pins_after_the_favorites_before_it
+- runa:shared::app_favorites::tests::no_slot_beside_the_dragged_favorite
+- runa:shared::app_favorites::tests::insertion_clamps_like_splice
+- runa:shared::app_favorites::tests::only_installed_apps_stay_and_once
+- runa:shared::app_favorites::tests::legacy_pins_become_desktop_ids_once_each_unless_the_key_is_set
+- runa:shared::app_favorites::tests::legacy_pins_are_imported_into_an_unset_key_only_once
+- runa:shared::app_favorites::tests::a_key_the_user_set_keeps_its_value_over_legacy_pins
+- runa:shared::app_favorites::tests::without_a_legacy_file_nothing_is_written
+- runa:shared::app_favorites::tests::an_invalid_legacy_file_leaves_the_key_unset
 - cargo:the_dash_is_as_wide_as_its_tiles_up_to_the_monitor
 - cargo:icons_of_a_content_wide_dash_sit_in_the_centered_surface
+- runa:show_apps_icon_is_nine_dots_at_dock_sizes
 
 **Evidence:**
 

@@ -108,7 +108,7 @@ runa/card target/release runa/target/release/runa-tuna    # on a virtual card (C
 
 `parity` runs both shells side by side, takes the same screenshots of each and compares them. It
 takes about a minute and needs `tuna-shell-gtk` built too. `scripts/lib/runa-parity-tests.py` tests
-what it reports. See
+what it reports, and `runa-gpu-tests.py` what `runa/gpu` does. See
 [parity.md](../docs/spec/runa/parity.md) and [gpu.md](../docs/spec/runa/gpu.md).
 
 ## Move to a newer Rune
@@ -120,7 +120,8 @@ Rune has no releases, and Runa gets it with rune-adwaita's patches, so the two m
 2. In `runa/Cargo.toml`, change every Rune and rune-adwaita revision: `rune`, `adw` and
    `tuna-settings`.
 3. Run `runa/setup`. It applies every `rune-adwaita/patches/rune-*.patch`, not only the one for
-   popup menus, in the order of their names.
+   popup menus, in the order of their names, then `optional/rune-wayland-surface-facts.patch`, and then
+   every `runa/patches/rune-*.patch`.
 4. If a patch no longer applies, fix it in rune-adwaita: apply it to the new Rune with
    `git apply --3way` or `--reject`, resolve the conflicts, write the patch again from `git diff`
    and commit that there. If Rune now does what a patch added, delete the patch. Then go back to
