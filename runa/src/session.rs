@@ -1,7 +1,7 @@
 //! What the surfaces draw: a plain copy of the session's state, and the
 //! commands and answers they send back. No GLib or socket in here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -370,6 +370,8 @@ pub struct Session {
     pub osd: Option<Osd>,
     pub read_aloud: Option<crate::read_aloud::Reading>,
     pub apps: Same<Vec<App>>,
+    /// Those of them that a parent has blocked: only their windows are shown.
+    pub blocked: Same<HashSet<String>>,
     /// The icon of an app that has none.
     pub no_icon: Same<Option<Pixels>>,
     pub favorites: Vec<String>,
@@ -619,17 +621,14 @@ impl Session {
                 found.then_some(2)
             }
         };
-        let mut hits: Vec<_> = self
-            .apps
-            .iter()
-            .filter_map(|a| Some((rank(a)?, a)))
-            .collect();
+        let offered = || self.apps.iter().filter(|a| !self.blocked.contains(&a.id));
+        let mut hits: Vec<_> = offered().filter_map(|a| Some((rank(a)?, a))).collect();
         // The apps are sorted by name, and this keeps that order.
         hits.sort_by_key(|(rank, _)| *rank);
         let mut hits: Vec<_> = hits.into_iter().map(|(_, a)| a).collect();
         if self.fuzzy {
             let score = |a: &&App| fuzzy::app_score(&query, &a.name, &a.keywords);
-            let others = self.apps.iter().filter(|a| rank(a).is_none());
+            let others = offered().filter(|a| rank(a).is_none());
             let mut others: Vec<_> = others.map(|a| (score(&a), a)).collect();
             others.retain(|(score, _)| *score > 0.0);
             others.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1218,6 +1217,18 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_blocked_app_is_not_found_and_its_windows_keep_its_name() {
+        let mut s = session();
+        assert_eq!(s.search("text", 5).len(), 1);
+        s.fuzzy = true;
+        s.blocked = Same::new(["text".to_owned()].into());
+        assert!(s.search("text", 5).is_empty());
+        assert!(s.search("txt", 5).iter().all(|a| a.id != "text"));
+        assert_eq!(s.app("text").unwrap().name, "Text Editor");
+        assert!(s.dash().iter().any(|i| i.app == "text" && !i.favorite));
     }
 
     #[test]

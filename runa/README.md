@@ -86,7 +86,7 @@ runa/matrix target/debug runa/target/debug/runa-tuna      # finishing a Matrix a
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
 runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches
-runa/parent target/debug runa/target/debug/runa-tuna      # the time a parent allows, and tries to get past it
+runa/parent target/debug runa/target/debug/runa-tuna      # the apps and the time a parent allows, and tries to get past that
 runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout, the offer of its tour, the coding agent's key
 runa/screenshot-windows target/debug runa/target/debug/runa-tuna # the screenshot tool's Window mode lists the open windows
 runa/tours target/debug runa/target/debug/runa-tuna       # each step of the tours, with keys and the pointer
