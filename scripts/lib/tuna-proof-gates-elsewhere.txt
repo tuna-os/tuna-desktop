@@ -20,7 +20,9 @@ scripts/tuna-accounts-flatpak-proof
 scripts/tuna-accounts-portal-proof
 scripts/tuna-agent-proof
 scripts/tuna-blur-parity
+scripts/tuna-clouddrive-contract-proof
 scripts/tuna-clouddrive-flatpak-proof
+scripts/tuna-clouddrive-mount-proof
 scripts/tuna-dock-monitors-proof
 scripts/tuna-drm-dual
 scripts/tuna-drm-smoke
@@ -34,6 +36,7 @@ scripts/tuna-overview-swipe-stack-proof
 scripts/tuna-read-aloud-proof
 scripts/tuna-prompt-entries-proof
 scripts/tuna-scroll-parity-proof
+scripts/tuna-scroll-settings-proof
 scripts/tuna-share-confirm-proof
 scripts/tuna-share-prompt-drm-proof
 scripts/tuna-toplevel-drag-proof
