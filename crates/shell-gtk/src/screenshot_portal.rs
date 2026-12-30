@@ -29,15 +29,6 @@ impl Requests {
         self.0.borrow_mut().push(done);
     }
 
-    /// Someone is waiting.
-    #[allow(dead_code)] // Runa asks; the GTK shell knows from its UI's mode.
-    pub fn pending(&self) -> bool {
-        let waiting = self.0.take();
-        let pending = !waiting.is_empty();
-        self.0.replace(waiting);
-        pending
-    }
-
     /// Everyone waiting, who are then this opening's no more: a capture
     /// takes them before it closes the UI, which answers the rest.
     pub fn take(&self) -> Waiting {
