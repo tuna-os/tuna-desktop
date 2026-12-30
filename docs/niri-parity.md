@@ -202,8 +202,8 @@ the overview, Tuna Desktop does the same
   left it, starting at their velocity.
 - An up or down swipe switches workspaces, which slide vertically with the
   fingers: fingers up with natural scrolling goes to the next one, below.
-- By default, four or more fingers keep GNOME's gestures, so four fingers up
-  opens the overview, as niri's four-finger swipe does.
+- By default, four or more fingers up or down keep GNOME's gestures, so four
+  fingers up opens the overview, as niri's four-finger swipe does.
 
 In the overview's window picker the same up or down swipe moves the column of
 workspaces with the fingers, 300 units for each, over as many workspaces as

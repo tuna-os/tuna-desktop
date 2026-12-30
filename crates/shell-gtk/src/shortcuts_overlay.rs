@@ -15,7 +15,8 @@
 //! the same way. The compositor's fixed chords (Super+Shift+T, Mosaic),
 //! its Super+wheel binds and the touch gestures are listed beside them.
 //! In scroll mode the list describes that layout: a chord a strip key takes
-//! leaves its GNOME row, and the swipes are the ones the strip settings give.
+//! is not listed as GNOME's, and the swipes are the ones the strip settings
+//! give.
 //!
 //! The layout follows ChromeOS's shortcut viewer, drawn natively with
 //! libadwaita: categories in a sidebar on the left, a search over the
@@ -46,6 +47,9 @@ use crate::layout_tour::Swipes;
 
 /// Tuna's own shell keybindings.
 pub const SCHEMA: &str = "org.tuna.shell.keybindings";
+
+/// Scroll mode's settings, its swipes' among them.
+const SWIPE_SCHEMA: &str = "org.tuna.shell.strip";
 /// What the overlay calls its own key.
 pub const OWN_TITLE: &str = "Show keyboard shortcuts";
 /// The overlay's key in [`SCHEMA`].
@@ -746,6 +750,8 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
             out.push(entry);
         }
     };
+    // In scroll mode the strip's keys win over GNOME's.
+    let strip_takes = |accel: &str| sources.scroll.is_some() && takes(&sources.strip, accel);
     if let Some(key) = sources.overlay_key.as_deref().filter(|k| !k.is_empty()) {
         let mut entry = Entry::new(Category::Overview, "Show the overview");
         // GNOME 51's default names both Super keys, which is no keysym.
@@ -755,6 +761,9 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         add(entry);
     }
     for binding in &sources.bindings {
+        if strip_takes(&binding.accelerator) {
+            continue;
+        }
         let (category, title, popular) = describe(binding.action);
         let mut entry = Entry::new(category, title);
         entry.accels.push(binding.accelerator.clone());
@@ -766,6 +775,9 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         add(entry);
     }
     for (accel, kind) in &sources.switcher {
+        if strip_takes(accel) {
+            continue;
+        }
         let (title, popular) = describe_switcher(*kind);
         let mut entry = Entry::new(Category::Windows, title);
         entry.accels.push(accel.clone());
@@ -778,16 +790,17 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         entry.scroll_mode = scroll;
         add(entry);
     }
-    let [overview, sideways, view, vertical] =
-        sources.scroll.map(Swipes::fingers).unwrap_or_default();
+    let swipes = sources.scroll.map(Swipes::listed);
     for (key, summary, accels) in &sources.strip {
         let accels = accels.iter().filter(|a| !a.is_empty());
         let mut entry = Entry::new(Category::Tiling, summary);
         entry.accels.extend(accels.cloned());
         entry.scroll_mode = true;
-        entry.popular = sources.scroll.is_some()
-            && matches!(key.as_str(), "focus-column-left" | "focus-column-right");
-        if let Some(fingers) = view.filter(|_| matches!(key.as_str(), "drift-left" | "drift-right"))
+        entry.popular =
+            swipes.is_some() && matches!(key.as_str(), "focus-column-left" | "focus-column-right");
+        if let Some(fingers) = swipes
+            .and_then(|s| s.view)
+            .filter(|_| matches!(key.as_str(), "drift-left" | "drift-right"))
         {
             entry.gestures.push(swipe(fingers, SwipeWay::Sideways));
         }
@@ -808,17 +821,20 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         add(entry);
     }
     for (category, title, gesture) in GESTURES {
-        let mut entry = Entry::new(category, title);
         // Scroll mode takes some of GNOME's swipes for its own.
-        let gesture = match category {
-            Category::Overview => overview.map_or(gesture, |n| swipe(n, SwipeWay::Up)),
-            Category::Workspaces => sideways.map_or(gesture, |n| swipe(n, SwipeWay::Sideways)),
-            _ => gesture,
+        let gesture = match (category, swipes) {
+            (Category::Overview, Some(s)) => Some(swipe(s.overview, SwipeWay::Up)),
+            (Category::Workspaces, Some(s)) => s.sideways.map(|n| swipe(n, SwipeWay::Sideways)),
+            _ => Some(gesture),
         };
+        let Some(gesture) = gesture else {
+            continue;
+        };
+        let mut entry = Entry::new(category, title);
         entry.gestures.push(gesture);
         add(entry);
     }
-    if let Some(fingers) = vertical {
+    if let Some(fingers) = swipes.and_then(|s| s.vertical) {
         for target in [Target::Left, Target::Right] {
             let (category, title, _) = describe(Action::WorkspaceInColumn(target));
             let mut entry = Entry::new(category, title);
@@ -827,7 +843,11 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
             add(entry);
         }
     }
-    for entry in media_extras(sources.media.clone()) {
+    let mut media = sources.media.clone();
+    for (_, _, accels) in &mut media {
+        accels.retain(|a| !strip_takes(a));
+    }
+    for entry in media_extras(media) {
         add(entry);
     }
     for (name, binding, command) in &sources.custom {
@@ -843,30 +863,34 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         entry.accels.push(binding.clone());
         add(entry);
     }
-    if sources.scroll.is_some() {
-        leave_to_the_strip(&mut out, &sources.strip);
-    }
     out.sort_by_key(|e| e.category);
     out
 }
 
-/// In scroll mode the strip's keys win over GNOME's: drop the chords they
-/// take from GNOME's rows, and the rows that are left with no way to do them.
-fn leave_to_the_strip(entries: &mut Vec<Entry>, strip: &[MediaKey]) {
-    let taken: Vec<_> = strip
+/// Whether a key of the strip takes `accel` from GNOME. A column of one
+/// window leaves the Up and Down arrows with Super their GNOME meaning when
+/// only the keys that focus or move a window in the column hold them
+/// (`strip_leaves_arrow` in the compositor).
+fn takes(strip: &[MediaKey], accel: &str) -> bool {
+    let Some(chord) = crate::shell_dbus::parse_accelerator(accel) else {
+        return false;
+    };
+    let (keysym, mods) = chord;
+    let arrow = ["Up", "Down"]
         .iter()
-        .flat_map(|(_, _, accels)| accels)
-        .filter_map(|a| crate::shell_dbus::parse_accelerator(a))
-        .collect();
-    entries.retain_mut(|entry| {
-        if entry.scroll_mode || entry.mosaic || entry.category == Category::Custom {
-            return true;
-        }
-        entry.accels.retain(|a| {
-            crate::shell_dbus::parse_accelerator(a).is_none_or(|chord| !taken.contains(&chord))
-        });
-        !entry.accels.is_empty() || !entry.gestures.is_empty()
-    });
+        .any(|key| crate::shell_dbus::parse_accelerator(key).is_some_and(|(k, _)| k == keysym))
+        && mods & MOD_LOGO != 0
+        && (mods & MOD_CTRL == 0 || mods & MOD_ALT != 0);
+    strip.iter().any(|(key, _, accels)| {
+        let in_column = matches!(
+            key.as_str(),
+            "focus-window-up" | "focus-window-down" | "move-window-up" | "move-window-down"
+        );
+        !(arrow && in_column)
+            && accels
+                .iter()
+                .any(|a| crate::shell_dbus::parse_accelerator(a) == Some(chord))
+    })
 }
 
 /// The rows a view shows: a category (Popular gathers the popular rows
@@ -1059,6 +1083,7 @@ pub struct Watched {
     mutter: Option<gio::Settings>,
     clipboard: Option<gio::Settings>,
     strip: Option<gio::Settings>,
+    swipes: Option<gio::Settings>,
     layout: Option<gio::Settings>,
     /// Set by Runa only: the dictation key's switch, watched and listed.
     pub dictation: Option<gio::Settings>,
@@ -1066,6 +1091,11 @@ pub struct Watched {
 
 impl Watched {
     pub fn new() -> Self {
+        Self::with(schema)
+    }
+
+    /// [`Self::new`], with `schema` finding Tuna's strip settings.
+    fn with(schema_of: impl Fn(&str) -> Option<gio::Settings>) -> Self {
         Self {
             shell: keybindings::settings(),
             wm: keybindings::wm_settings(),
@@ -1074,7 +1104,8 @@ impl Watched {
             own: settings(),
             mutter: schema(MUTTER_SCHEMA),
             clipboard: clipboard::settings(),
-            strip: schema(STRIP_SCHEMA),
+            strip: schema_of(STRIP_SCHEMA),
+            swipes: schema_of(SWIPE_SCHEMA),
             layout: layout_mode::settings(),
             dictation: None,
         }
@@ -1100,6 +1131,7 @@ impl Watched {
             &self.mutter,
             &self.clipboard,
             &self.strip,
+            &self.swipes,
             &self.layout,
             &self.dictation,
         ]
@@ -1156,7 +1188,7 @@ impl Watched {
                 .layout
                 .as_ref()
                 .filter(|layout| layout_mode::scrolling(layout))
-                .map(|_| Swipes::read(self.strip.as_ref())),
+                .map(|_| Swipes::read(self.swipes.as_ref())),
         }
     }
 }
@@ -1695,11 +1727,11 @@ pub(crate) mod tests {
         let vert3 = "Three-finger swipe up or down";
         let vert4 = "Four-finger swipe up or down";
         for (mode, strip, workspace, expected) in [
-            ("niri", "three", "three", [up4, side4, side, vert3]),
-            ("niri", "four", "three", [up4, side, side4, vert3]),
-            ("niri", "three", "four", [up3, side4, side, vert4]),
-            ("niri", "disabled", "three", [up4, side, "", vert3]),
-            ("niri", "three", "disabled", [up3, side4, side, ""]),
+            ("niri", "three", "three", [up4, "", side, vert3]),
+            ("niri", "four", "three", [up4, "", side4, vert3]),
+            ("niri", "three", "four", [up3, "", side, vert4]),
+            ("niri", "disabled", "three", [up4, "", "", vert3]),
+            ("niri", "three", "disabled", [up3, "", side, ""]),
             ("gnome", "four", "four", [up3, side, "", ""]),
         ] {
             let change = [
@@ -1716,6 +1748,56 @@ pub(crate) mod tests {
                 "{change:?}"
             );
         }
+    }
+
+    #[test]
+    fn in_scroll_mode_the_list_reads_and_watches_the_swipe_settings() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = crate::test_settings::SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let mut watched = Watched::with(|id| Some(fixture.settings(id)));
+        let wm = fixture.settings("org.tuna.shell.wm");
+        watched.layout = Some(wm.clone());
+        fixture
+            .settings("org.tuna.shell.strip")
+            .set_string("strip-swipe-fingers", "four")
+            .unwrap();
+
+        assert_eq!(watched.read().scroll, None);
+        wm.set_string("layout-mode", "scrolling").unwrap();
+        let all = entries(&watched.read());
+        let slide = row(&all, "Slide the view left without moving focus").unwrap();
+        assert_eq!(slide.gestures, ["Four-finger swipe sideways"]);
+        let watches: Vec<_> = watched.all().filter_map(|s| s.schema_id()).collect();
+        assert!(watches.iter().any(|id| id == "org.tuna.shell.strip"));
+    }
+
+    #[test]
+    fn in_scroll_mode_a_lone_windows_arrows_stay_gnomes() {
+        let _guard = crate::test_dispatch_guard();
+        let on = entries(&layout_sources(shipped_strip_keys(), Some(&[])));
+        let accels = |all: &[Entry], title: &str| {
+            row(all, title).map_or_else(Vec::new, |e| e.accels.clone())
+        };
+        assert_eq!(accels(&on, "Maximize window"), ["<Super>Up"]);
+        assert!(accels(&on, "Restore window").contains(&"<Super>Down".to_owned()));
+        // With a monitor there the strip focuses it, and without one GNOME
+        // has nowhere to move the window.
+        let monitor = "Move window to the monitor above";
+        assert_eq!(row(&on, monitor), None);
+        // `move-window-up` alone leaves a lone window the chord too.
+        let unfocused = strip_keys(|settings| {
+            settings.set_strv("focus-monitor-up", [""; 0]).unwrap();
+        });
+        let on = entries(&layout_sources(unfocused, Some(&[])));
+        assert_eq!(accels(&on, monitor), ["<Super><Shift>Up"]);
+        // Any other strip key takes the arrow from a lone window.
+        let taken = strip_keys(|settings| {
+            settings.set_strv("center-column", ["<Super>Up"]).unwrap();
+        });
+        let on = entries(&layout_sources(taken, Some(&[])));
+        assert_eq!(row(&on, "Maximize window"), None);
     }
 
     #[test]

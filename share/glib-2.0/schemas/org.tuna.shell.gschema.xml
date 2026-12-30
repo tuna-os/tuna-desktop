@@ -637,7 +637,8 @@
         it does in niri: sideways it scrolls the strip of columns, with
         momentum, settling on a column edge and focusing the furthest
         column in view; up and down it switches workspaces. Four-finger
-        swipes keep GNOME's gestures, so up opens the Activities overview.
+        swipes up and down keep GNOME's gestures, so up opens the
+        Activities overview. Sideways ones move nothing.
         strip-swipe-fingers and workspace-swipe-fingers change the number
         of fingers for each direction. "gnome" keeps GNOME's three-finger gestures in the scrolling
         layout too. The floating layout always uses GNOME's gestures.
@@ -650,8 +651,8 @@
         How many fingers a sideways touchpad swipe needs to scroll the
         strip in the scrolling layout: "three" or "four". "disabled"
         never scrolls it. A sideways swipe with any other number of
-        fingers keeps GNOME's gesture and switches workspaces. Up and
-        down swipes do not change. Used only while touchpad-swipe is
+        fingers moves nothing, since workspaces are stacked vertically. Up
+        and down swipes do not change. Used only while touchpad-swipe is
         "niri".
       </description>
     </key>

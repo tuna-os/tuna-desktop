@@ -204,15 +204,16 @@ impl Swipes {
     }
 
     /// The fingers of each swipe the shortcuts overlay lists in scroll mode,
-    /// as ADR 0016 gives them: `[overview, workspaces sideways, view sideways,
-    /// workspaces up and down]`.
-    pub fn fingers(self) -> [Option<u32>; 4] {
-        [
-            Some(gnome_fingers(self.workspace)),
-            Some(gnome_fingers(self.strip)),
-            self.strip,
-            self.workspace,
-        ]
+    /// as the compositor takes them (`SwipeMapping::choose`).
+    pub fn listed(self) -> Listed {
+        Listed {
+            overview: gnome_fingers(self.workspace),
+            // Workspaces are stacked: only GNOME's mapping switches them
+            // sideways.
+            sideways: self.gnome_mapping.then(|| gnome_fingers(self.strip)),
+            view: self.strip,
+            vertical: self.workspace,
+        }
     }
 
     /// The swipe that makes `event` happen, if one does. A swipe scroll mode
@@ -239,6 +240,18 @@ impl Swipes {
         let fingers = if fingers == 3 { "three" } else { "four" };
         Some(format!("swipe {way} with {fingers} fingers"))
     }
+}
+
+/// [`Swipes::listed`]: the fingers of each swipe, `None` where none does it.
+#[derive(Clone, Copy, Debug)]
+pub struct Listed {
+    pub overview: u32,
+    /// Switching workspaces sideways.
+    pub sideways: Option<u32>,
+    /// Sliding the view.
+    pub view: Option<u32>,
+    /// Switching workspaces up and down.
+    pub vertical: Option<u32>,
 }
 
 /// The fewest fingers whose swipe is GNOME's when scroll mode has `taken`.
