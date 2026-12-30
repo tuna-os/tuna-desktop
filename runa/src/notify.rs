@@ -53,6 +53,12 @@ impl NotifyUi {
         self.post_with_actions(app, icon, title, body, &[], Urgency::Normal, None);
     }
 
+    /// Drop a confirmation of ours with its banner.
+    pub fn transient(&self, id: u64) {
+        self.center().set_transient(id);
+        (self.changed)();
+    }
+
     /// `actions`: `(key, label)`. The one called `default` is for a click on all of it.
     #[allow(clippy::too_many_arguments)]
     pub fn post_with_actions(
