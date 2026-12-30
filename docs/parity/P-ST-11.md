@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** No gate remains under [#365](https://github.com/tuna-os/tuna-desktop/issues/365). Decided, not a remaining gap and not a parity pass: V-LOCK-BACKGROUND-COLORS also reads `differs`, a deliberate deviation, kept by owner decision (#365). Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
+**Owner:** No gate remains under [#365](https://github.com/tuna-os/tuna-desktop/issues/365). Decided, not a remaining gap and not a parity pass: V-LOCK-BACKGROUND-COLORS also reads `differs`, a deliberate deviation, kept by owner decision (#365). Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 1 unimplemented key in [#356](https://github.com/tuna-os/tuna-desktop/issues/356).
 
 **Tests:**
 
@@ -35,7 +35,7 @@
 
 **Evidence:**
 
-Every one of the 428 desktop keys names its GNOME 51 enforcing owner in the [inventory](../settings-desktop-inventory.md): 322 implemented (each citing a gate or cargo test that exists), 19 toolkit, 37 app-owned, 48 deprecated, 2 unimplemented (each linking an issue: `remember-app-usage` #356, `focus-new-windows` #347);
+Every one of the 428 desktop keys names its GNOME 51 enforcing owner in the [inventory](../settings-desktop-inventory.md): 323 implemented (each citing a gate or cargo test that exists), 19 toolkit, 37 app-owned, 48 deprecated, 1 unimplemented (linking its issue: `remember-app-usage` #356);
 `scripts/tuna-settings-inventory-check` and `scripts/lib/settings-inventory-check-tests.py` enforce categories, citations, id existence and that keys gnome-control-center 51.0 writes carry an observable gate or an open issue.
 Stale `Ignored` and `observable proof pending` rows corrected (locate-pointer, switch-panels, bells, per-app notifications, tablets, background gradients, document/monospace/font-rendering, WM keybindings, `user-switch-enabled`, unlock-dialog `disable-user-switching`, `screen-reader-enabled`, pointer `natural-scroll`/`disable-while-typing`/`left-handed`, `search-providers disabled`, `visual-bell`/`visual-bell-type`), and `Via GTK` rows that the compositor or shell also reads live (`cursor-theme`, `cursor-size`, `event-sounds`, `theme-name`).
 The lock-screen power rows that follow `restart-enabled` have nested gates (`proof:G-LOCK-POWER-MENU`, `proof:G-LOCK-POWER-UNLOCK`); an end-session dialog opened before the lock follows the same key, and otherwise waits for the unlock (`proof:G-LOCK-POWER-UNLOCK`, `proof:LOCK-POWER-CARD`);
@@ -99,4 +99,4 @@ GNOME showed the button there and after reset, with `Suspend` alone under its `P
 Run 51663535308 recorded the old judge's verdicts.
 The capture's accent scene opens GNOME's tile preview directly, not by a held drag.
 The capture's V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
-Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))
+Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 1 key is unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356))

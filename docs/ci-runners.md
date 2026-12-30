@@ -580,6 +580,116 @@ To see what past reruns recovered, run the workflow with its `report` input
 `2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
 [Why ci-gate looked flaky](testing/ci-lanes.md#why-ci-gate-looked-flaky).
 
+## Measuring the push battery
+
+[`scripts/tuna-push-battery-report`](../scripts/tuna-push-battery-report)
+reports, for push runs of `ci` on main, the runner-minutes of full and light
+runs and, for each job that failed in a full run, whether it was already red in
+the previous full run, failed or passed in the `merge_group` or `pull_request`
+runs of the commits covered since then, or did not run there
+([#3672](https://github.com/tuna-os/tuna-desktop/issues/3672)). Only the last
+two of those, passed and not run, count as caught by the push battery alone.
+Missing data is listed as incomplete, never counted as a pass. It only reads
+the API.
+
+A hung job ends `cancelled` when `timeout-minutes` stops it. A job of a full run
+that was cancelled after it reached a runner is listed and counted apart, cause
+unknown, and is not a catch: read those runs before deciding. `ci.yml` turns
+fail-fast off on push, so none of them was stopped by a failed matrix sibling. A
+job that started before merge and did not finish, with no pass on that commit, is
+unknown rather than not run. A shard and the job that joins its shards are
+counted as two failures.
+
+Hosted and self-hosted runner-minutes are reported apart, told from each job's
+labels; hosted is the figure to compare with #3672's. A push run cancelled while
+it was still pending, superseded by the next push, never started: it is counted
+apart, not as a light run. The script knows one without reading its jobs, by its
+ending within 10 s of the next push run's creation.
+
+**Request budget.** `ci` shares the `GITHUB_TOKEN` limit, and `select-lanes` runs
+a full battery when a read fails, so one report makes at most 500 requests
+(`--max-requests`) and stops earlier when 400 of the hour are left. It reads the
+newest runs first. A report that stops says why and how many push runs it did
+not read, and is marked incomplete; a full run whose earlier runs it could not
+read has its failures listed as unknown. The cost grows with the merges in the
+range, mostly for the runs before merge: a week of heavy merging does not fit.
+
+[`push-battery-report.yml`](../.github/workflows/push-battery-report.yml) runs
+it on demand, by default for yesterday (UTC). A day with very many merges can
+reach the cap; the report then covers the later part of the day. The report goes
+to the run summary and the `push-battery-report` artifact.
+
+```sh
+gh workflow run push-battery-report.yml --ref main
+gh workflow run push-battery-report.yml --ref main -f since=2026-12-27 -f until=2026-12-27
+```
+
+A longer range needs a token with a larger budget of its own, such as yours:
+
+```sh
+GH_TOKEN=$(gh auth token) scripts/tuna-push-battery-report \
+  --since 2026-12-22 --until 2026-12-28 --max-requests 4500 --out /tmp/push-battery
+```
+
+### Result, 2026-12-30: the window stays at 3 hours
+
+[Run 52675216894](https://github.com/tuna-os/tuna-desktop/actions/runs/52675216894) measured 2026-12-27 to 2026-12-29 and stopped
+at the 500-request cap. What it read spans main commits from 12-28 20:15 to
+12-29 22:32 UTC, not the whole range.
+
+| Runs | Count | Hosted runner-minutes | Self-hosted runner-minutes |
+| --- | ---: | ---: | ---: |
+| full | 9 | 5915.6 | 0.0 |
+| light | 33 | 1046.6 | 0.0 |
+
+Another 80 push runs never started a job. No minutes had an unknown runner.
+
+| Failed job in a full run | Count |
+| --- | ---: |
+| already failing in the previous full run | 98 |
+| failed before merge | 0 |
+| passed before merge | 1 |
+| not run before merge | 21 |
+| unknown (incomplete data) | 9 |
+
+The 22 push-only catches (those passed or not run before merge), by full run:
+
+| Full run | Caught only there |
+| --- | --- |
+| [52434755067](https://github.com/tuna-os/tuna-desktop/actions/runs/52434755067) | `drm-smoke`, `gtk-shell-shard (1)`, `gtk-shell-shard (3)`, `journey-shard (1)`, `journey-shard (3)`, `marlin-vm-smartcard`, `native-reference-context`, `native-tuna-reference` |
+| [52462193900](https://github.com/tuna-os/tuna-desktop/actions/runs/52462193900) | `fedora-package`, `journey-package`, `nix-package`, `orca-speech` |
+| [52489452305](https://github.com/tuna-os/tuna-desktop/actions/runs/52489452305) | `check-scripts` (passed before merge), `native-reference-context`, `native-tuna-reference` |
+| [52528486929](https://github.com/tuna-os/tuna-desktop/actions/runs/52528486929) | `hotplug` |
+| [52562236774](https://github.com/tuna-os/tuna-desktop/actions/runs/52562236774) | `journey-shard (1)`, `journey-shard (3)`, `journey-shard (4)` |
+| [52595053401](https://github.com/tuna-os/tuna-desktop/actions/runs/52595053401) | `drm-smoke`, `native-gnome51-reference`, `package-proofs` |
+
+At least two are real regressions, each with its cause among the covered commits
+and a later fix on main:
+
+- `nix-package` in 52462193900: 3b50ad53b moved jxl-oxide to a git pin without
+  the hashes Nix needs; 28efbde33 added them.
+- `drm-smoke` in 52595053401: f9b4f1470 changed how the smoke script loads vkms
+  without updating its test double; 45cc6d3b7 updated it.
+
+The logs of the other catches were not read, so they are not counted as evidence
+either way.
+
+Cancelled after starting, cause unknown: one, `marlin-vm` in
+[52408529772](https://github.com/tuna-os/tuna-desktop/actions/runs/52408529772).
+
+Incomplete, as the report lists it:
+
+- 39 push runs in the range were not read, the oldest ones.
+- [52379053771](https://github.com/tuna-os/tuna-desktop/actions/runs/52379053771): no known previous full run.
+- [52434755067](https://github.com/tuna-os/tuna-desktop/actions/runs/52434755067): `marlin-vm` cannot be judged: an earlier run of
+  it did not finish or could not be read.
+- Reading stopped at the cap of 500 requests.
+
+**Decision:** `CI_PUSH_BATTERY_WINDOW_HOURS` keeps its default of 3 hours. The
+data is enough for this: eight of the nine full runs have their failures
+classified, apart from one job each in two of them, and the unread older runs
+cannot undo the two regressions above.
+
 ## Measuring evidence uploads
 
 [`scripts/ci-evidence-measure`](../scripts/ci-evidence-measure) compares `ci`

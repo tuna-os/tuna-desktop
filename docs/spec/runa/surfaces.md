@@ -215,6 +215,25 @@ opens the store (`store-app-id`), and Uninstall…, which asks what is to become
 `runa/defaults` checks this, the clipboard, cloud drives, blur and the dock in a session, with
 stand-ins for `flatpak` and the service of cloud drives.
 
+## Apps a parent blocks
+
+The app grid with its folders, the search and the pinned apps leave out what malcontent's list
+blocks, and the search also what a blocked app would find, as in GNOME (`app_filter.rs`). An app is
+blocked by the path of its program, a type of file it opens, or its Flatpak id, also one it had before.
+A list can also name the only apps that are allowed. A change shows at once.
+
+- A blocked app that is running keeps its place among the running ones, with its name, icon and menu,
+  which can't pin it.
+- Until AccountsService has answered, no app is offered. Without AccountsService, or without malcontent,
+  all are.
+- When AccountsService fails to answer, its last answer holds, and without one no app is offered. Runa
+  asks again after 5 seconds, then less and less often, up to every 5 minutes. GNOME doesn't ask again.
+- This only hides apps. That a blocked one doesn't start is up to malcontent and Flatpak.
+- The run dialog's `r` and `restart` go by the [time limits](#screen-time-and-breaks) alone. In GNOME
+  a list of blocked apps switches them off too.
+
+`runa/parent` checks this with a stand-in for AccountsService.
+
 ## Motion
 
 Surfaces move with the GTK shell's durations and curves, which are in `adw::shell` of rune-adwaita.
@@ -499,6 +518,9 @@ The GTK shell's own files say when (`runa/src/notify.rs` stands in for its `noti
 - A network with a login page. A click opens GNOME's portal helper, where that is installed.
 - A drive that was mounted, with the apps for what is on it. An encrypted one [asks for its
   password](prompts.md) first.
+- An app that didn't start, from the overview, the dock, its menu, a key or the calendar, and why, in
+  GNOME's words. It goes with its banner. An app that starts and then ends by itself isn't told of,
+  as in GNOME.
 - The welcome, once for a user who isn't root and not on a live medium. It offers the
   [tour](#tours) (`welcome_offers.rs`), which takes the dialog away until it ends and returns it as
   a window (`runa/src/welcome.rs`). Online accounts and AI agent setup are GNOME Initial Setup's.

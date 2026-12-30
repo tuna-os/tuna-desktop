@@ -40,6 +40,7 @@ IDENTITY_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Identity1.service'
 ASSIST_UNIT = 'usr/lib/systemd/user/tuna-assisted.service'
 ASSIST_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Assist1.service'
 ASSIST_ENTRY = 'usr/share/applications/org.tunaos.AssistApp.desktop'
+EXTENSIONS_ICON = 'usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg'
 CLOUDDRIVE_UNIT = 'usr/lib/systemd/user/tuna-clouddrive.service'
 CLOUDDRIVE_ENTRY = 'usr/share/applications/org.tuna.CloudDrive.desktop'
 CLOUDDRIVE_OPENER = 'usr/share/applications/org.tuna.CloudDrive.Open.desktop'
@@ -181,6 +182,7 @@ int main(int argc, char **argv) {
                            (ASSIST_UNIT, (ROOT / 'share/systemd/user/tuna-assisted.service').read_text()),
                            (ASSIST_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Assist1.service').read_text()),
                            (ASSIST_ENTRY, (ROOT / 'share/applications/org.tunaos.AssistApp.desktop').read_text()),
+                           (EXTENSIONS_ICON, (ROOT / 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg').read_text()),
                            (CLOUDDRIVE_UNIT, (ROOT / 'share/systemd/user/tuna-clouddrive.service').read_text()),
                            (CLOUDDRIVE_ENTRY, (ROOT / 'share/applications/org.tuna.CloudDrive.desktop').read_text()),
                            (CLOUDDRIVE_OPENER, (ROOT / 'share/applications/org.tuna.CloudDrive.Open.desktop').read_text()),
@@ -336,6 +338,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                              (ASSIST_UNIT, 'share/systemd/user/tuna-assisted.service'),
                              (ASSIST_ACTIVATION, 'share/dbus-1/services/org.tunaos.Assist1.service'),
                              (ASSIST_ENTRY, 'share/applications/org.tunaos.AssistApp.desktop'),
+                             (EXTENSIONS_ICON, 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg'),
                              (CLOUDDRIVE_UNIT, 'share/systemd/user/tuna-clouddrive.service'),
                              (CLOUDDRIVE_ENTRY, 'share/applications/org.tuna.CloudDrive.desktop'),
                              (CLOUDDRIVE_OPENER, 'share/applications/org.tuna.CloudDrive.Open.desktop'),
