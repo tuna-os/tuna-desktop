@@ -60,13 +60,14 @@ class Report(unittest.TestCase):
 
     def test_gnome_is_compared_with_shell_and_compositor(self):
         gnome = self.result("gnome", version="51.0", shell_mib=240.0)
-        del gnome["compositor_mib"], gnome["frames"]["asked_after"]
+        del gnome["compositor_mib"]
+        gnome["frames"] = {"opening": {"frames": 17.0}, "closing": {"frames": 16.5}}
         for when in ("idle", "overview"):
             gnome[when] = {"shell_cpu": 2.0, "shell_gpu": 0.2}
         said = gpu.table([("Radeon", "radv", True)], [self.result("runa"), self.result("runa", scale=2.0), gnome])
         self.assertIn("Against GNOME Shell 51.0", said)
         self.assertIn("| runa | 1.50 / 0.04 | 1.50 / 0.04 | 150 MiB |\n| gnome | 2.00 / 0.20 | 2.00 / 0.20 | 240 MiB |", said)
-        self.assertIn("| gnome | 1.0 | 11.5 | 17.0 | 20.0 | 11.5 | 17.0 | 20.0 |", said)
+        self.assertIn("| gnome | 1.0 | 17 | – | – | 16.5 | – | – |", said)
         self.assertIn("| 2.0 / 0.2 | – / – |", said)
 
     def test_without_gnome_there_is_no_comparison_with_it(self):

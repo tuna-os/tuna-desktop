@@ -417,7 +417,7 @@ class Build(unittest.TestCase):
                       "overview": {"shell_cpu": 0.36, "compositor_cpu": 0.99},
                       "frames": {"median": 16.7, "p95": 26.6, "late": 6.7, "opening": {"pause": 87.4}}}
             gnome = {"shell": "gnome", "version": "51.0", "scale": 1.0, "ready": 0.9, "shell_mib": 240,
-                     "overview": {"shell_cpu": 2.0}, "frames": {"median": 16.7, "p95": 17.1, "late": 0.0}}
+                     "overview": {"shell_cpu": 2.0}, "frames": {"opening": {"frames": 17}}}
             (data / "runa-gpu-report/report.json").write_text(json.dumps(
                 {"devices": [["Radeon 8060S", "radv", True]], "results": [result, gnome]}))
             (data / "release.json").write_text(json.dumps({"tag": "v1.0.0-beta.9"}))
