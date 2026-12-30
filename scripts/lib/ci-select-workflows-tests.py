@@ -475,6 +475,86 @@ class RunaSpeech(unittest.TestCase):
         self.assertEqual(done.stderr.count("Open button"), 15)
 
 
+class PatchedGtk(unittest.TestCase):
+    """orca-speech runs on the GTK 4 whose AT-SPI Contains is fixed (#3898)."""
+    VERSION = "4.22.4+ds-0ubuntu0.2+tuna1"
+
+    def setUp(self):
+        self.job = load("ci.yml")["jobs"]["orca-speech"]
+        self.names = [step.get("name", step.get("run", step.get("uses"))) for step in self.job["steps"]]
+        self.steps = dict(zip(self.names, self.job["steps"]))
+
+    def step(self, name):
+        self.assertIn(name, self.steps)
+        return self.steps[name]
+
+    def test_a_cold_build_is_saved_before_the_proofs(self):
+        build = self.step("Build the pinned patched GTK 4")
+        restore, save = self.step("Restore the patched GTK 4"), self.step("Save the patched GTK 4")
+        commit = re.search(r"factory_commit=([0-9a-f]{40})\n", build["run"]).group(1)
+        self.assertIn(commit, restore["with"]["key"])
+        for key in ("key", "path"):
+            self.assertEqual(restore["with"][key], save["with"][key])
+        self.assertEqual(build["if"], "steps.patched-gtk.outputs.cache-hit != 'true'")
+        self.assertIn(build["if"], save["if"])
+        order = [self.names.index(name) for name in (
+            "Restore the patched GTK 4", "Build the pinned patched GTK 4", "Save the patched GTK 4",
+            "Install the patched GTK 4", "scripts/tuna-orca-speech-proof --artifacts orca-speech-artifacts")]
+        self.assertEqual(order, sorted(order))
+        # A cold build took 52 minutes in the factory, the rest of the job 16.
+        self.assertGreaterEqual(build["timeout-minutes"], 75)
+        self.assertGreaterEqual(self.job["timeout-minutes"], build["timeout-minutes"] + 30)
+
+    def install(self, version=VERSION, after=VERSION, damaged=False):
+        """Run the install step on stub debs; dpkg-query reports AFTER once apt ran."""
+        run = self.step("Install the patched GTK 4")["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            debs, tools = tmp / "patched-gtk4", tmp / "bin"
+            debs.mkdir()
+            tools.mkdir()
+            for package in ("libgtk-4-1", "libgtk-4-dev", "gtk-4-tests"):
+                (debs / f"{package}_1_amd64.deb").write_text(package)
+            (debs / "factory.txt").write_text("factory_commit=abc\n")
+            subprocess.run("sha256sum -- *.deb >SHA256SUMS", shell=True, cwd=debs, check=True)
+            if damaged:
+                (debs / "libgtk-4-1_1_amd64.deb").write_text("other")
+            # libgtk-4-1 and libgtk-4-dev are installed, gtk-4-tests is not.
+            for name, body in {
+                "dpkg-deb": f'case "$3" in Package) cat "$2" ;; Version) echo "{version}" ;; esac',
+                "dpkg-query": 'for last; do :; done; [ "$last" != gtk-4-tests ] || exit 1\n'
+                              'case "$2" in *Status*) echo "install ok installed" ;; '
+                              f'*) [ -e "{tmp}/apt" ] && echo "{after}" || echo stock ;; esac',
+                "sudo": f'printf "%s\\n" "$@" >"{tmp}/apt"',
+            }.items():
+                (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+                (tools / name).chmod(0o755)
+            done = subprocess.run(["bash", "-c", run], capture_output=True, text=True, timeout=30, env={
+                **os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
+                "RUNNER_TEMP": str(tmp), "GITHUB_WORKSPACE": str(tmp)})
+            apt = (tmp / "apt").read_text() if (tmp / "apt").exists() else ""
+            receipt = tmp / "orca-speech-artifacts/native-gtk4-package.txt"
+            return done, apt, receipt.read_text() if receipt.exists() else ""
+
+    def test_the_install_replaces_the_installed_binaries_and_logs_the_version(self):
+        done, apt, receipt = self.install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("/libgtk-4-1_1_amd64.deb", apt)
+        self.assertIn("/libgtk-4-dev_1_amd64.deb", apt)
+        self.assertNotIn("gtk-4-tests", apt)
+        for text in (done.stdout, receipt):
+            self.assertIn(f"libgtk-4-1 {self.VERSION}", text)
+        self.assertIn("factory_commit=abc", receipt)
+
+    def test_the_install_fails_on_another_version_or_a_damaged_cache(self):
+        for case, tried in (({"version": "4.22.4+ds-0ubuntu0.2"}, False), ({"damaged": True}, False),
+                            ({"after": "4.22.4+ds-0ubuntu0.2"}, True)):
+            with self.subTest(case):
+                done, apt, _ = self.install(**case)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(bool(apt), tried)
+
+
 class RunaScale2(unittest.TestCase):
     """The scale 2 comparison fails over a limit, and prove_limits zeroes the
     limits of both scales (#3065)."""
