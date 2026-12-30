@@ -38,6 +38,7 @@ path = "src/bin/agent_quota.rs"
 
 [dependencies]
 tuna-extension = { path = "../extension", version = "0.1.0" }
+serde = "1"
 serde_json.workspace = true
 glib.workspace = true
 gio.workspace = true

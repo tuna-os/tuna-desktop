@@ -642,6 +642,7 @@ REGION_NAMES = {"": "United States", "de_DE.UTF-8": "Germany"}
 # The Add Printer dialog as ci run 51782434998 dumped it, trimmed; its own window.
 # Its place and app_id in the scene are those of ci run 51920681093.
 ADD_DIALOG_RECT = [400, 171, 480, 490]
+BT_SWITCH_EXTENTS = [820, 10, 46, 27]
 SEARCH_EXTENTS, PAGE_EXTENTS, ADD_EXTENTS = [0, 432, 456, 34], [0, 46, 480, 386], [382, 0, 85, 34]
 FAKE_ADDRESS, FAKE_QUEUE = "127.0.0.1:8631", "tuna-loopback"
 
@@ -768,6 +769,7 @@ class World:
         self.panel, self.wired, self.wired_saved = None, WIRED, None
         self.a11y_late_served = set()
         self.goa_reads, self.bt_reads = 0, 0
+        self.bt_adapter, self.bt_on, self.bt_clicks, self.bt_releases = False, True, 0, 0
         # The clicks on the Network panel's switch, a layout still to settle, and
         # the switch's own state when it is not the device's.
         self.clicks, self.late_layout, self.switch_shows = [], "network-late-layout" in self.quirks, None
@@ -888,28 +890,37 @@ class World:
         return result
 
     def bluetooth_probe(self, sub):
+        if sub == "start":
+            for quirk, error in (("bt-no-vhci", "no /dev/vhci: Module hci_vhci not found"),
+                                 ("bt-no-adapter", "no hci adapter appeared")):
+                if quirk in self.quirks:
+                    return {"ok": False, "error": error, "diagnostics": {"kernel": ["hci"], "emulator": []}}
+            self.bt_adapter, self.bt_on = True, True
+            return {"ok": True, "reading": self.bluetooth_probe("read")}
         if sub == "settings":
             self.open_settings("bluetooth")
             return {"pid": 900}
         if sub == "release":
             self.close_settings()
-            return {"released": True}
+            self.bt_releases += 1
+            left = ["hci0"] if "bt-not-released" in self.quirks else []
+            errors = ["modprobe -r mac80211_hwsim exited 1"] if "bt-cleanup-error" in self.quirks else []
+            self.bt_adapter = False
+            return {"released": True, "adapters_left": left, "errors": errors}
         assert sub == "read", sub
-        if "bt-missing-bus" in self.quirks:
-            return {"bus": "wrong"}
-        owned = any(q in self.quirks for q in ("bt-owned-no-adapter", "bt-adapter-present", "bt-bus-error"))
-        result = {"bus": "system", "service": "org.bluez", "path": "/", "owned": owned,
-                  "owner": {"pid": 940, "comm": "bluetoothd"} if owned else None,
-                  "activatable": True, "objects": {}, "object_count": 0, "truncated": False}
-        if "bt-bus-error" in self.quirks:
-            result["error"] = "GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: denied"
-        elif "bt-adapter-present" in self.quirks:
-            result["objects"] = {"/org/bluez/hci0": ["org.bluez.Adapter1"]}
-            result["object_count"] = 1
-        elif "bt-owned-no-adapter" in self.quirks:
-            result["objects"] = {"/org/bluez": ["org.bluez.AgentManager1"]}
-            result["object_count"] = 1
-        return result
+        return {"adapters": {"/org/bluez/hci0": self.bt_on or "bt-powered-stuck" in self.quirks},
+                "rfkill": [{"name": "hci0", "soft": not self.bt_on and "bt-rfkill-open" not in self.quirks,
+                            "hard": False}]}
+
+    def bt_airplane(self):
+        """gsd-rfkill: with no other switch unblocked, Bluetooth off is Airplane
+        Mode, and Settings then makes its Enable switch insensitive."""
+        return "bt-only-rfkill" in self.quirks and self.bt_adapter and not self.bt_on
+
+    def click_bt_switch(self):
+        self.bt_clicks += 1
+        if "bt-switch-dead" not in self.quirks and not self.bt_airplane():
+            self.bt_on = not self.bt_on
 
     def click_formats(self):
         self.row_clicks += 1
@@ -1162,24 +1173,20 @@ class World:
         self.bt_reads += 1
         sidebar = ["Network", "Bluetooth", "Displays", "Sound", "Power", "Online Accounts", "Keyboard",
                    "Printers", "Accessibility", "System"]
-        if "bt-late-sidebar-first" in self.quirks and self.bt_reads <= 2:
-            shown = "Network"
-            rows = [node("frame", "Settings", 1), *[node("list item", name, 10) for name in sidebar]]
-            return [{**n, "toplevel": "Settings"} for n in rows]
-        shown = "Network" if "bt-wrong-panel" in self.quirks else "Bluetooth"
-        rows = [node("frame", "Settings", 1), *[node("list item", name, 10) for name in sidebar],
-                node("label", "Network", 12)]
-        if shown == "Bluetooth":
-            rows.append({**node("switch", "Enable", 15), "checked": False})
-            if "bt-no-banner" in self.quirks or ("bt-late-banner" in self.quirks and self.bt_reads <= 2):
-                rows.append(node("label", "Bluetooth Turned Off", 20))
+        late = self.bt_reads <= 2
+        rows = [node("frame", "Settings", 1), *[node("list item", name, 10) for name in sidebar]]
+        if not ("bt-late-sidebar-first" in self.quirks and late):
+            shown = self.bt_adapter and not ("bt-late-content" in self.quirks and late)
+            on = shown and self.bt_on
+            if "bt-switch-renamed" not in self.quirks:
+                rows.append({**node("switch", "Enable", 15, BT_SWITCH_EXTENTS), "checked": on})
             else:
-                rows.append(node("label", "No Bluetooth Found", 20))
-                rows.append(node("label", "Plug in a dongle to use Bluetooth", 20))
-            if "bt-never-settles" in self.quirks:
-                rows.append(node("label", f"Scanning {self.bt_reads % 2}", 20))
-        if "bt-no-toplevel" in self.quirks:
-            return rows
+                rows.append({**node("switch", "Power", 15, BT_SWITCH_EXTENTS), "checked": on})
+            if self.bt_airplane():
+                rows.append(node("label", "Airplane Mode is On", 20))
+                rows.append(node("button", "Turn Off Airplane Mode", 20))
+            elif not on:
+                rows.append(node("label", "Bluetooth Turned Off" if shown else "No Bluetooth Found", 20))
         return [{**n, "toplevel": "Settings"} for n in rows]
 
     def settings_nodes(self):
@@ -1709,6 +1716,9 @@ class World:
         if self.panel == "network" and self.focused == 90:
             (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], SWITCH_EXTENTS
             rows.append(([left + x, top + y, w, h], self.click_switch))
+        if self.panel == "bluetooth" and self.focused == 90:
+            (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], BT_SWITCH_EXTENTS
+            rows.append(([left + x, top + y, w, h], self.click_bt_switch))
         if self.panel in ("region", "printers") and self.focused == (91 if self.add_dialog else 90) \
                 and not self.auth_dialog:
             left, top = self.windows[self.focused]["rect"][:2]
@@ -1941,6 +1951,8 @@ class World:
             lines("quick-settings", "Top Bar", ABSENT + (("Night Light",) if "qs-drops-night-light" in self.quirks else ()))
         else:
             lines("panel", "Top Bar")
+        if self.qs and self.bt_adapter and "bt-no-tile" not in self.quirks:
+            add("Top Bar", "toggle button", "Bluetooth", checked=self.bt_on or "bt-shell-stale" in self.quirks)
         if self.power_menu:
             for row in POWER_ROWS:
                 add("Top Bar", "button", row, focused=POWER_ROWS[self.ui_focus] == row)
@@ -3115,45 +3127,59 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn(message, evidence["failure"])
                 self.assertIn("settings-online-accounts-tree.json", dumps)
 
-    def test_settings_bluetooth_asserts_no_adapter_and_records_nodes(self):
+    def test_settings_bluetooth_turns_the_emulated_adapter_off_and_on(self):
         self.assertIn("V-SETTINGS-BLUETOOTH", shell.REPORT_ONLY_GATES)
         self.assertNotIn("V-SETTINGS-BLUETOOTH", shell.GATES)
-        for quirks, owned in (
-                ((), False),
-                (("settings-a11y-late",), False),
-                (("bt-late-banner",), False),
-                (("bt-late-sidebar-first",), False),
-                (("bt-owned-no-adapter",), True)):
+        for quirks in ((), ("settings-a11y-late",), ("bt-late-content",), ("bt-late-sidebar-first",)):
             with self.subTest(quirks):
                 world, result, evidence, _ = self.settings_outcome("settings-bluetooth", *quirks)
                 self.assertIs(result["passed"], True, result)
-                self.assertIn("No Bluetooth Found", result["detail"])
-                self.assertIn("no-adapter", result["detail"])
-                self.assertIn("no-adapter", evidence["disposition"])
-                self.assertEqual(evidence["toplevels"], ["Settings"])
-                self.assertEqual(evidence["subtitles"], ["Plug in a dongle to use Bluetooth"])
-                self.assertEqual(evidence["switches"], [{"name": "Enable", "checked": False}])
-                self.assertIs(evidence["bluez_bus"]["owned"], owned)
-                if "settings-a11y-late" in quirks:
-                    self.assertIn("bluetooth", world.a11y_late_served)
-                if "bt-late-banner" in quirks or "bt-late-sidebar-first" in quirks:
+                self.assertIn("emulated", result["detail"])
+                self.assertIn("physical radio", evidence["disposition"])
+                self.assertEqual(world.bt_clicks, 2)
+                self.assertEqual(evidence["off"]["adapters"], {"/org/bluez/hci0": False})
+                self.assertIs(evidence["off"]["rfkill"][0]["soft"], True)
+                self.assertEqual(evidence["on"]["adapters"], {"/org/bluez/hci0": True})
+                self.assertIn("switch 'Enable' checked", evidence["tree"]["open"])
+                self.assertIn("switch 'Enable' unchecked", evidence["tree"]["off"])
+                self.assertIs(world.bt_adapter, False, "no later gate sees an adapter")
+                if "bt-late-content" in quirks:
                     self.assertGreaterEqual(world.bt_reads, 4)
 
-    def test_settings_bluetooth_names_each_breakage(self):
+    def test_settings_bluetooth_names_each_breakage_and_cleans_up(self):
         for quirk, message in (
-                (("bt-wrong-panel",), "did not show 'No Bluetooth Found'"),
-                (("bt-no-toplevel",), "Settings showed no panel frame"),
-                (("bt-no-banner",), "did not show 'No Bluetooth Found'"),
-                (("bt-never-settles",), "Settings never showed a settled Bluetooth panel"),
-                (("bt-adapter-present",), "org.bluez has Bluetooth adapter object(s)"),
-                (("bt-bus-error",), "org.bluez GetManagedObjects failed"),
-                (("bt-missing-bus",), "the system bus reading for org.bluez is missing or malformed")):
+                ("bt-no-vhci", "no /dev/vhci"),
+                ("bt-no-adapter", "no hci adapter appeared"),
+                ("bt-switch-renamed", "never showed the adapter's switch"),
+                ("bt-switch-dead", "Powered stayed [True]"),
+                ("bt-powered-stuck", "Powered stayed [True]"),
+                ("bt-rfkill-open", "rfkill"),
+                ("bt-no-tile", "showed no Bluetooth tile"),
+                ("bt-shell-stale", "Bluetooth tile did not turn off"),
+                ("bt-only-rfkill", "'Airplane Mode is On'"),
+                ("bt-not-released", "adapter was not removed"),
+                ("bt-cleanup-error", "modprobe -r mac80211_hwsim exited 1")):
             with self.subTest(quirk):
-                _, result, evidence, dumps = self.settings_outcome("settings-bluetooth", *quirk)
+                world, result, evidence, dumps = self.settings_outcome("settings-bluetooth", quirk)
                 self.assertIs(result["passed"], False)
                 self.assertIn(message, result["detail"])
-                self.assertIn(message, evidence["failure"])
-                self.assertIn("settings-bluetooth-tree.json", dumps)
+                if quirk not in ("bt-not-released", "bt-cleanup-error"):
+                    self.assertIn(message, evidence["failure"])
+                    self.assertIn("settings-bluetooth-tree.json", dumps)
+                self.assertEqual(world.bt_releases, 1)
+                self.assertIs(world.bt_adapter, False)
+                if quirk in ("bt-no-vhci", "bt-no-adapter"):
+                    self.assertEqual(evidence["start"]["diagnostics"]["kernel"], ["hci"])
+                    self.assertEqual(world.bt_clicks, 0)
+                if quirk == "bt-only-rfkill":
+                    self.assertEqual(world.bt_clicks, 1, "the dead switch is not clicked")
+                if quirk == "bt-switch-renamed":
+                    self.assertIn("switch 'Power' checked", evidence["tree"]["open"])
+
+    def test_settings_bluetooth_keeps_the_first_failure_when_cleanup_fails_too(self):
+        _, result, _, _ = self.settings_outcome("settings-bluetooth", "bt-switch-dead", "bt-cleanup-error")
+        self.assertIn("Powered stayed [True]", result["detail"])
+        self.assertIn("modprobe -r mac80211_hwsim exited 1", result["detail"])
 
     def test_settled_settings_tree_requires_predicate_and_two_matching_reads(self):
         gate = shell.ShellGates(mock.Mock(), mock.Mock(), ".", lambda *_a, **_k: None, lambda *_a: b"")
@@ -3187,13 +3213,13 @@ class EndToEnd(unittest.TestCase):
         shell.VERDICTS.clear()
         self.addCleanup(shell.VERDICTS.clear)
         self.assertEqual(shell.report_only_verdicts(), [("V-SETTINGS-BLUETOOTH", False, "not reached")])
-        for quirks, expected in ((set(), True), ({"bt-adapter-present"}, False)):
+        for quirks, expected in ((set(), True), ({"bt-no-adapter"}, False)):
             with self.subTest(quirks=quirks):
                 shell.VERDICTS.clear()
                 run_world(quirks)
                 (gate, passed, detail), = shell.report_only_verdicts()
                 self.assertEqual((gate, passed), ("V-SETTINGS-BLUETOOTH", expected))
-        self.assertIn("org.bluez", detail)
+        self.assertIn("no hci adapter", detail)
 
     def test_the_restart_half_never_raises(self):
         with tempfile.TemporaryDirectory() as out:
@@ -3482,7 +3508,7 @@ class UpdatesAndSharingGuest(unittest.TestCase):
 
 
 class OnlineAccountsAndBluetoothGuest(unittest.TestCase):
-    """The guest's gates-online-accounts, gates-bluetooth and --managed-objects actions."""
+    """The guest's gates-online-accounts and --managed-objects actions."""
 
     def test_guest_constants_match_host_harness(self):
         self.assertEqual(guest_constant("GOA_SERVICE"), shell.GOA_SERVICE)
@@ -3642,11 +3668,11 @@ class OnlineAccountsAndBluetoothGuest(unittest.TestCase):
         with self.assertRaises(ValueError):
             scope["managed_objects"]("unknown")
 
-    def test_online_accounts_and_bluetooth_actions_reuse_unit_settings(self):
+    def test_online_accounts_actions_reuse_unit_settings(self):
         calls, closed = [], []
         payload = json.dumps({"bus": "session", "owned": False, "objects": {}})
         scope = guest_scope(
-            "panel_disposition", "online_accounts", "bluetooth",
+            "panel_disposition", "online_accounts",
             call_user=lambda *cmd, timeout=15: calls.append(cmd) or payload,
             start_unit_settings=lambda key, *panel: calls.append((key, panel)) or {"pid": 900},
             close_unit_settings=lambda key: closed.append(key),
@@ -3657,16 +3683,9 @@ class OnlineAccountsAndBluetoothGuest(unittest.TestCase):
         self.assertEqual(scope["online_accounts"]("read", "k"), json.loads(payload))
         self.assertEqual(calls[-1], (sys.executable, "/probe", "--managed-objects", "online-accounts"))
         self.assertEqual(scope["online_accounts"]("release", "k"), {"released": True})
-        self.assertEqual(scope["bluetooth"]("settings", "k2"), {"pid": 900})
-        self.assertEqual(calls[-1], ("k2", ("bluetooth",)))
-        self.assertEqual(scope["bluetooth"]("read", "k2"), json.loads(payload))
-        self.assertEqual(calls[-1], (sys.executable, "/probe", "--managed-objects", "bluetooth"))
-        self.assertEqual(scope["bluetooth"]("release", "k2"), {"released": True})
-        self.assertEqual(closed, ["k", "k2"])
+        self.assertEqual(closed, ["k"])
         with self.assertRaises(ValueError):
             scope["online_accounts"]("other", "k")
-        with self.assertRaises(ValueError):
-            scope["bluetooth"]("other", "k")
 
 
 class FakeCups(unittest.TestCase):
@@ -4494,7 +4513,7 @@ class StatusClick(unittest.TestCase):
     def test_the_lane_runs_it_after_the_tour_and_defaults_it(self):
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         # media_volume_ok reads the boot's first five volume changes: the tour's.
-        self.assertLess(lane.index("tour_info = run_tour("), lane.index("run_status_click("))
+        self.assertLess(lane.index("tour_info = timed_tour("), lane.index("run_status_click("))
         self.assertIn("run_lifecycle(qmp, agent, out, serial_path, record,", lane[lane.index("run_status_click("):])
         self.assertIn("results.setdefault(STATUS_CLICK_GATE", lane)
 

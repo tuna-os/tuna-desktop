@@ -10,6 +10,7 @@ use rune::*;
 use crate::a11y;
 use crate::indicators::Place;
 use crate::lock::{LockScreen, Menu};
+use crate::panel::power_name;
 use crate::session::{Cmd, Dialog, PowerAction};
 use crate::words::tr;
 
@@ -116,16 +117,15 @@ pub fn menu(l: &LockScreen, menu: Menu, width: f32, height: f32) -> Option<El> {
     let (key, label, rows): (_, _, Vec<El>) = match menu {
         Menu::Ways => return None,
         Menu::Power => {
-            let rows = l.view().power.iter().enumerate();
-            let rows = rows.map(|(i, action)| {
-                let key = format!("power-{i}");
+            let rows = l.view().power.iter().map(|action| {
+                let key = format!("power-{}", power_name(*action));
                 row(key, &name(*action), None, true, Cmd::Power(*action))
             });
             ("power-menu", "Power".to_owned(), rows.collect())
         }
         Menu::Access => {
             let rows = a11y::switches(s).map(|(i, label, a)| {
-                let key = format!("lock-access-{i}");
+                let key = format!("lock-access-{}", a11y::switch_name(i));
                 row(
                     key,
                     &label,

@@ -580,6 +580,57 @@ To see what past reruns recovered, run the workflow with its `report` input
 `2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
 [Why ci-gate looked flaky](testing/ci-lanes.md#why-ci-gate-looked-flaky).
 
+## Measuring the push battery
+
+[`scripts/tuna-push-battery-report`](../scripts/tuna-push-battery-report)
+reports, for push runs of `ci` on main, the runner-minutes of full and light
+runs and, for each job that failed in a full run, whether it was already red in
+the previous full run, failed or passed in the `merge_group` or `pull_request`
+runs of the commits covered since then, or did not run there
+([#3672](https://github.com/tuna-os/tuna-desktop/issues/3672)). Only the last
+two of those, passed and not run, count as caught by the push battery alone.
+Missing data is listed as incomplete, never counted as a pass. It only reads
+the API.
+
+A hung job ends `cancelled` when `timeout-minutes` stops it. A job of a full run
+that was cancelled after it reached a runner is listed and counted apart, cause
+unknown, and is not a catch: read those runs before deciding. `ci.yml` turns
+fail-fast off on push, so none of them was stopped by a failed matrix sibling. A
+job that started before merge and did not finish, with no pass on that commit, is
+unknown rather than not run. A shard and the job that joins its shards are
+counted as two failures.
+
+Hosted and self-hosted runner-minutes are reported apart, told from each job's
+labels; hosted is the figure to compare with #3672's. A push run cancelled while
+it was still pending, superseded by the next push, never started: it is counted
+apart, not as a light run. The script knows one without reading its jobs, by its
+ending within 10 s of the next push run's creation.
+
+**Request budget.** `ci` shares the `GITHUB_TOKEN` limit, and `select-lanes` runs
+a full battery when a read fails, so one report makes at most 500 requests
+(`--max-requests`) and stops earlier when 400 of the hour are left. It reads the
+newest runs first. A report that stops says why and how many push runs it did
+not read, and is marked incomplete; a full run whose earlier runs it could not
+read has its failures listed as unknown. The cost grows with the merges in the
+range, mostly for the runs before merge: a week of heavy merging does not fit.
+
+[`push-battery-report.yml`](../.github/workflows/push-battery-report.yml) runs
+it on demand, by default for yesterday (UTC). A day with very many merges can
+reach the cap; the report then covers the later part of the day. The report goes
+to the run summary and the `push-battery-report` artifact.
+
+```sh
+gh workflow run push-battery-report.yml --ref main
+gh workflow run push-battery-report.yml --ref main -f since=2026-12-27 -f until=2026-12-27
+```
+
+A longer range needs a token with a larger budget of its own, such as yours:
+
+```sh
+GH_TOKEN=$(gh auth token) scripts/tuna-push-battery-report \
+  --since 2026-12-22 --until 2026-12-28 --max-requests 4500 --out /tmp/push-battery
+```
+
 ## Measuring evidence uploads
 
 [`scripts/ci-evidence-measure`](../scripts/ci-evidence-measure) compares `ci`
@@ -706,8 +757,66 @@ Against the targets of #2057:
 The windows also span other CI changes, and lane selection changes which runs
 start a job, so none of these differences is attributed to sharding alone. The
 maintainer's decider accepts this result and ends #2057 here. The duration of
-the `marlin-vm` lifecycle leg is tracked in
-[#3725](https://github.com/tuna-os/tuna-desktop/issues/3725).
+the `marlin-vm` lifecycle leg is broken down below.
+
+### The `marlin-vm` lifecycle leg
+
+Measured 2026-12-30 for
+[#3725](https://github.com/tuna-os/tuna-desktop/issues/3725), from the Actions
+API's job and step times (`GET /repos/tuna-os/tuna-desktop/actions/runs/{run}/jobs`).
+The sample is 11 successful `marlin-vm` jobs on `main`, started 2026-12-26T11:54Z
+to 2026-12-28T01:19Z on GitHub-hosted `ubuntu-26.04`. A run can fail in another
+job while this one succeeds.
+
+| Run | Event | Job, min | Boot step, min |
+| --- | --- | --- | --- |
+| 51942162437 | `schedule` | 87.5 | 71.2 |
+| 51964054803 | `workflow_dispatch` | 69.6 | 60.6 |
+| 51977186797 | `push` | 72.0 | 60.3 |
+| 51982194428 | `workflow_dispatch` | 87.8 | 71.4 |
+| 51998220474 | `push` | 81.6 | 62.9 |
+| 52011199767 | `workflow_dispatch` | 86.3 | 70.9 |
+| 52019742370 | `push` | 79.9 | 63.2 |
+| 52063233578 | `push` | 83.5 | 63.5 |
+| 52084289077 | `push` | 87.6 | 68.5 |
+| 52103470749 | `schedule` | 78.3 | 62.0 |
+| 52196933751 | `push` | 87.1 | 64.5 |
+
+The median job took 83.5 min. Steps with a median of 0.7 min or more, where
+share is the median of the step's share of its own job:
+
+| Step | Median, min | Share | Jobs that ran it |
+| --- | --- | --- | --- |
+| Boot the disk, assert the Tuna Desktop hardware session, record the tour | 63.5 | 79.2% | 11 |
+| Build the Marlin Tuna Desktop image and the VM test layer | 8.6 | 10.7% | 11 |
+| Install the image to a raw disk with bootc | 3.1 | 3.9% | 11 |
+| Retain the exact final native product before deleting image storage | 2.0 | 2.4% | 6 |
+| Free disk for the image and the raw disk | 1.9 | 2.6% | 11 |
+| Overlay the reference GDM 51 on the final fixture image | 0.8 | 1.0% | 11 |
+| Retain the qualified native product data | 0.7 | 0.9% | 6 |
+
+For comparison, 6 successful jobs from before the split (push runs
+50418981485, 50524589734, 50566175889, 50582219077, 50607576756 and
+50684587895, 2026-12-19 and 2026-12-20) had a median of 45.9 min, with 25.5 min
+in the boot step. They also ran the app-integration and fresh-account boots
+(3.5 and 2.4 min), which have since left this job. So the rise is in the boot
+step itself, not in the image build or the runner setup.
+
+**No successful lifecycle job since.** The 21 `marlin-vm` jobs found that
+started after 2026-12-28T01:30Z all failed or were cancelled in the boot step
+(`push`, `schedule` and `workflow_dispatch` on `main`; not every run since then
+was read). Several ran 85 to 90 min against the 90-minute job timeout, and run
+52408529772 was cancelled at 90.2 min.
+
+**Decision: nothing moves yet.** Only the boot step is large enough to be worth
+splitting. It is one `tuna-vm-lane` command that boots five times and records the
+tour, and the API does not time the parts. The lane now writes each boot's and
+the tour's wall time to `boot-times.json` in `vm-lane-artifacts`, and logs each
+boot's time. The tour's time is part of the fifth boot's. Which boot to move is
+a follow-up that reads those files. A second job would repeat the image setup
+(free disk, build, overlay and install: about 14 min by the medians above, 17%
+of the job), and the step that seals the screenshots and video would still need
+the result of all five boots.
 
 [#2055](https://github.com/tuna-os/tuna-desktop/issues/2055), the VM jobs'
 wait for the check jobs, is measured by dispatching the workflow with `split`

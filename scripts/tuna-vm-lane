@@ -1583,6 +1583,20 @@ def wait_for_orca_state(agent, enabled, observations, timeout=20):
                        f"pid={last.get('pid')}, owner={'set' if last.get('owner') else 'none'}{suffix})")
 
 
+def await_orca_reaped(agent, identity):
+    """Wait for a stopped Orca's process, not only its bus name, to be gone."""
+    # The bus name is released while the stopped instance is still
+    # exiting; starting the next Orca first loses the restart name race
+    # on cold VMs (#543). Wait for the old process itself to die.
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        departed = agent.run("orca-departed", *identity)
+        if not departed["original_alive"]:
+            return
+        time.sleep(0.2)
+    raise RuntimeError("stopped Orca instance did not exit before restart")
+
+
 def require_speech_trigger_window(start, before, after, samples):
     """Prove only the original command trigger lies in original captured PCM."""
     import math
@@ -2404,16 +2418,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         return wait_for_orca_state(agent, enabled, orca_observations, timeout=45)
 
     def await_reaped(identity):
-        # The bus name is released while the stopped instance is still
-        # exiting; starting the next Orca first loses the restart name race
-        # on cold VMs (#543). Wait for the old process itself to die.
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            departed = agent.run("orca-departed", *identity)
-            if not departed["original_alive"]:
-                return
-            time.sleep(0.2)
-        raise RuntimeError("stopped Orca instance did not exit before restart")
+        await_orca_reaped(agent, identity)
 
     orca_failure = None
     try:
@@ -3208,6 +3213,10 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         # checks after it; V-ORCA-ACTIVATION still fails the run.
         orca_failure = str(error)
         record("V-ORCA-ACTIVATION", False, orca_failure)
+
+    # The image's own Settings switch starts and stops that Orca (#352).
+    from vm_orca_settings import run as prove_orca_settings
+    prove_orca_settings(qmp, agent, evidence, record, await_orca, await_reaped)
 
     # Real GNOME sound preference and virtual HDA/PipeWire data, not OSD state.
     amplified_observations = []
@@ -5143,7 +5152,9 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
     next login. V-NOTIFY-PERSIST (#348) sets per-app notification keys before
     the focus policy, and sends real notifications in the next session once
     that policy is the user's own again. V-BACKGROUND-PERSIST (#360) keeps a slideshow and an SVG
-    background over the same reboot, set after all of these. The next session
+    background over the same reboot, set after all of these. V-ORCA-PERSIST
+    (#352) switches the screen reader on after that, and the next session
+    checks and switches it off before any other gate looks. The next session
     is checked in reverse order: the background while the time zone
     V-DATETIME-PERSIST set, which its XML's local start time needs, is still in
     place, and the focus policy is the user's own again before Settings takes
@@ -5154,6 +5165,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
     from vm_focus_persist import FocusPersist
     from vm_multitasking import MultitaskingPersist
     from vm_notify_persist import NotifyPersist
+    from vm_orca_persist import OrcaPersist
     from vm_retention import PrivacyPersist
     evidence = os.path.join(out, "lifecycle")
     persists = [PrivacyPersist(evidence, record), DatetimePersist(evidence, record),
@@ -5162,6 +5174,9 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
     notify = NotifyPersist(evidence, record, qmp)
     persists += [notify, FocusPersist(evidence, record)]
     background = BackgroundPersist(qmp, evidence, record, read_ppm)
+    orca = OrcaPersist(evidence, record, qmp,
+                       lambda agent, enabled, seen: wait_for_orca_state(agent, enabled, seen, timeout=45),
+                       await_orca_reaped)
     scratch_ppm = os.path.join(out, "confirmed-power-greeter.ppm")
     result, agent = {}, None
     gate = "V-RESTART"
@@ -5176,7 +5191,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         return True
 
     def persistence(step):
-        order = [*persists, background]
+        order = [*persists, background, orca]
         for persist in order if step == "before" else reversed(order):
             getattr(persist, step)(agent)
             # A probe that timed out leaves its connection unusable; the next
@@ -5185,7 +5200,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
             # user's values back.
             if reconnect() and (persist is background
                                 or isinstance(persist, (CustomShortcuts, NumlockPersist, FocusPersist,
-                                                        NotifyPersist))):
+                                                        NotifyPersist, OrcaPersist))):
                 persist.recover(agent)
                 # Settings must not stay open to take the power menu's keys.
                 if reconnect() and isinstance(persist, CustomShortcuts):
@@ -5229,7 +5244,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         # left of the guest; it does nothing once the values are back. Best
         # effort: the probes need the user's session for gsettings.
         if agent is not None:
-            for persist in (background, notify):
+            for persist in (orca, background, notify):
                 # Waiting for the reboot closed the connection, or the last
                 # restore lost it.
                 try:
@@ -5238,7 +5253,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
                     pass  # no guest left to answer
                 persist.recover(agent)
     finally:
-        for persist in (*persists, background):
+        for persist in (*persists, background, orca):
             persist.finish()
         if agent is not None:
             agent.close()
@@ -6196,12 +6211,8 @@ def boot(disk, out, scratch, timeout, require_kvm=False, *, guest_agent=False, n
                      "-device", "usb-storage,drive=core-apps-disposable,removable=on,"
                                 "serial=TC397-" + core_nonce[:14]])
     if smartcard is not None:
-        qemu.extend([
-            "-device", "usb-ccid",
-            "-device",
-            f"ccid-card-emulated,backend=certificates,db=sql:{smartcard['db_dir']},"
-            f"cert1={smartcard['cert1']},cert2={smartcard['cert2']},cert3={smartcard['cert3']}",
-        ])
+        from vm_lock_smartcard_unlock import qemu_card_args
+        qemu.extend(qemu_card_args(smartcard))
     for credential in credentials:
         # systemd imports SMBIOS type 11 io.systemd.credential: strings as
         # system credentials (ConditionCredential=).
@@ -6485,11 +6496,32 @@ def repeat_failure_line(manifests, boot_results, coverage):
     return "tuna-vm-lane: " + core_apps_legs.one_line("; ".join(parts), 4000)
 
 
+def timed_tour(out, tour):
+    """tour(), with its wall time left in tour-time.json even when it fails."""
+    started = time.monotonic()
+    try:
+        return tour()
+    finally:
+        with open(os.path.join(out, "tour-time.json"), "w") as stream:
+            json.dump({"seconds": round(time.monotonic() - started, 1)}, stream)
+
+
+def write_boot_times(out, boot_results):
+    """boot-times.json: each boot's wall time so far and the tour's (#3725)."""
+    try:
+        with open(os.path.join(out, "tour-time.json")) as stream:
+            tour_seconds = json.load(stream)["seconds"]
+    except FileNotFoundError:
+        tour_seconds = None
+    with open(os.path.join(out, "boot-times.json"), "w") as stream:
+        json.dump({"boots": boot_results, "tour_seconds": tour_seconds}, stream, indent=2)
+
+
 def repeat_boots(args):
     """Keep per-boot evidence and aggregate gates for the parity ledger."""
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
-    manifests, combined, coverage, boot_results = [], {}, {}, []
+    manifests, combined, coverage, boot_results, times = [], {}, {}, [], []
     for index in range(1, args.boots + 1):
         target = out if index == args.boots else os.path.join(out, f"repeat-{index:02d}")
         command = [sys.executable, __file__, "--disk", args.disk, "--out", target,
@@ -6506,7 +6538,12 @@ def repeat_boots(args):
             command.append("--require-kvm")
         for value in args.meta:
             command.extend(["--meta", value])
+        started = time.monotonic()
         result = subprocess.run(command, check=False)
+        seconds = round(time.monotonic() - started, 1)
+        log(f"boot {index}/{args.boots} took {seconds} s (exit {result.returncode})")
+        times.append({"boot": index, "returncode": result.returncode, "seconds": seconds})
+        write_boot_times(out, times)
         boot_results.append({"boot": index, "returncode": result.returncode})
         path = os.path.join(target, "manifest.json")
         if not os.path.exists(path):
@@ -6936,9 +6973,9 @@ def main():
                         panel_agent.close()
                     if strip_image is not None and os.environ.get("GITHUB_RUN_ID"):
                         native_media_source(out, strip_image, owner)
-                    tour_info = run_tour(qmp, out, serial_path,
-                                         public_ui_observer=lambda timeout: soak_call(
-                                             agent_path, "tour-public-ui", timeout=timeout))
+                    tour_info = timed_tour(out, lambda: run_tour(
+                        qmp, out, serial_path,
+                        public_ui_observer=lambda timeout: soak_call(agent_path, "tour-public-ui", timeout=timeout)))
                     tour_serial_end = len(read_text(serial_path))
                     # After the tour: its media keys must be the boot's first
                     # volume changes (media_volume_ok), and this presses mute.
@@ -7071,6 +7108,10 @@ def main():
         results.setdefault(NOTIFY_SOUND_GATE, (False, NotReached("the lifecycle never reached the notification sounds")))
         from vm_notify_settings import GATE as NOTIFY_SETTINGS_GATE
         results.setdefault(NOTIFY_SETTINGS_GATE, (False, NotReached("the lifecycle never reached the Settings notification switches")))
+        from vm_orca_settings import GATE as ORCA_SETTINGS_GATE
+        results.setdefault(ORCA_SETTINGS_GATE, (False, NotReached("the lifecycle never reached the Settings Screen Reader switch")))
+        from vm_orca_persist import GATE as ORCA_PERSIST_GATE
+        results.setdefault(ORCA_PERSIST_GATE, (False, NotReached("the lifecycle never reached the screen reader restart gate")))
         from vm_notify_persist import GATE as NOTIFY_PERSIST_GATE
         results.setdefault(NOTIFY_PERSIST_GATE, (False, NotReached("the lifecycle never reached the notification restart gate")))
         from vm_background_persist import GATE as BACKGROUND_PERSIST_GATE

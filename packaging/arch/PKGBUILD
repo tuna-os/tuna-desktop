@@ -22,7 +22,8 @@ pkgrel=1
 pkgdesc='Tuna Desktop: GNOME-style Wayland desktop session in Rust (v1 beta)'
 arch=('x86_64')
 url='https://github.com/tuna-os/tuna-desktop'
-license=('GPL-3.0-or-later')
+# The dictation model is Apache-2.0, its voice detector MIT.
+license=('GPL-3.0-or-later' 'Apache-2.0' 'MIT')
 depends=(
     'colord'
     'dbus'
@@ -93,6 +94,19 @@ else
     source=("tuna::git+${url}.git#tag=v${_semver}")
     sha256sums=('SKIP')
 fi
+
+# Dictation's speech model (scripts/tuna-dictation-model names the same
+# commit and checks the same hashes); left compressed for that script.
+_tinyasr=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+source+=(
+    "en-es-it-pt.tzf.gz::https://raw.githubusercontent.com/dkaraush/tinyasr/${_tinyasr}/models/en-es-it-pt.tzf.gz"
+    "silero_vad.onnx.gz::https://raw.githubusercontent.com/dkaraush/tinyasr/${_tinyasr}/models/silero_vad.onnx.gz"
+)
+sha256sums+=(
+    '7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20'
+    '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13'
+)
+noextract+=('en-es-it-pt.tzf.gz' 'silero_vad.onnx.gz')
 
 _srcroot() {
     if [[ -n "${TUNA_LOCAL_SRC:-}" ]]; then
@@ -198,6 +212,8 @@ package() {
         "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.speech.gschema.xml"
     install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
+    install -Dm0644 "$root/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg" \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg"
     install -Dm0644 "$root/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini" \
         "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
     install -Dm0644 "$root/share/applications/org.tuna.CloudDrive.desktop" \
@@ -290,6 +306,8 @@ package() {
         "$pkgdir/usr/share/ibus/component/tuna-dictation.xml"
     install -Dm0644 "$root/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml" \
         "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
+    TUNA_DICTATION_MODEL_SRC="$srcdir" "$root/scripts/tuna-dictation-model" \
+        "$pkgdir/usr/share/tuna-dictation/models"
     # Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
     install -Dm0644 "$root/share/gnome-control-center/keybindings/50-tuna-shell.xml" \
         "$pkgdir/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"

@@ -18,6 +18,8 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 loader = importlib.machinery.SourceFileLoader("vm_boot_lane", str(Path(__file__).resolve().parents[1] / "tuna-vm-lane"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 lane = importlib.util.module_from_spec(spec)
@@ -2534,5 +2536,280 @@ class OrcaLogoutRetirement(unittest.TestCase):
                 self.assertIsNone(lane.orca_logout_retirement(trace, 21699))
 
 
+class OrcaSettingsSwitch(unittest.TestCase):
+    """V-ORCA-SETTINGS against a fake guest: stock Settings' Tab order, its
+    Screen Reader switch and an Orca that follows the key. No VM."""
+
+    class Machine:
+        def __init__(self, fault=None):
+            self.fault, self.enabled, self.settings, self.page, self.focus = fault, False, False, "panel", 0
+            self.pid, self.starts, self.log = 0, 0, []
+            if fault == "already-on":
+                self.turn(True)
+
+        def turn(self, on):
+            self.enabled = on
+            if on:
+                self.starts += 1
+                self.pid = 500 + self.starts
+            elif self.fault != "off-keeps-reader":
+                self.pid = 0
+
+        def controls(self):
+            return ["Search", "Seeing"] if self.page == "panel" else ["Back", "Screen Reader"]
+
+        def keys(self, *names):
+            self.log.append(("key", *names))
+            if not self.settings:
+                return
+            if names == ("tab",):
+                self.focus = (self.focus + 1) % len(self.controls())
+            elif names == ("ret",):
+                name = self.controls()[self.focus]
+                if name == "Seeing":
+                    self.page, self.focus = "seeing", 0
+                    if self.fault == "page-starts-reader":
+                        self.turn(True)
+                elif name == "Screen Reader" and self.fault != "dead-switch":
+                    self.turn(not self.enabled)
+
+        def nodes(self):
+            rows = []
+            for index, name in enumerate(self.controls()):
+                focused = index == self.focus
+                if name != "Screen Reader":
+                    rows.append({"role": "button", "name": name, "depth": 3, "focused": focused, "checked": False})
+                    continue
+                shown = self.enabled and not (self.fault == "reopen-shows-off" and self.log.count(("open",)) > 1)
+                # A switch row, and the switch inside it under the same name.
+                rows += [{"role": "switch", "name": name, "depth": 3, "focused": focused, "checked": shown},
+                         {"role": "switch", "name": name, "depth": 4, "focused": False, "checked": shown}]
+            return rows
+
+        def run(self, action, *args, timeout=30):
+            if action == "gates-orca-settings":
+                operation = args[0]
+                if operation == "settings":
+                    self.log.append(("open",))
+                    self.settings, self.page, self.focus = True, "panel", 0
+                    if self.fault == "reopen-new-reader" and self.log.count(("open",)) > 1:
+                        self.turn(True)
+                    return {"pid": 7}
+                if operation == "tree":
+                    return {"nodes": self.nodes(),
+                            "scene": {"focused": 3, "windows": [{"id": 3, "app_id": "org.gnome.Settings"}]}}
+                if operation == "observe":
+                    stray = [99] if self.fault == "stray-orca" else []
+                    return {"orcas": stray + ([self.pid] if self.pid else [])}
+                assert operation == "close", operation
+                self.log.append(("close",))
+                self.settings = False
+                return {"closed": [7]}
+            self.log.append((action,))
+            if action == "orca-reset":
+                self.turn(False)
+                return {}
+            assert action == "orca-read", action
+            owner = f":1.{self.pid}" if self.pid else None
+            return {"enabled": self.enabled, "pid": self.pid, "owner": owner, "start_ticks": self.pid * 10}
+
+        def await_orca(self, enabled):
+            actual = self.run("orca-read")
+            if actual["enabled"] is not enabled or bool(actual["owner"]) is not enabled:
+                raise RuntimeError(f"GNOME Screen Reader preference did not control Orca (enabled={enabled})")
+            return actual
+
+        def await_reaped(self, identity):
+            if self.pid == identity[0]:
+                raise RuntimeError("stopped Orca instance did not exit before restart")
+
+    def gate(self, fault=None):
+        import vm_orca_settings
+        machine, results = self.Machine(fault), []
+        with tempfile.TemporaryDirectory() as out, \
+                patch.object(vm_orca_settings, "SETTLE", 0), patch.object(vm_orca_settings, "POLL", 0), \
+                patch.object(vm_orca_settings, "TIMEOUT", 0.05):
+            vm_orca_settings.run(machine, machine, out, lambda *row: results.append(row),
+                                 machine.await_orca, machine.await_reaped)
+            report = json.loads((Path(out) / "orca-settings.json").read_text())
+        self.assertEqual([row[0] for row in results], ["V-ORCA-SETTINGS"])
+        return results[0][1], results[0][2], machine, report
+
+    def assert_restored(self, machine):
+        self.assertFalse(machine.settings)
+        self.assertFalse(machine.enabled)
+        self.assertIn(("orca-reset",), machine.log)
+        self.assertNotIn(("orca-on",), machine.log)
+        self.assertNotIn(("orca-off",), machine.log)
+
+    def test_the_switch_starts_and_stops_the_reader_in_order(self):
+        ok, detail, machine, report = self.gate()
+        self.assertTrue(ok, detail)
+        self.assertEqual(report["steps"], ["off", "opened", "on", "reopened", "off-again"])
+        self.assertEqual([entry for entry in machine.log if entry in (("open",), ("close",))],
+                         [("open",), ("close",), ("open",), ("close",)])
+        self.assertEqual(machine.starts, 1)
+        self.assert_restored(machine)
+
+    def test_each_broken_step_fails_with_its_reason_and_still_cleans_up(self):
+        for fault, reason in (("already-on", "off:"), ("stray-orca", "off:"),
+                              ("page-starts-reader", "opened:"), ("dead-switch", "on:"),
+                              ("reopen-shows-off", "reopened:"), ("reopen-new-reader", "reopened:"),
+                              ("off-keeps-reader", "off-again:")):
+            with self.subTest(fault=fault):
+                ok, detail, machine, report = self.gate(fault)
+                self.assertFalse(ok)
+                self.assertIn(reason, detail)
+                self.assertFalse(machine.settings)
+                self.assertIn(("orca-reset",), machine.log)
+                self.assertNotIn(("orca-on",), machine.log)
+                self.assertNotIn(("orca-off",), machine.log)
+
+    def test_a_failed_cleanup_fails_the_gate_without_raising(self):
+        ok, detail, machine, report = self.gate("off-keeps-reader")
+        self.assertFalse(ok)
+        self.assertIn("cleanup", detail)
+        self.assertTrue(report["cleanup_errors"])
+
+    def test_the_lane_runs_it_after_activation_and_fails_it_unreached(self):
+        source = Path(lane.__file__).read_text()
+        start = source.index('record("V-ORCA-ACTIVATION", False, orca_failure)')
+        call = source.index("prove_orca_settings(qmp, agent, evidence, record, await_orca, await_reaped)")
+        self.assertLess(start, call)
+        self.assertLess(call, source.index('"audio-amplification-" + mode'))
+        self.assertRegex(source, r"from vm_orca_settings import GATE as ORCA_SETTINGS_GATE\n\s+"
+                                 r"results\.setdefault\(ORCA_SETTINGS_GATE, \(False,")
+
+    def test_the_guest_probe_opens_the_accessibility_panel_and_only_reads(self):
+        source = (Path(lane.__file__).parents[1] / "packaging/marlin/vm-lane/tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-orca-settings"', source)
+        node = next(n for n in ast.parse(source).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "orca_settings")
+        calls = []
+        scope = {"start_settings": lambda key, panel: calls.append(panel) or {"pid": 7},
+                 "orca_processes": lambda: [41],
+                 "terminate": lambda pids, what: pids, "owned_processes": lambda name: [7]}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "guest", "exec"), scope)
+        self.assertEqual(scope["orca_settings"]("settings", "k"), {"pid": 7})
+        self.assertEqual(calls, ["universal-access"])
+        self.assertEqual(scope["orca_settings"]("observe", "k"), {"orcas": [41]})
+        self.assertEqual(scope["orca_settings"]("close", "k"), {"closed": [7]})
+        with self.assertRaises(ValueError):
+            scope["orca_settings"]("set", "k")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class OrcaPersistGate(unittest.TestCase):
+    """V-ORCA-PERSIST against a fake guest that restarts. No VM."""
+
+    class Machine(OrcaSettingsSwitch.Machine):
+        def __init__(self, fault=None):
+            super().__init__(fault)
+            self.boot, self.poisoned = 1, False
+
+        def reboot(self):
+            self.log.append(("reboot",))
+            self.settings, self.pid = False, 0
+            if self.fault != "same-boot":
+                self.boot += 1
+            if self.fault == "key-lost":
+                self.enabled = False
+            elif self.enabled and self.fault != "no-autostart":
+                self.turn(True)
+
+        def run(self, action, *args, timeout=30):
+            if self.poisoned:
+                raise OSError("guest agent connection is unusable")
+            if self.fault == "hang-observe" and action == "gates-orca-settings" and args[0] == "tree":
+                self.fault, self.poisoned = None, True
+                raise TimeoutError("the probe hung")
+            if action == "greeter":
+                return {"boot_id": f"boot-{self.boot}"}
+            actual = super().run(action, *args, timeout=timeout)
+            if action != "orca-read":
+                return actual
+            ready = bool(actual["owner"]) and not (self.fault == "foreign-reader" and self.boot == 2)
+            return {**actual, "package": "orca 51.2-1", "ready": ready,
+                    "state": "active" if actual["pid"] else "disabled"}
+
+    def drive(self, fault=None, restart=True):
+        import vm_orca_persist
+        import vm_orca_settings
+        machine, results = self.Machine(fault), []
+
+        def await_orca(agent, enabled, observations):
+            return lane.wait_for_orca_state(agent, enabled, observations, timeout=0.05)
+
+        def await_reaped(agent, identity):
+            agent.await_reaped(identity)
+        with tempfile.TemporaryDirectory() as out, \
+                patch.object(vm_orca_settings, "SETTLE", 0), patch.object(vm_orca_settings, "POLL", 0), \
+                patch.object(vm_orca_settings, "TIMEOUT", 0.05), patch.object(lane.time, "sleep"):
+            gate = vm_orca_persist.OrcaPersist(out, lambda *row: results.append(row), machine,
+                                               await_orca, await_reaped)
+            gate.before(machine)
+            if machine.poisoned:
+                machine.poisoned = False  # the lane's new connection
+                gate.recover(machine)
+            if restart:
+                machine.reboot()
+                gate.after(machine)
+            else:
+                gate.recover(machine)
+            gate.finish()
+            gate.finish()
+            report = json.loads((Path(out) / "orca-persist.json").read_text())
+        self.assertEqual([row[0] for row in results], ["V-ORCA-PERSIST"])
+        return results[0][1], results[0][2], machine, report
+
+    def assert_off(self, machine):
+        self.assertFalse(machine.enabled)
+        self.assertEqual(machine.pid, 0)
+        self.assertFalse(machine.settings)
+        self.assertNotIn(("orca-on",), machine.log)
+
+    def test_the_switch_survives_the_restart_and_the_new_session_starts_orca_by_itself(self):
+        ok, detail, machine, report = self.drive()
+        self.assertTrue(ok, detail)
+        self.assertIn("boot-1 -> boot-2", detail)
+        self.assertEqual((report["stored"]["boot_id"], report["restarted"]["boot_id"]), ("boot-1", "boot-2"))
+        self.assertNotEqual(report["stored"]["reader"]["pid"], report["restarted"]["reader"]["pid"])
+        after = machine.log[machine.log.index(("reboot",)) + 1:]
+        self.assertFalse([entry for entry in after if entry[0] in ("key", "open", "orca-on")], after)
+        self.assertEqual(after.count(("orca-reset",)), 1)
+        self.assert_off(machine)
+
+    def test_each_fault_fails_with_its_reason_and_leaves_the_reader_off(self):
+        for fault, message in (("already-on", "(enabled=False, last state='active'"),
+                               ("stray-orca", "screen reader is not off"),
+                               ("dead-switch", "did not control"),
+                               ("key-lost", "the key is not on"),
+                               ("no-autostart", "did not control"),
+                               ("foreign-reader", "did not control"),
+                               ("same-boot", "boot ID did not change"),
+                               ("hang-observe", "TimeoutError")):
+            with self.subTest(fault=fault):
+                ok, detail, machine, _ = self.drive(fault)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                self.assert_off(machine)
+
+    def test_a_reader_that_will_not_stop_fails_the_gate_without_raising(self):
+        ok, detail, _, report = self.drive("off-keeps-reader")
+        self.assertFalse(ok)
+        self.assertIn("not turned off", detail)
+        self.assertTrue(report["errors"])
+
+    def test_a_restart_that_never_happens_turns_the_reader_off(self):
+        ok, detail, machine, _ = self.drive(restart=False)
+        self.assertFalse(ok)
+        self.assertIn("never observed", detail)
+        self.assert_off(machine)
+
+    def test_the_lane_fails_it_unreached(self):
+        source = Path(lane.__file__).read_text()
+        self.assertRegex(source, r"from vm_orca_persist import GATE as ORCA_PERSIST_GATE\n\s+"
+                                 r"results\.setdefault\(ORCA_PERSIST_GATE,")

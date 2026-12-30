@@ -85,7 +85,9 @@ pub fn open(notify: &Rc<NotifyUi>) {
     let notify = notify.clone();
     glib::spawn_future_local(async move {
         let launch = gio::spawn_blocking(move || {
-            let lookup = |program: &str| tuna_agent::find_on_path(program, path.as_deref());
+            let cli_path = tuna_agent::user_path(path.as_deref(), Some(glib::home_dir().as_path()));
+            let path = cli_path.as_deref().or(path.as_deref());
+            let lookup = |program: &str| tuna_agent::find_on_path(program, path);
             let app_installed = |id: &str| app_info(id).is_some();
             tuna_agent::plan(
                 agent,
@@ -94,6 +96,7 @@ pub fn open(notify: &Rc<NotifyUi>) {
                     terminal: gnome.as_ref(),
                     lookup: &lookup,
                     app_installed: &app_installed,
+                    cli_path: cli_path.as_deref(),
                 },
             )
         })
@@ -129,7 +132,7 @@ fn app_info(app_id: &str) -> Option<gio::AppInfo> {
 /// launch its app.
 fn run(launch: &tuna_agent::Launch) -> Result<(), String> {
     match launch {
-        tuna_agent::Launch::Command(argv) => spawn(argv).map_err(|e| e.to_string()),
+        tuna_agent::Launch::Command { argv, .. } => spawn(argv).map_err(|e| e.to_string()),
         tuna_agent::Launch::App { app_id, .. } => {
             let info = app_info(app_id).ok_or_else(|| format!("{app_id} is not installed"))?;
             info.launch(

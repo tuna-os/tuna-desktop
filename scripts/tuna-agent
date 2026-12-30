@@ -7,7 +7,7 @@ touches yours. Read the screen as text, act on what you read, check the result:
   scripts/tuna-agent start                      # ready in about 3 s
   scripts/tuna-agent open gnome-calculator
   scripts/tuna-agent snapshot                   # - button "7" [ref=e41] ...
-  scripts/tuna-agent click e41                  # or: click button:7, click 640,400
+  scripts/tuna-agent click e41                  # or: click id:system, button:7, 640,400
   scripts/tuna-agent screenshot out.png
   scripts/tuna-agent logs --problems            # panics, criticals, shell restarts
   scripts/tuna-agent stop
@@ -113,7 +113,7 @@ def parser():
     p = add("open-surface", "open a shell surface by its shortcut or button")
     p.add_argument("surface", choices=tuple(SURFACES))
     add("close-surface", "close whatever overview, menu or grid is open")
-    p = add("click", "click a ref, [role:]name or x,y", aim)
+    p = add("click", "click a ref, id:ID, [role:]name or x,y", aim)
     p.add_argument("target")
     p.add_argument("--button", choices=("left", "middle", "right"), default="left")
     p.add_argument("--double", action="store_true")
@@ -131,7 +131,7 @@ def parser():
     p.add_argument("text")
     add("type", "type ASCII text at the focus").add_argument("text")
     add("key", "press a chord, e.g. super, ctrl+l, alt+F4").add_argument("chord")
-    p = add("wait", "wait for [role:]name to appear", aim)
+    p = add("wait", "wait for id:ID or [role:]name to appear", aim)
     p.add_argument("target")
     p.add_argument("--gone", action="store_true", help="wait for it to go instead")
     p = add("screenshot", "save a PNG and print its path", aim)

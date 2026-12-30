@@ -255,7 +255,8 @@ CODE_OWNED = [
     # Direct scanout (#1045): only D-DIRECT-SCANOUT and
     # D-SCANOUT-TRANCHE on vkms read it back.
     ("crates/compositor/src/drm/direct_scanout.rs", ["drm-smoke"]),
-    # KMS overlay planes (#3503, ADR 0031): D-OVERLAY-PLANES-STATE on vkms.
+    # KMS overlay planes (#3503, ADR 0031): D-OVERLAY-PLANES-STATE and
+    # D-OVERLAY-PLANES on vkms.
     ("crates/compositor/src/drm/overlay_planes.rs", ["drm-smoke"]),
     # Tearing control (#2660): D-TEARING-CONTROL.
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
@@ -682,6 +683,13 @@ OWNED = [
     # ibus-daemon, its libibus driver and the component file it registers.
     ("scripts/tuna-dictation-proof", ["gtk-shell"]),
     ("scripts/lib/tuna-dictation-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-dictation-speech.wav", ["gtk-shell"]),
+    # The built-in recogniser's model: the proof fetches it, the packages
+    # install it.
+    ("scripts/tuna-dictation-model", ["gtk-shell", "journey", "aur-package",
+                                      "fedora-package", *PACKAGE_CONSUMERS]),
+    ("share/tuna-dictation/*", ["gtk-shell", "journey", "aur-package",
+                                "fedora-package", *PACKAGE_CONSUMERS]),
     ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
@@ -894,6 +902,10 @@ OWNED = [
     ("scripts/tests/test_nautilus_clouddrive.py", ["journey"]),
     ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
     ("share/compat/*", ["journey", *PACKAGE_CONSUMERS]),
+    # The launcher icons (#3728) and their check, which journey runs on the
+    # built .deb; the Arch package ships them too.
+    ("share/icons/*", ["journey", "arch-package"]),
+    ("scripts/check-launcher-icons", ["journey"]),
     # The lock screen's PAM service is a dpkg conffile and an Arch backup
     # file: journey's Debian lifecycle prompts on any byte change (#899), the
     # images ship it, and the lock screen authenticates through it.
@@ -1170,6 +1182,8 @@ OWNED = [
     ("scripts/lib/vm_notify_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_sound.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_settings.py", ["marlin-vm"]),
+    ("scripts/lib/vm_orca_settings.py", ["marlin-vm"]),
+    ("scripts/lib/vm_orca_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
@@ -1267,6 +1281,9 @@ NO_LANE = [
     # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
     # check job runs its tests (#2112).
     "scripts/tuna-ci-rerun",
+    # The read-only push battery report (push-battery-report.yml): the check
+    # job runs its tests (#3672).
+    "scripts/tuna-push-battery-report",
     # The gtk-office-suite qualification lane reporter: only the check job
     # runs its unit tests, and no ci.yml lane runs it yet (#1757).
     "scripts/tuna-office-suite-lane",
