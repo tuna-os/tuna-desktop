@@ -29,12 +29,54 @@
             libglvnd wayland libxkbcommon libx11 libxcb libxcursor libxi
             libxrandr libxfixes libxext libxrender pam librsvg cairo glib
             libwacom libglycin
+            # Runa: Vulkan, which draws it, and its fonts.
+            vulkan-loader fontconfig freetype
           ];
           nativeBuildInputs = with pkgs; [
             pkg-config rustPlatform.bindgenHook wrapGAppsHook4 glib
           ];
+          # Rune and rune-adwaita, which runa/setup would fetch, at the revisions
+          # runa/Cargo.toml names. A full revision needs no hash here.
+          runaPins = (builtins.fromTOML (builtins.readFile ./runa/Cargo.toml)).dependencies;
+          fetchPin = pin: builtins.fetchGit { url = pin.git; inherit (pin) rev; shallow = true; };
+          # The shell's font, beside the host's.
+          fonts = pkgs.writeText "tuna-fonts.conf" ''
+            <?xml version="1.0"?>
+            <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+            <fontconfig>
+              <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+              <dir>${pkgs.adwaita-fonts}/share/fonts</dir>
+            </fontconfig>
+          '';
         in
         rec {
+          # The shell (ADR 0027) and its settings app: a workspace of its own, so
+          # a build of its own. tuna-desktop below installs and wraps both.
+          runa = pkgs.rustPlatform.buildRustPackage {
+            pname = "runa-tuna";
+            version = semver;
+            src = self;
+            cargoRoot = "runa";
+            buildAndTestSubdir = "runa";
+            cargoLock.lockFile = ./runa/Cargo.lock;
+            postPatch = ''
+              patchShebangs runa/setup
+              runa/setup ${fetchPin runaPins.rune} ${fetchPin runaPins.adw}
+            '';
+            nativeBuildInputs = with pkgs; [ pkg-config rustPlatform.bindgenHook git ];
+            buildInputs = with pkgs; [ glib libgweather pipewire libxkbcommon ];
+            # Its tests run in runa.yml.
+            doCheck = false;
+            TUNA_VERSION = "v${semver}";
+            meta = {
+              description = "Tuna Desktop's shell and settings app, drawn with Rune";
+              homepage = "https://github.com/tuna-os/tuna-desktop";
+              license = pkgs.lib.licenses.gpl3Plus;
+              mainProgram = "runa-tuna";
+              platforms = systems;
+            };
+          };
+
           tuna-desktop = pkgs.rustPlatform.buildRustPackage {
             pname = "tuna-desktop";
             version = semver;
@@ -73,6 +115,14 @@
               install -Dm0644 -t $out/share/glib-2.0/schemas \
                 share/glib-2.0/schemas/org.tuna.shell.gschema.xml
               glib-compile-schemas $out/share/glib-2.0/schemas
+              # Copies, not links: the compositor starts the shell beside its own
+              # program, and Runa falls back to the GTK shell beside its own.
+              install -Dm0755 -t $out/bin ${runa}/bin/runa-tuna ${runa}/bin/tuna-settings
+            '';
+            # Runa opens tuna-settings by name, and no profile has it in a
+            # session that `nix run` starts.
+            preFixup = ''
+              gappsWrapperArgs+=(--suffix PATH : "$out/bin")
             '';
             # After fixup, which drops run paths no linked library needs.
             postFixup = ''
@@ -107,8 +157,13 @@
               export LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri
               export GBM_BACKENDS_PATH=${pkgs.mesa}/lib/gbm
             fi
-            exec ${tuna-desktop}/bin/tuna-compositor \
-              --shell-bin ${tuna-desktop}/bin/tuna-shell-gtk "$@"
+            # The same for Vulkan, which draws Runa. With Mesa's software driver,
+            # for a graphics card without one.
+            if [ ! -e /run/opengl-driver ] && [ -z "''${VK_DRIVER_FILES:-}''${VK_ICD_FILENAMES:-}" ]; then
+              export VK_DRIVER_FILES=${pkgs.mesa}/share/vulkan/icd.d
+            fi
+            export FONTCONFIG_FILE="''${FONTCONFIG_FILE:-${fonts}}"
+            exec ${tuna-desktop}/bin/tuna-compositor "$@"
           '';
         });
 

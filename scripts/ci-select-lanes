@@ -1186,6 +1186,7 @@ OWNED = [
     ("scripts/tuna-aur-recipe", ["aur-package"]),
     # The Nix flake (#1365): only its own lane evaluates and builds it.
     ("flake.*", ["nix-package"]),
+    ("runa/nix", ["nix-package"]),
     # The Fedora COPR spec and the source RPM COPR rebuilds (#1365): only
     # their own lane builds the RPM.
     ("packaging/copr/*", ["fedora-package"]),

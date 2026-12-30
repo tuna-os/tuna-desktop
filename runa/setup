@@ -3,7 +3,14 @@
 # revisions Cargo.toml names. Rune gets the patches in rune-adwaita/patches, in the order of their
 # names: a panel can open popup menus, and assistive technology hears which surface is in use.
 # Then it gets the patches in patches/: a copy that does not go to the Wayland data device says why.
+#
+# Usage: runa/setup [RUNE RUNE_ADWAITA]
+#
+# With two folders it fetches nothing and copies them instead: a build without a network, such as
+# flake.nix's, brings both at the revisions above.
 set -euo pipefail
+[ $# = 0 ] || [ $# = 2 ] || { echo "Usage: runa/setup [RUNE RUNE_ADWAITA]" >&2; exit 2; }
+[ $# = 0 ] || { rune_from=$(realpath "$1"); adw_from=$(realpath "$2"); }
 cd "$(dirname "$0")"
 
 pin() { sed -n "s|^$1 = .*rev = \"\([0-9a-f]\{40\}\)\".*|\1|p" Cargo.toml; }
@@ -20,7 +27,17 @@ checkout() { # checkout DIR URL REV
 }
 
 mkdir -p .deps
-checkout .deps/rune-adwaita https://github.com/hanthor/rune-adwaita "$adw_rev"
+if [ $# = 2 ]; then
+    # Not over a checkout, or an earlier copy: that could hold someone's changes.
+    for dir in .deps/rune .deps/rune-adwaita; do
+        [ ! -e "$dir" ] || { echo "setup: runa/$dir is there already" >&2; exit 1; }
+    done
+    cp -r "$rune_from" .deps/rune
+    cp -r "$adw_from" .deps/rune-adwaita
+    chmod -R u+w .deps
+else
+    checkout .deps/rune-adwaita https://github.com/hanthor/rune-adwaita "$adw_rev"
+fi
 grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml || {
     echo "setup: rune-adwaita $adw_rev pins another Rune than $rune_rev" >&2
     exit 1
@@ -28,6 +45,13 @@ grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml ||
 
 # rune-adwaita's, then the ones kept here.
 patches=("$PWD"/.deps/rune-adwaita/patches/rune-*.patch "$PWD"/patches/rune-*.patch)
+if [ $# = 2 ]; then
+    # Without this, Git would take the folder for a part of the repository around it and skip the files.
+    export GIT_CEILING_DIRECTORIES="$PWD/.deps"
+    for patch in "${patches[@]}"; do git -C .deps/rune apply "$patch"; done
+    echo "Rune ${rune_rev:0:12} with its patches is in runa/.deps/rune, from $rune_from"
+    exit
+fi
 want="$rune_rev $(cat "${patches[@]}" | sha256sum | cut -d' ' -f1)"
 # What is there, down to each changed or added file: Cargo.lock says nothing of a path.
 have() {

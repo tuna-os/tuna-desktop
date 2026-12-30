@@ -289,7 +289,7 @@ class Selection(unittest.TestCase):
         # and never evaluated; only nix-package builds it. No rotation: the
         # lane is a release build from scratch.
         for run in range(len(m.ROTATION)):
-            self.assertEqual(pr("flake.nix", "flake.lock", run=run), ["nix-package"])
+            self.assertEqual(pr("flake.nix", "flake.lock", "runa/nix", run=run), ["nix-package"])
         self.assertNotIn("nix-package", m.ROTATION)
 
     def test_the_copr_spec_runs_the_fedora_package_lane(self):
@@ -2147,6 +2147,8 @@ class WorkflowSync(unittest.TestCase):
         self.assertEqual(steps[proof]["env"]["TUNA_PROOF_BIN_DIR"], "${{ github.workspace }}/nix-proof-bin")
         self.assertEqual(steps[proof]["env"]["TUNA_REQUIRE_PAM_WRAPPER"], "1")
         self.assertFalse(any("cargo build" in run for run in runs))
+        # That proof names the GTK shell; the launcher's own choice is Runa.
+        self.assertTrue(any("runa/nix nix-proof-bin/tuna-compositor" in run for run in runs[build:]))
         # The Nix release is checked against a digest before it runs as root.
         install = next(run for run in runs if "releases.nixos.org" in run)
         self.assertLess(install.index("sha256sum -c"), install.index("--daemon"))
