@@ -23,6 +23,7 @@ failed run.
   - <a id="merge-queue"></a>[Merge queue](testing/ci-lanes.md#merge-queue)
   - <a id="workflows-ci-calls-on-a-pull-request"></a>[Workflows `ci` calls on a pull request](testing/ci-lanes.md#workflows-ci-calls-on-a-pull-request)
   - <a id="where-coverage-and-visual-capture-run"></a>[Where coverage and visual-capture run](testing/ci-lanes.md#where-coverage-and-visual-capture-run)
+  - <a id="runas-unit-tests-in-the-merge-group"></a>[Runa's unit tests in the merge group](testing/ci-lanes.md#runas-unit-tests-in-the-merge-group)
 - <a id="before-opening-a-pr"></a>[Before opening a PR](testing/ci-lanes.md#before-opening-a-pr)
 - <a id="local-iteration-with-just"></a>[Local iteration with `just`](testing/ci-lanes.md#local-iteration-with-just)
 - <a id="dependency-caches"></a>[Dependency caches](testing/ci-lanes.md#dependency-caches)
