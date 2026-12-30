@@ -13447,8 +13447,9 @@ impl Scene {
 
     /// Find the surfaces among `elements` with a committed
     /// ext-background-effect blur region (none: no work at all), in
-    /// frame pixels at the pass `scale`, clipped to the surface.
-    fn with_blur(mut self, state: &State, scale: f64) -> Self {
+    /// frame pixels at the pass `scale`, clipped to the surface. In the
+    /// `overview` only the bar may keep its static blur.
+    fn with_blur(mut self, state: &State, scale: f64, overview: bool) -> Self {
         use smithay::backend::renderer::element::Element;
         let blurred = state.protocols.background_effects.blurred();
         if blurred.is_empty() {
@@ -13470,7 +13471,7 @@ impl Scene {
             // Logical surface pixels to frame pixels, rescaling included.
             let look = surface
                 .style
-                .filter(|_| surface.still)
+                .filter(|_| surface.takes_still(overview))
                 .and_then(|style| style.still_look(scale));
             let behind = blur_behind(surface, under, element, scale, look);
             let Some(mark) = behind.mark() else {
@@ -13524,9 +13525,10 @@ impl Scene {
 
     /// Blur my Shell's static blur: give each surface that asks for it the
     /// wallpaper's blurred copy, once `backdrop` has put the picture on
-    /// this output. A surface whose copy is not there stays blurred live,
-    /// as all are where the desktop's wallpaper does not show (`!paper`):
-    /// the overview has a backdrop of its own.
+    /// this output. A surface whose copy is not there stays blurred live.
+    /// Where the desktop's wallpaper does not show (`!paper`) no copy is
+    /// dropped: the bar draws the one it had until the shell takes its
+    /// blur away ([`crate::background_effect::Blurred::takes_still`]).
     fn use_stills(
         &mut self,
         wallpaper: &mut Wallpaper,
@@ -13540,10 +13542,9 @@ impl Scene {
             scale,
             paper,
         } = output;
-        if !paper {
-            return;
+        if paper {
+            wallpaper.keep_stills(name, (size.w, size.h), &effects.still_looks(scale));
         }
-        wallpaper.keep_stills(name, (size.w, size.h), &effects.still_looks(scale));
         let whole = Rectangle::from_size(size);
         for (blur, marker) in self.blur.iter_mut().zip(&mut self.blur_markers) {
             // The other outputs' layers are in the scene too.
@@ -15252,7 +15253,7 @@ fn scene_elements(
             })
             .unwrap_or_default(),
         )
-        .with_blur(state, view.scale);
+        .with_blur(state, view.scale, false);
     }
     if overview.is_some() {
         // Overview (#54): windows are drawn as rescaled previews in
@@ -15284,7 +15285,7 @@ fn scene_elements(
         let mut scene = Scene::flat(crate::layer::front_to_back(elements));
         // For the previews, drawn beneath this scene.
         scene.dim_program = dim_program(renderer, manager);
-        return scene.with_blur(state, view.scale);
+        return scene.with_blur(state, view.scale, true);
     }
     let mut elements: Vec<PreviewElement> = Vec::new();
     let mut owners: Vec<Option<u64>> = Vec::new();
@@ -15765,7 +15766,7 @@ fn scene_elements(
         blur_markers: Vec::new(),
         stills: Vec::new(),
     }
-    .with_blur(state, view.scale)
+    .with_blur(state, view.scale, false)
 }
 
 /// The corner clip of window `id`'s square-cornered client, when it is on
