@@ -60,7 +60,7 @@ scripts/tuna-agent screenshot
 ```sh
 cd runa && cargo test                  # state and views, without a display
 runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --check
-runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
+runa/accessible target/debug runa/target/debug/runa-tuna  # by accessible ID and keyboard
 runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50; CI runs it
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/controls target/debug runa/target/debug/runa-tuna    # quick settings, with stand-ins for their services

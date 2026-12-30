@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -363,7 +363,7 @@ impl Extras {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let sources = updates::chosen(&names, Path::new("/run/ostree-booted"));
+        let sources = updates::chosen(&names, &updates::ImagePaths::system());
         // Asking costs data.
         let metered = gio::NetworkMonitor::default().is_network_metered();
         let extras = Rc::downgrade(self);
