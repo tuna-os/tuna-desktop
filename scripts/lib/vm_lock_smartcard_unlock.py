@@ -15,6 +15,7 @@ import time
 
 from vm_lock_smartcard import (
     CAUGHT,
+    GTK_SHELL,
     INSERT_CARD,
     KEY_PAUSE,
     LOCK_TIMEOUT,
@@ -287,10 +288,13 @@ def judge(report):
     return True, summary
 
 
-def run(qmp, agent, evidence, record, serial_mark, records_since, password_unlock, card):
-    """Drive and record V-LOCK-SMARTCARD-UNLOCK, then restore guest state."""
+def run(qmp, agent, evidence, record, serial_mark, records_since, password_unlock, card, *,
+        gate=GATE, shell=GTK_SHELL, choose=None):
+    """Drive and record `gate` on the shell whose trace lines start with `shell`,
+    then restore guest state. `choose` picks Smartcard in Login Options; without
+    it, the GTK shell's Tab path does."""
     start = time.monotonic()
-    report = {"gate": GATE, "start": None, "steps": [], "inputs": [], "trace": [], "stop": None}
+    report = {"gate": gate, "start": None, "steps": [], "inputs": [], "trace": [], "stop": None}
     marks = []
 
     def observe(step):
@@ -300,7 +304,7 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, password_unloc
         return value
 
     def trace_now():
-        return conversation(records_since(marks[0])) if marks else []
+        return conversation(records_since(marks[0]), shell) if marks else []
 
     def until(step, ready, timeout):
         deadline = time.monotonic() + timeout
@@ -330,16 +334,19 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, password_unloc
         if not until("asked", lambda v: v["locked"] is not True or bool(_event_rows(trace_now(), "password", "query")),
                      QUESTION_TIMEOUT):
             raise RuntimeError("the lock never asked for the password")
-        for keys in (("shift", "tab"), ("shift", "tab"), ("spc",), ("tab",), ("tab",), ("tab",), ("tab",), ("spc",)):
-            time.sleep(KEY_PAUSE)
-            qmp.keys(*keys)
+        if choose:
+            choose()
+        else:
+            for keys in (("shift", "tab"), ("shift", "tab"), ("spc",), ("tab",), ("tab",), ("tab",), ("tab",), ("spc",)):
+                time.sleep(KEY_PAUSE)
+                qmp.keys(*keys)
 
         if not until(
             "choose",
             lambda v: any(row.get("kind") == "select" and row.get("service") == "smartcard" for row in trace_now()),
             SELECT_TIMEOUT,
         ):
-            raise RuntimeError("the keyboard did not select Smartcard in Login Options")
+            raise RuntimeError("Smartcard was not selected in Login Options")
 
         if not until(
             "first_prompt",
@@ -401,5 +408,5 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, password_unloc
         pathlib.Path(evidence, "lock-smartcard-unlock.json").write_text(json.dumps(report, indent=2))
 
     ok, detail = judge(report)
-    record(GATE, ok, detail)
+    record(gate, ok, detail)
     return ok, detail

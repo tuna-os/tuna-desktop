@@ -140,12 +140,12 @@ can read these queues, and `runa/cloud` stops the shell during the second, click
 `runa/cloud` needs a bus that reports `ProcessFD` for this, so it runs in the job with Orca too.
 There is only a stand-in for the service.
 
-## The Accounts portal's question
+## The portals' permission question
 
-Runa serves the standard `org.freedesktop.impl.portal.Access` under two names: its own,
-`org.tuna.Shell.Access`, where the Accounts portal calls, and the Tuna backend's,
-`org.freedesktop.impl.portal.desktop.tuna` ([ADR 0034](../../adr/0034-shell-access-backend.md), step
-1). No portal configuration changes: `Access` stays routed to the GTK backend.
+Runa serves the standard `org.freedesktop.impl.portal.Access` under the Tuna backend's name,
+`org.freedesktop.impl.portal.desktop.tuna`, where `tuna-portals.conf` routes `Access` and where the
+Accounts portal asks ([ADR 0034](../../adr/0034-shell-access-backend.md)). So the camera, location,
+screenshot, wallpaper and background questions show in the shell, in Dark Style when it is on.
 
 `runa/src/portal_lockdown.rs` takes the Tuna name, on the connection that the compositor names as the
 shell's, and serves `org.freedesktop.impl.portal.Lockdown` there too: the camera, microphone and
@@ -173,6 +173,9 @@ settings refuse, is an error. It waits for the name while another has it.
 
 The title, text, labels, choices and icon are the portal's, so another question needs no change here.
 The Accounts portal passes "Allow" and "Deny" as its labels and no choices. Under the text is the app's icon, name and id.
+
+A background question that ends without Allow (Deny, Escape, a lock, a full queue or the deadline)
+can turn off an app's existing autostart: the frontend does that for every answer but Allow.
 
 ## Finishing a Matrix account's set up
 

@@ -1868,6 +1868,28 @@ jobs:
           cargo build --locked -p tuna-portal-accounts
           /usr/bin/python3 scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
             --artifacts "$RUNNER_TEMP/accounts-portal"
+      # The GTK shell passes the portals' permission questions on to the GTK
+      # backend (ADR 0034), asked through the real frontend with the shipped
+      # tuna.portal and tuna-portals.conf; the backend is a stand-in. It adds
+      # its assertions to the Accounts portal's.
+      - name: Portal permission questions routed to the Tuna backend
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+          TUNA_REQUIRE_PORTAL: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/accounts-portal"
+          verdict=fail
+          if cargo test --locked -p tuna-shell-host --test access_portal \
+            > "$RUNNER_TEMP/accounts-portal/access.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/accounts-portal/access.log"; then
+            verdict=pass
+          fi
+          cat "$RUNNER_TEMP/accounts-portal/access.log"
+          printf '%s\n' "G-ACCESS-GTK-ROUTED $verdict Under the GTK shell the camera question, asked through the real frontend with the shipped routing, reaches the GTK backend through the Tuna backend; Allow and Deny are saved and Escape saves nothing" >> "$RUNNER_TEMP/accounts-portal/assertions.txt"
+          printf '%s\n' "G-ACCESS-GTK-CALLERS $verdict The GTK shell passes on only the portals' questions and Close, only answers 0 and 1, and turns every other ending into an error" >> "$RUNNER_TEMP/accounts-portal/assertions.txt"
+          [ "$verdict" = pass ]
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -5585,10 +5607,12 @@ jobs:
           printf '%s\n' sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Install host smartcard NSS tools and libcacard
-        if: matrix.profile == 'smartcard-unlock'
+        if: matrix.profile == 'smartcard-unlock' || matrix.profile == 'smartcard-runa'
         run: scripts/ci-apt-get install -y --no-install-recommends libnss3-tools libcacard0 openssl
       - name: Build the smart-card unlock VM fixture on pinned marlin:tuna-testing
-        if: matrix.profile == 'smartcard-unlock'
+        if: matrix.profile == 'smartcard-unlock' || matrix.profile == 'smartcard-runa'
+        env:
+          MATRIX_PROFILE: ${{ matrix.profile }}
         run: |
           shopt -s nullglob
           packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
@@ -5598,9 +5622,14 @@ jobs:
             --build-arg TUNA_PKG=tuna.pkg.tar.zst \
             --build-arg "TUNA_PKG_SHA256=$(sha256sum tuna.pkg.tar.zst | cut -d' ' -f1)" \
             -t localhost/marlin-tuna-vm:ci .
-          sudo podman build -f packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor \
-            -t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci .
-          sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci
+          if [[ "$MATRIX_PROFILE" == smartcard-unlock ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor \
+              -t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci .
+            sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci
+          else
+            sudo podman build -f runa/vm/Containerfile.smartcard -t localhost/runa-smartcard-vm:ci .
+            sudo podman tag localhost/runa-smartcard-vm:ci localhost/marlin-tuna-vm:ci
+          fi
           printf '%s\n' sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
@@ -5853,6 +5882,9 @@ jobs:
       - name: Use Runa on the installed image
         if: matrix.profile == 'runa'
         run: /usr/bin/python3 runa/vm/drive /mnt/vm/disk.raw vm-lane-artifacts
+      - name: Unlock Runa with an emulated smart card and real sssd
+        if: matrix.profile == 'smartcard-runa'
+        run: /usr/bin/python3 runa/vm/drive --smartcard /mnt/vm/disk.raw vm-lane-artifacts
       - name: Observe the actual paired native switcher member
         if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         env:
@@ -6481,6 +6513,10 @@ jobs:
           path: ledger-in/marlin-vm-runa
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: marlin-vm-smartcard-runa
+          path: ledger-in/marlin-vm-smartcard-runa
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: native-explicit-sync
           path: ledger-in/native-explicit-sync
       - uses: actions/download-artifact@v8.0.2
@@ -6646,6 +6682,7 @@ jobs:
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
             --assertions ledger-in/marlin-vm-smartcard/assertions.txt \
             --assertions ledger-in/marlin-vm-runa/assertions.txt \
+            --assertions ledger-in/marlin-vm-smartcard-runa/assertions.txt \
             --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \

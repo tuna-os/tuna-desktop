@@ -8042,6 +8042,8 @@ dependencies = [
 name = "tuna-shell-host"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "async-io",
  "freedesktop-desktop-entry",
  "futures-lite",
  "gio",

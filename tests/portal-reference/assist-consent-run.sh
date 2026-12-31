@@ -13,6 +13,10 @@ if [ "$(id -u)" -eq 0 ]; then
     ip link set lan0 up
     ip link set lan1 up
     ip route add default dev lan0
+    # The routing sends Access to the GTK shell's Tuna backend, which passes it on to the GTK
+    # backend (ADR 0034), so the dialogs answered below are still GTK's.
+    install -Dm0644 /repo/share/xdg-desktop-portal/portals/tuna.portal \
+        /usr/share/xdg-desktop-portal/portals/tuna.portal
     chown -R --no-dereference tuna-proof:tuna-proof /out
     status=0
     env -u TUNA_ASSIST_BUS -u DBUS_SESSION_BUS_ADDRESS runuser -u tuna-proof -- "$0" || status=$?

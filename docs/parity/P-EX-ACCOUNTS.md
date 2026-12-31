@@ -15,6 +15,8 @@
 - proof:G-ACCOUNTS-APP-KEY
 - proof:G-ACCOUNTS-NO-TOKEN
 - proof:G-ACCOUNTS-SHELL-SPOOF
+- proof:G-ACCESS-GTK-ROUTED
+- proof:G-ACCESS-GTK-CALLERS
 - proof:G-ACCOUNTS-FLATPAK-CONSENT
 - proof:G-ACCOUNTS-FLATPAK-DENY
 - proof:G-ACCOUNTS-FLATPAK-REVOKE
@@ -36,9 +38,11 @@ Its test app runs under bubblewrap with a `/.flatpak-info`, not as an installed 
 Stand-ins replace the consent dialog, `org.tunaos.Identity1` and the browser launcher (`OpenURI`), so no real dialog or browser is exercised there.
 `scripts/tuna-accounts-flatpak-proof` runs the built portal in a nested session with an installed Flatpak whose only permission is `--talk-name=org.tunaos.portal.Accounts`.
 It answers the real xdg-desktop-portal-gtk dialog with the pointer, and Chromium opens the app's authorization request on a sign-in page the proof serves; only `org.tunaos.Identity1` is a stand-in.
-Under Runa the question is asked in the shell's own dialog: `org.freedesktop.impl.portal.Access` under `org.tuna.Shell.Access`, so no portal routing changes.
+Under Runa the question is asked in the shell's own dialog: `org.freedesktop.impl.portal.Access` under `org.freedesktop.impl.portal.desktop.tuna`, the name `tuna-portals.conf` also routes `Access` to (ADR 0034).
+Under the GTK shell that name passes the question on to the GTK backend; `G-ACCESS-GTK-*` (`crates/shell-host/tests/access_portal.rs`, in `desktop-proofs`) asks through the real frontend with the shipped routing and a stand-in GTK backend.
+`runa/consent` asks the camera and screenshot questions through the real frontend too: Allow, Deny, Escape, the app's Close, the 20 s deadline, a lock, and Dark and light Style. It runs in `runa-gpu.yml`, in the merge queue, not on the pull request.
 The portal asks it only when the compositor names that connection as its shell's and both run installed, root-owned programs (`crates/portal-accounts/src/shell.rs`); else the GTK backend is asked, as before.
-The shell takes questions only from the owners of `org.tunaos.portal.Accounts` and `org.freedesktop.portal.Desktop` (the portal frontend, also under `org.freedesktop.impl.portal.desktop.tuna`, ADR 0034), never while locked, and Enter denies.
+The shell takes questions only from the owners of `org.tunaos.portal.Accounts` and `org.freedesktop.portal.Desktop` (the portal frontend), never while locked, and Enter denies.
 The dialog shows the caller's button labels and choices, and returns the chosen values with Allow and Deny.
 It shows the themed icon the caller names, symbolic, and loads no path; `runa/consent` asks with `icon` and `modal` and finds the icon on the card.
 Escape, a `Request.Close`, 20 s without an answer and every other ending without a press of Allow or Deny are D-Bus errors, so nothing is remembered.
