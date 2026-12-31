@@ -1293,14 +1293,22 @@ def _scanner(d):
 
 
 def run(desktop):
-    """Execute all five complete native consumers; any unmet obligation fails full28."""
+    """Execute this leg's complete native consumers; any unmet obligation fails full28.
+
+    Two legs run this domain (core_apps_legs.LEGS): each boot prepares its own
+    fixtures and drives only the applications it is assigned.
+    """
     d = desktop
     try:
         fixtures = d.guest("media", "prepare-inventory")
         fixtures["audio_control"] = d.guest("media", "prepare-audio")
         fixtures["video_control"] = d.guest("media", "prepare-video")
-        return [_decibels(d, fixtures), _music(d, fixtures), _showtime(d, fixtures),
-                _camera(d), _scanner(d)]
+        journeys = (("org.gnome.Decibels", lambda: _decibels(d, fixtures)),
+                    ("org.gnome.Music", lambda: _music(d, fixtures)),
+                    ("org.gnome.Showtime", lambda: _showtime(d, fixtures)),
+                    ("org.gnome.Snapshot", lambda: _camera(d)),
+                    ("org.gnome.SimpleScan", lambda: _scanner(d)))
+        return [journey() for app, journey in journeys if app in d.assigned]
     except Exception as error:
         d.retain("media-original-consumer-failure", {"error": str(error)})
         # Failure cleanup is explicitly not a native close or persistence proof.

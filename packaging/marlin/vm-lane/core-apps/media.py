@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import array
 import hashlib
+import http.client
+import http.server
+import io
 import json
 import math
 import mmap
@@ -15,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import time
 import urllib.parse
 import wave
@@ -23,6 +27,15 @@ import wave
 APPS = {"org.gnome.Decibels", "org.gnome.Music", "org.gnome.Showtime",
         "org.gnome.Snapshot", "org.gnome.SimpleScan"}
 SANE_DIR = Path("/home/tuna-test/tuna-core-apps/media-sane")
+# The emulated scanner. It is an eSCL (AirScan) network scanner on loopback, not
+# SANE's `test` backend: Simple Scan 50 leaves out every device whose SANE type
+# is "virtual device" (scanner.vala do_redetect), which is what `test` reports,
+# so it only ever showed "No Scanners Detected" (run 52872838793). sane-airscan
+# reports a network scanner as an ordinary one.
+SCANNER_NAME = "Tuna Test Scanner"
+SCANNER_PORT = 8095
+SCANNER_UNIT = "tuna-core-scanner"
+SCANNER_FILES = ("dll.conf", "airscan.conf", "scanner-mode")
 CAMERA = "/dev/video42"
 INDEX_BUS = "org.freedesktop.Tracker3.Miner.Files"
 SOURCES = {
@@ -32,6 +45,7 @@ SOURCES = {
     "snapshot": "https://github.com/GNOME/snapshot/blob/main/src/widgets/camera.rs",
     "scanner": "https://github.com/GNOME/simple-scan/blob/master/src/scanner.vala",
     "sane_pattern": "https://gitlab.com/sane-project/backends/-/blob/master/backend/test-picture.c",
+    "escl": "https://github.com/alexpevzner/sane-airscan",
 }
 
 
@@ -609,24 +623,134 @@ def _index_service(c, mode):
     return {"status": "restored", "owner": _owner(c, INDEX_BUS)}
 
 
+def _pattern_pixel(x, y):
+    """The `test` backend's "Color pattern", which the exports are checked against."""
+    if y % 5 == 0 or x % 5 == 0:
+        return (85, 85, 85)
+    band = (y % 30) // 5
+    value = (x // 5) & 255
+    if band & 1:
+        value = 255 - value
+    pixel = [0, 0, 0]
+    pixel[band // 2] = value
+    return tuple(pixel)
+
+
+_ESCL_NS = ('xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03" '
+            'xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm"')
+# A 100 mm square flatbed at 75 dpi. eSCL sizes are in 1/300 inch, so the whole
+# bed is 1180 units and 295 pixels.
+_ESCL_CAPABILITIES = (
+    f'<?xml version="1.0" encoding="UTF-8"?><scan:ScannerCapabilities {_ESCL_NS}>'
+    f'<pwg:Version>2.0</pwg:Version><pwg:MakeAndModel>{SCANNER_NAME}</pwg:MakeAndModel>'
+    '<scan:Platen><scan:PlatenInputCaps>'
+    '<scan:MinWidth>16</scan:MinWidth><scan:MaxWidth>1180</scan:MaxWidth>'
+    '<scan:MinHeight>16</scan:MinHeight><scan:MaxHeight>1180</scan:MaxHeight>'
+    '<scan:MaxScanRegions>1</scan:MaxScanRegions><scan:SettingProfiles><scan:SettingProfile>'
+    '<scan:ColorModes><scan:ColorMode>Grayscale8</scan:ColorMode>'
+    '<scan:ColorMode>RGB24</scan:ColorMode></scan:ColorModes>'
+    '<scan:DocumentFormats><pwg:DocumentFormat>image/png</pwg:DocumentFormat></scan:DocumentFormats>'
+    '<scan:SupportedResolutions><scan:DiscreteResolutions><scan:DiscreteResolution>'
+    '<scan:XResolution>75</scan:XResolution><scan:YResolution>75</scan:YResolution>'
+    '</scan:DiscreteResolution></scan:DiscreteResolutions></scan:SupportedResolutions>'
+    '</scan:SettingProfile></scan:SettingProfiles></scan:PlatenInputCaps></scan:Platen>'
+    '</scan:ScannerCapabilities>')
+_ESCL_STATUS = (f'<?xml version="1.0" encoding="UTF-8"?><scan:ScannerStatus {_ESCL_NS}>'
+                '<pwg:Version>2.0</pwg:Version><pwg:State>Idle</pwg:State></scan:ScannerStatus>')
+
+
+def scanner_server(port, mode_file):
+    """An eSCL scanner that scans the colour pattern, or fails on request."""
+    jobs = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def reply(self, status, body=b"", kind="text/xml", location=None):
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            if location:
+                self.send_header("Location", location)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/eSCL/ScannerCapabilities":
+                return self.reply(200, _ESCL_CAPABILITIES.encode())
+            if self.path == "/eSCL/ScannerStatus":
+                return self.reply(200, _ESCL_STATUS.encode())
+            parts = self.path.split("/")
+            # A platen job has one page: the next request after it finds none.
+            if parts[-1] != "NextDocument" or len(parts) < 3 or parts[-2] not in jobs:
+                return self.reply(404)
+            width, height, gray = jobs.pop(parts[-2])
+            if Path(mode_file).read_text().strip() == "io-error":
+                return self.reply(500)
+            from PIL import Image
+            page = Image.new("RGB", (width, height))
+            page.putdata([_pattern_pixel(x, y) for y in range(height) for x in range(width)])
+            output = io.BytesIO()
+            (page.convert("L") if gray else page).save(output, "PNG")
+            return self.reply(200, output.getvalue(), "image/png")
+
+        def do_POST(self):
+            request = self.rfile.read(int(self.headers["Content-Length"])).decode()
+
+            def setting(name):
+                found = re.search(rf"<(?:\w+:)?{name}>([^<]+)<", request)
+                _require(found is not None, "scan request has no " + name)
+                return found.group(1)
+
+            size = [int(setting(name)) * int(setting(axis + "Resolution")) // 300
+                    for name, axis in (("Width", "X"), ("Height", "Y"))]
+            _require(all(0 < side <= 295 for side in size), "scan request outside the bed")
+            job = str(time.monotonic_ns())
+            jobs[job] = (*size, setting("ColorMode") == "Grayscale8")
+            self.reply(201, location=f"http://{self.headers['Host']}/eSCL/ScanJobs/{job}")
+
+        def do_DELETE(self):
+            self.reply(200)
+
+    return http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
+def _start_scanner(c):
+    if c.user(["systemctl", "--user", "is-active", "--quiet", SCANNER_UNIT],
+              check=False).returncode:
+        c.user(["systemd-run", "--user", "--collect", "--quiet", "--unit=" + SCANNER_UNIT,
+                "/usr/bin/python", str(Path(__file__).resolve()), "scanner",
+                str(SCANNER_PORT), str(SANE_DIR / "scanner-mode")])
+    deadline = time.monotonic() + 10
+    while True:
+        connection = http.client.HTTPConnection("127.0.0.1", SCANNER_PORT, timeout=2)
+        try:
+            connection.request("GET", "/eSCL/ScannerStatus")
+            if connection.getresponse().status == 200:
+                return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise MediaUnavailable("emulated eSCL scanner did not start")
+        finally:
+            connection.close()
+        time.sleep(0.1)
+
+
 def _sane(c, mode):
     _require(_state(c)["sane_owned"], "SANE configuration is not owned by this run")
     _require(mode in ("ready", "missing", "io-error"), "invalid SANE condition")
     _require(not SANE_DIR.is_symlink() and SANE_DIR.is_dir(), "unsafe SANE fixture")
-    config = ('number_of_devices ' + ('0' if mode == 'missing' else '1') + '\n'
-              'mode Color\ndepth 8\nthree-pass false\nresolution_min 75.0\n'
-              'resolution_max 75.0\nresolution_quant 1.0\nresolution 75.0\n'
-              'test-picture "Color pattern"\ngeometry_min 0.0\ngeometry_max 100.0\n'
-              'geometry_quant 1.0\ntl_x 0.0\ntl_y 0.0\nbr_x 80.0\nbr_y 100.0\n'
-              'read-status-code "' + ('SANE_STATUS_IO_ERROR' if mode == 'io-error' else 'Default') + '"\n')
-    _owned(c, SANE_DIR / "dll.conf", "test\n")
-    _owned(c, SANE_DIR / "test.conf", config)
-    devices = c.user(["env", "SANE_CONFIG_DIR=" + str(SANE_DIR), "scanimage", "-L"], timeout=5)
+    config = "[devices]\n"
+    if mode != "missing":
+        config += f'"{SCANNER_NAME}" = http://127.0.0.1:{SCANNER_PORT}/eSCL, eSCL\n'
+    config += "[options]\ndiscovery = disable\n"
+    _owned(c, SANE_DIR / "dll.conf", "airscan\n")
+    _owned(c, SANE_DIR / "airscan.conf", config)
+    _owned(c, SANE_DIR / "scanner-mode", mode + "\n")
+    _start_scanner(c)
+    devices = c.user(["env", "SANE_CONFIG_DIR=" + str(SANE_DIR), "scanimage", "-L"], timeout=10)
     if mode == "missing":
-        _require("test:0" not in devices.stdout, "SANE device loss control ineffective")
-    else:
-        if "test:0" not in devices.stdout or "Noname" not in devices.stdout:
-            raise MediaUnavailable("real packaged SANE test backend unavailable: " + devices.stdout)
+        _require("airscan:" not in devices.stdout, "SANE device loss control ineffective")
+    elif SCANNER_NAME not in devices.stdout:
+        raise MediaUnavailable("emulated eSCL scanner unavailable: " + devices.stdout)
     return {"status": "control-configured", "condition": mode, "devices": devices.stdout,
             "config": config, "emulated": True, "physical_scanner_qualified": False}
 
@@ -641,16 +765,7 @@ def sane_pattern(image, tolerance=0, expected_size=None):
     total = 0
     for y in range(image.height):
         for x in range(image.width):
-            if y % 5 == 0 or x % 5 == 0:
-                expected = (85, 85, 85)
-            else:
-                band = (y % 30) // 5
-                value = (x // 5) & 255
-                if band & 1:
-                    value = 255 - value
-                pixel = [0, 0, 0]
-                pixel[band // 2] = value
-                expected = tuple(pixel)
+            expected = _pattern_pixel(x, y)
             for actual, wanted in zip(image.getpixel((x, y)), expected):
                 error = abs(actual - wanted)
                 errors[error] += 1
@@ -675,8 +790,8 @@ def _scan_export(c, args):
     _require(re.fullmatch(r"scan-[a-z0-9-]+\.(png|pdf)", relative), "invalid scan export path")
     path = _path(c, relative)
     _require(path.is_file() and path.stat().st_uid == c.owner.pw_uid, "scan export missing/wrong owner")
-    # Simple Scan's Automatic page choice sets both scan-area coordinates to
-    # the backend's configured 100mm maximum; test.c truncates 100*75/25.4.
+    # Simple Scan's Automatic page choice asks for the whole bed, which the
+    # emulated scanner declares as 1180/300 inch: 295 pixels at 75 dpi.
     expected_size = (295, 295)
     if path.suffix == ".png":
         with Image.open(path) as image:
@@ -851,13 +966,14 @@ def _scanner_backend(c, args):
     _require(environment.get(b"SANE_CONFIG_DIR") == str(SANE_DIR).encode(),
              "normal scanner desktop process did not inherit the supported SANE fixture directory")
     paths = sorted({line.split()[-1] for line in proc.joinpath("maps").read_text().splitlines()
-                    if "/sane/libsane-test.so" in line})
-    _require(len(paths) == 1, "native scanner did not load the genuine SANE test backend")
+                    if "/sane/libsane-airscan.so" in line})
+    _require(len(paths) == 1, "native scanner did not load the packaged eSCL backend")
     package = c.command(["pacman", "-Qqo", paths[0]]).stdout.strip()
-    _require(package == "sane", "test backend is not the normal packaged SANE driver")
+    _require(package == "sane-airscan", "eSCL backend is not the normal packaged SANE driver")
     return {"native_pid": args["pid"], "driver": paths[0], "package": package,
             "sane_config_dir": str(SANE_DIR), "service_applicability":
-                "Simple Scan calls libsane-test in-process; no SANE daemon or physical scanner is claimed.",
+                "Simple Scan calls libsane-airscan in-process, which talks to an emulated eSCL "
+                "scanner on loopback; no physical scanner is claimed.",
             "emulated": True, "physical_scanner_qualified": False}
 
 
@@ -1016,7 +1132,8 @@ def _cleanup_permission(c):
 
 def _cleanup_sane(c):
     state = _state(c)
-    for name in ("dll.conf", "test.conf"):
+    c.user(["systemctl", "--user", "stop", SCANNER_UNIT], check=False)
+    for name in SCANNER_FILES:
         _user_file(c, "remove", SANE_DIR / name)
     state["sane_owned"] = False
     _save(c, state)
@@ -1319,3 +1436,8 @@ def dispatch(operation, arguments, context):
     if operation == "cleanup":
         return _cleanup(c)
     raise ValueError("unknown media operation: " + operation)
+
+
+if __name__ == "__main__":
+    _require(len(sys.argv) == 4 and sys.argv[1] == "scanner", "usage: media.py scanner PORT MODE-FILE")
+    scanner_server(int(sys.argv[2]), sys.argv[3]).serve_forever()
