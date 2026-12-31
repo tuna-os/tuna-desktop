@@ -544,18 +544,10 @@ mod tests {
             })
             .collect()
     }
-    #[test]
-    #[ignore = "requires private graphical/session/accessibility buses"]
-    fn live_hidden_toplevels_take_no_visible_ones_place() {
+    /// The last part of `live_menu_and_focus_settings`: it needs the same
+    /// buses, and pins a panel for the rest of the process.
+    fn hidden_toplevels_take_no_visible_ones_place(drain: impl Fn(f64)) {
         const ROOT: &str = "/org/a11y/atspi/accessible/root";
-        gtk::init().unwrap();
-        let drain = |seconds: f64| {
-            let end = Instant::now() + Duration::from_secs_f64(seconds);
-            while Instant::now() < end {
-                while glib::MainContext::default().iteration(false) {}
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
         // A button whose focusable state changes realizes its AT context,
         // and through it the window's, hidden or not.
         let window = || {
@@ -782,8 +774,9 @@ mod tests {
         drain(3.3);
         assert!(!window.gets_focus_visible());
         window.destroy();
+        hidden_toplevels_take_no_visible_ones_place(drain);
         if let Ok(path) = std::env::var("TUNA_A11Y_RECEIPT") {
-            std::fs::write(path, "PASS actual GTK: ten menu rows; requested/feature visibility; Large Text reset/1.25; focus 1s/forever/default/mouse-clear\n").unwrap();
+            std::fs::write(path, "PASS actual GTK: ten menu rows; requested/feature visibility; Large Text reset/1.25; focus 1s/forever/default/mouse-clear; hidden toplevels\n").unwrap();
         }
     }
 }
