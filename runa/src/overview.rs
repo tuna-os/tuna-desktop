@@ -251,9 +251,15 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         Some(_) => color,
         None => color.alpha(0.5),
     };
+    // As high as GNOME 51's, not `shell::search_entry`'s 40. What is under it stays where it was.
+    let text = shell::body().line_height + 14.0;
+    let high = text.max(37.0);
     let entry = shell::search_entry(typed)
         .w(370.0)
+        .h(high)
+        .radius(high / 2.0)
         .mt(12.0)
+        .mb(text.max(40.0) - high)
         .hit()
         .child(symbolic("edit-find-symbolic", 16.0, color))
         .child(
