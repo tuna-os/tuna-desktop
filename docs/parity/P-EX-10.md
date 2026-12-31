@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition; the extension is off by default and inert until an endpoint is set. API v1 cannot colour the label, so the icon carries the state. Not yet: a nested proof lane. Owner: extension ports; tracked in [#1898](https://github.com/tuna-os/tuna-desktop/issues/1898)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - cargo:parses_the_captured_readings

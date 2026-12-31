@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, off by default so GNOME 51's scrolling is unchanged. The wheel eases over 100 ms (the magnifier's `setMagFactor`) rather than !4353's 200 ms. Not yet: a real touchpad. Owner: compositor and shell; tracked in [#1727](https://github.com/tuna-os/tuna-desktop/issues/1727)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-MAGSCROLL-OFF

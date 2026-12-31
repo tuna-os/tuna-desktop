@@ -6,6 +6,8 @@
 
 **Owner:** Intentional Tuna feature, off and unbound by default to reproduce GNOME 51.
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - cargo:corner_tiling_previews_and_configures_each_quarter

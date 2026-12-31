@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, off by default so GNOME 51's Quick Settings are unchanged. Not yet: a real light sensor. Owner: shell; tracked in [#1723](https://github.com/tuna-os/tuna-desktop/issues/1723)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-AUTOBRIGHT-OFF

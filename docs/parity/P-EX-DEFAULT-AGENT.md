@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, off by default so GNOME 51 is unchanged. Not yet: a nested or VM proof that presses the shortcut and drives a coredump through the notification action, and a Settings UI to choose the agent. Owner: shell; tracked in [#1912](https://github.com/tuna-os/tuna-desktop/issues/1912) and [#1913](https://github.com/tuna-os/tuna-desktop/issues/1913)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - cargo:the_registry_holds_the_shared_ids
