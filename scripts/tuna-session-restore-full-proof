@@ -8,7 +8,10 @@
 # patches/ (tests/session-restore-full/build.sh, about 5 minutes on 16
 # cores), cached in --cache while the patches and recipe are unchanged, and
 # runs tests/session-restore-full/run.py, which describes the gates it
-# writes to DIR/assertions.txt. PODMAN overrides the podman command.
+# writes to DIR/assertions.txt; then runs it again with the app as a
+# Flatpak (run.py --flatpak, in a privileged container for bubblewrap),
+# adding those gates to the same file, with its logs in DIR/flatpak.
+# PODMAN overrides the podman command.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 PROOF="$ROOT/tests/session-restore-full"
@@ -20,7 +23,7 @@ while [ $# -gt 0 ]; do
         --compositor) COMPOSITOR="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --cache) CACHE="$2"; shift 2 ;;
-        --help|-h) sed -n '2,12p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,14p' "$0"; exit 0 ;;
         *) echo "tuna-session-restore-full-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -37,7 +40,7 @@ read -ra podman <<<"${PODMAN:-podman}"
 IMAGE=localhost/tuna-session-restore-full
 PREFIX=/opt/tuna-session-restore
 "${podman[@]}" build -q -t "$IMAGE" "$PROOF" >/dev/null
-key="$(cat "$PROOF/build.sh" "$PROOF/Containerfile" "$ROOT"/patches/gtk-session-restore/*.patch \
+key="$(cat "$PROOF/build.sh" "$PROOF/session-probe.c" "$PROOF/Containerfile" "$ROOT"/patches/gtk-session-restore/*.patch \
     "$ROOT"/patches/xdg-desktop-portal-save-restore/*.patch | sha256sum | cut -d' ' -f1)"
 if [ "$(cat "$CACHE/build-key" 2>/dev/null || true)" != "$key" ]; then
     rm -rf "$CACHE/prefix" "$CACHE/build-key"
@@ -51,16 +54,30 @@ if [ "$(cat "$CACHE/build-key" 2>/dev/null || true)" != "$key" ]; then
     }
     printf '%s\n' "$key" >"$CACHE/build-key"
 fi
-"${podman[@]}" run --rm --pull=never --security-opt label=disable \
-    -v "$PROOF:/proof:ro" -v "$CACHE/prefix:$PREFIX:ro" -v "$ROOT/share:/share:ro" \
-    -v "$ROOT/packaging/marlin/tuna-portals.conf:/tuna-portals.conf:ro" \
-    -v "$COMPOSITOR:/candidate/tuna-compositor:ro" -v "$ARTIFACTS:/out" "$IMAGE" \
-    python3 /proof/run.py --out /out --compositor /candidate/tuna-compositor --prefix "$PREFIX" \
-    --share /share --portals-conf /tuna-portals.conf >"$ARTIFACTS/run.log" 2>&1 || {
-    cat "$ARTIFACTS/assertions.txt" >&2 || true
-    tail -n 60 "$ARTIFACTS/run.log" >&2
-    echo "tuna-session-restore-full-proof: failed; see $ARTIFACTS" >&2
-    exit 1
+# run_proof DIR [PODMAN-OPTION...] [-- RUN.PY-OPTION...]
+run_proof() {
+    local out="$1" options=()
+    shift
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do options+=("$1"); shift; done
+    [ $# -eq 0 ] || shift
+    mkdir -p "$out"
+    "${podman[@]}" run --rm --pull=never --security-opt label=disable ${options[@]+"${options[@]}"} \
+        -v "$PROOF:/proof:ro" -v "$CACHE/prefix:$PREFIX:ro" -v "$ROOT/share:/share:ro" \
+        -v "$ROOT/packaging/marlin/tuna-portals.conf:/tuna-portals.conf:ro" \
+        -v "$COMPOSITOR:/candidate/tuna-compositor:ro" -v "$out:/out" "$IMAGE" \
+        python3 /proof/run.py --out /out --compositor /candidate/tuna-compositor --prefix "$PREFIX" \
+        --share /share --portals-conf /tuna-portals.conf "$@" >"$out/run.log" 2>&1 || {
+        cat "$out/assertions.txt" >&2 || true
+        tail -n 60 "$out/run.log" >&2
+        echo "tuna-session-restore-full-proof: failed; see $out" >&2
+        return 1
+    }
 }
+failed=0
+run_proof "$ARTIFACTS" || failed=1
+rm -f "$ARTIFACTS/flatpak/assertions.txt"
+run_proof "$ARTIFACTS/flatpak" --privileged -- --flatpak || failed=1
+cat "$ARTIFACTS/flatpak/assertions.txt" >>"$ARTIFACTS/assertions.txt" || failed=1
+[ "$failed" = 0 ] || exit 1
 cat "$ARTIFACTS/assertions.txt"
 echo "full session restore proof passed: $ARTIFACTS"

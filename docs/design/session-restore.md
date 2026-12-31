@@ -76,7 +76,14 @@ with the patched GTK's demo app: four windows in two strip columns over
 two workspaces come back after logout and login with their text, and after
 a kill on the next launch.
 
-Not proven: a Flatpak app, real hardware and more than one output, the
+A sandboxed app is proven the same way (G-RESTORE-FLATPAK-*, #4015): the
+demo as a Flatpak that bundles the patched GTK registers through the
+portal, is relaunched with its windows and text, keeps its window session
+bound to its app ID, and a second Flatpak can open neither that session
+nor the state file. [How Flatpak apps get the GTK](#how-flatpak-apps-get-the-gtk)
+is settled below.
+
+Not proven: the GNOME runtime (the proof makes its own), real hardware and more than one output, the
 installed image, and any shipped GNOME app (none calls the save API).
 Tuna's own apps do not save state yet. An app keeps only what it
 implements `GtkRestorable` for; other GTK apps are relaunched with their
@@ -472,8 +479,31 @@ anyway.
 
 The owner has since asked for it without waiting: the interface is
 carried as patches ([Full session restore](#full-session-restore-2026-12-29)).
-A Flatpak app also needs a GTK with these patches in its runtime, which
-the GNOME runtime does not have.
+A Flatpak app also needs a GTK with these patches, which the GNOME runtime
+does not have ([below](#how-flatpak-apps-get-the-gtk)).
+
+### How Flatpak apps get the GTK
+
+A Flatpak uses the GTK of its runtime, so patching Ohio's GTK does nothing
+for it. The choice (2026-12-31, #4015): **wait for GTK 4.26 in the GNOME
+runtime.** Tuna publishes no runtime or extension, and submits nothing to
+GNOME or Flatpak.
+
+| Option | Which apps get it | Cost of security updates |
+|---|---|---|
+| Each app bundles the patched GTK (what the proof does) | only apps we build ourselves or whose packager takes our patches | the runtime's GTK fixes no longer reach the app: for every GTK security release, rebase the patches, then rebuild, test and publish **each** such app; a missed one stays vulnerable without any sign |
+| Tuna publishes a runtime extension with the patched GTK | only apps that declare the extension in their manifest, so each still has to change | one rebuild per GTK release for each runtime branch and architecture, but Tuna becomes the security supplier of another project's toolkit, with a repository and signing key to run, and users keep the old GTK until that rebuild lands |
+| **Wait for GTK 4.26 in the GNOME runtime** | every app that opts in and moves to that runtime | none for Tuna: fixes arrive with the runtime, as today |
+
+Reasons: the first two still need each app to change, so neither reaches
+the apps people already have, and no shipped app calls the save API yet.
+Both would put Tuna between those apps and GTK's security fixes to deliver
+a feature that is off by default. What waiting costs is that Flatpak apps
+do not get their contents back until GTK 4.26 (no date is promised) and
+they adopt it; until then `restore-windows` starts them again and places
+their windows. An app Tuna itself ships as a Flatpak and that must restore
+its contents sooner may bundle the GTK, and then owns those rebuilds.
+Look again if GTK 4.26 ships without the API.
 
 ### What GTK and apps get for free
 

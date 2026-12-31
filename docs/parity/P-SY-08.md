@@ -48,6 +48,10 @@
 - proof:G-RESTORE-PORTAL
 - proof:G-RESTORE-LOGOUT
 - proof:G-RESTORE-CRASH
+- proof:G-RESTORE-FLATPAK-PORTAL
+- proof:G-RESTORE-FLATPAK-LOGOUT
+- proof:G-RESTORE-FLATPAK-CRASH
+- proof:G-RESTORE-FLATPAK-ISOLATION
 - cargo:a_column_comes_back_with_its_windows_order_width_and_tabs
 - cargo:a_place_in_the_strip_survives_the_file_and_bad_ones_are_dropped
 - cargo:the_portal_registers_into_the_same_store_and_close2_tells_quits_from_crashes
@@ -85,4 +89,6 @@ and it belongs to hardware qualification (docs/design/session-restore.md and [#1
 a stock GTK 4.26 app is to be checked once GTK ships the API again;
 no GNOME 51 app can opt in,
 so the real-app proof uses the pinned GTK 4.23.2 build.
-Beyond GNOME 51 (docs/design/session-restore.md, full session restore): scroll mode puts a window back into its strip column, and the compositor serves the SaveRestore portal backend. G-RESTORE-* (`scripts/tuna-session-restore-full-proof`, session-restore-gtk job) builds GTK 4.24.1 and xdg-desktop-portal 1.22.1 with `patches/`, and restores a real app with its windows, columns and text after logout and login, and after a kill; no Flatpak app, installed image or multi-output hardware is covered.
+Beyond GNOME 51 (docs/design/session-restore.md, full session restore): scroll mode puts a window back into its strip column, and the compositor serves the SaveRestore portal backend. G-RESTORE-* (`scripts/tuna-session-restore-full-proof`, session-restore-gtk job) builds GTK 4.24.1 and xdg-desktop-portal 1.22.1 with `patches/`, and restores a real app with its windows, columns and text after logout and login, and after a kill.
+G-RESTORE-FLATPAK-* run the same journey with that app as a Flatpak that bundles the patched GTK, on a runtime with no patches: it registers through the portal from the sandbox, its stored window session is bound to `org.flatpak` and its app ID, and a second Flatpak given the session id and state file path gets a new, empty session and cannot read the file.
+The runtime is made from the proof container's own libraries, not the GNOME runtime; no installed image or multi-output hardware is covered.
