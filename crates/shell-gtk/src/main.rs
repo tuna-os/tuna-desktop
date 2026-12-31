@@ -99,6 +99,7 @@ pub(crate) fn test_dispatch_guard() -> TestDispatchGuard {
 #[cfg(test)]
 mod a11y_text_tests;
 mod accessibility;
+mod activities_button;
 mod anim_clock;
 #[path = "../../shell-common/src/app_favorites.rs"]
 mod app_favorites;
@@ -4065,10 +4066,7 @@ fn build(app: &adw::Application) {
     // Activities control (ACTIVITIES_WIDTH_PX); sending a toggle here
     // as well would cancel it out.
     // GNOME's ActivitiesButton: role toggle button, named Activities.
-    let activities = gtk::Button::builder()
-        .child(&pills)
-        .accessible_role(gtk::AccessibleRole::ToggleButton)
-        .build();
+    let activities = activities_button::new(&pills);
     activities.add_css_class("panel-button");
     activities.update_property(&[gtk::accessible::Property::Label("Activities")]);
     activities.update_state(&[gtk::accessible::State::Pressed(
