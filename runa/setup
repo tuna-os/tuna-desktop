@@ -5,9 +5,8 @@
 # optional ones it gets the one that keeps the bar moving while the overview opens (docs/spec/runa/gpu.md).
 # Then it gets the patches in patches/: a copy that does not go to the Wayland data device says why,
 # every surface can be told how to rasterise text,
-# and a surface can change its layer-shell namespace. rune-adwaita gets patches/adwaita-*.patch:
-# its apps draw in the user's font, the wallpaper grid fits its columns beside the sidebar, and the
-# top bar's fades ease in and out as GNOME's do.
+# and a surface can change its layer-shell namespace. rune-adwaita gets patches/adwaita-*.patch,
+# when there are any: changes it doesn't have yet.
 #
 # Usage: runa/setup [RUNE RUNE_ADWAITA]
 #
@@ -39,6 +38,7 @@ have() {
     git -C "$1" add -AN && git -C "$1" diff HEAD | sha256sum
 }
 
+shopt -s nullglob
 adw_patches=("$PWD"/patches/adwaita-*.patch)
 
 mkdir -p .deps
@@ -51,7 +51,7 @@ if [ $# = 2 ]; then
     cp -r "$adw_from" .deps/rune-adwaita
     chmod -R u+w .deps
 else
-    adw_want="$adw_rev $(cat "${adw_patches[@]}" | sha256sum | cut -d' ' -f1)"
+    adw_want="$adw_rev $(cat /dev/null "${adw_patches[@]}" | sha256sum | cut -d' ' -f1)"
     adw_stamp=$(cat .deps/rune-adwaita.stamp 2>/dev/null || true)
     adw_have=$(have .deps/rune-adwaita 2>/dev/null || true)
     if [ "$adw_stamp" != "$adw_want $adw_have" ]; then

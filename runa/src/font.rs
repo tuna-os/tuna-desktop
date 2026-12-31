@@ -220,7 +220,7 @@ mod tests {
         );
     }
 
-    /// Tuna Settings and other apps take the font through rune-adwaita (patches/adwaita-*.patch):
+    /// Tuna Settings and other apps take the font through rune-adwaita (adw::font_families):
     /// they have to draw in the families that the shell does.
     #[test]
     fn apps_look_for_the_families_that_the_shell_does() {
