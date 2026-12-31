@@ -163,4 +163,11 @@ PY
 "$TEST_BIN" accessibility::tests::live_menu_and_focus_settings --ignored --test-threads=1 --nocapture >"$ARTIFACTS/test.log" 2>&1 ||
     { cat "$ARTIFACTS/test.log" >&2; exit 1; }
 cat "$ARTIFACTS/test.log"
+# Its own process: GTK's toplevels and AT-SPI cache are the process's.
+"$TEST_BIN" accessibility::tests::live_hidden_toplevels_take_no_visible_ones_place --ignored --test-threads=1 --nocapture >"$ARTIFACTS/hidden-toplevels.log" 2>&1 ||
+    { cat "$ARTIFACTS/hidden-toplevels.log" >&2; exit 1; }
+cat "$ARTIFACTS/hidden-toplevels.log"
+# A filter that matches no test passes, too.
+grep -q '^test result: ok. 1 passed' "$ARTIFACTS/hidden-toplevels.log" ||
+    { echo "the hidden toplevels test did not run" >&2; exit 1; }
 cat "$TUNA_A11Y_RECEIPT"
