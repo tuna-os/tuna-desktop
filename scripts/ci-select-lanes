@@ -397,9 +397,10 @@ CODE_OWNED = [
     ("crates/shell-host/src/share_prompt/*", ["orca-speech", "drm-smoke"]),
     ("crates/compositor/src/shell_identity_dbus.rs", ["drm-smoke"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
-    # Window sessions: only session-restore-gtk drives them from a real GTK
-    # app (#1631).
-    ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk"]),
+    # Window sessions: session-restore-gtk drives them from a real GTK
+    # app (#1631), hotplug on two outputs
+    # (G-SESSION-RESTORE-OUTPUTS-*, #4017).
+    ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk", "hotplug"]),
     # App relaunch (#1634): its store, the session manager serving it and
     # the switch's schema run G-APP-RESTORE* there too.
     ("crates/compositor/src/app_restore.rs", ["session-restore-gtk"]),
@@ -445,6 +446,9 @@ CODE_OWNED = [
     # (marlin-vm's integration leg, #588). protocol-probe is also
     # D-TOPLEVEL-DRAG-MONITOR's on vkms (hotplug).
     ("crates/compositor/examples/protocol-probe.rs", ["marlin-vm", "hotplug"]),
+    # G-SESSION-RESTORE-OUTPUTS-*'s client on vkms; the nested
+    # tuna-session-restore-proof (gtk-shell) uses it too.
+    ("crates/compositor/examples/tuna-session-restore-client.rs", ["hotplug"]),
     ("crates/compositor/examples/shortcut-inhibit-client.rs", ["marlin-vm"]),
 ]
 
@@ -1182,6 +1186,7 @@ OWNED = [
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),
     ("scripts/tuna-hotplug-stress", ["hotplug"]),
+    ("scripts/tuna-session-restore-outputs-proof", ["hotplug"]),
     # Also the churn lane's (scripts/tuna-stress, nested stress workflow).
     ("scripts/lib/tuna_process_metrics.py", ["hotplug"]),
     ("scripts/lib/tuna_display_state_watch.py", ["hotplug"]),

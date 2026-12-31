@@ -11,8 +11,9 @@ only the window-placement half, and no stock GNOME 51 app uses it. The
 app-relaunch half is postponed to GNOME 52 or later. Tuna already ships
 the window-placement half (P-SY-08), proven with a real GTK app (a pinned
 GTK 4.23.2 build, nested, #1631) and across logout and reboot of the
-installed image (#1632). What is left is to prove it on multi-output
-hardware and with a stock GTK 4.26 app, harden it, and get ready for the
+installed image (#1632). Two outputs are proven on virtual
+ones (#4017). What is left is to prove it on real hardware with several
+monitors and with a stock GTK 4.26 app, harden it, and get ready for the
 relaunch half so Tuna can turn it on the day those apps ask for it.
 
 Labels used below: **shipped** (in a stable release), **merged** (on a
@@ -47,7 +48,7 @@ user runs), **proposed** (an open merge request, draft or discussion),
   reports `RestoreSupported` false. The ledger row
   [P-SY-08](../parity/P-SY-08.md) is **pass** for GNOME 51 parity. A
   pinned GTK 4.23.2 app (nested) and the installed logout and reboot path
-  are proven; multi-output hardware and a stock GTK 4.26 app are later,
+  are proven; real hardware with several monitors (#4017) and a stock GTK 4.26 app are later,
   unproven scope.
 - **Recommendation:** finish and prove the compositor half now (slices 1
   to 3, about 1.5 weeks). Build the relaunch half behind an off switch
@@ -342,7 +343,8 @@ since #840, as Mutter 51 does, and on purpose differs in a few places:
   toplevels each.
   - Data newer than format version 1 restores nothing.
   - A field with the wrong type is skipped, not the whole toplevel.
-  - A rectangle that no output shows any more is moved onto one.
+  - A window returns to its saved output while that is connected, and is
+    otherwise moved wholly onto a connected one (matching rule 4).
 - Unlike Mutter 51, `already_added`, `invalid_reason` and `rename` are
   honoured.
 - `crates/compositor/src/session_manager.rs` reports `RestoreSupported`
@@ -352,12 +354,15 @@ since #840, as Mutter 51 does, and on purpose differs in a few places:
   G-SESSION-RESTORE, -STATE, -OPTIN, -ORDER, -CRASH) and `crates/compositor/tests/xdg_session.rs`.
   The client in those proofs is Tuna's own Rust example
   (`crates/compositor/examples/tuna-session-restore-client.rs`), not GTK.
+  `scripts/tuna-session-restore-outputs-proof` (hotplug lane,
+  G-SESSION-RESTORE-OUTPUTS-*) covers two vkms outputs: both, one
+  missing, the primary changed and another scale.
   `scripts/tuna-session-restore-gtk-proof` (G-SESSION-RESTORE-GTK*) uses
   a real GTK 4.23.2 app, and the `session-restore-journey` workflow
   covers logout and reboot of the installed session. The same script
   drives a Qt 6.12 app (G-SESSION-RESTORE-QT).
-- Not proven: multi-output hardware and a stock GTK 4.26 app. Those are
-  the gaps in #338.
+- Not proven: real hardware with several monitors (#4017) and a stock
+  GTK 4.26 app.
 
 ## Design
 
@@ -403,7 +408,9 @@ synced, then renamed over the old one, in a `0700` directory
 4. Output: the saved output name, if that output is connected. The
    rectangle moves with it when it stands elsewhere now. If not,
    the output that holds most of the saved rectangle. If none does, the
-   primary output; the rectangle is moved onto it.
+   primary output. The rectangle is kept as saved when the saved output
+   still shows its centre; otherwise it is moved wholly into the chosen
+   output's work area, shrinking to fit.
 5. Workspace: the saved index, if it exists. Under dynamic workspaces, a
    larger index goes to the last non-empty workspace plus one, as when a
    window is moved there. Check this against Mutter's behaviour before
@@ -611,8 +618,8 @@ for GNOME 51 parity: the ledger row cites their assertions. Slices 4 and
 5 go beyond GNOME 51 and keep their own ledger notes until GNOME enables
 the feature.
 
-Multi-output restore on real hardware stays a hardware-qualification
-item (#4017), not a slice.
+Restore with several monitors on real hardware is still unproven
+(#4017); it needs a person and is not a slice.
 
 ## Risks
 
