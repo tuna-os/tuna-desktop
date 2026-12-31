@@ -2,7 +2,7 @@
 # tuna-session-restore-full-proof — apps, their windows and their state come
 # back after logout, and after a crash (P-SY-08).
 #
-# Usage: scripts/tuna-session-restore-full-proof --compositor FILE --artifacts DIR [--cache DIR]
+# Usage: scripts/tuna-session-restore-full-proof --compositor FILE --extensions FILE --artifacts DIR [--cache DIR]
 #
 # Builds GTK 4.24.1 and xdg-desktop-portal 1.22.1 with the patches in
 # patches/ (tests/session-restore-full/build.sh, about 5 minutes on 16
@@ -13,22 +13,25 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 PROOF="$ROOT/tests/session-restore-full"
 COMPOSITOR=""
+EXTENSIONS=""
 ARTIFACTS=""
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/tuna-session-restore-full"
 while [ $# -gt 0 ]; do
     case "$1" in
         --compositor) COMPOSITOR="$2"; shift 2 ;;
+        --extensions) EXTENSIONS="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --cache) CACHE="$2"; shift 2 ;;
         --help|-h) sed -n '2,12p' "$0"; exit 0 ;;
         *) echo "tuna-session-restore-full-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
-[ -n "$ARTIFACTS" ] && [ -x "$COMPOSITOR" ] || {
-    echo 'tuna-session-restore-full-proof: --compositor FILE and --artifacts DIR are required' >&2
+[ -n "$ARTIFACTS" ] && [ -x "$COMPOSITOR" ] && [ -x "$EXTENSIONS" ] || {
+    echo 'tuna-session-restore-full-proof: --compositor FILE, --extensions FILE and --artifacts DIR are required' >&2
     exit 2
 }
 COMPOSITOR="$(cd "$(dirname "$COMPOSITOR")" && pwd)/$(basename "$COMPOSITOR")"
+EXTENSIONS="$(cd "$(dirname "$EXTENSIONS")" && pwd)/$(basename "$EXTENSIONS")"
 mkdir -p "$ARTIFACTS" "$CACHE"
 ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
 CACHE="$(cd "$CACHE" && pwd)"
@@ -54,9 +57,10 @@ fi
 "${podman[@]}" run --rm --pull=never --security-opt label=disable \
     -v "$PROOF:/proof:ro" -v "$CACHE/prefix:$PREFIX:ro" -v "$ROOT/share:/share:ro" \
     -v "$ROOT/packaging/marlin/tuna-portals.conf:/tuna-portals.conf:ro" \
-    -v "$COMPOSITOR:/candidate/tuna-compositor:ro" -v "$ARTIFACTS:/out" "$IMAGE" \
+    -v "$COMPOSITOR:/candidate/tuna-compositor:ro" -v "$EXTENSIONS:/candidate/tuna-extensions:ro" \
+    -v "$ARTIFACTS:/out" "$IMAGE" \
     python3 /proof/run.py --out /out --compositor /candidate/tuna-compositor --prefix "$PREFIX" \
-    --share /share --portals-conf /tuna-portals.conf >"$ARTIFACTS/run.log" 2>&1 || {
+    --extensions /candidate/tuna-extensions --share /share --portals-conf /tuna-portals.conf >"$ARTIFACTS/run.log" 2>&1 || {
     cat "$ARTIFACTS/assertions.txt" >&2 || true
     tail -n 60 "$ARTIFACTS/run.log" >&2
     echo "tuna-session-restore-full-proof: failed; see $ARTIFACTS" >&2

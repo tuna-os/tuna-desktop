@@ -113,9 +113,15 @@ open, in its place, after logout and on the next launch after a kill
 (`runa/restore`, nested, through the session manager's `RegisterRestore`
 and not yet through the patched portal). Its half is in
 hanthor/rune-adwaita, whose README says how another Rune app opts in.
-Tuna's GTK apps do not save state yet. A GTK app keeps only what it
-implements `GtkRestorable` for; other GTK apps are relaunched with their
-windows at most.
+A GTK app keeps only what it implements `GtkRestorable` for; other GTK
+apps are relaunched with their windows at most. Of Tuna's GTK apps, only
+Extensions saves state: its open page, beside its window
+(G-RESTORE-EXTENSIONS). It finds the API at run time (`crates/restorable`),
+so the same binary runs on stock GTK and saves nothing there. GTK registers
+an app for restore as it starts, so the run D-Bus starts for the overview's
+search does not turn saving on: asked for a window, it leaves and starts an
+ordinary run, which restores as any launch does. The transfer
+and remote help apps do not use it yet (#4014).
 
 ## Where upstream is
 

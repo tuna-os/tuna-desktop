@@ -401,6 +401,8 @@ CODE_OWNED = [
     # app (#1631), hotplug on two outputs
     # (G-SESSION-RESTORE-OUTPUTS-*, #4017).
     ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk", "hotplug"]),
+    # G-RESTORE-EXTENSIONS: what tuna-extensions saves and restores (#4014).
+    ("crates/extensions-app/*", ["session-restore-gtk"]),
     # App relaunch (#1634): its store, the session manager serving it and
     # the switch's schema run G-APP-RESTORE* there too.
     ("crates/compositor/src/app_restore.rs", ["session-restore-gtk"]),
@@ -997,6 +999,9 @@ OWNED = [
     ("scripts/tuna-assist-host-app-proof", ["gtk-shell"]),
     # The new-computer transfer list and its app (#3569): G-TRANSFER-LIST and
     # G-TRANSFER-APP. Nothing packages them yet.
+    # Apps' saved state: only session-restore-gtk has a GTK that saves it
+    # (G-RESTORE-EXTENSIONS); the packages build it into tuna-extensions.
+    ("crates/restorable/*", ["journey", "arch-package", "gtk-shell", "session-restore-gtk"]),
     ("crates/transfer-list/*", ["desktop-proofs"]),
     ("crates/transfer-app/*", ["desktop-proofs"]),
     ("scripts/tuna-transfer-list-proof", ["desktop-proofs"]),

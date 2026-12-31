@@ -20,13 +20,18 @@
 //! extensions, built-in features and their settings by name, and opens
 //! the window on the page that holds one (`extensions_search.rs`, #1923).
 //! `tuna-extensions --extension <id>` opens on a page directly.
+//!
+//! Where GTK can save state, the search service shows no window itself: it
+//! leaves, and starts an ordinary run that does (docs/design/session-restore.md).
 
 mod dev;
 mod extension_settings;
 mod extensions_search;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::unix::process::CommandExt;
 use std::rc::Rc;
 
 use extension_settings::{Notify, Store};
@@ -47,6 +52,11 @@ const BUS_PATH: &str = "/org/tuna/Shell/Extensions";
 thread_local! {
     /// The window's state, once built (for `--show` from a later launch).
     static UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
+    static RESTORE: Cell<Option<tuna_restorable::Restore>> = const { Cell::new(None) };
+    /// Whether this run leaves its windows to a new one.
+    static HANDS_OVER: Cell<bool> = const { Cell::new(false) };
+    /// The arguments of the run that takes over, once this one has left.
+    static NEXT_RUN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
 const SEARCH_PATH: &str = "/org/tuna/Extensions/SearchProvider";
@@ -90,8 +100,18 @@ fn main() -> glib::ExitCode {
         .build();
     // Started by D-Bus for a search, it leaves soon after the last call.
     app.set_inactivity_timeout(10_000);
+    // Where GTK can save state, the open page comes back after a logout.
+    // GTK registers for that as it starts, so a search service, which may
+    // never show a window, leaves it off and hands its windows over.
+    if hands_windows_over(std::env::args_os(), tuna_restorable::available()) {
+        HANDS_OVER.set(true);
+    } else {
+        RESTORE.set(tuna_restorable::enable(&app, |app| {
+            build(app);
+        }));
+    }
     app.connect_startup(serve_search);
-    app.connect_activate(|app| show(app, None));
+    app.connect_activate(|app| launch(app, &[APP_ID.to_owned()]));
     // The running instance gets every launch's arguments: `--show ID` (the
     // shell's notice about a failed extension) or `--extension ID` (a
     // search result; also `builtin:<id>`). Read by hand: with no options
@@ -102,14 +122,49 @@ fn main() -> glib::ExitCode {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        let page = option_value(&args, "--extension").and_then(|text| Page::parse(&text));
-        show(app, page.as_ref());
-        if let Some(id) = option_value(&args, "--show") {
-            show_row(&id);
-        }
+        launch(app, &args);
         glib::ExitCode::SUCCESS
     });
-    app.run()
+    let status = app.run();
+    // The bus name is free by now, so the new run is the primary one.
+    let Some(args) = NEXT_RUN.take() else {
+        return status;
+    };
+    let error = std::env::current_exe()
+        .map(|exe| std::process::Command::new(exe).args(args).exec())
+        .unwrap_or_else(|error| error);
+    eprintln!("tuna-extensions: starting again: {error}");
+    glib::ExitCode::FAILURE
+}
+
+/// Whether a run started with `args` is a search service on a GTK that
+/// `saves` state.
+fn hands_windows_over(args: impl IntoIterator<Item = OsString>, saves: bool) -> bool {
+    saves && args.into_iter().any(|a| a == "--gapplication-service")
+}
+
+/// What to start the run that takes over with: the launch's arguments, less
+/// the program and the service's own flag.
+fn next_run_args(args: &[String]) -> Vec<String> {
+    args.iter()
+        .skip(1)
+        .filter(|a| *a != "--gapplication-service")
+        .cloned()
+        .collect()
+}
+
+/// Show what a launch with `args` asks for, here or in a new run.
+fn launch(app: &adw::Application, args: &[String]) {
+    if HANDS_OVER.get() {
+        NEXT_RUN.set(Some(next_run_args(args)));
+        app.quit();
+        return;
+    }
+    let page = option_value(args, "--extension").and_then(|text| Page::parse(&text));
+    show(app, page.as_ref());
+    if let Some(id) = option_value(args, "--show") {
+        show_row(&id);
+    }
 }
 
 /// `FLAG VALUE` (or `FLAG=VALUE`) among the arguments.
@@ -179,20 +234,55 @@ fn set_opener(page: Page, open: Rc<dyn Fn()>) {
 fn show(app: &adw::Application, page: Option<&Page>) {
     let window = app.active_window().unwrap_or_else(|| build(app));
     if let Some(page) = page {
-        NAV.with(|nav| {
-            if let Some(nav) = nav.borrow().as_ref() {
-                nav.pop_to_tag("extensions");
-            }
-        });
-        let open = OPENERS.with(|o| o.borrow().get(&page.key()).cloned());
-        match (open, page) {
-            (Some(open), _) => open(),
-            // No settings page: its row, opened.
-            (None, Page::Extension(id)) => show_row(id),
-            (None, Page::Builtin(_)) => {}
-        }
+        open_page(page);
     }
     window.present();
+}
+
+/// Go to `page` in the built window.
+fn open_page(page: &Page) {
+    NAV.with(|nav| {
+        if let Some(nav) = nav.borrow().as_ref() {
+            nav.pop_to_tag("extensions");
+        }
+    });
+    let open = OPENERS.with(|o| o.borrow().get(&page.key()).cloned());
+    match (open, page) {
+        (Some(open), _) => open(),
+        // No settings page: its row, opened.
+        (None, Page::Extension(id)) => show_row(id),
+        (None, Page::Builtin(_)) => {}
+    }
+}
+
+/// The state to save for the navigation page tagged `tag`: empty for the
+/// list, a [`Page::key`], or `logs:ID`.
+fn saved_page(tag: Option<&str>) -> String {
+    match tag {
+        None | Some("extensions") => String::new(),
+        Some(logs) if logs.starts_with("logs:") => logs.to_owned(),
+        Some(id) if extension_settings::builtins().iter().any(|b| b.id == id) => {
+            Page::Builtin(id.to_owned()).key()
+        }
+        Some(id) => Page::Extension(id.to_owned()).key(),
+    }
+}
+
+/// Reopen what [`saved_page`] named, if it is still there.
+fn restore_page(saved: &str) {
+    if let Some(id) = saved.strip_prefix("logs:") {
+        let name = UI.with(|ui| {
+            let ui = ui.borrow();
+            let name = ui.as_ref()?.rows.borrow().get(id)?.title();
+            Some(name.to_string())
+        });
+        let nav = NAV.with(|nav| nav.borrow().clone());
+        if let (Some(name), Some(nav)) = (name, nav) {
+            nav.push(&logs_page(id, &name));
+        }
+    } else if let Some(page) = Page::parse(saved) {
+        open_page(&page);
+    }
 }
 
 /// Expand extension `id`'s row, and keep it expanded across rebuilds
@@ -279,11 +369,11 @@ fn serve_search(app: &adw::Application) {
                     }
                     "ActivateResult" => {
                         let id = params.child_value(0).str().unwrap_or("").to_owned();
-                        show(&app, Page::parse(&id).as_ref());
+                        launch(&app, &[APP_ID.to_owned(), "--extension".to_owned(), id]);
                         invocation.return_value(None);
                     }
                     "LaunchSearch" => {
-                        show(&app, None);
+                        launch(&app, &[APP_ID.to_owned()]);
                         invocation.return_value(None);
                     }
                     _ => invocation
@@ -893,7 +983,9 @@ fn logs_page(id: &str, name: &str) -> adw::NavigationPage {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&scroller));
-    adw::NavigationPage::new(&toolbar, &format!("{name} Logs"))
+    let page = adw::NavigationPage::new(&toolbar, &format!("{name} Logs"));
+    page.set_tag(Some(&format!("logs:{id}")));
+    page
 }
 
 fn load_logs(view: &gtk::TextView, id: &str) {
@@ -1084,21 +1176,61 @@ fn build(app: &adw::Application) -> gtk::Window {
     root.set_tag(Some("extensions"));
     nav.add(&root);
     toasts.set_child(Some(&nav));
-    let window = adw::ApplicationWindow::builder()
-        .application(app)
-        .title("Extensions")
-        .default_width(560)
-        .default_height(640)
-        .width_request(360)
-        .height_request(294)
-        .content(&toasts)
-        .build();
+    let restore = RESTORE.get();
+    let open = nav.clone();
+    let window: adw::ApplicationWindow = tuna_restorable::window(
+        restore.as_ref(),
+        tuna_restorable::Hooks {
+            save: Box::new(move || {
+                let tag = open.visible_page().and_then(|page| page.tag());
+                [("page".to_owned(), saved_page(tag.as_deref()))].into()
+            }),
+            restore: Box::new(|state| {
+                if let Some(page) = state.get("page") {
+                    restore_page(page);
+                }
+            }),
+            keys: &["page"],
+        },
+    );
+    window.set_title(Some("Extensions"));
+    window.set_default_size(560, 640);
+    window.set_size_request(360, 294);
+    window.set_content(Some(&toasts));
+    window.set_application(Some(app));
     window.upcast()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_service_leaves_windows_to_another_run_where_gtk_saves() {
+        let service = ["tuna-extensions", "--gapplication-service"].map(OsString::from);
+        assert!(hands_windows_over(service.clone(), true));
+        assert!(!hands_windows_over(service, false), "stock GTK");
+        assert!(!hands_windows_over(["tuna-extensions".into()], true));
+        let args = [APP_ID, "--extension", "builtin:dock"].map(str::to_owned);
+        assert_eq!(next_run_args(&args), ["--extension", "builtin:dock"]);
+        let args = ["tuna-extensions", "--gapplication-service"].map(str::to_owned);
+        assert!(next_run_args(&args).is_empty());
+    }
+
+    #[test]
+    fn the_saved_page_names_what_is_open() {
+        assert_eq!(saved_page(None), "");
+        assert_eq!(saved_page(Some("extensions")), "");
+        assert_eq!(saved_page(Some("dock")), "builtin:dock");
+        assert_eq!(
+            saved_page(Some("org.example.Demo")),
+            "extension:org.example.Demo"
+        );
+        assert_eq!(
+            saved_page(Some("logs:org.example.Demo")),
+            "logs:org.example.Demo"
+        );
+    }
     use tuna_extension::discovery::{Found, Installed, Origin};
     use tuna_extension::Manifest;
 
@@ -1151,6 +1283,45 @@ mod tests {
 
     fn check_scrollbars(window: &gtk::Window, page: &str) {
         assert!(check_overflowing(window) > 0, "{page}: nothing overflows");
+    }
+
+    /// Session restore (#4014): what a built-in's page saves as reopens
+    /// it. CI runs it alone under Xvfb; else it skips.
+    #[test]
+    fn actual_gtk_a_saved_page_reopens() {
+        if std::env::var("TUNA_REQUIRE_SCROLLBARS").as_deref() != Ok("1") {
+            eprintln!("skipping: needs TUNA_REQUIRE_SCROLLBARS=1");
+            return;
+        }
+        // An installed extension, for its log page. This test runs alone.
+        let data = std::env::temp_dir().join(format!("tuna-restore-page-{}", std::process::id()));
+        std::fs::create_dir_all(data.join("tuna/extensions")).unwrap();
+        std::fs::write(
+            data.join("tuna/extensions/org.example.Demo.toml"),
+            "id = \"org.example.Demo\"\nname = \"Demo\"\ndescription = \"A demo\"\n\
+             exec = \"/bin/true\"\napi = 1\ncapabilities = []\nlicense = \"MIT\"\n",
+        )
+        .unwrap();
+        std::env::set_var("XDG_DATA_HOME", &data);
+        adw::init().expect("actual GTK display required");
+        let app = adw::Application::builder()
+            .application_id("org.tuna.ExtensionsRestoreProof")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let _window = build(&app);
+        let nav = NAV.with(|n| n.borrow().clone()).expect("a navigation view");
+        let shown = || saved_page(nav.visible_page().and_then(|p| p.tag()).as_deref());
+        assert_eq!(shown(), "");
+        restore_page("builtin:dock");
+        assert_eq!(shown(), "builtin:dock");
+        nav.pop_to_tag("extensions");
+        // A page that is gone leaves the list.
+        restore_page("logs:org.example.Gone");
+        assert_eq!(shown(), "");
+        restore_page("logs:org.example.Demo");
+        assert_eq!(shown(), "logs:org.example.Demo");
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     /// P-A11Y-05 (#351): the window's page shows a bar of its own with
