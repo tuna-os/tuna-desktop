@@ -28,6 +28,7 @@ and plans under `.spektacular/` are historical records, not current state
 | The shell-control wire version and its rules | `ProtocolVersion::CURRENT` in [`crates/shell-control-schema/src/lib.rs`](../crates/shell-control-schema/src/lib.rs); rules in [api-stability.md](api-stability.md#shell-control-protocol-tuna-shell-control) |
 | Wayland globals Tuna Desktop advertises | [protocols.md](protocols.md) |
 | Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
+| What fingers on a touchscreen do, beside GNOME and niri | [touch.md](touch.md) |
 | Every environment variable | [environment.md](environment.md) |
 | Which GSettings keys are honoured | [settings-map.md](settings-map.md), [settings-desktop-inventory.md](settings-desktop-inventory.md) |
 | A dock (Dash to Dock) or shell blur (Blur my Shell) | [dock-and-blur.md](dock-and-blur.md) |

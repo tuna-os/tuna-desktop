@@ -3733,6 +3733,7 @@ impl Runtime {
     }
 
     fn route_manager_input(&mut self, input: ManagerInput) {
+        self.touch.note_pointer_visibility(&input);
         // Ahead of every early return: also input an accessibility client
         // consumes, and input to the lock screen.
         self.power_save_input(crate::power_save::input_wakes(&input));
@@ -5358,7 +5359,7 @@ impl Runtime {
             overview_open: self.control.overview_open(),
             app_grid: self.overview_app_grid,
             search: self.overview_search,
-            secondary: self.swipe_over_secondary(),
+            secondary: self.swipe_over_secondary(self.manager.pointer_pos()),
         };
         overview_wheel_step(
             &mut self.overview_wheel,
@@ -5724,7 +5725,10 @@ impl Runtime {
                         begin,
                     }) => {
                         if begin {
-                            self.begin_swipe_target(orientation, time);
+                            let source = SwipeSource::Touchpad {
+                                fingers: self.shell_swipe.fingers(),
+                            };
+                            self.begin_swipe_target(source, orientation, time);
                         }
                         self.update_swipe_target(delta, time);
                         true
@@ -5774,16 +5778,35 @@ impl Runtime {
     /// In the overview's window picker, whose workspaces are a column in
     /// scroll mode, the vertical workspace swipe moves them (#2004); every
     /// other swipe there, and all of them over the app grid, are GNOME's.
-    fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
+    ///
+    /// Fingers on a touchscreen follow the same mapping, by their number;
+    /// where they are decides the monitor, not the pointer.
+    fn begin_swipe_target(
+        &mut self,
+        source: SwipeSource,
+        orientation: crate::touchpad_swipe::Orientation,
+        time: u32,
+    ) {
         use crate::touchpad_swipe::{Orientation, ScrollModeSwipe, TOUCHPAD_BASE_HEIGHT};
         use crate::workspace_slide::TOUCHPAD_BASE_WIDTH;
-        match self.scroll_mode_swipe(orientation) {
+        let at = source.position(self.manager.pointer_pos());
+        match self.scroll_mode_swipe(source.fingers(), orientation) {
             ScrollModeSwipe::Strip => {
-                self.swipe_target = if self.manager.strip_swipe_begin(
-                    &mut self.state,
-                    time,
-                    self.strip_swipe_tuning,
-                ) {
+                let begun = match source {
+                    SwipeSource::Touchpad { .. } => self.manager.strip_swipe_begin(
+                        &mut self.state,
+                        time,
+                        self.strip_swipe_tuning,
+                    ),
+                    // The touchpad's tuning would move the view off the
+                    // fingers.
+                    SwipeSource::Touch { .. } => self.manager.strip_touch_swipe_begin(
+                        &mut self.state,
+                        time,
+                        crate::strip_swipe::SwipeTuning::default(),
+                    ),
+                };
+                self.swipe_target = if begun {
                     SwipeTarget::Strip
                 } else {
                     SwipeTarget::None
@@ -5791,7 +5814,7 @@ impl Runtime {
                 return;
             }
             ScrollModeSwipe::Workspaces => {
-                self.swipe_target = if self.swipe_over_secondary() {
+                self.swipe_target = if self.swipe_over_secondary(at) {
                     SwipeTarget::None
                 } else if self.control.overview_open() {
                     self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_HEIGHT);
@@ -5814,7 +5837,7 @@ impl Runtime {
                 self.overview_motion.swipe_begin(time, app_grid);
                 SwipeTarget::Overview { travel: 0.0 }
             }
-            Orientation::Horizontal if self.swipe_over_secondary() => SwipeTarget::None,
+            Orientation::Horizontal if self.swipe_over_secondary(at) => SwipeTarget::None,
             Orientation::Horizontal if self.control.overview_open() => {
                 self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_WIDTH);
                 SwipeTarget::OverviewWorkspaces
@@ -5857,10 +5880,11 @@ impl Runtime {
         }
     }
 
-    /// Whether the held swipe follows niri's scroll-mode mapping now, and
-    /// how, or GNOME's.
+    /// Whether a swipe of `fingers` follows niri's scroll-mode mapping
+    /// now, and how, or GNOME's.
     fn scroll_mode_swipe(
         &self,
+        fingers: u32,
         orientation: crate::touchpad_swipe::Orientation,
     ) -> crate::touchpad_swipe::ScrollModeSwipe {
         use crate::touchpad_swipe::{SwipeMapping, SwipePlace};
@@ -5878,7 +5902,7 @@ impl Runtime {
             strip: self.strip_swipe_fingers,
             workspace: self.workspace_swipe_fingers,
         }
-        .choose(orientation, self.shell_swipe.fingers())
+        .choose(orientation, fingers)
     }
 
     /// A swipe holds the open overview's workspaces, `distance` touchpad
@@ -5963,9 +5987,9 @@ impl Runtime {
             });
     }
 
-    /// Whether the pointer, where a swipe acts, is over a monitor other
-    /// than the primary while workspaces are only on the primary.
-    fn swipe_over_secondary(&self) -> bool {
+    /// Whether `at`, where a swipe acts, is over a monitor other than the
+    /// primary while workspaces are only on the primary.
+    fn swipe_over_secondary(&self, at: Point<f64, Logical>) -> bool {
         if !self.input_settings.workspace_policy.only_on_primary {
             return false;
         }
@@ -5981,9 +6005,8 @@ impl Runtime {
                 primary,
             })
             .collect();
-        let pointer = self.manager.pointer_pos();
         crate::workspace_policy::on_secondary(
-            (pointer.x.floor() as i32, pointer.y.floor() as i32, 1, 1),
+            (at.x.floor() as i32, at.y.floor() as i32, 1, 1),
             &outputs,
         )
     }
@@ -6311,6 +6334,9 @@ impl Runtime {
 
     /// What the pointer looks like over the unlocked session.
     fn session_pointer(&self) -> crate::cursor::Pointer {
+        if self.touch.hides_pointer() {
+            return crate::cursor::Pointer::Hidden;
+        }
         unlocked_pointer(
             &self.state,
             &self.manager,
@@ -6335,7 +6361,8 @@ impl Runtime {
             false,
             self.blank_alpha(),
             self.input_capture.is_capturing(),
-        ) && self.state.tablet_cursor.is_none()
+        ) && !self.touch.hides_pointer()
+            && self.state.tablet_cursor.is_none()
     }
 
     /// Physical size of window `id` at its output's scale, and the scale.
@@ -8910,6 +8937,8 @@ impl Runtime {
             // A held primary press on the bare wallpaper: GNOME's long
             // press that opens the background menu.
             self.manager.background_menu_deadline(),
+            // A finger resting on a window of the overview.
+            self.touch.overview_deadline(),
             // Window sessions are written 3 s after a change (Mutter).
             self.state.window_sessions().save_deadline(),
             // The list of windows kept across logins.
@@ -9662,6 +9691,7 @@ impl Runtime {
                     strip_floated: self.manager.strip_floated(window),
                 });
         }
+        self.tick_touch_overview(Instant::now());
         // Right clicks and long presses on the bare wallpaper: GNOME's
         // background menu, drawn by the shell.
         let locked = self.is_locked();
@@ -11256,7 +11286,7 @@ impl Runtime {
             self.state.has_lock_surfaces(),
             blank_alpha,
             self.input_capture.is_capturing(),
-        );
+        ) && (!self.touch.hides_pointer() || self.state.tablet_cursor.is_some());
         // A pending app launch shows the busy cursor (#1193).
         let busy = self.state.startup.pending(Instant::now());
         let (cursor_what, cursor_pos_override) = frame_pointer(
@@ -12789,6 +12819,33 @@ fn power_save_pending(
     roots.retain(|root| !throttled.contains(root));
     roots.retain(|root| !tab_hidden.contains(root));
     crate::frame_timing::pending_callbacks(&roots)
+}
+
+/// Where a committed swipe comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SwipeSource {
+    /// It acts where the pointer is.
+    Touchpad { fingers: u32 },
+    /// It acts where the fingers are.
+    Touch {
+        fingers: u32,
+        at: Point<f64, Logical>,
+    },
+}
+
+impl SwipeSource {
+    fn fingers(self) -> u32 {
+        match self {
+            Self::Touchpad { fingers } | Self::Touch { fingers, .. } => fingers,
+        }
+    }
+
+    fn position(self, pointer: Point<f64, Logical>) -> Point<f64, Logical> {
+        match self {
+            Self::Touchpad { .. } => pointer,
+            Self::Touch { at, .. } => at,
+        }
+    }
 }
 
 /// The tracker a committed touchpad swipe drives.
