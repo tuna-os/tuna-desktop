@@ -12,7 +12,7 @@ use tuna_shell_host::control::ControlClient;
 use tuna_shell_host::notifications::Urgency;
 
 use crate::core::has;
-use crate::font::Font;
+use crate::font::{Font, Rendering};
 use crate::notices::Notice;
 use crate::notify::NotifyUi;
 use crate::panel::MenuState;
@@ -118,6 +118,15 @@ pub fn read(session: &mut Session) {
         let font = interface.map_or_else(String::new, |s| s.string("font-name").into());
         let font = Font::read(&font);
         session.fonts = font.families();
+        let key = |key: &str| {
+            let has_it = interface.filter(|s| has(s, key));
+            has_it.map_or_else(String::new, |s| s.string(key).into())
+        };
+        session.text_rendering = Rendering::read(
+            &key("font-hinting"),
+            &key("font-antialiasing"),
+            &key("font-rgba-order"),
+        );
         session.icons = adw::icon::generation();
         let scaling = interface.map_or(1.0, |s| s.double(SCALE)) as f32;
         session.text_scaling = scaling;
