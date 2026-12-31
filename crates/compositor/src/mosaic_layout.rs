@@ -491,6 +491,17 @@ pub fn centred(work: Rect, w: i32, h: i32) -> Rect {
     )
 }
 
+/// `rect` moved back inside `area`, only as far as needed; along an axis it
+/// is too large for, it starts at `area`'s edge.
+pub fn kept_inside(area: Rect, rect: Rect) -> Rect {
+    Rect::new(
+        rect.x.min(area.x + area.w - rect.w).max(area.x),
+        rect.y.min(area.y + area.h - rect.h).max(area.y),
+        rect.w,
+        rect.h,
+    )
+}
+
 /// Every permutation of `items`, pushed onto `out`.
 fn permute(items: &mut Vec<usize>, from: usize, out: &mut Vec<Vec<usize>>) {
     if from == items.len() {
