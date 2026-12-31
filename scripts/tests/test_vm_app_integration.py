@@ -198,6 +198,7 @@ class Run(unittest.TestCase):
                     run_capture_screencast=lambda lane: ['screencast: failed'],
                     run_capture_pick_color=lambda lane: ['pick: failed'],
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
+                    run_remote_keysym=lambda lane: ['types: failed'],
                     run_shortcuts=lambda lane: [],
                     run_switch_monitor=lambda lane: ['Mirror never applied'],
                     run_scale_mixed=lambda lane: [],
@@ -215,17 +216,18 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-28], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-27], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-26], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-25], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
-        self.assertEqual(recorded[-24], ('V-CAPTURE-CAST-MONITOR', False, 'frame: monitor failed'))
-        self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
-        self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
-        self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
-        self.assertEqual(recorded[-20], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
-        self.assertEqual(recorded[-19], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
-        self.assertEqual(recorded[-18], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-29], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-28], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-27], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-26], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-25], ('V-CAPTURE-CAST-MONITOR', False, 'frame: monitor failed'))
+        self.assertEqual(recorded[-24], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
+        self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
+        self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
+        self.assertEqual(recorded[-20], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
+        self.assertEqual(recorded[-19], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-18], ('V-REMOTE-KEYSYM', False, 'types: failed'))
         self.assertEqual(recorded[-17][0:2], ('V-GLOBAL-SHORTCUTS', True))
         self.assertEqual(recorded[-16], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
         self.assertEqual(recorded[-15][0:2], ('V-SCALE-MIXED', True))
@@ -5888,6 +5890,195 @@ class RemoteLock(unittest.TestCase):
             {'notify': dict.fromkeys(app.NOTIFY_CALLS)},
             {'notify': dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied')}])
         self.assertIsNotNone(state['closed_at'])
+
+
+class KeysymGuest(RemoteGuest):
+    """RemoteGuest for one keyboard-only caller that sends keysyms: the window
+    records each key it is given with the modifiers held."""
+    SENT = [[0x61, 0], [0xffe1, 0], [0x21, 1]]
+
+    def __init__(self, clock, fault=None):
+        super().__init__(clock, fault)
+        self.received, self.closed = [], False
+
+    def reply(self, response):
+        value = self.clients[self.asking]
+        value.update(response=response, devices=3 if self.fault == 'pointer too' else 1, stage='injecting')
+        self.asking = None
+
+    def keys(self, *codes):
+        if self.asking:
+            return super().keys(*codes)
+        assert codes == ('c',) and self.focused_window, codes
+        if self.fault == 'keyboard lost' and self.closed:
+            return
+        self.typed.append(46)
+        stuck = self.fault == 'shift stuck' and not self.closed
+        self.received.append([0x43, 1] if stuck else [0x63, 0])
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screencast-keysym':
+            super().run('app-screencast-remote', *args)
+            self.clients[args[0]]['route'] = 'keysym'
+            return {}
+        if action == 'app-screencast-state':
+            return copy.deepcopy(self.clients[args[0]])
+        if action == 'app-screencast-inject':
+            value = self.clients[args[0]]
+            refused = dict.fromkeys(app.KEYSYM_CALLS)
+            if self.closed:
+                error = app.DBUS_ERROR + 'ServiceUnknown' if self.fault == 'portal gone' else \
+                    app.DBUS_ERROR + 'AccessDenied'
+                if self.fault != 'accepted after close':
+                    refused = dict.fromkeys(app.KEYSYM_CALLS, error)
+                if self.fault == 'delivered after close':
+                    self.typed.append(30)
+            else:
+                if self.fault == 'call refused':
+                    refused = dict.fromkeys(app.KEYSYM_CALLS, app.DBUS_ERROR + 'AccessDenied')
+                sent = {'no delivery': [], 'no shift': [[0x61, 0], [0x31, 0]]}.get(self.fault, self.SENT)
+                self.received += copy.deepcopy(sent)
+                self.typed += [30] * len(sent)
+            attempt = {'keysym': refused}
+            value['attempts'].append(attempt)
+            return attempt
+        if action == 'app-screencast-close-session':
+            self.closed = True
+            return {}
+        if action == 'app-scale-state':
+            return {'client': {'clicks': self.clicks, 'keys': list(self.typed),
+                               'typed': copy.deepcopy(self.received)}}
+        return super().run(action, *args, timeout=timeout)
+
+
+class RemoteKeysym(unittest.TestCase):
+    """V-REMOTE-KEYSYM: a consented keyboard grant types by keysym."""
+    SOURCE = CaptureLock.SOURCE
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = KeysymGuest(clock, fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_remote_keysym()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/remote-keysym.json').read_text())
+        return failures, evidence, guest
+
+    def test_the_window_receives_the_characters_and_nothing_after_close(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                         [(case, 'passed') for case in app.KEYSYM_CASES])
+        self.assertEqual(evidence['types']['typed'], [[0x61, 0], [0x21, 1]])
+        self.assertEqual((guest.clients, guest.asking), ({}, None))
+
+    def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
+        for fault, case, message in (
+                ('unpackaged', 'granted', 'the provider is not the installed'),
+                ('switch stuck', 'granted', 'never switched on'),
+                ('pointer too', 'granted', 'devices 3'),
+                ('call refused', 'types', 'the portal refused'),
+                ('no delivery', 'types', 'the window received'),
+                ('no shift', 'types', 'the window received'),
+                ('shift stuck', 'types', 'held'),
+                ('accepted after close', 'closed-refuses', 'did not refuse NotifyKeyboardKeysym'),
+                ('portal gone', 'closed-refuses', 'did not refuse'),
+                ('delivered after close', 'closed-refuses', 'reached the window'),
+                ('keyboard lost', 'closed-refuses', 'real key')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                at = app.KEYSYM_CASES.index(case)
+                self.assertEqual([rows[name]['result'] for name in app.KEYSYM_CASES],
+                                 ['passed'] * at + ['failed'] + ['unmeasured'] * (2 - at))
+                self.assertTrue(failures)
+                self.assertIn(f'remote-keysym-{case}-failure.png', guest.frames)
+                self.assertEqual((guest.clients, guest.asking), ({}, None))
+
+    def test_the_caller_asks_for_a_keyboard_and_is_refused_after_closing(self):
+        calls, handlers = [], {}
+        failure = type('Error', (Exception,), {})
+        answers = {'CreateSession': (0, {'session_handle': '/session'}), 'SelectDevices': (0, {}),
+                   'Start': (0, {'devices': 1})}
+
+        class Bus:
+            def signal_subscribe(self, _sender, _interface, signal_name, *args):
+                handlers[signal_name] = args[-2]
+
+            def call_sync(self, _name, target, interface, method, arguments, *_rest):
+                calls.append((method, interface.rsplit('.', 1)[1], arguments))
+                if method.startswith('Notify') and any(call[:2] == ('Close', 'Session') for call in calls):
+                    raise failure('Invalid session')
+                return mock.Mock(unpack=lambda: ('/request/' + method,))
+
+        def iteration(_block):
+            state = json.loads(path.read_text())
+            if state['error']:
+                handlers['term']()
+            elif state['stage'] != 'injecting':
+                if calls[-1][0] in answers:
+                    handlers['Response'](None, None, '/request/' + calls[-1][0], None, None,
+                                         mock.Mock(unpack=lambda: answers[calls[-1][0]]), None)
+            elif not state['attempts']:
+                handlers['usr1']()
+            elif not state.get('session_closed'):
+                handlers['usr2']()
+            elif len(state['attempts']) == 1:
+                handlers['usr1']()
+            else:
+                handlers['term']()
+
+        glib = mock.Mock(Error=failure, Variant=lambda _signature, value: value)
+        glib.MainContext.default.return_value.iteration = iteration
+        gio = mock.Mock()
+        gio.bus_get_sync.return_value = Bus()
+        gio.DBusError.get_remote_error.return_value = app.DBUS_ERROR + 'AccessDenied'
+        repository = mock.Mock(Gio=gio, GLib=glib)
+        names = {signal.SIGUSR1: 'usr1', signal.SIGUSR2: 'usr2', signal.SIGTERM: 'term'}
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}), \
+                mock.patch('signal.alarm'), \
+                mock.patch('signal.signal',
+                           side_effect=lambda number, handler: handlers.update({names[number]: handler})):
+            probe.update(RUNTIME=Path(runtime))
+            path = probe['screencast_path']('0' * 16)
+            probe['screencast_worker']('0' * 16, remote='keysym')
+            state = json.loads(path.read_text())
+        self.assertIsNone(state['error'])
+        self.assertEqual(calls[1][2][1]['types'], 1)
+        self.assertNotIn('ConnectToEIS', [call[0] for call in calls])
+        notify = [(call[0], call[2][-2:]) for call in calls if call[0].startswith('Notify')]
+        self.assertEqual(notify[:4], [('NotifyKeyboardKeysym', (keysym, pressed))
+                                      for keysym in (0x61, 0x21) for pressed in (1, 0)])
+        self.assertEqual(state['attempts'], [
+            {'keysym': dict.fromkeys(app.KEYSYM_CALLS)},
+            {'keysym': dict.fromkeys(app.KEYSYM_CALLS, app.DBUS_ERROR + 'AccessDenied')}])
+
+    def test_the_test_window_records_each_key_with_its_modifiers(self):
+        gtk, gio, glib, gdk = mock.Mock(), mock.Mock(), mock.Mock(), mock.Mock()
+        controller = gtk.EventControllerKey.return_value
+        application = gtk.Application.return_value
+
+        def run(_argv):
+            application.connect.call_args.args[1](application)
+            on_key = controller.connect.call_args.args[1]
+            on_key(controller, 0x61, 38, 0)
+            on_key(controller, 0x21, 10, 1 | 1 << 4)  # Num Lock's bit is left out
+        application.run.side_effect = run
+        repository = mock.Mock(Gtk=gtk, Gio=gio, GLib=glib, Gdk=gdk)
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}), \
+                mock.patch('signal.alarm'):
+            probe.update(RUNTIME=Path(runtime))
+            probe['scale_client_worker']('wayland', '0' * 16)
+            state = json.loads(probe['scale_client_path']('wayland', '0' * 16).read_text())
+        self.assertEqual(state['typed'], [[0x61, 0], [0x21, 1]])
+        self.assertEqual(state['keys'], [30, 2])
 
 
 class CloudDriveGuest:
