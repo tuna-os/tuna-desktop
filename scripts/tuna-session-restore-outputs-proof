@@ -113,7 +113,12 @@ def run(out):
             if value:
                 return value
             if time.monotonic() > deadline:
-                raise RuntimeError(f"timed out after {timeout}s: {what}; state {json.dumps(state())[:4000]}")
+                now = state()
+                seen = {key: now.get(key) for key in ("pointer_position", "focused", "session_mode")}
+                seen["windows"] = [(w["id"], w["title"], w["rect"]) for w in windows()]
+                seen["outputs"] = {name: o["rect"] for name, o in outputs().items()}
+                seen["client"] = {p.stem: read(p).get("events", [])[-20:] for p in out.glob("client-*.json")}
+                raise RuntimeError(f"timed out after {timeout}s: {what}; {json.dumps(seen)}")
             time.sleep(0.1)
 
     def send(command):
