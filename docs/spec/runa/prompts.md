@@ -25,7 +25,7 @@ its own dialog for them, so a fix to a service is made once:
 | `mount_rules.rs`, `mount_handler.rs` | The password of an encrypted drive that was plugged in, and what GVfs asks for other programs: passwords, questions, which apps use a volume | GVfs and UDisks, who also store it if the user wants that | Yes |
 | `crates/shell-agents/src/location.rs` | The location | The user; the portal's permission store remembers | Yes |
 | `crates/shell-agents/src/shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
-| `crates/shell-gtk/src/share_prompter/service.rs`, `crates/shell-host/src/share_prompt.rs` | Sharing a file of a cloud drive | The user; the cloud drive service shares | Yes |
+| `crates/shell-common/src/share_prompter/service.rs`, `crates/shell-host/src/share_prompt.rs` | Sharing a file of a cloud drive | The user; the cloud drive service shares | Yes |
 | `runa/src/access.rs` | An app's access to the Matrix identity | The user; the Accounts portal remembers | Runa only; elsewhere the GTK portal backend asks |
 
 Runa's part:
@@ -145,7 +145,9 @@ There is only a stand-in for the service.
 Runa serves the standard `org.freedesktop.impl.portal.Access` under the Tuna backend's name,
 `org.freedesktop.impl.portal.desktop.tuna`, where `tuna-portals.conf` routes `Access` and where the
 Accounts portal asks ([ADR 0034](../../adr/0034-shell-access-backend.md)). So the camera, location,
-screenshot, wallpaper and background questions show in the shell, in Dark Style when it is on.
+screenshot, wallpaper and background questions show in the shell, in Dark Style when it is on and on
+a light card when it is off. It is the one part of the shell that follows the style: the other
+dialogs stay dark.
 
 `runa/src/portal_lockdown.rs` takes the Tuna name, on the connection that the compositor names as the
 shell's, and serves `org.freedesktop.impl.portal.Lockdown` there too: the camera, microphone and

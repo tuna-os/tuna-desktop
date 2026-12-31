@@ -57,4 +57,4 @@ What must stay true, and where it is in `runa/src`.
 - Rune, rune-adwaita and the patches are pinned in `runa/Cargo.toml`; `runa/setup` refuses to
   go on when rune-adwaita was made for another Rune.
 - `runa/` is its own workspace. The root workspace excludes it.
-- Icons that GNOME Shell brings itself come from `crates/shell-gtk/icons`, built in by `build.rs`.
+- Icons that GNOME Shell brings itself come from `crates/shell-common/icons`, built in by `build.rs`.

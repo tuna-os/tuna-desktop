@@ -131,12 +131,15 @@ pub struct FrameColor {
     pub program: GlesTexProgram,
     /// `program` with the overview card's rounded clip.
     pub clip_program: Option<GlesTexProgram>,
+    /// `program` with a window's corner clip.
+    pub window_clip_program: Option<GlesTexProgram>,
     pub gains: crate::night_light::ColorGains,
     pub uniform: [f32; 3],
     pub wellbeing: Sample,
 }
 struct Cached(Option<GlesTexProgram>);
 struct Clipped(Option<GlesTexProgram>);
+struct WindowClipped(Option<GlesTexProgram>);
 fn uniform_names() -> Vec<UniformName<'static>> {
     [
         UniformName::new("brightness", UniformType::_1f),
@@ -188,9 +191,22 @@ impl FrameColor {
                 .insert_if_missing(|| Clipped(result.clone()));
             result
         };
+        let window_clip_program =
+            if let Some(cached) = renderer.egl_context().user_data().get::<WindowClipped>() {
+                cached.0.clone()
+            } else {
+                let result =
+                    crate::overview_card::window_clip_program(renderer, SHADER, uniform_names());
+                renderer
+                    .egl_context()
+                    .user_data()
+                    .insert_if_missing(|| WindowClipped(result.clone()));
+                result
+            };
         Some(Self {
             program,
             clip_program,
+            window_clip_program,
             gains,
             uniform: crate::night_light::gains_f32(gains),
             wellbeing,

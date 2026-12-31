@@ -93,6 +93,9 @@
 #                         and after, speak neither. Orca is restarted to
 #                         switch it on and reloaded to switch it off
 #   G-ORCA-SPEECH-MOUSE-REVIEW the same, only when both targets were spoken.
+#                         Over Gamma that is the button's label, 'Gamma
+#                         button', with no role, as GNOME 51 reads it; the
+#                         window title 'Gamma' alone does not count.
 #                         It needs the patched GTK 4 that CI installs
 #                         (#3898). With a stock one mouse review is silent
 #                         over GTK 4 windows: GTK's AT-SPI Contains
@@ -1107,9 +1110,12 @@ mouse_hear() {
         "$((mouse_x - mouse_left))" "$((mouse_y - mouse_top))" "$mouse_margin"; then
         mouse_outcome="blocked by GTK Contains"
     else
+        # First, while the shell is as the reader found it.
+        mouse_children="$(timeout 30 "$PY" "$LIB" children "$shell_pid" \
+            "$ARTIFACTS/mouse-review-children.json" 2>&1 | tail -1 || true)"
         mouse_why="$("$PY" "$LIB" mouse-record "$CSTATE" "$ARTIFACTS/a11y-mouse-review.json" \
             "$MOUSE_DEBUG" "$mouse_skip" "$mouse_x" "$mouse_y" "$ARTIFACTS/mouse-review-failure.json" 2>&1 || true)"
-        fail G-ORCA-SPEECH-MOUSE-REVIEW "$(tr '\n' ' ' <"$ARTIFACTS/said.err") $mouse_why"
+        fail G-ORCA-SPEECH-MOUSE-REVIEW "$(tr '\n' ' ' <"$ARTIFACTS/said.err") $mouse_why; $mouse_children"
     fi
     sleep 1
 }
@@ -1166,7 +1172,7 @@ mouse_hear mouse-activities "$activities_x" "$activities_y" "Top Bar" "$panel_x"
     "Activities" "toggle button not pressed."
 activities_outcome="$mouse_outcome"
 mouse_hear mouse-gamma "$gamma_x" "$gamma_y" Gamma "$gamma_left" "$gamma_top" 64 \
-    "Gamma button" "button."
+    "Gamma button"
 gamma_outcome="$mouse_outcome"
 mouse_review_write false
 # Orca hears of the write from the keyfile's monitor, before the signal.
@@ -1182,7 +1188,7 @@ if ! kill -0 "$READER_PID" 2>/dev/null ||
     fail G-ORCA-SPEECH-MOUSE-REVIEW "Orca (pid $READER_PID) did not stay active through the check with mouse review off"
 fi
 if [ "$activities_outcome" = spoken ] && [ "$gamma_outcome" = spoken ]; then
-    pass G-ORCA-SPEECH-MOUSE-REVIEW "mouse review read Gamma ('Gamma button', 'button.') and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator, and the same moves with mouse review off spoke neither"
+    pass G-ORCA-SPEECH-MOUSE-REVIEW "mouse review read Gamma's button ('Gamma button') and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator, and the same moves with mouse review off spoke neither"
 fi
 pass G-ORCA-MOUSE-REVIEW-DELIVERY "mouse review's two moves: Activities on tuna-shell-gtk's top bar $activities_outcome, Gamma's button $gamma_outcome; the same moves with mouse review off spoke neither"
 

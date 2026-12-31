@@ -115,6 +115,47 @@ check "and nothing is asked any more" hides "Enter a passphrase"
 hides "“Other Stick” connected" || fail "a locked drive is offered"
 drive Unplug
 
+# In the dock, with what isn't mounted when that is asked for. The user mounts them.
+opened() { [ "$(grep -cF "Proof Files $dir/drive" "$dir/log")" = "$1" ]; }
+in_dock() { shows "button \"$1\""; }
+not_in_dock() { hides "button \"$1\""; }
+agent run gsettings set org.gnome.desktop.media-handling automount false
+agent run gsettings set org.tuna.shell.dock dock-fixed true
+agent run gsettings set org.tuna.shell.dock enabled true
+check "the dock is there" in_dock Trash
+drive Plug "Dock Stick" false
+sleep 1
+not_in_dock "Dock Stick" || fail "a drive that isn't mounted isn't in the dock"
+echo "ok: a drive that isn't mounted isn't in the dock"
+agent run gsettings set org.tuna.shell.dock show-mounts-only-mounted false
+check "with that setting off it is" in_dock "Dock Stick"
+! logged "mounted Dock Stick" || fail "that alone doesn't mount it"
+agent click "button:Dock Stick" >/dev/null
+check "a click mounts it" logged "mounted Dock Stick"
+check "and opens it" opened 2
+check "GNOME tells of one that it didn't mount by itself too" shows "“Dock Stick” connected"
+check "it stays in the dock" in_dock "Dock Stick"
+agent click "button:Dock Stick" >/dev/null
+check "where a click opens it again" opened 3
+drive Unplug
+check "until it is unplugged" not_in_dock "Dock Stick"
+drive Plug "Dock Safe" true
+check "an encrypted one is there too" in_dock "Dock Safe"
+agent click "button:Dock Safe" >/dev/null
+check "and asks for its passphrase" shows "Enter a passphrase"
+agent key Escape >/dev/null
+check "without which it stays locked" logged "refused Dock Safe"
+agent click "button:Dock Safe" >/dev/null
+check "a click asks again" shows "Enter a passphrase"
+agent type "the wrong one" >/dev/null; agent key Return >/dev/null
+check "and again after a wrong one" shows "Sorry, that didn’t work. Please try again."
+agent type "opens the stick" >/dev/null; agent key Return >/dev/null
+check "the right one opens it" opened 4
+drive Unplug
+check "and it goes" not_in_dock "Dock Safe"
+agent run gsettings reset org.tuna.shell.dock show-mounts-only-mounted
+agent run gsettings set org.tuna.shell.dock enabled false
+
 requests=$dir/requests
 mkdir -p "$dir/share/applications"
 printf '[Desktop Entry]\nName=Ready App\nIcon=preferences-system\nExec=true\nType=Application\n' \

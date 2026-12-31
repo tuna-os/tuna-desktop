@@ -2041,7 +2041,7 @@ pub(crate) fn start(
                 outputs: outputs.clone(),
                 keyboard: keyboard.clone(),
                 to_loop: to_loop.clone(),
-                next_id,
+                next_id: next_id.clone(),
                 scan: scan.clone(),
             };
             let input_capture_service = input_capture::InputCapture {
@@ -2050,7 +2050,7 @@ pub(crate) fn start(
                 outputs: outputs.clone(),
                 to_loop: to_loop.clone(),
                 signals: signals.clone(),
-                next_id: Arc::new(AtomicU64::new(1)),
+                next_id,
                 scan: scan.clone(),
             };
             let service_channel = ServiceChannel {
@@ -2292,12 +2292,10 @@ pub(crate) fn start(
                         continue;
                     }
                     session.close();
-                    let _ = zbus::block_on(
-                        conn.object_server()
-                            .remove::<input_capture::CaptureSession, _>(
-                                input_capture::session_path(session.id).as_str(),
-                            ),
-                    );
+                    zbus::block_on(input_capture::remove_session(
+                        conn.object_server(),
+                        session.id,
+                    ));
                     if let Ok(mut sessions) = input_capture.lock() {
                         sessions.remove(&session.id);
                     }

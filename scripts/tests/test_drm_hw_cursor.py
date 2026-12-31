@@ -232,8 +232,16 @@ class CiWiringTest(unittest.TestCase):
 
     def test_both_proofs_check_that_the_flag_reached_the_compositor(self):
         idle = (ROOT / "scripts/tuna-idle-wakeups-proof").read_text()
-        for gate in ("D-IDLE-WAKEUPS", "D-ANIMATIONS-SOFTWARE"):
-            self.assertIn(f"hw_cursor_live {gate}\n", idle)
+        # The idle gate is checked through $ID, not a literal gate name:
+        # D-IDLE-WAKEUPS for the GTK shell, D-IDLE-WAKEUPS-RUNA with
+        # --shell runa (320b8ba made the call use $ID so the runa pass
+        # records under its own gate).
+        self.assertIn("ID=D-IDLE-WAKEUPS\n", idle)
+        self.assertIn("ID=D-IDLE-WAKEUPS-RUNA", idle)
+        self.assertIn("hw_cursor_live \"$ID\"\n", idle)
+        self.assertIn("hw_cursor_live D-ANIMATIONS-SOFTWARE\n", idle)
+        self.assertLess(idle.index("hw_cursor_live \"$ID\""),
+                        idle.index("hw_cursor_live D-ANIMATIONS-SOFTWARE"))
         self.assertLess(idle.rindex("hw_cursor_live "), idle.index("\npass D-ANIMATIONS-SOFTWARE "))
         self.assertNotIn("TUNA_COMPOSITOR_STATE=", idle)
         scroll = (ROOT / "scripts/tuna-scroll-parity-proof").read_text()

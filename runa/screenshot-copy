@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks that Runa's direct screenshot keys save the picture and offer the same bytes on the
-# clipboard, in a headless session.
+# Checks that Runa's direct screenshot keys save the picture, offer the same bytes on the
+# clipboard and flash nothing, in a headless session.
 #
 # Usage: runa/screenshot-copy GTK_BIN_DIR RUNA_BINARY [ASSERTIONS]
 #
@@ -55,6 +55,23 @@ pasted() {
     agent run timeout 5 "$python" "$dir/paste.py" "$dir/pasted.png" && cmp -s "$dir/pasted.png" "$1"
 }
 
+# The screen's colour inside the test window and on the bare desktop beside it.
+colours() {
+    agent screenshot "$dir/screen.png" >/dev/null && "$python" - "$dir/screen.png" <<'PY'
+import sys, gi
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk
+download = Gdk.TextureDownloader.new(Gdk.Texture.new_from_filename(sys.argv[1]))
+download.set_format(Gdk.MemoryFormat.R8G8B8)
+data, stride = download.download_bytes()
+pixels = data.get_data()
+for x, y in ((400, 300), (100, 700)):
+    print(*pixels[y * stride + x * 3:][:3], sep=",")
+PY
+}
+
+# A flash never fades while the compositor's animation time is frozen, so it would still be there.
+export TUNA_ANIMATION_CLOCK=$dir/clock
 agent start --bin-dir "$dir/bin" >/dev/null
 for _ in $(seq 50); do shows 'button "Activities"' && break; sleep 0.2; done
 shows 'button "Activities"' || fail "the bar has no buttons"
@@ -63,19 +80,28 @@ agent run "$python" "$root/scripts/lib/tuna-test-window.py" ShotAlpha >/dev/null
 for _ in $(seq 50); do shows '"ShotAlpha"' && break; sleep 0.2; done
 shows '"ShotAlpha"' || fail "the test window did not open"
 
+sleep 1 # The window's opening animation ends first.
+before=$(colours)
+[[ $before != *255,255,255* ]] || fail "a sample point is white before any screenshot: $before"
+
 count=0
 for chord in shift+Print alt+Print; do
     sleep 1.1 # GNOME filenames have one-second resolution.
-    agent key "$chord" >/dev/null
     count=$((count + 1))
+    echo "$count" >"$TUNA_ANIMATION_CLOCK"
+    agent key "$chord" >/dev/null
     file=
     for _ in $(seq 50); do file=$(saved $count) && break; sleep 0.2; done
     [ -s "$file" ] || fail "$chord saved no file"
+    sleep 0.5 # A frame with a flash would be drawn by now.
+    after=$(colours)
+    [ "$after" = "$before" ] || fail "$chord changed the screen from ${before//$'\n'/ } to ${after//$'\n'/ }"
+    rm "$TUNA_ANIMATION_CLOCK"
     for _ in $(seq 25); do pasted "$file" && break; sleep 0.2; done
     pasted "$file" || fail "$chord did not put the saved PNG on the clipboard"
-    echo "ok: $chord saves the picture and copies it"
+    echo "ok: $chord saves the picture and copies it, with no flash"
 done
 
 if [ $# = 3 ]; then
-    printf '%s\n' "G-RUNA-SCREENSHOT-COPY pass Runa's Shift+Print and Alt+Print each save a PNG, and a focused window reads the same bytes back as image/png" >>"$3"
+    printf '%s\n' "G-RUNA-SCREENSHOT-COPY pass Runa's Shift+Print and Alt+Print each save a PNG with no flash on the screen, and a focused window reads the same bytes back as image/png" >>"$3"
 fi

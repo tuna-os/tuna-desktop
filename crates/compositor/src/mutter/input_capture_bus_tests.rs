@@ -1,19 +1,21 @@
 //! Private-bus coverage of org.gnome.Mutter.InputCapture (#1040): who
 //! may create sessions, and one session as the portal drives it: zones,
 //! barriers, enable, the capture reaching an EIS receiver, release with
-//! a warp, lock, and close.
+//! a warp, lock, and close; its clipboard, and layouts changed meanwhile.
 use super::input_capture::{
-    CaptureSession, CaptureShared, InputCapture, Router, SessionSignals, Zones,
+    CaptureClipboard, CaptureSession, CaptureShared, InputCapture, Router, SessionSignals, Zones,
 };
+use super::remote_clipboard::{Effect, Registry};
 use super::*;
 use crate::windows::ManagerInput;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use zbus::Connection;
 
 const IC: &str = "org.gnome.Mutter.InputCapture";
 const SESSION: &str = "org.gnome.Mutter.InputCapture.Session";
+const CLIPBOARD: &str = "org.gnome.Mutter.Clipboard";
 const PATH: &str = "/org/gnome/Mutter/InputCapture/Session/u1";
 
 struct Bus(Child, String);
@@ -49,6 +51,12 @@ where
 {
     zbus::block_on(conn.call_method(Some(IC), PATH, Some(SESSION), method, body))
 }
+fn clipboard<B>(conn: &Connection, method: &str, body: &B) -> zbus::Result<zbus::Message>
+where
+    B: serde::Serialize + zbus::DynamicType,
+{
+    zbus::block_on(conn.call_method(Some(IC), PATH, Some(CLIPBOARD), method, body))
+}
 /// zbus 6 reports fdo-named error replies as `Error::FDO`, any other
 /// name as `Error::MethodError`.
 #[track_caller]
@@ -64,11 +72,14 @@ fn assert_error(result: zbus::Result<zbus::Message>, name: &str) {
         other => panic!("expected {name}, got {other:?}"),
     }
 }
-/// Every session signal `conn` receives, as (member, message).
-fn signals(conn: &Connection) -> std::sync::mpsc::Receiver<(String, zbus::Message)> {
+/// Every signal of `interface` `conn` receives, as (member, message).
+fn signals(
+    conn: &Connection,
+    interface: &'static str,
+) -> std::sync::mpsc::Receiver<(String, zbus::Message)> {
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
-        .interface(SESSION)
+        .interface(interface)
         .build()
         .unwrap();
     let mut stream = zbus::block_on(zbus::MessageStream::for_match_rule(
@@ -170,15 +181,36 @@ fn only_the_installed_portal_may_create_input_capture_sessions() {
     assert!(sessions.lock().unwrap().is_empty());
 }
 
-/// Warps the loop was asked for.
-type Warps = Arc<Mutex<Vec<(f64, f64)>>>;
+/// What the loop has and was asked for.
+#[derive(Clone)]
+struct Loop {
+    warps: Arc<Mutex<Vec<(f64, f64)>>>,
+    keymap: Keymap,
+    registry: Arc<Mutex<Registry>>,
+    /// The selections sessions took (or gave up).
+    owned: Arc<Mutex<Vec<Option<Vec<String>>>>>,
+    stop: Arc<AtomicBool>,
+}
+impl Drop for Loop {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
 
-/// The loop's requests: warps, and the keymap ConnectToEIS asks for.
-fn loop_requests(from_dbus: calloop::channel::Channel<ToLoop>) -> (Warps, Arc<AtomicBool>) {
-    let warps = Arc::new(Mutex::new(Vec::new()));
-    let stop = Arc::new(AtomicBool::new(false));
+/// The loop's requests: warps, the keymap ConnectToEIS asks for, and the
+/// clipboard, whose local owner answers reads with "local text".
+fn loop_requests(from_dbus: calloop::channel::Channel<ToLoop>) -> Loop {
+    let served = Loop {
+        warps: Default::default(),
+        keymap: Arc::new(Mutex::new("xkb_keymap { };".into())),
+        registry: Default::default(),
+        owned: Default::default(),
+        stop: Default::default(),
+    };
     std::thread::spawn({
-        let (warps, stop) = (warps.clone(), stop.clone());
+        let (warps, keymap) = (served.warps.clone(), served.keymap.clone());
+        let (registry, owned) = (served.registry.clone(), served.owned.clone());
+        let stop = served.stop.clone();
         move || {
             let mut event_loop: calloop::EventLoop<()> = calloop::EventLoop::try_new().unwrap();
             event_loop
@@ -188,8 +220,21 @@ fn loop_requests(from_dbus: calloop::channel::Channel<ToLoop>) -> (Warps, Arc<At
                         warps.lock().unwrap().push((x, y));
                     }
                     calloop::channel::Event::Msg(ToLoop::RemoteKeymap { reply }) => {
-                        let keymap = Arc::new(Mutex::new("xkb_keymap { };".into()));
-                        let _ = reply.send((keymap, Default::default()));
+                        let _ = reply.send((keymap.clone(), Default::default()));
+                    }
+                    calloop::channel::Event::Msg(ToLoop::RemoteClipboard(request)) => {
+                        let effect = registry.lock().unwrap().handle(request);
+                        match effect {
+                            Effect::Own { mime_types, .. } => {
+                                owned.lock().unwrap().push(Some(mime_types));
+                            }
+                            Effect::Clear => owned.lock().unwrap().push(None),
+                            Effect::Read { fd, reply, .. } => {
+                                std::fs::File::from(fd).write_all(b"local text").unwrap();
+                                reply.send(Ok(())).unwrap();
+                            }
+                            Effect::None => {}
+                        }
                     }
                     _ => {}
                 })
@@ -201,7 +246,79 @@ fn loop_requests(from_dbus: calloop::channel::Channel<ToLoop>) -> (Warps, Arc<At
             }
         }
     });
-    (warps, stop)
+    served
+}
+
+/// Session 1 of `owner`, served on `bus`.
+fn serve(
+    bus: &Bus,
+    owner: &Connection,
+    outputs: &Outputs,
+    authority: &crate::capture_security::Authority,
+    router: &Router,
+    to_loop: calloop::channel::Sender<ToLoop>,
+) -> Connection {
+    let owner = owner.unique_name().unwrap().to_string();
+    let server =
+        zbus::block_on(zbus::connection::Builder::address(bus.1.as_str()).build()).unwrap();
+    let emitter = SignalEmitter::new(&server, PATH)
+        .unwrap()
+        .to_owned()
+        .set_destination(zbus::names::BusName::try_from(owner.clone()).unwrap());
+    let shared = Arc::new(CaptureShared::new(
+        1,
+        owner,
+        Zones::from_outputs(&outputs.lock().unwrap()),
+        Some(SessionSignals {
+            emitter,
+            queue: crate::dbus_signals::SignalQueue::new("test-input-capture-signals"),
+            to_loop: to_loop.clone(),
+        }),
+    ));
+    router.sessions().lock().unwrap().insert(1, shared.clone());
+    zbus::block_on(server.object_server().at(
+        PATH,
+        CaptureClipboard {
+            shared: shared.clone(),
+            authority: authority.clone(),
+            to_loop: to_loop.clone(),
+        },
+    ))
+    .unwrap();
+    zbus::block_on(server.object_server().at(
+        PATH,
+        CaptureSession {
+            shared,
+            sessions: router.sessions(),
+            authority: authority.clone(),
+            outputs: outputs.clone(),
+            to_loop,
+        },
+    ))
+    .unwrap();
+    // The name only once the session is served: an object server added to a
+    // built connection (`object_server().at`) starts listening in the
+    // background, and a call through a name it already owned could arrive
+    // before it does and go unanswered. Taking the name afterwards is the
+    // order zbus's `Connection::object_server` documents as safe.
+    zbus::block_on(server.request_name(IC)).unwrap();
+    server
+}
+
+#[track_caller]
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn keymap_text(keymap: &reis::event::Keymap) -> String {
+    let mut file = std::fs::File::from(keymap.fd.try_clone().unwrap());
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    text.trim_end_matches('\0').to_owned()
 }
 
 /// A receiver EIS client on `fd` that binds everything and reports
@@ -234,7 +351,14 @@ fn eis_receiver(fd: zbus::OwnedFd) -> std::sync::mpsc::Receiver<String> {
                     continue;
                 }
                 EiEvent::DeviceAdded(added) => {
-                    format!("added {}", added.device.name().unwrap_or_default())
+                    let name = added.device.name().unwrap_or_default();
+                    match added.device.keymap() {
+                        Some(keymap) => format!("added {name}: {}", keymap_text(keymap)),
+                        None => format!("added {name}"),
+                    }
+                }
+                EiEvent::DeviceRemoved(removed) => {
+                    format!("removed {}", removed.device.name().unwrap_or_default())
                 }
                 EiEvent::DeviceStartEmulating(start) => format!("start {}", start.sequence),
                 EiEvent::DeviceStopEmulating(_) => "stop".to_owned(),
@@ -255,47 +379,14 @@ fn an_input_capture_session_follows_mutter_from_barrier_to_release() {
     let bus = bus();
     let owner = connect(&bus);
     let foreign = connect(&bus);
-    let owner_name = owner.unique_name().unwrap().to_string();
     let authority = crate::capture_security::Authority::default();
     let outputs: Outputs = Arc::new(Mutex::new(vec![monitor("DP-1", 0), monitor("DP-2", 1920)]));
     let (to_loop, from_dbus) = calloop::channel::channel();
-    let (warps, stop) = loop_requests(from_dbus);
-    let server =
-        zbus::block_on(zbus::connection::Builder::address(bus.1.as_str()).build()).unwrap();
-    let emitter = SignalEmitter::new(&server, PATH)
-        .unwrap()
-        .to_owned()
-        .set_destination(zbus::names::BusName::try_from(owner_name.clone()).unwrap());
-    let shared = Arc::new(CaptureShared::new(
-        1,
-        owner_name,
-        Zones::from_outputs(&outputs.lock().unwrap()),
-        Some(SessionSignals {
-            emitter,
-            queue: crate::dbus_signals::SignalQueue::new("test-input-capture-signals"),
-        }),
-    ));
+    let served = loop_requests(from_dbus);
     let mut router = Router::default();
-    router.sessions().lock().unwrap().insert(1, shared.clone());
-    zbus::block_on(server.object_server().at(
-        PATH,
-        CaptureSession {
-            shared: shared.clone(),
-            sessions: router.sessions(),
-            authority: authority.clone(),
-            outputs: outputs.clone(),
-            to_loop,
-        },
-    ))
-    .unwrap();
-    // The name only once the session is served: an object server added to a
-    // built connection (`object_server().at`) starts listening in the
-    // background, and a call through a name it already owned could arrive
-    // before it does and go unanswered. Taking the name afterwards is the
-    // order zbus's `Connection::object_server` documents as safe.
-    zbus::block_on(server.request_name(IC)).unwrap();
-    let mine = signals(&owner);
-    let theirs = signals(&foreign);
+    let _server = serve(&bus, &owner, &outputs, &authority, &router, to_loop);
+    let mine = signals(&owner, SESSION);
+    let theirs = signals(&foreign, SESSION);
     let next = |member: &str| loop {
         let (name, message) = mine.recv_timeout(Duration::from_secs(5)).unwrap();
         if name == member {
@@ -358,7 +449,10 @@ fn an_input_capture_session_follows_mutter_from_barrier_to_release() {
     added.sort();
     assert_eq!(
         added,
-        ["added captured keyboard", "added captured relative pointer"]
+        [
+            "added captured keyboard: xkb_keymap { };",
+            "added captured relative pointer"
+        ]
     );
 
     // The pointer crosses the left edge: Activated to the owner alone,
@@ -421,11 +515,8 @@ fn an_input_capture_session_follows_mutter_from_barrier_to_release() {
     let deactivated: u32 = next("Deactivated").body().deserialize().unwrap();
     assert_eq!(deactivated, 1);
     assert_eq!(eis.recv_timeout(Duration::from_secs(5)).unwrap(), "stop");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while warps.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(*warps.lock().unwrap(), vec![(100.0, 200.0)]);
+    wait_for("the warp", || !served.warps.lock().unwrap().is_empty());
+    assert_eq!(*served.warps.lock().unwrap(), vec![(100.0, 200.0)]);
     assert_error(
         session(&owner, "Release", &(HashMap::<&str, Variant>::new(),)),
         "AccessDenied",
@@ -444,5 +535,206 @@ fn an_input_capture_session_follows_mutter_from_barrier_to_release() {
     next("Closed");
     assert!(session(&owner, "GetZones", &()).is_err());
     assert!(router.sessions().lock().unwrap().is_empty());
-    stop.store(true, Ordering::SeqCst);
+}
+
+/// mutter's `on_keymap_changed`: the layouts change while the other
+/// computer is being used, and the keyboard is replaced by one with the new
+/// keymap that carries on in the same activation.
+#[test]
+fn a_captured_keyboard_follows_the_layouts() {
+    let bus = bus();
+    let owner = connect(&bus);
+    let authority = crate::capture_security::Authority::default();
+    let outputs: Outputs = Arc::new(Mutex::new(vec![monitor("DP-1", 0)]));
+    let (to_loop, from_dbus) = calloop::channel::channel();
+    let served = loop_requests(from_dbus);
+    let mut router = Router::default();
+    let _server = serve(&bus, &owner, &outputs, &authority, &router, to_loop);
+    session(&owner, "AddBarrier", &(0u32, (0i32, 0i32, 0i32, 1079i32))).unwrap();
+    session(&owner, "Enable", &()).unwrap();
+    let fd: zbus::OwnedFd = session(&owner, "ConnectToEIS", &())
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap();
+    let eis = eis_receiver(fd);
+    let next = || eis.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut added = [next(), next()];
+    added.sort();
+    assert_eq!(added[0], "added captured keyboard: xkb_keymap { };");
+
+    // Between captures: a new keyboard, not yet emulating.
+    *served.keymap.lock().unwrap() = "xkb_keymap { second };".into();
+    assert_eq!(next(), "removed captured keyboard");
+    assert_eq!(next(), "added captured keyboard: xkb_keymap { second };");
+
+    let motion = |x: f64| ManagerInput::Motion {
+        pos: (x, 10.0).into(),
+        time: 1,
+    };
+    let relative = ManagerInput::RelativeMotion {
+        delta: (-6.0, 0.0).into(),
+        delta_unaccel: (-6.0, 0.0).into(),
+        utime: 1000,
+    };
+    router.route(vec![motion(0.0), relative], (1.0, 10.0).into(), false, true);
+    assert_eq!([next(), next()], ["start 1", "start 1"]);
+
+    // During one: the new keyboard emulates for the same activation, and
+    // keys reach it.
+    *served.keymap.lock().unwrap() = "xkb_keymap { third };".into();
+    assert_eq!(next(), "removed captured keyboard");
+    assert_eq!(next(), "added captured keyboard: xkb_keymap { third };");
+    assert_eq!(next(), "start 1");
+    let key = ManagerInput::Key {
+        keycode: 30,
+        pressed: true,
+        time: 2,
+    };
+    router.route(vec![key], (0.0, 10.0).into(), false, true);
+    assert_eq!(next(), "key 30 Press");
+
+    // The same keymap again changes nothing.
+    *served.keymap.lock().unwrap() = "xkb_keymap { third };".into();
+    assert!(eis.recv_timeout(Duration::from_millis(400)).is_err());
+}
+
+/// org.gnome.Mutter.Clipboard on the session: for its owner alone, both
+/// ways, and gone with the lock and with the session.
+#[test]
+fn an_input_capture_session_shares_the_clipboard_with_its_owner_only() {
+    let bus = bus();
+    let owner = connect(&bus);
+    let foreign = connect(&bus);
+    let authority = crate::capture_security::Authority::default();
+    let outputs: Outputs = Arc::new(Mutex::new(vec![monitor("DP-1", 0)]));
+    let (to_loop, from_dbus) = calloop::channel::channel();
+    let served = loop_requests(from_dbus);
+    let router = Router::default();
+    let _server = serve(&bus, &owner, &outputs, &authority, &router, to_loop);
+    let mine = signals(&owner, CLIPBOARD);
+    let theirs = signals(&foreign, CLIPBOARD);
+    let next = |member: &str| {
+        let (name, message) = mine.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(name, member);
+        message
+    };
+    let none = || (HashMap::<&str, Variant>::new(),);
+    let types = |types: &[&str]| {
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        (HashMap::from([("mime-types", Variant::from(types))]),)
+    };
+    // (mime-types, session-is-owner); `as` here, not RemoteDesktop's `(as)`.
+    let changed = |message: zbus::Message| -> (Vec<String>, bool) {
+        let options: HashMap<String, OwnedVariant> = message.body().deserialize().unwrap();
+        (
+            options["mime-types"]
+                .try_clone()
+                .unwrap()
+                .try_into()
+                .unwrap(),
+            (&options["session-is-owner"]).try_into().unwrap(),
+        )
+    };
+    let file = |reply: zbus::Result<zbus::Message>| {
+        let fd: zbus::OwnedFd = reply.unwrap().body().deserialize().unwrap();
+        std::fs::File::from(std::os::fd::OwnedFd::from(fd))
+    };
+
+    // Another caller, a locked session and a clipboard not enabled.
+    assert_error(clipboard(&foreign, "Enable", &none()), "AccessDenied");
+    authority.publish(true, std::iter::empty());
+    assert_error(clipboard(&owner, "Enable", &none()), "AccessDenied");
+    authority.publish(false, std::iter::empty());
+    assert_error(clipboard(&owner, "SetSelection", &none()), "Failed");
+    assert_error(
+        clipboard(&owner, "SelectionRead", &("text/plain",)),
+        "Failed",
+    );
+    assert_error(clipboard(&owner, "Disable", &()), "Failed");
+    assert_error(clipboard(&owner, "Enable", &types(&[])), "InvalidArgs");
+    clipboard(&owner, "Enable", &none()).unwrap();
+    assert_error(clipboard(&owner, "Enable", &none()), "Failed");
+
+    // Copied here, pasted there.
+    served
+        .registry
+        .lock()
+        .unwrap()
+        .client_selection(Some(vec!["text/plain".into()]));
+    assert_eq!(
+        changed(next("SelectionOwnerChanged")),
+        (vec!["text/plain".to_owned()], false)
+    );
+    assert_error(
+        clipboard(&foreign, "SelectionRead", &("text/plain",)),
+        "AccessDenied",
+    );
+    let mut text = String::new();
+    file(clipboard(&owner, "SelectionRead", &("text/plain",)))
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "local text");
+
+    // Copied there, pasted here.
+    clipboard(&owner, "SetSelection", &types(&["text/html"])).unwrap();
+    assert_eq!(
+        changed(next("SelectionOwnerChanged")),
+        (vec!["text/html".to_owned()], true)
+    );
+    let (mut local, pasting) = std::io::pipe().unwrap();
+    served
+        .registry
+        .lock()
+        .unwrap()
+        .transfer(1, "text/html", pasting.into());
+    let (mime, serial): (String, u32) = next("SelectionTransfer").body().deserialize().unwrap();
+    assert_eq!(mime, "text/html");
+    assert_error(
+        clipboard(&foreign, "SelectionWrite", &(serial,)),
+        "AccessDenied",
+    );
+    let mut sink = file(clipboard(&owner, "SelectionWrite", &(serial,)));
+    sink.write_all(b"remote text").unwrap();
+    drop(sink);
+    let mut text = String::new();
+    local.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "remote text");
+    clipboard(&owner, "SelectionWriteDone", &(serial, true)).unwrap();
+
+    // Locked: refused, also to the owner.
+    authority.publish(true, std::iter::empty());
+    for result in [
+        clipboard(&owner, "SetSelection", &types(&["text/plain"])),
+        clipboard(&owner, "SelectionRead", &("text/plain",)),
+        clipboard(&owner, "SelectionWrite", &(serial,)),
+        clipboard(&owner, "Disable", &()),
+    ] {
+        assert_error(result, "AccessDenied");
+    }
+    authority.publish(false, std::iter::empty());
+
+    // The lock closes every session (`Router::revoke_all`): a paste left
+    // waiting ends, and the selection the session owned is cleared.
+    let (mut waiting, pasting) = std::io::pipe().unwrap();
+    served
+        .registry
+        .lock()
+        .unwrap()
+        .transfer(1, "text/html", pasting.into());
+    next("SelectionTransfer");
+    let mut router = router;
+    router.revoke_all();
+    let mut text = String::new();
+    waiting.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "");
+    wait_for("the selection is given up", || {
+        served.owned.lock().unwrap().last() == Some(&None)
+    });
+    assert!(served.registry.lock().unwrap().sessions().is_empty());
+    assert_error(clipboard(&owner, "Enable", &none()), "AccessDenied");
+    // Closing takes the clipboard off the bus with the session.
+    session(&owner, "Close", &()).unwrap();
+    assert_error(clipboard(&owner, "Enable", &none()), "UnknownObject");
+    assert!(theirs.try_recv().is_err());
 }

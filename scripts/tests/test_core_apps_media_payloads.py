@@ -1,6 +1,8 @@
 """Validator controls only: these tests do not qualify an app, portal or device."""
 import errno
+import http.client
 import importlib.util
+import io
 import json
 from types import SimpleNamespace
 import itertools
@@ -12,8 +14,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
+import urllib.parse
 import uuid
 
 from PIL import Image, ImageDraw
@@ -168,12 +172,12 @@ class MediaFileBoundaryControls(unittest.TestCase):
         self.assertFalse(guest._state(self.c)["restored"])
 
     def test_cleanup_uses_authority_when_entire_user_fixture_is_deleted(self):
-        guest._owned(self.c, self.sane / "dll.conf", "test\n")
-        guest._owned(self.c, self.sane / "test.conf", "number_of_devices 1\n")
+        for name in guest.SCANNER_FILES:
+            guest._owned(self.c, self.sane / name, "control\n")
         self.c.user(["rm", "-r", str(self.c.fixture)])
         self.assertEqual(guest._cleanup(self.c)["status"], "restored")
-        self.assertFalse((self.sane / "dll.conf").exists())
-        self.assertFalse((self.sane / "test.conf").exists())
+        for name in guest.SCANNER_FILES:
+            self.assertFalse((self.sane / name).exists())
         self.assertFalse(guest._state(self.c)["sane_owned"])
 
     def test_missing_or_malformed_authority_is_not_a_restored_default(self):
@@ -468,6 +472,21 @@ class TransportButtonControls(unittest.TestCase):
                              f"no unique real native action: ('Pause',); matches: {count}")
             self.assertEqual(caught.exception.last_observation, d.tree({}))
             self.assertEqual((d.pressed, d.tabs), ([], 0))
+
+    def test_an_alerts_close_is_told_from_the_windows(self):
+        def node(role, name, *path):
+            return {"role": role, "name": name, "path": list(path), "showing": True, "sensitive": True}
+        window = [node("frame", "Document Scanner", 0), node("button", "Close", 0, 1)]
+        alert = [node("alert", "Failed to scan", 0, 2), node("button", "Close", 0, 2, 0)]
+        d = mock.Mock()
+        d.tree.return_value = {"nodes": window + alert}
+        core_apps_media._alert_button(d, {}, "Close")
+        d.press_observed.assert_called_once_with({}, d.tree.return_value, alert[1])
+        d.press_observed.reset_mock()
+        d.tree.return_value = {"nodes": window}
+        with self.assertRaises(RuntimeError):
+            core_apps_media._alert_button(d, {}, "Close")
+        d.press_observed.assert_not_called()
 
     def test_only_showtimes_default_consumer_reveals(self):
         for name, tabs in (("org.gnome.Showtime", 2), ("org.gnome.Decibels", 0)):
@@ -1766,6 +1785,51 @@ class SnapshotLaunchStart(unittest.TestCase):
         context, native = self.launch_context(rows)
         with mock.patch.dict(sys.modules, {"native": native}):
             self.assertEqual(guest._camera_launch_crash(context), {"ready": False})
+
+class EmulatedScanner(unittest.TestCase):
+    """The eSCL scanner the Document Scanner leg scans with, over real HTTP."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.mode = Path(temporary.name) / "scanner-mode"
+        self.mode.write_text("ready\n")
+        server = guest.scanner_server(0, self.mode)
+        server.RequestHandlerClass.log_message = lambda *_args: None
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+
+    def request(self, method, path, body=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request(method, path, body)
+        response = connection.getresponse()
+        return response.status, response.getheader("Location"), response.read()
+
+    def job(self, color):
+        status, location, _ = self.request("POST", "/eSCL/ScanJobs", (
+            "<scan:ScanSettings><pwg:Width>1180</pwg:Width><pwg:Height>1180</pwg:Height>"
+            f"<scan:ColorMode>{color}</scan:ColorMode><scan:XResolution>75</scan:XResolution>"
+            "<scan:YResolution>75</scan:YResolution></scan:ScanSettings>"))
+        self.assertEqual(status, 201)
+        return urllib.parse.urlsplit(location).path + "/NextDocument"
+
+    def test_a_colour_job_is_one_page_of_the_checked_pattern(self):
+        from PIL import Image
+        next_document = self.job("RGB24")
+        status, _, body = self.request("GET", next_document)
+        self.assertEqual(status, 200)
+        with Image.open(io.BytesIO(body)) as page:
+            self.assertEqual(guest.sane_pattern(page, expected_size=(295, 295))
+                             ["mean_absolute_error"], 0)
+        self.assertEqual(self.request("GET", next_document)[0], 404)
+
+    def test_the_read_error_control_fails_the_page(self):
+        self.mode.write_text("io-error\n")
+        self.assertEqual(self.request("GET", self.job("RGB24"))[0], 500)
 
 if __name__ == "__main__":
     unittest.main()

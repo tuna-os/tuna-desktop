@@ -362,10 +362,7 @@ pub async fn shoot(bus: gio::DBusConnection, window: bool) -> Option<Taken> {
     });
     let into = scratch.as_deref().unwrap_or(Path::new(""));
     let into = into.to_string_lossy().into_owned();
-    let (method, args) = match window {
-        true => ("ScreenshotWindow", (true, false, true, into).to_variant()),
-        false => ("Screenshot", (false, true, into).to_variant()),
-    };
+    let (method, args) = crate::screenshot_request::direct_call(window, &into);
     let reply = ask(&bus, NAME, method, args).await;
     let done = reply.and_then(|r| r.get::<(bool, String)>());
     let done = done.filter(|(done, _)| *done);

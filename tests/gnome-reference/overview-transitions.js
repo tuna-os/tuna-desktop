@@ -33,7 +33,8 @@
 // TouchpadSwipeGesture._handleEvent, with fixed timestamps, so it measures
 // GNOME's recogniser, tracker and drawing, not libinput or a touchpad. The
 // fingers rest at two states (about 1.2 and 1.4) for a frame each, then lift
-// and the release settles back on the window picker (state 1).
+// and the release settles back on the window picker (state 1). Its held and
+// settled records also measure the search entry and the dash.
 //
 // Sources relied on, gnome-shell tag 51.0 (js/ui/):
 //   swipeTracker.js:120-204,409-413,601-687: _handleEvent, _touchpadGesture and
@@ -44,6 +45,11 @@
 //     the state adjustment between 1 (window picker) and 2 (app grid).
 //   overviewControls.js:_onSearchChanged: search fades the workspaces, the app
 //     display, the thumbnails and the search controller.
+//   overviewControls.js:156-182,337-340,385-392: the controls layout places the
+//     dash and the search entry's parent bin, whose place and opacity the
+//     entry's transformed rectangle and paint_opacity include. Neither is
+//     moved or faded between states 1 and 2.
+//   overview.js:657-659 and 119-121: Main.overview.searchEntry and .dash.
 //   searchController.js: SearchController is created with visible: false and no
 //     opacity.
 //   workspacesView.js: WorkspacesDisplay._workspacesViews, one per monitor, and
@@ -220,6 +226,13 @@ const record = () => ({
     search_results: measure(controls()._searchController),
 });
 
+// The held swipe's record.
+const swipeRecord = () => ({
+    ...record(),
+    search_entry: measure(Main.overview.searchEntry),
+    dash: measure(Main.overview.dash),
+});
+
 // Each window's preview on the active workspace, in a stable order.
 const previews = () => findPreviews(activeWorkspace())
     .map(p => ({id: p.metaWindow.get_stable_sequence(), ...measure(p.window_container)}))
@@ -350,7 +363,7 @@ async function heldSwipe(result) {
                 throw new Error(`${SWIPE.name}: GNOME did not take the swipe`);
             await paintTwice();
             const png = await screenshot(`overview-app-grid-swipe-held-${result.held.length}`);
-            result.held.push({t_ms: time, tracker_progress: latest, png, ...record()});
+            result.held.push({t_ms: time, tracker_progress: latest, png, ...swipeRecord()});
         }
         send({phase: 'END', t_ms: time + SWIPE.release_after_ms, dx: 0, dy: 0});
         if (!release)
@@ -364,7 +377,7 @@ async function heldSwipe(result) {
     }
     await Scripting.sleep(500);
     await paintTwice();
-    result.settled = {png: await screenshot('overview-app-grid-swipe-settled'), ...record()};
+    result.settled = {png: await screenshot('overview-app-grid-swipe-settled'), ...swipeRecord()};
 }
 
 // ---- Windowed fixture ------------------------------------------------------

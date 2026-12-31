@@ -239,6 +239,9 @@ pub(crate) struct Served {
     /// The held files `HeldFilesChanged` last told of, at first none. Locked
     /// from reading them until the signal is sent, after `signals`.
     told_held: Mutex<Vec<String>>,
+    /// The pinned files that `PinnedChanged` last told of, at first those the
+    /// drive was opened with. Locked like `told_held`.
+    told_pinned: Mutex<BTreeSet<String>>,
     searches: Arc<search::Turn>,
     /// The same for `ListRecent`, which must not give up a search.
     recents: Arc<search::Turn>,
@@ -255,7 +258,9 @@ impl Served {
     }
 
     fn new(folder: Folder) -> Arc<Self> {
+        let pinned = folder.drive.pinned_files();
         Arc::new(Self {
+            told_pinned: Mutex::new(pinned.into_iter().collect()),
             folder,
             signals: Mutex::new(true),
             told_held: Mutex::default(),
@@ -485,7 +490,24 @@ impl Shared {
         });
         self.signal_status(emitter);
         self.signal_held(served, emitter);
+        self.signal_pinned(served, emitter);
         result
+    }
+
+    /// Signals each file of a folder that was pinned or unpinned since the
+    /// last time, unless the folder was removed. Blocks, so not for a D-Bus
+    /// thread.
+    fn signal_pinned(&self, served: &Served, emitter: &SignalEmitter<'_>) {
+        let signals = lock(&served.signals);
+        if !*signals {
+            return;
+        }
+        let mut told = lock(&served.told_pinned);
+        let pinned: BTreeSet<_> = served.folder.drive.pinned_files().into_iter().collect();
+        for path in told.symmetric_difference(&pinned) {
+            emit_pinned(emitter, &served.folder, path, pinned.contains(path));
+        }
+        *told = pinned;
     }
 
     /// Signals that the held files of a folder changed, if they did since the
@@ -632,6 +654,12 @@ impl Service {
                 let signal = CloudDrive::held_files_changed(&self.emitter, root);
                 // Fails only when the bus is gone.
                 let _ = zbus::block_on(signal);
+            }
+            // Nor pinned. A pin may not have been told of yet.
+            let mut pinned = std::mem::take(&mut *lock(&served.told_pinned));
+            pinned.extend(served.folder.drive.pinned_files());
+            for path in pinned {
+                emit_pinned(&self.emitter, &served.folder, &path, false);
             }
         }
         self.shared.signal_status(&self.emitter);
@@ -840,6 +868,14 @@ impl CloudDrive {
         self.on_found(move |_| Some(found), emitter.to_owned(), work)
             .await
     }
+}
+
+/// `PinnedChanged` of the file at `path` in the folder. Blocks, so not for a
+/// D-Bus thread.
+fn emit_pinned(emitter: &SignalEmitter<'_>, folder: &Folder, path: &str, pinned: bool) {
+    let path = format!("{}/{path}", folder.root);
+    // Fails only when the bus is gone.
+    let _ = zbus::block_on(CloudDrive::pinned_changed(emitter, &path, pinned));
 }
 
 async fn emit(emitter: &SignalEmitter<'_>, folder: &Folder, event: Event) -> zbus::Result<()> {
@@ -1113,6 +1149,21 @@ impl CloudDrive {
         .await
     }
 
+    /// The files of the open drives that are kept on this device, sorted.
+    /// Reads only the records, so it answers during a transfer.
+    async fn list_pinned(&self) -> Vec<String> {
+        let state = lock(&self.0.state);
+        let folders = state.entries.iter().map(|entry| &entry.served.folder);
+        let mut pinned: Vec<String> = folders
+            .flat_map(|folder| {
+                let files = folder.drive.pinned_files().into_iter();
+                files.map(|path| format!("{}/{path}", folder.root))
+            })
+            .collect();
+        pinned.sort();
+        pinned
+    }
+
     /// Always keep on this device. Returns once the file is synced.
     async fn pin(
         &self,
@@ -1182,6 +1233,14 @@ impl CloudDrive {
         emitter: &SignalEmitter<'_>,
         root: &str,
         files: i64,
+    ) -> zbus::Result<()>;
+
+    /// The file at `path` is now kept on this device, or no longer is.
+    #[zbus(signal)]
+    async fn pinned_changed(
+        emitter: &SignalEmitter<'_>,
+        path: &str,
+        pinned: bool,
     ) -> zbus::Result<()>;
 
     #[zbus(signal)]

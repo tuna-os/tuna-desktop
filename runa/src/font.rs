@@ -1,6 +1,9 @@
 //! The user's font for interfaces (`org.gnome.desktop.interface font-name`), a description of
 //! Pango's such as `Adwaita Sans Bold 11`. Its weight is for ordinary text: titles and the
-//! like have weights of their own, as in GNOME's style.
+//! like have weights of their own, as in GNOME's style. [`Rendering`] is how its glyphs are
+//! drawn.
+
+use rune::{FontSmoothing, SubpixelOrder};
 
 /// The size that GNOME's look is made for.
 const POINTS: f32 = 11.0;
@@ -27,6 +30,46 @@ const WEIGHTS: [(&str, f32); 21] = [
     ("black", 900.0), ("ultraheavy", 1000.0), ("extraheavy", 1000.0), ("ultrablack", 1000.0),
     ("extrablack", 1000.0),
 ];
+
+/// How text is rasterised, from GNOME's `font-hinting`, `font-antialiasing` and
+/// `font-rgba-order` keys of the same schema. An empty value is GNOME's default for its key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rendering {
+    smoothing: FontSmoothing,
+    /// Of the screen's subpixels, for subpixel smoothing.
+    order: Option<SubpixelOrder>,
+}
+
+impl Rendering {
+    /// Rune has one hinting strength, FreeType's light one, which GNOME calls slight: medium and
+    /// full draw as it does. It hints no subpixel text, and always smooths: "none" for
+    /// `antialiasing` draws in grayscale.
+    pub fn read(hinting: &str, antialiasing: &str, rgba_order: &str) -> Self {
+        let order = match (antialiasing, rgba_order) {
+            ("rgba", "" | "rgb") => Some(SubpixelOrder::Rgb),
+            ("rgba", "bgr") => Some(SubpixelOrder::Bgr),
+            // Rune has no subpixel text for screens whose stripes lie flat.
+            _ => None,
+        };
+        let smoothing = match (order, hinting) {
+            (Some(_), _) => FontSmoothing::WindfoilRgb,
+            (None, "none") => FontSmoothing::WindfoilChromium,
+            (None, _) => FontSmoothing::Hinted,
+        };
+        Self { smoothing, order }
+    }
+
+    /// For every surface, from its next frame. Wakes none: update them after it.
+    pub fn apply(self) {
+        rune::runtime::text_rendering::choose(self.smoothing, self.order);
+    }
+}
+
+impl Default for Rendering {
+    fn default() -> Self {
+        Self::read("", "", "")
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Font {
@@ -147,6 +190,25 @@ mod tests {
     fn the_text_scale_is_for_points() {
         assert_eq!(Font::read("Inter 11").scale(1.25), 1.25);
         assert_eq!(Font::read("Inter 22px").scale(1.25), 1.5);
+    }
+
+    #[test]
+    fn the_rendering_keys_choose_how_glyphs_are_drawn() {
+        use FontSmoothing::{Hinted, WindfoilChromium, WindfoilRgb};
+        let read = |hinting, antialiasing, order| {
+            let rendering = Rendering::read(hinting, antialiasing, order);
+            (rendering.smoothing, rendering.order)
+        };
+        assert_eq!(read("slight", "grayscale", "rgb"), (Hinted, None));
+        assert_eq!(read("", "", ""), (Hinted, None));
+        assert_eq!(read("full", "grayscale", "rgb"), (Hinted, None));
+        assert_eq!(read("none", "grayscale", "rgb"), (WindfoilChromium, None));
+        assert_eq!(read("slight", "none", "rgb"), (Hinted, None));
+        let rgb = Some(SubpixelOrder::Rgb);
+        assert_eq!(read("slight", "rgba", "rgb"), (WindfoilRgb, rgb));
+        let bgr = Some(SubpixelOrder::Bgr);
+        assert_eq!(read("none", "rgba", "bgr"), (WindfoilRgb, bgr));
+        assert_eq!(read("slight", "rgba", "vrgb"), (Hinted, None));
     }
 
     #[test]

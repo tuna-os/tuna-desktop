@@ -296,8 +296,8 @@ class CommittedLedger(unittest.TestCase):
                 for path in (ROOT / root).rglob("*.rs"):
                     found.update(re.findall(r"\bfn\s+(\w+)", path.read_text(encoding="utf-8", errors="replace")))
             return found
-        # Runa builds in files of crates/shell-gtk/src, with their tests.
-        known = {"cargo": names("crates"), "runa": names("runa/src", "crates/shell-gtk/src")}
+        # Runa builds in the files of crates/shell-common/src, with their tests.
+        known = {"cargo": names("crates"), "runa": names("runa/src", "crates/shell-common/src")}
         rows, _ = parity_ledger.load(ROOT / "docs/parity")
         cited = [(row["id"], *ref.split(":", 1)) for row in rows for ref in row["tests"]]
         self.assertEqual([f"{row}: {kind}:{name}" for row, kind, name in cited

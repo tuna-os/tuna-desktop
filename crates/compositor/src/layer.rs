@@ -863,6 +863,20 @@ pub fn accepts_input(surface: &WlSurface, local: (i32, i32)) -> bool {
     })
 }
 
+/// Whether `surface` committed an input region with nothing in it.
+pub fn takes_no_input(surface: &WlSurface) -> bool {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        let mut attrs = states
+            .cached_state
+            .get::<smithay::wayland::compositor::SurfaceAttributes>();
+        attrs
+            .current()
+            .input_region
+            .as_ref()
+            .is_some_and(|region| region.rects.is_empty())
+    })
+}
+
 /// The size a placed layer surface covers on screen: its committed
 /// buffer, which is what is drawn at its [`layer_layout`] origin, as
 /// Mutter's actors are their buffer's size. The last acked configure
@@ -1058,6 +1072,18 @@ impl State {
         self.panel_surfaces.iter().any(|record| {
             &record.surface == surface
                 && OVERVIEW_KEYNAV_NAMESPACES.contains(&record.namespace.as_str())
+        })
+    }
+
+    /// Whether `surface` is the shell's top bar or its dash, which is the
+    /// dock as well: a click on a window takes the keyboard from these.
+    pub fn yields_keyboard_to_windows(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces.iter().any(|record| {
+            &record.surface == surface
+                && matches!(
+                    record.namespace.as_str(),
+                    tuna_shell_control::DASH_NAMESPACE | tuna_shell_control::GTK_PANEL_NAMESPACE
+                )
         })
     }
 

@@ -2324,7 +2324,7 @@ fi
 
 # niri's scrollable tiling (Super+Shift+T): the windows become a strip of
 # columns with 16px gaps on every side, the view follows the focused
-# column (whole on screen), niri's focus ring (4px of #7fc8ff) marks it,
+# column (whole on screen), niri's focus ring (4px of the accent) marks it,
 # Super+R steps its width and Super+Left moves focus along the strip.
 strip_whole() {
     cstate '((.strip_view - .strip_offset) | fabs) < 0.1' "scroll view settled" 5 || return 1
@@ -2369,11 +2369,24 @@ $ring_px
 PIXEL
 { [ "${ring_r:-0}" -ge 200 ] && [ "${ring_g:-255}" -le 60 ] && [ "${ring_b:-255}" -le 60 ]; } ||
     fail G-SCROLL-FOCUS-RING "the 8px red ring does not show 6px left of the column (pixel $ring_px)"
+# By default the ring is in the accent (#3994), pinned to blue above; an
+# explicit colour holds through an accent change.
+if gsettings range org.gnome.desktop.interface accent-color >/dev/null 2>&1; then
+    tuna_gsettings_set org.gnome.desktop.interface accent-color red
+    sleep 1
+    cstate '.focus_ring == {"width": 8, "color": [255, 0, 0]}' "ring override" ||
+        fail G-SCROLL-FOCUS-RING "the accent replaced focus-ring-active-color: $(jq -c .focus_ring "$CSTATE")"
+    tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
+    tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
+    cstate '.focus_ring == {"width": 4, "color": [230, 45, 66]}' "accent ring" ||
+        fail G-SCROLL-FOCUS-RING "the ring did not take the red accent: $(jq -c .focus_ring "$CSTATE")"
+    tuna_gsettings_set org.gnome.desktop.interface accent-color blue
+fi
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
-cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]}' "default ring" ||
-    fail G-SCROLL-FOCUS-RING "niri's default ring did not come back: $(jq -c .focus_ring "$CSTATE")"
-pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live"
+cstate '.focus_ring == {"width": 4, "color": [53, 132, 228]}' "default ring" ||
+    fail G-SCROLL-FOCUS-RING "the accent ring did not come back: $(jq -c .focus_ring "$CSTATE")"
+pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live, which otherwise follows the accent"
 # niri's gradient (#2027): without an angle it runs down the ring, red
 # beside the column's top and blue beside its bottom.
 tuna_gsettings_set org.tuna.shell.strip focus-ring-width 8
@@ -2397,8 +2410,8 @@ echo "tuna-gtk-shell-proof: ring gradient top $gradient_top bottom $gradient_bot
     fail G-SCROLL-FOCUS-RING-GRADIENT "the ring is not blue beside the column's bottom (pixel $gradient_bottom)"
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-gradient
-cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]} and .focus_ring_gradient == null' "default ring" ||
-    fail G-SCROLL-FOCUS-RING-GRADIENT "niri's default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
+cstate '.focus_ring == {"width": 4, "color": [53, 132, 228]} and .focus_ring_gradient == null' "default ring" ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
 pass G-SCROLL-FOCUS-RING-GRADIENT "focus-ring-active-gradient runs down the ring live"
 # niri's border (#2027): 8px of red just outside the focused window, which
 # gives them up at its top and bottom; the gap stays outside them.
@@ -6374,7 +6387,7 @@ cstate '(.overview_open | not) and .overview_progress == 0 and .overview_motion.
 pass G-OVERVIEW-EASING "opening follows EASE_OUT_SINE and closing EASE_OUT_QUAD over 250 ms, sampled mid-transition, and the card clip radius is 30 x progress, scaled with the card"
 
 # GNOME 51's top panel fades between #000000 and transparent over 250 ms
-# ease-out-quad as the overview opens and closes (_panel.scss:11-18).
+# ease-in-out-quad as the overview opens and closes (_panel.scss:11-18).
 # The fade runs on the frozen proof clock (TUNA_ANIMATION_CLOCK); Reduced
 # Motion keeps it and animations off lands it at once (#499).
 motion_policy Full
@@ -6394,9 +6407,13 @@ panel_mark="$(log_mark)"
 xdotool key Super_L
 log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=full clock=manual" ||
     { real_clock; fail G-PANEL-TRANSITION "opening the overview did not start the panel's 250 ms fade"; }
-panel_after 125
-log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
-    { real_clock; fail G-PANEL-TRANSITION "125 ms into opening, panel alpha was not ease-out-quad 0.2500"; }
+# A quarter of the way tells ease-in-out from linear, which agree halfway.
+panel_after 62
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.8770" ||
+    { real_clock; fail G-PANEL-TRANSITION "62 ms into opening, panel alpha was not ease-in-out-quad 0.8770"; }
+panel_after 63
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.5000" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms into opening, panel alpha was not ease-in-out-quad 0.5000"; }
 sleep 0.3
 scrot "$ARTIFACTS/panel-trans-open-125ms.png" >/dev/null
 panel_open_mid="$(px "$ARTIFACTS/panel-trans-open-125ms.png" 300 5)"
@@ -6406,27 +6423,27 @@ log_wait "$panel_mark" "panel-fade fade settle alpha=0.0000" ||
 sleep 0.3
 scrot "$ARTIFACTS/panel-trans-open-250ms.png" >/dev/null
 panel_open_end="$(px "$ARTIFACTS/panel-trans-open-250ms.png" 300 5)"
-# Compositor overview backdrop is rgb(34, 34, 38): 125 ms ease-out-quad
-# puts black panel alpha at 0.25, so rgb is ~75% of the settled pixel.
+# Compositor overview backdrop is rgb(34, 34, 38): 125 ms ease-in-out-quad
+# puts black panel alpha at 0.5, so rgb is ~50% of the settled pixel.
 "$PY" -c '
 import sys
 mid = [int(x) for x in sys.argv[1].split()]
 end = [int(x) for x in sys.argv[2].split()]
 assert sum(end) > 60, f"settled overview panel not transparent over backdrop: {end}"
 for m, e in zip(mid, end):
-    want = e * 0.75
-    assert 0 < m < e and abs(m - want) <= 4, f"mid {mid} not 75% of {end}"
+    want = e * 0.5
+    assert 0 < m < e and abs(m - want) <= 4, f"mid {mid} not 50% of {end}"
 ' "$panel_open_mid" "$panel_open_end" ||
-    { real_clock; fail G-PANEL-TRANSITION "open pixels did not follow out-quad fade (mid='$panel_open_mid' end='$panel_open_end')"; }
+    { real_clock; fail G-PANEL-TRANSITION "open pixels did not follow in-out-quad fade (mid='$panel_open_mid' end='$panel_open_end')"; }
 
-# Closing fades back to #000000 over 250 ms ease-out-quad.
+# Closing fades back to #000000 over 250 ms ease-in-out-quad.
 panel_mark="$(log_mark)"
 xdotool key Escape
 log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.0000 to=1.0000 ms=250 motion=full clock=manual" ||
     { real_clock; fail G-PANEL-TRANSITION "closing the overview did not start the panel's 250 ms fade back"; }
 panel_after 125
-log_wait "$panel_mark" "panel-fade fade frame alpha=0.7500" ||
-    { real_clock; fail G-PANEL-TRANSITION "125 ms into closing, panel alpha was not ease-out-quad 0.7500"; }
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.5000" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms into closing, panel alpha was not ease-in-out-quad 0.5000"; }
 sleep 0.3
 scrot "$ARTIFACTS/panel-trans-close-125ms.png" >/dev/null
 panel_close_mid="$(px "$ARTIFACTS/panel-trans-close-125ms.png" 300 5)"
@@ -6443,10 +6460,10 @@ import sys
 mid = [int(x) for x in sys.argv[1].split()]
 end = [int(x) for x in sys.argv[2].split()]
 for m, e in zip(mid, end):
-    want = e * 0.25
-    assert 0 < m < e and abs(m - want) <= 4, f"close mid {mid} not 25% of {end}"
+    want = e * 0.5
+    assert 0 < m < e and abs(m - want) <= 4, f"close mid {mid} not 50% of {end}"
 ' "$panel_close_mid" "$panel_open_end" ||
-    { real_clock; fail G-PANEL-TRANSITION "close pixels did not follow out-quad fade (mid='$panel_close_mid' end='$panel_open_end')"; }
+    { real_clock; fail G-PANEL-TRANSITION "close pixels did not follow in-out-quad fade (mid='$panel_close_mid' end='$panel_open_end')"; }
 
 # Reversal mid-fade starts from the currently drawn alpha without jumping.
 panel_mark="$(log_mark)"
@@ -6454,12 +6471,12 @@ xdotool key Super_L
 log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=full clock=manual" ||
     { real_clock; fail G-PANEL-TRANSITION "second open did not start"; }
 panel_after 125
-log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
-    { real_clock; fail G-PANEL-TRANSITION "second open did not reach 0.2500"; }
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.5000" ||
+    { real_clock; fail G-PANEL-TRANSITION "second open did not reach 0.5000"; }
 panel_mark="$(log_mark)"
 xdotool key Escape
-log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.2500 to=1.0000 ms=250 motion=full clock=manual" ||
-    { real_clock; fail G-PANEL-TRANSITION "closing mid-open did not reverse from alpha=0.2500"; }
+log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.5000 to=1.0000 ms=250 motion=full clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "closing mid-open did not reverse from alpha=0.5000"; }
 panel_after 250
 log_wait "$panel_mark" "panel-fade fade settle alpha=1.0000" ||
     { real_clock; fail G-PANEL-TRANSITION "reversed close did not settle black"; }
@@ -6471,8 +6488,8 @@ xdotool key Super_L
 log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=fade-only clock=manual" ||
     { real_clock; fail G-PANEL-TRANSITION "Reduced Motion dropped the panel's 250 ms fade"; }
 panel_after 125
-log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
-    { real_clock; fail G-PANEL-TRANSITION "125 ms in under Reduced Motion, panel alpha was not 0.2500"; }
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.5000" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms in under Reduced Motion, panel alpha was not 0.5000"; }
 panel_after 125
 log_wait "$panel_mark" "panel-fade fade settle alpha=0.0000" ||
     { real_clock; fail G-PANEL-TRANSITION "under Reduced Motion the panel did not settle transparent"; }
@@ -6498,7 +6515,7 @@ motion_policy Full
 real_clock || fail G-PANEL-TRANSITION "removing the clock file did not resume real time"
 cstate '(.overview_open | not) and .overview_progress == 0' "panel transition finished closed" ||
     fail G-PANEL-TRANSITION "the overview stayed open after panel transition checks"
-pass G-PANEL-TRANSITION "panel fades between #000000 ($panel_0ms) and transparent ($panel_open_end) over 250 ms ease-out-quad (mid open=$panel_open_mid, close=$panel_close_mid), reverses smoothly, keeps fade under Reduced Motion, and is instant with animations off"
+pass G-PANEL-TRANSITION "panel fades between #000000 ($panel_0ms) and transparent ($panel_open_end) over 250 ms ease-in-out-quad (mid open=$panel_open_mid, close=$panel_close_mid), reverses smoothly, keeps fade under Reduced Motion, and is instant with animations off"
 
 # A quick upward flick opens the overview from a quarter of the way,
 # as GNOME's swipe tracker projects it, and the fingers' 3.75 px/ms (75

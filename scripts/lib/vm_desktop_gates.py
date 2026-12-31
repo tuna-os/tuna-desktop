@@ -1707,7 +1707,13 @@ class Gates:
                 self.set_appearance(primary_color="#ff00ff")
                 unchanged("picture-over-primary", first, "primary-color showed over the image's opaque picture")
                 self.set_appearance(color_shading_type="solid", primary_color="#ff0000", picture_options="none")
-                solid = painted("solid", corners(RED, RED, RED), "solid shading did not paint primary-color red")
+                message = "solid shading did not paint primary-color red"
+                painted("solid", corners(RED, RED, RED), message)
+                # Within tolerance is not the end of the crossfade: later
+                # frames are compared with the finished colour (run
+                # 52944432753 kept (217, 2, 6), then saw (255, 0, 0)).
+                time.sleep(CROSSFADE_SECONDS)
+                solid = painted("solid", corners(RED, RED, RED), message)
                 self.set_appearance(secondary_color="#00ff00")
                 unchanged("solid-secondary", solid, "secondary-color changed a solid background")
                 self.set_appearance(primary_color="#ffff00")

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks that Runa and Tuna Settings, which is drawn with Rune too, work as one desktop.
+# Checks that Runa and Tuna Settings, which is drawn with Rune too, work as one desktop, and that
+# Runa's words follow the font settings.
 #
 # Usage: runa/settings GTK_BIN_DIR RUNA_BINARY
 #
@@ -186,3 +187,36 @@ check "a narrower one with its sidebar has two" agent run "$python" "$bins/colum
 
 grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"
+
+# Smoothing and hinting, by the words of quick settings: the shell's own, which follow the keys
+# while they are on the screen. pkill takes Settings out of the way.
+pkill -f "^$bins/path/tuna-settings|^tuna-settings"
+check "Settings is gone again" gone_settings
+rendering() { agent run env GSETTINGS_BACKEND=dconf gsettings "$1" org.gnome.desktop.interface "font-$2" "${@:3}" >/dev/null; }
+agent click menu:System >/dev/null
+check "quick settings are open" shows 'button "Settings"'
+sleep 1
+picture smooth
+# coloured EXPRESSION: of `pixels`, how many have subpixel text's colour fringes: grey words on
+# grey tiles have none, so those there with grayscale smoothing are icons and accents.
+coloured() {
+    picture now || return
+    "$python" - "$bins/smooth.png" "$bins/now.png" "$1" <<'EOF2'
+import sys
+from PIL import Image
+def fringes(path):
+    image = Image.open(path).convert("RGB")
+    return sum(max(p) - min(p) > 40 for p in image.crop((0, 40, *image.size)).getdata())
+pixels = fringes(sys.argv[2]) - fringes(sys.argv[1])
+print(f"pixels {pixels}")
+sys.exit(not eval(sys.argv[3]))
+EOF2
+}
+rendering set antialiasing rgba
+check "subpixel smoothing colours the edges of the shell's words" coloured 'pixels > 200'
+rendering reset antialiasing
+check "and grayscale draws them as before" differs smooth 'changed < 10'
+rendering set hinting none
+check "without hinting the words are drawn differently" differs smooth 'changed > 100'
+rendering reset hinting
+check "and with it as before" differs smooth 'changed < 10'

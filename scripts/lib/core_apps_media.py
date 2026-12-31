@@ -69,6 +69,19 @@ def _button(d, actor, names):
     return node
 
 
+def _alert_button(d, actor, name):
+    """Press the open alert's own `name`: the window behind it has a Close too
+    (run 52969015499: "('Close',); matches: 2")."""
+    tree = d.tree(actor)
+    alerts = [n["path"] for n in _nodes(tree) if n["role"] == "alert"]
+    candidates = [n for n in _actions(tree, (name,))
+                  if any(n["path"][:len(path)] == path for path in alerts)]
+    if len(candidates) != 1:
+        raise _not_unique((name,), tree)
+    d.press_observed(actor, tree, candidates[0])
+    return candidates[0]
+
+
 def _showtime_button(d, actor, name):
     """Reveal Showtime's transport controls and press one of them, once.
 
@@ -1262,7 +1275,7 @@ def _scanner(d):
         _wait_text(d, actor, "scanner-error-device-present", "Ready to Scan", timeout=30)
         d.keys("ctrl", "1")
         io_error = _wait_text(d, actor, "scanner-consumed-io-error", "Failed to scan", timeout=30)
-        _button(d, actor, "Close")
+        _alert_button(d, actor, "Close")
         _require(not any(n["name"] == "Export" and n["sensitive"] for n in _nodes(d.tree(actor))),
                  "failed SANE read left an exportable principal page")
         d.close(actor)
@@ -1293,14 +1306,22 @@ def _scanner(d):
 
 
 def run(desktop):
-    """Execute all five complete native consumers; any unmet obligation fails full28."""
+    """Execute this leg's complete native consumers; any unmet obligation fails full28.
+
+    Two legs run this domain (core_apps_legs.LEGS): each boot prepares its own
+    fixtures and drives only the applications it is assigned.
+    """
     d = desktop
     try:
         fixtures = d.guest("media", "prepare-inventory")
         fixtures["audio_control"] = d.guest("media", "prepare-audio")
         fixtures["video_control"] = d.guest("media", "prepare-video")
-        return [_decibels(d, fixtures), _music(d, fixtures), _showtime(d, fixtures),
-                _camera(d), _scanner(d)]
+        journeys = (("org.gnome.Decibels", lambda: _decibels(d, fixtures)),
+                    ("org.gnome.Music", lambda: _music(d, fixtures)),
+                    ("org.gnome.Showtime", lambda: _showtime(d, fixtures)),
+                    ("org.gnome.Snapshot", lambda: _camera(d)),
+                    ("org.gnome.SimpleScan", lambda: _scanner(d)))
+        return [journey() for app, journey in journeys if app in d.assigned]
     except Exception as error:
         d.retain("media-original-consumer-failure", {"error": str(error)})
         # Failure cleanup is explicitly not a native close or persistence proof.

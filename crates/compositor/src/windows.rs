@@ -717,8 +717,9 @@ impl Gradient {
 pub struct FocusRing {
     /// Logical pixels outside what it surrounds; 0 draws none.
     pub width: i32,
-    /// While the window it marks has the keyboard.
-    pub active: [f32; 3],
+    /// While the window it marks has the keyboard; `None` follows the
+    /// accent ([`Self::with_accent`]).
+    pub active: Option<[f32; 3]>,
     /// While something else, such as a shell menu or another window, has
     /// the keyboard.
     pub inactive: [f32; 3],
@@ -734,18 +735,18 @@ pub struct FocusRing {
 
 impl Default for FocusRing {
     fn default() -> Self {
-        Self::plain(4, [0x7f, 0xc8, 0xff])
+        Self::plain(4, None)
     }
 }
 
 impl FocusRing {
     /// Plain colours, of which niri's ring and border share all but the
     /// active one.
-    fn plain(width: i32, active: [u8; 3]) -> Self {
+    fn plain(width: i32, active: Option<[u8; 3]>) -> Self {
         let rgb = |channels: [u8; 3]| channels.map(|channel| f32::from(channel) / 255.0);
         Self {
             width,
-            active: rgb(active),
+            active: active.map(rgb),
             inactive: rgb([0x50, 0x50, 0x50]),
             urgent: rgb([0x9b, 0x00, 0x00]),
             active_gradient: None,
@@ -756,7 +757,7 @@ impl FocusRing {
 
     /// niri's `border`, which is off by default.
     pub fn border_default() -> Self {
-        Self::plain(0, [0xff, 0xc8, 0x7f])
+        Self::plain(0, Some([0xff, 0xc8, 0x7f]))
     }
 
     /// The `focus-ring-*` keys' values; a colour that is not `#rrggbb`
@@ -771,7 +772,7 @@ impl FocusRing {
         use crate::wallpaper::parse_color;
         Self {
             width: width.clamp(0, 1024),
-            active: parse_color(active).unwrap_or(self.active),
+            active: parse_color(active).or(self.active),
             inactive: parse_color(inactive).unwrap_or(self.inactive),
             urgent: parse_color(urgent).unwrap_or(self.urgent),
             ..self
@@ -789,9 +790,19 @@ impl FocusRing {
         }
     }
 
-    /// The colour to draw where [`Self::gradient`] has none.
+    /// `self` with `accent` as the active colour, unless it has its own.
+    pub fn with_accent(self, accent: [f32; 3]) -> Self {
+        Self {
+            active: self.active.or(Some(accent)),
+            ..self
+        }
+    }
+
+    /// The colour to draw where [`Self::gradient`] has none. An active
+    /// colour still following the accent is GNOME's default blue.
     pub fn color(&self, active: bool, urgent: bool) -> [f32; 3] {
-        Self::pick(active, urgent, [self.urgent, self.active, self.inactive])
+        let own = self.active.unwrap_or(crate::wallpaper::DEFAULT_ACCENT);
+        Self::pick(active, urgent, [self.urgent, own, self.inactive])
     }
 
     /// The gradient to draw instead of [`Self::color`], if one is set.
@@ -1783,6 +1794,10 @@ pub struct WindowManager {
     /// client draws them square (`org.tuna.shell.wm round-corner-app-ids`,
     /// #3511).
     round_corner_app_ids: HashSet<String>,
+    /// Every app's windows are clipped too (`round-all-corners`, #3991).
+    round_all_corners: bool,
+    /// [`Self::round_corner_generation`].
+    round_corner_generation: u32,
 }
 
 /// The apps `round-corner-app-ids` lists until the setting is read: Zen
@@ -2461,6 +2476,8 @@ impl WindowManager {
                 .iter()
                 .map(|id| (*id).to_owned())
                 .collect(),
+            round_all_corners: false,
+            round_corner_generation: 0,
         }
     }
 
@@ -2471,24 +2488,46 @@ impl WindowManager {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.round_corner_app_ids = ids
+        let ids: HashSet<String> = ids
             .into_iter()
             .map(|id| id.as_ref().to_owned())
             .filter(|id| !id.is_empty())
             .collect();
+        if ids != self.round_corner_app_ids {
+            self.round_corner_app_ids = ids;
+            self.round_corner_generation = self.round_corner_generation.wrapping_add(1);
+        }
+    }
+
+    /// Round every app's windows, listed or not
+    /// (`org.tuna.shell.wm round-all-corners`, #3991).
+    pub fn set_round_all_corners(&mut self, on: bool) {
+        if on != self.round_all_corners {
+            self.round_all_corners = on;
+            self.round_corner_generation = self.round_corner_generation.wrapping_add(1);
+        }
+    }
+
+    /// Changes when the settings that pick the rounded windows do. No
+    /// client damages its corners then, so the frame signature carries it.
+    pub fn round_corner_generation(&self) -> u32 {
+        self.round_corner_generation
     }
 
     /// The radius, in logical pixels, window `id` is clipped to at its
     /// corners: libadwaita's for a floating or strip window of a listed app
-    /// ([`Self::set_round_corner_app_ids`]), else 0.
+    /// ([`Self::set_round_corner_app_ids`]), or of any normal window or
+    /// dialog with [`Self::set_round_all_corners`], else 0.
     pub fn round_corner_radius(&self, id: u64) -> i32 {
         let listed = self
             .model
             .window(id)
             .and_then(|entry| entry.app_id.as_deref())
             .is_some_and(|app| self.round_corner_app_ids.contains(app));
+        // X11 docks, splashes, menus and the like are not app windows.
+        let rounded = listed || (self.round_all_corners && self.lifecycle_kind(id).is_some());
         match self.windows.get(&id) {
-            Some(window) if listed => rounded_radius(window.layout, window.windowed_fullscreen),
+            Some(window) if rounded => rounded_radius(window.layout, window.windowed_fullscreen),
             _ => 0,
         }
     }
@@ -7999,8 +8038,13 @@ impl WindowManager {
                     drawn(members.first()?)
                 };
                 let x = if columns.is_empty() {
-                    // The only column starts at the strip's start.
-                    area.loc.x.saturating_add(gap)
+                    // The only column is centered, or in the `edge` mode
+                    // starts at the strip's start.
+                    if self.center_focused_column == CenterFocusedColumn::Edge {
+                        area.loc.x.saturating_add(gap)
+                    } else {
+                        area.loc.x + (area.size.w - SIZE) / 2
+                    }
                 } else if slot == 0 {
                     edge(0)?.loc.x.saturating_sub(gap + SIZE)
                 } else if let Some(next) = edge(slot) {
@@ -8892,6 +8936,18 @@ impl WindowManager {
                     } else {
                         delta
                     };
+                    let key = self.strip_key_of(owner.id);
+                    let lone = self.center_focused_column != CenterFocusedColumn::Edge
+                        && self.strip_laid_out_columns(&key).len() == 1;
+                    let fit = self.strip_area(owner.work).size.w - 2 * self.strip_layout_gap();
+                    // Where the view was: only a column wider than it scrolls.
+                    let scrolled = (owner.offset as i32).clamp(0, (width_start - fit).max(0));
+                    let delta = if lone {
+                        let right = edges & EDGE_RIGHT != 0;
+                        lone_column_growth(delta, width_start, fit, scrolled, right)
+                    } else {
+                        delta
+                    };
                     let width = width_start.saturating_add(delta).clamp(
                         MIN_WINDOW_SIZE.0,
                         self.strip_view_area(owner.work)
@@ -8918,10 +8974,13 @@ impl WindowManager {
                                 ..current
                             },
                         );
-                        self.set_strip_offset(if edges & EDGE_LEFT != 0 {
-                            owner.offset + f64::from(width - width_start)
-                        } else {
+                        self.set_strip_offset(if edges & EDGE_LEFT == 0 {
                             owner.offset
+                        } else if lone {
+                            // Only the part wider than the view scrolls.
+                            f64::from((scrolled + width - width_start.max(fit)).max(0))
+                        } else {
+                            owner.offset + f64::from(width - width_start)
                         });
                         changed = true;
                     }
@@ -10421,7 +10480,16 @@ impl WindowManager {
             let keyboard_matches = self.keyboard.is_none()
                 || state.keyboard_focus_root() == self.keyboard_surface(state, id);
             if self.model.focused() != Some(id) || !keyboard_matches {
+                // A top bar or dock with the keyboard is no dialog: a click
+                // takes it from there, as in GNOME. It lets go as it hears
+                // of it, and until then doesn't get it again.
+                let held = self
+                    .exclusive_held
+                    .take_if(|surface| state.yields_keyboard_to_windows(surface));
                 self.apply_focus_raise(state, Some(id), raise);
+                if held.is_some() {
+                    self.exclusive_held = held;
+                }
             } else if raise && self.mode == SessionMode::Gnome {
                 // Pointer focus leaves windows focused beneath others:
                 // every raise-on-click press raises, focused or not.
@@ -13633,6 +13701,20 @@ impl WindowManager {
         self.strip_view_of(id).offset as i32
     }
 
+    /// How far right of the strip's start a strip's only column is drawn,
+    /// to sit in the middle of the work area (PaperWM does the same). Zero
+    /// with more columns, with one too wide to have room around it, and in
+    /// the `edge` mode. The view offset stays zero: such a strip has
+    /// nothing to scroll.
+    fn strip_lone_shift(&self, columns: &[(u64, Vec<u64>)], work_w: i32) -> i32 {
+        let [(_, members)] = columns else { return 0 };
+        if self.center_focused_column == CenterFocusedColumn::Edge {
+            return 0;
+        }
+        let width = self.strip_column_pixels(members, work_w);
+        ((work_w - width) / 2 - self.strip_layout_gap()).max(0)
+    }
+
     /// Lay out the strip `key` in screen coordinates: columns with
     /// gaps between them and at the strip's ends (niri gaps-twice
     /// formula), the view offset applied; each column's windows stacked
@@ -13655,7 +13737,8 @@ impl WindowManager {
         } else {
             self.strip_offset_of(key) as i32
         };
-        let mut x = work.loc.x + self.strip_layout_gap() - offset;
+        let mut x = work.loc.x + self.strip_layout_gap() - offset
+            + self.strip_lone_shift(&columns, work.size.w);
         let mut out = Vec::with_capacity(columns.len());
         for (column, members) in columns {
             let width = self.strip_column_pixels(&members, work.size.w);
@@ -14745,10 +14828,10 @@ impl WindowManager {
     }
 
     /// The ring's colour now, drawn unless [`Self::focus_ring_gradient`]
-    /// replaces it.
-    pub fn focus_ring_color(&self, state: &State) -> Option<[f32; 3]> {
+    /// replaces it. `accent` is GNOME's accent colour.
+    pub fn focus_ring_color(&self, state: &State, accent: [f32; 3]) -> Option<[f32; 3]> {
         let (active, urgent) = self.focus_ring_state(state)?;
-        Some(self.focus_ring.color(active, urgent))
+        Some(self.focus_ring.with_accent(accent).color(active, urgent))
     }
 
     /// The ring's gradient now, if one is set for its state.
@@ -21176,6 +21259,32 @@ impl WindowManager {
             })
         })
     }
+}
+
+/// How much a strip's only column widens when a side edge is dragged `delta`
+/// pixels outward, so that the edge stays under the pointer. A column no wider
+/// than `fit` is centered and grows from both edges (niri does the same); a
+/// wider one starts at the strip's start, `scrolled` pixels off, and grows
+/// from one until it is narrow enough to be centered again.
+fn lone_column_growth(delta: i32, width: i32, fit: i32, scrolled: i32, right: bool) -> i32 {
+    if width <= fit {
+        return delta
+            .saturating_mul(2)
+            .min(delta.saturating_add((fit - width) / 2));
+    }
+    // How far past the gap the dragged edge would now be.
+    let past = if right {
+        width - scrolled - fit
+    } else {
+        scrolled
+    };
+    let over = delta.saturating_add(past);
+    let new = if over >= 0 {
+        width.saturating_add(delta).max(fit)
+    } else {
+        fit.saturating_add(over.saturating_mul(2))
+    };
+    new.saturating_sub(width)
 }
 
 /// The work area of a `w` x `h` primary output whose layer surfaces other

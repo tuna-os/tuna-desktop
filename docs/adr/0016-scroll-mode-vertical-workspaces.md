@@ -133,8 +133,10 @@ renumbers the rest:
   slide, so the two are never drawn together.
 - **Workspace popup.** Super+Page_Down/Up keeps GNOME's popup, with its dots
   in a column in scroll mode, the first workspace on top (#2004); this ADR
-  first proposed keeping the row. The new binds show it too, since both
-  change the active workspace's position. As with Super+Page_Down/Up at an
+  first proposed keeping the row. In Runa the column stands in the middle of
+  the monitor's right edge (left in a right-to-left locale), the side of the
+  overview's thumbnails (#3992); the GTK shell keeps it at the bottom centre.
+  The new binds show it too, since both change the active workspace's position. As with Super+Page_Down/Up at an
   end, it also appears when the move does nothing.
 - **`org.tuna.shell.strip touchpad-swipe`** (#1648) and
   **`strip-swipe-fingers`** (#2028). Neither changes meaning. Together they
@@ -204,7 +206,7 @@ does not give each output its own workspaces, as niri does. GNOME's
   accelerators the shell grabs, and the compositor's built-in handler
   stands aside. The scroll-mode chord must win over that grab, and the
   shell's window move must not run as well.
-- The shortcuts overlay (`crates/shell-gtk/src/shortcuts_overlay.rs`) and
+- The shortcuts overlay (`crates/shell-common/src/shortcuts_overlay.rs`) and
   these documents change with the binds: the key table in
   `docs/niri-parity.md`; the Super+PgUp/PgDn row of `docs/keymap.md`, and
   its "Drag a preview to another workspace" row, whose keyboard alternative

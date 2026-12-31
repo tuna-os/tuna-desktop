@@ -51,6 +51,7 @@ mkdir -p "$data"
 cat >"$data/org.tunaos.Settings.desktop" <<'EOF'
 {SETTINGS_TEXT}EOF
 echo '<policyconfig/>' >"$data/org.tunaos.settings.disk.policy"
+printf '%s\\n' '[Desktop Entry]' Type=Application 'Exec=tuna-settings camera-watch' >"$data/org.tunaos.Settings.Camera.desktop"
 '''
 EXTENSIONS_ICON = 'usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg'
 CLOUDDRIVE_UNIT = 'usr/lib/systemd/user/tuna-clouddrive.service'

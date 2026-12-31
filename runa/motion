@@ -509,6 +509,42 @@ class Check:
         assert there + 20 < held < none - 20, f"the app grid isn't with the fingers: {none}, {held}, {there}"
         print(f"ok: the app grid is with the fingers: {none}, {held} and {there}", flush=True)
 
+    def back(self):
+        """A window that the keyboard moved up goes back while the keyboard goes, not after it."""
+        def top():
+            return next(w["rect"][1] for w in self.state()["windows"]
+                        if w["app_id"] == "org.tuna.proof.Field")
+
+        self.press("Hide Keyboard")
+        self.pressed()
+        self.wait("the keyboard goes", lambda: not self.finds('button "Hide Keyboard"'))
+        self.rests("the desktop")
+        x, y, width, height = self.state()["windows"][0]["rect"]
+        low = SCREEN[1] - height - 20
+        self.pointer(x + width // 2, y + 20)
+        self.run("xdotool", "keydown", "Super_L", "mousedown", "1")
+        self.pointer(x + width // 2, low + 20)
+        self.run("xdotool", "mouseup", "1", "keyup", "Super_L")
+        self.wait("the window is at the bottom", lambda: abs(top() - low) < 5)
+        low = top()
+        self.pointer(x + width // 2, low + height - 15, "click", "1")
+        self.wait("the keyboard moves it up", lambda: top() < low - 100)
+        self.rests("the window")
+        high, passed = top(), []
+        begin = time.monotonic()
+        self.press("Hide Keyboard")
+        while (at := top()) != low:
+            assert time.monotonic() < begin + 10, f"the window stays at {at}, and not {low}"
+            passed.append((round(time.monotonic() - begin, 2), at))
+            time.sleep(0.02)
+        took = time.monotonic() - begin
+        self.pressed()
+        first = next((t for t, at in passed if at != high), None)
+        # The keyboard takes 0.15 s, and so does the window. After each other that is twice as long.
+        assert first is not None and took < 0.15 * SLOWER * 1.6, (
+            f"the window is late: it goes from {high} at {first} s and is at {low} at {took:.2f} s")
+        print(f"ok: a window goes back with the keyboard, from {high} to {low} in {took:.2f} s", flush=True)
+
     def keyboard(self):
         """More characters come up out of their key, and go back down."""
         accessible = "org.gnome.desktop.a11y"
@@ -535,6 +571,7 @@ class Check:
         self.picture().save(self.out / "keyboard.png")
         print(f"ok: a key is {usual}, and {key()} with high contrast", flush=True)
         self.setting(f"{accessible}.interface", "high-contrast", "false")
+        self.back()
         self.setting(f"{accessible}.applications", "screen-keyboard-enabled", "false")
         self.key("alt+F4")
         self.wait("its window closes", lambda: not self.state()["windows"])

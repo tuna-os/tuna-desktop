@@ -19,7 +19,7 @@ APPS = (
 TOOLS = (
     'ffmpeg', 'libpulse', 'pipewire', 'pipewire-pulse', 'pipewire-audio', 'wireplumber',
     'gst-plugins-base', 'gst-plugins-good', 'gst-plugin-gtk4', 'gst-plugin-pipewire',
-    'localsearch', 'tinysparql', 'grilo-plugins', 'sane', 'v4l-utils', 'poppler',
+    'localsearch', 'tinysparql', 'grilo-plugins', 'sane', 'sane-airscan', 'v4l-utils', 'poppler',
     'python-pillow', 'python-gobject', 'xdg-user-dirs', 'xdg-desktop-portal',
     'xdg-desktop-portal-gnome', 'xdg-desktop-portal-gtk', 'evolution-data-server',
     'folks', 'gvfs', 'wl-clipboard', 'ibus', 'ibus-libpinyin', 'fontconfig',

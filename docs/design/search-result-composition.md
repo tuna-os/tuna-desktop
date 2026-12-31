@@ -22,8 +22,8 @@ suite provider journey), #1758. Compass's side is
 
 | Source | What it returns | How a result opens | Limit in the overview |
 |---|---|---|---|
-| Shell app search | Installed apps matching the query, ranked by `rank_apps` in `crates/shell-gtk/src/logic.rs`: name prefix, then word prefix, then name/generic-name/keyword/app-id substring; discovery order breaks ties. `org.tuna.shell.search fuzzy-app-search` appends fuzzy matches, off by default. | Launches the app, or raises its running window. | 6 tiles, one row (`MAX_RESULTS`). |
-| SearchProvider2 providers | Documents, mail, rooms and anything else a provider returns from `GetInitialResultSet`/`GetResultMetas` (`crates/shell-gtk/src/providers.rs`). | The provider's `ActivateResult`; the section's app icon calls `LaunchSearch`. | 3 result ids per provider per query (`MAX_ROWS`), then one section per provider with results. |
+| Shell app search | Installed apps matching the query, ranked by `rank_apps` in `crates/shell-common/src/logic.rs`: name prefix, then word prefix, then name/generic-name/keyword/app-id substring; discovery order breaks ties. `org.tuna.shell.search fuzzy-app-search` appends fuzzy matches, off by default. | Launches the app, or raises its running window. | 6 tiles, one row (`MAX_RESULTS`). |
+| SearchProvider2 providers | Documents, mail, rooms and anything else a provider returns from `GetInitialResultSet`/`GetResultMetas` (`crates/shell-common/src/providers.rs`). | The provider's `ActivateResult`; the section's app icon calls `LaunchSearch`. | 3 result ids per provider per query (`MAX_ROWS`), then one section per provider with results. |
 | Compass | **Not a separate source in the overview.** Compass is one SearchProvider2 provider among the others (below). Its launcher's local results are private to Compass and never sent to the shell. | Its provider's `ActivateResult`/`LaunchSearch`. | The same 3 rows as every provider. |
 
 The five suite apps (Letters, Tables, Decks, Lifafa, Mandelbrot) are five
@@ -360,7 +360,7 @@ first default is deterministic.
 - Provider selection and deduplication:
   `selection_follows_gnome_settings`, `ini_needs_version_2_and_every_key`,
   `desktop_ids_match_with_or_without_the_suffix` in
-  `crates/shell-gtk/src/providers.rs`.
+  `crates/shell-common/src/providers.rs`.
 - Result navigation and the app-row-before-provider-sections tree:
   `crates/shell-gtk/src/search_nav.rs` tests.
 - Nested proofs in `scripts/tuna-gtk-shell-proof`:

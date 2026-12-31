@@ -100,6 +100,8 @@ pub struct Prefs {
     pub trash: bool,
     pub mounts: bool,
     pub network: bool,
+    /// Those that can be mounted too.
+    pub unmounted: bool,
     pub click: Action,
     pub shift_click: Action,
     pub middle_click: Action,
@@ -135,6 +137,7 @@ impl Default for Prefs {
             trash: true,
             mounts: true,
             network: false,
+            unmounted: false,
             click: Action::CycleWindows,
             shift_click: Action::Minimize,
             middle_click: Action::Launch,
@@ -225,6 +228,7 @@ impl Prefs {
             trash: flag("show-trash", d.trash),
             mounts: flag("show-mounts", d.mounts),
             network: flag("show-mounts-network", d.network),
+            unmounted: !flag("show-mounts-only-mounted", !d.unmounted),
             click: click("click-action", d.click),
             shift_click: click("shift-click-action", d.shift_click),
             middle_click: click("middle-click-action", d.middle_click),
@@ -290,7 +294,7 @@ impl Prefs {
 /// The trash, or a volume.
 pub struct Place {
     pub name: String,
-    pub uri: String,
+    pub open: Do,
     pub icon: Option<rune::Pixels>,
 }
 
@@ -301,6 +305,10 @@ pub struct View {
     pub places: Same<Vec<Place>>,
     /// One for each monitor that has one. The overview's dash is the first.
     pub docks: Vec<One>,
+    /// The first has the keyboard, outside of the overview.
+    pub keys: bool,
+    /// How often it was left. It can have the keyboard without `keys`, from an overview that closed.
+    pub left: u64,
 }
 
 /// The dock of one monitor.
@@ -321,6 +329,8 @@ impl View {
             prefs,
             places: Same::new(Vec::new()),
             docks: vec![One { on, shown, strip }],
+            keys: false,
+            left: 0,
         }
     }
 }
@@ -347,6 +357,10 @@ pub enum Do {
         down: bool,
     },
     Open(String),
+    /// Mounts the volume of this [`volume_id`] and opens it.
+    Mount(String),
+    /// The keyboard went away, or the user wants it back in the window.
+    Leave,
 }
 
 /// What a press does.
@@ -433,7 +447,7 @@ struct Now {
     overview: bool,
     overlap: Overlap,
     hovered: bool,
-    /// One of its menus is open.
+    /// One of its menus is open, or it has the keyboard.
     held: bool,
 }
 
@@ -482,6 +496,9 @@ pub struct Dock {
     urgent: BTreeSet<u64>,
     /// What the compositor knows of the pressure: for which connection, and how much.
     told: Option<(u64, u32)>,
+    /// The first dock has the keyboard, which it got from this window.
+    keys: Option<Option<u64>>,
+    left: u64,
 }
 
 /// Whether the dock of one monitor is there, and why.
@@ -667,6 +684,23 @@ impl Dock {
         (self.told.replace(now) != Some(now)).then_some(now.1)
     }
 
+    /// The keyboard comes to the first dock from this window. False without a dock.
+    pub fn take_keys(&mut self, from: Option<u64>) -> bool {
+        let there = self.prefs.is_some() && !self.docks.is_empty();
+        self.keys = there.then_some(from);
+        there
+    }
+
+    pub fn leave(&mut self) {
+        self.keys = None;
+        self.left += 1;
+    }
+
+    /// Lets the keyboard go once there is something else for it.
+    pub fn keep_keys(&mut self, focused: Option<u64>, elsewhere: bool) {
+        self.keys = self.keys.filter(|from| *from == focused && !elsewhere);
+    }
+
     /// Shows or hides them, and says when to look again. `held` is where a menu is open.
     pub fn follow(
         &mut self,
@@ -687,6 +721,7 @@ impl Dock {
             };
             dock.overlap = overlap.copied().unwrap_or_default();
             let held = held.is_some_and(|h| h.output == dock.on.output);
+            let held = held || (i == 0 && self.keys.is_some());
             dock.follow(&p, time, overview, held, i > 0)
         });
         waits.min()
@@ -706,6 +741,8 @@ impl Dock {
             prefs,
             places: self.places.clone(),
             docks: self.docks.iter().map(one).collect(),
+            keys: self.keys.is_some(),
+            left: self.left,
         })
     }
 }
@@ -784,11 +821,30 @@ impl State {
     }
 }
 
-/// The volumes that can be taken out, and the trash.
+/// What tells a volume from the others while it is there.
+fn volume_id(volume: &gio::Volume) -> String {
+    let known = ["unix-device", "uuid"].map(|kind| volume.identifier(kind));
+    let known = known.into_iter().flatten().next();
+    known.unwrap_or_else(|| volume.name()).into()
+}
+
+/// The volume of this id.
+pub fn volume(id: &str) -> Option<gio::Volume> {
+    let volumes = gio::VolumeMonitor::get().volumes();
+    volumes.into_iter().find(|v| volume_id(v) == id)
+}
+
+/// The volumes that can be taken out, those that can be mounted, and the trash.
 pub fn places(p: Prefs, picture: impl Fn(&str) -> Option<rune::Pixels>) -> Vec<Place> {
+    let monitor = gio::VolumeMonitor::get();
     let mut places = Vec::new();
+    let drive = |icon: gio::Icon| {
+        let names = icon.downcast_ref::<gio::ThemedIcon>().map(|i| i.names());
+        let name = names.and_then(|n| n.first().map(|n| n.to_string()));
+        picture(name.as_deref().unwrap_or("drive-harddisk"))
+    };
     let mounts = match p.mounts {
-        true => gio::VolumeMonitor::get().mounts(),
+        true => monitor.mounts(),
         false => Vec::new(),
     };
     for mount in mounts {
@@ -797,14 +853,25 @@ pub fn places(p: Prefs, picture: impl Fn(&str) -> Option<rune::Pixels>) -> Vec<P
         if mount.is_shadowed() || !own || (!uri.starts_with("file://") && !p.network) {
             continue;
         }
-        let icon = mount.icon();
-        let names = icon.downcast_ref::<gio::ThemedIcon>().map(|i| i.names());
-        let name = names.and_then(|n| n.first().map(|n| n.to_string()));
         places.push(Place {
             name: mount.name().into(),
-            icon: picture(name.as_deref().unwrap_or("drive-harddisk")),
-            uri,
+            icon: drive(mount.icon()),
+            open: Do::Open(uri),
         });
+    }
+    let volumes = match p.mounts && p.unmounted {
+        true => monitor.volumes(),
+        false => Vec::new(),
+    };
+    for volume in volumes {
+        let network = volume.identifier("class").is_some_and(|c| c == "network");
+        if volume.get_mount().is_none() && volume.can_mount() && (p.network || !network) {
+            places.push(Place {
+                name: volume.name().into(),
+                icon: drive(volume.icon()),
+                open: Do::Mount(volume_id(&volume)),
+            });
+        }
     }
     if p.trash {
         const COUNT: &str = "trash::item-count";
@@ -814,7 +881,7 @@ pub fn places(p: Prefs, picture: impl Fn(&str) -> Option<rune::Pixels>) -> Vec<P
         let full = info.is_ok_and(|i| i.attribute_uint32(COUNT) > 0);
         places.push(Place {
             name: "Trash".into(),
-            uri: "trash:///".into(),
+            open: Do::Open("trash:///".into()),
             icon: picture(if full {
                 "user-trash-full"
             } else {
@@ -828,9 +895,10 @@ pub fn places(p: Prefs, picture: impl Fn(&str) -> Option<rune::Pixels>) -> Vec<P
 /// Has `changed` run when the trash or a volume changes. It stops with what is returned.
 pub fn watch_places(changed: impl Fn() + Clone + 'static) -> Option<gio::FileMonitor> {
     let volumes = gio::VolumeMonitor::get();
-    for signal in ["mount-added", "mount-removed", "mount-changed"] {
+    let signals = ["added", "removed", "changed"].into_iter();
+    for signal in signals.flat_map(|s| [format!("mount-{s}"), format!("volume-{s}")]) {
         let changed = changed.clone();
-        volumes.connect_local(signal, false, move |_| {
+        volumes.connect_local(&signal, false, move |_| {
             changed();
             None
         });
@@ -950,6 +1018,35 @@ mod tests {
     }
 
     #[test]
+    fn it_stays_while_it_has_the_keyboard() {
+        let (mut d, start) = (dock(|_| {}), Instant::now());
+        d.overlaps("DP-1".into(), covered());
+        d.follow(start, false, None);
+        d.follow(start + 200 * MS, false, None);
+        let now = |d: &Dock| d.view().map(|v| (v.docks[0].shown, v.keys));
+        assert_eq!(now(&d), Some((false, false)));
+        assert!(d.take_keys(Some(7)));
+        d.keep_keys(Some(7), false);
+        assert_eq!(d.follow(start + 300 * MS, false, None), None);
+        assert_eq!(now(&d), Some((true, true)));
+        // Another window came to the front.
+        d.keep_keys(Some(8), false);
+        d.follow(start + 400 * MS, false, None);
+        d.follow(start + 600 * MS, false, None);
+        assert_eq!(now(&d), Some((false, false)));
+        // So did the overview.
+        assert!(d.take_keys(None));
+        d.keep_keys(None, true);
+        assert_eq!(now(&d).map(|n| n.1), Some(false));
+        // Escape after that overview closed: it says so without having been given the keyboard.
+        let left = |d: &Dock| d.view().map(|v| v.left);
+        let before = left(&d);
+        d.leave();
+        assert_ne!(left(&d), before);
+        assert!(!Dock::default().take_keys(None));
+    }
+
+    #[test]
     fn every_monitor_has_a_dock_that_hides_from_its_own_windows() {
         let (mut d, start) = (dock(|p| p.everywhere = true), Instant::now());
         d.follow(start, false, None);
@@ -992,6 +1089,20 @@ mod tests {
         d.place(&[], &[], (800.0, 600.0));
         assert_eq!(d.docks.len(), 1);
         assert_eq!(d.docks[0].on, Spot::primary((800.0, 600.0)));
+    }
+
+    #[test]
+    fn unmounted_volumes_are_only_for_who_asks_for_them() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = crate::test_settings::SettingsFixture::new(include_str!(
+            "../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let own = fixture.settings("org.tuna.shell.dock");
+        own.set_boolean("enabled", true).unwrap();
+        let wants = || Prefs::read(Some(&own), None).unwrap().unmounted;
+        assert!(!wants());
+        own.set_boolean("show-mounts-only-mounted", false).unwrap();
+        assert!(wants());
     }
 
     #[test]
