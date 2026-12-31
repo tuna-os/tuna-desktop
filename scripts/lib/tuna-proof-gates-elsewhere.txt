@@ -9,6 +9,7 @@ scripts/ci-hdr-vkms-guest
 scripts/gtk-atspi-root-proof
 scripts/lib/colour_vm.py
 scripts/lib/drm_*
+scripts/lib/restore_login_time.py
 scripts/lib/tuna-axis-probe.c
 scripts/lib/tuna-assist-consent-proof.py
 scripts/lib/tuna-blur-parity.py
@@ -44,6 +45,7 @@ scripts/tuna-minimize-proof
 scripts/tuna-orca-speech-proof
 scripts/tuna-overview-swipe-stack-proof
 scripts/tuna-read-aloud-proof
+scripts/tuna-restore-login-time-proof
 scripts/tuna-prompt-entries-proof
 scripts/tuna-scroll-parity-proof
 scripts/tuna-scroll-settings-proof
