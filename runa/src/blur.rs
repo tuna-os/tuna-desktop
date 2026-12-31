@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::shell::{Glass, OverviewStyle as OverviewColors};
+use gio::prelude::*;
 use rune::Color;
 use tuna_shell_control::features::{
     lock_effects::LockEffects, overview_window_blur::OverviewWindowBlur,
@@ -16,6 +17,10 @@ use tuna_shell_control::{BlurEffects, BlurPartStyle};
 use tuna_shell_host::control::ControlClient;
 
 use crate::blur_state::*;
+
+/// The schemas of Tuna's `transparent` keys: the top bar's and the dock's.
+const TRANSPARENT_PANEL_SCHEMA: &str = "org.tuna.shell.panel";
+const TRANSPARENT_DOCK_SCHEMA: &str = "org.tuna.shell.dock";
 
 /// What the compositor was told, each with the connection it was told over.
 #[derive(Default)]
@@ -38,6 +43,8 @@ pub struct Blur {
     state: Rc<ShellBlur>,
     glass: Rc<Cell<Glass>>,
     told: Told,
+    /// The settings of the `transparent` keys, kept to hear of a change.
+    _transparent: [Option<gio::Settings>; 2],
 }
 
 impl Blur {
@@ -58,11 +65,16 @@ impl Blur {
             }
         };
         let state = ShellBlur::new(sends_regions, Box::new(paint));
+        let transparent = [
+            follow_transparent(&state, TRANSPARENT_PANEL_SCHEMA, |t| &mut t.panel, &changed),
+            follow_transparent(&state, TRANSPARENT_DOCK_SCHEMA, |t| &mut t.dock, &changed),
+        ];
         state.watch(Rc::new(move || changed()));
         Self {
             state,
             glass,
             told: Told::default(),
+            _transparent: transparent,
         }
     }
 
@@ -130,6 +142,33 @@ impl Blur {
     }
 }
 
+/// Keeps `part` of the blur's transparent parts to the `transparent` key of `schema`, live.
+fn follow_transparent(
+    state: &Rc<ShellBlur>,
+    schema: &str,
+    part: fn(&mut Transparent) -> &mut bool,
+    changed: &Rc<impl Fn() + 'static>,
+) -> Option<gio::Settings> {
+    const KEY: &str = "transparent";
+    let settings =
+        crate::settings(schema).filter(|s| s.settings_schema().is_some_and(|s| s.has_key(KEY)))?;
+    let (weak, changed) = (Rc::downgrade(state), changed.clone());
+    let read = move |settings: &gio::Settings| {
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        let mut clear = state.transparent.get();
+        *part(&mut clear) = settings.boolean(KEY);
+        state.transparent.set(clear);
+        state.apply();
+        // The compositor hears of the live blur from the sync, also when no colour changes.
+        changed();
+    };
+    read(&settings);
+    settings.connect_changed(Some(KEY), move |settings, _| read(settings));
+    Some(settings)
+}
+
 /// Sends `now` unless this connection has it already.
 fn tell<T: Clone + PartialEq>(
     told: &mut Option<(u64, T)>,
@@ -180,11 +219,18 @@ fn of(blurred: &Blurred, look: Look) -> Glass {
         true => transparent_dash(look.dash),
         false => DASH_TINT.over_brightness(look.dash),
     };
+    // Clear glass is the blur alone.
+    let clear = |on: bool, tint: Tint| Tint {
+        alpha: if on { 0.0 } else { tint.alpha },
+        ..tint
+    };
+    let dash = clear(look.clear.dock, dash);
+    let panel = clear(look.clear.panel, PANEL_TINT.over_brightness(look.panel));
     let corners = look.screenshot_radius.clamp(0, SCREENSHOT_RADIUS_MAX) as f32;
     let folder = FOLDER_TINT.over_brightness(look.app_folder);
     Glass {
         panel: blurred.panel,
-        panel_tint: color(PANEL_TINT.over_brightness(look.panel)),
+        panel_tint: color(panel),
         dash: blurred.dash.then(|| color(dash)),
         quick_settings: popup(blurred.quick_settings, QUICK_SETTINGS_TINT),
         quick_settings_dimmed: popup(blurred.quick_settings, QUICK_SETTINGS_DIMMED_TINT),
@@ -248,6 +294,23 @@ mod tests {
         let osd = Color::srgb(0x2e2e33).alpha(0.8);
         assert_eq!((glass.osds, glass.switchers), (Some(osd), Some(osd)));
         assert_eq!(glass.screenshot, Some((osd, 32.0)));
+    }
+
+    #[test]
+    fn a_transparent_part_has_no_tint_over_its_blur() {
+        let usual = of(&all(), Look::default());
+        let look = |panel, dock| Look {
+            clear: Transparent { panel, dock },
+            ..Look::default()
+        };
+        let bar = of(&all(), look(true, false));
+        assert_eq!(bar.panel_tint, Color::BLACK.alpha(0.0));
+        assert_eq!((bar.panel, bar.dash), (true, usual.dash));
+        let dock = of(&all(), look(false, true));
+        assert_eq!(dock.dash, Some(Color::srgb(0x38383b).alpha(0.0)));
+        assert_eq!(dock.panel_tint, usual.panel_tint);
+        // Without a blur there is nothing to see through to.
+        assert_eq!(of(&Blurred::default(), look(true, true)).dash, None);
     }
 
     #[test]

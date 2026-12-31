@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The menu of the wallpaper, the blur behind the bar, the overview's dash and Alt+Tab, and the size of
-# a window that is resized, in a headless session with Runa.
+# The menu of the wallpaper, the blur behind the bar, the overview's dash and Alt+Tab, the size of a
+# window that is resized, and a transparent bar and dock, in a headless session with Runa.
 #
 # Usage: runa/wallpaper GTK_BIN_DIR RUNA_BINARY
 #
@@ -39,7 +39,7 @@ shows() { has "$1" agent snapshot; }
 hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
 asked() { [ "$(tail -n 1 "$dir/settings" 2>/dev/null)" = "$1" ]; }
 # is EXPRESSION: of `s`, what the compositor says of itself, and `blur(NAME)`, whether what is behind
-# a surface of that name is blurred.
+# a surface of that name is blurred, and `source(NAME)`, how: `static` or `live`.
 state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
 is() {
     "$python" - "$state" "$1" <<'END'
@@ -47,6 +47,8 @@ import json, sys
 s = json.load(open(sys.argv[1]))
 def blur(name):
     return any(l["namespace"] == name and l["blur_region"] for l in s["layers"])
+def source(name):
+    return next((l["blur_source"] for l in s["layers"] if l["namespace"] == name and l["blur_region"]), None)
 def up(name):
     return any(l["namespace"] == name for l in s["layers"])
 sys.exit(not eval(sys.argv[2]))
@@ -108,6 +110,20 @@ popup=org.tuna.shell.blur-my-shell.popup
 agent run gsettings set "$popup" blur-switchers false
 sleep 1
 switcher "it isn't with its own switch off" 'up("tuna-shell-switcher") and not blur("tuna-shell-switcher")'
+
+# Tuna's `transparent` keys: the bar stays blurred next to windows, and bar and dock blur what is
+# really behind them, not the wallpaper's copy.
+agent run gsettings set org.tuna.shell.dock dock-fixed true
+agent run gsettings set org.tuna.shell.dock enabled true
+check "the dock is blurred" is 'blur("tuna-shell-dash")'
+agent key super+Up >/dev/null
+check "a maximized window makes the bar opaque" is 'not blur("tuna-panel")'
+agent run gsettings set org.tuna.shell.panel transparent true
+check "a transparent bar stays blurred next to it, live" is 'source("tuna-panel") == "live"'
+agent run gsettings set org.tuna.shell.dock transparent true
+check "a transparent dock blurs live" is 'source("tuna-shell-dash") == "live"'
+agent run gsettings set org.tuna.shell.panel transparent false
+check "and the bar is opaque again without its key" is 'not blur("tuna-panel")'
 
 grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"
