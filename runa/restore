@@ -188,6 +188,7 @@ try:
     wait(lambda: run("xdotool", "getdisplaygeometry"), "Xvfb")
     run("gsettings", "set", "org.tuna.shell.wm", "layout-mode", "scrolling")
 
+    run("gsettings", "set", "org.tuna.desktop.session", "app-restore", "false")
     session = login(0)
     start_app("off")
     place()
