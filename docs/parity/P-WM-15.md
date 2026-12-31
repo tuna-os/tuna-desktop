@@ -59,6 +59,11 @@
 - cargo:super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved
 - cargo:super_shift_c_centers_the_focused_column_at_once
 - cargo:centering_nicks_round_trip
+- proof:G-SCROLL-LONE-CENTER
+- cargo:strip_lone_column_opens_centered_and_returns_to_center
+- cargo:strip_lone_column_stays_centered_through_scrolls_and_swipes
+- cargo:strip_lone_centered_column_resizes_under_the_pointer_from_either_edge
+- cargo:strip_lone_column_wider_than_the_view_resizes_one_edge
 - proof:G-SCROLL-FOCUS-EDGE
 - cargo:edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge
 - cargo:edge_snap_focuses_the_column_it_aligned
