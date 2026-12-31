@@ -1883,7 +1883,7 @@ jobs:
           verdict=fail
           if cargo test --locked -p tuna-shell-host --test access_portal \
             > "$RUNNER_TEMP/accounts-portal/access.log" 2>&1 \
-            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/accounts-portal/access.log"; then
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/accounts-portal/access.log"; then
             verdict=pass
           fi
           cat "$RUNNER_TEMP/accounts-portal/access.log"

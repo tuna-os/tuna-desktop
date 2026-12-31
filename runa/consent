@@ -224,9 +224,8 @@ app() {
     printf '[Application]\nname=org.example.%s\n[Instance]\ninstance-id=%s\n' "$1" "$instance" \
         >"$dir/$1.info"
     # As Flatpak does, bwrap tells the frontend which process the app is.
-    # shellcheck disable=SC2016
-    agent run sh -c 'd=$XDG_RUNTIME_DIR/.flatpak/$1; shift; mkdir -p "$d"
-        exec bwrap --info-fd 4 "$@" 4>"$d/bwrapinfo.json"' sh "$instance" \
+    agent run sh -c "d=\$XDG_RUNTIME_DIR/.flatpak/\$1; shift; mkdir -p \"\$d\"
+        exec bwrap --info-fd 4 \"\$@\" 4>\"\$d/bwrapinfo.json\"" sh "$instance" \
         --die-with-parent --tmpfs / "${binds[@]}" --proc /proc --dev-bind /dev /dev \
         --ro-bind "$dir/$1.info" /.flatpak-info \
         "$python" "$root/scripts/lib/tuna-consent-stubs.py" --app "$2" "$dir/$1.txt" \

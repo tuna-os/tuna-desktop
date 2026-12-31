@@ -165,6 +165,25 @@ impl Fixture {
     }
 }
 
+fn dialog(handle: &str) -> zbus::Message {
+    let options = HashMap::<String, OwnedVariant>::new();
+    let handle = OwnedObjectPath::try_from(handle).unwrap();
+    let body = (handle, "a.b", "", "Title", "", "Body", options);
+    zbus::Message::method_call(LOCKDOWN_PATH, "AccessDialog")
+        .destination(LOCKDOWN_NAME)
+        .interface(ACCESS_IFACE)
+        .build(&body)
+        .unwrap()
+}
+
+fn close_message(handle: &str) -> zbus::Message {
+    zbus::Message::method_call(handle, "Close")
+        .destination(LOCKDOWN_NAME)
+        .interface("org.freedesktop.impl.portal.Request")
+        .build(&())
+        .unwrap()
+}
+
 /// The response, or the error's name.
 fn ask(conn: &Connection, handle: &str) -> Result<u32, String> {
     let options = HashMap::<String, OwnedVariant>::new();
@@ -250,19 +269,69 @@ fn a_close_sent_right_after_the_call_ends_it() {
     let Some(f) = Fixture::new() else { return };
     f.answer(WAIT);
     let portal = f.caller(Some(DESKTOP));
-    for n in 0..5 {
+    for n in 0..20 {
         let handle = format!("/r/early{n}");
-        let (sender, ended) = channel();
-        let (asking, at) = (portal.clone(), handle.clone());
-        std::thread::spawn(move || sender.send(ask(&asking, &at)));
-        // Sent as soon as the request object is there.
-        let end = Instant::now() + Duration::from_secs(5);
-        while close(&portal, &handle).is_err() {
-            assert!(Instant::now() < end, "no request object");
+        // Both are sent before either is answered, as the frontend may.
+        let (dialog, close) = (dialog(&handle), close_message(&handle));
+        let mut replies = zbus::MessageStream::from(&portal);
+        zbus::block_on(portal.send(&dialog)).unwrap();
+        zbus::block_on(portal.send(&close)).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let (mut ended, mut closed) = (None, None);
+        while ended.is_none() || closed.is_none() {
+            let message = zbus::block_on(futures_lite::future::or(replies.next(), async {
+                async_io::Timer::at(end).await;
+                None
+            }))
+            .unwrap_or_else(|| panic!("{handle} stays open"))
+            .unwrap();
+            let serial = message.header().reply_serial();
+            let outcome = match message.message_type() {
+                zbus::message::Type::Error => {
+                    Err(message.header().error_name().unwrap().to_string())
+                }
+                _ => Ok(()),
+            };
+            if serial == Some(dialog.primary_header().serial_num()) {
+                ended = Some(outcome);
+            } else if serial == Some(close.primary_header().serial_num()) {
+                closed = Some(outcome);
+            }
         }
-        let ended = ended.recv_timeout(Duration::from_secs(10));
-        assert_eq!(ended, Ok(Err(FAILED.into())), "{handle}");
+        assert_eq!(closed, Some(Ok(())), "{handle}");
+        assert_eq!(ended, Some(Err(FAILED.into())), "{handle}");
     }
+}
+
+/// A caller that may not ask, or the other portal, takes the handle of an open question and
+/// closes it there.
+#[test]
+fn nobody_closes_anothers_question_by_asking_at_its_handle() {
+    let Some(f) = Fixture::new() else { return };
+    f.answer(WAIT);
+    let portal = f.caller(Some(DESKTOP));
+    let asking = portal.clone();
+    let call = std::thread::spawn(move || ask(&asking, "/r/victim"));
+    assert_eq!(f.event(), "asked Title");
+    for (other, refusal) in [(f.caller(None), DENIED), (f.caller(Some(ACCOUNTS)), FAILED)] {
+        let dialog = dialog("/r/victim");
+        let mut replies = zbus::MessageStream::from(&other);
+        zbus::block_on(other.send(&dialog)).unwrap();
+        zbus::block_on(other.send(&close_message("/r/victim"))).unwrap();
+        let serial = Some(dialog.primary_header().serial_num());
+        let refused = loop {
+            let message = zbus::block_on(replies.next()).unwrap().unwrap();
+            if message.header().reply_serial() == serial {
+                break message.header().error_name().map(ToString::to_string);
+            }
+        };
+        assert_eq!(refused, Some(refusal.to_owned()));
+        let heard = f.events.recv_timeout(Duration::from_millis(500));
+        assert!(heard.is_err(), "GTK heard {heard:?}");
+    }
+    assert_eq!(close(&portal, "/r/victim"), Ok(()));
+    assert_eq!(f.event(), "close");
+    assert_eq!(call.join().unwrap(), Err(FAILED.into()));
 }
 
 fn libexec(name: &str) -> Option<PathBuf> {

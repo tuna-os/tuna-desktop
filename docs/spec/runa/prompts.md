@@ -172,10 +172,10 @@ settings refuse, is an error. It waits for the name while another has it.
 | 13. `modal` and `parent_window` change nothing: the dialog is the shell's own, over the windows, and is not made a child of the caller's window. It takes all keys, and the pointer on its monitor; windows on other monitors still take the pointer | `access.rs`'s tests (both values of `modal`); the surface is `dialog` in `surfaces.rs` |
 
 The title, text, labels, choices and icon are the portal's, so another question needs no change here.
-The Accounts portal passes "Allow" and "Deny" as its labels and no choices.
+The Accounts portal passes "Allow" and "Deny" as its labels and no choices. Under the text is the app's icon, name and id.
 
 A background question that ends without Allow (Deny, Escape, a lock, a full queue or the deadline)
-can turn off an app's existing autostart: the frontend does that for every answer but Allow. Under the text is the app's icon, name and id.
+can turn off an app's existing autostart: the frontend does that for every answer but Allow.
 
 ## Finishing a Matrix account's set up
 
