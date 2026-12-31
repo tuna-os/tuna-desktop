@@ -30,12 +30,24 @@ const CLIP: &str =
 /// A window's clip ([`window_clip_program`]), in place of the shader's
 /// texture sample, so dim and tint apply to what it returns. Only the
 /// wedges between the frame's square corners and their arcs change; what
-/// lies outside the frame (the client's shadow) is kept. A wedge is capped
-/// at the alpha the arc's coverage leaves over the shadow just past its
-/// corner, fading to that shadow: a client that anti-aliases the same
-/// corner itself is under the cap and stays as drawn. A texture without
-/// alpha has no shadow: `window_cover` cuts it at the end.
+/// lies outside the frame (the client's shadow) is kept.
+///
+/// A corner the client rounds itself is left as drawn: 3.5 px in from
+/// each edge of a 15 px corner it has under half the alpha of its content
+/// at the arc's centre, which a square corner, or one under about 12 px,
+/// does not. Such a corner's wedge is capped at the alpha the arc's
+/// coverage leaves over the shadow just past the corner, fading to that
+/// shadow. A texture without alpha has neither: `window_cover` cuts it at
+/// the end. What it samples around a corner is within
+/// [`CORNER_SAMPLE_REACH`] of its [`corner_squares`].
 const WINDOW_TEXEL: &str = r#"float window_cover = 1.0;
+vec4 window_sample(vec2 at, vec4 outside) {
+    vec2 uv = (at + clip_size * 0.5 + clip_origin) / clip_space;
+    if (uv != clamp(uv, 0.0, 1.0)) {
+        return outside;
+    }
+    return texture2D(tex, uv);
+}
 vec4 window_texel() {
     vec4 color = texture2D(tex, v_coords);
     vec2 extent = clip_size * 0.5;
@@ -49,11 +61,13 @@ vec4 window_texel() {
     window_cover = cover;
     return color;
 #else
-    vec2 past = (sign(from) * (extent + vec2(1.5)) + extent + clip_origin) / clip_space;
-    vec4 under = vec4(0.0);
-    if (past == clamp(past, 0.0, 1.0)) {
-        under = texture2D(tex, past);
+    vec2 side = sign(from);
+    float near = window_sample(side * (extent - vec2(clip_radius * 0.23)), vec4(1.0)).a;
+    float content = window_sample(side * (extent - vec2(clip_radius)), vec4(0.0)).a;
+    if (near < 0.5 * content) {
+        return color;
     }
+    vec4 under = window_sample(side * (extent + vec2(1.5)), vec4(0.0));
     float allowed = mix(under.a, 1.0, cover);
     if (color.a <= allowed) {
         return color;
@@ -62,6 +76,10 @@ vec4 window_texel() {
 #endif
 }
 "#;
+
+/// How far outside a corner's square, in drawn pixels, the window clip
+/// samples: the shadow 1.5 px past it, and the texel filtered with that.
+pub(crate) const CORNER_SAMPLE_REACH: i32 = 3;
 
 /// `shader` with its texture sample clipped as a window's is.
 fn window_clipped(shader: &str) -> Option<String> {

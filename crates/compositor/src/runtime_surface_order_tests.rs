@@ -264,6 +264,17 @@ impl Peer {
 
     /// The same from `pixels`, BGRA rows.
     fn fill_bytes(&mut self, surface: &WlSurface, width: i32, height: i32, pixels: &[u8]) {
+        self.fill_damaged(surface, (width, height), pixels, (0, 0, width, height));
+    }
+
+    /// [`Self::fill_bytes`], damaging only `damage` (x, y, width, height).
+    fn fill_damaged(
+        &mut self,
+        surface: &WlSurface,
+        (width, height): (i32, i32),
+        pixels: &[u8],
+        damage: (i32, i32, i32, i32),
+    ) {
         let stride = width * 4;
         let mut file = tempfile::tempfile().unwrap();
         std::io::Write::write_all(&mut file, pixels).unwrap();
@@ -277,7 +288,7 @@ impl Peer {
         pool.destroy();
         self.files.push(file);
         surface.attach(Some(&buffer), 0, 0);
-        surface.damage_buffer(0, 0, width, height);
+        surface.damage_buffer(damage.0, damage.1, damage.2, damage.3);
         surface.commit();
     }
 
@@ -2876,7 +2887,7 @@ fn round_all_corners_rounds_an_unlisted_apps_window() {
 /// #3991: a window that draws its own shadow margins (as browsers do) is
 /// clipped to its window geometry, not its buffer: its frame's corners are
 /// cut, a subsurface over one too, and the shadow stays, filling the cut
-/// wedge. One that already rounds its corners looks the same.
+/// wedge.
 #[cfg(feature = "drm")]
 #[test]
 fn round_all_corners_clips_a_shadowed_window_to_its_geometry() {
@@ -2892,21 +2903,7 @@ fn round_all_corners_clips_a_shadowed_window_to_its_geometry() {
         skipped_without_gl();
         return;
     };
-    let mut s = Session::new();
-    s.comp.state.add_output("tuna-0", None, 1280, 800);
-    let base = s.app.globals.xdg_base.clone().unwrap();
-    let surface = s.app.surface();
-    let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
-    let toplevel = xdg.get_toplevel(&s.app.qh, ());
-    toplevel.set_app_id("firefox".into());
-    surface.commit();
-    s.pump(|s| s.app.globals.configures >= 1);
-    let server = s.app.server_surface(&s.comp, &surface);
-    let id = s
-        .manager
-        .window_ids()
-        .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
-        .unwrap();
+    let (mut s, surface, xdg, id) = unlisted_toplevel();
     let (w, h) = (400, 300);
     let (left, top, right, bottom) = MARGINS;
     let (bw, bh) = (w + left + right, h + top + bottom);
@@ -3038,15 +3035,175 @@ fn round_all_corners_clips_a_shadowed_window_to_its_geometry() {
     s.manager
         .size_changes_mut()
         .skip(id, frame, frame, "test", Duration::from_millis(5000));
+}
 
-    // A client that rounds its own corners looks as it did.
-    s.app.fill_bytes(&surface, bw, bh, &buffer(15.0));
-    s.roundtrip();
-    let on = shot(&mut renderer, &s);
-    s.manager.set_round_all_corners(false);
-    let off = shot(&mut renderer, &s);
-    let worst = on.iter().zip(&off).map(|(a, b)| a.abs_diff(*b)).max();
-    assert!(worst <= Some(3), "changed by {worst:?}");
+/// #3991: a client that rounds its own corners at about 15 px looks the
+/// same with the option on, over a shadow that fades with the distance from
+/// its arc and has libadwaita's 1 px outline. Square corners and clearly
+/// smaller ones are still cut, and a repaint of the shadow margins alone
+/// repaints the corners, whose fill is sampled from them.
+#[cfg(feature = "drm")]
+#[test]
+fn round_all_corners_leaves_a_clients_own_corners_alone() {
+    use smithay::backend::renderer::element::Element;
+    let Some(mut renderer) = headless_renderer() else {
+        skipped_without_gl();
+        return;
+    };
+    let (mut s, surface, xdg, id) = unlisted_toplevel();
+    let (w, h, left, top) = (400, 300, 16, 10);
+    let (bw, bh) = (w + 32, h + 26);
+    // White premultiplied shadows, so the red channel reads their alpha,
+    // around a frame of radius `round` with a body of alpha `body`.
+    let buffer = |round: f64, outline: f64, body: f64| -> Vec<u8> {
+        (0..bh)
+            .flat_map(|y| (0..bw).map(move |x| (x - left, y - top)))
+            .flat_map(|(x, y)| {
+                let from = |v: i32, len: i32| {
+                    (f64::from(v) + 0.5 - f64::from(len) / 2.0).abs()
+                        - (f64::from(len) / 2.0 - round)
+                };
+                let (qx, qy) = (from(x, w), from(y, h));
+                let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - round;
+                let fade =
+                    |alpha: f64, reach: f64| alpha * (1.0 - d.max(0.0) / reach).max(0.0).powi(2);
+                // The outline covers the first pixel outside the arc.
+                let ring = outline * (0.5 - (d - 1.0)).clamp(0.0, 1.0);
+                let shadow = 1.0 - (1.0 - fade(0.15, 19.0)) * (1.0 - fade(0.1, 7.0)) * (1.0 - ring);
+                let cover = (0.5 - d).clamp(0.0, 1.0);
+                let pixel = |content: f64| {
+                    (content * body * cover + shadow * 255.0 * (1.0 - cover)).round() as u8
+                };
+                [pixel(200.0), pixel(160.0), pixel(120.0), pixel(255.0)]
+            })
+            .collect()
+    };
+    xdg.set_window_geometry(left, top, w, h);
+    let draw = |s: &mut Session, pixels: &[u8]| {
+        s.app.fill_bytes(&surface, bw, bh, pixels);
+        s.roundtrip();
+        s.manager.reconcile(&mut s.comp.state);
+    };
+    draw(&mut s, &buffer(15.0, 0.05, 1.0));
+    let frame = s.manager.geometry(id).unwrap();
+    let (x0, y0) = (frame.loc.x, frame.loc.y);
+    let size = (1280, 800);
+    let shots = |renderer: &mut GlesRenderer, s: &mut Session, scale: f64| {
+        let out = (
+            (f64::from(size.0) * scale) as i32,
+            (f64::from(size.1) * scale) as i32,
+        );
+        [false, true].map(|on| {
+            s.manager.set_round_all_corners(on);
+            red_channel(renderer, s, out, scale, None, 1.0)
+        })
+    };
+
+    // Normal and high contrast outlines.
+    for outline in [0.05, 0.8] {
+        draw(&mut s, &buffer(15.0, outline, 1.0));
+        for scale in [1.0, 1.5, 2.0] {
+            let [off, on] = shots(&mut renderer, &mut s, scale);
+            let worst = off.iter().zip(&on).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(
+                worst <= Some(3),
+                "{outline} at {scale}: changed by {worst:?}"
+            );
+        }
+    }
+
+    // Square and 8 px corners, opaque and translucent, are cut to the
+    // shadow just past the corner.
+    for (round, body) in [(0.0, 1.0), (8.0, 1.0), (0.0, 0.6)] {
+        for outline in [0.05, 0.8] {
+            draw(&mut s, &buffer(round, outline, body));
+            let [off, on] = shots(&mut renderer, &mut s, 1.0);
+            let at = |red: &[u8], x: i32, y: i32| red[(y * size.0 + x) as usize];
+            let past = at(&off, x0 - 2, y0 - 2);
+            let what = format!("radius {round}, outline {outline}, body {body}");
+            assert!(at(&off, x0 + 3, y0 + 3).abs_diff(past) > 20, "{what}");
+            for (x, y) in [
+                (x0 + 3, y0 + 3),
+                (x0 + w - 4, y0 + 3),
+                (x0 + 3, y0 + h - 4),
+                (x0 + w - 4, y0 + h - 4),
+            ] {
+                assert!(
+                    at(&on, x, y) <= past + 3,
+                    "{what}: {x},{y} is {}, not {past}",
+                    at(&on, x, y)
+                );
+            }
+        }
+    }
+
+    // A square client that repaints only its shadow margins.
+    let pixels = buffer(0.0, 0.05, 1.0);
+    draw(&mut s, &pixels);
+    let view = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+    let mut element = |renderer: &mut GlesRenderer, s: &Session| {
+        let mut scene = scene_elements(
+            renderer,
+            &s.manager,
+            &mut mipmaps,
+            &Default::default(),
+            &s.comp.state,
+            view,
+            true,
+            None,
+            None,
+            None,
+            Ghosts::Omitted,
+            &HashSet::new(),
+        );
+        assert_eq!(scene.elements.len(), 1);
+        scene.elements.remove(0)
+    };
+    // Whether repainting `damage` of the buffer repaints the frame's top
+    // left pixel.
+    let mut repaints = |s: &mut Session, renderer: &mut GlesRenderer, damage| {
+        let before = element(renderer, s).current_commit();
+        s.app.fill_damaged(&surface, (bw, bh), &pixels, damage);
+        s.roundtrip();
+        let after = element(renderer, s);
+        let pixel = Point::from((x0, y0)) - after.geometry(1.0.into()).loc;
+        after
+            .damage_since(1.0.into(), Some(before))
+            .iter()
+            .any(|rect| rect.contains(pixel))
+    };
+    assert!(repaints(&mut s, &mut renderer, (0, 0, left, top)));
+    assert!(!repaints(&mut s, &mut renderer, (0, bh / 2, 4, 4)));
+}
+
+/// A session with one unlisted app's toplevel, not yet drawn.
+#[cfg(feature = "drm")]
+fn unlisted_toplevel() -> (
+    Session,
+    WlSurface,
+    wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface,
+    u64,
+) {
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let surface = s.app.surface();
+    let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+    let toplevel = xdg.get_toplevel(&s.app.qh, ());
+    toplevel.set_app_id("firefox".into());
+    surface.commit();
+    s.pump(|s| s.app.globals.configures >= 1);
+    let server = s.app.server_surface(&s.comp, &surface);
+    let id = s
+        .manager
+        .window_ids()
+        .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+        .unwrap();
+    (s, surface, xdg, id)
 }
 
 /// #3511: a listed app's window keeps its round corners while it opens,

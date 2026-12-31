@@ -187,7 +187,8 @@
         While on, every app's floating or scrolling-strip window is clipped
         to the 15 px radius of libadwaita windows, not only the apps in
         round-corner-app-ids. A window that draws its own shadow is clipped
-        at the frame inside it, and keeps the shadow. Maximized, tiled and
+        at the frame inside it, and keeps the shadow. A corner the window
+        already rounds as much is left as drawn. Maximized, tiled and
         fullscreen windows stay square.
       </description>
     </key>

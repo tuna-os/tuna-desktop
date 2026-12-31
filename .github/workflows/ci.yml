@@ -2051,11 +2051,12 @@ jobs:
             a_listed_apps only_floating_and_strip_windows_are_rounded \
             round_all_corners_rounds_an_unlisted_apps_window \
             round_all_corners_clips_a_shadowed_window_to_its_geometry \
+            round_all_corners_leaves_a_clients_own_corners_alone \
             round_corner_app_ids_default_and_update_live \
             ship_schema_rounds_zen_browser_by_default > "$RUNNER_TEMP/round-corners/test.log" 2>&1 \
-            && grep -q '^test result: ok. 9 passed' "$RUNNER_TEMP/round-corners/test.log"; then
+            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/round-corners/test.log"; then
             cat "$RUNNER_TEMP/round-corners/test.log"
-            printf '%s\n' 'G-ROUND-CORNERS pass A window of an app on round-corner-app-ids (Zen Browser by default) is drawn with clipped round corners at rest, under a tint or modal dim, at a fractional scale, and while it opens, minimizes, restores and changes size, and on a strip window the output cuts; tiled, maximized, fullscreen and unlisted windows stay square; round-all-corners rounds an unlisted app too, live; a window with shadow margins is clipped at its window geometry, subsurfaces and flipped buffers included, keeping its shadow' > "$RUNNER_TEMP/round-corners/assertions.txt"
+            printf '%s\n' 'G-ROUND-CORNERS pass A window of an app on round-corner-app-ids (Zen Browser by default) is drawn with clipped round corners at rest, under a tint or modal dim, at a fractional scale, and while it opens, minimizes, restores and changes size, and on a strip window the output cuts; tiled, maximized, fullscreen and unlisted windows stay square; round-all-corners rounds an unlisted app too, live; a window with shadow margins is clipped at its window geometry, subsurfaces and flipped buffers included, keeping its shadow; a corner the client already rounds at 15 px looks the same, and a repaint of the shadow margins repaints the corners' > "$RUNNER_TEMP/round-corners/assertions.txt"
           else
             cat "$RUNNER_TEMP/round-corners/test.log"
             exit 1

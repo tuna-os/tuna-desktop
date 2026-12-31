@@ -71,8 +71,8 @@ impl Placement {
     }
 }
 
-/// The corners a window's surface is clipped to although its client drew
-/// them square (#3511): the radius in logical pixels and the clip programs
+/// The corners a window's surface is clipped to where its client drew
+/// them squarer (#3511): the radius in logical pixels and the clip programs
 /// that draw it, as [`crate::overview_card`] clips a card.
 #[derive(Debug, Clone)]
 pub struct Corner {
@@ -152,6 +152,38 @@ impl ScaledSurface {
                 .to_f64()
                 .upscale(self.placement.scale),
         ))
+    }
+
+    /// The corner squares, relative to what is drawn, whose clip samples
+    /// any of `damage` (the inner element's).
+    fn corners_sampling(
+        &self,
+        scale: Scale<f64>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Vec<Rectangle<i32, Physical>> {
+        let Some(corner) = &self.corner else {
+            return Vec::new();
+        };
+        let geometry = self.geometry(scale);
+        let area = Rectangle::from_size(geometry.size);
+        let reach = crate::overview_card::CORNER_SAMPLE_REACH;
+        crate::overview_card::corner_squares(self.frame_quad(scale), corner.radius * scale.x as f32)
+            .into_iter()
+            .filter(|square| {
+                let sampled = Rectangle::<i32, Physical>::new(
+                    square.loc - Point::from((reach, reach)),
+                    (square.size.w + 2 * reach, square.size.h + 2 * reach).into(),
+                )
+                .to_f64();
+                damage
+                    .iter()
+                    .any(|&rect| self.carry(scale, rect).overlaps(sampled))
+            })
+            .filter_map(|mut square| {
+                square.loc -= geometry.loc;
+                square.intersection(area)
+            })
+            .collect()
     }
 
     /// Where the frame lies for the clip shader, which works on the
@@ -466,8 +498,14 @@ impl Element for ScaledSurface {
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
         let damage = self.element.damage_since(scale, commit);
+        // A clipped corner is filled from texels around it, so a repaint
+        // of any of those repaints the corner.
+        let corners = self.corners_sampling(scale, &damage);
         if self.unscaled() {
-            return damage;
+            if corners.is_empty() {
+                return damage;
+            }
+            return damage.into_iter().chain(corners).collect();
         }
         let geometry = self.geometry(scale);
         let area = Rectangle::from_size(geometry.size);
@@ -485,6 +523,7 @@ impl Element for ScaledSurface {
                 )
                 .intersection(area)
             })
+            .chain(corners)
             .collect()
     }
 
