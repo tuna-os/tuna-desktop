@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """Full session restore, inside the session-restore-full container.
 
-Usage: run.py --out DIR --compositor PATH --prefix PREFIX --share DIR --portals-conf FILE [--flatpak]
+Usage: run.py --out DIR --compositor PATH --prefix PREFIX --share DIR --portals-conf FILE
+              [--flatpak [--flatpak-app DIR]]
 
 Each login is a new private session bus and a new tuna-compositor, nested
 on Xvfb in the scrolling layout, on the same home: state survives only on
@@ -28,6 +29,9 @@ ID, and:
   G-RESTORE-FLATPAK-ISOLATION  a second Flatpak given the first one's window
                                session id and state file path gets a new,
                                empty session and cannot read the file
+
+--flatpak-app DIR runs the app built in DIR by flatpak-builder on the
+runtime it names, which has to be installed already (gnome-app.sh).
 """
 import argparse
 import json
@@ -53,6 +57,7 @@ parser.add_argument("--prefix", type=Path, required=True)
 parser.add_argument("--share", type=Path, required=True)
 parser.add_argument("--portals-conf", type=Path, required=True)
 parser.add_argument("--flatpak", action="store_true")
+parser.add_argument("--flatpak-app", type=Path)
 parser.add_argument("--home", type=Path, help="the user's home (default: in --out; in /home with --flatpak)")
 args = parser.parse_args()
 out = args.out
@@ -120,11 +125,8 @@ else:
 
 
 
-def flatpak_install():
-    """A runtime with this container's unpatched libraries and data, the demo
-    with the patched GTK bundled, and a second app, both holding the probe."""
-    work = Path("/tmp/tuna-restore-flatpak-build")
-    shutil.rmtree(work, ignore_errors=True)
+def flatpak_runtime(work, repo):
+    """A runtime with this container's unpatched libraries and data."""
     platform = f"{RUNTIME}/{os.uname().machine}/1"
     tree = work / "runtime"
     for name in ("lib", "bin", "etc", "share"):
@@ -143,14 +145,30 @@ def flatpak_install():
         if Path("/usr/share", name).is_dir():
             shutil.copytree(Path("/usr/share", name), tree / "files/share" / name, symlinks=True)
     (tree / "metadata").write_text(f"[Runtime]\nname={RUNTIME}\nruntime={platform}\nsdk={platform}\n")
-    repo = work / "repo"
     run_long(["flatpak", "build-export", "--disable-fsync", "--runtime", "--files=files", str(repo), str(tree), "1"])
+    return platform
+
+
+def flatpak_install():
+    """The demo with the patched GTK bundled, and a second app, both holding
+    the probe, on a runtime without the patches."""
+    work = Path("/tmp/tuna-restore-flatpak-build")
+    shutil.rmtree(work, ignore_errors=True)
+    repo = work / "repo"
+    if args.flatpak_app:
+        metadata = (args.flatpak_app / "metadata").read_text()
+        platform = re.search(r"^runtime=(.+)$", metadata, re.M).group(1)
+    else:
+        platform = flatpak_runtime(work, repo)
     for app in (APP, INTRUDER):
         tree = work / app
-        (tree / "files/bin").mkdir(parents=True)
-        (tree / "files/lib").mkdir()
-        shutil.copy(args.prefix / "bin/session-probe", tree / "files/bin")
-        if app == APP:
+        if args.flatpak_app:
+            shutil.copytree(args.flatpak_app / "files", tree / "files", symlinks=True)
+        else:
+            (tree / "files/bin").mkdir(parents=True)
+            (tree / "files/lib").mkdir()
+            shutil.copy(args.prefix / "bin/session-probe", tree / "files/bin")
+        if app == APP and not args.flatpak_app:
             shutil.copy(demo, tree / "files/bin")
             gtk = args.prefix / "lib64/libgtk-4.so.1"
             shutil.copy(gtk, tree / "files/lib/libgtk-4.so.1")
@@ -170,6 +188,16 @@ def flatpak_install():
     run_long(["flatpak", "remote-add", "--user", "--no-gpg-verify", "proof", f"file://{repo}"])
     for app in (APP, INTRUDER):
         run_long(["flatpak", "install", "--user", "-y", "--noninteractive", "proof", app])
+
+
+def check_bundled_gtk():
+    """The app runs in a sandbox and with its own GTK, not a runtime's."""
+    pid = client_pids()[0]
+    info = Path(f"/proc/{pid}/root/.flatpak-info").read_text()
+    check(f"name={APP}\n" in info, f"not in the sandbox of {APP}: {info}")
+    gtk = {line.split()[-1] for line in Path(f"/proc/{pid}/maps").read_text().splitlines() if "/libgtk-4.so" in line}
+    check(gtk and all(path.startswith("/app/") for path in gtk), f"GTK is loaded from {gtk}")
+    receipt["runtime"] = re.search(r"^runtime=(.+)$", info, re.M).group(1)
 
 
 def run_long(argv):
@@ -372,6 +400,8 @@ try:
     spawn(["gio", "launch", str(desktop_file)], "app-1", {"WAYLAND_DISPLAY": SOCKET})
     wait(lambda: len(windows()) == 1, "the first window")
     wait(lambda: "Registered with the portal" in log_of("app-1"), "GTK registers through the portal")
+    if args.flatpak:
+        check_bundled_gtk()
     check("Registered restore, " not in log_of("app-1"), "GTK also used gnome-session's API")
     wait(lambda: "registered with the portal as" in log_of("compositor-1"), "the compositor is the backend")
     results["PORTAL"] = ("the Flatpak, with the patched GTK bundled, registered through" if args.flatpak
