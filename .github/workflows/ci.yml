@@ -1868,6 +1868,28 @@ jobs:
           cargo build --locked -p tuna-portal-accounts
           /usr/bin/python3 scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
             --artifacts "$RUNNER_TEMP/accounts-portal"
+      # The GTK shell passes the portals' permission questions on to the GTK
+      # backend (ADR 0034), asked through the real frontend with the shipped
+      # tuna.portal and tuna-portals.conf; the backend is a stand-in. It adds
+      # its assertions to the Accounts portal's.
+      - name: Portal permission questions routed to the Tuna backend
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+          TUNA_REQUIRE_PORTAL: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/accounts-portal"
+          verdict=fail
+          if cargo test --locked -p tuna-shell-host --test access_portal \
+            > "$RUNNER_TEMP/accounts-portal/access.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/accounts-portal/access.log"; then
+            verdict=pass
+          fi
+          cat "$RUNNER_TEMP/accounts-portal/access.log"
+          printf '%s\n' "G-ACCESS-GTK-ROUTED $verdict Under the GTK shell the camera question, asked through the real frontend with the shipped routing, reaches the GTK backend through the Tuna backend; Allow and Deny are saved and Escape saves nothing" >> "$RUNNER_TEMP/accounts-portal/assertions.txt"
+          printf '%s\n' "G-ACCESS-GTK-CALLERS $verdict The GTK shell passes on only the portals' questions and Close, only answers 0 and 1, and turns every other ending into an error" >> "$RUNNER_TEMP/accounts-portal/assertions.txt"
+          [ "$verdict" = pass ]
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

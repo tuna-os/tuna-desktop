@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the GTK-owned Lockdown through a real portal frontend.
 
-The Access-only fixture cancels permission dialogs. A returned request handle
+The Access-only fixture routes permission questions to a name nobody owns, so
+that no dialog comes up. A returned request handle
 proves passage through the lockdown gate, never camera permission/hardware.
 """
 import argparse
@@ -35,9 +36,11 @@ def metadata(portal, config):
         raise RuntimeError('shipped Tuna backend does not advertise Lockdown')
     if 'org.freedesktop.impl.portal.Lockdown=tuna;' not in config:
         raise RuntimeError('shipped desktop config does not select Tuna Lockdown')
-    if 'org.freedesktop.impl.portal.Access=gtk;' not in config:
-        raise RuntimeError('production Access mapping changed unexpectedly')
-    return config.replace('org.freedesktop.impl.portal.Access=gtk;',
+    if 'org.freedesktop.impl.portal.Access;' not in portal:
+        raise RuntimeError('shipped Tuna backend does not advertise Access')
+    if 'org.freedesktop.impl.portal.Access=tuna;' not in config:
+        raise RuntimeError('shipped desktop config does not select Tuna Access')
+    return config.replace('org.freedesktop.impl.portal.Access=tuna;',
                           'org.freedesktop.impl.portal.Access=proof-access;')
 
 
@@ -123,12 +126,13 @@ def main():
     fixture_config = metadata(portal, config)
     receipt['metadata'] = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
                            for path in (portal_path, config_path)}
-    receipt['fixture_override'] = 'Access=proof-access cancels dialogs via the GTK-owned fail-closed Access implementation; Lockdown mapping unchanged'
+    receipt['fixture_override'] = 'Access=proof-access has no owner, so a permission question ends in an error and shows no dialog; Lockdown mapping unchanged'
     portals = args.output / 'portals'
     portals.mkdir()
     (portals / 'tuna.portal').write_text(portal)
     (portals / 'proof-access.portal').write_text(
-        f'[portal]\nDBusName={NAME}\nInterfaces=org.freedesktop.impl.portal.Access;\nUseIn=Tuna;\n')
+        '[portal]\nDBusName=org.tuna.proof.NoAccess\n'
+        'Interfaces=org.freedesktop.impl.portal.Access;\nUseIn=Tuna;\n')
     config_dir = args.output / 'config/xdg-desktop-portal'
     config_dir.mkdir(parents=True)
     (config_dir / 'tuna-portals.conf').write_text(fixture_config)
