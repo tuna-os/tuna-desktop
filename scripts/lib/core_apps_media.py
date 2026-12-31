@@ -69,6 +69,19 @@ def _button(d, actor, names):
     return node
 
 
+def _alert_button(d, actor, name):
+    """Press the open alert's own `name`: the window behind it has a Close too
+    (run 52969015499: "('Close',); matches: 2")."""
+    tree = d.tree(actor)
+    alerts = [n["path"] for n in _nodes(tree) if n["role"] == "alert"]
+    candidates = [n for n in _actions(tree, (name,))
+                  if any(n["path"][:len(path)] == path for path in alerts)]
+    if len(candidates) != 1:
+        raise _not_unique((name,), tree)
+    d.press_observed(actor, tree, candidates[0])
+    return candidates[0]
+
+
 def _showtime_button(d, actor, name):
     """Reveal Showtime's transport controls and press one of them, once.
 
@@ -1262,7 +1275,7 @@ def _scanner(d):
         _wait_text(d, actor, "scanner-error-device-present", "Ready to Scan", timeout=30)
         d.keys("ctrl", "1")
         io_error = _wait_text(d, actor, "scanner-consumed-io-error", "Failed to scan", timeout=30)
-        _button(d, actor, "Close")
+        _alert_button(d, actor, "Close")
         _require(not any(n["name"] == "Export" and n["sensitive"] for n in _nodes(d.tree(actor))),
                  "failed SANE read left an exportable principal page")
         d.close(actor)
