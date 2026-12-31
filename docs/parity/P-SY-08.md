@@ -17,6 +17,7 @@
 - proof:G-SESSION-RESTORE-GTK-EXIT
 - proof:G-SESSION-RESTORE-GTK-PRISTINE
 - proof:G-SESSION-RESTORE-GTK424
+- proof:G-SESSION-RESTORE-QT
 - cargo:a_restarted_compositor_puts_session_windows_back
 - cargo:a_window_closed_just_before_its_client_exits_is_still_recorded
 - cargo:restoring_a_toplevel_already_mapped_but_not_committed_still_applies
@@ -66,6 +67,7 @@ the same client without a session is placed as usual.
 G-SESSION-RESTORE-GTK* (`scripts/tuna-session-restore-gtk-proof`, session-restore-gtk job, #1631) does the same with a real GTK app: no GNOME 51 app can opt in (GTK 4.24 has no public `support-save`; GTK 4.23.3 deferred it to GTK 4.26), so the gate builds GTK 4.23.2, pinned by tag commit and tarball SHA-256, in a Fedora 45 container;
 that app's moved, resized, workspace-2 window and its maximized window come back after SIGTERM and a new compositor through GTK's own session id, a window closed with Ctrl+W comes back when the app is launched again (moved and resized, then maximized), `GTK_OVERRIDE_RESTORE_REASON=pristine` places it as usual, and the same source built against Fedora's GTK 4.24 never asks for a session and is placed as usual, the GNOME 51 baseline.
 A window closed just before its client exits (GTK's quit) is recorded, as Mutter records it on unmanage.
+G-SESSION-RESTORE-QT (`tests/session-restore-gtk/qt.py`, same script and job, #4018) does the same with a Qt 6.12.1 app from Fedora 45 that gives its two windows roles, saves `sessionId()` and passes it back as `-session`: both come back, and without it the app is placed as usual. It runs with `XDG_CURRENT_DESKTOP=Tuna:GNOME`; a later Qt, whose 6.12 branch turns the protocol off on GNOME desktops, runs with `QT_WAYLAND_ENABLE_XDG_SESSION_MANAGER=1`, and the receipt records the version and both.
 The unwired gnome-session relaunch facade (`session_restore.rs`, #654) was removed.
 The compositor logs how many session windows it recorded at exit, and how many a client left open and unrecorded, so a shutdown's journal shows which went first (G-SESSION-RESTORE-ORDER; `scripts/tuna-corral-journey --session-restore` reads it at reboot, and on an image without those lines compares the stores before and after it, #1632).
 After a crash the layout last saved comes back, not the one on screen: G-SESSION-RESTORE-CRASH closes a moved window, waits for the running compositor to save it, unmaximizes the other, SIGKILLs the compositor and checks the next one restores the closed window where it was closed and the other still maximized, from a store holding no window title or app id.
