@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, off by default so GNOME 51's floating default is unchanged; leaving scroll mode returns to it when it was the layout before. G-MOSAIC-STASH and G-MOSAIC-FREEZE run in the gtk-shell lane. Owner: compositor; tracked in #1685
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-MOSAIC-SETTING

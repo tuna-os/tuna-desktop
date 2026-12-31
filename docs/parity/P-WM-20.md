@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, active only in Mosaic, which is off by default. Owner: compositor; tracked in #2034
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-MOSAIC-KEYS

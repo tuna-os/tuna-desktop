@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, off by default with Mosaic itself. Owner: compositor; tracked in #1685
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-MOSAIC-ANIMATE

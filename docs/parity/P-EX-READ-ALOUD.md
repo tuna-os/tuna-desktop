@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, speaking only on request and never beside Orca. Not yet: speaking what is under the pointer, reading a clipboard entry, and a proof that plays real Spiel audio. Owner: shell
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - cargo:the_shipped_schema_defines_every_key_the_daemon_reads

@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition; only a sender that offers an `inline-reply` action or an `im.reply-with-text` button gets it. A direct `org.gtk.Notifications` caller gets it now. Sandboxed apps going through the portal get it only with the patched backend: xdg-desktop-portal removes `purpose` unless the backend reports Notification version 2. The downstream xdg-desktop-portal-gnome 51.0 RPM patch, merged in tuna-os/tunaos-packages ([PR #1518](https://github.com/tuna-os/tunaos-packages/pull/1518)), reports it on a session whose `XDG_CURRENT_DESKTOP` includes `Tuna`; with a stock backend they do not get the field. The patch does not cover Arch-based images, including Marlin. Not yet: KDE's `x-kde-reply-*` hints. Owner: shell; backend patch: [tunaos-packages#1511](https://github.com/tuna-os/tunaos-packages/issues/1511)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-NOTIFY-REPLY

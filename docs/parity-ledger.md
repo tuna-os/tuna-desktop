@@ -17,13 +17,15 @@ example [parity/P-WM-16.md](parity/P-WM-16.md). `scripts/tuna-ledger table`
 prints all of them as one table. That table is not committed: pull requests
 that edit different parts of a row would conflict in it (#2292).
 
-A row file starts with a `# <ID>` heading and has five fields:
+A row file starts with a `# <ID>` heading and has five fields, and a sixth on a
+deviation the owner has approved:
 
 | Field | Holds |
 |---|---|
 | `**Behavior:**` | the GNOME 51 behavior, on one line |
 | `**Status:**` | one of the status values above |
 | `**Owner:**` | the deviation and its owner, on one line, or `—` |
+| `**Approved:**` | optional: `James, YYYY-MM-DD`, on a `deviation` row only |
 | `**Tests:**` | one `- <reference>` per line ([Tests column](#tests-column)) |
 | `**Evidence:**` | evidence and notes, one sentence or clause per line |
 
@@ -95,9 +97,17 @@ cited test disappears or fails breaks CI.
 
 Use `scripts/tuna-ledger check --require-complete` with the same `--tests` and
 `--assertions` inputs as the CI ledger check. This stricter mode rejects every
-partial, missing, deviation, untested and `pass (nested)` row; a nested-only
+partial, missing, untested and `pass (nested)` row, and every `deviation` row
+that the owner has not approved; a nested-only
 proof does not establish the shipped Marlin desktop. It also rejects empty
 ledgers and invalid statuses. The normal check still permits incremental work.
+
+A deviation is a difference from GNOME 51 that is meant to stay. It counts for
+v1 only once James has seen it and said so: then, and only then, add
+`**Approved:** James, <date>` to its row file. The row keeps the status
+`deviation` and must cite tests that pass. A change to what differs needs a new
+approval: remove the field in the same pull request. No row gets the field
+without James's answer for that row.
 
 Passing this check establishes only the ledger contract. Published image,
 daily-driver, gap audit and paired performance evidence remain separate v1 gates.

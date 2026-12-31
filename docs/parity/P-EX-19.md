@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate deviation: no general search access for extensions (#1911). The Tailscale port uses it to find devices (`ts <device>`). Owner: shell
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-EXTENSION-SEARCH
