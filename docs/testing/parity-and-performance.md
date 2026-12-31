@@ -232,6 +232,8 @@ release target/duration;
 `a_held_app_grid_swipe_and_release_match_the_gnome_51_capture`
 (`crates/shell-gtk/src/grid_slide.rs`) checks `app_display` visibility, y
 offset and full opacity (`255`) at both holds and on release.
+The script now also records the search entry and dash at each hold and at the
+settled picker, and the distiller requires them; no run has captured them yet.
 `scripts/tuna-overview-transitions-reference` distils it and rejects a failed or
 incomplete capture, a direction that never moved and a preview that is missing,
 comes or goes, or never moves. The
