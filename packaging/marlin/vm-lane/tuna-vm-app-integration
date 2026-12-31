@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOTE-KEYSYM, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -107,6 +107,11 @@ SCREENCAST_FILE_ELEMENTS = ("filesrc", "matroskademux", "vp8dec", "videoconvert"
 # V-REMOTE-LOCK: the RemoteDesktop caller's libei sender
 # (tuna-vm-remote-eis-client.c), and what each route's identity is read from.
 REMOTE_CLIENT = "/usr/libexec/tuna-vm-remote-eis-client"
+# V-REMOTE-KEYSYM: the keysyms its caller sends ("a", and "!", which needs
+# Shift on the image's US layout), and GDK 4's keyboard modifier bits
+# (Shift, Lock, Control, Alt, Super, Hyper, Meta) the test window records.
+REMOTE_KEYSYMS = (0x61, 0x21)
+KEY_MODIFIERS = 0xf | 0x7 << 26
 REMOTE_SERVICES = {"frontend": "org.freedesktop.portal.Desktop",
                    "backend": "org.freedesktop.impl.portal.desktop.gnome",
                    "provider": "org.gnome.Mutter.RemoteDesktop"}
@@ -481,7 +486,7 @@ def scale_client_worker(role, key):
     state = {"role": role, "nonce": key, "pid": os.getpid(), "uid": os.getuid(),
              "app_id": app_id, "xid": None, "mapped": False, "active": False,
              "size": [0, 0], "scale": None, "scale_factor": None,
-             "motion": None, "motions": 0, "click_at": None, "clicks": 0, "keys": []}
+             "motion": None, "motions": 0, "click_at": None, "clicks": 0, "keys": [], "typed": []}
 
     def publish():
         temporary = path.with_suffix(".tmp")
@@ -523,8 +528,9 @@ def scale_client_worker(role, key):
 
         keyboard = Gtk.EventControllerKey()
 
-        def on_key(_controller, _keyval, keycode, _modifiers):
+        def on_key(_controller, keyval, keycode, modifiers):
             state["keys"] = [*state["keys"], keycode - 8][-64:]  # XKB to evdev
+            state["typed"] = [*state["typed"], [keyval, int(modifiers) & KEY_MODIFIERS]][-64:]
             publish()
             return False
 
@@ -1250,19 +1256,26 @@ def screencast_worker(key, consume=False, remote=False, monitor=False):
     for keyboard and pointer instead. It publishes when its session was Closed;
     on each SIGUSR1 it injects one key and one button click by one route. The
     portal refuses Notify* on a session that called ConnectToEIS, so the routes
-    are two sessions: `remote` "notify" uses Notify*, any other true value
-    connects to EIS and publishes when EIS disconnected it."""
+    are two sessions: `remote` "notify" uses Notify*, "keysym" (below), any
+    other true value connects to EIS and publishes when EIS disconnected it.
+
+    With `remote` "keysym" (V-REMOTE-KEYSYM) it asks for a keyboard only, on
+    each SIGUSR1 presses and releases REMOTE_KEYSYMS by
+    NotifyKeyboardKeysym, and on SIGUSR2 closes its own session."""
     from gi.repository import Gio, GLib
     signal.alarm(300)
     path = screencast_path(nonce(key))
     state = {"pid": os.getpid(), "stage": None, "session": None, "response": None, "streams": None, "error": None}
     stopping, responses = [], {}
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
-    closed, reopening, injecting, wanted = [], [], [], []
+    closed, reopening, injecting, wanted, closing = [], [], [], [], []
     interface = "RemoteDesktop" if remote else "ScreenCast"
     if remote:
         state.update(now=None, devices=None, eis=None, eis_disconnected_at=None, closed_at=None, attempts=[])
         signal.signal(signal.SIGUSR1, lambda *_: injecting.append(True))
+    if remote == "keysym":
+        state.update(session_closed=False)
+        signal.signal(signal.SIGUSR2, lambda *_: closing.append(True))
     if consume:
         state.update(consume=True, now=None, node=None, serial=None, frames=0, last_frame_at=None, closed_at=None,
                      ended=[], reopen=None, picture=None)
@@ -1364,6 +1377,20 @@ def screencast_worker(key, consume=False, remote=False, monitor=False):
                     refused[edge] = Gio.DBusError.get_remote_error(error) or str(error)[:200]
         return refused
 
+    def keysyms():
+        """Each keysym down and up through the portal: what refused each call."""
+        refused = {}
+        for keysym in REMOTE_KEYSYMS:
+            for pressed in (1, 0):
+                edge = f"NotifyKeyboardKeysym {keysym:#x} {'press' if pressed else 'release'}"
+                try:
+                    call(interface, "NotifyKeyboardKeysym",
+                         GLib.Variant("(oa{sv}iu)", (state["session"], {}, keysym, pressed)))
+                    refused[edge] = None
+                except GLib.Error as error:
+                    refused[edge] = Gio.DBusError.get_remote_error(error) or str(error)[:200]
+        return refused
+
     def connect_eis():
         publish(stage="ConnectToEIS")
         reply, fds = bus.call_with_unix_fd_list_sync(
@@ -1379,7 +1406,7 @@ def screencast_worker(key, consume=False, remote=False, monitor=False):
     def inject_until_stopped():
         """Connect to EIS unless this caller uses Notify*, then inject whenever
         told to."""
-        eis = None if remote == "notify" else connect_eis()
+        eis = None if remote in ("notify", "keysym") else connect_eis()
         try:
             publish(eis=eis.line(15) if eis else None, stage="injecting")
             published = 0
@@ -1387,9 +1414,16 @@ def screencast_worker(key, consume=False, remote=False, monitor=False):
                 GLib.MainContext.default().iteration(False)
                 if eis:
                     eis.pump()
+                if closing:
+                    closing.clear()
+                    call("Session", "Close", target=state["session"])
+                    publish(session_closed=True)
                 if injecting:
                     injecting.clear()
-                    attempt = {"eis": eis.ask("inject"), "fd": eis.ask("fd")} if eis else {"notify": notify()}
+                    if eis:
+                        attempt = {"eis": eis.ask("inject"), "fd": eis.ask("fd")}
+                    else:
+                        attempt = {"keysym": keysyms()} if remote == "keysym" else {"notify": notify()}
                     publish(attempts=[*state["attempts"], attempt])
                 now = time.monotonic()
                 if now - published >= 0.1:
@@ -1449,8 +1483,9 @@ def screencast_worker(key, consume=False, remote=False, monitor=False):
         if consume or remote:  # before Start, so that no Closed is missed
             bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Session", "Closed", session,
                                  None, Gio.DBusSignalFlags.NONE, lambda *_: closed.append(time.monotonic()), None)
-        if remote:  # types 3: keyboard and pointer, no screen.
-            if granted(ask("SelectDevices", "(oa{sv})", session, types=GLib.Variant("u", 3))) is None:
+        if remote:  # types 1: keyboard; 3: keyboard and pointer. No screen.
+            types = GLib.Variant("u", 1 if remote == "keysym" else 3)
+            if granted(ask("SelectDevices", "(oa{sv})", session, types=types)) is None:
                 return
         # types 1: monitors only; 2: windows only. The dialog shows that list alone.
         elif granted(ask("SelectSources", "(oa{sv})", session, types=GLib.Variant("u", 1 if monitor else 2),
@@ -1489,7 +1524,7 @@ def screencast(action, *args):
         return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(backend), timeout=40).stdout)
     key = nonce(args[0])
     path = screencast_path(key)
-    if action in ("start", "consume", "monitor", "remote", "notify"):
+    if action in ("start", "consume", "monitor", "remote", "notify", "keysym"):
         if path.exists():
             raise RuntimeError("screencast caller already exists")
         spawn_user(sys.executable, __file__, "--screencast-app", key, *([] if action == "start" else [action]))
@@ -1512,6 +1547,12 @@ def screencast(action, *args):
         before = len(client["attempts"])
         os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR1)
         return wait_for(lambda: owned_json(path)["attempts"][before:], 40, "the caller never injected")[0]
+    if action == "close-session":
+        if client.get("session_closed") is not False or client["stage"] != "injecting":
+            raise RuntimeError("only a granted keysym caller closes its session, and once")
+        os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR2)
+        wait_for(lambda: owned_json(path)["session_closed"], 40, "the caller never closed its session")
+        return {"closed": client["session"]}
     if action == "reopen":
         if not client.get("consume") or client["reopen"] is not None:
             raise RuntimeError("only a consuming caller tries its old session again, and once")
@@ -3813,6 +3854,9 @@ def main():
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "notify":
         screencast_worker(sys.argv[2], remote="notify")
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "keysym":
+        screencast_worker(sys.argv[2], remote="keysym")
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--screenshot-app":
         screenshot_request_worker(sys.argv[2])
