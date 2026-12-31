@@ -14,7 +14,7 @@ use tuna_shell_host::model::ShellModel;
 use crate::layout_mode::{self, Layout};
 use crate::layout_tour::{
     Completion, Desktop, DesktopWindow, Guide, PRACTICE_PREFIX, PRACTICE_TITLES, Reported, Request,
-    SKIP_PART, Swipes, card_title, may_offer, progress, windows_note, words,
+    SKIP_PART, Swipes, card_title, may_offer, part_name, progress, windows_note, words,
 };
 use crate::popups::Popup;
 use crate::practice::{Practice, Sheet};
@@ -30,6 +30,8 @@ pub const MARGIN: f32 = 12.0;
 pub enum Card {
     Offer {
         layout: Layout,
+        /// The whole tour's part, if it offers one of those.
+        part: Option<(usize, usize)>,
         note: &'static str,
     },
     Step {
@@ -65,7 +67,12 @@ impl Card {
         let (title, note) = (self.title(), self.note());
         match self {
             Self::Done(done) => format!("{title}. {}", done.message()),
-            Self::Offer { layout, .. } => format!("{title}. {} {note}", words(*layout).offer),
+            Self::Offer { layout, part, .. } => {
+                let part = part.map_or(String::new(), |part| {
+                    format!("{}. ", part_name(*layout, part))
+                });
+                format!("{title}. {part}{} {note}", words(*layout).offer)
+            }
             Self::Step { step, prompt, .. } => {
                 let said = before.is_some_and(|b| matches!(b, Self::Step { .. }))
                     && before.is_some_and(|b| (b.title(), b.note()) == (title, note));
@@ -232,7 +239,8 @@ impl Tour {
     pub fn card(&self, entries: impl FnOnce() -> Vec<Entry>) -> Option<Card> {
         if let Some(layout) = self.guide.offering() {
             let note = windows_note(&self.guide, layout);
-            return Some(Card::Offer { layout, note });
+            let part = self.guide.offered_part();
+            return Some(Card::Offer { layout, part, note });
         }
         let Some(layout) = self.guide.tour_layout() else {
             return self.guide.completion().map(Card::Done);
@@ -305,14 +313,29 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
                     Answer::Dismiss,
                 )]))
         }
-        Card::Offer { layout, .. } => {
+        Card::Offer { layout, part, .. } => {
             let says = words(*layout);
-            body.child(shell::tour_prompt(says.offer))
-                .child(note)
-                .child(shell::tour_buttons([
+            let take = button("take", says.take, "Take the tour", Answer::Take(*layout));
+            let body = match part {
+                Some(part) => body.child(shell::tour_note(&part_name(*layout, *part)).key("step")),
+                None => body,
+            };
+            let body = body.child(shell::tour_prompt(says.offer)).child(note);
+            match *part {
+                // Three buttons are too wide for one row.
+                Some((part, parts)) => {
+                    let end = words(Layout::Windowed).skip;
+                    let end = button("skip", end, end, Answer::Skip);
+                    let next = button("next", SKIP_PART, SKIP_PART, Answer::Decline);
+                    let others = [Some(end), (part < parts).then_some(next)];
+                    body.child(shell::tour_buttons(others.into_iter().flatten()))
+                        .child(shell::tour_buttons([take]).key("taking"))
+                }
+                None => body.child(shell::tour_buttons([
                     button("skip", says.skip, &skip, Answer::Decline),
-                    button("take", says.take, "Take the tour", Answer::Take(*layout)),
-                ]))
+                    take,
+                ])),
+            }
         }
         Card::Step {
             layout,
@@ -407,6 +430,7 @@ mod tests {
             let says = words(layout);
             let mut ui = card(Card::Offer {
                 layout,
+                part: None,
                 note: says.practice_windows,
             });
             fits(&ui);
@@ -415,6 +439,38 @@ mod tests {
             }
             assert_eq!(ui.click("skip"), [Cmd::LayoutTour(Answer::Decline)]);
             assert_eq!(ui.click("take"), [Cmd::LayoutTour(Answer::Take(layout))]);
+        }
+    }
+
+    #[test]
+    fn a_parts_offer_says_which_it_is_and_skips_it_or_ends_the_tour() {
+        for (layout, part) in [(Layout::Scrolling, 2), (Layout::Mosaic, 3)] {
+            let says = words(layout);
+            let offer = Card::Offer {
+                layout,
+                part: Some((part, 3)),
+                note: says.practice_windows,
+            };
+            let named = format!("Part {part} of 3: {}", layout.label());
+            assert!(offer.words(None).contains(&named), "{named}");
+            let mut ui = card(offer);
+            fits(&ui);
+            for text in [named.as_str(), says.offer, "End Tour", says.take] {
+                assert!(ui.read().contains(text), "{text}");
+            }
+            let all = ui.runtime.elements();
+            for key in ["skip", "next", "take"] {
+                if let Some(button) = all.iter().find(|e| e.key.as_deref() == Some(key)) {
+                    let [x, _, w, _] = button.rect;
+                    assert!(x >= 0.0 && x + w <= shell::TOUR_CARD, "{key}: {x} and {w}");
+                }
+            }
+            assert_eq!(ui.click("skip"), [Cmd::LayoutTour(Answer::Skip)]);
+            assert_eq!(ui.click("take"), [Cmd::LayoutTour(Answer::Take(layout))]);
+            match part {
+                3 => assert!(ui.runtime.find("next").is_none()),
+                _ => assert_eq!(ui.click("next"), [Cmd::LayoutTour(Answer::Decline)]),
+            }
         }
     }
 
@@ -463,6 +519,7 @@ mod tests {
     fn an_offer_waits_while_the_overview_is_open() {
         let offer = Card::Offer {
             layout: Layout::Scrolling,
+            part: None,
             note: "",
         };
         let step = Card::Step {
@@ -488,6 +545,7 @@ mod tests {
         assert_eq!(first.words(Some(&first)), "Step 2 of 5. Close a window");
         let offer = Card::Offer {
             layout: Layout::Mosaic,
+            part: None,
             note,
         };
         assert_eq!(first.words(Some(&offer)), named);
@@ -558,7 +616,7 @@ mod tests {
         let (tour, asked) = turned_on("scrolling", "user", false, false);
         assert!(matches!(
             tour.card(Vec::new),
-            Some(Card::Offer { layout: Layout::Scrolling, note })
+            Some(Card::Offer { layout: Layout::Scrolling, part: None, note })
                 if note == words(Layout::Scrolling).practice_windows
         ));
         tour.answer(Answer::Take(Layout::Scrolling));
@@ -618,7 +676,7 @@ mod tests {
         assert!(says(&tour).contains("step 4 of 4"));
         tour.did(DesktopEvent::QuickSettingsClosed);
         tour.follow(None, false, false);
-        assert!(says(&tour).contains("Would you like a short tour of Scrolling?"));
+        assert!(says(&tour).contains("Part 2 of 3: Scrolling. Would you like a short tour"));
         tour.answer(Answer::Take(Layout::Scrolling));
         assert!(says(&tour).contains("Part 2 of 3: Scrolling, step 1 of 12"));
         tour.answer(Answer::NextPart);

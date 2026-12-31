@@ -17,6 +17,8 @@
 - runa:the_last_step_goes_on_once_whichever_reports_it_first
 - runa:the_whole_tour_offers_each_part_before_it_starts
 - runa:a_part_can_be_skipped_and_the_whole_tour_ended
+- runa:skipping_a_parts_offer_goes_on_to_the_next
+- runa:a_parts_offer_says_which_it_is_and_skips_it_or_ends_the_tour
 - runa:leaving_a_layout_midway_ends_the_whole_tour
 - runa:the_whole_tour_keeps_its_practice_windows_between_layouts
 - runa:the_whole_tour_started_over_a_layouts_closes_its_practice_windows
@@ -139,7 +141,7 @@
 
 **Evidence:**
 
-The Tuna Tour runs the desktop part (overview, app grid, notifications and calendar, Quick Settings), then offers Scrolling and Mosaic on the same card; each layout starts only when its offer is taken, and its practice windows wait while the next part is offered. The card says which part it is in. The shell itself sees the desktop part's actions; a menu's step goes on once the menu closes.
+The Tuna Tour runs the desktop part (overview, app grid, notifications and calendar, Quick Settings), then offers Scrolling and Mosaic on the same card; each layout starts only when its offer is taken, and its practice windows wait while the next part is offered. The card says which part it is in, also on an offer, whose Skip This Part goes on to the next offer and End Tour ends the tour. The shell itself sees the desktop part's actions; a menu's step goes on once the menu closes.
 G-TUNA-TOUR in the welcome slice of the gtk-shell lane starts it from the welcome dialog, takes the desktop part by keyboard, takes the offered Scrolling part, skips to the Mosaic offer, takes that part and ends it there.
 `crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, never which window it was.
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.

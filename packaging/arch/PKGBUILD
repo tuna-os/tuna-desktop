@@ -230,6 +230,9 @@ package() {
     # GNOME Settings is installed. runa/setup fetched it.
     install -Dm0644 "$root/runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop" \
         "$pkgdir/usr/share/applications/org.tunaos.Settings.desktop"
+    # What polkit asks before Settings' Disk Encryption page changes anything.
+    install -Dm0644 "$root/runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.settings.disk.policy" \
+        "$pkgdir/usr/share/polkit-1/actions/org.tunaos.settings.disk.policy"
     install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
     install -Dm0644 "$root/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg" \

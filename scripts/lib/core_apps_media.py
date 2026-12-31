@@ -1069,6 +1069,9 @@ def _camera(d):
     finally:
         service_restore = d.guest("media", "camera-service", mode="restore")
         d.guest("media", "camera-capture", mode="restore")
+    # The Snapshot that goes through the scale change logs to the journal
+    # too: it exited there without a core, and /dev/null kept the reason.
+    d.guest("media", "camera-capture", mode="install")
     live[0] = _snapshot_restart(d, guard, actor)
     def restored_service(actor, relaunched):
         _wait_text(d, actor, "camera-pipewire-restored", "Take Picture", timeout=30)
@@ -1109,6 +1112,7 @@ def _camera(d):
         return d.crosscut(actor, probe, restart_probe=restarted,
                           restart=lambda current, search: _snapshot_restart(d, guard, current))
     evidence["crosscut"] = _streaming(d, guard, live, crosscut)
+    d.guest("media", "camera-capture", mode="restore")
     evidence["llvmpipe_dmabuf_unmap_crashes"] = guard["crashes"]
     evidence["llvmpipe_dmabuf_unmap_crash"] = guard["crashes"][0] if guard["crashes"] else None
     return d.result(live[0], "native-portal-vivid-capture-pattern-controls", evidence,

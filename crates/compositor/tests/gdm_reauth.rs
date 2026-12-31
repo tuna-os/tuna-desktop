@@ -2122,7 +2122,6 @@ fn a_begin_cancelled_before_gdm_answered_it_is_cancelled_there_too() {
     let begun = log.iter().position(|entry| *entry == begin);
     let cancelled = log.iter().position(|entry| entry == "Cancel");
     assert!(begun.is_some() && begun < cancelled, "{log:?}");
-    drop(cue);
     let mut again = conversation(&password, 2);
     answer_password(&again, 2, "right");
     assert_eq!(
@@ -2131,6 +2130,9 @@ fn a_begin_cancelled_before_gdm_answered_it_is_cancelled_there_too() {
             authenticated: true
         }
     );
+    // Not before the second attempt: dropping the cue ends the fingerprint
+    // attempt, whose own `Cancel` could then stop the password's.
+    drop(cue);
     password.shutdown();
     fingerprint.shutdown();
 }
