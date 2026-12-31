@@ -241,6 +241,13 @@ Friction divides how far it coasts after the fingers lift, so higher values
 stop sooner. They multiply Tuna's defaults and are not PaperWM's raw
 `swipe-sensitivity` and `swipe-friction` numbers.
 
+A touchscreen has the same swipes, by the same settings: three fingers
+sideways move the view, three up or down switch workspaces, and four up or down
+move the overview, 1:1 with the fingers. In the overview's window picker one
+finger up or down scrolls the workspaces, and one that rests on a window for
+500 ms carries it, as in niri. niri itself has no touchscreen swipes of more
+than one finger ([touch.md](touch.md)).
+
 Differences: while the fingers are down the view stops at the strip's ends,
 where niri lets it run past and snaps back. A swipe that fits the
 strip on screen snaps to its start only. Workspaces are stacked vertically

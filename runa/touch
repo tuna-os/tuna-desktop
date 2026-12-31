@@ -5,7 +5,9 @@ Usage: runa/touch GTK_BIN_DIR RUNA_BINARY
 
 A finger that goes sideways at once turns the page, which follows it. One that rests first carries an
 app or opens its menu, and one that taps starts the app. Then it taps in a menu, on the top bar
-and on the on-screen keyboard. Takes about a minute.
+and on the on-screen keyboard. Last, fingers work windows: one ends fullscreen, three and four swipe,
+and one works the overview, as in GNOME and, with the scrolling layout, as in niri. Takes about a
+minute.
 """
 import json
 import os
@@ -32,6 +34,19 @@ from tuna_agent import Desktop, Session  # noqa: E402
 
 FOLDERS = "org.gnome.desktop.app-folders"
 FOLDER = f"{FOLDERS}.folder:/org/gnome/desktop/app-folders/folders/touch/"
+
+WINDOW = """
+import sys
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+app = Gtk.Application(application_id=sys.argv[1])
+def start(app):
+    window = Gtk.ApplicationWindow(application=app, title=sys.argv[1][-3:], default_width=500, default_height=400)
+    window.present()
+app.connect("activate", start)
+app.run([])
+"""
 
 FIELD = """
 import gi
@@ -85,7 +100,7 @@ def main():
 class Check:
     def __init__(self, session, folder):
         self.session, self.files, self.desktop = session, folder, Desktop(session)
-        self.touches, self.finger = 0, (0, 0)
+        self.touches, self.finger, self.slot = 0, (0, 0), 0
 
     def wait(self, what, check, seconds=15, say=True):
         end = time.monotonic() + seconds
@@ -104,7 +119,7 @@ class Check:
         self.touches += 1
         x, y = self.finger
         new = self.files / "touch.new"
-        new.write_text(json.dumps(dict(phase=f"touch-{phase}", slot=0, x=x, y=y, sequence=self.touches)))
+        new.write_text(json.dumps(dict(phase=f"touch-{phase}", slot=self.slot, x=x, y=y, sequence=self.touches)))
         new.replace(self.files / "touch.json")
         if not arrive:
             return time.sleep(0.05)
@@ -170,6 +185,9 @@ class Check:
         self.apps()
         self.folder()
         self.others()
+        self.fullscreen()
+        self.overview()
+        self.scrolling()
 
     def pages(self):
         app, other = self.there("Aa 02"), self.there("Aa 03")
@@ -262,6 +280,156 @@ class Check:
         self.down(self.at("e"), 0.8)
         self.wait("a finger that rests has more letters", lambda: self.desktop.find(name="é"))
         self.up()
+
+    def set(self, key, value, schema="org.tuna.shell.wm"):
+        self.session.run(["gsettings", "set", schema, key, value], check=True)
+
+    def state(self):
+        return self.session.state()
+
+    def count(self, gesture):
+        return self.state()["touch"]["gestures"][gesture]
+
+    def fingers(self, number, at, by, steps=8, hold=0.0):
+        """So many fingers swipe together, and lift."""
+        places = [(at[0] + 60 * n, at[1]) for n in range(number)]
+        for self.slot, self.finger in enumerate(places):
+            self.touch("down")
+        for step in range(1, steps + 1):
+            for self.slot, (x, y) in enumerate(places):
+                self.finger = x + by[0] * step / steps, y + by[1] * step / steps
+                self.touch("motion")
+        time.sleep(hold)
+        for self.slot in range(number):
+            self.touch("up")
+        self.slot = 0
+
+    def window(self, name):
+        app = self.files / "window.py"
+        app.write_text(WINDOW)
+        app_id = f"org.tuna.proof.{name}"
+        self.desktop.open(sys.executable, str(app), app_id)
+        self.wait(f"window {name} has the focus", say=False,
+                  check=lambda: self.state()["focused_app_id"] == app_id)
+        return self.state()["focused"]
+
+    def preview(self, window):
+        """The middle of the window's preview, once it stands still."""
+        def rect():
+            found = [p["rect"] for p in self.state()["previews"] if p["id"] == window]
+            return found and found[0]
+
+        def still():
+            before = rect()
+            time.sleep(0.15)
+            return before and before == rect() and before
+        x, y, w, h = self.wait("the preview stands still", still, say=False)
+        return x + w // 2, y + h // 2
+
+    def windows(self):
+        return [w["id"] for w in self.state()["windows"]]
+
+    def fullscreen(self):
+        self.set("screen-keyboard-enabled", "false", "org.gnome.desktop.a11y.applications")
+        self.session.run(["pkill", "-f", str(self.files / "field.py")])
+        one = self.window("One")
+        self.set("toggle-fullscreen", "['<Super>F11']", "org.gnome.desktop.wm.keybindings")
+        time.sleep(0.5)
+        self.desktop.key("super+F11")
+        covers = lambda: self.state()["focused_rect"] == [0, 0, 1280, 800]  # noqa: E731
+        self.wait("the window is fullscreen", covers)
+        self.down((640, 400))
+        self.go(0, 200)
+        self.up()
+        assert covers(), "a drag that begins in the window ended fullscreen"
+        self.down((640, 4))
+        self.go(0, 50)
+        self.up()
+        time.sleep(0.4)
+        assert covers(), "a short drag from the top edge ended fullscreen"
+        self.down((640, 4))
+        self.go(0, 120)
+        self.up()
+        self.wait("a drag down from the top edge ends fullscreen", lambda: not covers())
+        assert self.state()["focused"] == one
+        assert self.state()["touch"]["hides_pointer"] and not self.state()["pointer_drawn"], \
+            "the pointer shows while fingers work"
+        self.desktop.hover("button:Activities") if self.desktop.find("button", "Activities") else \
+            self.desktop.hover("toggle button:Activities")
+        self.wait("the pointer hides for a finger, and comes back with the mouse",
+                  lambda: self.state()["pointer_drawn"])
+
+    def overview(self):
+        one, two = self.state()["focused"], self.window("Two")
+        opened = lambda: self.state()["overview_open"]  # noqa: E731
+        self.fingers(3, (500, 600), (0, -400))
+        self.wait("three fingers up open the overview", opened)
+        # The first finger lands beside the windows, where a tap would close it.
+        self.preview(two)
+        self.fingers(3, (900, 740), (-800, 0))
+        self.wait("three fingers sideways go to the next workspace of the overview",
+                  lambda: opened() and self.state()["active_workspace"] == 1)
+        time.sleep(0.6)
+        self.fingers(3, (100, 740), (800, 0))
+        self.wait("and back", lambda: opened() and self.state()["active_workspace"] == 0)
+        time.sleep(0.6)
+        self.down(self.preview(one), 0.8)
+        self.up()
+        time.sleep(0.4)
+        assert opened(), "a finger that rested on a window chose it"
+        assert self.count("overview_hold") >= 1
+        x, y, w, h = self.wait("a finger that rests on a window shows its close button",
+                               lambda: self.state()["preview_close"])
+        self.tap((x + w // 2, y + h // 2))
+        self.wait("a tap there closes the window", lambda: one not in self.windows())
+        assert opened(), "that closed the overview"
+        time.sleep(0.6)
+        self.tap(self.preview(two))
+        self.wait("a tap on a window goes to it",
+                  lambda: not opened() and self.state()["focused"] == two)
+
+    def scrolling(self):
+        self.set("scrolling-tour-offer", "skip")
+        self.set("layout-mode", "scrolling")
+        self.wait("the layout scrolls", lambda: self.state()["session_mode"] == "scroll", say=False)
+        self.window("Three")
+        last = self.window("Four")
+        time.sleep(1)
+        opened = lambda: self.state()["overview_open"]  # noqa: E731
+        before = self.state()["strip_offset"]
+        self.fingers(3, (300, 500), (600, 0), hold=0.3)
+        self.wait("three fingers sideways scroll the columns",
+                  lambda: self.state()["strip_offset"] != before)
+        time.sleep(0.6)
+        self.fingers(3, (500, 700), (0, -500))
+        self.wait("three fingers up go to the workspace below",
+                  lambda: self.state()["active_workspace"] == 1 and not opened())
+        time.sleep(0.6)
+        self.fingers(3, (500, 200), (0, 500))
+        self.wait("and down to the one above", lambda: self.state()["active_workspace"] == 0)
+        time.sleep(0.6)
+        self.fingers(4, (500, 700), (0, -500))
+        self.wait("four fingers up open the overview", opened)
+        time.sleep(0.8)
+        self.down((640, 600))
+        self.go(0, -400)
+        self.up()
+        self.wait("one finger scrolls the workspaces of the overview",
+                  lambda: opened() and self.state()["active_workspace"] == 1)
+        time.sleep(0.8)
+        self.down((640, 200))
+        self.go(0, 400)
+        self.up()
+        self.wait("both ways", lambda: opened() and self.state()["active_workspace"] == 0)
+        time.sleep(0.8)
+        window = self.preview(last)
+        self.down(window, 0.8)
+        self.go(0, 780 - window[1], rest=0.05)
+        time.sleep(0.4)
+        self.up()
+        self.wait("a window that a finger rested on goes with it", lambda: last not in [
+            p["id"] for p in self.state()["previews"]])
+        assert opened(), "that closed the overview"
 
 
 if __name__ == "__main__":

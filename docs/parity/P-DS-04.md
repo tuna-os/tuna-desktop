@@ -52,6 +52,10 @@
 - cargo:top_bar_touch_drags_need_the_bar_and_the_scroll_mode_desktop
 - cargo:the_strip_stays_under_a_touch_from_the_top_bar
 - cargo:a_top_bar_touch_drag_cancels_the_bar_and_scrolls_the_strip
+- cargo:four_fingers_pan_where_scroll_mode_tells_them_apart
+- cargo:a_drag_down_from_the_top_edge_ends_fullscreen
+- cargo:a_finger_on_the_overview_drags_at_once_or_scrolls_in_scroll_mode
+- cargo:a_touch_hides_the_pointer_until_a_mouse_or_touchpad_moves
 - proof:S-RUNA-TOUCH
 
 **Evidence:**
@@ -75,3 +79,6 @@ In scroll mode the same recognizer takes PaperWM's one-finger sideways drag from
 Any live finger's down serial starts a drag-and-drop, as `meta_wayland_seat_get_grab_info` looks through every sequence, and the drag target follows that finger (vendored Smithay `TOUCH-SEQUENCE-API-PATCH.diff`, which also stops Smithay dropping a `wl_touch.cancel` that follows a frame);
 `crates/compositor/tests/touch_events.rs` proves delivery, framing, cancel, lock routing and the later-finger drag with a real `wl_touch` client.
 In a headless Runa session: a finger turns the pages of the app grid, carries an app, opens menus and types on the on-screen keyboard (S-RUNA-TOUCH, `runa/touch`).
+There too, one finger from the top edge ends fullscreen (`windowManager.js`'s `EdgeDragGesture`), three sideways switch the overview's workspaces (`workspacesView.js`), one that rests on a preview leaves its close button up (`windowPreview.js`'s `LongPressGesture`), and touch hides the pointer (`meta-backend.c`).
+In scroll mode three and four fingers have the touchpad's swipes, and one finger scrolls the overview or, after resting, carries a window (niri's `touch_overview_grab.rs`).
+What GNOME, niri and Tuna each do with fingers is in `docs/touch.md`.
