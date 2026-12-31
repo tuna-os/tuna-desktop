@@ -23,6 +23,7 @@
 - cargo:consent_maps_access_dialog_responses_and_sends_request_details
 - cargo:no_reply_carries_a_token_or_private_key
 - cargo:the_identity_grant_is_no_consent_to_publish_a_key
+- proof:S-RUNA-CONSENT
 - runa:access::tests::both_portals_may_ask_and_one_that_leaves_ends_its_own_questions_only
 - runa:access::tests::an_icon_is_a_themed_name_made_symbolic
 - runa:tests::a_portals_question_shows_the_icon_it_names_if_the_theme_has_it
@@ -41,5 +42,5 @@ The shell takes questions only from the owners of `org.tunaos.portal.Accounts` a
 The dialog shows the caller's button labels and choices, and returns the chosen values with Allow and Deny.
 It shows the themed icon the caller names, symbolic, and loads no path; `runa/consent` asks with `icon` and `modal` and finds the icon on the card.
 Escape, a `Request.Close`, 20 s without an answer and every other ending without a press of Allow or Deny are D-Bus errors, so nothing is remembered.
-`runa/consent` runs this in a headless session with stand-ins for the compositor's attestation and `org.tunaos.Identity1` (`runa-gpu.yml`).
+`runa/consent` runs this in a headless session with stand-ins for the compositor's attestation and `org.tunaos.Identity1` (S-RUNA-CONSENT).
 [Design](../design/accounts-collab-office.md#3-the-accounts-portal-as-a-prototype)

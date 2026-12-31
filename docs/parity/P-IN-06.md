@@ -68,6 +68,7 @@
 - cargo:settings_alone_inhibits_without_a_prompt
 - proof:V-CUSTOM-SHORTCUTS
 - proof:V-NUMLOCK-PERSIST
+- proof:S-RUNA-METHODS
 
 **Evidence:**
 
@@ -94,3 +95,4 @@ Two installed-image gates (`scripts/lib/vm_custom_shortcuts.py`) passed in the `
 The image was source-built from that commit (image `sha256:2a8597862570ac84c147654895694aa106eb179bec3a1538b8c4b6e2d8c68c11`, base index `sha256:38827ac84874f19f27026552c21e6239a6e0fde5f3fc4c1f978f4a06ed35638f`, platform `sha256:aa34e0470c5ca74aa20e2d88064988fbf980073072014172245e3c3284998e6c`), with package `tuna-desktop 1.0.0beta.3-1` (archive `sha256:f9d8e12206338008fa051751fd951b3464c396834a0d3b0909083a9c00887834`).
 V-CUSTOM-SHORTCUTS proved that a shortcut added in the image's GNOME Settings with real keys runs nothing before Add, runs its command once per press with the image's gsd-media-keys both before and after a real reboot and login, and after Remove in Settings leaves `custom-keybindings` and runs nothing; Edit, conflicts, the lock screen and an absent gsd-media-keys are proven in the nested sessions above, not on the installed image.
 V-NUMLOCK-PERSIST proved that a remembered Num Lock turned on with a real key before the same reboot is on in the next session's compositor.
+In a headless Runa session: a password field leaves only the keyboard layouts, and the next one types the password (S-RUNA-METHODS, `runa/methods`).

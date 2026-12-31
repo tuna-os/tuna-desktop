@@ -79,6 +79,7 @@
 - runa:a_card_with_a_number_keeps_the_fill_it_was_built_with
 - runa:a_banners_actions_share_its_width
 - runa:the_button_that_opens_a_banner_shows_only_under_the_pointer
+- proof:S-RUNA-LOCK-PARTS
 
 **Evidence:**
 
@@ -170,3 +171,4 @@ The clock times differ only because the sides ran minutes apart, and the pointer
 
 Runa Tuna's lock screen has boxes of the same width and fills them by the same rule (`lock_notices::tests::a_card_with_a_number_keeps_the_fill_it_was_built_with`), and leaves out the sources that are hidden. Its banners have GNOME 51's full-width buttons and show the expand button only under the pointer (`tests::messages::a_banners_actions_share_its_width`, `tests::messages::the_button_that_opens_a_banner_shows_only_under_the_pointer`).
 On the installed Marlin image: Runa's lock screen says which app wrote and not what (V-RUNA-NOTIFY, `runa/vm/drive`).
+In a headless Runa session: the lock screen names the app that notified, shows the text only where the app may, and leaves out the apps that are kept off it (S-RUNA-LOCK-PARTS, `runa/lock-parts`).

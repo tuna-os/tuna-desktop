@@ -28,6 +28,7 @@
 - runa:a_queued_or_running_first_login_setup_is_pending
 - runa:systemds_reply_says_whether_setup_is_pending
 - runa:only_setup_on_screen_closes_the_overview
+- proof:S-RUNA-WELCOME
 
 **Evidence:**
 

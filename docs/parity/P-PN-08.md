@@ -27,6 +27,7 @@
 - cargo:the_menu_position_is_local_to_the_output_it_is_on
 - cargo:background_menu_reaches_current_peers_and_is_gated_at_minor105
 - cargo:rows_open_the_background_display_and_settings_panels
+- proof:S-RUNA-WALLPAPER
 
 **Evidence:**
 

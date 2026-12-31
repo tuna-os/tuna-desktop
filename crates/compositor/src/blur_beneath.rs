@@ -188,6 +188,7 @@ mod tests {
             marker: Id::new(),
             commit: 1,
             retain: None,
+            round: Vec::new(),
         }
     }
 
