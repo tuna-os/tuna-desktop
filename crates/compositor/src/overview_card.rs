@@ -27,6 +27,61 @@ const CLIP: &str =
     color *= clamp(0.5 - outside, 0.0, 1.0);
     ";
 
+/// A window's clip ([`window_clip_program`]), in place of the shader's
+/// texture sample, so dim and tint apply to what it returns. Only the
+/// wedges between the frame's square corners and their arcs change; what
+/// lies outside the frame (the client's shadow) is kept. A wedge is capped
+/// at the alpha the arc's coverage leaves over the shadow just past its
+/// corner, fading to that shadow: a client that anti-aliases the same
+/// corner itself is under the cap and stays as drawn. A texture without
+/// alpha has no shadow: `window_cover` cuts it at the end.
+const WINDOW_TEXEL: &str = r#"float window_cover = 1.0;
+vec4 window_texel() {
+    vec4 color = texture2D(tex, v_coords);
+    vec2 extent = clip_size * 0.5;
+    vec2 from = v_coords * clip_space - clip_origin - extent;
+    vec2 q = abs(from) - (extent - vec2(clip_radius));
+    if (q.x <= 0.0 || q.y <= 0.0 || abs(from.x) >= extent.x || abs(from.y) >= extent.y) {
+        return color;
+    }
+    float cover = clamp(0.5 - (length(q) - clip_radius), 0.0, 1.0);
+#if defined(NO_ALPHA)
+    window_cover = cover;
+    return color;
+#else
+    vec2 past = (sign(from) * (extent + vec2(1.5)) + extent + clip_origin) / clip_space;
+    vec4 under = vec4(0.0);
+    if (past == clamp(past, 0.0, 1.0)) {
+        under = texture2D(tex, past);
+    }
+    float allowed = mix(under.a, 1.0, cover);
+    if (color.a <= allowed) {
+        return color;
+    }
+    return mix(under, color, (allowed - under.a) / (color.a - under.a));
+#endif
+}
+"#;
+
+/// `shader` with its texture sample clipped as a window's is.
+fn window_clipped(shader: &str) -> Option<String> {
+    const SAMPLE: &str = "vec4 color = texture2D(tex, v_coords);";
+    let main = shader.find("void main() {")?;
+    let (head, body) = shader.split_at(main);
+    let output = body.rfind(OUTPUT)?;
+    body.find(SAMPLE)?;
+    let head = head.replace(
+        "precision mediump float;",
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif",
+    );
+    let uniforms = CLIP_UNIFORMS.trim_end_matches("void main() {");
+    Some(format!(
+        "{head}{uniforms}{WINDOW_TEXEL}{}color *= window_cover;\n    {}",
+        body[..output].replace(SAMPLE, "vec4 color = window_texel();"),
+        &body[output..]
+    ))
+}
+
 /// The plain clip program's base: Smithay's default texture shader.
 const PLAIN: &str = r#"#version 100
 //_DEFINES_
@@ -80,6 +135,23 @@ fn clipped(shader: &str) -> Option<String> {
 pub fn clip_program(
     renderer: &mut GlesRenderer,
     shader: &str,
+    uniforms: Vec<UniformName<'static>>,
+) -> Option<GlesTexProgram> {
+    compile_clip(renderer, &clipped(shader)?, uniforms)
+}
+
+/// [`clip_program`] for a window: see [`WINDOW_TEXEL`].
+pub fn window_clip_program(
+    renderer: &mut GlesRenderer,
+    shader: &str,
+    uniforms: Vec<UniformName<'static>>,
+) -> Option<GlesTexProgram> {
+    compile_clip(renderer, &window_clipped(shader)?, uniforms)
+}
+
+fn compile_clip(
+    renderer: &mut GlesRenderer,
+    source: &str,
     mut uniforms: Vec<UniformName<'static>>,
 ) -> Option<GlesTexProgram> {
     uniforms.push(UniformName::new("clip_space", UniformType::_2f));
@@ -87,7 +159,7 @@ pub fn clip_program(
     uniforms.push(UniformName::new("clip_size", UniformType::_2f));
     uniforms.push(UniformName::new("clip_radius", UniformType::_1f));
     renderer
-        .compile_custom_texture_shader(clipped(shader)?, &uniforms)
+        .compile_custom_texture_shader(source, &uniforms)
         .map_err(|e| eprintln!("tuna-compositor: overview card clip shader unavailable: {e}"))
         .ok()
 }
@@ -106,6 +178,74 @@ pub fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
         .user_data()
         .insert_if_missing(|| Cached(p.clone()));
     p
+}
+
+struct CachedWindow(Option<GlesTexProgram>);
+
+/// The untinted window clip program, compiled once per renderer.
+pub fn window_program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
+    if let Some(p) = renderer.egl_context().user_data().get::<CachedWindow>() {
+        return p.0.clone();
+    }
+    let p = window_clip_program(renderer, PLAIN, Vec::new());
+    renderer
+        .egl_context()
+        .user_data()
+        .insert_if_missing(|| CachedWindow(p.clone()));
+    p
+}
+
+/// Where a window's clip lies, in the pixels of the drawn quad: the size
+/// the texture coordinates span, and the frame rectangle in it. A negative
+/// height is a buffer stored upside down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipArea {
+    pub space: [f32; 2],
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+}
+
+impl ClipArea {
+    /// The frame `part` of a picture of `space` pixels.
+    pub fn part(space: Size<i32, Physical>, part: Rectangle<i32, Physical>) -> Self {
+        Self {
+            space: [space.w as f32, space.h as f32],
+            origin: [part.loc.x as f32, part.loc.y as f32],
+            size: [part.size.w as f32, part.size.h as f32],
+        }
+    }
+
+    pub fn uniforms(&self, radius: f32) -> [Uniform<'static>; 4] {
+        [
+            Uniform::new("clip_space", self.space),
+            Uniform::new("clip_origin", self.origin),
+            Uniform::new("clip_size", self.size),
+            Uniform::new("clip_radius", radius),
+        ]
+    }
+}
+
+/// The squares of `frame` that rounding it to `radius` leaves see-through:
+/// its four corners, or all of it when it is too small to have others.
+pub(crate) fn corner_squares(
+    frame: Rectangle<i32, Physical>,
+    radius: f32,
+) -> Vec<Rectangle<i32, Physical>> {
+    // A pixel past the radius: the anti-aliased rim.
+    let r = radius.ceil() as i32 + 1;
+    let (x, y, w, h) = (frame.loc.x, frame.loc.y, frame.size.w, frame.size.h);
+    if 2 * r >= w || 2 * r >= h {
+        return vec![frame];
+    }
+    [
+        (x, y),
+        (x + w - r, y),
+        (x, y + h - r),
+        (x + w - r, y + h - r),
+    ]
+    .into_iter()
+    .map(|at| Rectangle::new(at.into(), (r, r).into()))
+    .collect()
 }
 
 /// The clip uniforms of a card of `size` output pixels rounded to `radius`.

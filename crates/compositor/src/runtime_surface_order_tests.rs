@@ -258,9 +258,15 @@ impl Peer {
 
     /// The same, every pixel `bgra`.
     fn fill(&mut self, surface: &WlSurface, width: i32, height: i32, bgra: [u8; 4]) {
+        let pixels = bgra.repeat((width * height) as usize);
+        self.fill_bytes(surface, width, height, &pixels);
+    }
+
+    /// The same from `pixels`, BGRA rows.
+    fn fill_bytes(&mut self, surface: &WlSurface, width: i32, height: i32, pixels: &[u8]) {
         let stride = width * 4;
         let mut file = tempfile::tempfile().unwrap();
-        std::io::Write::write_all(&mut file, &bgra.repeat((width * height) as usize)).unwrap();
+        std::io::Write::write_all(&mut file, pixels).unwrap();
         let pool = self.globals.shm.as_ref().unwrap().create_pool(
             file.as_fd(),
             stride * height,
@@ -2865,6 +2871,182 @@ fn round_all_corners_rounds_an_unlisted_apps_window() {
     assert_ne!(s.manager.round_corner_generation(), on, "repaints");
     assert_eq!(s.manager.round_corner_radius(id), 0);
     assert_eq!(corner(&mut renderer, &s), RED);
+}
+
+/// #3991: a window that draws its own shadow margins (as browsers do) is
+/// clipped to its window geometry, not its buffer: its frame's corners are
+/// cut, a subsurface over one too, and the shadow stays, filling the cut
+/// wedge. One that already rounds its corners looks the same.
+#[cfg(feature = "drm")]
+#[test]
+fn round_all_corners_clips_a_shadowed_window_to_its_geometry() {
+    use smithay::backend::allocator::Fourcc;
+    use smithay::backend::renderer::ImportMem;
+    // Margins: left, top, right, bottom, uneven as libadwaita's are.
+    const MARGINS: (i32, i32, i32, i32) = (16, 10, 16, 16);
+    // Premultiplied BGRA.
+    const BODY: [u8; 4] = [200, 160, 120, 255];
+    const SHADOW: [u8; 4] = [30, 30, 30, 80];
+    const RED: u8 = 120;
+    let Some(mut renderer) = headless_renderer() else {
+        skipped_without_gl();
+        return;
+    };
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let surface = s.app.surface();
+    let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+    let toplevel = xdg.get_toplevel(&s.app.qh, ());
+    toplevel.set_app_id("firefox".into());
+    surface.commit();
+    s.pump(|s| s.app.globals.configures >= 1);
+    let server = s.app.server_surface(&s.comp, &surface);
+    let id = s
+        .manager
+        .window_ids()
+        .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+        .unwrap();
+    let (w, h) = (400, 300);
+    let (left, top, right, bottom) = MARGINS;
+    let (bw, bh) = (w + left + right, h + top + bottom);
+    // The buffer: shadow margins around a body whose corners have the
+    // radius `round`, the shadow showing past the arc.
+    let buffer = |round: f64| -> Vec<u8> {
+        (0..bh)
+            .flat_map(|y| (0..bw).map(move |x| (x - left, y - top)))
+            .flat_map(|(x, y)| {
+                let inside = x >= 0 && y >= 0 && x < w && y < h;
+                let dx = (round - (f64::from(x.min(w - 1 - x)) + 0.5)).max(0.0);
+                let dy = (round - (f64::from(y.min(h - 1 - y)) + 0.5)).max(0.0);
+                let cover = match inside {
+                    false => 0.0,
+                    true if dx > 0.0 && dy > 0.0 => (0.5 - (dx.hypot(dy) - round)).clamp(0.0, 1.0),
+                    true => 1.0,
+                };
+                std::array::from_fn::<u8, 4, _>(|c| {
+                    let (under, over) = (f64::from(SHADOW[c]), f64::from(BODY[c]));
+                    (under + (over - under) * cover).round() as u8
+                })
+            })
+            .collect()
+    };
+    xdg.set_window_geometry(left, top, w, h);
+    s.app.fill_bytes(&surface, bw, bh, &buffer(0.0));
+    s.roundtrip();
+    s.manager.reconcile(&mut s.comp.state);
+    let frame = s.manager.geometry(id).unwrap();
+    assert_eq!((frame.size.w, frame.size.h), (w, h), "{frame:?}");
+    let size = (1280, 800);
+    let shot =
+        |renderer: &mut GlesRenderer, s: &Session| red_channel(renderer, s, size, 1.0, None, 1.0);
+    let at = |red: &[u8], x: i32, y: i32| red[(y * size.0 + x) as usize];
+    let (x0, y0) = (frame.loc.x, frame.loc.y);
+    let (x1, y1) = (x0 + w - 1, y0 + h - 1);
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+    let shadow = SHADOW[2];
+    let check = |red: &[u8], clipped: bool, what: &str| {
+        for (x, y) in corners {
+            let want = if clipped { shadow } else { RED };
+            assert!(
+                at(red, x, y).abs_diff(want) <= 3,
+                "{what}: corner {x},{y} is {}, not {want}",
+                at(red, x, y)
+            );
+        }
+        // The body and the shadow beside the frame are as drawn.
+        assert!(at(red, x0 + w / 2, y0 + h / 2).abs_diff(RED) <= 3, "{what}");
+        assert!(at(red, x0 + 20, y0).abs_diff(RED) <= 3, "{what}: top edge");
+        for (x, y) in [(x0 - 4, y0 + h / 2), (x0 - 4, y0 - 4), (x1 + 4, y1 + 4)] {
+            assert!(
+                at(red, x, y).abs_diff(shadow) <= 3,
+                "{what}: shadow {x},{y}"
+            );
+        }
+    };
+    check(&shot(&mut renderer, &s), false, "off");
+    s.manager.set_round_all_corners(true);
+    check(&shot(&mut renderer, &s), true, "on");
+
+    // Under the dim and the tint, the shadow still fills the wedge.
+    let dimmed = red_channel(&mut renderer, &s, size, 1.0, None, 0.5);
+    assert!(at(&dimmed, x0, y0).abs_diff(shadow / 2) <= 3);
+    let tint = FrameColor::night_light(
+        &mut renderer,
+        Some(crate::night_light::ColorGains {
+            red: 0.5,
+            green: 1.0,
+            blue: 1.0,
+        }),
+    )
+    .unwrap();
+    let tinted = red_channel(&mut renderer, &s, size, 1.0, Some(&tint), 1.0);
+    assert!(at(&tinted, x0, y0).abs_diff(shadow / 2) <= 3);
+
+    // A subsurface over the top left corner of the frame is cut too.
+    let subcompositor = s.app.globals.subcompositor.clone().unwrap();
+    let content = s.app.surface();
+    let sub = subcompositor.get_subsurface(&content, &surface, &s.app.qh, ());
+    sub.set_position(left, top);
+    sub.set_desync();
+    s.app.fill(&content, 64, 64, BODY);
+    surface.commit();
+    s.roundtrip();
+    s.manager.reconcile(&mut s.comp.state);
+    check(&shot(&mut renderer, &s), true, "under a subsurface");
+    content.attach(None, 0, 0);
+    content.commit();
+    s.roundtrip();
+
+    // A buffer stored upside down is cut at the same corners: the margins
+    // are uneven, so a mapping that ignored the transform would miss them.
+    let flipped: Vec<u8> = buffer(0.0)
+        .chunks(bw as usize * 4)
+        .rev()
+        .flatten()
+        .copied()
+        .collect();
+    surface.set_buffer_transform(wayland_client::protocol::wl_output::Transform::Flipped180);
+    s.app.fill_bytes(&surface, bw, bh, &flipped);
+    s.roundtrip();
+    check(&shot(&mut renderer, &s), true, "flipped buffer");
+    surface.set_buffer_transform(wayland_client::protocol::wl_output::Transform::Normal);
+    s.app.fill_bytes(&surface, bw, bh, &buffer(0.0));
+    s.roundtrip();
+
+    // Its old frame while it changes size has no shadow: clipped whole.
+    let texels = [200u8, 160, 120, 255].repeat((w * h) as usize);
+    let texture = renderer
+        .import_memory(&texels, Fourcc::Abgr8888, (w, h).into(), false)
+        .unwrap();
+    s.manager.size_changes_mut().begin(
+        id,
+        frame,
+        frame,
+        (w - 40, h).into(),
+        crate::size_change::Snapshot {
+            texture,
+            id: Id::new(),
+        },
+        Duration::from_millis(5000),
+    );
+    let red = shot(&mut renderer, &s);
+    assert!(
+        corners.iter().all(|&(x, y)| at(&red, x, y) <= 3),
+        "old frame"
+    );
+    s.manager
+        .size_changes_mut()
+        .skip(id, frame, frame, "test", Duration::from_millis(5000));
+
+    // A client that rounds its own corners looks as it did.
+    s.app.fill_bytes(&surface, bw, bh, &buffer(15.0));
+    s.roundtrip();
+    let on = shot(&mut renderer, &s);
+    s.manager.set_round_all_corners(false);
+    let off = shot(&mut renderer, &s);
+    let worst = on.iter().zip(&off).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(worst <= Some(3), "changed by {worst:?}");
 }
 
 /// #3511: a listed app's window keeps its round corners while it opens,

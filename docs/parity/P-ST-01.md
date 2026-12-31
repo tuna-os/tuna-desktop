@@ -34,6 +34,7 @@
 - cargo:only_floating_and_strip_windows_are_rounded
 - proof:G-ROUND-CORNERS
 - cargo:round_all_corners_rounds_an_unlisted_apps_window
+- cargo:round_all_corners_clips_a_shadowed_window_to_its_geometry
 - cargo:round_corner_app_ids_default_and_update_live
 - cargo:ship_schema_rounds_zen_browser_by_default
 - runa:shared::shell_callers::tests::only_the_current_owner_of_an_allowlisted_name_is_allowed

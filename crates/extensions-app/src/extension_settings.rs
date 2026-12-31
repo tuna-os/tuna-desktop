@@ -766,7 +766,7 @@ pub fn builtins() -> Vec<Builtin> {
                     row(
                         "round-all-corners",
                         "Rounded Corners for All Apps",
-                        "Floating and scrolling windows; apps with their own shadows are left as they are",
+                        "Floating and scrolling windows; maximized, tiled and fullscreen ones stay square",
                         "",
                     ),
                 ),
