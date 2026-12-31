@@ -6,6 +6,12 @@
   decider under the maintainer's delegation, and revisable. Per-output
   strips (#1669) follow [ADR 0019](0019-scroll-mode-output-model.md),
   accepted the same way; its slices are implemented
+- Superseded in part (2026-12-28): no sideways touchpad swipe switches
+  workspaces in scroll mode while `touchpad-swipe` is `niri`; one that does
+  not scroll the strip moves nothing. This replaces what the Context,
+  decision item 3, the swipe table and the last-but-one alternative below
+  say of those touchpad swipes. [Touchpad swipes](../niri-parity.md#touchpad-swipes)
+  has the current behaviour
 - Date: 2026-12-21
 - Owner: project
 - Related: [scroll mode and niri](../niri-parity.md), ledger rows
@@ -133,6 +139,8 @@ renumbers the rest:
 - **`org.tuna.shell.strip touchpad-swipe`** (#1648) and
   **`strip-swipe-fingers`** (#2028). Neither changes meaning. Together they
   decide what a touchpad swipe does in scroll mode, outside the overview:
+
+  (Superseded for sideways swipes under `niri`; see the status above.)
 
   | `touchpad-swipe` | `strip-swipe-fingers` | Scrolls the strip | Switches workspaces, sideways slide, 400 units | Switches workspaces, vertical slide, 300 units |
   | --- | --- | --- | --- | --- |
