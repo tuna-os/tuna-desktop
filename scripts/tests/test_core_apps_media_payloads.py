@@ -1,6 +1,8 @@
 """Validator controls only: these tests do not qualify an app, portal or device."""
 import errno
+import http.client
 import importlib.util
+import io
 import json
 from types import SimpleNamespace
 import itertools
@@ -12,8 +14,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
+import urllib.parse
 import uuid
 
 from PIL import Image, ImageDraw
@@ -168,12 +172,12 @@ class MediaFileBoundaryControls(unittest.TestCase):
         self.assertFalse(guest._state(self.c)["restored"])
 
     def test_cleanup_uses_authority_when_entire_user_fixture_is_deleted(self):
-        guest._owned(self.c, self.sane / "dll.conf", "test\n")
-        guest._owned(self.c, self.sane / "test.conf", "number_of_devices 1\n")
+        for name in guest.SCANNER_FILES:
+            guest._owned(self.c, self.sane / name, "control\n")
         self.c.user(["rm", "-r", str(self.c.fixture)])
         self.assertEqual(guest._cleanup(self.c)["status"], "restored")
-        self.assertFalse((self.sane / "dll.conf").exists())
-        self.assertFalse((self.sane / "test.conf").exists())
+        for name in guest.SCANNER_FILES:
+            self.assertFalse((self.sane / name).exists())
         self.assertFalse(guest._state(self.c)["sane_owned"])
 
     def test_missing_or_malformed_authority_is_not_a_restored_default(self):
@@ -1036,7 +1040,7 @@ class CrashJournalRecord(unittest.TestCase):
     """crash_journal hands the caller the crash's backtrace-bearing record."""
 
     @staticmethod
-    def context(dumped, worker=()):
+    def context(dumped, worker=(), own=()):
         class Context:
             uid = 1000
 
@@ -1045,6 +1049,8 @@ class CrashJournalRecord(unittest.TestCase):
                     entries = dumped
                 elif argv[-1] == "_COMM=coredump-worker":
                     entries = worker
+                elif argv[-1].startswith("_PID="):
+                    entries = own
                 else:
                     entries = ()
                 stdout = "".join(json.dumps(entry) + "\n" for entry in entries)
@@ -1069,6 +1075,14 @@ class CrashJournalRecord(unittest.TestCase):
         record = native_guest.crash_journal(
             self.context([self.entry(""), self.entry(SNAPSHOT_COREDUMP)]), 47210)
         self.assertIn("Stack trace of thread", record["coredump_message"])
+
+    def test_repeated_warnings_do_not_push_out_the_crashed_threads(self):
+        # Run 52735604201: 40 assertion lines followed the audit record.
+        abend = 'ANOM_ABEND auid=1000 uid=1000 pid=47210 comm="llvmpipe-0" sig=11 res=1'
+        own = [{"_UID": "1000", "MESSAGE": message} for message in [abend] + ["assertion failed"] * 45]
+        messages = native_guest.crash_journal(
+            self.context([self.entry("")], own=own), 47210)["app_messages"]
+        self.assertEqual(messages, ["assertion failed"] * 40 + [abend])
 
     def test_no_backtrace_anywhere_keeps_the_last_record(self):
         record = native_guest.crash_journal(self.context([self.entry("")]), 47210)
@@ -1756,6 +1770,51 @@ class SnapshotLaunchStart(unittest.TestCase):
         context, native = self.launch_context(rows)
         with mock.patch.dict(sys.modules, {"native": native}):
             self.assertEqual(guest._camera_launch_crash(context), {"ready": False})
+
+class EmulatedScanner(unittest.TestCase):
+    """The eSCL scanner the Document Scanner leg scans with, over real HTTP."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.mode = Path(temporary.name) / "scanner-mode"
+        self.mode.write_text("ready\n")
+        server = guest.scanner_server(0, self.mode)
+        server.RequestHandlerClass.log_message = lambda *_args: None
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+
+    def request(self, method, path, body=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request(method, path, body)
+        response = connection.getresponse()
+        return response.status, response.getheader("Location"), response.read()
+
+    def job(self, color):
+        status, location, _ = self.request("POST", "/eSCL/ScanJobs", (
+            "<scan:ScanSettings><pwg:Width>1180</pwg:Width><pwg:Height>1180</pwg:Height>"
+            f"<scan:ColorMode>{color}</scan:ColorMode><scan:XResolution>75</scan:XResolution>"
+            "<scan:YResolution>75</scan:YResolution></scan:ScanSettings>"))
+        self.assertEqual(status, 201)
+        return urllib.parse.urlsplit(location).path + "/NextDocument"
+
+    def test_a_colour_job_is_one_page_of_the_checked_pattern(self):
+        from PIL import Image
+        next_document = self.job("RGB24")
+        status, _, body = self.request("GET", next_document)
+        self.assertEqual(status, 200)
+        with Image.open(io.BytesIO(body)) as page:
+            self.assertEqual(guest.sane_pattern(page, expected_size=(295, 295))
+                             ["mean_absolute_error"], 0)
+        self.assertEqual(self.request("GET", next_document)[0], 404)
+
+    def test_the_read_error_control_fails_the_page(self):
+        self.mode.write_text("io-error\n")
+        self.assertEqual(self.request("GET", self.job("RGB24"))[0], 500)
 
 if __name__ == "__main__":
     unittest.main()

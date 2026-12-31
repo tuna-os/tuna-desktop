@@ -1,0 +1,377 @@
+#!/usr/bin/python3
+"""Full session restore, inside the session-restore-full container.
+
+Usage: run.py --out DIR --compositor PATH --prefix PREFIX --share DIR --portals-conf FILE
+
+Each login is a new private session bus and a new tuna-compositor, nested
+on Xvfb in the scrolling layout, on the same home: state survives only on
+disk. xdg-desktop-portal is the patched one (build.sh), activated on that
+bus with the Tuna portal configuration; its Inhibit backend is GTK's and
+its SaveRestore backend the compositor. The app is GTK's session-restore
+demo, built against the patched GTK. Real xdotool input types into it and
+arranges its four windows.
+
+  G-RESTORE-PORTAL    the app registers through the SaveRestore portal, not
+                      gnome-session's private API
+  G-RESTORE-LOGOUT    after logout and login it is relaunched, and its
+                      windows are back on their workspaces, in their strip
+                      columns and order, at their sizes, with what was typed,
+                      down to text typed just before the logout
+  G-RESTORE-CRASH     killed, it is not relaunched at the next login, and
+                      its next launch recovers the windows and their text
+"""
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from gi.repository import GLib
+
+WIDTH, HEIGHT = 1280, 800
+SOCKET = "tuna-restore-full"
+APP = "org.gtk.SessionRestoreExample"
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--out", type=Path, required=True)
+parser.add_argument("--compositor", type=Path, required=True)
+parser.add_argument("--prefix", type=Path, required=True)
+parser.add_argument("--share", type=Path, required=True)
+parser.add_argument("--portals-conf", type=Path, required=True)
+args = parser.parse_args()
+out = args.out
+home = out / "home"
+shutil.rmtree(home, ignore_errors=True)
+runtime = Path("/tmp/tuna-restore-full")
+shutil.rmtree(runtime, ignore_errors=True)
+runtime.mkdir(mode=0o700)
+data, state_home, config = home / "data", home / "state", home / "config"
+for d in (data / "applications", data / "dbus-1/services", state_home, config):
+    d.mkdir(parents=True)
+portals = home / "portals"
+portals.mkdir()
+state = out / "compositor-state.json"
+stub_shell = out / "stub-shell"
+stub_shell.write_text("#!/bin/sh\nexec sleep 2147483647\n")
+stub_shell.chmod(0o755)
+schemas = out / "schemas"
+schemas.mkdir(exist_ok=True)
+for xml in list((args.share / "glib-2.0/schemas").iterdir()):
+    shutil.copy(xml, schemas)
+for xml in Path("/usr/share/glib-2.0/schemas").glob("*.xml"):
+    if not (schemas / xml.name).exists():
+        shutil.copy(xml, schemas)
+subprocess.run(["glib-compile-schemas", "--targetdir", str(schemas), str(schemas)], check=True)
+
+shutil.copy(args.share / "xdg-desktop-portal/portals/tuna-session.portal", portals)
+shutil.copy("/usr/share/xdg-desktop-portal/portals/gtk.portal", portals)
+shutil.copy(args.portals_conf, portals / "tuna-portals.conf")
+
+env = {k: v for k, v in os.environ.items()
+       if k not in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS")}
+env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(data),
+           XDG_STATE_HOME=str(state_home), GSETTINGS_BACKEND="keyfile", GSETTINGS_SCHEMA_DIR=str(schemas),
+           XDG_CURRENT_DESKTOP="Tuna", LIBGL_ALWAYS_SOFTWARE="1", TUNA_XWAYLAND="0",
+           TUNA_COMPOSITOR_STATE=str(state), DISPLAY=":99", TUNA_SESSION_KIND="hardware",
+           GDK_BACKEND="wayland", GTK_DEBUG="session-mgmt", GSK_RENDERER="cairo", GTK_A11Y="none")
+
+# What the session bus activates, with the compositor's display.
+backend_env = f"env WAYLAND_DISPLAY={SOCKET} GDK_BACKEND=wayland"
+services = {
+    "org.freedesktop.portal.Desktop":
+        f"/usr/bin/env XDG_DESKTOP_PORTAL_DIR={portals} {args.prefix}/libexec/xdg-desktop-portal --verbose",
+    "org.freedesktop.impl.portal.desktop.gtk": f"/usr/bin/{backend_env} /usr/libexec/xdg-desktop-portal-gtk",
+}
+for name, command in services.items():
+    (data / "dbus-1/services" / f"{name}.service").write_text(f"[D-BUS Service]\nName={name}\nExec={command}\n")
+
+demo = args.prefix / "bin/session-restore-demo"
+(data / "applications" / f"{APP}.desktop").write_text(
+    f"[Desktop Entry]\nType=Application\nName=Session Restore Demo\nExec={demo}\nTerminal=false\n")
+
+children, logs = [], []
+receipt = {"steps": []}
+results = {}
+
+
+def spawn(argv, name, extra=None):
+    log = (out / f"{name}.log").open("wb")
+    logs.append(log)
+    proc = subprocess.Popen(argv, env=env | (extra or {}), stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    children.append(proc)
+    return proc
+
+
+def wait(check, label, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            result = check()
+            if result:
+                return result
+        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError, GLib.Error):
+            pass
+        time.sleep(0.05)
+    raise AssertionError(f"timed out: {label}")
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def run(argv):
+    return subprocess.check_output(argv, env=env, text=True, stderr=subprocess.STDOUT, timeout=10).strip()
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def log_of(name):
+    return (out / f"{name}.log").read_text(errors="replace")
+
+
+def windows():
+    return [w for w in read(state)["windows"] if w.get("app_id") == APP]
+
+
+def layout():
+    """Title to (x relative to the leftmost, y, width, height, workspace):
+    where the strip is scrolled to is not part of the layout."""
+    found = windows()
+    left = {}
+    for w in found:
+        ws = w.get("workspace")
+        left[ws] = min(left.get(ws, w["rect"][0]), w["rect"][0])
+    return {w.get("title"): [w["rect"][0] - left[w.get("workspace")], *w["rect"][1:], w.get("workspace")]
+            for w in found}
+
+
+def settled_layout(label):
+    previous = []
+
+    def same():
+        time.sleep(0.8)
+        now = layout()
+        previous.append(now)
+        return now if len(previous) > 1 and previous[-2] == now else False
+
+    return wait(same, label)
+
+
+def client_pids():
+    pids = []
+    for proc in Path("/proc").iterdir():
+        if proc.name.isdigit():
+            try:
+                cmdline = (proc / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if cmdline and cmdline[0] == str(demo).encode():
+                pids.append(int(proc.name))
+    return pids
+
+
+def login(number):
+    """A new session: its own bus, then the compositor."""
+    bus = runtime / f"bus-{number}"
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    daemon = spawn(["dbus-daemon", "--session", "--nofork", f"--address=unix:path={bus}"], f"bus-{number}")
+    wait(bus.exists, "session bus")
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    state.unlink(missing_ok=True)
+    name = f"compositor-{number}"
+    core = spawn([str(args.compositor), "--backend", "winit", "--width", str(WIDTH), "--height", str(HEIGHT),
+                  "--socket", SOCKET, "--shell-bin", str(stub_shell)], name)
+    wait(lambda: read(state)["rendered_frames"] >= 1, f"{name} ready")
+    wait(lambda: "serving org.gnome.SessionManager" in log_of(name), f"{name} serves the session manager")
+    xwin = wait(lambda: run(["xdotool", "search", "--pid", str(core.pid), "--name", "Smithay"]), f"{name} window")
+    run(["xdotool", "windowfocus", "--sync", xwin.splitlines()[0]])
+    return core, daemon
+
+
+def end_processes(daemon):
+    """Logind ends what is left of a session: its bus and all on it."""
+    for pid in client_pids():
+        os.kill(pid, signal.SIGKILL)
+    daemon.terminate()
+    daemon.wait(timeout=10)
+    subprocess.run(["pkill", "-f", "xdg-desktop-portal|xdg-permission-store|xdg-document-portal"])
+    time.sleep(1)
+
+
+def logout(core, daemon):
+    run(["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager", "--object-path",
+         "/org/gnome/SessionManager", "--method", "org.gnome.SessionManager.Logout", "2"])
+    check(core.wait(timeout=30) == 0, "the compositor did not end the session cleanly")
+    end_processes(daemon)
+
+
+def key(*keys):
+    for k in keys:
+        run(["xdotool", "key", "--clearmodifiers", k])
+        time.sleep(0.4)
+
+
+def type_text(text):
+    run(["xdotool", "type", "--delay", "40", text])
+    time.sleep(0.4)
+
+
+def focused():
+    doc = read(state)
+    return next((w.get("title") for w in windows() if w["id"] == doc.get("focused")), None)
+
+
+def focus_window(title):
+    for direction in ["super+Left"] * 3 + ["super+Right"] * 3:
+        if focused() == title:
+            return
+        key(direction)
+    check(focused() == title, f"could not focus {title}: {windows()}")
+
+
+def fill(title):
+    """A new window has the title entry focused."""
+    type_text(title)
+    wait(lambda: title in layout(), f"window titled {title}")
+    key("Tab", "space", "Tab")
+    type_text(f"notes of {title}")
+
+
+def saved_texts():
+    files = list(state_home.glob(f"{APP}@*.state"))
+    check(len(files) == 1, f"one state file: {files}")
+    raw = GLib.Bytes.new(files[0].read_bytes())
+    doc = GLib.Variant.new_from_bytes(GLib.VariantType("(a{sv}a{sv}a(a{sv}a{sv}))"), raw, False).unpack()
+    return {w[1]["title"]: (w[1].get("text"), w[1].get("wrap")) for w in doc[2] if "title" in w[1]}
+
+
+success = False
+try:
+    spawn(["Xvfb", ":99", "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp", "-noreset"], "xvfb")
+    wait(lambda: subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0, "Xvfb")
+    run(["gsettings", "set", "org.tuna.desktop.session", "app-restore", "true"])
+    run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "scrolling"])
+
+    # --- First login: a column of two and one of one, another on workspace 2.
+    core, daemon = login(1)
+    spawn(["gio", "launch", str(data / "applications" / f"{APP}.desktop")], "app-1", {"WAYLAND_DISPLAY": SOCKET})
+    wait(lambda: len(windows()) == 1, "the first window")
+    wait(lambda: "Registered with the portal" in log_of("app-1"), "GTK registers through the portal")
+    check("Registered restore, " not in log_of("app-1"), "GTK also used gnome-session's API")
+    wait(lambda: "registered with the portal as" in log_of("compositor-1"), "the compositor is the backend")
+    results["G-RESTORE-PORTAL"] = "the app registered through org.freedesktop.portal.SaveRestore"
+    time.sleep(1)
+    fill("alpha")
+    key("ctrl+n")
+    wait(lambda: len(windows()) == 2, "the second window")
+    time.sleep(1)
+    fill("bravo")
+    key("ctrl+n")
+    wait(lambda: len(windows()) == 3, "the third window")
+    time.sleep(1)
+    fill("charlie")
+    before_column = settled_layout("three columns")
+    # charlie joins bravo's column, which is then cycled to another width
+    key("super+shift+bracketleft", "super+r")
+    column = settled_layout("a column of two")
+    check(column["bravo"][0] == column["charlie"][0] and column != before_column, f"no shared column: {column}")
+    # A column of its own to the right of that one: column order matters.
+    key("ctrl+n")
+    wait(lambda: len(windows()) == 4, "the fourth window")
+    time.sleep(1)
+    fill("delta")
+    focus_window("alpha")
+    key("super+ctrl+Page_Down")
+    wait(lambda: layout()["alpha"][4] != layout()["bravo"][4], "alpha on another workspace")
+    key("super+Page_Up")
+    last = wait(lambda: focused() in ("bravo", "charlie", "delta") and focused(), "workspace 1 is focused again")
+    saved = settled_layout("arranged")
+    check(saved["delta"][0] > saved["bravo"][0] == saved["charlie"][0], f"not two columns: {saved}")
+    # Typed last and not waited for: only a save at logout can have it.
+    type_text(" and more")
+    typed = {title: f"notes of {title}" for title in ("alpha", "bravo", "charlie", "delta")}
+    typed[last] += " and more"
+    logout(core, daemon)
+    texts = saved_texts()
+    check({k: v[0] for k, v in texts.items()} == typed, f"the logout saved {texts}")
+    check(all(v[1] for v in texts.values()), f"the check button was saved off: {texts}")
+    receipt["steps"].append({"logout": saved, "texts": texts})
+
+    # --- Second login: it all comes back.
+    core, daemon = login(2)
+    wait(lambda: f"relaunching {APP}" in log_of("compositor-2"), "the app is relaunched", 15)
+    wait(lambda: len(windows()) == 4, "four windows again", 30)
+    time.sleep(2)
+    back = settled_layout("restored")
+    receipt["steps"].append({"restored": back})
+    check(back == saved, f"layout differs:\n  saved    {saved}\n  restored {back}")
+    # Saving again writes what the windows now hold, not what was read.
+    logout(core, daemon)
+    texts = saved_texts()
+    check({k: v[0] for k, v in texts.items()} == typed, f"restored windows hold {texts}")
+    results["G-RESTORE-LOGOUT"] = ("relaunched at login with its four windows on their workspaces, in their "
+                                   "columns at their sizes, with their text, the last typed included")
+
+    # --- A crash: not relaunched, recovered on the next launch.
+    core, daemon = login(3)
+    wait(lambda: len(windows()) == 4, "relaunched a second time", 30)
+    time.sleep(3)
+    for pid in client_pids():
+        os.kill(pid, signal.SIGKILL)
+    wait(lambda: not windows(), "the app is gone")
+    time.sleep(2)
+    logout(core, daemon)
+    core, daemon = login(4)
+    wait(lambda: "saved instance(s) to relaunch" in log_of("compositor-4"), "the login is read")
+    time.sleep(5)
+    check(not windows() and not client_pids(), "a crashed app was relaunched")
+    spawn(["gio", "launch", str(data / "applications" / f"{APP}.desktop")], "app-4", {"WAYLAND_DISPLAY": SOCKET})
+    wait(lambda: len(windows()) == 4, "four windows recovered", 30)
+    check("reason 2" in log_of("app-4"), "the launch after a crash is not a recovery")
+    time.sleep(2)
+    recovered = settled_layout("recovered")
+    receipt["steps"].append({"recovered": recovered})
+    check(set(recovered) == set(typed), f"titles lost: {recovered}")
+    logout(core, daemon)
+    texts = saved_texts()
+    check({k: v[0] for k, v in texts.items()} == typed, f"recovered windows hold {texts}")
+    results["G-RESTORE-CRASH"] = "killed, it was not relaunched and its next launch recovered its windows and text"
+    success = True
+except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+    receipt["failure"] = str(error)
+    print(f"session-restore-full: FAIL {error}", file=sys.stderr)
+    if isinstance(error, subprocess.CalledProcessError):
+        print(error.output, file=sys.stderr)
+    try:
+        print(json.dumps(windows(), indent=1), file=sys.stderr)
+    except (OSError, ValueError, KeyError):
+        pass
+finally:
+    for pid in client_pids():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    subprocess.run(["pkill", "-f", "xdg-desktop-portal|xdg-permission-store|xdg-document-portal"])
+    for proc in reversed(children):
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    for log in logs:
+        log.close()
+    receipt["passed"] = success
+    (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    with (out / "assertions.txt").open("w") as fh:
+        for gate in ("G-RESTORE-PORTAL", "G-RESTORE-LOGOUT", "G-RESTORE-CRASH"):
+            fh.write(f"{gate} {'pass' if gate in results else 'fail'} {results.get(gate, 'not reached')}\n")
+sys.exit(0 if success else 1)

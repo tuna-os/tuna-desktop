@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -1224,9 +1224,9 @@ class EisClient:
         self.process.stdout.close()
 
 
-def screencast_worker(key, consume=False, remote=False):
+def screencast_worker(key, consume=False, remote=False, monitor=False):
     """Session user: an app asking org.freedesktop.portal.ScreenCast for one
-    window. It publishes Start's answer, keeps the session open until SIGTERM,
+    window, or with `monitor` (V-CAPTURE-CAST-MONITOR) one monitor. It publishes Start's answer, keeps the session open until SIGTERM,
     then closes it, with the dialog if that is still unanswered.
 
     With `consume` (V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS) it also reads the granted stream and
@@ -1441,8 +1441,8 @@ def screencast_worker(key, consume=False, remote=False):
         if remote:  # types 3: keyboard and pointer, no screen.
             if granted(ask("SelectDevices", "(oa{sv})", session, types=GLib.Variant("u", 3))) is None:
                 return
-        # types 2: windows only, so the dialog shows the window list alone.
-        elif granted(ask("SelectSources", "(oa{sv})", session, types=GLib.Variant("u", 2),
+        # types 1: monitors only; 2: windows only. The dialog shows that list alone.
+        elif granted(ask("SelectSources", "(oa{sv})", session, types=GLib.Variant("u", 1 if monitor else 2),
                        multiple=GLib.Variant("b", False), cursor_mode=GLib.Variant("u", 1))) is None:
             return
         answer = ask("Start", "(osa{sv})", session, "", timeout=240)
@@ -1478,7 +1478,7 @@ def screencast(action, *args):
         return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(backend), timeout=40).stdout)
     key = nonce(args[0])
     path = screencast_path(key)
-    if action in ("start", "consume", "remote", "notify"):
+    if action in ("start", "consume", "monitor", "remote", "notify"):
         if path.exists():
             raise RuntimeError("screencast caller already exists")
         spawn_user(sys.executable, __file__, "--screencast-app", key, *([] if action == "start" else [action]))
@@ -1486,7 +1486,8 @@ def screencast(action, *args):
     client = owned_json(path)
     if action == "state":
         client_pid(client["pid"], "tuna-vm-app-integration")
-        return client
+        # A monitor's picture is large; only `frame` hands it over.
+        return {**client, "picture": None} if "picture" in client else client
     if action == "node":
         # Whether the granted node still exists; PipeWire reuses ids, never serials.
         node, serial = client["node"], client["serial"]
@@ -2669,7 +2670,7 @@ def user_settings_apps_store(action="get", background=None, notifications=None):
                 if read_entry(entry) is not None:
                     ask("DeletePermission", "(sss)", *entry, SETTINGS_APPS_APP)
             else:
-                ask("SetPermission", "(sbsas)", entry[0], True, entry[1], SETTINGS_APPS_APP, value)
+                ask("SetPermission", "(sbssas)", entry[0], True, entry[1], SETTINGS_APPS_APP, value)
     elif action != "get":
         raise ValueError("unknown settings-apps store action")
 
@@ -2697,6 +2698,21 @@ def settings_apps_background():
     if not lines:
         raise RuntimeError(f"the sandboxed background caller said nothing: {ran.stderr.strip()[-500:]}")
     return json.loads(lines[-1])
+
+
+def settings_apps_identity():
+    """The process that owns the PermissionStore's name and the one Settings
+    process (None: not running)."""
+    store = json.loads(as_user(sys.executable, __file__, "user-settings-apps-owner").stdout)["store"]
+    settings = ime_pids(lambda proc: pathlib.Path(os.readlink(proc / "exe")).name == "gnome-control-center")
+    return {"store": None if store is None else process_identity(store),
+            "settings": process_identity(settings[0]) if len(settings) == 1 else None}
+
+
+def settings_apps_restart_store():
+    unit = "xdg-permission-store.service"
+    as_user("systemctl", "--user", "restart", unit, timeout=50)
+    return {"restarted": unit}
 
 
 # ---- V-CLOUDDRIVE-MOUNT ----------------------------------------------------
@@ -3511,6 +3527,14 @@ def clouddrive_browse(key):
     return {**state, "drive_dir": str(drive), "real_drive": real_drive}
 
 
+def _clouddrive_downloads():
+    """The service's lines about each download it started or refused: who
+    asked, which the requests of the stand-in do not say."""
+    journal = as_user("journalctl", "--user", "--boot", "-u", CLOUDDRIVE_SERVICE, "--no-pager",
+                      "-o", "short-monotonic", check=False)
+    return [line[:400] for line in journal.stdout.splitlines() if "tuna-clouddrive: download " in line][-60:]
+
+
 def clouddrive_observe(key, seconds_arg, mount_count_arg):
     seconds = min(max(float(seconds_arg), 0.5), 15.0)
     mount_count = max(int(mount_count_arg), 0)
@@ -3575,6 +3599,7 @@ def clouddrive_observe(key, seconds_arg, mount_count_arg):
         "seen_processes": [{"comm": c, "exe": e, "cmd": cmd} for (c, e), cmd in sorted(seen_procs.items())],
         "open_fds_on_mount": [{"comm": c, "exe": e, "target": t} for c, e, t in sorted(open_fds)],
         "journal": journal_lines,
+        "downloads": _clouddrive_downloads(),
     }
 
 
@@ -3590,6 +3615,7 @@ def clouddrive_read(key, relpath):
         **parsed,
         "requests": clouddrive_read_requests(key),
         "content_files": _clouddrive_content_files(),
+        "downloads": _clouddrive_downloads(),
     }
 
 
@@ -3746,6 +3772,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "user-consent-forget":
         print(json.dumps(user_consent_permissions(sys.argv[2])))
         return
+    if len(sys.argv) == 2 and sys.argv[1] == "user-settings-apps-owner":
+        print(json.dumps(user_owners({"store": "org.freedesktop.impl.portal.PermissionStore"})))
+        return
     if len(sys.argv) in (3, 5) and sys.argv[1] == "user-settings-apps-store":
         print(json.dumps(user_settings_apps_store(*sys.argv[2:])))
         return
@@ -3764,6 +3793,9 @@ def main():
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "consume":
         screencast_worker(sys.argv[2], consume=True)
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "monitor":
+        screencast_worker(sys.argv[2], consume=True, monitor=True)
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "remote":
         screencast_worker(sys.argv[2], remote=True)
@@ -3874,6 +3906,10 @@ def main():
         result = consent_permissions("user-consent-permissions")
     elif action == "app-settings-apps-store":
         result = settings_apps_store(*sys.argv[2:])
+    elif action == "app-settings-apps-identity":
+        result = settings_apps_identity()
+    elif action == "app-settings-apps-restart-store":
+        result = settings_apps_restart_store()
     elif action == "app-settings-apps-background":
         result = settings_apps_background()
     elif action.startswith("app-client-"):

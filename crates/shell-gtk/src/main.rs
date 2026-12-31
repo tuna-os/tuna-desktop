@@ -99,112 +99,161 @@ pub(crate) fn test_dispatch_guard() -> TestDispatchGuard {
 #[cfg(test)]
 mod a11y_text_tests;
 mod accessibility;
+mod activities_button;
 mod anim_clock;
+#[path = "../../shell-common/src/app_favorites.rs"]
 mod app_favorites;
+#[path = "../../shell-common/src/app_integration.rs"]
 mod app_integration;
 mod app_menu;
 mod app_remove;
+#[path = "../../shell-common/src/audio_devices.rs"]
 mod audio_devices;
 mod audio_selection;
+#[path = "../../shell-common/src/audio_selection_service.rs"]
 mod audio_selection_service;
+#[path = "../../shell-common/src/audio_state.rs"]
 mod audio_state;
 mod auto_brightness;
 mod background_menu;
 mod background_settings;
+#[path = "../../shell-common/src/battery.rs"]
 mod battery;
 mod battery_gauge;
+#[path = "../../shell-common/src/battery_gauge_rules.rs"]
 mod battery_gauge_rules;
 mod blur;
+#[path = "../../shell-common/src/blur_my_shell.rs"]
 mod blur_my_shell;
+#[path = "../../shell-common/src/blur_state.rs"]
 mod blur_state;
+#[path = "../../shell-common/src/brightness.rs"]
 mod brightness;
+#[path = "../../shell-common/src/brightness_service.rs"]
 mod brightness_service;
 mod bt_menu;
+#[path = "../../shell-common/src/bus_names.rs"]
 mod bus_names;
+#[path = "../../shell-common/src/caffeine.rs"]
 mod caffeine;
 mod caffeine_tile;
 mod calendar;
+#[path = "../../shell-common/src/captive_portal.rs"]
 mod captive_portal;
 mod card_expand;
 mod cli;
+#[path = "../../shell-common/src/client_grants.rs"]
 mod client_grants;
 mod clipboard;
 mod clipboard_consent;
+#[path = "../../shell-common/src/clipboard_rules.rs"]
 mod clipboard_rules;
 mod close_dialog;
 mod cloud_drives;
+#[path = "../../shell-common/src/cloud_state.rs"]
 mod cloud_state;
 mod color_picker;
+#[path = "../../shell-common/src/compass_windows.rs"]
 mod compass_windows;
+#[path = "../../shell-common/src/consent.rs"]
 mod consent;
 mod consent_window;
 mod ctrl_alt_tab;
 mod dash_motion;
+#[path = "../../shell-common/src/default_agent.rs"]
 mod default_agent;
 mod display_change;
 mod dock;
+#[path = "../../shell-common/src/dock_outputs.rs"]
 mod dock_outputs;
 mod dock_previews;
+#[path = "../../shell-common/src/end_session.rs"]
 mod end_session;
+#[path = "../../shell-common/src/events.rs"]
 mod events;
+#[path = "../../shell-common/src/extension_restore.rs"]
 mod extension_restore;
 mod extension_search;
 mod extensions;
 mod fd_watch;
 mod folder_dialog;
+#[path = "../../shell-common/src/folders.rs"]
 mod folders;
 mod fonts;
+#[path = "../../shell-common/src/gradia.rs"]
 mod gradia;
 mod grid_animation;
 mod grid_pager;
 mod grid_slide;
 mod group_animation;
 mod high_contrast;
+#[path = "../../shell-common/src/hotplug_sniffer.rs"]
 mod hotplug_sniffer;
+#[path = "../../shell-common/src/i18n.rs"]
 mod i18n;
+#[path = "../../shell-common/src/ibus_lookup.rs"]
 mod ibus_lookup;
 mod ibus_panel;
 mod ibus_property_menu;
+#[path = "../../shell-common/src/idle_lock.rs"]
 mod idle_lock;
 mod image_types;
+#[path = "../../shell-common/src/input_aid_rules.rs"]
 mod input_aid_rules;
 mod input_sources;
+#[path = "../../shell-common/src/introspect_forward.rs"]
 mod introspect_forward;
 mod kbd_a11y;
+#[path = "../../shell-common/src/kbd_backlight.rs"]
 mod kbd_backlight;
 mod kbd_backlight_tile;
+#[path = "../../shell-common/src/keybindings.rs"]
 mod keybindings;
 mod keyring_dialog;
 mod keyring_prompter;
 mod keysyms;
+#[path = "../../shell-common/src/launcher_entries.rs"]
 mod launcher_entries;
 mod launcher_entry;
+#[path = "../../shell-common/src/layout_mode.rs"]
 mod layout_mode;
+#[path = "../../shell-common/src/layout_tour.rs"]
 mod layout_tour;
 mod layout_tour_window;
 mod layout_widgets;
 mod live_apps;
+#[path = "../../shell-common/src/live_settings.rs"]
 mod live_settings;
+#[path = "../../shell-common/src/location.rs"]
 mod location;
 mod lock;
 mod lock_curtain;
+#[path = "../../shell-common/src/lock_curtain_rules.rs"]
 mod lock_curtain_rules;
 mod lock_notifications;
 mod lock_shield;
 mod lock_wiggle;
 mod lockdown;
+#[path = "../../shell-common/src/logic.rs"]
 mod logic;
+#[path = "../../shell-common/src/magnifier_sync.rs"]
 mod magnifier_sync;
+#[path = "../../shell-common/src/malcontent.rs"]
 mod malcontent;
+#[path = "../../shell-common/src/malcontent_usage.rs"]
 mod malcontent_usage;
 mod media_keys;
 mod monitor_labels;
 mod monitor_switch;
+#[path = "../../shell-common/src/monitor_switch_rules.rs"]
 mod monitor_switch_rules;
 mod motion;
+#[path = "../../shell-common/src/mount_handler.rs"]
 mod mount_handler;
 mod mount_operation;
+#[path = "../../shell-common/src/mount_rules.rs"]
 mod mount_rules;
+#[path = "../../shell-common/src/mpris.rs"]
 mod mpris;
 mod network_agent;
 mod notify;
@@ -212,8 +261,10 @@ mod orca;
 mod osd;
 mod osk;
 mod overview;
+#[path = "../../shell-common/src/pad_diagram.rs"]
 mod pad_diagram;
 mod pad_osd;
+#[path = "../../shell-common/src/pad_osd_dbus.rs"]
 mod pad_osd_dbus;
 mod panel_clock;
 mod panel_fade;
@@ -223,33 +274,48 @@ mod polkit;
 mod portal_opt_out;
 mod power;
 mod preview_chrome;
+#[path = "../../shell-common/src/printers.rs"]
 mod printers;
 mod printers_menu;
+#[path = "../../shell-common/src/privacy.rs"]
 mod privacy;
+#[path = "../../shell-common/src/privacy_enforcer.rs"]
 mod privacy_enforcer;
 mod privacy_portal;
+#[path = "../../shell-common/src/providers.rs"]
 mod providers;
 mod public_search_diagnostic;
 mod qs_trace;
+#[path = "../../shell-common/src/quick_layout.rs"]
 mod quick_layout;
 mod read_aloud_controller;
 mod read_aloud_tile;
 mod remote_access;
+#[path = "../../shell-common/src/remote_access_rules.rs"]
 mod remote_access_rules;
+#[path = "../../shell-common/src/removable_media.rs"]
 mod removable_media;
 mod renderer;
 mod resize_popup;
+#[path = "../../shell-common/src/rfkill.rs"]
 mod rfkill;
 mod rfkill_tile;
+#[path = "../../shell-common/src/run_completion.rs"]
 mod run_completion;
 mod run_dialog;
 mod screencast;
+#[path = "../../shell-common/src/screencast_recorder.rs"]
 mod screencast_recorder;
 mod screencast_sources;
+#[path = "../../shell-common/src/screensaver.rs"]
 mod screensaver;
+#[path = "../../shell-common/src/screenshot_request.rs"]
 mod screenshot_request;
+#[path = "../../shell-common/src/screenshot_rules.rs"]
 mod screenshot_rules;
+#[path = "../../shell-common/src/screenshot_screens.rs"]
 mod screenshot_screens;
+#[path = "../../shell-common/src/screenshot_selection.rs"]
 mod screenshot_selection;
 mod screenshot_ui;
 mod search_fade;
@@ -258,57 +324,85 @@ mod search_status;
 mod services;
 mod settings_probe;
 mod share_prompter;
+#[path = "../../shell-common/src/shell_callers.rs"]
 mod shell_callers;
+#[path = "../../shell-common/src/shell_dbus.rs"]
 mod shell_dbus;
+#[path = "../../shell-common/src/shortcut_consent.rs"]
 mod shortcut_consent;
+#[path = "../../shell-common/src/shortcuts_overlay.rs"]
 mod shortcuts_overlay;
 mod shortcuts_window;
+#[path = "../../shell-common/src/sound_feedback.rs"]
 mod sound_feedback;
 mod speech_search;
 mod startup_animation;
 mod status_shapes;
+#[path = "../../shell-common/src/store.rs"]
 mod store;
+#[path = "../../shell-common/src/strip_choices.rs"]
 mod strip_choices;
+#[path = "../../shell-common/src/strip_focus_mode.rs"]
 mod strip_focus_mode;
 mod strip_minimap;
+#[path = "../../shell-common/src/strip_minimap_layout.rs"]
 mod strip_minimap_layout;
+#[path = "../../shell-common/src/strip_position.rs"]
 mod strip_position;
+#[path = "../../shell-common/src/strip_view.rs"]
 mod strip_view;
 mod strip_view_bar;
 mod switcher;
+#[path = "../../shell-common/src/switcheroo.rs"]
 mod switcheroo;
+#[path = "../../shell-common/src/system_actions.rs"]
 mod system_actions;
 #[cfg(test)]
+#[path = "../../shell-common/src/test_settings.rs"]
 mod test_settings;
+#[path = "../../shell-common/src/thunderbolt.rs"]
 mod thunderbolt;
 mod thunderbolt_indicator;
 mod transient;
 mod tray;
+#[path = "../../shell-common/src/tray_identity.rs"]
 mod tray_identity;
+#[path = "../../shell-common/src/tray_switch.rs"]
 mod tray_switch;
+#[path = "../../shell-common/src/uninstall.rs"]
 mod uninstall;
+#[path = "../../shell-common/src/updates.rs"]
 mod updates;
 mod updates_tile;
+#[path = "../../shell-common/src/user_switch.rs"]
 mod user_switch;
 mod wall_clock;
+#[path = "../../shell-common/src/weather.rs"]
 mod weather;
 mod weather_section;
 mod webcam_bubble;
 mod welcome;
+#[path = "../../shell-common/src/welcome_offers.rs"]
 mod welcome_offers;
+#[path = "../../shell-common/src/welcome_rules.rs"]
 mod welcome_rules;
+#[path = "../../shell-common/src/wellbeing.rs"]
 mod wellbeing;
 mod wifi;
+#[path = "../../shell-common/src/window_attention.rs"]
 mod window_attention;
 mod window_menu;
 mod windows_consent;
 mod wired;
 mod workspace_label;
+#[path = "../../shell-common/src/workspace_names.rs"]
 mod workspace_names;
 mod world_clocks;
 mod ws_dots;
+#[path = "../../shell-common/src/ws_grid.rs"]
 mod ws_grid;
 mod ws_popup;
+#[path = "../../shell-common/src/wwan.rs"]
 mod wwan;
 mod wwan_menu;
 
@@ -3696,14 +3790,7 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_
                 let Ok(conn) = conn else {
                     return;
                 };
-                let (method, args) = if window {
-                    (
-                        "ScreenshotWindow",
-                        (true, false, true, target.as_str()).to_variant(),
-                    )
-                } else {
-                    ("Screenshot", (false, true, target.as_str()).to_variant())
-                };
+                let (method, args) = screenshot_request::direct_call(window, &target);
                 conn.call(
                     Some("org.gnome.Shell.Screenshot"),
                     "/org/gnome/Shell/Screenshot",
@@ -3742,19 +3829,25 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_
                                 eprintln!("tuna-shell-gtk: screenshot failed");
                                 return;
                             };
-                            let name = file
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            // Gradia's hand-off when it is installed.
-                            gradia::post_saved(
-                                &notify,
-                                "Screenshot",
-                                "Screenshot captured",
-                                &name,
-                                Some(&file),
-                            );
-                            done(Some(file));
+                            let notify = notify.clone();
+                            screenshot_ui::copy_saved_png(&file.clone(), move |copied| {
+                                let body = if copied {
+                                    "You can paste the image from the clipboard.".to_owned()
+                                } else {
+                                    file.file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_default()
+                                };
+                                // Gradia's hand-off when it is installed.
+                                gradia::post_saved(
+                                    &notify,
+                                    "Screenshot",
+                                    "Screenshot captured",
+                                    &body,
+                                    Some(&file),
+                                );
+                                done(Some(file));
+                            });
                         }
                         Err(e) => eprintln!("tuna-shell-gtk: screenshot failed: {e}"),
                     },
@@ -3973,10 +4066,7 @@ fn build(app: &adw::Application) {
     // Activities control (ACTIVITIES_WIDTH_PX); sending a toggle here
     // as well would cancel it out.
     // GNOME's ActivitiesButton: role toggle button, named Activities.
-    let activities = gtk::Button::builder()
-        .child(&pills)
-        .accessible_role(gtk::AccessibleRole::ToggleButton)
-        .build();
+    let activities = activities_button::new(&pills);
     activities.add_css_class("panel-button");
     activities.update_property(&[gtk::accessible::Property::Label("Activities")]);
     activities.update_state(&[gtk::accessible::State::Pressed(
@@ -7303,6 +7393,17 @@ fn build(app: &adw::Application) {
         let app = app.clone();
         let shell = shell.clone();
         glib::idle_add_local_once(move || {
+            let window_shell = shell.clone();
+            let setup_window = move || {
+                window_shell
+                    .borrow()
+                    .control
+                    .as_ref()
+                    .is_some_and(|control| {
+                        let windows = control.model().windows().iter();
+                        welcome_rules::setup_window(windows.map(|w| w.app_id.as_deref()))
+                    })
+            };
             let setup_shell = shell.clone();
             let close_for_setup = move || {
                 let mut shell = setup_shell.borrow_mut();
@@ -7326,6 +7427,7 @@ fn build(app: &adw::Application) {
                 settings(SHELL_SCHEMA).as_ref(),
                 shell_dbus::SHELL_VERSION,
                 hide_overview,
+                setup_window,
                 close_for_setup,
                 whole_tour,
             );

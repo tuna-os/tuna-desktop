@@ -7,7 +7,7 @@
 //! and toggle state the shell draws. This model feeds arbitrary request
 //! sequences (after the mandatory hello) through the real
 //! [`tuna_extension::broker::Session`] and the shell's real lifecycle
-//! registry (compiled from `crates/shell-gtk/src/extensions/registry.rs`,
+//! registry (compiled from `crates/shell-common/src/extensions/registry.rs`,
 //! which is toolkit-free), applying the actions the shell would perform.
 //!
 //! After every operation it asserts the bounds the shell promises: at most

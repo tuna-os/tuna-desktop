@@ -164,7 +164,7 @@ helper's memory; the viewer clears its picture when the session ends.
 The lock is the compositor's. What this desktop publishes about it:
 
 - **`org.gnome.ScreenSaver`** on the session bus (`GetActive`, `ActiveChanged`), served by the shell
-  ([`screensaver.rs`](../../crates/shell-gtk/src/screensaver.rs)). This is what `tuna-assisted`
+  ([`screensaver.rs`](../../crates/shell-common/src/screensaver.rs)). This is what `tuna-assisted`
   reads. It turns active only once the lock screen is shown, after the curtain has landed, so it
   trails the compositor's lock. In that interval the compositor has already revoked every capture
   grant and admits no new one.
@@ -449,7 +449,7 @@ active and focused throughout.
 `G-ASSIST-HOST-APP` ([proof](../../scripts/tuna-assist-host-app-proof), `gtk-shell`) starts the
 built app on X11 and drives it through AT-SPI by its accessible names, with a verified and an
 unverified helper. The service is a stand-in `org.tunaos.Assist1`, so the journey does not prove the
-app against the real `tuna-assisted`. `G-ASSIST-VIEW` passed in [run 51982194428](https://github.com/tuna-os/tuna-desktop/actions/runs/51982194428) on `main` (commit `4ff5e4895`), after its last failure, a window covering the picture, was fixed in the stage script (#3394).
+app against the real `tuna-assisted` (`G-ASSIST-APPS-JOINED` since runs it that way). `G-ASSIST-VIEW` passed in [run 51982194428](https://github.com/tuna-os/tuna-desktop/actions/runs/51982194428) on `main` (commit `4ff5e4895`), after its last failure, a window covering the picture, was fixed in the stage script (#3394).
 
 ## As built (step 6a)
 
@@ -514,7 +514,8 @@ View only and the gates `G-ASSIST-HOST-APP` and `G-ASSIST-HOST-APP-LOGIC` are as
 service that sends `vp8enc` frames over a real pipe, and the widgets under X11. `G-ASSIST-VIEWER`
 (`gtk-shell`) drives the built app through AT-SPI against such a stand-in: the contested warning, a
 picture, and no picture after the session ends. Both use a stand-in service, so neither proves the
-app against the real `tuna-assisted`. The code that handles the pipe, the frames and the code of
+app against the real `tuna-assisted`; `G-ASSIST-APPS-JOINED` since does, from invitation to End.
+The code that handles the pipe, the frames and the code of
 the pairing needs a security review before it merges.
 
 ## Consequences

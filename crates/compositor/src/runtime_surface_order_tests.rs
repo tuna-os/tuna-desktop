@@ -3082,3 +3082,152 @@ fn a_listed_apps_radius_follows_its_layout() {
     s.manager.set_round_corner_app_ids(["org.example.Other"]);
     assert_eq!(radius(&s), 0, "unlisted");
 }
+
+/// Session restore in scroll mode: windows come back to their columns, in
+/// whatever order their apps open them.
+mod session_strip {
+    use super::*;
+    use crate::windows::SessionMode;
+
+    fn scrolling(count: usize) -> (Session, Vec<u64>) {
+        let mut s = Session::new();
+        s.manager.set_scroll(&mut s.comp.state, true);
+        assert_eq!(s.manager.session_mode(), SessionMode::Scroll);
+        for _ in 0..count {
+            let before = s.manager.window_ids().count();
+            let surface = s.app.surface();
+            let base = s.app.globals.xdg_base.clone().unwrap();
+            let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+            xdg.get_toplevel(&s.app.qh, ())
+                .set_app_id("org.example.Restored".into());
+            surface.commit();
+            s.pump(|s| s.manager.window_ids().count() > before);
+            s.roundtrip();
+            s.app.draw(&surface, 64, 48);
+            s.roundtrip();
+        }
+        let mut ids: Vec<u64> = s.manager.window_ids().collect();
+        ids.sort_unstable();
+        (s, ids)
+    }
+
+    #[test]
+    fn a_column_comes_back_with_its_windows_order_width_and_tabs() {
+        let (mut before, ids) = scrolling(3);
+        // The third joins the second: [first] [second, third].
+        before.manager.test_build_column(&mut before.comp.state);
+        let strip = before.manager.test_strip();
+        assert_eq!(strip, [vec![ids[0]], vec![ids[1], ids[2]]], "{strip:?}");
+        let saved: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                before
+                    .manager
+                    .test_session_snapshot(&before.comp.state, *id)
+                    .expect("a snapshot")
+            })
+            .collect();
+
+        // Restore them last first, into windows that opened in any order.
+        let (mut after, new) = scrolling(3);
+        for index in [2, 0, 1] {
+            after
+                .manager
+                .test_session_restore(&mut after.comp.state, new[index], &saved[index]);
+        }
+        let strip = after.manager.test_strip();
+        assert_eq!(strip, [vec![new[0]], vec![new[1], new[2]]], "{strip:?}");
+        for (index, id) in new.iter().enumerate() {
+            let now = after
+                .manager
+                .test_session_snapshot(&after.comp.state, *id)
+                .expect("a snapshot");
+            assert_eq!(now.strip, saved[index].strip, "window {index}");
+        }
+    }
+}
+
+/// Scroll mode keeps the windows in column order, so a column's menu that
+/// reaches over the next one is drawn above it, submenus too (#3963).
+#[cfg(feature = "drm")]
+#[test]
+fn a_strip_columns_popups_draw_above_the_neighbouring_columns() {
+    let Some(mut renderer) = headless_renderer() else {
+        // G-SCROLL-POPUP-ABOVE must not pass on a skip.
+        assert_ne!(
+            std::env::var("TUNA_REQUIRE_STRIP_POPUP").as_deref(),
+            Ok("1"),
+            "no surfaceless EGL"
+        );
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    s.manager.set_scroll(&mut s.comp.state, true);
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let mut columns = Vec::new();
+    for _ in 0..2 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        surface.commit();
+        let before = s.app.globals.configures;
+        s.pump(|s| s.app.globals.configures > before);
+        s.app.draw(&surface, 600, 400);
+        s.roundtrip();
+        columns.push((surface, xdg, toplevel));
+    }
+    // A menu at the column's right edge, and its submenu further right.
+    let mut popup = |parent: &XdgSurface, at: i32| {
+        let positioner = base.create_positioner(&s.app.qh, ());
+        positioner.set_size(200, 100);
+        positioner.set_anchor_rect(at, 10, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let role = xdg.get_popup(Some(parent), &positioner, &s.app.qh, ());
+        s.app.globals.popup_configured = false;
+        surface.commit();
+        s.pump(|s| s.app.globals.popup_configured);
+        s.app.draw(&surface, 200, 100);
+        s.roundtrip();
+        (surface, xdg, role)
+    };
+    let menu = popup(&columns[0].1, 590);
+    let submenu = popup(&menu.1, 190);
+
+    let scene = scene_elements(
+        &mut renderer,
+        &s.manager,
+        &mut Default::default(),
+        &Default::default(),
+        &s.comp.state,
+        View {
+            offset: (0, 0),
+            scale: 1.0,
+        },
+        true,
+        None,
+        None,
+        None,
+        Ghosts::Omitted,
+        &HashSet::new(),
+    );
+    // Topmost first.
+    let drawn = |surface: &WlSurface| {
+        let id = s.app.id(&s.comp, surface);
+        let at = scene.elements.iter().position(|e| *e.id() == id).unwrap();
+        (at, scene.elements[at].geometry(1.0.into()))
+    };
+    let (right_at, right) = drawn(&columns[1].0);
+    for surface in [&menu.0, &submenu.0] {
+        let (at, rect) = drawn(surface);
+        assert!(rect.overlaps(right), "{rect:?} misses {right:?}");
+        assert!(
+            at < right_at,
+            "popup at {at}, under the column at {right_at}"
+        );
+    }
+}

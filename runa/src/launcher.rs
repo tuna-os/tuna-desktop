@@ -66,6 +66,8 @@ pub struct View {
     /// The folder that is open.
     pub folder: Option<String>,
     pub menu: Option<Menu>,
+    /// The windows of an app, beside its icon in the dock.
+    pub previews: Option<crate::dock_previews::Open>,
     pub results: Same<Vec<Section>>,
     /// Apps can be pinned to the dash.
     pub pins: bool,
@@ -74,6 +76,12 @@ pub struct View {
 }
 
 impl View {
+    /// Where the open menu is, of whichever kind.
+    pub fn anchor(&self) -> Option<&Anchor> {
+        let menu = self.menu.as_ref().map(|m| &m.at);
+        menu.or(self.previews.as_ref().map(|p| &p.at))
+    }
+
     pub fn folder(&self, id: &str) -> Option<&Folder> {
         self.pages.iter().flatten().find_map(|item| match item {
             Item::Folder(folder) if folder.id == id => Some(folder),
@@ -96,6 +104,11 @@ pub enum Do {
     /// Opens the menu of an app.
     Menu(String, Anchor),
     CloseMenu,
+    ClosePreviews,
+    /// Goes to a window of that menu, and closes it.
+    Preview(u64),
+    /// The windows in the menu with this id are scrolled to here.
+    PreviewsScrolled(u32, [f32; 2]),
     /// A row of the open menu.
     Choose(Command),
     /// Goes to a window.
@@ -390,6 +403,9 @@ impl Launcher {
                 session.launcher.menu = (!rows.is_empty()).then_some(Menu { app, rows, at });
             }
             Do::CloseMenu => view.menu = None,
+            Do::ClosePreviews => view.previews = None,
+            // These need the dock.
+            Do::Preview(_) | Do::PreviewsScrolled(..) => {}
             Do::Choose(command) => {
                 if let Some(menu) = view.menu.take() {
                     return self.choose(&menu.app, command, session, control, own);

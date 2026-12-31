@@ -56,6 +56,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` of a file; `folder` for a folder of the last listing that is not on disk |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
+| `ListPinned` | `() → as` | The pinned files of the open drives, sorted. Reads only the records, so it answers during a transfer |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
@@ -76,6 +77,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `UnsyncedCounted` (signal) | `sx` | The folder with this root was closed because its account was removed or has Files switched off; how many of its files are not known to be on the server, or -1 if that cannot be told (Accounts, below) |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
+| `PinnedChanged` (signal) | `sb` | A file was pinned or unpinned: path, whether it is pinned now. Sent when the operation that changed it ends, or the next call on the drive if the mount did; `false` for the pinned files of a folder that closes |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
 | `StatusChanged` (signal) | `su` | What `GetStatus` now returns |
 | `PauseReasonChanged` (signal) | `s` | What `GetPauseReason` now returns |
@@ -627,21 +629,28 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
 This Device and Free Up Space (`G-CLOUDDRIVE-FILES-PIN`), which call `Pin` and
 `FreeUpSpace`.
 
-- They show only for one local regular file strictly below a root that the
-  plugin finds in `/proc/self/mountinfo` with a `fuse.tuna-clouddrive` mount on
-  top, so only with `--placeholders`. Without the mount, `FreeUpSpace` removes
+- They show only if every selected item is a local regular file strictly below
+  a root that the plugin finds in `/proc/self/mountinfo` with a
+  `fuse.tuna-clouddrive` mount on top; a mixed selection shows neither. So only with `--placeholders`. Without the mount, `FreeUpSpace` removes
   the file from the real folder and Files could not bring it back. If the table
   cannot be read or understood, neither shows.
-- Both always show: building the menu makes no D-Bus call, so it does not know
-  whether the file is pinned.
+- Always Keep on This Device is hidden if every selected file is known to be
+  pinned; Free Up Space always shows. Building the menu makes no D-Bus call:
+  the plugin reads `ListPinned` when the service appears and at each
+  `StatusChanged`, and follows `PinnedChanged`. While it does not know the set,
+  as with a service that has no `ListPinned`, both show.
 - Calls do not block Files and wait up to an hour. A refusal is one
   notification with a fixed text chosen by the error name, without a path. The
   bus has one name, `Failed`, for open and for held files, so its text names
   both. Without an answer from the service, the text does not say that the
   call failed.
+- Several files get one call each, the next once the last is answered, as the
+  service works on one file of a drive at a time and a waiting call would run
+  out of time. A failure does not stop the rest; any failures are one
+  notification at the end, with a fixed text for the method and no path. Files
+  quitting before the end leaves the rest without a call (*unverified*).
 - They are **untested in a running Nautilus**, and the test stands in for the
-  mount check. Folders, several files at once, and a pinned flag or toggle
-  remain.
+  mount check. Folders remain.
 
 **Files emblems (slice 4).** The same plugin adds a `Nautilus.InfoProvider` that
 shows the sync state of each file (`G-CLOUDDRIVE-FILES-EMBLEMS`).
@@ -1565,7 +1574,7 @@ search and, for the service only, Recent:
      fails at once: no results, no row and no delay to other results.
    - The service serves `org.gnome.Shell.SearchProvider2` on its own name, at
      `/org/tuna/CloudDrive/SearchProvider`. The shell already queries providers
-     asynchronously with a 5 second deadline (`crates/shell-gtk/src/providers.rs`),
+     asynchronously with a 5 second deadline (`crates/shell-common/src/providers.rs`),
      so it cannot hold up local results.
    - `Engine::search` is read-only. An engine without it says "not supported". The
      WebDAV engine sends Nextcloud's `SEARCH` for files whose name contains every
@@ -1641,20 +1650,20 @@ open call, not a file on disk.
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Sub-slices 3a-1 to 3g-2a
    under [Placeholders on disk](#placeholders-on-disk) are done; 3g-2b's
-   `V-CLOUDDRIVE-MOUNT` gate has run and fails: browsing downloads a file that
-   nothing opened on purpose (3g-2b, below). The service mounts drive folders
+   `V-CLOUDDRIVE-MOUNT` gate passes (3g-2b, below). The service mounts drive folders
    only with `--placeholders` (the packaged unit is unchanged).
 4. Emblems and conflict notifications in Files. Done: the emblems (above) and
    the shell's notifications of conflicts. Always Keep on This Device and Free
    Up Space are in the Files menu of mounted drives only, untested in a running
-   Nautilus (above); folders, several files and a pinned flag or toggle remain.
+   Nautilus (above), also for several files, without Keep for pinned ones;
+   folders remain.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Placeholders on disk
 
 **Decided; sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b, 3f, 3g-1 and 3g-2a are implemented, and 3g-2b's VM gate is added (it has run and fails).** This is the design
+3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b, 3f, 3g-1 and 3g-2a are implemented, and 3g-2b's VM gate passes.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -2042,7 +2051,7 @@ stops no program that opens files anyway. Instead:
    a large online-only folder fails part way, loudly; "Always keep on this
    device" is the way to get it all. The numbers may change with use.
 2. **Known background readers** are refused downloads: the programs named by the
-   installed `.thumbnailer` files, and LocalSearch's extractor, by the
+   installed `.thumbnailer` files, and LocalSearch's indexer and extractor, by the
    requesting process. A program can pass for another, so this only saves
    traffic (*unverified*: what a sandboxed thumbnailer's process looks like).
 3. **A `.nomedia` file** at the root that exists only in the mount, never
@@ -2061,8 +2070,22 @@ As built in 3c:
   name without a folder is looked up in the service's `PATH`. Shells,
   interpreters and launchers that `Exec` names (such as `env`, `sh`, `python`,
   `flatpak` or `bwrap`) are never refused, and no `.thumbnailer` file that
-  begins with one adds a program. LocalSearch's extractor is known by the file
-  name of its executable.
+  begins with one adds a program. LocalSearch's indexer and extractor are known by
+  the file names of their executables. The indexer was added after
+  `V-CLOUDDRIVE-MOUNT` got a `GET` for `picture.png` at mount (main run
+  52705251498): `localsearch-3` was the one program then waiting on a reply of
+  the mount.
+- **An open with `O_NOATIME` starts no download** and fails with `EAGAIN`,
+  whoever asks. GLib opens a file so when its name alone does not tell its type,
+  to read the first bytes of it, and falls back to the name when that fails.
+  shared-mime-info gives `*.png` two types (`image/png`, and `image/apng` with a
+  lower weight), so Files, and any program that lists types with GLib, opened
+  every PNG file of a folder it showed. In main run 52769660712
+  `V-CLOUDDRIVE-MOUNT` found a thread of `nautilus` itself waiting for
+  `picture.png`. The error is not `EPERM`, after which GLib opens the file again
+  without the flag. Copying and opening a file with GLib do not use the flag. A
+  backup program that does, to keep access times, gets the error for
+  online-only files.
 - The requesting process is known by `/proc/<pid>/exe`. One that cannot be read
   is let through. **A sandboxed thumbnailer may not be recognised**: what its
   process looks like from outside the sandbox is *unverified*. The limit still
@@ -2180,16 +2203,17 @@ the evidence.
   first fails to read the drive's own path).
 - To register a chosen file the portal frontend *opens* it
   ([`xdp-documents.c`](https://github.com/flatpak/xdg-desktop-portal/blob/main/desktop-portal/xdp-documents.c)).
-  So choosing an online-only file downloads it, and offline the choice fails
-  (both checked by `G-CLOUDDRIVE-MOUNT-FLATPAK`, which also looks for a file
-  left behind by the failed choice).
+  That was expected to download an online-only file, and to make the choice
+  fail offline. On CI (Ubuntu 24.04, run 52769660712) it does neither: the
+  chooser gives the file without a download, and the app's first read
+  downloads it, or fails offline. `G-CLOUDDRIVE-MOUNT-FLATPAK` accepts both,
+  and looks for a file left behind by the failed try.
   For a new file it opens the folder, which downloads nothing. During a long
   download, `G-CLOUDDRIVE-MOUNT-FLATPAK-LIVE` holds the `GET` of `slow.txt` on
-  the mock server, and records in `steps.json` whether the chooser's dialog
-  has closed or still waits while the download is held. It requires that after
-  the release the chooser gives the file with its content, and that no `.xdp-*`
-  file is left or sent. Which of the two the dialog does is the recorded
-  result of the first CI run, not a statement here.
+  the mock server, and records in `steps.json` whether the chooser waits for
+  the download (`chooser_downloads`). If it does not, the app's read of the
+  file starts the download. It requires that after the release the app reads
+  the file with its content, and that no `.xdp-*` file is left or sent.
 - The portal checks that the descriptor and the path are the same inode
   ([`validate_fd`](https://github.com/flatpak/xdg-desktop-portal/blob/main/document-portal/document-portal.c)),
   which the numbers of the catalogue provide.
@@ -2243,7 +2267,7 @@ the evidence.
   describe. The mock server answers each connection on a thread of its own,
   so that a held download stops no other request, and holds a `GET` for 180
   seconds at most.
-- 3g-2b (gate added, run and failing; `V-CLOUDDRIVE-MOUNT`, `scripts/lib/vm_app_integration.py`
+- 3g-2b (done; `V-CLOUDDRIVE-MOUNT`, `scripts/lib/vm_app_integration.py`
   and `packaging/marlin/vm-lane/tuna-vm-app-integration`): for the booted stock
   Marlin session (`marlin-vm-integration`), checks that
   `tuna-clouddrive.service` is inactive by default with its hardened shipped
@@ -2262,20 +2286,14 @@ the evidence.
   downloads and reads its expected content (also after a browsing failure, so
   that the run shows whether an opener is recorded), and cleans up afterwards
   (including restoring `goa-daemon` via D-Bus activation if stopped).
-  Thumbnailers and LocalSearch are only recorded, not asserted. The gate has
-  run in `marlin-vm-integration` and fails: while Files only listed, navigated
-  and searched, the service sent a `GET` for `picture.png`. That run does not
-  show which process opened it, so the guard is unchanged. The gate now records,
-  for each `GET` of a file, the threads then waiting on a FUSE reply, with
-  their program, command line and parents (`openers` in
-  `clouddrive-mount.json`). The kernel hides what a thread waits for from a
-  reader that may not inspect its process, a non-dumpable one for example, and
-  the guard does not refuse such a process. So the gate also lists the session
-  user's processes of that kind, with their threads' states and their parents
-  (`uninspected`): these are candidates, not proof that they opened the file.
-  The next run on main should show the cause or narrow it to those. The
-  same run also reported `.nomedia` missing: that was the gate looking as root,
-  which cannot look into the user's mount, and it now looks as the user.
+  Thumbnailers and LocalSearch are only recorded, not asserted.
+
+  Earlier runs on main failed with a `GET` for `picture.png` while Files only
+  listed, navigated and searched; the refusal of an open with `O_NOATIME`
+  (above) was added for it. Main run 52892124078 (commit 55009a31a) passes:
+  no `GET` until the explicit read of `unread.txt`. The service also logs each
+  download that an open starts or refuses, without a file name or path, and the
+  gate records these lines (`downloads` in `clouddrive-mount.json`).
 
 ### Crate, runtime and packages
 
@@ -2323,7 +2341,7 @@ container pods of `desktop-proofs` have no `/dev/fuse`.
 | 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
 | 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_becomes_a_real_one`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b (done) | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
-| 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
+| 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing`, `an_open_that_keeps_the_access_time_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d-1 (done) | Files open through the mount are left alone; `.xdp-*` left out. The mount stays read-only | `sync_leaves_an_open_file_alone`, `mount_open_file_is_left_alone_until_closed`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-OPEN` |
 | 3d-2a (done) | Writes and truncate; new files and folders; `chmod` and times of local items. Delete, rename and links are refused | `mount_write_uploads`, `mount_write_of_an_online_only_file_offline_changes_nothing`, `mount_write_conflict_keeps_both` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3d-2b-1 (done) | Replace, delete and rename of files, with the hidden marks | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `a_new_file_at_a_freed_name_takes_its_base`, `mount_open_file_is_left_alone_after_a_rename` | `G-CLOUDDRIVE-MOUNT-WRITE` |
@@ -2335,7 +2353,7 @@ container pods of `desktop-proofs` have no `/dev/fuse`.
 | 3f (done) | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder`, `a_mounted_folder_that_cannot_be_mounted_again_is_told_once` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g-1 (done) | The Flatpak half of the VM test above: a sandboxed app chooses, reads and saves in a mounted drive through the portals, across a restart, and offline | `tuna-clouddrive-flatpak-proof`, with the helper tests in `scripts/tests/test_clouddrive_flatpak_proof.py` | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
 | 3g-2a (done) | A `--filesystem=home` app, already running, across a kill and restart of the service; the chooser and the document portal during a held download | `tuna-clouddrive-flatpak-proof`, with the helper tests in `scripts/tests/test_clouddrive_flatpak_proof.py`, `a_held_download_stalls_no_other_request` and the examples' unit tests | `G-CLOUDDRIVE-MOUNT-FLATPAK-LIVE` |
-| 3g-2b (gate added, run and failing) | What Files, thumbnailers and LocalSearch open in a mounted drive, in a stock session with the packaged service and the example drop-in (asserts the unit, drop-in, FUSE mount, Nautilus navigation/search with zero `GET`s, explicit read and cleanup; only records thumbnailers and LocalSearch; fails in `marlin-vm-integration` on a `GET` while browsing) | `scripts/lib/vm_app_integration.py`, `packaging/marlin/vm-lane/tuna-vm-app-integration`, and unit tests in `scripts/tests/test_vm_app_integration.py` | `V-CLOUDDRIVE-MOUNT` |
+| 3g-2b (done) | What Files, thumbnailers and LocalSearch open in a mounted drive, in a stock session with the packaged service and the example drop-in (asserts the unit, drop-in, FUSE mount, Nautilus navigation/search with zero `GET`s, explicit read and cleanup; only records thumbnailers and LocalSearch) | `scripts/lib/vm_app_integration.py`, `packaging/marlin/vm-lane/tuna-vm-app-integration`, and unit tests in `scripts/tests/test_vm_app_integration.py` | `V-CLOUDDRIVE-MOUNT` |
 
 With the option, an existing real folder is entered, and a mounted one is moved
 back when its account is disabled, removed or has no drive (3e-2b). If a move or
@@ -2350,7 +2368,7 @@ is not opened. It posts it once for each account ID while it runs, so a later
 try, after the drive was closed and opened again, or after the account was
 removed and added again, does not repeat it, and it does not remember it across
 a restart. Making placeholders the default is not part of these, and
-needs 3g-2b first.
+needed 3g-2b first.
 
 ## Alternatives
 

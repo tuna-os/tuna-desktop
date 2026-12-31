@@ -52,6 +52,7 @@ pub enum Curve {
     OutCubic,
     OutExpo,
     OutSine,
+    InOutQuad,
 }
 
 impl Curve {
@@ -62,6 +63,8 @@ impl Curve {
             Curve::OutQuad => 1.0 - (1.0 - p).powi(2),
             Curve::OutCubic => 1.0 - (1.0 - p).powi(3),
             Curve::OutSine => (p * std::f64::consts::FRAC_PI_2).sin(),
+            Curve::InOutQuad if p < 0.5 => 2.0 * p * p,
+            Curve::InOutQuad => 1.0 - 2.0 * (1.0 - p).powi(2),
             Curve::OutExpo => {
                 if p >= 1.0 {
                     1.0

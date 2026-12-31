@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Deliberate deviation: no general search access for extensions (#1911). The Tailscale port uses it to find devices (`ts <device>`). Not yet: Runa's own session proof (`runa/extensions`) reports no ledger assertions. Owner: shell
+**Owner:** Deliberate deviation: no general search access for extensions (#1911). The Tailscale port uses it to find devices (`ts <device>`). Owner: shell
 
 **Tests:**
 
@@ -21,15 +21,16 @@
 - cargo:a_search_answer_carries_the_shells_serial
 - cargo:a_search_ends_with_its_text_its_session_and_its_shell
 - cargo:a_shell_that_is_behind_goes_without_search_answers
-- cargo:remote_sends_a_search_only_to_the_extensions_it_addresses
-- cargo:remote_drops_a_search_with_its_extension_or_its_link
-- cargo:remote_asks_no_disabled_revoked_or_quarantined_extension
+- runa:remote_sends_a_search_only_to_the_extensions_it_addresses
+- runa:remote_drops_a_search_with_its_extension_or_its_link
+- runa:remote_asks_no_disabled_revoked_or_quarantined_extension
 - cargo:a_sensitive_grant_is_listed_with_its_prefix_until_revoked
 - cargo:device_search_matches_every_word_in_either_name
 - cargo:device_search_is_bounded_with_names_that_start_with_the_word_first
 - cargo:device_search_leaves_out_what_has_no_files_to_open
 - cargo:device_search_finds_nothing_unless_connected
 - cargo:a_chosen_device_opens_over_sftp_at_its_current_address
+- proof:S-RUNA-EXTENSIONS
 
 **Evidence:**
 

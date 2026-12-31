@@ -1,6 +1,7 @@
 use super::*;
 
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+const FAILED_ERROR: &str = "org.tunaos.Assist1.Error.Failed";
 
 fn state(state: &str, user_id: &str) -> Signal {
     let peer_key = if state == "paired" { KEY } else { "" };
@@ -337,7 +338,7 @@ fn a_pairing_gives_the_host_and_its_pipe_once_and_a_failed_one_keeps_both() {
     let mut model = paired();
     assert_eq!(
         *model.screen(),
-        Screen::Viewing(Helper::Verified("@sam:example.org".into()))
+        Screen::Viewing(Helper::Verified("@sam:example.org".into()), Control::Unseen)
     );
     assert!(model.take_frames().is_some());
     assert!(model.take_frames().is_none());
@@ -387,7 +388,7 @@ fn a_session_that_ends_while_viewed_stops_the_search_and_says_why() {
     // The host's side of an earlier invitation says nothing to the helper.
     let mut model = paired();
     assert_eq!(model.signalled(ended("lost")), None);
-    assert!(matches!(model.screen(), Screen::Viewing(_)));
+    assert!(matches!(model.screen(), Screen::Viewing(..)));
 }
 
 #[test]
@@ -484,5 +485,370 @@ fn an_early_end_of_a_lost_search_does_not_end_the_next_one() {
         user_id: String::new(),
     };
     assert_eq!(model.replied(call, reply), None);
-    assert!(matches!(model.screen(), Screen::Viewing(_)));
+    assert!(matches!(model.screen(), Screen::Viewing(..)));
+}
+
+fn control(state: &str) -> Signal {
+    Signal::ControlChanged {
+        side: "host".into(),
+        state: state.into(),
+    }
+}
+
+/// A host that allowed viewing.
+fn viewed() -> Model {
+    let mut model = prompted("@sam:example.org");
+    model.press(Press::ViewOnly);
+    model.replied(Call::Allow, Reply::Done);
+    model
+}
+
+fn sam() -> Helper {
+    Helper::Verified("@sam:example.org".into())
+}
+
+/// A host whose helper has control.
+fn controlled() -> Model {
+    let mut model = viewed();
+    model.signalled(control("requested"));
+    model.press(Press::AllowControl);
+    model.signalled(control("granted"));
+    model
+}
+
+#[test]
+fn only_the_allow_control_press_answers_yes() {
+    let mut model = viewed();
+    assert_eq!(model.press(Press::AllowControl), None);
+    assert_eq!(model.signalled(control("requested")), None);
+    assert_eq!(*model.screen(), Screen::ControlPrompt(sam()));
+    // Nothing but the press: not a repeated request, a grant or a stray reply.
+    for state in ["requested", "granted"] {
+        assert_eq!(model.signalled(control(state)), None);
+    }
+    assert_eq!(model.replied(Call::AnswerControl(true), Reply::Done), None);
+    assert_eq!(model.press(Press::ViewOnly), None);
+    assert_eq!(*model.screen(), Screen::ControlPrompt(sam()));
+
+    assert_eq!(
+        model.press(Press::AllowControl),
+        Some(Call::AnswerControl(true))
+    );
+    assert_eq!(model.press(Press::AllowControl), None);
+    model.replied(Call::AnswerControl(true), Reply::Done);
+    // The press is not the grant: the portal still asks.
+    assert_eq!(*model.screen(), Screen::AllowingControl(sam()));
+    model.signalled(control("granted"));
+    assert_eq!(*model.screen(), Screen::Controlled(sam()));
+}
+
+#[test]
+fn refusing_control_keeps_the_view() {
+    let mut model = viewed();
+    model.signalled(control("requested"));
+    assert_eq!(model.press(Press::Refuse), Some(Call::AnswerControl(false)));
+    assert_eq!(*model.screen(), Screen::Session(sam()));
+    model.signalled(control("refused"));
+    model.replied(Call::AnswerControl(false), Reply::Done);
+    assert_eq!(*model.screen(), Screen::Session(sam()));
+}
+
+#[test]
+fn stop_control_keeps_the_line_until_it_has_stopped_and_keeps_the_view() {
+    for stopped_by_signal in [true, false] {
+        let mut model = controlled();
+        assert_eq!(model.press(Press::StopControl), Some(Call::StopControl));
+        assert_eq!(*model.screen(), Screen::StoppingControl(sam()));
+        assert_eq!(model.press(Press::StopControl), None);
+        if stopped_by_signal {
+            model.signalled(control("ended"));
+        } else {
+            model.replied(Call::StopControl, Reply::Done);
+        }
+        assert_eq!(*model.screen(), Screen::Session(sam()));
+    }
+}
+
+#[test]
+fn a_refusal_a_timeout_or_an_end_of_control_clears_the_prompt_and_the_line() {
+    let asked = || {
+        let mut model = viewed();
+        model.signalled(control("requested"));
+        model
+    };
+    let allowing = || {
+        let mut model = asked();
+        model.press(Press::AllowControl);
+        model
+    };
+    let stopping = || {
+        let mut model = controlled();
+        model.press(Press::StopControl);
+        model
+    };
+    for mut model in [asked(), allowing(), controlled(), stopping()] {
+        for state in ["refused", "ended"] {
+            model.signalled(control(state));
+            assert_eq!(*model.screen(), Screen::Session(sam()));
+        }
+    }
+}
+
+#[test]
+fn a_session_that_ends_clears_control() {
+    for steps in 0..4 {
+        let mut model = viewed();
+        model.signalled(control("requested"));
+        if steps > 0 {
+            model.press(Press::AllowControl);
+        }
+        if steps > 1 {
+            model.signalled(control("granted"));
+        }
+        if steps > 2 {
+            model.press(Press::StopControl);
+        }
+        model.signalled(ended("lost"));
+        assert_eq!(*model.screen(), Screen::Over(ending("lost")));
+    }
+    let mut model = controlled();
+    model.lost();
+    assert_eq!(*model.screen(), Screen::Over(LOST));
+}
+
+#[test]
+fn end_is_offered_while_control_is_allowed_on_or_stopping() {
+    let mut allowing = viewed();
+    allowing.signalled(control("requested"));
+    allowing.press(Press::AllowControl);
+    let mut stopping = controlled();
+    stopping.press(Press::StopControl);
+    for mut model in [allowing, controlled(), stopping] {
+        assert_eq!(model.press(Press::End), Some(Call::End));
+        assert_eq!(*model.screen(), Screen::Ending);
+        // What was on its way brings nothing back.
+        for state in ["requested", "granted", "ended"] {
+            model.signalled(control(state));
+        }
+        model.replied(Call::StopControl, Reply::Done);
+        assert_eq!(*model.screen(), Screen::Ending);
+    }
+}
+
+#[test]
+fn a_late_control_signal_or_reply_brings_nothing_back() {
+    let mut over = controlled();
+    over.signalled(ended("ended"));
+    let mut next = controlled();
+    next.signalled(ended("ended"));
+    next.press(Press::Invite);
+    for mut model in [Model::default(), over, next, waiting(), prompted("")] {
+        let before = model.screen().clone();
+        for state in ["requested", "granted", "refused", "ended"] {
+            assert_eq!(model.signalled(control(state)), None);
+        }
+        let failed = Reply::Error(FAILED_ERROR.into());
+        assert_eq!(model.replied(Call::AnswerControl(true), failed), None);
+        assert_eq!(model.replied(Call::StopControl, Reply::Done), None);
+        assert_eq!(*model.screen(), before);
+    }
+    // The helper side's states are not the host's.
+    let mut model = viewed();
+    model.signalled(Signal::ControlChanged {
+        side: "helper".into(),
+        state: "requested".into(),
+    });
+    assert_eq!(*model.screen(), Screen::Session(sam()));
+}
+
+#[test]
+fn a_control_call_that_fails_leaves_no_doubt() {
+    // `Failed`: the service says there was nothing to do.
+    let mut allow = viewed();
+    allow.signalled(control("requested"));
+    allow.press(Press::AllowControl);
+    let failed = Reply::Error(FAILED_ERROR.into());
+    assert_eq!(allow.replied(Call::AnswerControl(true), failed), None);
+    assert_eq!(*allow.screen(), Screen::Session(sam()));
+
+    let mut stop = controlled();
+    stop.press(Press::StopControl);
+    let failed = Reply::Error(FAILED_ERROR.into());
+    assert_eq!(stop.replied(Call::StopControl, failed), None);
+    assert_eq!(*stop.screen(), Screen::Session(sam()));
+
+    // Anything else: what the service did is not known, so the session ends.
+    let unknown = || Reply::Error("org.freedesktop.DBus.Error.NoReply".into());
+    let mut allow = viewed();
+    allow.signalled(control("requested"));
+    allow.press(Press::AllowControl);
+    assert_eq!(
+        allow.replied(Call::AnswerControl(true), unknown()),
+        Some(Call::End)
+    );
+    let mut stop = controlled();
+    stop.press(Press::StopControl);
+    assert_eq!(stop.replied(Call::StopControl, unknown()), Some(Call::End));
+    assert_eq!(*stop.screen(), Screen::Ending);
+}
+
+fn helped(state: &str) -> Signal {
+    Signal::ControlChanged {
+        side: "helper".into(),
+        state: state.into(),
+    }
+}
+
+fn control_is(model: &Model) -> Control {
+    match model.screen() {
+        Screen::Viewing(_, control) => *control,
+        screen => panic!("not viewing: {screen:?}"),
+    }
+}
+
+/// A helper who sees a picture.
+fn seeing() -> Model {
+    let mut model = paired();
+    model.pictured();
+    model
+}
+
+fn requested() -> Model {
+    let mut model = seeing();
+    assert_eq!(
+        model.press(Press::RequestControl),
+        Some(Call::RequestControl)
+    );
+    model
+}
+
+fn opening() -> Model {
+    let mut model = requested();
+    assert_eq!(model.signalled(helped("granted")), Some(Call::OpenInput));
+    model
+}
+
+fn steering() -> Model {
+    let mut model = opening();
+    model.replied(Call::OpenInput, Reply::Input(pipe()));
+    model
+}
+
+fn stopping() -> Model {
+    let mut model = steering();
+    assert_eq!(model.press(Press::StopControl), Some(Call::StopControl));
+    model
+}
+
+#[test]
+fn only_the_request_press_asks_for_control_and_not_before_a_picture() {
+    let mut model = paired();
+    assert_eq!(control_is(&model), Control::Unseen);
+    assert_eq!(model.press(Press::RequestControl), None);
+    // A grant nobody asked for opens nothing.
+    assert_eq!(model.signalled(helped("granted")), None);
+    model.pictured();
+    assert_eq!(control_is(&model), Control::Off(None));
+    assert_eq!(model.signalled(helped("granted")), None);
+    assert_eq!(
+        model.press(Press::RequestControl),
+        Some(Call::RequestControl)
+    );
+    assert_eq!(control_is(&model), Control::Requested);
+    assert_eq!(model.press(Press::RequestControl), None);
+    // Another picture changes nothing.
+    model.pictured();
+    assert_eq!(control_is(&model), Control::Requested);
+}
+
+#[test]
+fn a_grant_opens_the_input_and_control_is_on_when_its_pipe_arrives() {
+    let mut model = requested();
+    assert_eq!(model.replied(Call::RequestControl, Reply::Done), None);
+    assert_eq!(model.signalled(control("granted")), None, "the host's side");
+    assert_eq!(model.signalled(helped("granted")), Some(Call::OpenInput));
+    assert_eq!(control_is(&model), Control::Opening);
+    assert!(model.take_input().is_none());
+    assert_eq!(model.signalled(helped("granted")), None);
+    model.replied(Call::OpenInput, Reply::Input(pipe()));
+    assert_eq!(control_is(&model), Control::On);
+    assert!(model.take_input().is_some());
+    assert!(model.take_input().is_none());
+}
+
+#[test]
+fn a_refusal_and_an_end_return_to_the_view_and_control_can_be_asked_again() {
+    let mut model = requested();
+    assert_eq!(model.signalled(helped("refused")), None);
+    assert_eq!(control_is(&model), Control::Off(Some(CONTROL_REFUSED)));
+    assert!(model.press(Press::RequestControl).is_some());
+
+    for mut model in [opening(), steering()] {
+        assert_eq!(model.signalled(helped("ended")), None);
+        assert_eq!(control_is(&model), Control::Off(Some(CONTROL_ENDED)));
+        assert!(model.take_input().is_none());
+        assert!(model.press(Press::RequestControl).is_some());
+    }
+}
+
+#[test]
+fn stopping_lasts_until_the_service_says_ended() {
+    let mut model = stopping();
+    assert_eq!(control_is(&model), Control::Stopping);
+    assert!(model.take_input().is_none());
+    assert_eq!(model.replied(Call::StopControl, Reply::Done), None);
+    assert_eq!(control_is(&model), Control::Stopping);
+    assert_eq!(model.press(Press::RequestControl), None);
+    assert_eq!(model.signalled(helped("ended")), None);
+    assert_eq!(control_is(&model), Control::Off(None));
+    assert!(model.press(Press::RequestControl).is_some());
+}
+
+#[test]
+fn a_control_call_of_the_helpers_that_fails_leaves_no_doubt() {
+    let mut model = requested();
+    let failed = || Reply::Error(FAILED_ERROR.into());
+    model.replied(Call::RequestControl, failed());
+    assert_eq!(control_is(&model), Control::Off(Some(CONTROL_UNASKED)));
+
+    let mut model = opening();
+    assert_eq!(
+        model.replied(Call::OpenInput, failed()),
+        Some(Call::StopControl)
+    );
+    assert_eq!(control_is(&model), Control::Stopping);
+
+    let mut model = stopping();
+    assert_eq!(model.replied(Call::StopControl, failed()), None);
+    assert_eq!(control_is(&model), Control::Off(None));
+
+    let mut model = stopping();
+    let lost = Reply::Error("org.freedesktop.DBus.Error.NoReply".into());
+    assert_eq!(model.replied(Call::StopControl, lost), Some(Call::End));
+    assert_eq!(*model.screen(), Screen::Ending);
+}
+
+#[test]
+fn a_late_reply_or_signal_brings_no_control_back() {
+    // The grant ended before its pipe arrived: the pipe is dropped.
+    let mut model = opening();
+    model.signalled(helped("ended"));
+    model.replied(Call::OpenInput, Reply::Input(pipe()));
+    assert_eq!(control_is(&model), Control::Off(Some(CONTROL_ENDED)));
+    assert!(model.take_input().is_none());
+
+    for end in [
+        |model: &mut Model| drop(model.press(Press::End)),
+        |model: &mut Model| drop(model.signalled(helper_ended("lost"))),
+        |model: &mut Model| model.lost(),
+    ] {
+        let mut model = opening();
+        end(&mut model);
+        let screen = model.screen().clone();
+        model.replied(Call::OpenInput, Reply::Input(pipe()));
+        assert_eq!(model.signalled(helped("granted")), None);
+        model.pictured();
+        assert_eq!(*model.screen(), screen);
+        assert!(model.take_input().is_none());
+    }
 }

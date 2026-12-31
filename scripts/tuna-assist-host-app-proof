@@ -1,6 +1,7 @@
 #!/usr/bin/python3
-"""G-ASSIST-HOST-APP (ADR 0028 step 5b, #1825): the built tuna-assist-app's
-consent prompt, driven through AT-SPI by its accessible names.
+"""G-ASSIST-HOST-APP (ADR 0028 step 5b, #1825) and G-ASSIST-CONTROL-HOST-APP
+(ADR 0030 step 4a): the built tuna-assist-app's consent prompts, the control
+line and Stop control, driven through AT-SPI by its accessible names.
 
 The service is a stand-in org.tunaos.Assist1 served here, so this says nothing
 about the app against the real tuna-assisted.
@@ -26,14 +27,19 @@ INTERFACE = """<node><interface name="org.tunaos.Assist1">
   </method>
   <method name="CancelInvitation"/><method name="Allow"/>
   <method name="Refuse"/><method name="End"/>
+  <method name="AnswerControl"><arg type="b" direction="in"/></method>
+  <method name="StopControl"/>
   <signal name="StateChanged">
     <arg type="s"/><arg type="s"/><arg type="s"/>
   </signal>
+  <signal name="SessionEnded"><arg type="s"/><arg type="s"/></signal>
+  <signal name="ControlChanged"><arg type="s"/><arg type="s"/></signal>
 </interface></node>"""
 CODE, LABEL = "ABCDE-FGHJK", "amber-otter"
 KEY = "00112233445566778899aabbccddeeff" * 2
 GROUPED = " ".join(KEY[i:i + 4] for i in range(0, len(KEY), 4))
 MATRIX_ID = "@sam:example.org"
+LINE = "The helper can control this computer"
 
 
 def check(truth, what):
@@ -78,8 +84,11 @@ class Service:
         check(reply.unpack()[0] == 1, "the stand-in owns " + NAME)
         self.calls, self.caller = [], None
 
-    def called(self, _bus, sender, _path, _interface, method, _args, invocation):
-        self.calls.append(method)
+    def called(self, _bus, sender, _path, _interface, method, args, invocation):
+        if method == "AnswerControl":
+            self.calls.append(f"{method}({str(args.unpack()[0]).lower()})")
+        else:
+            self.calls.append(method)
         self.caller = sender
         reply = GLib.Variant("(ss)", (CODE, LABEL)) if method == "StartInvitation" else None
         invocation.return_value(reply)
@@ -87,6 +96,14 @@ class Service:
     def paired(self, key, user_id):
         self.bus.emit_signal(self.caller, PATH, NAME, "StateChanged",
                              GLib.Variant("(sss)", ("paired", key, user_id)))
+
+    def control(self, state):
+        self.bus.emit_signal(self.caller, PATH, NAME, "ControlChanged",
+                             GLib.Variant("(ss)", ("host", state)))
+
+    def ended(self, reason):
+        self.bus.emit_signal(self.caller, PATH, NAME, "SessionEnded",
+                             GLib.Variant("(ss)", ("host", reason)))
 
 
 class App:
@@ -146,6 +163,10 @@ class App:
         node = until(sensitive, f"{name!r} to be sensitive")
         check(node.get_action_iface().do_action(0), f"pressed {name!r}")
 
+    def gone(self, *names):
+        until(lambda: not set(names) & set(self.showing()), f"{names} to be gone")
+        check(True, f"none of {names} is shown")
+
     def stop(self):
         self.process.kill()
         self.process.wait()
@@ -194,12 +215,92 @@ def unverified(service, app):
     app.one("Invite a helper", button=True)
 
 
+def asked(service, app):
+    """The helper asks for control: the second prompt, and its click protection."""
+    sent = time.monotonic()
+    service.control("requested")
+    app.one("Refuse", button=True)
+    app.says("Helper identity", MATRIX_ID)
+
+    def sensitive():
+        node = app.one("Allow control", button=True)
+        return node.get_state_set().contains(Atspi.StateType.SENSITIVE)
+
+    until(sensitive, "'Allow control' to be sensitive")
+    # The prompt cannot have been drawn before the request was sent.
+    check(time.monotonic() - sent >= 1.0, "'Allow control' waited a second")
+    check("Control status" not in app.showing(), "no control line on the prompt")
+
+
+def control(service, app):
+    prompt(service, app, KEY, MATRIX_ID)
+    app.press("View only")
+    calls = ["StartInvitation", "Allow"]
+    called(service, calls)
+    app.one("End", button=True)
+
+    asked(service, app)
+    pump(1.0)
+    check(service.calls == calls, f"no answer without a press: {service.calls}")
+    app.press("Allow control")
+    calls.append("AnswerControl(true)")
+    called(service, calls)
+    app.gone("Allow control", "Control status")
+    service.control("granted")
+    app.says("Control status", LINE)
+    app.press("Stop control")
+    calls.append("StopControl")
+    called(service, calls)
+    app.gone("Stop control", "Control status")
+    app.one("End", button=True)
+    check(True, "stopping control kept the view")
+
+    asked(service, app)
+    app.press("Refuse")
+    calls.append("AnswerControl(false)")
+    called(service, calls)
+    app.gone("Allow control", "Control status")
+
+    # A request that times out.
+    asked(service, app)
+    service.control("refused")
+    app.gone("Allow control")
+
+    # Control that ends by itself.
+    asked(service, app)
+    app.press("Allow control")
+    calls.append("AnswerControl(true)")
+    called(service, calls)
+    service.control("granted")
+    app.says("Control status", LINE)
+    service.control("ended")
+    app.gone("Stop control", "Control status")
+    app.one("End", button=True)
+
+    # A session that ends, then what arrives late.
+    asked(service, app)
+    app.press("Allow control")
+    calls.append("AnswerControl(true)")
+    called(service, calls)
+    service.control("granted")
+    app.says("Control status", LINE)
+    service.ended("lost")
+    app.one("Invite a helper", button=True)
+    app.gone("Stop control", "Control status")
+    service.control("requested")
+    service.control("granted")
+    pump(2.0)
+    late = {"Allow control", "Stop control", "Control status"} & set(app.showing())
+    check(not late, f"late control signals bring nothing back: {late}")
+    called(service, calls)
+
+
 def main():
     binary, out = sys.argv[1], Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
     Atspi.init()
     service = Service()
-    for case in (verified, unverified):
+    for case in (verified, unverified, control):
         with (out / f"{case.__name__}.log").open("w") as log:
             app = App(binary, log)
             try:
@@ -212,7 +313,16 @@ def main():
         "tuna-assisted), shows a verified helper's full Matrix ID with the verified mark "
         "and an unverified helper's whole key in groups of four with none, sends no Allow "
         "before View only is pressed, sends Refuse on Refuse, and sends Allow then End on "
-        "View only then End\n")
+        "View only then End\n"
+        "G-ASSIST-CONTROL-HOST-APP pass The built tuna-assist-app, driven through AT-SPI "
+        "against a stand-in org.tunaos.Assist1 (not the real tuna-assisted, and no input "
+        "is sent), shows the control prompt with the helper's Matrix ID when control is "
+        "requested, does not make Allow control sensitive within a second of the request, "
+        "sends no answer without a press, sends AnswerControl(true) on Allow control and "
+        "AnswerControl(false) on Refuse, shows the control line once control is granted, "
+        "sends StopControl on Stop control and keeps the session, clears the prompt or "
+        "line on a refusal, on control ending and on the session ending, and shows neither "
+        "for control signals after the session ended\n")
 
 
 if __name__ == "__main__":

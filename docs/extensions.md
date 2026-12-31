@@ -394,7 +394,7 @@ through a bounded queue.
 
 An extension cannot crash the shell directly, but a shell bug triggered
 by the data it sends could. A restarted shell must not crash again on
-the same data, so (#1900, `crates/shell-gtk/src/extensions/crash_guard.rs`):
+the same data, so (#1900, `crates/shell-common/src/extensions/crash_guard.rs`):
 
 - **Breadcrumb.** While the shell applies an extension's change (a
   contribution, a removal, a notification, a press or menu choice) and
@@ -782,7 +782,7 @@ at `/org/tuna/Extensions/SearchProvider`
 and D-Bus starts it without a window for the first query
 (`share/dbus-1/services/org.tuna.Extensions.service`). Every term must
 match; a title that starts with the terms ranks first
-(`crates/shell-gtk/src/extensions_search.rs`). Choosing a result opens
+(`crates/extensions-app/src/extensions_search.rs`). Choosing a result opens
 the window on that page: a settings page, or the extension's row
 expanded when it has none. `tuna-extensions --extension <id>` (or
 `builtin:<id>`, as `builtin:dock`) does the same from the command line.
@@ -917,7 +917,7 @@ Each page lists only keys the port reads.
 - `cargo fuzz run extension_sequence` (#1904): arbitrary request
   sequences after hello through the broker and the shell's real lifecycle
   registry, which the fuzz crate compiles directly from
-  `crates/shell-gtk/src/extensions/registry.rs`. Every operation checks
+  `crates/shell-common/src/extensions/registry.rs`. Every operation checks
   the contribution quota, menu and text bounds, icon names, the
   capability behind each live contribution, and that only running,
   granted extensions supersede tray items. Settings rescans, revocation,
@@ -939,7 +939,7 @@ Each page lists only keys the port reads.
   sample is disabled. Then a `Tone` sample's panel icon goes from `normal`
   to `warning`, `error` and back, in its pixels and its accessible
   description. `--extensions-only` runs this gate alone.
-- `cargo test -p tuna-shell-gtk --bin tuna-extensions` (the schema-to-widget
+- `cargo test -p tuna-extensions-app --bin tuna-extensions` (the schema-to-widget
   mapping, range parsing, command slot packing, sound output listing, and
   every built-in row naming a key of `org.tuna.shell.gschema.xml`) and
   `--test extension_settings`. On real GTK widgets under xvfb (gtk-shell
@@ -1023,7 +1023,7 @@ The first slice of this architecture, a panel applet contract, is proposed in
   the shell resynchronizes with a full snapshot ([ADR 0003](adr/0003-nested-supervision-and-recovery.md)).
 - The shell renders extension UI from bounded declarative data. Search
   providers are asynchronous, cancellable and rate-limited, as the
-  existing remote search providers are (`crates/shell-gtk/src/providers.rs`).
+  existing remote search providers are (`crates/shell-common/src/providers.rs`).
 
 ### Why in-process extensions are out of scope for public extensions
 

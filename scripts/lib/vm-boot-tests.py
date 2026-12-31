@@ -486,7 +486,10 @@ class ReportOnlyVerdicts(unittest.TestCase):
 
     def setUp(self):
         import vm_shell_gates
-        self.gates = vm_shell_gates.REPORT_ONLY_GATES
+        self.gates = ("V-FAKE-A", "V-FAKE-B")
+        patcher = patch.object(vm_shell_gates, "REPORT_ONLY_GATES", self.gates)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.verdicts = vm_shell_gates.VERDICTS
         self.verdicts.clear()
         self.addCleanup(self.verdicts.clear)
@@ -515,12 +518,12 @@ class ReportOnlyVerdicts(unittest.TestCase):
 
     def test_a_failed_verdict_is_an_error_that_leaves_the_status_alone(self):
         self.verdicts.update({gate: (True, "heard") for gate in self.gates})
-        self.verdicts["V-SETTINGS-BLUETOOTH"] = (False, "50% off\r\n::error::x" + " y" * 2000)
+        self.verdicts["V-FAKE-B"] = (False, "50% off\r\n::error::x" + " y" * 2000)
         status, out, _ = self.finish({"V-PANEL": (True, "drawn")})
         self.assertIsNone(status, "a report-only FAIL never fails the lane")
         annotation, = (line for line in out if line.startswith("::"))
         self.assertTrue(annotation.startswith("::error title=Report-only gates::"))
-        self.assertIn("V-SETTINGS-BLUETOOTH (report-only): FAIL 50%25 off ::error::x y", annotation)
+        self.assertIn("V-FAKE-B (report-only): FAIL 50%25 off ::error::x y", annotation)
         self.assertLess(len(annotation), 4000)
 
     def test_gates_that_never_ran_are_not_reached_on_a_failed_lane_too(self):
@@ -530,6 +533,14 @@ class ReportOnlyVerdicts(unittest.TestCase):
         self.assertEqual([line for line in out if not line.startswith("::")],
                          [f"{gate} (report-only): FAIL not reached" for gate in self.gates])
         self.assertTrue(out[-1].startswith("::error title=Report-only gates::"))
+
+    def test_no_report_only_gate_prints_and_annotates_nothing(self):
+        import vm_shell_gates
+        with patch.object(vm_shell_gates, "REPORT_ONLY_GATES", ()):
+            status, out, _ = self.finish({"V-PANEL": (True, "drawn")})
+        self.assertIsNone(status)
+        self.assertNotIn("", out)
+        self.assertFalse([line for line in out if line.startswith("::") or "report-only" in line.lower()])
 
     def test_verdicts_change_no_status_and_belong_to_the_lifecycle_run_only(self):
         for passed in (True, False):

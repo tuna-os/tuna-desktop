@@ -480,7 +480,11 @@ def _reactivate_after_idle_exit(session):
     GeoClue quits after 60 s without clients (`--timeout`, default 60), so a
     prepared fixture outlives its daemon whenever other work runs for longer.
     Only that clean exit is undone: the owned inputs must be unchanged, and a
-    crash, a signal or a unit that never ran still fails the observation.
+    crash or a signal still fails the observation.
+
+    systemd may unload the inactive unit, and then reports ExecMainCode 0 as
+    for a unit that never ran. Preparation saw this one active, and a failed
+    unit stays loaded, so here that record is the same clean exit.
     """
     _owned_file(session.conf_path, _CONF_BYTES)
     _owned_file(_LOCATION, _LOCATION_BYTES)
@@ -488,9 +492,9 @@ def _reactivate_after_idle_exit(session):
     reply = session.run(["systemctl", "show", "geoclue.service", "--no-pager",
                          "--property=" + ",".join(properties)])
     unit = dict(line.split("=", 1) for line in reply.stdout.splitlines() if "=" in line)
-    # ExecMainCode 1 is CLD_EXITED: the daemon ran and returned status 0.
+    # ExecMainCode 1 is CLD_EXITED; 0 is a unit reloaded without its history.
     if (unit.get("ActiveState") != "inactive" or unit.get("Result") != "success"
-            or unit.get("ExecMainCode") != "1" or unit.get("ExecMainStatus") != "0"):
+            or unit.get("ExecMainCode") not in ("0", "1") or unit.get("ExecMainStatus") != "0"):
         return
     session.run(["systemctl", "start", "geoclue.service"], timeout=15)
     session.receipt["reactivated_after_idle_exit"] = {

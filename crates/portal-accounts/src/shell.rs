@@ -13,7 +13,7 @@ use zbus::fdo::{ConnectionCredentials, DBusProxy};
 use zbus::names::{BusName, UniqueName};
 
 /// The shell's `org.freedesktop.impl.portal.Access`.
-pub const SHELL_ACCESS_NAME: &str = "org.tuna.Shell.Access";
+pub const SHELL_ACCESS_NAME: &str = "org.freedesktop.impl.portal.desktop.tuna";
 const IDENTITY: &str = "org.tuna.Shell.Identity";
 const IDENTITY_PATH: &str = "/org/tuna/Shell/Identity";
 const IDENTITY_IFACE: &str = "org.tuna.Shell.Identity1";
@@ -194,7 +194,8 @@ mod tests {
     ) -> Option<(bool, Vec<Role>)> {
         let bus = Bus::start()?;
         let shell = bus.connect();
-        zbus::block_on(shell.request_name(SHELL_ACCESS_NAME)).unwrap();
+        // The one name of ADR 0034, which the routing names too.
+        zbus::block_on(shell.request_name("org.freedesktop.impl.portal.desktop.tuna")).unwrap();
         let own = shell.unique_name().unwrap().to_string();
         let compositor = bus.connect();
         let names = vec![if declared {

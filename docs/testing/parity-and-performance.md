@@ -232,7 +232,14 @@ release target/duration;
 `a_held_app_grid_swipe_and_release_match_the_gnome_51_capture`
 (`crates/shell-gtk/src/grid_slide.rs`) checks `app_display` visibility, y
 offset and full opacity (`255`) at both holds and on release.
-`scripts/tuna-overview-transitions-reference` distils it and rejects a failed or
+The script also records the search entry and dash at each hold and at the
+settled picker, and the distiller requires them. Run 52968978065 (GNOME 51.2,
+image `b257748b7c0dc6269c33ab2d287d6c606dd2e22e92c6478c0ea25ec60c83eff3`,
+artifact `gnome51-overview-transitions`, not committed) captured them:
+`the_entry_and_dash_stay_put_through_an_app_grid_swipe_as_in_the_gnome_51_capture`
+(`runa/src/tests/transitions.rs`) holds Runa's to them at both holds and on
+release. The GTK shell's are not compared.
+`scripts/tuna-overview-transitions-reference` distils the capture and rejects a failed or
 incomplete capture, a direction that never moved and a preview that is missing,
 comes or goes, or never moves. The
 `gnome-reference-capture` workflow runs both with mode `overview-transitions`
@@ -364,7 +371,8 @@ is in `runa/`. The `runa` workflow (`.github/workflows/runa.yml`)
 runs Runa's format check, clippy and tests, then compares its pixels with the
 GTK shell's and fails when an element is further off than `runa/parity` allows.
 The pairs are in the `runa-parity` artifact for 7 days. No pull request runs it, pushes to
-`main` that touch Runa or the crates it shares do. By hand:
+`main` that touch Runa or the crates it shares do. The merge queue runs the
+unit tests alone ([runa-tests](ci-lanes.md#runas-unit-tests-in-the-merge-group)). By hand:
 
 ```sh
 gh workflow run runa.yml --ref main
@@ -458,7 +466,9 @@ lock-pipeline and lock-off):
   region and the stripes behind its glyph-free columns are blurred (mean
   neighbour step under 16, against 255 in the wallpaper) and tinted.
 - G-SHELL-BLUR-DASH: in the overview the bar commits nothing (GNOME's
-  see-through bar) and the dash commits its rounded background box.
+  see-through bar). The dash commits nothing while Blur my Shell's component
+  style tints it over the blurred backdrop, and its rounded background box
+  with `override-overview-component-style false`.
 - G-SHELL-BLUR-NEAR: a maximized window turns the bar opaque (no region),
   and the blur returns once the window is gone (`WindowNearPanel`).
 - G-SHELL-BLUR-LIVE: disabled live, the region goes and the bar is opaque.

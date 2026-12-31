@@ -350,3 +350,62 @@ fn a_search_says_which_result_is_chosen() {
     assert_eq!((next.len(), first.len()), (1, 1));
     assert_ne!(next, first);
 }
+
+#[test]
+fn a_screen_reader_that_does_not_start_is_told_of_once_until_it_runs_or_is_off() {
+    use std::sync::Mutex;
+    use tuna_shell_control::ScreenReaderState::*;
+    use tuna_shell_host::notifications::NotificationCenter;
+
+    let center = Arc::new(Mutex::new(NotificationCenter::new()));
+    let ui = crate::notify::NotifyUi::new(center.clone(), || {});
+    let mut notice = a11y::ReaderNotice::default();
+    let mut told = |state| {
+        notice.follow(state, &ui);
+        let center = center.lock().unwrap();
+        let ids = center.history().iter().map(|n| n.id);
+        ids.collect::<Vec<_>>()
+    };
+    assert!(told(Disabled).is_empty());
+    assert!(told(Starting).is_empty());
+    let first = told(Unavailable);
+    assert_eq!(first.len(), 1);
+    // The compositor's next tries.
+    assert_eq!(told(Starting), first);
+    assert_eq!(told(Unavailable), first);
+    assert!(told(Active).is_empty());
+    assert_eq!(told(Conflict).len(), 1);
+    assert!(told(Disabled).is_empty());
+    let again = told(Unavailable);
+    assert_eq!(again.len(), 1);
+    // One that the user closed doesn't come back with the next try.
+    center.lock().unwrap().remove(again[0]);
+    let mut told = |state| {
+        notice.follow(state, &ui);
+        center.lock().unwrap().history().len()
+    };
+    assert_eq!(told(Starting), 0);
+    assert_eq!(told(Unavailable), 0);
+    assert_eq!(told(Disabled), 0);
+    assert_eq!(told(Unavailable), 1);
+}
+
+/// With animations off a menu is whole at once, with all that is in it.
+#[test]
+fn a_menu_comes_at_once_with_animations_off() {
+    shell::set_look(shell::Look {
+        still: true,
+        ..Default::default()
+    });
+    let mut menu = crate::tests::menu(panel::date_menu, session());
+    menu.runtime.state.shown = false;
+    menu.runtime.update(|_, _| ());
+    menu.settle();
+    menu.runtime.update(|m, _| m.shown = true);
+    menu.runtime.frame(0.0);
+    menu.runtime.frame(0.04);
+    let faint = menu.runtime.elements().into_iter();
+    let faint: Vec<f32> = faint.map(|e| e.opacity).filter(|&o| o < 1.0).collect();
+    shell::set_look(Default::default());
+    assert_eq!(faint, [0.0; 0]);
+}

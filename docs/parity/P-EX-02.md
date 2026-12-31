@@ -32,6 +32,10 @@
 - cargo:enabling_blur_my_shell_in_gnome_shell_counts
 - cargo:enabled_blurs_each_part_its_key_names
 - cargo:a_window_near_the_bar_or_the_overview_makes_the_bar_opaque
+- cargo:a_transparent_bar_stays_blurred_next_to_windows
+- cargo:a_transparent_part_blurs_the_live_scene
+- runa:a_transparent_part_has_no_tint_over_its_blur
+- runa:a_transparent_part_with_no_blur_is_bare
 - cargo:high_contrast_or_no_support_keeps_the_shell_opaque
 - proof:G-BLUR-PIPELINE
 - proof:G-BLUR-OVERVIEW
@@ -83,19 +87,19 @@
 - cargo:set_lock_blur_reaches_the_outcome_locked_or_not
 - cargo:the_lock_blur_is_bounded_and_never_brighter_than_gnomes
 - cargo:the_locks_configured_blur_has_a_cache_key_of_its_own
-- cargo:a_pipelines_blur_is_its_first_blur_effect
+- runa:a_pipelines_blur_is_its_first_blur_effect
 - cargo:a_pipeline_change_asks_for_a_sync_with_the_new_part_styles
 - cargo:an_applications_pipeline_change_asks_for_a_sync_with_its_new_style
-- cargo:the_applications_part_uses_its_own_pipeline_or_the_default_one
-- cargo:the_owners_settings_resolve_to_the_default_pipeline_in_the_dark_style
-- cargo:switches_and_styles_keep_blur_my_shells_keys_and_defaults
-- cargo:candidate_and_keyboard_popup_switches_match_the_extension
+- runa:the_applications_part_uses_its_own_pipeline_or_the_default_one
+- runa:the_owners_settings_resolve_to_the_default_pipeline_in_the_dark_style
+- runa:switches_and_styles_keep_blur_my_shells_keys_and_defaults
+- runa:candidate_and_keyboard_popup_switches_match_the_extension
 - cargo:candidate_and_keyboard_rules_follow_switches_and_keep_wcag_contrast
-- cargo:the_dialog_backdrop_switch_matches_the_extension
+- runa:the_dialog_backdrop_switch_matches_the_extension
 - cargo:the_dialog_backdrop_follows_its_own_switch_and_adds_no_colour
-- cargo:the_screenshot_keys_match_the_extension
+- runa:the_screenshot_keys_match_the_extension
 - cargo:the_screenshot_panel_follows_its_switch_and_corner_radius
-- cargo:the_resize_popup_switch_matches_the_extension
+- runa:the_resize_popup_switch_matches_the_extension
 - cargo:the_resize_popup_follows_its_switch_and_keeps_wcag_contrast
 - cargo:the_popup_is_gnomes_plain_osd_panel
 - cargo:a_terminals_size_counts_in_its_increments_over_its_base
@@ -104,7 +108,7 @@
 - cargo:resize_popup_follows_window_sandboxes_and_bounds_the_window
 - cargo:hub_carries_the_resize_popup_and_replays_it
 - cargo:turning_blur_off_live_replaces_the_popups_rules
-- cargo:the_style_is_dark_unless_the_user_prefers_light
+- runa:the_style_is_dark_unless_the_user_prefers_light
 - cargo:tints_keep_their_contrast_at_any_brightness
 - cargo:each_parts_tint_thins_by_its_own_pipelines_brightness
 - cargo:the_rules_blur_the_popups_blur_my_shell_blurs
@@ -121,10 +125,10 @@
 - cargo:every_blend_mode_matches_the_reference_on_the_gpu
 - cargo:set_blur_effects_follows_clipboard_consent_roundtrips_and_is_bounded
 - cargo:the_neutral_wire_effects_are_the_default_and_a_colour_reaches_the_params
-- cargo:a_refraction_effect_has_the_extensions_defaults_and_bounds
-- cargo:a_refractions_blur_adds_to_the_pipelines_and_the_first_one_is_drawn
-- cargo:a_wave_effect_changes_nothing_else_in_its_pipeline
-- cargo:a_malformed_colour_draws_none_instead_of_panicking
+- runa:a_refraction_effect_has_the_extensions_defaults_and_bounds
+- runa:a_refractions_blur_adds_to_the_pipelines_and_the_first_one_is_drawn
+- runa:a_wave_effect_changes_nothing_else_in_its_pipeline
+- runa:a_malformed_colour_draws_none_instead_of_panicking
 - cargo:the_glass_is_the_regions_extents_with_the_corners_its_rows_round
 - cargo:the_lens_bends_inward_most_at_the_edge_and_nothing_past_its_band
 - cargo:refraction_bends_the_edge_band_and_nothing_else
@@ -132,20 +136,20 @@
 - cargo:falloff_shapes_how_the_bend_fades_across_the_lens
 - cargo:a_zoom_needs_no_lens_and_the_sampling_alone_draws_nothing
 - cargo:a_parts_refraction_takes_its_own_sampling_and_a_zoom_blurs_live
-- cargo:a_refractions_sampling_has_the_extensions_defaults_and_bounds
+- runa:a_refractions_sampling_has_the_extensions_defaults_and_bounds
 - cargo:refraction_sampling_roundtrips_and_is_bounded
 - cargo:a_compositor_without_refraction_sampling_is_sent_nothing
 - cargo:the_refraction_sampling_of_a_shell_reaches_the_compositor_as_sent
 - cargo:refraction_lighting_roundtrips_and_is_bounded
 - cargo:a_compositor_without_refraction_lighting_is_sent_nothing
 - cargo:the_refraction_lighting_of_a_shell_reaches_the_compositor_as_sent
-- cargo:a_refractions_lighting_takes_the_extensions_defaults_and_bounds
+- runa:a_refractions_lighting_takes_the_extensions_defaults_and_bounds
 - cargo:a_parts_glass_takes_its_own_lighting_and_blurs_live
 - cargo:the_lighting_stays_in_a_band_along_the_edge
 - cargo:lighting_needs_no_lens_and_unlit_glass_is_neutral
 - cargo:refraction_lighting_lights_the_rim_and_leaves_the_centre
 - cargo:a_radius_of_zero_copies_what_is_behind_unblurred
-- cargo:a_refractions_shape_has_the_extensions_defaults_and_bounds
+- runa:a_refractions_shape_has_the_extensions_defaults_and_bounds
 - cargo:refraction_shape_roundtrips_and_is_bounded
 - cargo:a_compositor_without_refraction_shape_is_sent_nothing
 - cargo:the_refraction_shape_of_a_shell_reaches_the_compositor_as_sent
@@ -153,6 +157,9 @@
 - cargo:rim_width_and_reach_widen_the_lens_and_style_gathers_it_at_the_edge
 - cargo:the_shape_alone_draws_nothing
 - cargo:refraction_shape_changes_the_lens_and_the_neutral_shape_does_not
+- proof:S-RUNA-DEFAULTS
+- proof:S-RUNA-LOOKS
+- proof:S-RUNA-WALLPAPER
 
 **Evidence:**
 
@@ -162,7 +169,7 @@ the mapping from Blur my Shell's keys is in `docs/dock-and-blur.md`.
 Per-app blur behind translucent windows (Blueshell, Ghostty) follows the extension's `applications` keys at its dconf path (`SetBlurWindows`, control 0.71).
 Its `applications` `blur-on-overview` key (off by default, as in the extension) keeps that blur in the windows' overview previews, live, with the applications pipeline (the `overview_window_blur` control feature; G-BLUR-APPS-OVERVIEW checks the preview's pixels). Alt+Tab thumbnails do not show the whole-window blur.
 Sigma and brightness follow its root keys (`SetBlurStyle`, control 0.72).
-Blur my Shell's per-part switches (panel, dash-to-dock, popup and its blur-* switches, appfolder, overview, lockscreen) and its pipelines (each part's blur radius and brightness, light or dark by color-scheme) are read at its dconf paths (`crates/shell-gtk/src/blur_my_shell.rs`);
+Blur my Shell's per-part switches (panel, dash-to-dock, popup and its blur-* switches, appfolder, overview, lockscreen) and its pipelines (each part's blur radius and brightness, light or dark by color-scheme) are read at its dconf paths (`crates/shell-common/src/blur_my_shell.rs`);
 the overview's backdrop is the wallpaper blurred (`SetOverviewBlur`, control 0.81), and with pipelines set the lock background takes the lockscreen pipeline's radius and brightness, never brighter than GNOME's 0.65 (`SetLockBlur`, control 0.90; G-SHELL-BLUR-LOCK), with that pipeline's colour, noise and luminosity capped at the same brightness (the `lock_effects` control feature; G-SHELL-BLUR-LOCK-EFFECTS);
 each part's tint thins with its own pipeline's brightness at constant contrast.
 The compositor's blur composite supports colour blend modes (`cargo:blend_modes_match_color_glsl_reference_values`, `cargo:a_colour_tint_draws_through_the_composite`, `cargo:every_blend_mode_matches_the_reference_on_the_gpu`), and the shell sends the bar's pipeline's colour, noise and luminosity effects as the fallback for a part never sent (`SetBlurEffects`, control 0.83; `cargo:set_blur_effects_follows_clipboard_consent_roundtrips_and_is_bounded`, `cargo:the_neutral_wire_effects_are_the_default_and_a_colour_reaches_the_params`).
@@ -180,4 +187,5 @@ The refraction's `refraction_style`, `rim_width`, `reach` and `texture_repeat` a
 The Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys.
 The window switcher's list is blurred with `blur-switchers`, like the other switcher lists; the app icons' surface over its window images stays unpainted (`cargo:the_switcher_rule_blurs_the_window_list_but_not_its_icons`; G-SHELL-BLUR-SWITCHER). Blur my Shell has no separate switcher vignette to draw.
 
-Runa Tuna sends the same settings through the same file, with the refraction, the lock screen's effects and the overview's windows, and has the overview's component styles; `runa/defaults` checks the lock screen's effects and the overview's windows in a session and `runa/looks` a light dash. Nothing in a session checks the refraction there. `runa/wallpaper` checks the blur of the bar and of the dash in the overview, and that the popup with the size of a window that is resized shows and is blurred.
+Runa Tuna sends the same settings through the same file, with the refraction, the lock screen's effects and the overview's windows, and has the overview's component styles; `runa/defaults` checks the lock screen's effects and the overview's windows in a session and `runa/looks` a light dash. Nothing in a session checks the refraction there. `runa/wallpaper` checks the blur of the bar, of the dash in the overview and of the window switcher with its own switch on and off, and that the popup with the size of a window that is resized shows and is blurred.
+In a headless Runa session: the bar, the overview's dash and Alt+Tab are blurred, and no blur stays behind (S-RUNA-WALLPAPER, `runa/wallpaper`). There too, a maximized window makes the bar opaque; `org.tuna.shell.panel transparent` keeps it blurred, live, and `org.tuna.shell.dock transparent` makes the dock's blur live. With the shell blur off, each key leaves its part with no background and no blur.

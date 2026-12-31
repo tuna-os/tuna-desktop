@@ -31,6 +31,7 @@
 - cargo:native_pressure_barrier_uses_live_logical_scale_geometry
 - cargo:hot_corner_follows_gnomes_setting
 - cargo:hot_corner_opens_only_when_closed
+- proof:V-RUNA-OVERVIEW
 
 **Evidence:**
 
@@ -42,3 +43,4 @@ GNOME's 250 ms ease-out transition: the card grows out of the desktop and window
 genuine fullscreen blocks the hot corner (G-HOT-CORNER-FULLSCREEN);
 on the Marlin image built in CI run 38878636595, real relative-mouse pressure opens and rearms the corner and pointer locks/confinements suppress it (V-HOT-CORNER-PRESSURE, V-HOT-CORNER-CONSTRAINTS; also passed on the published image, nightly 38844351544);
 on vkms at 125% an emulated relative mouse checks GNOME 51's 100 px / 1000 ms threshold, the sliding filter, rearm-to-close and the fullscreen guard, and a Hebrew session moves the barrier to the top-right (D-HOT-CORNER, D-HOT-CORNER-RTL)
+On the installed Marlin image: Super opens the overview with Runa's search entry (V-RUNA-OVERVIEW, `runa/vm/drive`).

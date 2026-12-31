@@ -238,7 +238,7 @@ class Probe(unittest.TestCase):
     def test_every_direct_caller_uses_the_interface_the_shell_exports(self):
         """The interface is org.Gtk, the bus name org.gtk; the old spelling
         gets "No such interface" from the shell."""
-        shell = (ROOT / "crates/shell-gtk/src/mount_handler.rs").read_text()
+        shell = (ROOT / "crates/shell-common/src/mount_handler.rs").read_text()
         self.assertIn('<interface name="org.Gtk.MountOperationHandler">', shell)
         stress = (ROOT / "scripts/tuna-stress").read_text()
         called = re.findall(r'"([\w.]+)",\s*"(?:AskPassword|AskQuestion|ShowProcesses|Close)"', stress)

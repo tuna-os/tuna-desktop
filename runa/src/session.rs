@@ -1,6 +1,7 @@
 //! What the surfaces draw: a plain copy of the session's state, and the
 //! commands and answers they send back. No GLib or socket in here.
 
+use crate::font::Rendering;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,9 +9,11 @@ use std::time::Duration;
 use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
+use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 use tuna_shell_control::{AuthService, DwellClick, PreviewInfo, ResizePopup, Secret, WindowAction};
 use tuna_shell_host::fuzzy;
 
+use crate::access::Control;
 use crate::audio_selection_service::Device;
 use crate::capture::Shot;
 use crate::consent::Choice;
@@ -360,6 +363,10 @@ pub struct Session {
     pub launcher: View,
     pub previews: Vec<PreviewInfo>,
     pub hovered: Option<u64>,
+    /// The preview that is off its slot, held or gliding home, as it is drawn.
+    pub glide: Option<PreviewGlide>,
+    /// The previews that aren't opaque, as `(window, of 255)`.
+    pub faded: Vec<(u64, u8)>,
     pub swipe: Swipe,
     /// A window is dragged in the overview.
     pub dragging: bool,
@@ -447,7 +454,7 @@ pub struct Session {
     pub strip_choices: BTreeMap<&'static str, String>,
     /// The tours of the desktop and its layouts: the card, and the windows to practise on.
     pub layout_tour: Option<crate::layout_guide::Card>,
-    pub practice: Vec<(u64, String)>,
+    pub practice: Vec<crate::practice::Sheet>,
     /// The list of shortcuts offers them.
     pub tours: bool,
     /// The screenshot tool.
@@ -494,8 +501,12 @@ pub struct Session {
     pub text_scaling: f32,
     /// Which parts are over a blur, and their colours then.
     pub glass: adw::shell::Glass,
+    /// Which parts have no background at all: transparent ones with no blur over them.
+    pub bare: crate::blur_state::Transparent,
     /// The fonts to look for, best first.
     pub fonts: String,
+    /// How text is rasterised, from the font settings.
+    pub text_rendering: Rendering,
     /// Another number once symbolic icons are to be drawn again, for there is another theme.
     pub icons: u64,
     /// The switches of the accessibility menu, and whether the top bar has its button.
@@ -531,15 +542,26 @@ impl Session {
         if self.locked || old.locked {
             return Redraw::All;
         }
-        let moved =
-            self.previews != old.previews || self.hovered != old.hovered || self.swipe != old.swipe;
+        let moved = self.previews != old.previews
+            || self.hovered != old.hovered
+            || self.glide != old.glide
+            || self.faded != old.faded
+            || self.swipe != old.swipe;
         let mine = (
             std::mem::replace(&mut self.previews, old.previews.clone()),
             std::mem::replace(&mut self.hovered, old.hovered),
+            std::mem::replace(&mut self.glide, old.glide),
+            std::mem::replace(&mut self.faded, old.faded.clone()),
             std::mem::replace(&mut self.swipe, old.swipe),
         );
         let same = *self == *old;
-        (self.previews, self.hovered, self.swipe) = mine;
+        (
+            self.previews,
+            self.hovered,
+            self.glide,
+            self.faded,
+            self.swipe,
+        ) = mine;
         match (same, moved) {
             (false, _) => Redraw::All,
             (true, true) => Redraw::Previews,
@@ -707,6 +729,13 @@ pub struct Asker {
     pub app: Option<String>,
     /// The id it goes by, which it can't choose as freely as its name.
     pub id: String,
+    /// The question's number.
+    pub number: u64,
+    /// Its own labels of the two buttons, in their order.
+    pub labels: [Option<String>; 2],
+    pub choices: Vec<Control>,
+    /// The themed icon the portal names for the question.
+    pub icon: Option<String>,
 }
 
 /// What a question about a folder of the cloud drives has besides its text.
@@ -729,6 +758,9 @@ pub struct Prompt {
     pub body: String,
     /// Whose password it is, and whether that is the administrator.
     pub user: Option<(String, bool)>,
+    /// The login name of `user`, whose picture is to show, and the picture once there is one.
+    pub login: String,
+    pub picture: Icon,
     /// Check boxes above the fields, none of them checked at first.
     pub options: Vec<String>,
     /// With the last option checked there is nothing to type here: what to do instead, and the
@@ -904,6 +936,8 @@ pub enum Cmd {
     MoreTime,
     /// Answers a question for permission.
     Permit(u64, Choice),
+    /// Changes a choice of a portal's question: the question's number, the choice's, and the value.
+    PermitPick(u64, usize, String),
     /// The lock screen was refused or taken away while the session is still locked.
     LockAgain,
     /// Monitors came or went, and took the surfaces on them along.

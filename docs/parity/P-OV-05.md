@@ -10,23 +10,23 @@
 
 - proof:G-OV-APPGRID
 - proof:G-APP-FOLDERS
-- cargo:folders_take_apps_by_id_and_category_minus_exclusions
+- runa:folders_take_apps_by_id_and_category_minus_exclusions
 - proof:G-APP-GRID-PAGES
-- cargo:grid_modes_follow_the_area_like_gnome
+- runa:grid_modes_follow_the_area_like_gnome
 - cargo:app_grid_strip_stays_above_the_shells_icon_grid
 - cargo:the_app_grid_starts_below_the_workspace_strip
 - cargo:app_grid::tests::the_grid_starts_below_the_strip_at_every_height
 - proof:G-FOLDER-DND
-- cargo:folder_lists_change_like_gnome
+- runa:folder_lists_change_like_gnome
 - proof:G-GRID-REORDER
-- cargo:grid_reorders_and_saves_like_gnome
+- runa:grid_reorders_and_saves_like_gnome
 - proof:G-GRID-DRAG-PAGE
 - proof:G-GRID-HOVER
 - proof:G-GRID-PAGE-PEEK
 - proof:G-GRID-SHORT-PAGES
 - proof:G-GRID-FOLDER-WIDTH
-- cargo:moving_between_pages_preserves_the_short_source_page_on_rebuild
-- cargo:page_moves_spill_only_into_following_pages_and_deduplicate_saved_ids
+- runa:moving_between_pages_preserves_the_short_source_page_on_rebuild
+- runa:page_moves_spill_only_into_following_pages_and_deduplicate_saved_ids
 - proof:G-FOLDER-ZOOM
 - proof:G-GRID-PAGE-ANIM
 - proof:G-LAUNCH-ZOOM
@@ -45,8 +45,11 @@
 - cargo:app_menu::tests::pinning_needs_a_desktop_file_and_a_writable_key
 - cargo:app_menu::tests::a_window_backed_app_has_its_windows_and_quit_only
 - cargo:app_menu::tests::separators_never_lead_trail_or_double
-- cargo:switcheroo::tests::the_discrete_card_that_is_not_the_default_wins
-- cargo:switcheroo::tests::a_default_discrete_card_beats_a_non_default_integrated_one
+- runa:shared::switcheroo::tests::the_discrete_card_that_is_not_the_default_wins
+- runa:shared::switcheroo::tests::a_default_discrete_card_beats_a_non_default_integrated_one
+- proof:V-RUNA-APP-GRID
+- proof:S-RUNA-TOUCH
+- proof:S-RUNA-PARENT
 
 **Evidence:**
 
@@ -62,3 +65,6 @@ all instant with animations off, fades only under Reduced Motion (where the grid
 The app-icon menu (appMenu.js, opened as appDisplay.js `AppIcon.popupMenu` does, on grid, dash and search-result icons: `app_menu.rs`) lists in GNOME's order and under GNOME's conditions the app's open windows under "Open Windows", New Window (unless its desktop file has a `new-window` action), the desktop actions, the launch on the discrete (or integrated) GPU for a stopped app only while switcheroo-control reports two (`switcheroo.rs`), Pin to Dash / Unpin, App Details (only with GNOME Software installed) and Quit for a running app;
 every row works (G-APP-MENU) and Escape closes the menu alone;
 on the installed Marlin image V-APP-GRID opens the grid from Show Apps, pages thirty fixture apps, turns a page and launches an app from its tile (`scripts/lib/vm_shell_gates.py`)
+On the installed Marlin image: Super+A opens Runa's app grid with the installed apps (V-RUNA-APP-GRID, `runa/vm/drive`).
+In a headless Runa session: a finger turns the pages of the grid and of a folder, moves an app and opens its menu (S-RUNA-TOUCH, `runa/touch`).
+In a headless Runa session: a blocked app is in neither the grid, the search nor the dash (S-RUNA-PARENT, `runa/parent`).

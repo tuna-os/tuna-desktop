@@ -1,0 +1,72 @@
+diff --git a/crates/rune-adwaita/src/shell.rs b/crates/rune-adwaita/src/shell.rs
+index 7b4a228..4ea6a0d 100644
+--- a/crates/rune-adwaita/src/shell.rs
++++ b/crates/rune-adwaita/src/shell.rs
+@@ -319,10 +319,14 @@ fn panel_fade() -> Spring {
+     }
+ }
+ 
+-/// A colour under a part of the top bar that comes and goes in GNOME's 250 ms. It is a fade and
++/// St's ease-in-out-quad, which every CSS transition of GNOME Shell takes
++/// (`st-theme-node-transition.c`). The bezier is within 0.9 byte levels of it.
++const EASE_IN_OUT_QUAD: rune::Easing = rune::Easing::cubic(0.478, 0.034, 0.522, 0.966);
++
++/// A colour under a part of the top bar that comes and goes in `seconds`. It is a fade and
+ /// no change of the part's own colour, as that would be a spring: those are drawn for another
+ /// 150 ms, in which nothing changes.
+-fn panel_shade(key: &str, color: Color, radius: f32, shown: bool) -> El {
++fn panel_shade(key: &str, color: Color, radius: f32, shown: bool, seconds: f32) -> El {
+     el().key(key.to_owned())
+         .absolute(0.0, 0.0)
+         .w_full()
+@@ -330,10 +334,14 @@ fn panel_shade(key: &str, color: Color, radius: f32, shown: bool) -> El {
+         .radius(radius)
+         .fill(color)
+         .opacity(if shown { 1.0 } else { 0.0 })
+-        .opacity_motion(tween(0.25, EASE_OUT_QUAD))
++        .opacity_motion(tween(seconds, EASE_IN_OUT_QUAD))
+         .a11y_hidden()
+ }
+ 
++/// GNOME's time for the black of the top bar, and for one of its buttons' pill.
++const PANEL_FADE: f32 = 0.25;
++const PILL_FADE: f32 = 0.15;
++
+ /// The top bar: three equal parts keep the middle one in the middle. Give it no more than that,
+ /// after [`panel_black`].
+ pub fn panel() -> El {
+@@ -350,8 +358,8 @@ pub fn panel_black(shown: bool) -> El {
+     let Glass {
+         panel, panel_tint, ..
+     } = glass();
+-    let black = panel_shade("black", Color::BLACK, 0.0, shown && !panel);
+-    let over = panel_shade("glass", panel_tint, 0.0, shown && panel);
++    let black = panel_shade("black", Color::BLACK, 0.0, shown && !panel, PANEL_FADE);
++    let over = panel_shade("glass", panel_tint, 0.0, shown && panel, PANEL_FADE);
+     let over = behind(over, (shown && panel).then_some(panel_tint));
+     el().absolute(0.0, 0.0)
+         .w_full()
+@@ -363,7 +371,7 @@ pub fn panel_black(shown: bool) -> El {
+ 
+ /// The near black of the [`panel`] over the shade of an open folder, after [`panel_black`].
+ pub fn panel_dim(shown: bool) -> El {
+-    panel_shade("dim", Color::srgb(0x070708), 0.0, shown)
++    panel_shade("dim", Color::srgb(0x070708), 0.0, shown, PANEL_FADE)
+ }
+ 
+ /// A side of the [`panel`]; end the second one with `justify_end`.
+@@ -394,7 +402,13 @@ pub fn panel_button(key: &str, label: &str, padding: f32, open: bool) -> El {
+         .radius(height / 2.0)
+         .hover_fill(tint(hover))
+         .motion(panel_fade())
+-        .child(panel_shade("open", tint(down), height / 2.0, open))
++        .child(panel_shade(
++            "open",
++            tint(down),
++            height / 2.0,
++            open,
++            PILL_FADE,
++        ))
+ }
+ 
+ /// Text in a [`panel_button`].

@@ -19,9 +19,11 @@
 - cargo:apply_works_in_linear_light_and_keeps_premultiplied_alpha
 - cargo:color_filters_draw_the_cpu_matrices_on_the_gpu
 - cargo:color_filter_reads_tuna_keys_and_defaults_off
+- proof:S-RUNA-EFFECTS
 
 **Evidence:**
 
 `org.tuna.shell.color-filter` (`enabled`, `filter`) reaches the compositor in `InputSettings.color_filter` (control 0.74);
 one linear-light matrix per filter (Machado et al. 2009 simulation, Fidaner et al. 2005 daltonization) in the tint and colour programs after the source's colour transform and dim, before wellbeing and Night Light (`crates/compositor/src/color_filter.rs`, [color-filters.md](../color-filters.md));
 captures carry it as GNOME's stage colour effects reach its screenshots
+In a headless Runa session: a filter changes the colours only while it is on (S-RUNA-EFFECTS, `runa/effects`).

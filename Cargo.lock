@@ -7593,6 +7593,17 @@ name = "tuna-agent"
 version = "0.1.0"
 
 [[package]]
+name = "tuna-agent-screen"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix 1.1.7",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+]
+
+[[package]]
 name = "tuna-assist"
 version = "0.1.0"
 dependencies = [
@@ -7619,6 +7630,7 @@ dependencies = [
  "gstreamer-app",
  "gtk4",
  "libadwaita",
+ "rustix 1.1.7",
  "serde",
  "zbus",
  "zeroize",
@@ -7628,6 +7640,7 @@ dependencies = [
 name = "tuna-assisted"
 version = "0.1.0"
 dependencies = [
+ "calloop 0.14.5",
  "gstreamer",
  "gstreamer-app",
  "iroh",
@@ -7635,6 +7648,8 @@ dependencies = [
  "n0-future",
  "netdev",
  "p2panda-core",
+ "reis",
+ "rustix 1.1.7",
  "serde",
  "sha2 0.11.3",
  "swarm-discovery",
@@ -7793,6 +7808,22 @@ dependencies = [
  "glib",
  "serde",
  "serde_json",
+ "tempfile",
+ "tuna-extension",
+]
+
+[[package]]
+name = "tuna-extensions-app"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "roxmltree",
+ "rustix 1.1.7",
+ "serde_json",
+ "signal-hook",
  "tempfile",
  "tuna-extension",
 ]
@@ -7982,7 +8013,6 @@ dependencies = [
  "roxmltree",
  "rustix 1.1.7",
  "serde_json",
- "signal-hook",
  "svgtypes",
  "tempfile",
  "tuna-agent",
@@ -8012,6 +8042,8 @@ dependencies = [
 name = "tuna-shell-host"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "async-io",
  "freedesktop-desktop-entry",
  "futures-lite",
  "gio",
@@ -8031,6 +8063,30 @@ dependencies = [
  "wayland-scanner",
  "xkbcommon 0.9.0",
  "zbus",
+]
+
+[[package]]
+name = "tuna-transfer-app"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "serde_json",
+ "tempfile",
+ "tuna-transfer-list",
+]
+
+[[package]]
+name = "tuna-transfer-list"
+version = "0.1.0"
+dependencies = [
+ "idna",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

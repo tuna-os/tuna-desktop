@@ -34,6 +34,8 @@
 - cargo:bus_callers_inhibit_and_their_departure_releases_the_idle_lock
 - cargo:inhibit_validates_like_gnome_session_and_unions_flags
 - cargo:gsd_power_key_shutdown_opens_the_shells_dialog_and_follows_its_answer
+- proof:S-RUNA-CONTROLS
+- proof:S-RUNA-POLICY
 
 **Evidence:**
 
@@ -50,3 +52,4 @@ The session also starts gsd 51's media-keys plugin, which holds logind's power, 
 V-POWER-BUTTON checks the inhibitor and drives the ACPI power button from QMP in the Marlin VM with the hostnamed chassis set to a desktop for the fixture (gsd 51 powers off a `vm` chassis for every value but `nothing`).
 Open (hardware, tracked elsewhere): the installed-image gates for automatic suspend after `sleep-inactive-*-timeout` (gsd-power never suspends a VM), battery/AC, lid and ambient-sensor policies ([#1072](https://github.com/tuna-os/tuna-desktop/issues/1072));
 physical panel dimming, the CRTC disable, physical power, suspend and hibernate keys and those policies on real hardware ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049))
+In a headless Runa session: the brightness slider and the power mode change in stand-ins for their services (S-RUNA-CONTROLS, `runa/controls`), and the session locks by itself after `idle-delay` (S-RUNA-POLICY, `runa/policy`).

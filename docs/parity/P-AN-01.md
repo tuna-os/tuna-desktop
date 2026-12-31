@@ -17,6 +17,7 @@
 - proof:V-MOTION-POLICY
 - cargo:transient::tests::the_motion_policy_gates_fades_and_motion
 - cargo:transient::tests::reduced_motion_keeps_only_the_fade
+- proof:S-RUNA-MOTION
 
 **Evidence:**
 
@@ -29,3 +30,4 @@ A session at `GNOME_SHELL_SLOWDOWN_FACTOR=2` shows the same GNOME values at twic
 that expectation applies GNOME's `adjustAnimationTime` to the normal-speed capture, not a capture of a slowed GNOME session.
 V-MOTION-POLICY (marlin-vm lifecycle) checks on the installed Marlin image that full, reduced and off apply live to a GTK window's minimize, read from compositor state, not pixels: full fades and moves it for the scaled duration, reduced fades it in place and restores it at once, off draws no frame, and full then animates again.
 This row covers the motion policy itself (off is instant, reduced keeps fades, slow-down scales durations, changes apply live), paired with GNOME 51 for the window families ([#493](https://github.com/tuna-os/tuna-desktop/issues/493), epic [#492](https://github.com/tuna-os/tuna-desktop/issues/492))
+In a headless Runa session: at eight times the usual duration the date menu and the overview come and go with no picture in between while animations are off, and the date menu moves again once they are on (S-RUNA-MOTION, `runa/motion`). Reduced motion is not tried there.

@@ -23,8 +23,11 @@
 //! `org.gnome.shell.extensions.BudsLink-Companion`, read in place
 //! (`enable-battery-indicator-text`, `default-selected-path`).
 //!
-//! BlueZ and the app are polled every 5 s on a worker thread, so the
-//! event loop always answers the shell's heartbeat.
+//! BlueZ and the app are read on a worker thread, so the event loop
+//! always answers the shell's heartbeat. The worker sleeps until BlueZ, the
+//! app (`DeviceAdded`, `DeviceRemoved`, a device's `PropertiesChanged`,
+//! its bus name) or a setting says that something changed: a poll would
+//! wake an idle machine for earbuds it may never have.
 
 use std::collections::HashMap;
 use std::io;
@@ -47,7 +50,10 @@ const DEVICE_IFACE: &str = "io.github.maniacx.BudsLink.Device";
 const SERVICE_VERSION: &str = "0.0.1";
 const HOLD_ID: &str = "BudsLink-Companion@maniacx.github.com-GnomeExtensions";
 const HEARTBEAT: Duration = Duration::from_secs(120);
-const POLL: Duration = Duration::from_secs(5);
+/// How long signals that come together are gathered.
+const SETTLE: Duration = Duration::from_millis(100);
+/// A rare re-check, for what no signal reports.
+const RECHECK: Duration = Duration::from_secs(300);
 const CALL_TIMEOUT_MS: i32 = 2000;
 const DEFAULT_ICON: &str = "audio-headphones-symbolic";
 
@@ -526,7 +532,94 @@ impl Bus {
 
 enum Work {
     Event(Event),
+    /// Something the menu shows may have changed.
+    Changed,
     Quit,
+}
+
+/// Whether a signal of BlueZ can change [`should_hold`]. A scan changes a
+/// device's signal strength many times a second.
+fn bluez_news(member: &str, params: &glib::Variant) -> bool {
+    if member != "PropertiesChanged" {
+        return true;
+    }
+    if !params.is_type(glib::VariantTy::new("(sa{sv}as)").expect("a signature")) {
+        return false;
+    }
+    let keys = |k: &str| k == "Connected" || k == "UUIDs";
+    params.child_value(0).str() == Some("org.bluez.Device1")
+        && (params
+            .child_value(1)
+            .iter()
+            .any(|entry| entry.child_value(0).str().is_some_and(keys))
+            || params
+                .child_value(2)
+                .iter()
+                .any(|name| name.str().is_some_and(keys)))
+}
+
+/// Tell the worker of every change, on a thread of its own: it blocks in
+/// its calls, and signals arrive in a main loop.
+fn watch(tx: mpsc::Sender<Work>) {
+    std::thread::spawn(move || {
+        let context = glib::MainContext::new();
+        let done = context.with_thread_default(|| {
+            let mut signals = Vec::new();
+            let mut connections = Vec::new();
+            let buses = [
+                (gio::BusType::System, "org.bluez"),
+                (gio::BusType::Session, BUS_NAME),
+            ];
+            for (kind, name) in buses {
+                let Ok(bus) = gio::bus_get_sync(kind, gio::Cancellable::NONE) else {
+                    continue;
+                };
+                let changed = tx.clone();
+                signals.push(bus.subscribe_to_signal(
+                    Some(name),
+                    None,
+                    None,
+                    None,
+                    None,
+                    gio::DBusSignalFlags::NONE,
+                    move |signal| {
+                        if name != "org.bluez" || bluez_news(signal.signal_name, signal.parameters)
+                        {
+                            let _ = changed.send(Work::Changed);
+                        }
+                    },
+                ));
+                let changed = tx.clone();
+                signals.push(bus.subscribe_to_signal(
+                    Some("org.freedesktop.DBus"),
+                    Some("org.freedesktop.DBus"),
+                    Some("NameOwnerChanged"),
+                    Some("/org/freedesktop/DBus"),
+                    Some(name),
+                    gio::DBusSignalFlags::NONE,
+                    move |_| {
+                        let _ = changed.send(Work::Changed);
+                    },
+                ));
+                connections.push(bus);
+            }
+            let settings = crate::settings(SCHEMA);
+            if let Some(settings) = &settings {
+                for key in ["enable-battery-indicator-text", "default-selected-path"] {
+                    let changed = tx.clone();
+                    crate::watch_setting(settings, key, move || {
+                        let _ = changed.send(Work::Changed);
+                    });
+                }
+            }
+            // What changed before the subscriptions were in place.
+            let _ = tx.send(Work::Changed);
+            glib::MainLoop::new(Some(&context), false).run();
+        });
+        if let Err(e) = done {
+            eprintln!("tuna-ext-budslink: watching: {e}");
+        }
+    });
 }
 
 fn worker(sender: Sender, rx: mpsc::Receiver<Work>) {
@@ -540,6 +633,7 @@ fn worker(sender: Sender, rx: mpsc::Receiver<Work>) {
     let mut last_attempt: Option<Instant> = None;
     let mut version_ok = false;
     let mut shown: Option<Request> = None;
+    let mut pending: Option<Work> = None;
     loop {
         let want = should_hold(&bus.bluez());
         if want {
@@ -594,9 +688,20 @@ fn worker(sender: Sender, rx: mpsc::Receiver<Work>) {
             }
             shown = next;
         }
-        match rx.recv_timeout(POLL) {
+        // While earbuds are connected, until the hold is due again.
+        let sleep = last_attempt.map_or(RECHECK, |t| HEARTBEAT.saturating_sub(t.elapsed()));
+        let work = match pending.take() {
+            Some(work) => Ok(work),
+            None => rx.recv_timeout(sleep),
+        };
+        match work {
             Ok(Work::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // One read for all that changed together.
+            Ok(Work::Changed) => {
+                std::thread::sleep(SETTLE);
+                pending = rx.try_iter().find(|w| !matches!(w, Work::Changed));
+            }
             Ok(Work::Event(Event::MenuItem { item, value, .. })) => {
                 if let Some((index, action, chosen)) = parse_row(&item) {
                     if let Some(device) = devices.get(index) {
@@ -626,6 +731,7 @@ pub fn main() -> io::Result<()> {
     let mut ext = Extension::connect(ID)?;
     let (tx, rx) = mpsc::channel();
     let sender = ext.sender();
+    watch(tx.clone());
     let handle = std::thread::spawn(move || worker(sender, rx));
     while let Some(event) = ext.next_event()? {
         if tx.send(Work::Event(event)).is_err() {
@@ -813,6 +919,20 @@ mod tests {
         assert_eq!(parse_row("0:box1SliderIsDragging:1"), None);
         assert_eq!(parse_row("x:toggle1State:1"), None);
         assert_eq!(parse_row("0:toggle1State"), None);
+    }
+
+    #[test]
+    fn only_what_changes_the_hold_is_news_from_bluez() {
+        let changed = |iface: &str, key: &str| {
+            let changed = HashMap::from([(key.to_owned(), true.to_variant())]);
+            (iface, changed, Vec::<String>::new()).to_variant()
+        };
+        let news = |v| bluez_news("PropertiesChanged", &v);
+        assert!(news(changed("org.bluez.Device1", "Connected")));
+        assert!(news(changed("org.bluez.Device1", "UUIDs")));
+        assert!(!news(changed("org.bluez.Device1", "RSSI")));
+        assert!(!news(changed("org.bluez.Battery1", "Percentage")));
+        assert!(bluez_news("InterfacesAdded", &().to_variant()));
     }
 
     #[test]

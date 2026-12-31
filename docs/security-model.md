@@ -8,11 +8,11 @@ vulnerabilities through [SECURITY.md](../SECURITY.md), not public issues.
 **Status.** Tuna Desktop is a developer preview. The architecture's first
 delivery tier (nested developer preview) is explicitly "not a secure
 daily-driver session" ([architecture](architecture.md#delivery-tiers)). The
-[ADR register](adr/README.md#decision-register) still lists the production
-lock/auth and portal/capture grant lifecycle as a 1.0 release blocker:
-[ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) proposes it and
-the owner has not decided. The same-UID threat model and trusted identities
-are accepted for v1 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)). Everything below describes what the code on
+owner accepted the same-UID threat model and trusted identities
+([ADR 0010](adr/0010-same-uid-trusted-identity.md)) and the lock/auth and
+portal/capture grant lifecycle
+([ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md)) for v1 on
+2026-12-30. Everything below describes what the code on
 `main` does today. Planned behaviour is labelled **target**.
 
 ## What is protected
@@ -303,17 +303,26 @@ Each interface checks its caller itself. The main policies:
 | `org.gnome.Mutter.ScreenCast`, `.RemoteDesktop`, `org.gnome.Shell.Screenshot` | compositor | Shell (its declared unique bus names) or authenticated installed portal. Denied while locked. |
 | `org.gnome.Mutter.InputCapture` | compositor | `CreateSession`: authenticated installed portal only (`Authority::admit_portal`), not the shell. Session methods: the unique owner, denied while locked. Lock closes every session at once; owner loss within the 100 ms scan. No input is captured while locked ([input capture](input-capture.md)). |
 | `org.tuna.Screenshot` (`ScreenshotWindows`, `ScreenshotOutputs`) | compositor | Shell only (its declared unique bus names): it stands in for GNOME Shell's in-process window selector and the stage screenshot its screenshot UI freezes, per monitor. The portal gets GNOME's "Saving to disk is disabled" under `disable-save-to-disk`, else AccessDenied. Pictures go only to `$XDG_RUNTIME_DIR/tuna-screenshot-windows` (windows) or `$XDG_RUNTIME_DIR/tuna-screenshot-outputs` (outputs), each a mode-0700 directory the compositor's user owns, never a symlink (`screenshot.rs`, `admit_shell`, `runtime_subdirectory`, `private_directory`). Denied while locked. Evidence: G-SCREENSHOT-DENY (a plain caller) and G-SCREENSHOT-WINDOWS-DENY (code inside the genuine portal backend owning its name) in `scripts/tuna-gtk-shell-proof`; `screenshot_outputs_over_the_bus_admits_only_the_shell_into_its_directory` for `ScreenshotOutputs`. |
-| `org.tuna.Shell.ScreenshotUi` | GTK shell | The owner of `org.gnome.Shell.Screenshot` (the compositor) only: it opens the screenshot UI for an `InteractiveScreenshot` caller, or the color picker for a `PickColor` caller, the compositor already admitted. The compositor calls it only on a connection the supervised shell declared (`Authority::shell_owner`; `shell-gtk/src/screenshot_request.rs`). Evidence: V-PORTAL-INTERACTIVE, V-PORTAL-PICK-COLOR and the untrusted-caller checks of the portal-security lane. |
+| `org.tuna.Shell.ScreenshotUi` | GTK shell or Runa Tuna | The owner of `org.gnome.Shell.Screenshot` (the compositor) only: it opens the screenshot UI for an `InteractiveScreenshot` caller, or the color picker for a `PickColor` caller, the compositor already admitted. The compositor calls it only on a connection the supervised shell declared (`Authority::shell_owner`; `shell-common/src/screenshot_request.rs`, shared by both). Evidence: V-PORTAL-INTERACTIVE, V-PORTAL-PICK-COLOR and the untrusted-caller checks of the portal-security lane. |
 | `org.gnome.Mutter.ServiceChannel` | compositor | Same-user caller. Typed connections require the installed provider for that type. |
 | `org.gnome.Shell.Introspect` | compositor | Shell (its declared unique bus names) or authenticated installed portal (`capture_security::Authority::admit`). Denied while locked. `TUNA_INTROSPECT_UNRESTRICTED=1` (test/development "unsafe mode") allows metadata only while unlocked (`introspect.rs`). |
-| `/org/gnome/Shell/Introspect` on `org.gnome.Shell` | GTK shell relays to the compositor | The shell holds no window data and decides nothing: it forwards each call to the compositor's `org.tuna.Introspect` with the original caller's unique name. The compositor answers only when the relay is a unique name the supervised shell declared and the original caller passes the `org.gnome.Shell.Introspect` rule above (`Authority::admit_forwarded`; `shell-gtk/src/introspect_forward.rs`). |
+| `/org/gnome/Shell/Introspect` on `org.gnome.Shell` | GTK shell relays to the compositor | The shell holds no window data and decides nothing: it forwards each call to the compositor's `org.tuna.Introspect` with the original caller's unique name. The compositor answers only when the relay is a unique name the supervised shell declared and the original caller passes the `org.gnome.Shell.Introspect` rule above (`Authority::admit_forwarded`; `shell-common/src/introspect_forward.rs`). |
 | `org.tunaos.compass.Shell.Windows` at `/org/tunaos/compass/Shell/Windows` on `org.gnome.Shell` (Compass's window contract, version 4) | GTK shell, caller identity from the compositor | `Version` is public. Every method is refused while locked (checked before and after identification). The shell asks the compositor's `org.tuna.Introspect.CallerAppIdFor` for the caller's app id. Only the supervised shell may ask; the compositor reads it from the caller's Flatpak metadata or systemd `app-*.scope` behind a pidfd (`sandbox_identity::discover_app_id`, the clipboard API's identity), never from the caller's claim. The id must be in `org.tuna.shell.launcher list-windows-allowed-clients` (the `list-windows` grant; empty by default, Ohio pre-grants `org.tunaos.compass`). An id in `list-windows-denied-clients` or an unidentified caller is refused. Any other app is refused and the user is asked once, and the answer is saved to those keys. Lists come from the shell's mirror of the compositor's windows. Activation uses the compositor-minted token, as the dock does; close sends `xdg_toplevel.close` (`shell-agents/src/window_list.rs`, `windows_consent.rs`; dialog in `shell-gtk/src/windows_consent.rs`; unit tests `refused_without_a_grant_then_asked_and_allowed_once_granted`, `refused_while_locked_even_with_a_grant`). |
 | `org.tuna.Shell.Strip` (scripts for the scroll-mode strip) | compositor | Off by default: only `Version` answers until the user sets `org.tuna.shell.strip scripting`, which the MCP settings tools cannot write. Every method is refused while locked. Callers of another user, Flatpak and Snap apps, and callers that cannot be identified within 500 ms are refused; the user's native processes are trusted, whatever systemd scope they run in ([ADR 0010](adr/0010-same-uid-trusted-identity.md)). A call can focus, move and resize columns and read window ids and column widths, never titles or app ids. 20 calls a second per connection. The login screen does not serve it (`strip_dbus.rs`, `sandbox_identity::confinement`; G-SCROLL-STRIP-DBUS, and G-SCROLL-SCRIPTING and G-SCROLL-SCRIPTING-LOCKED in a live session). |
-| `org.gnome.Shell` (OSD, search, app grid) | GTK shell | Caller must own `org.gnome.Settings`, `org.gnome.SettingsDaemon.MediaKeys` or the GNOME portal name, as GNOME's `DBusSenderChecker`. `TUNA_SHELL_DBUS_UNRESTRICTED=1` disables this for harnesses (`shell-gtk/src/shell_callers.rs`). |
+| `org.gnome.Shell` (OSD, search, app grid) | GTK shell | Caller must own `org.gnome.Settings`, `org.gnome.SettingsDaemon.MediaKeys` or the GNOME portal name, as GNOME's `DBusSenderChecker`. `TUNA_SHELL_DBUS_UNRESTRICTED=1` disables this for harnesses (`shell-common/src/shell_callers.rs`). |
 | `org.gnome.Shell.NetworkAgent` (system bus) | GTK shell | Only NetworkManager's current unique owner ([network agent](network-agent.md)). |
-| `org.gtk.MountOperationHandler` (`AskPassword`, `AskQuestion`, `ShowProcesses`, `Close`) | GTK shell | Same-user caller (ADR 0010). Open prompts are keyed by the caller's unique bus name and its object id, so a second caller using the same id gets its own prompt and never the answer to another's; `Close` ends only the calling sender's prompts; a sender's prompts close when it leaves the bus; at most 8 per sender and 32 in all, a call over the cap is answered ABORTED; `ShowProcesses` pids come from the caller and only choose app names to show, at most 256 looked up (`shell-gtk/src/mount_handler.rs`, `Prompts`; unit tests `a_second_caller_with_the_same_id_gets_its_own_prompt`, `close_and_a_vanished_sender_take_only_their_own_prompts`, `open_prompts_are_capped_per_sender_and_in_all`). |
+| `org.gtk.MountOperationHandler` (`AskPassword`, `AskQuestion`, `ShowProcesses`, `Close`) | GTK shell | Same-user caller (ADR 0010). Open prompts are keyed by the caller's unique bus name and its object id, so a second caller using the same id gets its own prompt and never the answer to another's; `Close` ends only the calling sender's prompts; a sender's prompts close when it leaves the bus; at most 8 per sender and 32 in all, a call over the cap is answered ABORTED; `ShowProcesses` pids come from the caller and only choose app names to show, at most 256 looked up (`shell-common/src/mount_handler.rs`, `Prompts`; unit tests `a_second_caller_with_the_same_id_gets_its_own_prompt`, `close_and_a_vanished_sender_take_only_their_own_prompts`, `open_prompts_are_capped_per_sender_and_in_all`). |
 | `org.tunaos.portal.Accounts` | `tuna-portal-accounts` | Caller identified from `/proc/<pid>/root/.flatpak-info`. A Flatpak app needs a consent grant, kept in the permission store, for the person's identity; a process outside a sandbox is not asked. A caller that cannot be identified is refused. No reply carries a token or private key (`crates/portal-accounts/src/core.rs`). `AddAppKey` needs a second grant; `tuna-identityd` takes a new app key only from the installed portal (bus name, user and root-owned executable), and each key signs the person's Matrix ID and the app ID ([ADR 0033](adr/0033-app-keys-in-identity-binding.md)). |
-| `org.freedesktop.impl.portal.Access` | shell (`org.freedesktop.impl.portal.desktop.tuna`) | Always answers "cancelled", so the requester is refused (`shell-host/src/lockdown.rs:66-83`). |
+| `org.freedesktop.impl.portal.Access` | GTK shell (`org.freedesktop.impl.portal.desktop.tuna`) | Draws nothing: passes `AccessDialog` and `Close` on to the GTK backend, only for the current owners of `org.freedesktop.portal.Desktop` and `org.tunaos.portal.Accounts`; anyone else gets AccessDenied. A caller can close only its own request, and a second question at a handle that is open is refused. Only answers 0 and 1 come back; 2 and every failure are D-Bus errors (`shell-host/src/lockdown.rs`; `shell-host/tests/access_portal.rs`). |
+| `org.freedesktop.impl.portal.Access` | Runa Tuna (`org.freedesktop.impl.portal.desktop.tuna`) | Shows a dialog that can grant access. Only the current owners of `org.freedesktop.portal.Desktop` and `org.tunaos.portal.Accounts` may ask; anyone else gets AccessDenied. `Request.Close` counts only from the connection that made the call. Refused while locked ([the rules](spec/runa/prompts.md#the-portals-permission-question); `runa/src/access.rs`). |
+| `org.freedesktop.impl.portal.Lockdown` | GTK shell (`org.freedesktop.impl.portal.desktop.tuna`) | No caller check: read and set by whoever may talk to the name. The publisher's connection owns no other name (`shell-host/src/lockdown.rs`). |
+| `org.freedesktop.impl.portal.Lockdown` | Runa Tuna (`org.freedesktop.impl.portal.desktop.tuna`) | Anyone may read. Only the current owner of `org.freedesktop.portal.Desktop` may set, since the connection also owns names that sandboxed apps may talk to (`runa/src/portal_lockdown.rs`; `only_the_portal_frontend_may_set_a_switch`). |
+
+The desktop's portal routing sends `Access` to the Tuna backend ([ADR 0034](adr/0034-shell-access-backend.md)).
+A background permission question that ends without Allow, whether denied, escaped, locked away,
+not fitting the queue or past its 20 s deadline, can turn off an app's existing autostart:
+`xdg-desktop-portal` deletes the autostart file for every answer but Allow, and the backend cannot
+prevent that without granting.
 
 Neither `UNRESTRICTED` variable is set by the packaged session
 (`share/wayland-sessions/tuna.desktop`, `crates/compositor/src/bin/tuna-session.rs`).
@@ -458,8 +467,8 @@ there is no general search access for extensions:
 
 Evidence: unit tests in `crates/extension/src/manifest.rs`,
 `crates/extension/src/broker/tests.rs`, `crates/extension/src/link.rs`,
-`crates/shell-gtk/src/extensions/remote.rs` and
-`crates/shell-gtk/src/extensions_app.rs`, and proofs `G-EXTENSION-SEARCH`
+`crates/shell-common/src/extensions/remote.rs` and
+`crates/extensions-app/src/main.rs`, and proofs `G-EXTENSION-SEARCH`
 and `G-EXTENSION-BROKER-SHELL`.
 
 ### Native CI reference observer (not product authority)
@@ -517,7 +526,7 @@ UI classification remain required for both legs.
 | Shell identity | PID of the compositor's child, checked on the control socket and for capture | Inherited pre-connected socketpair or another production credential, deferred to spek 004 ([ADR 0005](adr/0005-control-socket-peer-authentication.md#alternatives-considered)) |
 | Shell supervision | Compositor-owned child with a finite restart budget and capped backoff ([ADR 0003](adr/0003-nested-supervision-and-recovery.md), `supervise.rs`) | Production supervision and identity are a 004 gate |
 | Activation tokens | Compositor-minted, one-use, 30 s, seat and app-ID bound ([ADR 0002](adr/0002-shell-control-ipc-envelope.md)) | Binding to `xdg_activation` external tokens deferred to 004 |
-| Portal grants | Consent by the GNOME backend; compositor-enforced, revocable grants (above) | Complete grant lifecycle reviewed; open release blocker in the ADR register |
+| Portal grants | Consent by the GNOME backend; compositor-enforced, revocable grants (above) | Lifecycle accepted for v1 ([ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md)); residual risks part of the gate 4 review |
 
 ## Known limitations
 
@@ -581,12 +590,9 @@ quality:
 - Requirements R6 (session/lock), R11 (extension boundary) and R14
   (capture/privileged surfaces) with their security cases
   ([requirements](requirements.md)).
-- The ADR register row for the production lock/auth and portal/capture
-  lifecycle, proposed in
-  [ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) (#1162) and
-  awaiting the owner's decision. Same-UID identity is accepted for v1
-  ([ADR 0010](adr/0010-same-uid-trusted-identity.md)). The residual risks of
-  both are part of the gate 4 review
+- The residual risks of [ADR 0010](adr/0010-same-uid-trusted-identity.md) and
+  [ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md), both accepted
+  for v1, are part of the gate 4 review
   ([ADR register](adr/README.md#decision-register)).
 
 The `portal-security` and `remote-security` CI lanes run the packaged

@@ -33,7 +33,7 @@
 - proof:G-LOCK-AUTH-SMARTCARD
 - proof:G-LOCK-AUTH-SMARTCARD-REMOVED
 - proof:G-LOCK-AUTH-SMARTCARD-HINT
-- cargo:the_hint_follows_touch_mode
+- runa:the_hint_follows_touch_mode
 - proof:G-LOCK-AUTH-CHOICE-LIST
 - cargo:the_locks_channel_enables_custom_json_only_with_the_setting
 - proof:G-LOCK-AUTH-WEB-LOGIN
@@ -118,6 +118,10 @@
 - proof:V-LOCK-KEYRING
 - proof:V-LOCK-USER-SWITCH
 - proof:V-LOCK-SECOND-USER
+- proof:V-RUNA-LOCK-FPRINT
+- proof:V-RUNA-LOCK-USER-SWITCH
+- proof:V-RUNA-LOCK-SMARTCARD-UNLOCK
+- proof:S-RUNA-LOCK-OPTIONS
 
 **Evidence:**
 
@@ -135,19 +139,18 @@ After as many fingers that do not match as the installed `pam_fprintd.so` `max-t
 The published image's stack is not proven.
 Still keeping this row partial:
 
-- installed smart-card unlock with a configured sssd and an emulated card (#3132);
 - real sssd mechanisms;
 - the published image.
 
 The smart card is GNOME's selectable mechanism: Login Options on the lock screen offers it when `org.gnome.login-screen enable-smartcard-authentication` is on, and choosing it runs `tuna-lock-smartcard` (`share/pam.d/tuna-lock-smartcard`: pam_sss with require_cert_auth plus login's account stack), or GDM's `gdm-smartcard` in a session GDM started;
 nothing typed for the password reaches the PIN question, pulling the card cancels its conversation, and an unavailable card goes back to the password.
 Once the card is chosen the lock screen's clock says GNOME's "Insert smartcard" instead of its default hint, also after going back to the clock, until the next prompt begins with the password (emulated card, ADR 0008).
-Its unlock proofs are emulated (ADR 0008): a pam_sss stand-in under pam_wrapper whose card is a file, and a gsd-smartcard mock;
-no real sssd, card, reader or PIN pad, and not the installed stack.
+Its nested unlock proofs are emulated (ADR 0008): a pam_sss stand-in under pam_wrapper whose card is a file, and a gsd-smartcard mock;
+no real sssd, card, reader or PIN pad, and not the installed stack, which V-LOCK-SMARTCARD-UNLOCK below runs with a real sssd and an emulated card.
 On the VM image built from source, which carries tunaOS's `gdm-smartcard` service (`pam_sss.so` with `require_cert_auth`, tunaOS#6149), V-LOCK-SMARTCARD-UNCONFIGURED proves that with no sssd configured the lock fails closed (Smartcard chosen by keyboard runs in GDM's worker, asks only to insert a card and, answered, ends unavailable, the session stays locked and the password unlocks), with nothing emulated.
 Whether a published `marlin:tuna` or `marlin:tuna-testing` digest carries tunaOS's smart-card login (the service, sssd, opensc, pcsclite, ccid, an enabled `pcscd.socket`) is read from the registry by `scripts/check-marlin-smartcard-image` (#3123), which prints each digest with PASS or FAIL and its reasons; the tags move, so run it again before pinning a digest. V-MARLIN-SMARTCARD-IMAGE-PROBE runs the same script on unpacked trees, not on a registry image. The first results are in [the dated record](../marlin/2026-12-28-smartcard-image-probe/README.md).
-The new `marlin-vm-smartcard` leg (`--profile smartcard-unlock`, `V-LOCK-SMARTCARD-UNLOCK`, `packaging/marlin/vm-lane/Containerfile.smartcard`, `scripts/lib/vm_lock_smartcard_unlock.py`) pins `ghcr.io/tuna-os/marlin@sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd`, upgrades `tuna-desktop` alone from `arch-artifacts/tuna-desktop-*.pkg.tar.zst` while keeping `/etc/pam.d/gdm-smartcard`, `sssd`, `opensc`, `pcsclite`, `ccid`, and `pcscd.socket` unmodified, configures real `sssd` (`pam_cert_auth = True`, `local_auth_policy = enable:smartcard`, and `[certmap/shadowutils/tuna-test]` with `matchrule = KRB5:&&<EKU>clientAuth<SUBJECT>^CN=tuna-test$` and `maprule = LDAPU1:({subject_dn_component.CN})`) with QEMU `usb-ccid` + `ccid-card-emulated` (NSS DB) on a UHCI controller of its own (on xHCI, run 52624494469, `pcscd` could not read the card), verifies wrong PIN keeps the session locked, and proves correct PIN unlocks without the account password. On run 52674836701 (commit 14f33e91f) it failed: the emulated reader advertises a PIN pad it cannot run, so sssd asked no PIN and `C_Login` failed; the leg now turns OpenSC's `enable_pinpad` off in the test guest, which no run has confirmed yet. V-LOCK-SMARTCARD-UNCONFIGURED stays and `P-LK-02` remains `partial` until CI confirms `V-LOCK-SMARTCARD-UNLOCK` passes (#3123).
-Smart-card unlock with a physical card and reader, SSSD's switchable mechanisms with a real sssd, and an unqualified `marlin:tuna` stable tag are not yet proven.
+The `marlin-vm-smartcard` leg (`--profile smartcard-unlock`, `V-LOCK-SMARTCARD-UNLOCK`, `packaging/marlin/vm-lane/Containerfile.smartcard`, `scripts/lib/vm_lock_smartcard_unlock.py`) pins `ghcr.io/tuna-os/marlin@sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd`, replaces `tuna-desktop` alone with the build from `arch-artifacts/tuna-desktop-*.pkg.tar.zst` while keeping `/etc/pam.d/gdm-smartcard`, `sssd`, `opensc`, `pcsclite`, `ccid`, and `pcscd.socket` unmodified, configures real `sssd` (`pam_cert_auth = True`, `local_auth_policy = enable:smartcard`, and `[certmap/shadowutils/tuna-test]` with `matchrule = KRB5:&&<EKU>clientAuth<SUBJECT>^CN=tuna-test$` and `maprule = LDAPU1:({subject_dn_component.CN})`) with QEMU `usb-ccid` + `ccid-card-emulated` (NSS DB) on a UHCI controller of its own (on xHCI, run 52624494469, `pcscd` could not read the card), verifies wrong PIN keeps the session locked, and proves correct PIN unlocks through `gdm-smartcard` without the account password. The leg turns OpenSC's `enable_pinpad` off in the test guest: the emulated reader advertises a PIN pad it cannot run, and on run 52674836701 (commit 14f33e91f) sssd therefore asked no PIN and `C_Login` failed. With it off the gate passed on run 52698903219 (commit `81c8986cec084fbd60e458260f3830a046550bbb`, test image id `27eb042aff1b4a2095947ebf297191f4ae5ed0f126ce628b9b66c340c751a8b5`, on the pinned digest above), and again on runs 52705251498 (commit 9249b7202) and 52725983242 (commit bbb5c7c34, whose job failed on the unrelated V-SESSION-SLICE). V-LOCK-SMARTCARD-UNCONFIGURED stays as the separate fail-closed test.
+The row stays `partial`: smart-card unlock with a physical card and reader, SSSD's switchable mechanisms with a real sssd, and an unqualified `marlin:tuna` stable tag are not yet proven.
 V-LOCK-KEYRING runs the login keyring on the VM image built from source with the real GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`, nothing emulated: GDM's password login leaves it unlocked, and once locked over D-Bus it stays locked with the session, a wrong lock-screen password opens neither, and the right one opens both without a prompt;
 the gate is wired for the published image from the first release whose harness contains it; run 52008886257 passed it on the `marlin:tuna-testing` image (`tuna-desktop 1.0.0beta.4-1`, harness e6b86789e), but that run failed other strict gates, so the published image is not qualified;
 V-LOCK-FPRINT also checks, with fprintd and the reader emulated, that around a fingerprint unlock the login keyring the password login unlocked stays unlocked in the same daemon, with no prompt, and that a login keyring locked before a fingerprint unlock stays locked in the same daemon after the session unlocks, with no prompt and no password, until a later password unlock reopens it;
@@ -166,3 +169,6 @@ That is proven emulated (ADR 0008) with the same GDM mock and an emulated key, n
 SSSD's smart card is offered by the same conversation (shell protocol 0.103), while `org.gnome.login-screen enable-smartcard-authentication` is on: Login Options lists one Smartcard, SSSD's in place of `gdm-smartcard`, unless that one is in use; choosing it asks the only certificate's PIN, lists several under "Select Identity" or says "Insert Smartcard"; the PIN goes back once for the chosen certificate, a reader with its own keypad is answered empty at once and never again by itself, and only GDM's completion unlocks.
 That is proven emulated (ADR 0008) with the same GDM mock and two emulated certificates (the keypad in unit tests alone), not with a real GDM, sssd, card, reader or keypad, nor on an installed image.
 SSSD's password mechanism is not relayed on the lock screen, whose password runs on `gdm-password` ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))
+On the installed Marlin image: Runa unlocks by a finger through GDM and pam_fprintd, and Switch User returns to the same session (V-RUNA-LOCK-FPRINT, V-RUNA-LOCK-USER-SWITCH, `runa/vm/drive`).
+The `marlin-vm-smartcard-runa` leg (`runa/vm/drive --smartcard`, `runa/vm/Containerfile.smartcard`) runs Runa, the package's own default shell, on the same smart-card fixture image with the same real `sssd` and emulated card: Smartcard is chosen in Login Options by name, a wrong PIN leaves the session locked and the right one unlocks it (V-RUNA-LOCK-SMARTCARD-UNLOCK, judged as V-LOCK-SMARTCARD-UNLOCK is, on Runa's `runa-tuna:` trace lines). The GTK leg stays for the fallback shell.
+In a headless Runa session: the cases of `scripts/tuna-lock-auth-proof` for a second step, a fingerprint, a smart card, web login and a passkey pass against Runa (S-RUNA-LOCK-OPTIONS, `runa/lock-options`).

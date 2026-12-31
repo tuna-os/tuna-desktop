@@ -48,8 +48,8 @@
 - cargo:saving_replaces_only_the_same_monitor_set
 - cargo:rotation_round_trips_in_gnome_format
 - cargo:rotation_change_repaints_and_resets_damage
-- cargo:monitor_labels_unpack_settings_numbers_and_strings
-- cargo:monitor_labels_are_per_caller_and_leave_with_them
+- runa:monitor_labels_unpack_settings_numbers_and_strings
+- runa:monitor_labels_are_per_caller_and_leave_with_them
 
 **Evidence:**
 

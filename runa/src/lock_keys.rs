@@ -1,6 +1,8 @@
 //! The on-screen keyboard of the lock screen. It is drawn by the lock screen itself and edits its
 //! field and nothing else: neither the compositor nor IBus hears of what is typed on it, and there
 //! are no words to choose from. Its keys and what they do are the GTK shell's (`tuna_osk`).
+//!
+//! While a parent is asked for more time, it edits the field of that question instead.
 
 use std::fmt;
 
@@ -10,9 +12,10 @@ use tuna_osk::layout::{Purpose, hints};
 use tuna_osk::model::{Effect, KeyRef, Keyboard};
 use tuna_osk::rules::{PASSWORD_HINTS, PromptEdit, prompt_edit};
 
-use crate::input::Board;
+use crate::input::{Board, Request};
 use crate::keyboard::{self, Rect4};
 use crate::lock::{LockScreen, Menu};
+use crate::session::Cmd;
 use crate::words::tr_or;
 
 #[derive(Default)]
@@ -81,6 +84,10 @@ impl Keys {
         self.elsewhere = self.hidden;
     }
 
+    pub fn show(&mut self) {
+        self.hidden = false;
+    }
+
     /// Comes back when somebody goes to the field.
     pub fn come_back(&mut self) {
         self.hidden = std::mem::take(&mut self.elsewhere);
@@ -89,8 +96,16 @@ impl Keys {
 
 impl LockScreen {
     fn typed(&mut self, effects: Vec<Effect>, tx: &mut Tx) {
+        let parent = self.approval.shown;
         for effect in effects {
             match effect {
+                // The question keeps the keys, and a press on its field brings this back.
+                Effect::Hide if parent => {
+                    self.keys.hidden = true;
+                    tx.animated();
+                }
+                // The menu is out of reach.
+                Effect::LanguageMenu if parent => self.next_source(),
                 Effect::Hide => {
                     self.keys.hidden = true;
                     // The field has it back when it is clicked.
@@ -100,6 +115,12 @@ impl LockScreen {
                 Effect::LanguageMenu if self.session().input.current().is_some() => {
                     self.toggle(Menu::Input, tx);
                 }
+                effect if parent => match prompt_edit(&effect) {
+                    Some(PromptEdit::Insert(text)) => self.approval.edit(|e| e.insert(&text)),
+                    Some(PromptEdit::Backspace) => self.approval.edit(|e| e.backspace()),
+                    Some(PromptEdit::Activate) => self.approval.submit(),
+                    None => {}
+                },
                 effect => match prompt_edit(&effect) {
                     Some(PromptEdit::Insert(text)) => self.edit(|e| e.insert(&text)),
                     Some(PromptEdit::Backspace) => self.edit(|e| e.backspace()),
@@ -109,6 +130,14 @@ impl LockScreen {
             }
         }
         self.keys.redrawn();
+    }
+
+    fn next_source(&self) {
+        let sources = &self.session().input.sources;
+        if let Some(now) = sources.iter().position(|s| s.current) {
+            let next = Request::Choose((now + 1) % sources.len());
+            self.send(Cmd::Input(next));
+        }
     }
 
     fn release(&mut self, key: KeyRef, tx: &mut Tx) {

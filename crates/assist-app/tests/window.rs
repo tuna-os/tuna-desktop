@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gtk4::glib;
 use gtk4::prelude::*;
 use tuna_assist_app::decoder::Picture;
-use tuna_assist_app::model::{Code, Helper, Host, Press, Screen};
+use tuna_assist_app::model::{Code, Control, Helper, Host, Press, Screen};
 use tuna_assist_app::ui::View;
 
 fn widgets(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
@@ -239,7 +239,10 @@ fn the_picture_is_drawn_and_cleared_with_the_screen() {
     let (press, presses) = async_channel::unbounded();
     let view = View::new(press);
     view.window.present();
-    view.show(&Screen::Viewing(Helper::Key("0011".into())));
+    view.show(&Screen::Viewing(
+        Helper::Key("0011".into()),
+        Control::Unseen,
+    ));
     settle();
     let picture = named::<gtk4::Picture>(&view, "Remote screen").remove(0);
     assert!(picture.paintable().is_none());

@@ -3,9 +3,9 @@ on:
   # Pull requests: ci.yml calls this workflow behind ci-gate when the
   # change touches the paths scripts/ci-select-workflows lists for it.
   workflow_call:
-  # Nightly regression gate (#315): the latest trusted main package against
-  # GNOME 51 in the same job, failing when a budget in docs/perf/budgets.json
-  # regresses. Kept off the per-PR critical path; dispatch it on a PR branch
+  # Nightly regression gate (#315): the latest trusted main package, with Runa,
+  # against GNOME 51 in the same job, failing when a budget in
+  # docs/perf/budgets.json regresses (ADR 0038). Kept off the per-PR critical path; dispatch it on a PR branch
   # with `gh workflow run performance-baseline.yml --ref <branch>`.
   schedule:
     - cron: '23 3 * * *'
@@ -55,6 +55,11 @@ on:
         required: false
         type: boolean
         default: false
+      runa:
+        description: Measure the Tuna sessions with the default shell, Runa, which the budgets are of (ADR 0038). Off measures the GTK shell, reports only and uploads marlin-performance-gtk, never the site's benchmark; a disk export needs it off
+        required: false
+        type: boolean
+        default: true
 permissions:
   contents: read
   actions: read
@@ -69,6 +74,8 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 180
+    env:
+      RUNA: ${{ (github.event_name != 'workflow_dispatch' || inputs.runa) && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -79,10 +86,15 @@ jobs:
           EXPORT_DISK: ${{ inputs.export_disk }}
           CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
           HW_CURSOR: ${{ inputs.hw_cursor }}
+          RUNA: ${{ env.RUNA }}
         run: |
           # The export builds a GNOME fixture, so the flag would not reach it.
           if [[ "$HW_CURSOR" == true && ( "$EXPORT_ONLY" == true || "$EXPORT_DISK" == stock || "$EXPORT_DISK" == diagnostic ) ]]; then
             echo 'hw_cursor cannot be combined with a disk export' >&2
+            exit 2
+          fi
+          if [[ "$RUNA" == true && ( "$EXPORT_ONLY" == true || "$EXPORT_DISK" == stock || "$EXPORT_DISK" == diagnostic ) ]]; then
+            echo 'runa cannot be combined with a disk export' >&2
             exit 2
           fi
           if [[ "$EXPORT_ONLY" == true && ( "$EXPORT_DISK" != stock && "$EXPORT_DISK" != diagnostic ) ]]; then
@@ -311,6 +323,7 @@ jobs:
         env:
           PERF_THREAD_DIAGNOSTICS: ${{ inputs.thread_diagnostics && 'true' || 'false' }}
           PERF_HW_CURSOR: ${{ inputs.hw_cursor && 'true' || 'false' }}
+          PERF_RUNA: ${{ env.RUNA }}
         run: scripts/tuna-perf-profile-pairs diagnostic
       - name: Measure three alternating stock pairs
         # A rejected diagnostic capture stays a failed step. Stock still runs
@@ -318,13 +331,15 @@ jobs:
         if: ${{ !cancelled() && !inputs.export_only && steps.shared_payload.outcome == 'success' }}
         env:
           PERF_HW_CURSOR: ${{ inputs.hw_cursor && 'true' || 'false' }}
+          PERF_RUNA: ${{ env.RUNA }}
         run: scripts/tuna-perf-profile-pairs stock
       - name: Check budgets against the paired GNOME 51 run
         # Scheduled and dispatched runs enforce; a pull request changing the
-        # measurement code only reports, since it measures main's package.
+        # measurement code only reports, since it measures main's package. So
+        # does a run of the GTK shell: the budgets were measured with Runa.
         if: ${{ !cancelled() && !inputs.export_only && steps.shared_payload.outcome == 'success' }}
         env:
-          ENFORCE: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.enforce) }}
+          ENFORCE: ${{ env.RUNA == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.enforce)) }}
         run: |
           set -euo pipefail
           mode=()
@@ -334,7 +349,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          # A flag-on run is not the default benchmark scripts/tuna-site publishes.
-          name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}
+          # A hardware cursor or GTK shell run is not the default benchmark scripts/tuna-site publishes.
+          name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}${{ env.RUNA != 'true' && '-gtk' || '' }}
           path: perf-artifacts
           retention-days: 14

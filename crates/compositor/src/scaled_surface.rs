@@ -233,6 +233,17 @@ impl ScaledSurface {
         blur_placement(rects, size, self.exact(scale), self.clip)
     }
 
+    /// The rounded rectangles of the blur region `rects`, placed as
+    /// [`Self::blur_placement`] places the region.
+    pub(crate) fn blur_round(
+        &self,
+        rects: &[Rectangle<i32, Logical>],
+        size: Size<i32, Logical>,
+        scale: Scale<f64>,
+    ) -> Vec<crate::background_blur::Rounded> {
+        blur_round(rects, size, self.exact(scale), self.clip)
+    }
+
     /// Whether the clip takes part of this draw off.
     fn cut(&self) -> bool {
         self.clip.is_some() && cuts(self.exact(self.placement.output_scale), self.clip)
@@ -290,6 +301,29 @@ pub(crate) fn blur_placement(
     let sy = exact.size.h / f64::from(size.h);
     let rects = crate::background_blur::quad_rects(rects, exact, drawn(exact, clip), sx, sy);
     (rects, sx, sy)
+}
+
+/// [`crate::background_blur::rounded_shapes`] of `rects`, placed as
+/// [`blur_placement`] places the rects themselves.
+pub(crate) fn blur_round(
+    rects: &[Rectangle<i32, Logical>],
+    size: Size<i32, Logical>,
+    exact: Rectangle<f64, Physical>,
+    clip: Option<Rectangle<i32, Physical>>,
+) -> Vec<crate::background_blur::Rounded> {
+    let place = |shape, clip| blur_placement(&[shape], size, exact, clip);
+    crate::background_blur::rounded_shapes(rects)
+        .into_iter()
+        .filter_map(|(shape, radius)| {
+            let (whole, sx, sy) = place(shape, None);
+            let (area, ..) = place(shape, clip);
+            Some(crate::background_blur::Rounded {
+                shape: *whole.first()?,
+                radius: (f64::from(radius) * sx.min(sy)) as f32,
+                area: *area.first()?,
+            })
+        })
+        .collect()
 }
 
 /// The pixels GL shades for a quad: those whose centres fall inside it

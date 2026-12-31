@@ -59,6 +59,11 @@ References, one per line, checked by `scripts/tuna-ledger` in CI
 - `cargo:<name>` names a workspace test, by full path or by its last
   segment (`cargo test -- --list`). The `check` job runs every test, so a
   listed test is a passing test.
+- `runa:<name>` names a test of Runa, the default shell, in the same two ways.
+  Runa is a workspace of its own, so `cargo:` can't name its tests. It builds
+  in many files of `crates/shell-gtk/src` with their tests (`mod shared` in
+  `runa/src/main.rs`): cite those as `runa:`, which proves the shell that ships
+  and outlives the GTK shell. The `runa-tests` job runs every one.
 - `journey:<ID>` names a state assertion recorded as `<ID> pass` in a
   journey's `assertions.txt` (see `scripts/lib/tuna-introspect.sh`).
 - `proof:<ID>` names a stage recorded as `<ID> pass` by any proof whose
@@ -66,7 +71,9 @@ References, one per line, checked by `scripts/tuna-ledger` in CI
   screen magnifier, on-screen keyboard and lock-auth proofs, the Orca speech
   proofs, the DRM smoke test, the output hotplug stress gates (`H-*`), the
   remote desktop reference (`R-*`), and the marlin-vm installed-image lanes
-  (`V-*`).
+  (`V-*`; `V-RUNA-*` are Runa's, from `runa/vm/drive`), and Runa's checks in a
+  headless session (`S-RUNA-*`: `S-RUNA-POLICY` is all of `runa/policy`, which
+  stops at the first thing that fails).
   `journey:` and `proof:` share one pool, so either prefix resolves any such
   ID. The `--assertions` list in the `parity-ledger` job of
   `.github/workflows/ci.yml` is authoritative. The

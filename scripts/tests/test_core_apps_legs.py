@@ -41,7 +41,7 @@ _ledger_loader.exec_module(ledger)
 COMMIT, IMAGE, PACKAGE, RUN = 'a' * 40, 'sha256:' + 'b' * 64, 'c' * 64, '4242'
 MATRIX_IDS = {'V-CORE-APPS', 'V-CORE-APPS-BASIC', 'V-CORE-APPS-DATA', 'V-CORE-APPS-MEDIA',
               'V-CORE-APPS-SYSTEM', 'V-CORE-APPS-WEB',
-              'V-CORE-APPS-CALENDAR', 'V-CORE-APPS-AUTOTZ'}
+              'V-CORE-APPS-CALENDAR', 'V-CORE-APPS-SCANNER', 'V-CORE-APPS-AUTOTZ'}
 
 
 def metadata(**changes):
@@ -136,7 +136,8 @@ class Partition(unittest.TestCase):
         for leg, share in shares.items():
             self.assertEqual(share, sorted(legs.LEGS[leg]['apps']))
         self.assertEqual({leg: len(share) for leg, share in shares.items()},
-                         {'basic': 5, 'data': 4, 'calendar': 1, 'media': 5, 'system': 6, 'web': 7})
+                         {'basic': 5, 'data': 4, 'calendar': 1, 'media': 4, 'scanner': 1, 'system': 6,
+                          'web': 7})
 
     def test_calendar_has_its_own_boot_of_the_data_domain(self):
         # Run 51881180048: Calendar alone took over 1223 of the leg's 2400 s,
@@ -145,7 +146,11 @@ class Partition(unittest.TestCase):
         self.assertEqual(legs.LEGS['data'], {'domains': ('data',), 'apps': (
             'org.gnome.Nautilus', 'org.gnome.TextEditor', 'org.gnome.Console', 'org.gnome.Contacts')})
 
-    def test_only_the_data_domain_may_run_in_two_legs(self):
+    def test_document_scanner_has_its_own_boot_of_the_media_domain(self):
+        # Run 52888136666: the media leg's 2400 s ran out inside Document Scanner.
+        self.assertEqual(legs.LEGS['scanner'], {'domains': ('media',), 'apps': ('org.gnome.SimpleScan',)})
+
+    def test_only_the_data_and_media_domains_may_run_in_two_legs(self):
         table = copy.deepcopy(legs.LEGS)
         table['media']['domains'] = ('media', 'basic')
         with self.assertRaisesRegex(ValueError, 'every native Core domain'):
@@ -170,7 +175,7 @@ class Partition(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'two legs: org.gnome.Loupe'):
             legs.owners(table)
         table = copy.deepcopy(legs.LEGS)
-        del table['media']
+        del table['media'], table['scanner']
         with self.assertRaisesRegex(ValueError, 'every native Core domain'):
             legs.owners(table)
         table = copy.deepcopy(legs.LEGS)
@@ -911,8 +916,8 @@ class Evidence(unittest.TestCase):
                 self.assertGreater(len(written), 10)
                 self.assertEqual(timeline['omitted']['files'], 199 - (len(written) - 1))
                 self.assertEqual(len(timeline['omitted']['failed_files']), timeline['omitted']['files'])
-        self.assertLessEqual(legs.EVIDENCE_MAX_FILES * len(legs.LEGS), 4800)
-        self.assertLessEqual(legs.EVIDENCE_MAX_BYTES * len(legs.LEGS), 576 * 1024 * 1024)
+        self.assertLessEqual(legs.EVIDENCE_MAX_FILES * len(legs.LEGS), 5600)
+        self.assertLessEqual(legs.EVIDENCE_MAX_BYTES * len(legs.LEGS), 672 * 1024 * 1024)
 
     def test_symlinks_and_special_files_are_refused(self):
         secret = self.root / 'outside.json'
@@ -1140,184 +1145,17 @@ class Workflow(unittest.TestCase):
         self.assertFalse(passes('true', 'success', core_apps_leg='failure'))
         self.assertFalse(passes('true', 'success', core_apps_image='cancelled'))
 
-    def test_sound_feedback_report_covers_every_report_only_gate(self):
-        job = self.jobs['sound-feedback-report']
-        self.assertEqual(job['name'], '${{ matrix.report }}-report (report-only)')
-        self.assertIs(job['strategy']['fail-fast'], False)
-        rows = job['strategy']['matrix']['include']
-        # A promoted gate writes no result file: its row would report MISSING.
-        self.assertEqual([row['gate'] for row in rows],
-                         ['V-SETTINGS-BLUETOOTH'])
-        self.assertEqual(rows, [{'report': gate.removeprefix('V-').lower(), 'gate': gate}
-                                for gate in vm_shell_gates.REPORT_ONLY_GATES])
-        step = self.step(job, 'Report gate result')
-        self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
-        self.assertNotIn('${{', step['run'])
-
-    def test_ci_lanes_guide_names_the_sound_gates_dispatch_reports(self):
+    def test_ci_lanes_guide_names_every_blocking_settings_gate(self):
+        # No gate is report-only, so no report job and none named in the guide.
+        self.assertEqual(vm_shell_gates.REPORT_ONLY_GATES, ())
+        self.assertNotIn('sound-feedback-report', self.jobs)
         guide = (ROOT / 'docs/testing/ci-lanes.md').read_text()
         section = guide[guide.index('To measure only the installed-VM sound gates'):
                         guide.index('`check` is three jobs side by side')]
-        rows = self.jobs['sound-feedback-report']['strategy']['matrix']['include']
-        self.assertEqual(re.findall(r'`([a-z-]+)-report`', section), [row['report'] for row in rows])
+        self.assertEqual(re.findall(r'`([a-z-]+)-report`', section), [])
         for gate in vm_shell_gates.GATES:
             if gate.startswith('V-SETTINGS-'):
                 self.assertIn(gate, section)
-
-    def test_sound_feedback_report_names_its_artifact_after_the_verdict(self):
-        job = self.jobs['sound-feedback-report']
-        report = self.step(job, 'Report gate result')
-        upload = job['steps'][-2]
-        self.assertEqual(upload['uses'], 'actions/upload-artifact@v7.0.2')
-        self.assertEqual(upload['with']['name'],
-                         f"${{{{ matrix.report }}}}-${{{{ steps.{report['id']}.outputs.verdict || 'MISSING' }}}}")
-        self.assertEqual(upload['with']['path'], 'report-out/')
-        self.assertEqual(upload['with']['if-no-files-found'], 'ignore')
-        # It runs whatever happened before it and cannot turn the job red.
-        self.assertEqual(upload['if'], 'always()')
-        self.assertIs(upload['continue-on-error'], True)
-        self.assertEqual(job['permissions'], {'contents': 'read'})
-
-    def test_sound_feedback_report_handles_pass_fail_and_invalid_results(self):
-        job = self.jobs['sound-feedback-report']
-        step = self.step(job, 'Report gate result')
-        fetch = next(step for step in job['steps'] if 'download-artifact' in step.get('uses', ''))
-        # marlin-vm can fail before it uploads. The action has no input to
-        # tolerate a missing artifact and ignores unknown ones, so the step
-        # itself must let the report run and name the missing result.
-        self.assertIs(fetch.get('continue-on-error'), True)
-        download = fetch['with']
-        self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
-        report, gate = 'settings-bluetooth', 'V-SETTINGS-BLUETOOTH'
-
-        def run_step(root):
-            summary = root / 'summary.md'
-            summary.unlink(missing_ok=True)
-            # Each case is a fresh job: no earlier output or upload directory.
-            output = root / 'output.txt'
-            output.unlink(missing_ok=True)
-            shutil.rmtree(root / 'report-out', ignore_errors=True)
-            ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
-                                 env={**os.environ, 'REPORT': report, 'GATE': gate,
-                                      'GITHUB_STEP_SUMMARY': str(summary),
-                                      'GITHUB_OUTPUT': str(output)},
-                                 capture_output=True, text=True, timeout=30)
-            uploaded = {path.name: path.read_text() for path in (root / 'report-out').glob('*')}
-            return (ran, summary.read_text() if summary.exists() else '',
-                    output.read_text() if output.exists() else '', uploaded)
-
-        def assert_reported(ran, summary, output, uploaded, verdict, content=None, evidence=None):
-            # Release tooling needs every job of the run green, so a FAIL
-            # verdict is an annotation and a summary line, never a red job.
-            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-            line = f'{gate} (report-only): {verdict}'
-            level = 'notice' if verdict.startswith('PASS') else 'warning'
-            lines = ran.stdout.splitlines()
-            self.assertTrue(any(out.startswith(line) for out in lines), ran.stdout)
-            annotations = [out for out in lines if out.startswith('::')]
-            self.assertEqual(len(annotations), 1, ran.stdout)
-            self.assertTrue(annotations[0].startswith(f'::{level}::{line}'), ran.stdout)
-            self.assertEqual(len(summary.splitlines()), 1, summary)
-            self.assertTrue(summary.startswith(line), summary)
-            # The artifact name carries one of three fixed words, never result text.
-            word = 'MISSING' if content is None else verdict.split()[0]
-            self.assertEqual(output, f'verdict={word}\n')
-            files = {'verdict.txt': summary}
-            if content is not None:
-                files[f'{report}-result.json'] = content
-            if evidence is not None:
-                files[f'{report}.json'] = evidence
-            self.assertEqual(uploaded, files)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            # A failed download leaves no directory at all.
-            assert_reported(*run_step(Path(tmp)), 'FAIL result file missing')
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            gates_dir = root / download['path'] / 'download/shell-gates'
-            gates_dir.mkdir(parents=True)
-            # Another gate's passing result must never stand in for this one's.
-            (gates_dir / 'other-result.json').write_text('{"passed": true}')
-
-            def run_report(content=None, evidence=None):
-                for name, text in ((f'{report}-result.json', content), (f'{report}.json', evidence)):
-                    (gates_dir / name).unlink(missing_ok=True)
-                    if text is not None:
-                        (gates_dir / name).write_text(text)
-                return run_step(root)
-
-            cases = (
-                (json.dumps({'passed': True, 'detail': 'it worked'}), 'PASS it worked'),
-                (json.dumps({'passed': False, 'detail': 'it broke'}), 'FAIL it broke'),
-                # A detail must not start a workflow command of its own.
-                (json.dumps({'passed': False, 'detail': 'it broke\n::error::x'}), 'FAIL it broke ::error::x'),
-                (json.dumps({'passed': False, 'detail': 'lone \ud800'}), 'FAIL lone ?'),
-                ('{not json', 'FAIL could not read result:'),
-                ('[]', 'FAIL could not read result:'),
-                (None, 'FAIL result file missing'),
-            )
-            for content, verdict in cases:
-                # Evidence is only printed: absent or malformed, the verdict stands.
-                for evidence in (None, '{"peak": 4242}', '{broken evidence'):
-                    with self.subTest(content=content, evidence=evidence):
-                        ran, *published = run_report(content, evidence)
-                        assert_reported(ran, *published, verdict, content, evidence)
-                        self.assertFalse(any(out.startswith('::error::') for out in ran.stdout.splitlines()))
-                        if evidence is not None:
-                            self.assertIn(evidence, ran.stdout)
-
-    def test_only_a_sound_gates_only_dispatch_fails_a_report_that_did_not_pass(self):
-        job = self.jobs['sound-feedback-report']
-        step = job['steps'][-1]
-        self.assertEqual(step['name'], 'Fail a sound-only measurement with its reason')
-        self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
-        self.assertNotIn('${{', step['run'])
-        # `inputs` is empty on push, schedule and pull requests, and the input
-        # is false on an ordinary dispatch. An empty verdict is a missing one.
-        self.assertEqual(step['if'], "${{ !cancelled() && inputs.sound_gates_only && "
-                                     "steps.report.outputs.verdict != 'PASS' }}")
-        self.assertEqual([other.get('name') for other in job['steps'] if 'exit 1' in other.get('run', '')],
-                         [step['name']])
-
-    def test_a_failed_sound_only_measurement_ends_with_its_reason(self):
-        step = self.jobs['sound-feedback-report']['steps'][-1]
-        report, gate = 'settings-bluetooth', 'V-SETTINGS-BLUETOOTH'
-
-        def run_step(files):
-            with tempfile.TemporaryDirectory() as tmp:
-                for name, text in files.items():
-                    path = Path(tmp, 'report-out', name)
-                    path.parent.mkdir(exist_ok=True)
-                    path.write_text(text)
-                ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', step['run']], cwd=tmp,
-                                     env={**os.environ, 'REPORT': report, 'GATE': gate},
-                                     capture_output=True, text=True, timeout=30)
-            self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
-            lines = ran.stdout.splitlines()
-            # Everything but the last line is printed with commands stopped.
-            stop = re.fullmatch(r'::stop-commands::([0-9a-f]{32})', lines[0])
-            self.assertTrue(stop, lines[0])
-            self.assertEqual(lines[-2], f'::{stop[1]}::')
-            return stop[1], lines[1:-2], lines[-1]
-
-        verdict = f'{gate} (report-only): FAIL no queue on the server'
-        token, body, last = run_step({
-            'verdict.txt': verdict + '\n',
-            # Neither file ends in a newline: the resume line stays its own.
-            f'{report}-result.json': '{"passed": false,\n::error::injected\n"detail": "no queue on the server"}',
-            f'{report}.json': 'EARLY' + 'x' * 20000 + 'LATE'})
-        self.assertEqual((body[0], last), (verdict, verdict))
-        text = '\n'.join(body)
-        self.assertLess(text.index('::error::injected'), text.index('LATE'))
-        self.assertNotIn('EARLY', text)
-        self.assertLess(len(text), 8192 + 1000)
-        # A new token every time, so evidence cannot know it.
-        other, body, last = run_step({'verdict.txt': f'{gate} (report-only): FAIL result file missing\n'})
-        self.assertNotEqual(token, other)
-        self.assertEqual(last, f'{gate} (report-only): FAIL result file missing')
-        # The report step itself died: still a named reason.
-        self.assertEqual(run_step({})[2], f'{gate} (report-only): MISSING no verdict was written')
 
     def test_accounts_portal_activation_cannot_hold_the_arch_package_step_open(self):
         # A portal left behind by activation inherits the caller's stdout: read

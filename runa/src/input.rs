@@ -934,6 +934,9 @@ mod tests {
 
     #[test]
     fn a_question_brings_the_keyboard_and_takes_it_along() {
+        // Only one test at a time may use GLib's main context: driving the keyboard arms
+        // timers on it, and two such tests starting together panic acquiring it.
+        let _one = crate::test_dispatch_guard();
         let input = keyboard();
         assert!(!comes(&input));
         let board = input.follow(&asks(1), None).keyboard;
@@ -961,6 +964,9 @@ mod tests {
 
     #[test]
     fn an_apps_keyboard_stays_for_a_question() {
+        // Only one test at a time may use GLib's main context: driving the keyboard arms
+        // timers on it, and two such tests starting together panic acquiring it.
+        let _one = crate::test_dispatch_guard();
         let input = keyboard();
         input.handle(field(true));
         assert!(comes(&input));
@@ -972,6 +978,9 @@ mod tests {
 
     #[test]
     fn no_keyboard_comes_where_nothing_is_typed_or_wanted() {
+        // Only one test at a time may use GLib's main context: driving the keyboard arms
+        // timers on it, and two such tests starting together panic acquiring it.
+        let _one = crate::test_dispatch_guard();
         let input = keyboard();
         let mut nothing = asks(1);
         nothing.prompt.as_mut().unwrap().fields[0].fixed = true;

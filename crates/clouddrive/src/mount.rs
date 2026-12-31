@@ -43,7 +43,7 @@ use rustix::fs::{OFlags, Stat, StatVfs, Timespec, Timestamps, UTIME_NOW, UTIME_O
 use crate::catalogue::{is_below, new_inode, CatalogueEntry, CatalogueKind, NumberKind, Numbered};
 use crate::drive::{Drive, DriveError};
 use crate::engine::EngineError;
-use crate::guard::Guard;
+use crate::guard::{Caller, Guard};
 use crate::tree::{is_temporary, Held, RelPath, MAX_DEPTH};
 
 /// The kernel asks again each time: a download may change a file's size.
@@ -178,7 +178,7 @@ pub fn mount_guarded(drive: Arc<Drive>, guard: Arc<Guard>) -> io::Result<Mounted
     }
 
     let stopped = Arc::new(AtomicBool::new(false));
-    let (downloads, queue) = mpsc::channel::<(RelPath, Waiting)>();
+    let (downloads, queue) = mpsc::channel::<(RelPath, Caller, Waiting)>();
     let view = Arc::new(View::new(drive.clone()));
     let handles = Arc::new(Handles::default());
     let alive = Arc::new(AtomicBool::new(true));
@@ -207,13 +207,13 @@ pub fn mount_guarded(drive: Arc<Drive>, guard: Arc<Guard>) -> io::Result<Mounted
         .spawn(move || {
             // Also ends the mount, for as long as a download is under way.
             let _ending = ending;
-            for (path, waiting) in queue {
+            for (path, caller, waiting) in queue {
                 if stop.load(Ordering::Relaxed) {
                     waiting.error(Errno::ENOTCONN);
                     continue;
                 }
                 let listed = drive.listed(&path).and_then(|entry| entry.size);
-                let admit = || guard.admit(listed.unwrap_or(0));
+                let admit = || guard.admit(listed.unwrap_or(0), &caller);
                 // Held until the reply, so that the file stays the one
                 // downloaded here.
                 let (file, held) = match drive.open_held(&path, &|_| {}, &admit) {
@@ -298,6 +298,14 @@ fn access(flags: OpenFlags) -> OFlags {
         OpenAccMode::O_WRONLY => OFlags::WRONLY,
         OpenAccMode::O_RDWR => OFlags::RDWR,
     }
+}
+
+/// Whether an open is one that should leave no trace, as GLib's when a file's
+/// name leaves its type open (`*.png`, which may also be animated) and Files
+/// lists it. It may not start a download. Not to be answered with `EPERM`:
+/// GLib then opens the file again without the flag.
+fn looks_on(flags: OpenFlags) -> bool {
+    OFlags::from_bits_retain(flags.0 as _).contains(OFlags::NOATIME)
 }
 
 fn timespec(time: Option<TimeOrNow>) -> Timespec {
@@ -1042,7 +1050,7 @@ impl Drop for Ending {
 struct DriveFs {
     view: Arc<View>,
     handles: Arc<Handles>,
-    downloads: mpsc::Sender<(RelPath, Waiting)>,
+    downloads: mpsc::Sender<(RelPath, Caller, Waiting)>,
     guard: Arc<Guard>,
     /// Last, so that all else is dropped when it says that the mount ended.
     _ending: Arc<Ending>,
@@ -1110,14 +1118,18 @@ impl Filesystem for DriveFs {
             Ok(Ok((file, held))) => {
                 reply.opened(self.handles.file(ino.0, file, held), FopenFlags::empty())
             }
-            // Asked here, while the process waits for the answer.
-            Ok(Err(_)) if self.guard.refuses(req.pid()) => reply.error(Errno::EPERM),
-            // The worker ends only after this is dropped, and a reply that is
-            // dropped unsent answers with an error.
-            Ok(Err(path)) => drop(
-                self.downloads
-                    .send((path, Waiting::Open(ino.0, access, reply))),
-            ),
+            Ok(Err(_)) if looks_on(flags) => reply.error(Errno::EAGAIN),
+            Ok(Err(path)) => {
+                // Asked here, while the process waits for the answer.
+                let caller = Caller::of(req.pid(), Some(flags.0));
+                if self.guard.refuses(&caller) {
+                    return reply.error(Errno::EPERM);
+                }
+                // The worker ends only after this is dropped, and a reply that
+                // is dropped unsent answers with an error.
+                let waiting = Waiting::Open(ino.0, access, reply);
+                drop(self.downloads.send((path, caller, waiting)));
+            }
             Err(error) => reply.error(error),
         }
     }
@@ -1187,11 +1199,14 @@ impl Filesystem for DriveFs {
         }
         match self.view.change(ino.0, &changes, open) {
             Ok(Changed::Done(attributes)) => reply.attr(&TTL, &attributes),
-            // As for an open.
-            Ok(Changed::Download(_)) if self.guard.refuses(req.pid()) => reply.error(Errno::EPERM),
             Ok(Changed::Download(path)) => {
+                // As for an open.
+                let caller = Caller::of(req.pid(), None);
+                if self.guard.refuses(&caller) {
+                    return reply.error(Errno::EPERM);
+                }
                 let waiting = Waiting::Change(ino.0, Box::new(changes), reply);
-                drop(self.downloads.send((path, waiting)));
+                drop(self.downloads.send((path, caller, waiting)));
             }
             Err(error) => reply.error(error),
         }

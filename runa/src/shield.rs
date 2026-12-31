@@ -10,7 +10,8 @@ use rune::edit::{Key, KeyEvent};
 use rune::*;
 
 use crate::lock::{LockScreen, typed};
-use crate::prompt::{self, PromptUi};
+use crate::lock_keys;
+use crate::prompt::{self, Asks, PromptUi};
 use crate::session::{Cmd, LockView};
 use crate::words::tr;
 
@@ -89,8 +90,14 @@ impl AsMut<PromptUi> for LockScreen {
     }
 }
 
+impl Asks for LockScreen {
+    fn show_keys(&mut self) {
+        self.keys.show();
+    }
+}
+
 /// polkit's question, over a screen of this size.
 pub fn approval(l: &LockScreen, size: (f32, f32)) -> Option<El> {
     let shown = l.approval.shown;
-    shown.then(|| prompt::dialog::<LockScreen>(&l.approval, size))
+    shown.then(|| prompt::dialog::<LockScreen>(&l.approval, size, lock_keys::height(l, size)))
 }

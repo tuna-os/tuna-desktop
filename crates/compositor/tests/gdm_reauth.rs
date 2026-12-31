@@ -91,9 +91,25 @@ struct Card {
     /// The replies by mechanism id (the right PIN, everything echoed) that let
     /// a passkey or a smart card in, whatever `approved` says.
     pin_replies: &'static [(&'static str, &'static str)],
+    /// How long GDM takes for each of these calls. Its one thread does
+    /// nothing else meanwhile, as when the machine is out of memory.
+    slow: Vec<(&'static str, Duration)>,
 }
 
 impl Card {
+    fn slow(slow: &[(&'static str, Duration)]) -> Self {
+        Self {
+            slow: slow.to_vec(),
+            ..Self::default()
+        }
+    }
+
+    fn take_time(&self, method: &str) {
+        if let Some((_, time)) = self.slow.iter().find(|(slow, _)| *slow == method) {
+            std::thread::sleep(*time);
+        }
+    }
+
     fn offering(choices: &[(&str, &str)]) -> Self {
         Self {
             choices: Some(
@@ -163,6 +179,7 @@ impl FakeGdm {
                     // The services whose conversations run, until GDM's reset.
                     let running: Arc<Mutex<HashSet<String>>> = Arc::default();
                     let session_log = thread_log.clone();
+                    let manager_card = card.clone();
                     session.connect_new_connection(move |_, connection| {
                         session_peers.lock().unwrap().push(connection.clone());
                         // Extensions are enabled per channel.
@@ -208,6 +225,7 @@ impl FakeGdm {
                                     );
                                     return;
                                 }
+                                card.take_time(method);
                                 verify(&connection, &log, &check, &running, &card, method, &params);
                                 invocation.return_value(None);
                                 if method == "Cancel" {
@@ -244,8 +262,9 @@ impl FakeGdm {
                     managers.connect_new_connection(move |_, connection| {
                         // An accepted peer is kept, as GDM keeps its clients.
                         manager_peers.borrow_mut().push(connection.clone());
-                        let (log, address, channels) = (
+                        let (log, card, address, channels) = (
                             manager_log.clone(),
+                            manager_card.clone(),
                             session_address.clone(),
                             thread_channels.clone(),
                         );
@@ -254,6 +273,7 @@ impl FakeGdm {
                             .method_call(move |_, _, _, _, method, params, invocation| {
                                 let (user,) = params.get::<(String,)>().unwrap();
                                 log.lock().unwrap().push(format!("{method}({user})"));
+                                card.take_time(method);
                                 if refuse_channel {
                                     invocation.return_dbus_error(
                                         "org.gnome.DisplayManager.Manager.Error",
@@ -2002,5 +2022,201 @@ fn faillock_child() {
         .unwrap();
     assert!(reset.success());
     assert!(attempt(5, "right"));
+    backend.shutdown();
+}
+
+/// How long GDM took for one step on a machine whose memory was full.
+const SLOW: Duration = Duration::from_secs(6);
+
+/// GDM is slow at one step of a password conversation: the right password
+/// still unlocks, and nothing is begun twice.
+fn unlocks_with_slow(method: &'static str) {
+    let gdm = FakeGdm::with_card(false, right_password(), Card::slow(&[(method, SLOW)]));
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let backend = backend(
+        Reauth::password(Source::with_manager(&gdm.manager, true)),
+        &helpers,
+    );
+    let mut ticket = conversation(&backend, 1);
+    answer_password(&ticket, 1, "right");
+    assert_eq!(
+        outcome(&mut ticket),
+        Verification::Retired {
+            authenticated: true
+        }
+    );
+    assert_eq!(gdm.count("OpenReauthenticationChannel"), 1);
+    assert_eq!(gdm.count("BeginVerificationForUser"), 1);
+    assert_eq!(gdm.count("Cancel"), 0);
+    backend.shutdown();
+}
+
+#[test]
+fn a_gdm_slow_to_open_its_channel_still_unlocks() {
+    unlocks_with_slow("OpenReauthenticationChannel");
+}
+
+#[test]
+fn a_gdm_slow_to_begin_still_unlocks() {
+    unlocks_with_slow("BeginVerificationForUser");
+}
+
+#[test]
+fn a_gdm_slow_to_take_the_answer_still_unlocks() {
+    unlocks_with_slow("AnswerQuery");
+}
+
+/// Escape while GDM is slow to open the channel: the attempt ends at once
+/// and never begins.
+#[test]
+fn a_cancel_does_not_wait_for_a_slow_channel() {
+    let slow = Card::slow(&[("OpenReauthenticationChannel", Duration::from_secs(4))]);
+    let gdm = FakeGdm::with_card(false, right_password(), slow);
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let backend = backend(
+        Reauth::password(Source::with_manager(&gdm.manager, true)),
+        &helpers,
+    );
+    let mut ticket = conversation(&backend, 1);
+    assert!(gdm.logged(&format!("OpenReauthenticationChannel({})", user())));
+    let canceled = Instant::now();
+    ticket.cancel();
+    assert_eq!(
+        outcome(&mut ticket),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    assert!(canceled.elapsed() < Duration::from_secs(2));
+    // GDM opens it after all: nothing uses it.
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(gdm.count("BeginVerificationForUser"), 0);
+    assert_eq!(helpers.load(Ordering::SeqCst), 0);
+    backend.shutdown();
+}
+
+/// Escape while GDM is slow to begin: GDM may still begin, so it is told to
+/// cancel, and the next attempt goes out after that cancel's reset.
+#[test]
+fn a_begin_cancelled_before_gdm_answered_it_is_cancelled_there_too() {
+    let slow = Card::slow(&[("BeginVerificationForUser", Duration::from_secs(2))]);
+    let gdm = FakeGdm::with_card(false, right_password(), slow);
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let source = Source::with_manager(&gdm.manager, true);
+    let password = backend(Reauth::password(source.clone()), &helpers);
+    // Fingerprint holds the channel open across the password's attempts.
+    let fingerprint = backend(Reauth::fingerprint(source), &helpers);
+    let scan = conversation(&fingerprint, 7);
+    let cue = challenge(&scan);
+    let mut ticket = conversation(&password, 1);
+    std::thread::sleep(Duration::from_secs(1));
+    ticket.cancel();
+    assert_eq!(
+        outcome(&mut ticket),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    let log = gdm.log.lock().unwrap().clone();
+    let begin = format!("BeginVerificationForUser(gdm-password, {})", user());
+    let begun = log.iter().position(|entry| *entry == begin);
+    let cancelled = log.iter().position(|entry| entry == "Cancel");
+    assert!(begun.is_some() && begun < cancelled, "{log:?}");
+    let mut again = conversation(&password, 2);
+    answer_password(&again, 2, "right");
+    assert_eq!(
+        outcome(&mut again),
+        Verification::Retired {
+            authenticated: true
+        }
+    );
+    // Not before the second attempt: dropping the cue ends the fingerprint
+    // attempt, whose own `Cancel` could then stop the password's.
+    drop(cue);
+    password.shutdown();
+    fingerprint.shutdown();
+}
+
+/// A conversation that GDM's reset already ended sends no `Cancel` of its
+/// own when it stops later: that one would end the attempts begun since.
+#[test]
+fn a_conversation_ended_by_a_reset_cancels_nothing_begun_since() {
+    let gdm = FakeGdm::start(false, right_password());
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let source = Source::with_manager(&gdm.manager, true);
+    let password = backend(Reauth::password(source.clone()), &helpers);
+    let fingerprint = backend(Reauth::fingerprint(source), &helpers);
+    let mut scan = conversation(&fingerprint, 7);
+    let cue = challenge(&scan);
+    let mut ticket = conversation(&password, 1);
+    let welcome = challenge(&ticket);
+    ticket.cancel();
+    drop(welcome);
+    assert_eq!(
+        outcome(&mut ticket),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    // The fingerprint conversation stops only once the next attempt began.
+    let mut again = conversation(&password, 2);
+    let begin = format!("BeginVerificationForUser(gdm-password, {})", user());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while gdm.count(&begin) < 2 {
+        assert!(Instant::now() < deadline, "no second begin");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(cue);
+    assert_eq!(
+        outcome(&mut scan),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    assert_eq!(gdm.count("Cancel"), 1);
+    answer_password(&again, 2, "right");
+    assert_eq!(
+        outcome(&mut again),
+        Verification::Retired {
+            authenticated: true
+        }
+    );
+    password.shutdown();
+    fingerprint.shutdown();
+}
+
+/// Opening, beginning and the first question share one wait: a GDM that
+/// never gets there ends the attempt when that wait ends.
+#[test]
+fn a_gdm_that_never_answers_is_given_up_at_the_deadline() {
+    let slow = Card::slow(&[("OpenReauthenticationChannel", Duration::from_secs(60))]);
+    let gdm = FakeGdm::with_card(false, right_password(), slow);
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let backend = backend(
+        Reauth::password(Source::with_manager(&gdm.manager, true)),
+        &helpers,
+    );
+    let started = Instant::now();
+    let mut ticket = backend
+        .begin_conversation(
+            "tuna-lock".into(),
+            user(),
+            binding(1),
+            Policy {
+                backend_phase: Duration::from_secs(1),
+                total: Duration::from_secs(900),
+            },
+            Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        outcome(&mut ticket),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(4));
+    assert_eq!(helpers.load(Ordering::SeqCst), 0);
     backend.shutdown();
 }

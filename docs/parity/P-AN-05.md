@@ -27,7 +27,7 @@
 - cargo:move_focused_up_from_first_workspace_does_not_prepend_under_fixed_workspaces
 - cargo:move_to_workspace_left_action_prepends_under_dynamic_workspaces
 - cargo:move_to_workspace_left_action_does_not_prepend_under_fixed_workspaces
-- cargo:prepends_only_for_left_on_first_dynamic_workspace
+- runa:prepends_only_for_left_on_first_dynamic_workspace
 - cargo:a_key_switch_slides_both_workspaces_for_250_ms
 - cargo:a_reduced_motion_crossfade_draws_a_new_frame_every_refresh
 - cargo:a_key_switch_matches_the_gnome_51_capture
@@ -53,7 +53,7 @@
 - cargo:reduced_motion_keeps_the_fade_and_animations_off_snap_it
 - cargo:the_slowdown_factor_stretches_the_fades_but_not_the_hold
 - cargo:the_fade_out_starts_600_ms_after_the_last_display
-- cargo:workspace_keys_at_the_ends_stay_put_for_the_popup
+- runa:workspace_keys_at_the_ends_stay_put_for_the_popup
 - cargo:the_pill_moves_between_dots_over_250_ms
 - cargo:a_second_switch_retargets_from_the_drawn_pill
 - cargo:added_dots_scale_in_and_removed_dots_scale_out_over_500_ms
@@ -63,6 +63,7 @@
 - cargo:a_switch_arriving_before_the_release_is_retimed_by_it
 - cargo:held_fingers_move_the_pill_under_every_policy_and_releases_snap_without_motion
 - cargo:a_late_first_frame_samples_the_requested_fade_not_a_new_one
+- proof:S-RUNA-MOTION
 
 **Evidence:**
 
@@ -82,3 +83,4 @@ A slow sideways swipe and a sideways flick are paired with GNOME 51 too (the two
 The release's part-way positions are checked in cargo against GNOME's measured key-switch curve applied to the captured release target and duration, within 0.005 of a workspace; GNOME's release itself was not sampled part way, and `tests/gnome-reference/workspace-swipe.js` can record that directly as optional confirmation.
 In scroll mode `org.tuna.shell.strip workspace-switch-animation` defaults to niri's spring (stiffness 1000; `workspace_switch_defaults_to_niris_spring`), and `easing` gives GNOME's 250 ms slide. With it set to `spring` or `off`, a vertical workspace swipe's release runs on that animation from the fingers' velocity (Reduced Motion crossfading in place and slow-down scaling), while `easing` and sideways swipes keep GNOME's 100–400 ms release (`G-SCROLL-SWIPE-SPRING`, `a_vertical_swipe_releases_on_the_switch_spring_with_finger_velocity`, `a_vertical_swipe_release_crossfades_under_reduced_motion_and_horizontal_keeps_gnome`).
 Stepped at 60 Hz, scroll mode's Reduced Motion crossfade keeps asking for frames and gives the incoming workspace a new opacity on every one until it ends, 15 frames in 250 ms (30 slowed down twice), the slide's rate over its own time (`a_reduced_motion_crossfade_draws_a_new_frame_every_refresh`; #3540). So the lower frame count the #3540 audit read in a nested session was not a missed frame request, as far as this code path shows; it says nothing of the rate hardware reaches.
+In a headless Runa session: the Activities pill follows the fingers between workspaces and the dot in between swells (S-RUNA-MOTION, `runa/motion`).

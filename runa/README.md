@@ -31,9 +31,10 @@ cd runa && cargo build && cd ..
 TUNA_SHELL_BIN=$PWD/runa/target/debug/runa-tuna target/debug/tuna-compositor
 ```
 
-The packages install `runa-tuna` and `tuna-settings` beside `tuna-session`, which starts them. On a
-computer without a Vulkan driver, or when Runa fails three times before it has drawn its top bar, the
-GTK shell starts in its place (`src/guard.rs`). `TUNA_SHELL_BIN=tuna-shell-gtk` asks for that shell.
+The packages install `runa-tuna` and `tuna-settings` beside `tuna-session`, which starts them. They
+require Mesa's lavapipe, which draws Runa with the processor where the graphics card has no Vulkan driver.
+When Runa fails three times before it has drawn its top bar, as without any driver, the GTK shell starts
+in its place (`src/guard.rs`). `TUNA_SHELL_BIN=tuna-shell-gtk` asks for that shell.
 
 An image whose Tuna Desktop package is older than that can add Runa as a second session with
 [`data/runa.desktop`](data/runa.desktop) in `/usr/share/wayland-sessions`, or replace the package's own with
@@ -64,6 +65,8 @@ runa/accessible target/debug runa/target/debug/runa-tuna  # by accessible ID and
 runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50; CI runs it
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/controls target/debug runa/target/debug/runa-tuna    # quick settings, with stand-ins for their services
+runa/windows target/debug runa/target/debug/runa-tuna     # the menu of a window, Alt+Tab's pictures, and one that hangs
+runa/window-menu target/debug runa/target/debug/runa-tuna # the pointer on the window menu
 runa/defaults target/debug runa/target/debug/runa-tuna    # with what Ohio switches on for everybody
 runa/wallpaper target/debug runa/target/debug/runa-tuna  # the wallpaper's menu, blur of the bar and the dash
 runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do
@@ -87,14 +90,17 @@ runa/parent target/debug runa/target/debug/runa-tuna      # the apps and the tim
 runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout, the offer of its tour, the coding agent's key
 runa/requests target/debug runa/target/debug/runa-tuna   # pictures and colours of the screen for apps, through GNOME's portal
 runa/screenshot-windows target/debug runa/target/debug/runa-tuna # the screenshot tool's Window mode lists the open windows
+runa/screenshot-request target/debug runa/target/debug/runa-tuna # apps' screenshot requests are served, and only to the compositor
 runa/tours target/debug runa/target/debug/runa-tuna       # each step of the tours, with keys and the pointer
 runa/welcome target/debug runa/target/debug/runa-tuna     # what a new user is offered, and what comes of it
 runa/cloud target/debug runa/target/debug/runa-tuna       # what cloud drives ask before they upload, remove or share files
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/touch target/debug runa/target/debug/runa-tuna       # a finger on the app grid and a folder
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
-runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
+runa/fallback target/debug runa/target/debug/runa-tuna    # a computer with only the software driver, and one without Vulkan
+runa/nix "$(nix build --no-link --print-out-paths .#nested)/bin/tuna-nested"  # the Nix package's session
 runa/monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says       # unplugs monitors, under sway
+runa/previews target/debug runa/target/debug/runa-tuna    # an app's windows beside its icon in the dock
 runa/docks runa/target/debug/runa-tuna runa/target/debug/examples/lock-says          # a dock on every monitor or a chosen one, under sway
 runa/lock-monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says  # locks several
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
@@ -106,7 +112,7 @@ runa/card target/release runa/target/release/runa-tuna    # on a virtual card (C
 
 `parity` runs both shells side by side, takes the same screenshots of each and compares them. It
 takes about a minute and needs `tuna-shell-gtk` built too. `scripts/lib/runa-parity-tests.py` tests
-what it reports. See
+what it reports, and `runa-gpu-tests.py` what `runa/gpu` does. See
 [parity.md](../docs/spec/runa/parity.md) and [gpu.md](../docs/spec/runa/gpu.md).
 
 ## Move to a newer Rune
@@ -118,7 +124,9 @@ Rune has no releases, and Runa gets it with rune-adwaita's patches, so the two m
 2. In `runa/Cargo.toml`, change every Rune and rune-adwaita revision: `rune`, `adw` and
    `tuna-settings`.
 3. Run `runa/setup`. It applies every `rune-adwaita/patches/rune-*.patch`, not only the one for
-   popup menus, in the order of their names.
+   popup menus, in the order of their names, then `optional/rune-wayland-surface-facts.patch`, and then
+   every `runa/patches/rune-*.patch`. rune-adwaita gets `runa/patches/adwaita-*.patch`, which go
+   once the revision has their change.
 4. If a patch no longer applies, fix it in rune-adwaita: apply it to the new Rune with
    `git apply --3way` or `--reject`, resolve the conflicts, write the patch again from `git diff`
    and commit that there. If Rune now does what a patch added, delete the patch. Then go back to

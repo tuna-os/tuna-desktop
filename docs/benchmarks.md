@@ -106,7 +106,8 @@ executable among the session user's processes:
 - **GNOME:** `gnome-shell`, its `Xwayland`, `mutter-x11-frames`,
   `gnome-shell-calendar-server`, `gnome-shell-portal-helper` and the `gjs`
   `org.gnome.Shell.*` services (Notifications, ScreenSaver).
-- **Tuna:** every `tuna-*` process (`tuna-compositor`, `tuna-shell-gtk`,
+- **Tuna:** its shell (`runa-tuna`, or `tuna-shell-gtk` where Runa can't
+  draw) and every other `tuna-*` process (`tuna-compositor`,
   `tuna-ibus-bridge`, `tuna-x11-frames`,
   `tuna-wallpaper-svg`) except `tuna-session` and `tuna-greeter`, and its
   `Xwayland`.
@@ -115,6 +116,15 @@ The session managers (`gnome-session*`, `tuna-session`) and ibus are kept in
 groups of their own (`session_manager`, `ibus` in `summary.json`), so the
 desktop groups compare the same roles. `processes.json` lists every process
 of the session at the end of each phase, for audit.
+
+A Tuna run in which a phase had no shell fails, as its figures would leave out
+the shell's cost. Which shell ran is `meta.tuna_shell` in `summary.json`, a
+column of *Workload checks*, and `tuna_shell=` in the parity check's `SUMMARY`
+line. A run also fails if a first-run assistant (`gnome-initial-setup` or
+`tuna-setup`) is open once the session has settled: its window would be in the
+overview of one desktop only. Runa became the default on 2026-12-30: of the runs recorded under
+[Results](#results), only [VM, 2026-12-30, Runa](#vm-2026-12-30-runa) measured
+it, and the others the GTK shell.
 
 ## VM A/B
 
@@ -131,7 +141,7 @@ guest booted from that image's own kernel, so both images install the same
 way whatever the host kernel is (`INSTALL_VIA=podman` installs on the host
 instead). It then, offline, adds the `bench` user,
 GDM automatic login for it, sshd with a generated root key and
-`gnome-initial-setup-done`, after
+`gnome-initial-setup-done`, with the assistant's user service masked, after
 [Ohio's desktop-proof preparation](https://github.com/tuna-os/ohio/blob/testing/scripts/desktop-proof-prepare.sh).
 Every run boots a fresh copy-on-write overlay of that disk twice in the same
 QEMU configuration:
@@ -303,7 +313,10 @@ Read the numbers with these in mind:
   `measured/extensions.txt`); Ohio ships Tuna's own ports instead. Both GNOME
   rows are reported.
 - **Initial setup and first boot.** Both images get the same user, the same
-  `gnome-initial-setup-done` and the same warm-up boot; each desktop's own
+  `gnome-initial-setup-done`, the same mask of its service and the same
+  warm-up boot. Until 2026-12-30 the service was not masked, and Ohio's images
+  start it again for pages that have stamps of their own (AI Assistant, Online
+  Accounts), so Ohio's runs just before that very likely had its window open. Each desktop's own
   first-login work (for example GNOME's welcome tour or Tuna's) can still
   differ. The journal of every measured boot is kept.
 - **Image versions.** `:stable` of each image is pulled at run time; the
@@ -322,7 +335,13 @@ The runs of 2026-12-25 and earlier compared an animating Tuna with a GNOME
 whose animations were inhibited: GNOME Shell turns them off under software
 rendering, which both VM guests use. A Tuna DRM session now does the same
 unless `TUNA_FORCE_ANIMATIONS=1` is set, which the bench does not set (#1542).
-No run has measured this yet.
+The 2026-12-30 run below is the first recorded here with it: Ohio's journal says
+`software rendering: animations are off`.
+
+Since 2026-12-31 such a session also blurs nothing
+([dock-and-blur.md](dock-and-blur.md)); the runs recorded above and before that
+date have Tuna's blur on. A later VM run's figures say nothing about what blur
+costs on a graphics card. `TUNA_FORCE_BLUR=1` keeps it.
 
 ### VM, 2026-12-05
 
@@ -393,6 +412,81 @@ What the artifact shows about Tuna:
 - Full runs now repeat Tuna's overview cycles with the shell blur off
   (`org.tuna.shell.blur enabled`, and Blur my Shell where the user's own
   extension list has it) and print them as `CONTROL`, outside the budget.
+
+### VM, 2026-12-30
+
+Run [52675531790](https://github.com/tuna-os/tuna-desktop/actions/runs/52675531790)
+(artifact `bench-vs-gnome-52675531790`), the same setup as above: three runs of
+each variant. Images
+`ghcr.io/projectbluefin/dakota@sha256:bd4383ec1da54bde2422eeed5c7a0e726565ff80834adc4895e4cb13fb98da90`
+and
+`ghcr.io/tuna-os/ohio@sha256:cf0506bc6f9bb34140d790c16199741832e2075642af75d210576830a27ba0d3`.
+Every run mapped 10/10 windows and the spinner, the editor received 579/579
+typed characters, and every phase started with the overview closed.
+
+The first results for the fullscreen paint phases. Median (min–max); every run's
+client window was 1920×1080 and fullscreen, and no run was left out.
+
+| Phase | Desktop | Window | Acknowledged updates/s | Frame callback p95 ms | Desktop CPU ms per update |
+|---|---|---|---|---|---|
+| `scroll` | Dakota GNOME (default extensions) | 1920×1080 | 47.4 (46.5–51.2) | 26.7 (26.7–26.8) | 33.02 (32.84–33.45) |
+| `scroll` | Dakota GNOME (no extensions) | 1920×1080 | 50.7 (49.9–52.4) | 26.0 (25.7–26.1) | 32.53 (32.19–32.64) |
+| `scroll` | Ohio Tuna | 1920×1080 | 74.9 (74.9–75.0) | 12.0 (11.8–12.0) | 21.17 (21.04–21.22) |
+| `repaint` | Dakota GNOME (default extensions) | 1920×1080 | 47.9 (46.6–49.8) | 26.7 (26.7–26.7) | 32.84 (32.75–33.57) |
+| `repaint` | Dakota GNOME (no extensions) | 1920×1080 | 42.3 (42.1–54.7) | 25.5 (25.5–25.8) | 36.64 (31.85–36.90) |
+| `repaint` | Ohio Tuna | 1920×1080 | 74.9 (74.8–74.9) | 11.9 (11.9–12.0) | 21.00 (20.91–21.04) |
+| `small_damage` | Dakota GNOME (default extensions) | 1920×1080 | 74.9 (74.8–74.9) | 14.7 (14.7–14.9) | 2.69 (2.65–2.78) |
+| `small_damage` | Dakota GNOME (no extensions) | 1920×1080 | 75.0 (75.0–75.0) | 13.7 (13.7–13.8) | 2.00 (1.94–2.07) |
+| `small_damage` | Ohio Tuna | 1920×1080 | 75.0 (75.0–75.0) | 13.4 (13.4–13.4) | 1.48 (1.47–1.52) |
+
+The budgeted figures of #1542. **Tuna was over the 1.5x budget on idle wakeups/s
+(5.86x GNOME with default extensions) and app grid CPU-s (2.33x)** in this run,
+so the run failed at its parity budget step, after uploading the artifact.
+
+| | Dakota GNOME (default extensions) | Dakota GNOME (no extensions) | Ohio Tuna |
+|---|---|---|---|
+| Desktop CPU-s, idle1 (300 s) | 0.24 (0.22–0.66) | 0.53 (0.19–0.54) | 0.29 (0.29–0.30) |
+| Desktop wakeups/s, idle1 | 2.0 (1.6–4.2) | 1.8 (1.6–1.9) | 11.6 (11.2–11.6) |
+| Desktop CPU-s, overview (50 cycles) | 24.01 (23.54–24.03) | 12.06 (11.87–12.21) | 28.33 (28.14–28.60) |
+| Desktop CPU-s, app grid (5 cycles) | 2.07 (2.00–2.10) | 2.05 (1.98–2.12) | 4.83 (4.70–4.90) |
+| Flips per overview transition | 2 (2–2) | 2 (2–2) | 3 (3–3) |
+
+### VM, 2026-12-30, Runa
+
+Run [52815636525](https://github.com/tuna-os/tuna-desktop/actions/runs/52815636525),
+the same setup, three runs of each variant, the first-run assistant masked. The
+GNOME image is as above; Ohio is
+`ghcr.io/tuna-os/ohio@sha256:d09efbbd8a37fd31b899507988cf4298b82dcd2931faba6a83d24667fb3942f1`
+(`testing-20261230`). Every Ohio run had `runa-tuna` as its shell and mapped
+10/10 windows.
+
+| | Dakota GNOME (default extensions) | Dakota GNOME (no extensions) | Ohio Tuna | Tuna / GNOME |
+|---|---|---|---|---|
+| Desktop CPU-s, idle1 (300 s) | 0.18 | 0.14 | 0.16 | 0.89x |
+| Desktop wakeups/s, idle1 | 1.6 | 1.7 | 5.2 | 3.25x |
+| Desktop CPU-s, overview (50 cycles) | 15.56 | 8.96 | 45.44 | 2.92x |
+| Desktop CPU-s, app grid (5 cycles) | 1.49 | 1.54 | 13.99 | 9.39x |
+| Flips per overview transition | 2 | 2 | 16 | |
+| PSS MiB at idle | 479 | 405 | 452 | 0.94x |
+| Session PSS MiB | 820 | 711 | 674 | 0.82x |
+
+- **Over the 1.5x budget:** idle wakeups, overview CPU and app grid CPU.
+- With the shell blur off, the overview took 6.69 CPU-s instead of 45.44, and
+  492 flips instead of 1065. `tuna-compositor`'s llvmpipe threads used 40 of
+  the 42 CPU-s it spent with blur on. Why the overview still presents 16 frames
+  per transition with animations off is not established.
+- An earlier run on the same image,
+  [52768651545](https://github.com/tuna-os/tuna-desktop/actions/runs/52768651545),
+  had the first-run assistant `tuna-setup` open. It reported 6.35x idle
+  wakeups, 3.08x overview, 5.83x app grid and 18.40 CPU-s with blur off. Don't
+  compare against it. The app grid's rise in the second run is not explained.
+- GNOME's own overview figure is 24.01 CPU-s in the run above and 14.90 to
+  15.56 in these two, on the same image, so compare ratios within a run, not
+  CPU seconds across runs.
+- The nightly-style measurement of Runa
+  ([52769080722](https://github.com/tuna-os/tuna-desktop/actions/runs/52769080722))
+  is not comparable: blur off, 1280×800, animations forced on for Tuna and app
+  windows open.
 
 The latest VM results are in the job summary of the most recent
 [bench-vs-gnome run](https://github.com/tuna-os/tuna-desktop/actions/workflows/bench-vs-gnome.yml);

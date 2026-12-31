@@ -18,6 +18,7 @@ use crate::direction;
 use crate::input::Request;
 use crate::keyboard;
 use crate::mount_rules::BAD_PIM;
+use crate::notices::Icon;
 use crate::secret::Entry;
 use crate::session::{Answer, Cmd, Cmds, FieldKind, Needs, Prompt, PromptField, Session};
 use crate::words::{tr, trs};
@@ -27,6 +28,8 @@ const WIDTH: f32 = 363.0;
 /// With a check box, whose label is long.
 const WIDE: f32 = 434.0;
 const FIELD: f32 = 293.0;
+/// The colour of an administrator's name in [`shell::modal_user`].
+const ADMINISTRATOR: u32 = 0xcd9309;
 /// The icons of the apps a question is about.
 const APP: f32 = 48.0;
 
@@ -124,10 +127,10 @@ impl PromptUi {
         }
     }
 
-    /// How much of the screen the on-screen keyboard takes. The lock screen has one of its own.
+    /// How much of the screen the on-screen keyboard takes.
     fn keys(&self) -> f32 {
         let s = &self.session;
-        match !s.locked && s.input.keyboard.visible {
+        match s.input.keyboard.visible {
             true => keyboard::height(s.screen),
             false => 0.0,
         }
@@ -148,7 +151,19 @@ impl PromptUi {
         p.open && !p.choosing && self.elsewhere().is_none() && (p.retry || fields.all(good))
     }
 
-    fn submit(&mut self) {
+    /// Changes what is typed in the first field that can be typed in: the lock screen's own
+    /// keyboard has no other way to it.
+    pub fn edit(&mut self, how: impl FnOnce(&mut Entry)) {
+        if !self.prompt.open || self.elsewhere().is_some() {
+            return;
+        }
+        let mut fields = self.prompt.fields.iter().zip(&mut self.edits);
+        if let Some((_, edit)) = fields.find(|(f, _)| !f.fixed) {
+            how(edit);
+        }
+    }
+
+    pub fn submit(&mut self) {
         // The secrets went with the answer: pressing Enter twice must not send empty ones after it.
         let gone = || self.edits.iter().all(|e| !e.is_secret() || e.is_empty());
         if !self.ready() || self.sent && gone() {
@@ -191,7 +206,19 @@ impl AsMut<PromptUi> for PromptUi {
     }
 }
 
-fn field<S: AsMut<PromptUi> + 'static>(p: &PromptUi, i: usize, f: &PromptField) -> El {
+/// A surface with the question on it.
+pub trait Asks: AsMut<PromptUi> + 'static {
+    /// Brings its on-screen keyboard back: a field was pressed.
+    fn show_keys(&mut self);
+}
+
+impl Asks for PromptUi {
+    fn show_keys(&mut self) {
+        self.cmds.send(Cmd::Input(Request::ShowKeyboard));
+    }
+}
+
+fn field<S: Asks>(p: &PromptUi, i: usize, f: &PromptField) -> El {
     let Some(edit) = p.edits.get(i) else {
         return el();
     };
@@ -214,8 +241,7 @@ fn field<S: AsMut<PromptUi> + 'static>(p: &PromptUi, i: usize, f: &PromptField) 
         .disabled(!p.prompt.open || f.fixed || p.elsewhere().is_some())
         // It brings the on-screen keyboard back, and is pressed as ever.
         .on_input_press(|s: &mut S, _, _| {
-            let p = s.as_mut();
-            p.cmds.send(Cmd::Input(Request::ShowKeyboard));
+            s.show_keys();
             false
         })
         // The field would only let go of the keys.
@@ -269,16 +295,33 @@ fn apps(p: &PromptUi) -> El {
     shell::scrolling(list.max_h(200.0), "apps", 0.0)
 }
 
+/// [`shell::modal_user`] with the account's picture in place of the symbol.
+fn user(name: &str, administrator: bool, picture: &Pixels) -> El {
+    let color = match administrator {
+        true => Color::srgb(ADMINISTRATOR),
+        false => shell::tint(1.0),
+    };
+    let name = shell::line(name, shell::type_scale(1.182, 400.0)).color(color);
+    col()
+        .w_full()
+        .mt(18.0)
+        .mb(6.0)
+        .gap(8.0)
+        .items_center()
+        .child(shell::avatar_of(Some(picture), 96.0))
+        .child(name)
+}
+
 pub fn view(p: &PromptUi, cx: &mut Cx<PromptUi>) -> El {
     shell::focus_ring(cx);
     if !p.shown {
         return el();
     }
-    dialog::<PromptUi>(p, p.session.screen)
+    dialog::<PromptUi>(p, p.session.screen, p.keys())
 }
 
-/// The question over a surface of this size.
-pub fn dialog<S: AsMut<PromptUi> + 'static>(p: &PromptUi, (w, h): (f32, f32)) -> El {
+/// The question over a surface of this size, above an on-screen keyboard this high.
+pub fn dialog<S: Asks>(p: &PromptUi, (w, h): (f32, f32), keys: f32) -> El {
     let q = &p.prompt;
     let wide = q.check.is_some() || !q.options.is_empty();
     let width = if wide { WIDE } else { WIDTH };
@@ -290,7 +333,10 @@ pub fn dialog<S: AsMut<PromptUi> + 'static>(p: &PromptUi, (w, h): (f32, f32)) ->
         card = card.child(shell::modal_text(&q.body, shell::body()).px(0.0));
     }
     if let Some((name, administrator)) = &q.user {
-        card = card.child(shell::modal_user(name, *administrator));
+        card = card.child(match &q.picture {
+            Icon::Picture(picture) => user(name, *administrator, picture),
+            _ => shell::modal_user(name, *administrator),
+        });
     }
     if !q.apps.is_empty() {
         card = card.child(apps(p));
@@ -363,7 +409,7 @@ pub fn dialog<S: AsMut<PromptUi> + 'static>(p: &PromptUi, (w, h): (f32, f32)) ->
     let card = card
         .child(shell::modal_buttons(buttons))
         .modal(false, refuse);
-    crate::dialogs::over_keys((w, h), p.keys(), shell::modal_shade(w, h), card)
+    crate::dialogs::over_keys((w, h), keys, shell::modal_shade(w, h), card)
 }
 
 /// Escape says no, wherever the keys are.

@@ -766,6 +766,20 @@ fn fading_at<B: Clone>(
     out
 }
 
+/// End the fades that are over at `now`; whether any is still running.
+fn retire_finished<B: Clone>(
+    shown: &mut [Shown<B>],
+    now: std::time::Duration,
+    slowdown: f64,
+) -> bool {
+    // Every slot, not `any`: asking also retires a finished crossfade.
+    let mut running = false;
+    for slot in shown {
+        running |= fading_at(slot, now, slowdown).is_some();
+    }
+    running
+}
+
 /// Crossfade observations for the proofs: swaps seen, frames drawn
 /// mid-fade, and whether one is running now.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -1546,6 +1560,15 @@ impl Wallpaper {
     /// The animation time of the frame about to be drawn.
     pub fn set_time(&mut self, now: std::time::Duration) {
         self.now = now;
+        // A fade ends on time even while nothing draws its output (the
+        // overview covers it): left to the next draw, it would stay active
+        // and keep waking the compositor.
+        if self.fades.active {
+            self.fades.active = retire_finished(&mut self.shown, now, self.policy.slowdown());
+            if !self.fades.active {
+                self.fades.value = None;
+            }
+        }
     }
 
     /// Crossfade counters for the compositor state document.
@@ -1577,7 +1600,7 @@ impl Wallpaper {
                 return self.hold(renderer, output, at);
             }
             // No picture to show at all: nothing to fade from later.
-            self.shown.retain(|shown| shown.size != output);
+            self.forget_shown(output);
             return Vec::new();
         };
         self.poll_cards();
@@ -1605,7 +1628,7 @@ impl Wallpaper {
                 Some(buffer) => (Some(buffer), loaded.paint.clone()),
                 // Unreadable: the clear shows, as before any picture.
                 None => {
-                    self.shown.retain(|shown| shown.size != output);
+                    self.forget_shown(output);
                     return Vec::new();
                 }
             },
@@ -1670,6 +1693,16 @@ impl Wallpaper {
             );
         }
         elements
+    }
+
+    /// `output` shows no picture any more. A fade running on it ends here:
+    /// left active, it would keep the compositor drawing for good.
+    fn forget_shown(&mut self, output: Size<i32, Logical>) {
+        self.shown.retain(|shown| shown.size != output);
+        self.fades.active = self.shown.iter().any(|s| s.fading.is_some());
+        if !self.fades.active {
+            self.fades.value = None;
+        }
     }
 
     /// The picture `output` already shows, unchanged, at each of `at`.
@@ -3435,6 +3468,41 @@ mod tests {
         }
         let retry = stills.get("a", size, look, full, &wake, |_, _| unreachable!());
         assert!(retry.is_none());
+    }
+
+    /// A plain colour chosen while a picture still fades in: the fade ends
+    /// with the picture, or the compositor would never rest again.
+    #[test]
+    fn a_fade_ends_when_its_output_stops_showing_a_picture() {
+        let buffer = || {
+            MemoryRenderBuffer::from_slice(
+                &[0; 4],
+                Fourcc::Argb8888,
+                (1, 1),
+                1,
+                Transform::Normal,
+                None,
+            )
+        };
+        let shown = |size: (i32, i32)| Shown {
+            size: size.into(),
+            picture: "new".into(),
+            key: "new".into(),
+            buffer: buffer(),
+            fading: Some((buffer(), Duration::ZERO)),
+        };
+        let mut wallpaper = Wallpaper::new();
+        wallpaper.shown = vec![shown((8, 8)), shown((16, 8))];
+        wallpaper.fades.active = true;
+        wallpaper.fades.value = Some(0.9);
+        wallpaper.forget_shown((8, 8).into());
+        assert!(
+            wallpaper.fade_stats().active,
+            "the other output still fades"
+        );
+        wallpaper.forget_shown((16, 8).into());
+        assert!(!wallpaper.fade_stats().active);
+        assert_eq!(wallpaper.fade_stats().value, None);
     }
 
     /// The static blur on the GPU: the wallpaper's stripes smooth and
@@ -5457,6 +5525,23 @@ mod tests {
             false
         ));
         assert_eq!(shown.len(), 2);
+    }
+
+    #[test]
+    fn a_crossfade_nothing_draws_still_ends() {
+        use std::time::Duration;
+        let size = Size::from((1280, 800));
+        let start = Duration::ZERO;
+        let mut shown = Vec::new();
+        present(&mut shown, size, "a", "a", Some(1u32), start, false);
+        present(&mut shown, size, "b", "b", Some(2), start, false);
+        assert!(retire_finished(&mut shown, Duration::from_millis(500), 1.0));
+        assert!(!retire_finished(
+            &mut shown,
+            Duration::from_millis(1000),
+            1.0
+        ));
+        assert!(shown[0].fading.is_none());
     }
 
     /// The same capture against a swap through the slots that are drawn.

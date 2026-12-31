@@ -36,6 +36,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use tuna_shell_control::features::floating_windows::FloatingWindows;
 use tuna_shell_control::features::overview_preview_glide::{OverviewPreviewGlide, PreviewGlide};
 use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities;
 
@@ -3125,6 +3126,7 @@ pub struct ControlHub {
     feature_states: std::collections::BTreeMap<&'static str, FeatureBody>,
     feature_states_sent: std::collections::BTreeMap<&'static str, FeatureBody>,
     preview_opacities: OverviewPreviewOpacities,
+    floating_windows: FloatingWindows,
     preview_glide: OverviewPreviewGlide,
     /// What acts on each feature command, shared with the sessions.
     feature_handlers: FeatureHandlers,
@@ -3222,6 +3224,7 @@ impl ControlHub {
             feature_states: Default::default(),
             feature_states_sent: Default::default(),
             preview_opacities: Default::default(),
+            floating_windows: Default::default(),
             preview_glide: Default::default(),
             feature_handlers: Default::default(),
             resize_popup: None,
@@ -3910,6 +3913,14 @@ impl ControlHub {
         };
         if value != self.preview_opacities && self.set_feature_state(&value).is_ok() {
             self.preview_opacities = value;
+        }
+    }
+
+    /// The floating layer's windows as the shell's state
+    /// (`floating_windows`): encoded only when they change.
+    pub fn set_floating_windows(&mut self, value: FloatingWindows) {
+        if value != self.floating_windows && self.set_feature_state(&value).is_ok() {
+            self.floating_windows = value;
         }
     }
 

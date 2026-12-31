@@ -282,7 +282,8 @@
 #   G-DASH-DRAG-FADE a window preview drag dims the dash to opacity
 #                  128/255 over 125 ms ease-out-quad and restores it
 #                  ease-in-quad (frozen proof clock; Reduced Motion
-#                  keeps fade, off is instant); the app icon of a preview
+#                  keeps fade, off is instant); the app icon of a held
+#                  preview is drawn on it, and that of one
 #                  dropped on nothing fades and travels with its 250 ms
 #                  snap-back
 #   G-OV-DRAG-REVERT-HOVER hovering another preview during a 750 ms drag
@@ -292,7 +293,7 @@
 #                  (cstate-polled on the frozen proof clock; Full and
 #                  Reduced Motion)
 #   G-PANEL-TRANSITION the top panel fades between #000000 and
-#                  transparent over 250 ms ease-out-quad on overview
+#                  transparent over 250 ms ease-in-out-quad on overview
 #                  open/close (frozen proof clock, pixel-checked; Reduced
 #                  Motion keeps fade, off is instant)
 #   G-GRID-FADE    under Reduced Motion Show Apps fades the grid in over 400
@@ -2911,7 +2912,7 @@ fi
 if [ "$INSTALLED_PACKAGE" = 0 ] && [ -z "${TUNA_PROOF_BIN_DIR:-}" ]; then
     # tuna-x11-frames sits beside the compositor, which runs it for X11
     # windows' title bars (G-X11-FRAME).
-    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports
+    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports -p tuna-extensions-app
     if [ "$ONLY_NO_EXAMPLES" = 0 ]; then
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example icon-probe
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example shortcut-inhibit-client

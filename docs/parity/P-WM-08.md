@@ -22,7 +22,7 @@
 - cargo:application_workspace_filter_scopes_groups_counts_and_thumbnails
 - cargo:window_workspace_filter_is_independent_and_changes_live
 - cargo:enabling_filter_reconciles_an_open_remote_selection
-- cargo:keys_are_watched_before_they_are_first_read_and_stay_applied
+- runa:keys_are_watched_before_they_are_first_read_and_stay_applied
 - proof:G-TILE-PREVIEW
 - proof:G-WS-INSERT
 - cargo:secondary_output_windows_are_sticky_and_unstick_onto_the_active_workspace
@@ -38,6 +38,7 @@
 - proof:V-WORKSPACES-SETTINGS
 - proof:V-MULTITASKING-SETTINGS-APPS-EDGES
 - proof:V-WORKSPACES-PERSIST
+- proof:S-RUNA-DEFAULTS
 
 **Evidence:**
 

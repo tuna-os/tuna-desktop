@@ -17,24 +17,29 @@
 - cargo:lockdown::tests::poll_syncs_all_three_switches_and_keeps_absent
 - cargo:privacy::tests::live_pw::live_enforcer_mutes_bypass_and_restores_devices
 - cargo:privacy::tests::live_pw::live_enforcer_cuts_apps_off_the_camera_and_keeps_it
-- cargo:audio_state::tests::privacy_scan_cuts_off_what_a_camera_feeds_but_not_screen_shares
-- cargo:audio_state::tests::privacy_scan_requires_mute_on_every_unmuted_device
-- cargo:privacy::tests::plan_restore_unmutes_only_tracked_nodes
-- cargo:privacy::tests::restore_cycle::disable_beyond_per_tick_cap_restores_every_node
+- runa:portal_lockdown::tests::the_switches_are_read_before_the_name_is_taken_set_and_followed
+- runa:portal_lockdown::tests::a_set_that_the_settings_refuse_is_an_error_and_changes_nothing
+- runa:portal_lockdown::tests::only_the_portal_frontend_may_set_a_switch
+- runa:portal_lockdown::tests::a_name_that_is_anothers_is_taken_once_it_is_free
+- runa:shared::audio_state::tests::privacy_scan_cuts_off_what_a_camera_feeds_but_not_screen_shares
+- runa:shared::audio_state::tests::privacy_scan_requires_mute_on_every_unmuted_device
+- runa:shared::privacy::tests::plan_restore_unmutes_only_tracked_nodes
+- runa:shared::privacy::tests::restore_cycle::disable_beyond_per_tick_cap_restores_every_node
 - cargo:privacy_screen::tests::the_setting_switches_unlocked_screens_without_writing_itself_back
 - cargo:privacy_screen::tests::the_hotkey_writes_the_setting_back
 - cargo:privacy_screen::tests::locked_and_absent_screens_are_never_written
 - cargo:mutter::tests::current_state_reports_privacy_screens_as_mutter_does
 - cargo:session_manager::tests::session_is_locked_follows_loginds_locked_hint
 - cargo:session_manager::tests::a_lock_from_before_the_follower_counts_even_when_active_is_unreadable
+- proof:S-RUNA-WELLBEING
 
 **Evidence:**
 
 The GTK shell publishes `disable-camera`, `disable-microphone` and `disable-sound-output` as the standard Lockdown portal backend (`crates/shell-host/src/lockdown.rs`, started by `crates/shell-gtk/src/privacy_portal.rs`), and the shipped `packaging/marlin/tuna-portals.conf` routes Lockdown to it, so xdg-desktop-portal denies new camera requests as GNOME 51 does;
 G-PRIVACY-PORTAL verifies this against the real portal in the nested proof and against the installed .deb (tuna-deb-installed-proof, CI run 38878636595).
-On the PipeWire graph the shell also mutes every source or sink while microphone or sound output is disabled, re-mutes bypasses and restores only what it muted, and cuts off what a v4l2/libcamera camera feeds while leaving the camera and screen shares alone (`crates/shell-gtk/src/privacy.rs`, `privacy_enforcer.rs`, `services.rs`, [privacy-enforcement.md](../privacy-enforcement.md));
+On the PipeWire graph the shell also mutes every source or sink while microphone or sound output is disabled, re-mutes bypasses and restores only what it muted, and cuts off what a v4l2/libcamera camera feeds while leaving the camera and screen shares alone (`crates/shell-common/src/privacy.rs`, `privacy_enforcer.rs`, `services.rs`, [privacy-enforcement.md](../privacy-enforcement.md));
 these are deliberate extensions where GNOME has no enforcer, and the CI-required native-executor proof covers source mute/restore, apps on a camera and wrong-identity refusal.
-Runa Tuna runs the same files (`runa/wellbeing`).
+Runa Tuna runs the same enforcement files, but serves the Lockdown backend itself (`runa/src/portal_lockdown.rs`, on the connection that the compositor names as the shell's), where only the portal frontend may set a switch (`runa/wellbeing`).
 `usb-protection` and `usb-protection-level` are read by gnome-settings-daemon's usb-protection plugin, which the installed session now starts (V-GSD-PLUGINS);
 it acts only through a running USBGuard daemon.
 **Disposition (owner decision on #356, 2026-12-02):** USBGuard is deliberately not shipped by default in v1: the Marlin GNOME baseline image does not ship it, GNOME Settings hides the row when USBGuard is absent, and a default-on USB policy daemon would be new security behaviour on every variant, so shipped behaviour matches the baseline.

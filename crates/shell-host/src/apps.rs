@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 use freedesktop_desktop_entry::{DesktopEntry as CrateEntry, Iter};
 
+use tuna_shell_control::gl;
+
 use crate::search::{SearchProvider, SearchResult};
 
 /// Locales retained from desktop entries (a fixed English fallback list:
@@ -812,6 +814,13 @@ fn spawn(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty Exec argv"))?;
     let mut command = application_command(program);
     apply_launch_directory(&mut command);
+    let software_gl = std::env::var_os(gl::SOFTWARE_GL_ENV).is_some_and(|value| value == "1");
+    let chosen = std::env::var_os(gl::GDK_DISABLE_ENV).is_some();
+    command.envs(
+        gl::app_environment(app_id, software_gl, chosen)
+            .iter()
+            .copied(),
+    );
     let child = command
         .args(args)
         .envs(environment.iter().map(|(k, v)| (k, v)))

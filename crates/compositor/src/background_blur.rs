@@ -468,9 +468,113 @@ pub(crate) struct Behind {
     /// The identity of what lies beneath: while it stays, the blurred
     /// result is kept and drawn again instead of blurring anew.
     pub retain: Option<u64>,
+    /// The rounded rectangles the region is made of, to draw it with
+    /// smooth corners ([`rounded_shapes`]); empty draws `rects` as they are.
+    pub round: Vec<Rounded>,
+}
+
+/// A rounded rectangle of a blur region, in frame pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Rounded {
+    /// All of it, which the corners are measured on.
+    pub shape: PhysicalRect,
+    pub radius: f32,
+    /// What of it shows.
+    pub area: PhysicalRect,
+}
+
+/// The rounded rectangles a surface-local blur region is made of, each
+/// with its corner radius. A client sends a rounded corner as whole logical
+/// rows (`wl_region` has no curves), so drawn as sent the blur ends in
+/// steps inside the curve the client draws. Empty when any part of the
+/// region is something else, or none of it is rounded: the region is then
+/// drawn as sent.
+pub(crate) fn rounded_shapes(
+    region: &[Rectangle<i32, Logical>],
+) -> Vec<(Rectangle<i32, Logical>, i32)> {
+    let mut rows = region.to_vec();
+    rows.sort_by_key(|r| (r.loc.y, r.loc.x));
+    let mut groups: Vec<Vec<Rectangle<i32, Logical>>> = Vec::new();
+    for rect in rows {
+        let above = groups.iter_mut().find(|group| {
+            group.last().is_some_and(|last| {
+                last.loc.y + last.size.h == rect.loc.y
+                    && rect.loc.x < last.loc.x + last.size.w
+                    && last.loc.x < rect.loc.x + rect.size.w
+            })
+        });
+        match above {
+            Some(group) => group.push(rect),
+            None => groups.push(vec![rect]),
+        }
+    }
+    let shapes: Option<Vec<_>> = groups.iter().map(|group| rounded(group)).collect();
+    shapes
+        .filter(|shapes| shapes.iter().any(|(_, radius)| *radius > 0))
+        .unwrap_or_default()
+}
+
+/// `rows`, top to bottom and each starting where the last ends, as one
+/// rounded rectangle.
+fn rounded(rows: &[Rectangle<i32, Logical>]) -> Option<(Rectangle<i32, Logical>, i32)> {
+    let all = rows.iter().copied().reduce(Rectangle::merge)?;
+    let radius = rows.iter().find(|r| r.size.w == all.size.w)?.loc.y - all.loc.y;
+    if fits(rows, all, radius) {
+        return Some((all, radius));
+    }
+    // A pill, rounded all the way down its ends: no row is as wide as it
+    // is, the widest stopping a pixel short on each side.
+    let mut pill = all;
+    pill.loc.x -= 1;
+    pill.size.w += 2;
+    let radius = pill.size.h / 2;
+    fits(rows, pill, radius).then_some((pill, radius))
+}
+
+/// Whether `rows` are `all` rounded at `radius`: the same at the top as at
+/// the bottom and at the left as at the right, their ends on the arc.
+fn fits(rows: &[Rectangle<i32, Logical>], all: Rectangle<i32, Logical>, radius: i32) -> bool {
+    if radius > all.size.w / 2 || radius > all.size.h / 2 {
+        return false;
+    }
+    let r = f64::from(radius);
+    // How far in the arc is, `down` rows from the top or bottom.
+    let arc = |down: i32| {
+        let dy = (r - f64::from(down)).max(0.0);
+        r - (r * r - dy * dy).max(0.0).sqrt()
+    };
+    rows.iter().all(|row| {
+        let inset = row.loc.x - all.loc.x;
+        let top = row.loc.y - all.loc.y;
+        let bottom = all.size.h - top - row.size.h;
+        // The row's own ends of the corner it is nearest.
+        let near = top.min(bottom);
+        let far = near + row.size.h;
+        let on_arc = if near >= radius {
+            inset == 0
+        } else {
+            // Rows are one rectangle only where the arc is steep enough to
+            // the side to give them one end.
+            (row.size.h == 1 || arc(near) - arc(far) < 2.0)
+                && (arc(far) - 1.0..=arc(near) + 1.0).contains(&f64::from(inset))
+        };
+        let mirror = rows.iter().any(|other| {
+            (other.loc.x, other.size) == (row.loc.x, row.size) && other.loc.y - all.loc.y == bottom
+        });
+        on_arc && 2 * inset + row.size.w == all.size.w && (mirror || near >= radius)
+    })
 }
 
 impl Behind {
+    /// What is drawn: the region, or with smooth corners all of each of its
+    /// rounded rectangles, whose rim the shader fades out.
+    pub(crate) fn drawn(&self) -> Vec<PhysicalRect> {
+        match self.round.is_empty() {
+            true => self.rects.clone(),
+            false => self.round.iter().map(|round| round.area).collect(),
+        }
+    }
+
     /// Everything the blur samples (Mutter's paint volume and
     /// redraw-clip expansion); a static blur samples nothing.
     pub(crate) fn sample(&self) -> Option<PhysicalRect> {
@@ -1038,6 +1142,9 @@ struct Programs {
     light_width: ffi::types::GLint,
     light_two_sided: ffi::types::GLint,
     light_edges: ffi::types::GLint,
+    round_center: ffi::types::GLint,
+    round_half: ffi::types::GLint,
+    round_radius: ffi::types::GLint,
 }
 
 struct CacheData(Arc<Mutex<Cache>>);
@@ -1138,6 +1245,9 @@ uniform float light_gloss;
 uniform float light_width;
 uniform float light_two_sided;
 uniform vec4 light_edges;
+uniform vec2 round_center;
+uniform vec2 round_half;
+uniform float round_radius;
 varying vec2 v_uv;
 float overlay_channel(float b, float s) {
     return b < 0.5 ? 2.0 * b * s : 1.0 - 2.0 * (1.0 - b) * (1.0 - s);
@@ -1300,6 +1410,12 @@ void main() {
         }
         color_out.rgb = color * color_out.a;
     }
+    if (round_radius > 0.0) {
+        // The rounded corners, anti-aliased over one pixel.
+        vec2 q = abs(v_uv * noise_size - round_center) - round_half + round_radius;
+        float outside = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - round_radius;
+        color_out *= clamp(0.5 - outside, 0.0, 1.0);
+    }
     gl_FragColor = color_out;
 }
 "#;
@@ -1416,6 +1532,9 @@ unsafe fn programs(gl: &ffi::Gles2) -> Option<Programs> {
         light_width: uniform(&composite, c"light_width"),
         light_two_sided: uniform(&composite, c"light_two_sided"),
         light_edges: uniform(&composite, c"light_edges"),
+        round_center: uniform(&composite, c"round_center"),
+        round_half: uniform(&composite, c"round_half"),
+        round_radius: uniform(&composite, c"round_radius"),
         blur,
         composite,
     })
@@ -1852,9 +1971,9 @@ pub(crate) fn draw_behind(
         }
         let blurred = kept.map_or(horizontal, |at| cache.retained[at].target);
         gl.BindTexture(ffi::TEXTURE_2D, blurred.texture);
-        for rect in visible {
+        let draw = |rect: PhysicalRect| {
             let Some(rect) = rect.intersection(sample) else {
-                continue;
+                return;
             };
             let dest = to_window(&projection, viewport, rect);
             let u = |x: i32| (x - source.loc.x) as f32 / source.size.w as f32;
@@ -1871,6 +1990,26 @@ pub(crate) fn draw_behind(
                     v(dest.loc.y + dest.size.h),
                 ],
             );
+        };
+        if blur.round.is_empty() {
+            gl.Uniform1f(programs.round_radius, 0.0);
+            visible.iter().copied().for_each(draw);
+        }
+        for round in &blur.round {
+            // In window pixels, from the sampled area's corner.
+            let shape = to_window(&projection, viewport, round.shape);
+            let half = (shape.size.w as f32 / 2.0, shape.size.h as f32 / 2.0);
+            gl.Uniform2f(
+                programs.round_center,
+                (shape.loc.x - source.loc.x) as f32 + half.0,
+                (shape.loc.y - source.loc.y) as f32 + half.1,
+            );
+            gl.Uniform2f(programs.round_half, half.0, half.1);
+            gl.Uniform1f(programs.round_radius, round.radius);
+            visible
+                .iter()
+                .filter_map(|rect| rect.intersection(round.area))
+                .for_each(draw);
         }
 
         if let (Some(epoch), None) = (retain, kept) {
@@ -1928,11 +2067,33 @@ mod tests {
             marker: Id::new(),
             commit: 0,
             still: false,
+            bar: false,
             style: None,
             rects: vec![Rectangle::from_size((10, 10).into())],
             size: (10, 10).into(),
             styled,
             tree: tree.iter().map(|&id| id.clone()).collect(),
+        }
+    }
+
+    /// The bar isn't blurred anew for the frame before the shell takes its
+    /// blur away; the dash is blurred over the overview's own backdrop.
+    #[test]
+    fn only_the_bar_keeps_its_static_blur_in_the_overview() {
+        let part = |still, bar| crate::background_effect::Blurred {
+            still,
+            bar,
+            ..blurred(&Id::new(), true, &[])
+        };
+        for (still, bar, desktop, overview) in [
+            (true, true, true, true),
+            (true, false, true, false),
+            (false, true, false, false),
+            (false, false, false, false),
+        ] {
+            let part = part(still, bar);
+            let takes = (part.takes_still(false), part.takes_still(true));
+            assert_eq!(takes, (desktop, overview), "still {still}, bar {bar}");
         }
     }
 
@@ -2148,6 +2309,7 @@ mod tests {
             marker: Id::new(),
             commit: 1,
             retain: None,
+            round: Vec::new(),
         }
     }
 
@@ -2203,6 +2365,87 @@ mod tests {
         assert!(covers(&moved, bar) && covers(&moved, rect(0, 100, 1280, 32)));
         // Live again.
         assert!(covers(&damage(&live), rect(0, 0, 1280, 80)));
+    }
+
+    /// The rows Rune sends for a rounded element: each starts where the arc
+    /// crosses its outer edge, rounded inward.
+    fn rune_region(w: i32, h: i32, r: i32) -> Vec<Rectangle<i32, Logical>> {
+        let inset = |down: i32| {
+            let (r, dy) = (f64::from(r), f64::from(r - down));
+            (r - (r * r - dy * dy).sqrt()).ceil() as i32
+        };
+        let row = |y, x: i32, h| Rectangle::new((x, y).into(), (w - 2 * x, h).into());
+        let mut region: Vec<_> = (0..r).map(|y| row(y, inset(y), 1)).collect();
+        region.push(row(r, 0, h - 2 * r));
+        region.extend((0..r).rev().map(|y| row(h - 1 - y, inset(y), 1)));
+        region
+    }
+
+    #[test]
+    fn rounded_regions_are_recognised() {
+        let frame = Rectangle::new((10, 20).into(), (400, 100).into());
+        // The dock's region as Rune sends it, and GTK's kind of rows.
+        assert_eq!(
+            rounded_shapes(&rune_region(400, 100, 28)),
+            vec![(Rectangle::new((0, 0).into(), (400, 100).into()), 28)]
+        );
+        for radius in [8, 15, 28, 50] {
+            assert_eq!(
+                rounded_shapes(&crate::background_effect::frame_region(frame, radius)),
+                vec![(frame, radius)],
+                "radius {radius}"
+            );
+        }
+        // Two cards, one above the other.
+        let below = Rectangle::new((10, 200).into(), (400, 100).into());
+        let mut two = crate::background_effect::frame_region(frame, 15);
+        two.extend(crate::background_effect::frame_region(below, 15));
+        assert_eq!(rounded_shapes(&two), vec![(frame, 15), (below, 15)]);
+        // Drawn as sent: square, a step that is no curve, and a corner cut
+        // on one side only.
+        assert!(rounded_shapes(&[frame]).is_empty());
+        let row = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
+        assert!(rounded_shapes(&[row(20, 0, 60, 30), row(0, 30, 100, 30)]).is_empty());
+        assert!(rounded_shapes(&[row(10, 0, 90, 1), row(0, 1, 100, 30)]).is_empty());
+    }
+
+    /// The blur fades out along the corner's curve instead of ending in the
+    /// region's steps.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn a_rounded_region_has_smooth_corners() {
+        let Some(mut renderer) = headless_renderer() else {
+            return;
+        };
+        let size = (128, 96);
+        let shape = rect(16, 16, 96, 64);
+        let region: Vec<_> = rune_region(96, 64, 24)
+            .into_iter()
+            .map(|r| rect(16 + r.loc.x, 16 + r.loc.y, r.size.w, r.size.h))
+            .collect();
+        let effects = EffectParams::default();
+        let normal = smithay::utils::Transform::Normal;
+        let mut drawn = |alpha, round| {
+            draw_rounded(&mut renderer, size, normal, &region, round, alpha, effects)
+        };
+        let plain = drawn(0.0, Vec::new());
+        let stepped = drawn(1.0, Vec::new());
+        let smooth = drawn(
+            1.0,
+            vec![Rounded {
+                shape,
+                radius: 24.0,
+                area: shape,
+            }],
+        );
+        let at = |pixels: &[u8], x: usize, y: usize| pixels[(y * 128 + x) * 4];
+        // Inside the curve both blur alike, and outside it nothing does.
+        assert_eq!(at(&smooth, 64, 48), at(&stepped, 64, 48));
+        assert_eq!(at(&smooth, 17, 17), at(&plain, 17, 17));
+        // The top row's first pixels lie inside the curve but short of the
+        // region's first row, which starts a whole radius in.
+        assert_eq!(at(&stepped, 36, 16), at(&plain, 36, 16));
+        assert_ne!(at(&smooth, 36, 16), at(&plain, 36, 16));
     }
 
     #[test]
@@ -2625,6 +2868,24 @@ mod tests {
         effects: EffectParams,
         mark: Option<PhysicalRect>,
     ) -> Vec<u8> {
+        let behind = Behind {
+            alpha,
+            effects,
+            ..behind(blur.to_vec(), radius)
+        };
+        draw_behind_of(renderer, size, transform, behind, visible, mark)
+    }
+
+    /// [`draw_effects`] of the blur `behind`.
+    #[cfg(feature = "drm")]
+    fn draw_behind_of(
+        renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+        size: (i32, i32),
+        transform: smithay::utils::Transform,
+        behind: Behind,
+        visible: Option<&[PhysicalRect]>,
+        mark: Option<PhysicalRect>,
+    ) -> Vec<u8> {
         use smithay::backend::allocator::Fourcc;
         use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
         use smithay::utils::{Buffer, Size};
@@ -2644,12 +2905,8 @@ mod tests {
             frame
                 .clear(Color32F::new(1.0, 1.0, 1.0, 1.0), &stripes)
                 .unwrap();
-            let behind = Behind {
-                alpha,
-                effects,
-                ..behind(blur.to_vec(), radius)
-            };
-            draw_behind(&mut frame, &behind, visible.unwrap_or(blur), full).unwrap();
+            let drawn = behind.drawn();
+            draw_behind(&mut frame, &behind, visible.unwrap_or(&drawn), full).unwrap();
             if let Some(mark) = mark {
                 Frame::draw_solid(&mut frame, full, &[mark], Color32F::new(1.0, 0.0, 0.0, 1.0))
                     .unwrap();
@@ -2660,6 +2917,33 @@ mod tests {
             .copy_framebuffer(&bound, Rectangle::from_size(buffer), Fourcc::Abgr8888)
             .unwrap();
         renderer.map_texture(&mapping).unwrap().to_vec()
+    }
+
+    /// [`draw_effects`] of `blur` at radius 8, with `round`ed corners.
+    #[cfg(feature = "drm")]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_rounded(
+        renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+        size: (i32, i32),
+        transform: smithay::utils::Transform,
+        blur: &[PhysicalRect],
+        round: Vec<Rounded>,
+        alpha: f32,
+        effects: EffectParams,
+    ) -> Vec<u8> {
+        draw_behind_of(
+            renderer,
+            size,
+            transform,
+            Behind {
+                alpha,
+                effects,
+                round,
+                ..behind(blur.to_vec(), 8.0)
+            },
+            None,
+            None,
+        )
     }
 
     /// Buffer pixels where `a` and `b` differ.

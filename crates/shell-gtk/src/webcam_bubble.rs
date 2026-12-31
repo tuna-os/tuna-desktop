@@ -19,6 +19,7 @@ use gtk4::prelude::*;
 use gtk4::{cairo, gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
+#[path = "../../shell-common/src/webcam_bubble/camera.rs"]
 mod camera;
 
 pub use camera::cameras;

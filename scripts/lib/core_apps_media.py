@@ -1069,6 +1069,9 @@ def _camera(d):
     finally:
         service_restore = d.guest("media", "camera-service", mode="restore")
         d.guest("media", "camera-capture", mode="restore")
+    # The Snapshot that goes through the scale change logs to the journal
+    # too: it exited there without a core, and /dev/null kept the reason.
+    d.guest("media", "camera-capture", mode="install")
     live[0] = _snapshot_restart(d, guard, actor)
     def restored_service(actor, relaunched):
         _wait_text(d, actor, "camera-pipewire-restored", "Take Picture", timeout=30)
@@ -1099,7 +1102,11 @@ def _camera(d):
             lambda observation: vivid_gallery_pixels(
                 observation["frame_path"], observation["frame_bounds"])["matches"], timeout=30)
         persisted_pixels = vivid_gallery_pixels(gallery["frame_path"], gallery["frame_bounds"])
-        d.keys("esc")
+        # Its Back button, not Escape: Snapshot binds Escape on the gallery
+        # widget, so it only works with the keyboard focus inside, and a
+        # button pressed through accessibility leaves none
+        # (run 52849614327; GNOME Snapshot 51 gallery.rs).
+        _button(d, current, "Back")
         _wait_text(d, current, "camera-back-from-gallery", "Take Picture")
         return {"gallery": gallery, "actual_persisted_pixels": persisted_pixels,
                 "new_native_capture": probe(current, phase)}
@@ -1109,6 +1116,7 @@ def _camera(d):
         return d.crosscut(actor, probe, restart_probe=restarted,
                           restart=lambda current, search: _snapshot_restart(d, guard, current))
     evidence["crosscut"] = _streaming(d, guard, live, crosscut)
+    d.guest("media", "camera-capture", mode="restore")
     evidence["llvmpipe_dmabuf_unmap_crashes"] = guard["crashes"]
     evidence["llvmpipe_dmabuf_unmap_crash"] = guard["crashes"][0] if guard["crashes"] else None
     return d.result(live[0], "native-portal-vivid-capture-pattern-controls", evidence,
@@ -1285,14 +1293,22 @@ def _scanner(d):
 
 
 def run(desktop):
-    """Execute all five complete native consumers; any unmet obligation fails full28."""
+    """Execute this leg's complete native consumers; any unmet obligation fails full28.
+
+    Two legs run this domain (core_apps_legs.LEGS): each boot prepares its own
+    fixtures and drives only the applications it is assigned.
+    """
     d = desktop
     try:
         fixtures = d.guest("media", "prepare-inventory")
         fixtures["audio_control"] = d.guest("media", "prepare-audio")
         fixtures["video_control"] = d.guest("media", "prepare-video")
-        return [_decibels(d, fixtures), _music(d, fixtures), _showtime(d, fixtures),
-                _camera(d), _scanner(d)]
+        journeys = (("org.gnome.Decibels", lambda: _decibels(d, fixtures)),
+                    ("org.gnome.Music", lambda: _music(d, fixtures)),
+                    ("org.gnome.Showtime", lambda: _showtime(d, fixtures)),
+                    ("org.gnome.Snapshot", lambda: _camera(d)),
+                    ("org.gnome.SimpleScan", lambda: _scanner(d)))
+        return [journey() for app, journey in journeys if app in d.assigned]
     except Exception as error:
         d.retain("media-original-consumer-failure", {"error": str(error)})
         # Failure cleanup is explicitly not a native close or persistence proof.

@@ -9,8 +9,9 @@
 //! input, for which the host raises its stream limit by one, and which it reads
 //! into an [`InputSink`] (see [`crate::input`]). Nothing in this module
 //! captures anything, and nothing reaches a portal, libei or a compositor.
-//! `org.tunaos.Assist1` holds one for each pairing it makes (step 2), and does
-//! not use the control or the input yet (ADR 0030, steps 2a to 4).
+//! `org.tunaos.Assist1` holds one for each pairing it makes (step 2), answers
+//! its control requests and gives it the sink of a grant (ADR 0030, steps 2a
+//! and 3).
 //!
 //! An ending is told to the peer as the code the connection is closed with, so
 //! it needs no message of its own and a blocked stream cannot hold it up.
@@ -23,7 +24,7 @@
 //! "Threats").
 
 use std::collections::VecDeque;
-use std::future::pending;
+use std::future::{pending, Future};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -333,6 +334,12 @@ impl Session {
         self.control.set_sink(sink);
     }
 
+    /// Releases what is held to the input sink, and drops the sink: what the
+    /// helper sends after this goes nowhere.
+    pub(crate) fn clear_input_sink(&self) {
+        self.control.clear_sink();
+    }
+
     /// How many input messages the host has dropped: a code outside the
     /// tables, a press over the held limit, or the rate.
     pub fn input_dropped(&self) -> u64 {
@@ -343,11 +350,24 @@ impl Session {
     /// the host's side, while control is off or if the stream cannot be
     /// opened. Open it once for each grant.
     pub async fn open_input(&self) -> Option<InputSender> {
-        if self.role != Role::Helper || !self.control.is_on() {
-            return None;
+        self.input_opening().await
+    }
+
+    /// [`open_input`](Self::open_input), borrowing nothing, so that a task of
+    /// its own can wait for it. Control is looked at when it is first polled.
+    pub(crate) fn input_opening(
+        &self,
+    ) -> impl Future<Output = Option<InputSender>> + Send + 'static {
+        let helper = self.role == Role::Helper;
+        let control = Arc::clone(&self.control);
+        let connection = self.connection.clone();
+        async move {
+            if !helper || !control.is_on() {
+                return None;
+            }
+            let send = connection.open_uni().await.ok()?;
+            Some(InputSender::new(send))
         }
-        let send = self.connection.open_uni().await.ok()?;
-        Some(InputSender::new(send))
     }
 
     /// When it started: at the claim, or at the helper's receipt of it.

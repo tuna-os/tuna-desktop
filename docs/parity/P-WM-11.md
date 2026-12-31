@@ -31,6 +31,10 @@
 - proof:CLOSE-DIALOG-SCALE-IN
 - proof:CLOSE-DIALOG-SCALE-OUT
 - proof:V-CLOSE-DIALOG
+- runa:each_window_that_does_not_answer_has_its_own_dialog
+- runa:the_dialog_over_a_stuck_window_keeps_its_own_buttons
+- proof:S-RUNA-WINDOWS
+- proof:G-RUNA-STUCK
 
 **Evidence:**
 
@@ -47,6 +51,7 @@ The dialog leaves as `vfunc_hide` has it ([#2555](https://github.com/tuna-os/tun
 CLOSE-DIALOG-SCALE-OUT measures that on the shell's real dialog, after checking that its card is as high as its wrapped text needs and centered over the window: Wait is answered at once and only once, a dialog shown again meanwhile works, and removing every dialog, as the lock does, takes the leaving one too.
 A dialog on its way out takes neither the keyboard nor the pointer from the window beneath, and G-CLOSE-DIALOG sees the fade run in the nested session after Escape and after a click on Wait.
 The dialog is drawn at its window's own place in every frame, so it does not lag behind a moving window.
+In Runa the dialog's surface names its window as well (`runa/src/surfaces.rs`, with `runa/patches/rune-wayland-namespace.patch`), and its default button has the focus; G-RUNA-STUCK (`runa/stuck`) checks there that a larger window covers the dialog, that Escape and Enter need no click, and that each of two hung windows has a dialog of its own.
 V-CLOSE-DIALOG runs the same sequence on the installed image in the marlin-vm lifecycle lane, with a GTK 4 window and QMP pointer input.
 The paired GNOME 51 frame is scripted: `.github/workflows/gnome-reference-capture.yml`, mode `close-dialog`, captures GNOME's own dialog and Tuna Desktop's over the same stopped window and compares them.
 Run 51411158346 (main 7fb83a807, 1280x800) is the current comparison, taken after the layout fix below and with the stacking, keyboard focus and scale-in of #2498.
@@ -64,3 +69,4 @@ After Force Quit: the dialog is a layer surface that the compositor draws only a
 Shown again: the compositor takes one dialog per window, so the shell removes the leaving one when it shows the new one.
 The difference is at most the 150 ms exit animation, neither the answer nor input is affected, and no follow-up is planned.
 ([#1035](https://github.com/tuna-os/tuna-desktop/issues/1035))
+In a headless Runa session: a window that answers is never asked about, one held by SIGSTOP is, a click on Wait leaves the app running and the question comes back, and a click on Force Quit ends the app, its window and the question (S-RUNA-WINDOWS, `runa/windows`).

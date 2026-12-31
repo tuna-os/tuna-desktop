@@ -46,6 +46,46 @@ def function(name, path=MAIN):
     return re.search(rf"^{name}\(\) \{{[^\n]*\n.*?^\}}\n", path.read_text(), re.M | re.S).group(0)
 
 
+class HeldIconPixels(unittest.TestCase):
+    """G-DASH-DRAG-FADE's pixel check fails when no icon is drawn (#499)."""
+
+    # Where the gate looks, and an icon there.
+    PLACE = ("150.4", "60.2", "35.2")
+    ICON = "rectangle 156,64 178,86"
+
+    def seen(self, *draws):
+        with tempfile.TemporaryDirectory() as artifacts:
+            shot = str(Path(artifacts) / "shot.png")
+            paint = [arg for colour, what in draws for arg in ("-fill", colour, "-draw", what)]
+            subprocess.run(["convert", "-size", "320x120", "xc:#203040", *paint, shot], check=True)
+            helpers = "".join(function(n, PARTS[1]) for n in ("icon_box", "icon_on_screen"))
+            script = helpers + 'icon_on_screen "$@"\n'
+            return subprocess.run(["sh", "-c", script, "sh", shot, " ".join(self.PLACE)]).returncode == 0
+
+    def test_an_icon_on_a_bare_preview_is_seen(self):
+        self.assertTrue(self.seen(("#c0c0c0", self.ICON)))
+
+    def test_a_bare_preview_has_no_icon(self):
+        self.assertFalse(self.seen())
+
+    def test_an_uneven_backdrop_is_not_the_icon(self):
+        for edge in ("rectangle 0,0 160,119", "rectangle 200,0 319,119"):
+            self.assertFalse(self.seen(("#506070", edge)), edge)
+
+    def test_what_hangs_below_the_preview_is_not_read(self):
+        self.assertFalse(self.seen(("#506070", "rectangle 140,82 200,119")))
+
+
+    def test_only_the_icon_can_differ_there(self):
+        # A detail under the icon alone looks like one to any comparison, so
+        # the gate gives the translucent preview nothing else to show: a
+        # window without its list, over a background without a picture.
+        gate = PARTS[1].read_text().split("motion_policy Full\n# The held preview", 1)[1]
+        gate = gate.split("icon_drawn() {", 1)[0]
+        self.assertIn("picture-options none\n", gate)
+        self.assertRegex(gate, "export TUNA_TEST_SOLID_BACKGROUND=1\ndash_window Zeta ")
+
+
 class TourFromOverlay(unittest.TestCase):
     """G-SCROLL-TOUR's failure says what was missing (#3084)."""
 

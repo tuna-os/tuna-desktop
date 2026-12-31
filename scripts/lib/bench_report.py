@@ -255,7 +255,8 @@ def main():
     out = ["## Summary", "",
            "Median over runs, spread as (min–max). Desktop processes: GNOME = gnome-shell, its Xwayland, "
            "mutter-x11-frames, gnome-shell-calendar-server and the gjs org.gnome.Shell.* services; "
-           "Tuna = every tuna-* process but tuna-session and tuna-greeter, and its Xwayland. Session managers "
+           "Tuna = its shell (runa-tuna or tuna-shell-gtk), every other tuna-* process but tuna-session and "
+           "tuna-greeter, and its Xwayland. Session managers "
            "(gnome-session, tuna-session) and ibus are reported in summary.json, not here. Memory is at the end "
            "of the first idle phase; session PSS is every process of the logged-in user.", ""]
     rows = []
@@ -394,9 +395,11 @@ def main():
                          f"{(t.get('workload') or {}).get('received', 'n/a')}/{(t.get('workload') or {}).get('typed', 'n/a')}",
                          str((sp.get('workload') or {}).get('mapped', 'n/a')),
                          str((s.get('settle') or {}).get('seconds', 'n/a')),
+                         str((s.get("meta") or {}).get("tuna_shell", "n/a")),
                          gpu(s.get("meta") or {}),
                          str((s.get("meta") or {}).get("kernel", "n/a"))])
-    out.append(table(["Desktop", "Run", "Windows mapped", "Chars received/typed", "Spinner mapped", "Settle s", "GPU", "Kernel"],
+    out.append(table(["Desktop", "Run", "Windows mapped", "Chars received/typed", "Spinner mapped", "Settle s", "Tuna's shell",
+                      "GPU", "Kernel"],
                      rows))
     rows = []
     for v in variants:

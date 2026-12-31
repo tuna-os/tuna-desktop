@@ -576,16 +576,21 @@ class NightLightCleanup(unittest.TestCase):
                                    original if action == "gates-night-light" and args == ("get",)
                                    else fixture if action == "gates-start" else {})
             gate.state = mock.Mock(return_value={"scene": {"pointer_position": [82, 50]}})
-            gate.wait_night_light = mock.Mock(side_effect=[value, {}, {}])
-            gate.frame = mock.Mock(side_effect=[(4, 4, bytes(4 * 4 * 3)), (4, 4, bytes(4 * 4 * 3))])
+            gate.wait_night_light = mock.Mock(side_effect=[value, {}, {}, {}])
+            # The cursor is not drawn until the renderer tints it.
+            blank = (100, 100, bytes((204, 102, 51)) * 100 * 100)
+            drawn = (100, 100, bytes(100 * 100 * 3))
+            gate.frame = mock.Mock(side_effect=[blank, drawn, drawn])
             gate.move = mock.Mock()
             gate.save = mock.Mock()
             with mock.patch.object(gates, "night_light_pixel_problems", return_value=[]) as pixel_check:
                 gate.night_light()
 
         self.assertEqual(gate.wait_night_light.call_args_list,
-                         [mock.call(False, 6500), mock.call(True, 2700), mock.call(False, 6500)])
+                         [mock.call(False, 6500), mock.call(True, 6495), mock.call(True, 2700),
+                          mock.call(False, 6500)])
         self.assertIn(mock.call("gates-night-light", "set", "true", "2700"), gate.guest.call_args_list)
+        self.assertIs(pixel_check.call_args.args[0], drawn)
         regions = pixel_check.call_args.args[2]
         self.assertEqual({region["kind"] for region in regions}, {"window", "cursor"})
         self.assertEqual(gate.move.call_args_list, [mock.call(82, 50), mock.call(1200, 780)])
@@ -2064,6 +2069,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
                                           "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
                                           "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
+                                          "V-CAPTURE-CAST-MONITOR",
                                           "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI",
                                           "V-CAPTURE-SCREENSHOT-POINTER",
                                           "V-CAPTURE-SCREENCAST",

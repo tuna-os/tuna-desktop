@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -89,7 +90,7 @@ class ProcessFailures(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for index, name in enumerate(soak.CRITICAL, 100):
+        for index, name in enumerate(('tuna-compositor', 'runa-tuna'), 100):
             proc = self.root / str(index)
             proc.mkdir()
             # Parenthesized comm can contain spaces and ')' characters.
@@ -102,6 +103,27 @@ class ProcessFailures(unittest.TestCase):
     def test_parenthesized_name_does_not_shift_identity(self):
         self.assertEqual(soak.identity(self.root / '100'), ('S', 1234))
         self.assertEqual(soak.sample(os.getuid(), self.root)['pss_kib'], 200)
+
+    def test_either_shell_counts_but_not_both_or_none(self):
+        self.assertEqual(soak.sample(os.getuid(), self.root)['critical'],
+                         {'tuna-compositor': [[100, 1234]], 'runa-tuna': [[101, 1234]]})
+        shell = self.root / '101/exe'
+        shell.unlink()
+        shell.symlink_to('/usr/bin/tuna-shell-gtk')
+        self.assertEqual(soak.sample(os.getuid(), self.root)['critical'],
+                         {'tuna-compositor': [[100, 1234]], 'tuna-shell-gtk': [[101, 1234]]})
+        shell.unlink()
+        shell.symlink_to('/usr/bin/nautilus')
+        with self.assertRaisesRegex(RuntimeError, 'critical session process'):
+            soak.sample(os.getuid(), self.root)
+        for index, name in ((101, 'runa-tuna'), (102, 'tuna-shell-gtk')):
+            proc = self.root / str(index)
+            if index == 102:
+                shutil.copytree(self.root / '101', proc, symlinks=True)
+            (proc / 'exe').unlink()
+            (proc / 'exe').symlink_to('/usr/bin/' + name)
+        with self.assertRaisesRegex(RuntimeError, 'critical session process'):
+            soak.sample(os.getuid(), self.root)
 
     def test_missing_counter_fails_instead_of_zero(self):
         (self.root / '100/smaps_rollup').write_text('Rss: 200 kB\n')

@@ -36,6 +36,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Transform},
     wayland::seat::WaylandFocus,
 };
+use tuna_shell_control::features::layout_window_moved::LayoutWindowMoved;
 
 use crate::control::{ControlHub, PeerGate};
 use crate::lock::{content_visible, SessionLock, UnlockDecision, DEFAULT_IDLE_TIMEOUT_MS};
@@ -1816,8 +1817,8 @@ fn overview_preview_base_ready(
 }
 
 /// Publish overview preview geometry, hovered window, the opacity of a
-/// preview fading after a drag (revert or snap-back), where a snapping-back
-/// one is drawn and window-drag state
+/// preview held or fading after a drag (revert or snap-back), where a held
+/// or snapping-back one is drawn and window-drag state
 /// into `control` (#499).
 fn publish_overview_previews_into(
     control: &mut ControlHub,
@@ -1826,7 +1827,7 @@ fn publish_overview_previews_into(
     dragged: Option<(u64, Point<f64, Logical>)>,
     pointer: Point<f64, Logical>,
 ) {
-    let glide = (base.as_ref()).and_then(|base| overview_motion.snap_back_glide(base));
+    let glide = (base.as_ref()).and_then(|base| overview_motion.preview_glide(base));
     control.set_overview_preview_glide(glide);
     let (previews, hovered) = if let Some(mut scene) = base {
         match dragged {
@@ -1884,7 +1885,7 @@ fn publish_overview_previews_when_ready(
     publish_overview_previews_into(control, overview_motion, base, dragged, pointer);
 }
 
-/// Whether a drag revert or snap-back fade finished during the
+/// Whether a held, reverting or snapping-back preview ended during the
 /// just-completed render step, so `Runtime::tick` must publish compositor
 /// state (#499).
 fn fade_just_ended(was_fading: bool, overview_motion: &crate::overview::OverviewMotion) -> bool {
@@ -1898,8 +1899,8 @@ struct OverviewShown {
 }
 
 /// Post-render revert republish shared between [`Runtime::tick`] and unit
-/// tests: after a render step of a drag revert or snap-back, recompute readiness and
-/// republish overview previews, the fading preview's opacity and window-drag
+/// tests: after a render step of a drag, revert or snap-back, recompute readiness and
+/// republish overview previews, that preview's icon state and window-drag
 /// state into `control`. Returns `true` when the fade ended, so the caller
 /// publishes compositor state (#499).
 fn republish_after_overview_revert_into(
@@ -2392,6 +2393,9 @@ impl Runtime {
                 );
                 shell.set_env(gl::GSK_RENDERER_ENV, gsk);
             }
+            // Always set, so an outer session's value never reaches this shell.
+            let software_gl = gl_renderer.as_deref().is_some_and(gl::is_software_renderer);
+            shell.set_env(gl::SOFTWARE_GL_ENV, if software_gl { "1" } else { "0" });
             // Nested sessions keep their host's animations.
             let software_hardware_session = match &backend {
                 Backend::Winit(_) => false,
@@ -2406,8 +2410,17 @@ impl Runtime {
                     motion::FORCE_ANIMATIONS_ENV
                 );
             }
+            let force_blur = std::env::var(motion::FORCE_BLUR_ENV).ok();
+            let no_blur = motion::inhibits_blur(software_hardware_session, force_blur.as_deref());
+            if no_blur {
+                eprintln!(
+                    "tuna-compositor: software rendering: blur is off ({}=1 forces it)",
+                    motion::FORCE_BLUR_ENV
+                );
+            }
             // Always set, so a value inherited from an outer session
             // never reaches this session's shell.
+            shell.set_env(motion::INHIBIT_BLUR_ENV, if no_blur { "1" } else { "0" });
             shell.set_env(
                 motion::INHIBIT_ANIMATIONS_ENV,
                 if inhibit { "1" } else { "0" },
@@ -2502,9 +2515,10 @@ impl Runtime {
                             } else {
                                 rt.render_shot(&filename)
                             };
-                            let deadline = (flash && job.is_some())
-                                .then(|| rt.start_screenshot_flash(window))
-                                .flatten();
+                            let deadline = (flash
+                                && job.as_ref().is_some_and(|job| job.create_file()))
+                            .then(|| rt.start_screenshot_flash(window))
+                            .flatten();
                             let Some(job) = job else {
                                 let _ = reply.send(None);
                                 return;
@@ -4608,6 +4622,7 @@ impl Runtime {
                     "input_rect": surface.and_then(|(_, input)| input),
                     "id": w.id,
                     "app_id": app_of(w.id),
+                    "title": model.window(w.id).map(|w| w.title.clone()),
                     "introspect_eligible": self.manager.is_introspect_eligible(w.id),
                     "x11_window_id": self.manager.x11_window_id(w.id),
                     // `_NET_WM_ICON_GEOMETRY`, the X11 client's minimize target.
@@ -8398,7 +8413,8 @@ impl Runtime {
     }
 
     /// What the user did in scroll mode since the last tick
-    /// (`LayoutEvent`), for its tour (#2015). What changes behind the lock
+    /// (`LayoutEvent`, and `LayoutWindowMoved` naming each window moved to
+    /// another workspace), for its tour (#2015). What changes behind the lock
     /// screen is not reported, then or later.
     fn publish_layout_events(&mut self) {
         if self.is_locked() {
@@ -8409,6 +8425,12 @@ impl Runtime {
         for event in events {
             if let Err(error) = self.control.send_feature(&event) {
                 eprintln!("tuna-compositor: layout event not sent: {error}");
+            }
+        }
+        for window in self.layout_events.take_moved() {
+            let moved = LayoutWindowMoved { window };
+            if let Err(error) = self.control.send_feature(&moved) {
+                eprintln!("tuna-compositor: moved window not sent: {error}");
             }
         }
     }
@@ -10028,6 +10050,8 @@ impl Runtime {
         self.publish_strip_view();
         self.publish_strip_minimap();
         self.publish_layout_events();
+        self.control
+            .set_floating_windows(self.manager.floating_windows());
         self.publish_mosaic_events();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
@@ -10061,8 +10085,8 @@ impl Runtime {
             if std::mem::take(&mut self.blur_sources.changed) {
                 self.publish_state();
             }
-            // Rendering steps `overview_motion`: publish a running drag
-            // revert's or snap-back's opacity, and once it lands the restored
+            // Rendering steps `overview_motion`: publish a held preview's
+            // place, a running revert's or snap-back's opacity, and once it lands the restored
             // window-drag state and hover, before flushing this tick (#499).
             let dragged = self.overview_dragged();
             let pointer = self.manager.pointer_pos();
@@ -12895,7 +12919,8 @@ fn preview_elements(
     let Some(layout) = overview else {
         return Vec::new();
     };
-    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews, excluded)
+    let previews = layout.drawn_previews();
+    previews_to_elements(renderer, mipmaps, manager, view, &previews, excluded)
 }
 
 /// Window surfaces drawn scaled into preview rects, front to back.
@@ -13308,6 +13333,8 @@ struct Scene {
         usize,
         smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
     )>,
+    /// The program that rounds a wallpaper copy's corners.
+    still_clip: Option<smithay::backend::renderer::gles::GlesTexProgram>,
 }
 
 /// The output [`Scene::use_stills`] draws on.
@@ -13368,7 +13395,9 @@ fn blur_behind(
         ),
     };
     let frame_scale = sx.max(sy);
+    let round = element.blur_round(&surface.rects, surface.size, scale.into());
     crate::background_blur::Behind {
+        round,
         index,
         rects,
         radius: (radius * frame_scale) as f32,
@@ -13435,13 +13464,15 @@ impl Scene {
             top_blur: Vec::new(),
             blur_markers: Vec::new(),
             stills: Vec::new(),
+            still_clip: None,
         }
     }
 
     /// Find the surfaces among `elements` with a committed
     /// ext-background-effect blur region (none: no work at all), in
-    /// frame pixels at the pass `scale`, clipped to the surface.
-    fn with_blur(mut self, state: &State, scale: f64) -> Self {
+    /// frame pixels at the pass `scale`, clipped to the surface. In the
+    /// `overview` only the bar may keep its static blur.
+    fn with_blur(mut self, state: &State, scale: f64, overview: bool) -> Self {
         use smithay::backend::renderer::element::Element;
         let blurred = state.protocols.background_effects.blurred();
         if blurred.is_empty() {
@@ -13463,7 +13494,7 @@ impl Scene {
             // Logical surface pixels to frame pixels, rescaling included.
             let look = surface
                 .style
-                .filter(|_| surface.still)
+                .filter(|_| surface.takes_still(overview))
                 .and_then(|style| style.still_look(scale));
             let behind = blur_behind(surface, under, element, scale, look);
             let Some(mark) = behind.mark() else {
@@ -13517,9 +13548,10 @@ impl Scene {
 
     /// Blur my Shell's static blur: give each surface that asks for it the
     /// wallpaper's blurred copy, once `backdrop` has put the picture on
-    /// this output. A surface whose copy is not there stays blurred live,
-    /// as all are where the desktop's wallpaper does not show (`!paper`):
-    /// the overview has a backdrop of its own.
+    /// this output. A surface whose copy is not there stays blurred live.
+    /// Where the desktop's wallpaper does not show (`!paper`) no copy is
+    /// dropped: the bar draws the one it had until the shell takes its
+    /// blur away ([`crate::background_effect::Blurred::takes_still`]).
     fn use_stills(
         &mut self,
         wallpaper: &mut Wallpaper,
@@ -13533,11 +13565,11 @@ impl Scene {
             scale,
             paper,
         } = output;
-        if !paper {
-            return;
+        if paper {
+            wallpaper.keep_stills(name, (size.w, size.h), &effects.still_looks(scale));
         }
-        wallpaper.keep_stills(name, (size.w, size.h), &effects.still_looks(scale));
         let whole = Rectangle::from_size(size);
+        self.still_clip = crate::overview_card::program(renderer);
         for (blur, marker) in self.blur.iter_mut().zip(&mut self.blur_markers) {
             // The other outputs' layers are in the scene too.
             if !blur.rects.iter().any(|rect| rect.overlaps(whole)) {
@@ -15194,8 +15226,9 @@ fn stash_clip(
 }
 
 /// Stacks the window, stash and popup layers bottom to top, each a list of
-/// elements with the owner of each. While there is a stash, the popups of
-/// ordinary windows go above the miniatures, as input picks them first.
+/// elements with the owner of each. In scroll mode, and while there is a
+/// stash, the popups of ordinary windows go above every window and
+/// miniature, as input picks them first.
 fn stack_layers<E, O>(
     windows: (Vec<E>, Vec<O>),
     stash: (Vec<E>, Vec<O>),
@@ -15245,7 +15278,7 @@ fn scene_elements(
             })
             .unwrap_or_default(),
         )
-        .with_blur(state, view.scale);
+        .with_blur(state, view.scale, false);
     }
     if overview.is_some() {
         // Overview (#54): windows are drawn as rescaled previews in
@@ -15277,19 +15310,22 @@ fn scene_elements(
         let mut scene = Scene::flat(crate::layer::front_to_back(elements));
         // For the previews, drawn beneath this scene.
         scene.dim_program = dim_program(renderer, manager);
-        return scene.with_blur(state, view.scale);
+        return scene.with_blur(state, view.scale, true);
     }
     let mut elements: Vec<PreviewElement> = Vec::new();
     let mut owners: Vec<Option<u64>> = Vec::new();
     let mut stashed_elements = Vec::new();
     let mut stashed_owners = Vec::new();
-    // Ordinary windows' popups, held back only while there is a stash.
+    // Ordinary windows' popups, held back in scroll mode, where the strip's
+    // column order would put a neighbour over a menu, and while there is a
+    // stash.
     let mut popup_elements = Vec::new();
     let mut popup_owners = Vec::new();
-    let has_stash = manager
-        .render_entries()
-        .iter()
-        .any(|(id, _, _)| crate::window_lifecycle::miniature_on_top(manager, *id));
+    let popups_on_top = manager.session_mode() == crate::windows::SessionMode::Scroll
+        || manager
+            .render_entries()
+            .iter()
+            .any(|(id, _, _)| crate::window_lifecycle::miniature_on_top(manager, *id));
     // Bottom-to-top index where the dragged window starts.
     let mut split_from = None;
     let tree = |renderer: &mut GlesRenderer,
@@ -15604,11 +15640,11 @@ fn scene_elements(
             );
             close_dialog(renderer, &mut elements, id, clip);
             // Popups (#88) right above their window at their anchors, or
-            // above the miniatures while there is a stash (`stack_layers`).
+            // above every window while `popups_on_top` (`stack_layers`).
             for popup in manager.window_popups(id, &surface, geometry) {
                 tree(
                     renderer,
-                    if has_stash {
+                    if popups_on_top {
                         &mut popup_elements
                     } else {
                         &mut elements
@@ -15757,8 +15793,9 @@ fn scene_elements(
         top_blur: Vec::new(),
         blur_markers: Vec::new(),
         stills: Vec::new(),
+        still_clip: None,
     }
-    .with_blur(state, view.scale)
+    .with_blur(state, view.scale, false)
 }
 
 /// The corner clip of window `id`'s square-cornered client, when it is on
@@ -15910,6 +15947,7 @@ fn backdrop(
     };
     let output = (size.w, size.h).into();
     let work_top = (f64::from(crate::windows::WORK_AREA_TOP) * view.scale).round() as i32;
+    let ceiling = layout.ceiling().map(|y| view.physical(0.0, f64::from(y)).y);
     layout
         .cards
         .iter()
@@ -15933,6 +15971,7 @@ fn backdrop(
                 renderer, output, work_top, rect, settled, card.alpha, style, geometry,
             )
         })
+        .map(|element| element.below(ceiling))
         .chain(blurred.map(BackdropElement::from))
         .collect()
 }
@@ -16029,9 +16068,13 @@ fn draw_clones(
             .map_or(0, |other| other + 1);
         if let Some(blur) = blur_of(end - 1) {
             let under: Vec<_> = blur
-                .rects
-                .iter()
-                .flat_map(|rect| plan[end - 1].iter().filter_map(|v| v.intersection(*rect)))
+                .drawn()
+                .into_iter()
+                .flat_map(|rect| {
+                    plan[end - 1]
+                        .iter()
+                        .filter_map(move |v| v.intersection(rect))
+                })
                 .collect();
             crate::background_blur::draw_behind(frame, blur, &under, output)?;
         }
@@ -16413,6 +16456,57 @@ fn plan_slots(
         .unzip()
 }
 
+/// The wallpaper's blurred copy `still` under a surface, on the pixels
+/// `under` of its blur, tinted as the backdrop is, with the region's
+/// corners smooth.
+fn draw_still(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    scene: &Scene,
+    blur: &crate::background_blur::Behind,
+    still: &smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<
+        GlesRenderer,
+    >,
+    under: &[Rectangle<i32, smithay::utils::Physical>],
+    tint: Option<&FrameColor>,
+) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    use crate::occlusion::draw_planned;
+    use smithay::backend::renderer::element::Element;
+    let still = std::slice::from_ref(still);
+    let rounded = match tint {
+        Some(tint) => tint.clip_program.as_ref(),
+        None => scene.still_clip.as_ref(),
+    };
+    let Some(program) = rounded.filter(|_| !blur.round.is_empty()) else {
+        if let Some(tint) = tint {
+            frame.override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
+        }
+        let under = [under.to_vec()];
+        let drawn = draw_planned::<GlesRenderer, _>(frame, 1.0, still, &under, false);
+        frame.clear_tex_program_override();
+        return drawn;
+    };
+    let picture = still[0].geometry(1.0.into());
+    for round in &blur.round {
+        let mut uniforms = tint.map_or_else(Vec::new, |tint| tint.uniforms(1.0));
+        let mut shape = round.shape;
+        shape.loc -= picture.loc;
+        uniforms.extend(crate::overview_card::part_clip_uniforms(
+            picture.size,
+            shape,
+            round.radius,
+        ));
+        frame.override_default_tex_program(program.clone(), uniforms);
+        let part = [under
+            .iter()
+            .filter_map(|rect| rect.intersection(round.area))
+            .collect()];
+        let drawn = draw_planned::<GlesRenderer, _>(frame, 1.0, still, &part, false);
+        frame.clear_tex_program_override();
+        drawn?;
+    }
+    Ok(())
+}
+
 /// Draw the slots bottom to top; a surface with a background blur gets
 /// it painted under itself first, over what is already drawn, and with a
 /// static one the wallpaper's blurred copy.
@@ -16433,29 +16527,16 @@ fn draw_slots(
         if let SceneSlot::Element(index) = *slot {
             if let Some(blur) = scene.blur.iter().find(|blur| blur.index == index) {
                 let under: Vec<_> = blur
-                    .rects
-                    .iter()
-                    .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
+                    .drawn()
+                    .into_iter()
+                    .flat_map(|rect| visible.iter().filter_map(move |v| v.intersection(rect)))
                     .collect();
                 let still = scene
                     .stills
                     .iter()
                     .find(|(of, _)| *of == index && blur.still.is_some());
                 if let Some((_, still)) = still {
-                    // The wallpaper again, tinted as the backdrop is.
-                    if let Some(tint) = tint {
-                        frame
-                            .override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
-                    }
-                    let drawn = draw_planned::<GlesRenderer, _>(
-                        frame,
-                        1.0,
-                        std::slice::from_ref(still),
-                        std::slice::from_ref(&under),
-                        false,
-                    );
-                    frame.clear_tex_program_override();
-                    drawn?;
+                    draw_still(frame, scene, blur, still, &under, tint)?;
                 } else {
                     crate::background_blur::draw_behind(frame, blur, &under, output)?;
                 }
@@ -18570,6 +18651,7 @@ mod overlay_planes_tests {
             marker: Id::new(),
             commit: 1,
             retain: None,
+            round: Vec::new(),
         });
 
         let snap_tex = renderer
@@ -18940,7 +19022,28 @@ mod overview_revert_publish_tests {
         motion.snap(true);
         motion.step_scene(0.0, &base, cues, None, start);
         motion.drag_begin(MotionPolicy::default());
+        let was_fading = motion.preview_opacity().is_some();
         motion.step_scene(DRAG_SCALE_MS, &base, cues, Some((1, start)), away);
+        // The held preview's icon is published after the frame that drew
+        // it, and the preview itself stays out of the list.
+        let dragged = Some((1, start));
+        assert!(!republish_after_overview_revert_into(
+            was_fading,
+            &mut hub,
+            &motion,
+            OverviewShown {
+                search: false,
+                app_grid: false,
+            },
+            || base.clone(),
+            dragged,
+            away,
+        ));
+        assert_eq!(hub.overview_previews().0, []);
+        assert_eq!(hub.overview_preview_opacities().previews, [(1, 100)]);
+        let held = hub.overview_preview_glide().expect("the held preview");
+        assert_eq!(held.window, 1);
+        assert_eq!(held.width.max(held.height), 256.0);
         motion.drag_snap_back(MotionPolicy::default());
 
         // GNOME 51.2's `drag-cancel` capture, then settled.

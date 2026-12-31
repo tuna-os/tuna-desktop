@@ -12,8 +12,9 @@
 //!
 //! - `view ADDRESS PREFIX`: a helper of its own, on the library, listening on
 //!   ADDRESS: it pairs, keeps the session and decodes the host's frames with
-//!   `vp8dec` (ADR 0028, step 4b-ii). It asks for and stops control, and keeps
-//!   the host's answers (ADR 0030, step 2b). It sends no input.
+//!   `vp8dec` (ADR 0028, step 4b-ii). It asks for and stops control, keeps
+//!   the host's answers (ADR 0030, step 2b), and sends the input it is told to
+//!   on the session's input stream (step 3).
 //!
 //! Each answers on stdout with one line of tab-separated fields.
 
@@ -32,17 +33,22 @@ use p2panda_core::{SigningKey, VerifyingKey};
 use tokio::sync::{mpsc, oneshot};
 use tuna_assist::{Role, SigningRequest};
 use tuna_assisted::{
-    pair_session, FrameReceiver, IdentitySigner, LanBrowser, Notice, Session, SessionEvent,
-    SignError, Subnet, Timing, BUS_NAME, INTERFACE, OBJECT_PATH,
+    pair_session, FrameReceiver, IdentitySigner, InputMessage, LanBrowser, Notice, Session,
+    SessionEvent, SignError, Subnet, Timing, BUS_NAME, INTERFACE, OBJECT_PATH,
 };
 use zbus::{MatchRule, MessageStream, Variant};
 
 /// A Matrix ID that must appear in nothing a side sends.
 const USER_ID: &str = "@tuna-canary-account:canary.invalid";
 
-/// What the view's caller has its session send, and where the answer to
-/// whether it was queued goes.
-type Notices = mpsc::UnboundedReceiver<(Notice, oneshot::Sender<bool>)>;
+/// What the view's caller has its session send.
+enum Send {
+    Notice(Notice),
+    Input(InputMessage),
+}
+
+/// Those, and where the answer to whether each was sent goes.
+type Notices = mpsc::UnboundedReceiver<(Send, oneshot::Sender<bool>)>;
 
 /// How long `ended` and `changed` wait for the signal.
 const ENDED: Duration = Duration::from_secs(30);
@@ -311,10 +317,25 @@ async fn watch(
         }
     };
     let events = async {
+        // The input stream of the current grant.
+        let mut input = None;
         loop {
             tokio::select! {
-                Some((notice, queued)) = notices.recv() => {
-                    let _ = queued.send(session.send(notice));
+                Some((what, sent)) = notices.recv() => {
+                    let ok = match what {
+                        Send::Notice(notice) => session.send(notice),
+                        Send::Input(message) => {
+                            if input.is_none() {
+                                // `None` while control is off.
+                                input = session.open_input().await;
+                            }
+                            match input.as_mut() {
+                                Some(input) => input.send(message).await.is_ok(),
+                                None => false,
+                            }
+                        }
+                    };
+                    let _ = sent.send(ok);
                 }
                 event = session.event() => {
                     let control = match event {
@@ -330,6 +351,8 @@ async fn watch(
                         }
                         _ => continue,
                     };
+                    // A stream belongs to one grant.
+                    input = None;
                     if let Ok(mut seen) = seen.lock() {
                         seen.control.push(control);
                     }
@@ -374,6 +397,18 @@ async fn view_pair(
     Ok(())
 }
 
+async fn send(
+    notify: &mpsc::UnboundedSender<(Send, oneshot::Sender<bool>)>,
+    what: Send,
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let (sent, answer) = oneshot::channel();
+    let _ = notify.send((what, sent));
+    match answer.await {
+        Ok(true) => Ok(Vec::new()),
+        _ => Err("not sent".into()),
+    }
+}
+
 async fn view(address: IpAddr, prefix: u8) -> Result<(), Box<dyn Error>> {
     let seen: Arc<Mutex<Seen>> = Arc::default();
     let (notify, notices) = mpsc::unbounded_channel();
@@ -395,12 +430,21 @@ async fn view(address: IpAddr, prefix: u8) -> Result<(), Box<dyn Error>> {
                 } else {
                     Notice::ControlStop
                 };
-                let (queued, answer) = oneshot::channel();
-                let _ = notify.send((notice, queued));
-                match answer.await {
-                    Ok(true) => Ok(Vec::new()),
-                    _ => Err("not sent".into()),
-                }
+                send(&notify, Send::Notice(notice)).await
+            }
+            [kind @ ("key" | "button"), code, pressed] => {
+                let code = code.parse()?;
+                let pressed = *pressed == "1";
+                let message = if *kind == "key" {
+                    InputMessage::Key { code, pressed }
+                } else {
+                    InputMessage::Button { code, pressed }
+                };
+                send(&notify, Send::Input(message)).await
+            }
+            ["motion", x, y] => {
+                let (x, y) = (x.parse()?, y.parse()?);
+                send(&notify, Send::Input(InputMessage::Motion { x, y })).await
             }
             // What the host said about control, in order.
             ["control"] => seen

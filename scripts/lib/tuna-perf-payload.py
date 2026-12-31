@@ -19,7 +19,8 @@ import tarfile
 import threading
 import zipfile
 
-MAX_PACKAGE = 128 * 1024 * 1024
+# The package has two shells since Runa became the default, and is just over 128 MiB.
+MAX_PACKAGE = 256 * 1024 * 1024
 MAX_MEMBER = 64 * 1024 * 1024
 MAX_TAR = 512 * 1024 * 1024
 BINS = tuple(f"usr/bin/{name}" for name in (

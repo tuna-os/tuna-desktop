@@ -37,7 +37,8 @@ workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
 processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
              "tuna-identityd", "tuna-mcp", "tuna-crash-agent", "tuna-portal-accounts",
-             "tuna-clouddrive", "tuna-assist-app"]
+             "tuna-clouddrive", "tuna-assist-app", "tuna-transfer-app",
+             "tuna-extensions-app"]
 
 # --- Domain records --------------------------------------------------------
 
@@ -118,6 +119,31 @@ reason = """The host's app for attended help (#1825, ADR 0028 step 5a) is a GTK/
 of org.tunaos.Assist1 and nothing else: it links no other workspace crate, so it cannot reach the
 pairing, the session or the screen except through the service. It decodes the helper's video with
 GStreamer (ADR 0028 step 6b)."""
+
+[[rule]]
+name = "transfer-list"
+crates = ["tuna-transfer-list"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The transfer list's format and checks (#3569, ADR 0036) take bytes from an unknown author and
+give checked values: they open no file, reach no service and change nothing, so the crate links no
+toolkit, IPC or other workspace crate."""
+
+[[rule]]
+name = "transfer-app"
+crates = ["tuna-transfer-app"]
+forbid = ["@workspace", "@compositor-stack", "@dbus", "@wire", "@media", "@kms"]
+allow = ["tuna-transfer-list"]
+reason = """The app that saves and applies a transfer list (#3569, ADR 0036) is a GTK/libadwaita client
+of GSettings and the flatpak command, and takes every value from tuna-transfer-list, which checks it."""
+
+[[rule]]
+name = "extensions-window"
+crates = ["tuna-extensions-app"]
+forbid = ["@workspace", "@compositor-stack", "@wire", "@media", "@kms", "gtk4-layer-shell*", "gtk4-session-lock*"]
+allow = ["tuna-extension"]
+reason = """The Extensions window (docs/extensions.md) is an ordinary GTK/libadwaita app that both shells
+open: it reads manifests through tuna-extension and running state over D-Bus, so it builds and ships
+without the deprecated GTK shell (ADR 0027)."""
 
 # --- Wire protocol ----------------------------------------------------------
 
@@ -314,6 +340,14 @@ shared by the shell and the crash service and must stay std-only: callers read G
 spawn, so neither drags the other's toolkit or IPC stack in."""
 
 [[rule]]
+name = "agent-screen-sandbox"
+crates = ["tuna-agent-screen"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The sandbox launcher for agent screens (ADR 0035) decides what an untrusted program reaches.
+It stays small enough to review whole: it passes a socket and paths to bubblewrap and speaks to
+no bus, display or shell itself."""
+
+[[rule]]
 name = "crash-agent-service"
 crates = ["tuna-crash-agent"]
 forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
@@ -330,8 +364,10 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
-          "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
+          "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-agent-screen", "tuna-crash-agent",
           "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-assisted", "tuna-assist-app",
+          "tuna-transfer-list", "tuna-transfer-app",
+          "tuna-extensions-app",
           "tuna-ipp",
           "tuna-read-aloud",
           "tuna-shell-agents"]

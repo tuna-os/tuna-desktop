@@ -14,6 +14,8 @@ gstreamer-app = "0.25"
 # v4_10: `accessible::Property`, for the stable accessible names.
 gtk4 = { workspace = true, features = ["v4_10"] }
 libadwaita.workspace = true
+# The input pipe is written without blocking.
+rustix.workspace = true
 # Its default runtime, as in tuna-assisted.
 zbus.workspace = true
 zeroize = "1"

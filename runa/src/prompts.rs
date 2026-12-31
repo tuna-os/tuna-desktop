@@ -66,8 +66,8 @@ struct Permission {
     id: u64,
     title: String,
     detail: String,
-    /// The app it is about, when the dialog says who that is.
-    asker: Option<String>,
+    /// A portal's question, which says more than the two texts.
+    question: Option<access::Question>,
     chosen: consent::OnChoice,
 }
 
@@ -199,6 +199,7 @@ impl polkit::Surface for PolkitView {
                     },
                     view.root,
                 )),
+                login: view.login.clone(),
                 fields: vec![PromptField {
                     label: tr("Password"),
                     needs: Needs::Something,
@@ -462,7 +463,7 @@ impl consent::View for PermissionView {
             id: self.board.next(),
             title: title.into(),
             detail: detail.into(),
-            asker: None,
+            question: None,
             chosen: self.chosen.clone(),
         };
         let mut permissions = self.board.permissions.borrow_mut();
@@ -487,7 +488,7 @@ fn access_dialog(board: &Rc<Board>) -> Rc<Access> {
                     id: board.next(),
                     title: question.title.clone(),
                     detail: question.body.clone(),
-                    asker: Some(question.app_id.clone()),
+                    question: Some(question.clone()),
                     chosen,
                 };
                 let mut permissions = board.permissions.borrow_mut();
@@ -678,11 +679,29 @@ impl Prompts {
         self.matrix.serve(bus);
     }
 
-    /// The app the [`permission`](Self::permission) is about.
-    pub fn asker(&self) -> Option<String> {
+    /// The portal's question, when the [`permission`](Self::permission) is one, and its number.
+    pub fn asked(&self) -> Option<(u64, access::Question)> {
         let permissions = self.board.permissions.borrow();
         let p = permissions.values().min_by_key(|p| p.id)?;
-        p.asker.clone()
+        Some((p.id, p.question.clone()?))
+    }
+
+    /// The person changes a choice of a portal's question. The question keeps its number, so that
+    /// the keys stay where they are.
+    pub fn pick(&self, id: u64, choice: usize, value: &str) {
+        let mut permissions = self.board.permissions.borrow_mut();
+        let asked = permissions.values_mut().find(|p| p.id == id);
+        let Some(question) = asked.and_then(|p| p.question.as_mut()) else {
+            return;
+        };
+        if !self.access.pick(choice, value) {
+            return;
+        }
+        if let Some(control) = question.choices.get_mut(choice) {
+            control.value = value.into();
+        }
+        drop(permissions);
+        (self.board.changed)();
     }
 
     /// Whether a portal's question is what the person sees.
@@ -727,14 +746,15 @@ impl Prompts {
         let permissions = self.board.permissions.borrow();
         let p = permissions.values().min_by_key(|p| p.id)?;
         let answer = |choice| Cmd::Permit(p.id, choice);
+        let (deny, allow) = match p.question {
+            Some(_) => (trs("Deny Access"), trs("Grant Access")),
+            None => (trs("Deny"), trs("Allow")),
+        };
         Some(Dialog {
             title: p.title.clone(),
             body: p.detail.clone(),
             busy: Vec::new(),
-            buttons: vec![
-                (trs("Deny"), answer(Choice::Deny)),
-                (trs("Allow"), answer(Choice::Allow)),
-            ],
+            buttons: vec![(deny, answer(Choice::Deny)), (allow, answer(Choice::Allow))],
             default: 0,
             cancel: answer(Choice::Escape),
         })
@@ -936,6 +956,7 @@ pub(crate) mod tests {
             request: 1,
             message: "Change the time".into(),
             user: "Ada".into(),
+            login: "ada".into(),
             root: false,
         });
         view.reopen();
@@ -1114,6 +1135,66 @@ pub(crate) mod tests {
         p.permit(id, Choice::Allow);
         assert_eq!(*answers.borrow(), [(5, false)]);
         assert!(p.permission().is_none());
+    }
+
+    fn portal_asks(p: &Prompts, options: &[(&str, glib::Variant)]) {
+        let options: std::collections::HashMap<&str, glib::Variant> =
+            options.iter().cloned().collect();
+        let question = access::Question::parse("a.b", "Allow?", &options.to_variant());
+        p.access.lock(false);
+        p.access.ask(question.unwrap(), Box::new(|_| ()));
+    }
+
+    #[test]
+    fn a_portals_buttons_say_what_it_says_or_else_grant_and_deny_access() {
+        let _one = crate::test_dispatch_guard();
+        let (p, _) = prompts();
+        portal_asks(&p, &[]);
+        let dialog = p.permission().unwrap();
+        let labels = dialog.buttons.iter().map(|b| b.0).collect::<Vec<_>>();
+        assert_eq!(
+            (labels, dialog.default),
+            (vec!["Deny Access", "Grant Access"], 0)
+        );
+        let (_, question) = p.asked().unwrap();
+        assert_eq!((question.deny_label, question.grant_label), (None, None));
+        p.access.end();
+
+        let (p, _) = prompts();
+        let supplied = [
+            ("deny_label", "_No".to_variant()),
+            ("grant_label", "Yes".to_variant()),
+        ];
+        portal_asks(&p, &supplied);
+        let (_, question) = p.asked().unwrap();
+        assert_eq!(question.deny_label.as_deref(), Some("No"));
+        assert_eq!(question.grant_label.as_deref(), Some("Yes"));
+        let dialog = p.permission().unwrap();
+        assert!(matches!(dialog.buttons[0].1, Cmd::Permit(_, Choice::Deny)));
+        p.access.end();
+    }
+
+    #[test]
+    fn a_picked_choice_shows_and_the_question_keeps_its_number() {
+        let _one = crate::test_dispatch_guard();
+        let (p, _) = prompts();
+        let choices = vec![("box", "A box", Vec::<(&str, &str)>::new(), "false")];
+        portal_asks(&p, &[("choices", choices.to_variant())]);
+        let (id, _) = p.asked().unwrap();
+        p.pick(id, 0, "true");
+        assert_eq!(
+            p.asked().unwrap().1.choices[0].value,
+            "false",
+            "not seen yet"
+        );
+        p.access.on_screen(true);
+        std::thread::sleep(std::time::Duration::from_millis(1050));
+        p.pick(id + 1, 0, "true");
+        assert_eq!(p.asked().unwrap().1.choices[0].value, "false");
+        p.pick(id, 0, "true");
+        let (same, question) = p.asked().unwrap();
+        assert_eq!((same, question.choices[0].value.as_str()), (id, "true"));
+        p.access.end();
     }
 
     #[test]

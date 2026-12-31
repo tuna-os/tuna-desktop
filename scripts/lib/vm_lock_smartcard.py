@@ -18,8 +18,8 @@ it, with nothing emulated and no PAM file changed:
   locked;
 - the account password then unlocks.
 
-It proves no smart-card unlock: that needs a configured sssd and an emulated
-card (#3132).
+It proves no smart-card unlock: V-LOCK-SMARTCARD-UNLOCK does, with a configured
+sssd and an emulated card (vm_lock_smartcard_unlock.py).
 """
 import json
 import os
@@ -31,8 +31,10 @@ SERVICE = "gdm-smartcard"
 PAM_FILE = "/etc/pam.d/gdm-smartcard"
 CONVERSATION = "tuna-compositor: lock conversation "
 BACKEND = "tuna-compositor: lock verification backend "
-SELECTED = "tuna-shell-gtk: lock auth select service="
-ASKED = "tuna-shell-gtk: lock auth query service=smartcard "
+# The shell writes these after its own name: the GTK shell's or Runa's (`runa-tuna`).
+GTK_SHELL = "tuna-shell-gtk"
+SELECTED = ": lock auth select service="
+ASKED = ": lock auth query service=smartcard "
 # pam_sss's SC_INSERT_PROMPT, its only question without a card.
 INSERT_CARD = "Please (re)insert (different) Smartcard"
 NOT_A_PIN = "0000"
@@ -54,15 +56,15 @@ STEPS = ("before", "asked", "chosen", "card", "back", "hold", "password")
 CAUGHT = (OSError, RuntimeError, ValueError, KeyError, TypeError)
 
 
-def conversation(records):
+def conversation(records, shell=GTK_SHELL):
     """The lock's own trace, narrowed to what the gate judges: every password
     and smart-card event, backend, choice and smart-card question. The trace
     carries no answers. A record still being written is kept as malformed: it
     fails the verdict only if the last reading still has it."""
     rows = []
     for record in records:
-        for prefix, kind in ((CONVERSATION, "conversation"), (BACKEND, "backend"), (SELECTED, "select"),
-                             (ASKED, "asked")):
+        for prefix, kind in ((CONVERSATION, "conversation"), (BACKEND, "backend"),
+                             (shell + SELECTED, "select"), (shell + ASKED, "asked")):
             if prefix not in record:
                 continue
             text = record.split(prefix, 1)[1].strip()

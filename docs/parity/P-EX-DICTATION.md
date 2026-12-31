@@ -23,8 +23,8 @@
 - cargo:the_wav_samples_are_read_past_other_chunks
 - cargo:another_source_is_remembered_for_the_way_back
 - cargo:no_focused_field_changes_nothing
-- cargo:the_dictation_keys_are_taken_only_while_dictation_is_on
-- cargo:dictation_takes_f9_and_the_dictate_key_only_while_on
+- runa:only_the_dictation_bindings_take_f9_and_only_while_dictation_is_on
+- runa:dictation_takes_f9_and_the_dictate_key_only_while_on
 - cargo:every_spelling_of_this_computer_is_loopback
 - cargo:remote_endpoints_are_refused_without_allow_remote
 - cargo:the_multipart_body_carries_model_format_and_the_wav_file
@@ -35,6 +35,7 @@
 - cargo:a_cancelled_transcription_never_commits
 - cargo:f9_toggles_and_its_release_is_swallowed
 - cargo:serialized_properties_parse_back_unchanged
+- proof:S-RUNA-DICTATION
 
 **Evidence:**
 
@@ -43,3 +44,4 @@ records with `pw-record` (16 kHz mono s16 WAV), then off the main loop either re
 preedit "Listening…"/"Transcribing…" and an `InputMode` property show the state.
 `org.tuna.dictation` (endpoint `http://127.0.0.1:8000/v1`, `allow-remote` default false): non-loopback endpoints are refused before recording unless the person allows audio off this computer.
 Nested proof on a private ibus-daemon with a stub recorder and server (`scripts/tuna-dictation-proof`; [dictation.md](../dictation.md))
+In a headless Runa session: F9 records and what the stand-in server heard is typed into the app, with the real engine, IBus and bridge (S-RUNA-DICTATION, `runa/dictation`).

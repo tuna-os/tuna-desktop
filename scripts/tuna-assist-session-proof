@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# tuna-assist-session-proof — attended help's session channel.
+#
+# Runs the tests and writes their G-ASSIST-* lines and logs to
+# $RUNNER_TEMP/assist, for the desktop-proofs job.
+#
+# The body of the step in ci.yml, kept here because GitHub stops running a
+# workflow file that grows too large (docs/testing/ci-lanes.md).
+set -e
+
+mkdir -p "$RUNNER_TEMP/assist"
+if cargo test --locked -p tuna-assisted --lib -- --exact \
+  session::tests::the_shipped_timing_is_the_adrs \
+  session::tests::silence_ends_it_within_two_seconds_and_other_messages_do_not_put_it_off \
+  session::tests::an_unknown_over_long_or_wrong_direction_message_ends_it \
+  session::tests::more_than_twenty_messages_in_a_second_end_it \
+  session::tests::a_blocked_write_delays_neither_silence_nor_the_end \
+  session::tests::the_peers_end_message_ends_it \
+  session::tests::only_an_ip_address_on_a_local_subnet_is_local \
+  session::tests::a_path_outside_the_local_subnets_ends_it \
+  session::tests::a_path_on_a_local_subnet_keeps_it \
+  session::tests::a_migrated_path_is_not_seen_by_the_path_check > "$RUNNER_TEMP/assist/session.log" 2>&1 \
+  && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/assist/session.log" \
+  && cargo test --locked -p tuna-assisted --test contract -- --exact \
+  both_sides_stay_connected_after_pairing_and_hear_each_other \
+  an_end_or_a_dropped_session_reaches_the_other_side \
+  the_lifetime_ends_it_and_the_other_side_learns_why \
+  a_side_that_hears_no_alive_says_so_to_the_other \
+  a_second_helper_is_refused_while_the_session_lasts \
+  a_helper_that_loses_a_session_gets_the_refusal \
+  message_one_sent_as_early_data_is_not_read_on_the_session_alpn > "$RUNNER_TEMP/assist/session-pairing.log" 2>&1 \
+  && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/assist/session-pairing.log"; then
+  cat "$RUNNER_TEMP"/assist/session.log "$RUNNER_TEMP"/assist/session-pairing.log
+  printf '%s\n' 'G-ASSIST-SESSION pass Over loopback, both sides stay connected after pairing on the session ALPN; each end reason reaches the other side; silence ends it within two seconds, as do the lifetime, an unknown, over-long or wrong-direction message and more than 20 messages in a second; a second helper is refused, a losing one gets the refusal and early data is not read; a session whose path has an address outside the local subnets ends, and one whose open path migrates there is not seen to' >> "$RUNNER_TEMP/assist/assertions.txt"
+else
+  cat "$RUNNER_TEMP"/assist/session*.log
+  exit 1
+fi

@@ -25,8 +25,8 @@ keyboard shortcuts overlay (Super+?) does at any time. The card starts with
 the desktop (the overview, all apps, notifications and calendar, Quick
 Settings). It then offers the Scrolling tour, and after that the Mosaic tour;
 either starts only when its offer is taken, so the tour never chains all 21
-steps on its own. *Skip This Part* leaves the current part and offers the
-next, *End Tour* or finishing the last part goes back to the layout you
+steps on its own. *Skip This Part*, on a part or on its offer, leaves it and
+offers the next, *End Tour* or finishing the last part goes back to the layout you
 started in; switching to another layout partway ends the tour there. A layout
 whose part you reached does not offer its tour again.
 
@@ -46,7 +46,10 @@ turns Scrolling on if it is off. A small card at the screen's edge
 (`crates/shell-gtk/src/layout_tour_window.rs`) asks for one action at a
 time, with the keys and swipes set now, and goes on when the compositor
 reports the action done (`crates/compositor/src/layout_events.rs`, the
-named feature `layout_event`).
+named feature `layout_event`). The step that moves a window to another
+workspace counts only a practice window: the compositor names each window it
+saw move (the named feature `layout_window_moved`), and removing or inserting
+a workspace moves none.
 
 The keyboard shortcuts overlay (Super+?) starts it too, with *Take the
 Scrolling Tour* at its foot: click it, or press Shift+Tab from the search and
@@ -69,6 +72,14 @@ windows close with it and you stay on the workspace you are on.
 *Skip* and locking the session close the card and go back to the layout
 before the tour (Scrolling stays on when you had turned it on yourself); leaving Scrolling, for example with Super+Shift+T, closes
 it and keeps the layout chosen.
+
+In Runa, doing the last step turns the card into one that says the tour is
+complete and which layout is now on, until *Done* closes it. It says the
+previous layout was restored when the tour had turned its layout on. *Skip*,
+*End Tour*, locking and leaving the layout before the last step show no such
+card, nor does the Scrolling part of the whole tour, which goes straight to
+the Mosaic offer. Switching layouts or starting a tour closes it. The GTK
+fallback shell closes the card instead.
 
 *Take the Mosaic Tour*, beside it in the menu, does the same for Mosaic in
 five steps: open a window, close one, open windows until one does not fit,
@@ -371,6 +382,20 @@ Each workspace keeps its own arrangement. A workspace switch slides the
 miniatures of both workspaces in their slots, and an overflowing window the
 user moved is still there on the way back.
 
+A window tiled to the left or right half takes that part of the work area:
+the other windows are laid out in the other half, with the transient in
+front, the stash slots, the drop preview, floated-window placement and the
+`new-workspace` fit check (#3895). A quarter tile takes its whole half.
+Untiling, minimizing or closing the tiled window gives the area back, and so
+does minimizing the parent of a tiled dialog, which hides it. With both
+halves taken the others use the whole work area, and may lie under the tiled
+windows. A window wider than the free half (a transient that cannot
+shrink that far, or a floated window at its own size) stays inside the work
+area and reaches under the tile. So does a dialog that follows its parent
+to or from that half. A dialog that is itself tiled, maximized or fullscreen
+stays where it is when its parent moves, and takes its half like any other
+window; restored, it is back over its parent.
+
 Maximized and fullscreen windows hold the current layout until restored,
 so windows behind them do not churn. The miniatures stay in their slots,
 right below the covering window: they are there while it grows, shrinks or
@@ -522,7 +547,8 @@ for every output, by name.
     a stashed window's miniature lands at the matching client point.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
-  opens four libadwaita windows of different sizes, then a fifth,
+  opens four libadwaita windows of different sizes, tiles one to the left
+  half and back with Super+Left, then opens a fifth,
   fixed-size one that is too large. It drags a tiled window and the
   overflowing one, floats a window with the key, clicks a tiled window under
   it and tiles it again from the window menu, and closes two on the way. It
@@ -537,7 +563,7 @@ for every output, by name.
   sets `overflow` to `new-workspace`: a window that does
   not fit, then a maximized and a fullscreen one, each go to their own
   workspace and come back. It starts from a profile with both old
-  `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
+  `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`, `G-MOSAIC-EDGE-TILE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-FLOAT`, `G-MOSAIC-RELAYOUT`,
   `G-MOSAIC-REORDER`, `G-MOSAIC-KEYS-SAVED`, `G-MOSAIC-DROP-PREVIEW`,
   `G-MOSAIC-FREE-SPACE`, `G-MOSAIC-SWAP`,

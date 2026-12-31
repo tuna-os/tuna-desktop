@@ -194,6 +194,16 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
+    <key name="switcher-floating-separately" type="b">
+      <default>false</default>
+      <summary>List floating windows apart in the switcher</summary>
+      <description>
+        In scroll mode, Alt+Tab and the window switcher list the windows of
+        the focused window's layer, floating or strip, before those of the
+        other layer. Each keeps its most recent order. Off, the list is by
+        recency alone.
+      </description>
+    </key>
     <key name="show-bar-indicators" type="b">
       <default>false</default>
       <summary>Show the new-window position and focus mode in the top bar</summary>
@@ -366,7 +376,8 @@
         "always" centers it in the work area where the strip's ends allow.
         "on-overflow" centers it only when the column and its gaps are
         wider than the work area. "edge" keeps it at the nearer edge of
-        the work area, a gap in, where the strip's ends allow. Gesture
+        the work area, a gap in, where the strip's ends allow. A strip's
+        only column is centered in every mode but "edge". Gesture
         snapping uses the same mode.
         Super+Shift+C cycles the value, and the top panel shows it while
         the scrolling layout is on.
@@ -627,7 +638,8 @@
         it does in niri: sideways it scrolls the strip of columns, with
         momentum, settling on a column edge and focusing the furthest
         column in view; up and down it switches workspaces. Four-finger
-        swipes keep GNOME's gestures, so up opens the Activities overview.
+        swipes up and down keep GNOME's gestures, so up opens the
+        Activities overview. Sideways ones move nothing.
         strip-swipe-fingers and workspace-swipe-fingers change the number
         of fingers for each direction. "gnome" keeps GNOME's three-finger gestures in the scrolling
         layout too. The floating layout always uses GNOME's gestures.
@@ -640,8 +652,8 @@
         How many fingers a sideways touchpad swipe needs to scroll the
         strip in the scrolling layout: "three" or "four". "disabled"
         never scrolls it. A sideways swipe with any other number of
-        fingers keeps GNOME's gesture and switches workspaces. Up and
-        down swipes do not change. Used only while touchpad-swipe is
+        fingers moves nothing, since workspaces are stacked vertically. Up
+        and down swipes do not change. Used only while touchpad-swipe is
         "niri".
       </description>
     </key>
@@ -1784,6 +1796,16 @@
         it on too.
       </description>
     </key>
+    <key name="transparent" type="b">
+      <default>false</default>
+      <summary>Transparent dock</summary>
+      <description>
+        Draw the dock and the overview's dash with no tint. While the shell
+        blur covers them they are clear glass and blur the live scene
+        whatever static-blur says; otherwise they have no background. High
+        contrast keeps them opaque. Only the Runa shell follows it.
+      </description>
+    </key>
     <key name="dock-position" enum="org.tuna.shell.dock.position">
       <default>'BOTTOM'</default>
       <summary>Dock position</summary>
@@ -2507,6 +2529,16 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.panel" path="/org/tuna/shell/panel/">
+    <key name="transparent" type="b">
+      <default>false</default>
+      <summary>Transparent top bar</summary>
+      <description>
+        Draw the top bar with no tint. While the shell blur covers it, it is
+        clear glass: it blurs the live scene whatever static-blur says and
+        stays so next to windows. Otherwise it has no background. High
+        contrast keeps it opaque. Only the Runa shell follows it.
+      </description>
+    </key>
     <key name="battery-gauge" type="b">
       <default>false</default>
       <summary>Battery gauge in the top bar and quick settings</summary>
