@@ -139,6 +139,7 @@
 - cargo:panel_fade::tests::shaded_overview_fades_premultiplied
 - cargo:panel_fade::tests::reduced_motion_keeps_the_fade_off_lands_at_once_and_slowdown_scales
 - runa:the_app_grid_slides_as_in_the_gnome_51_capture
+- runa:a_held_app_grid_swipe_and_release_draw_as_in_the_gnome_51_capture
 - runa:search_results_fade_as_in_the_gnome_51_capture
 - runa:the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture
 - runa:the_icon_goes_with_a_preview_that_is_off_its_slot
@@ -380,7 +381,8 @@ The same file also compares, on what the headless runtime draws:
 - `the_dash_dims_under_a_dragged_window_as_in_the_gnome_51_capture`: the overview dash's opacity at 0 to 300 ms, dimming and restoring, within one byte level (GNOME 51.2, run 51813661867);
 - `a_hovered_previews_title_and_close_button_move_as_in_the_gnome_51_capture`: the title's and close button's opacity within one byte level and travel from rest within 1 px at 0 to 250 ms, both ways, for the landscape, portrait and square previews. The rectangles are from runs 51723243515, 51956783548 and 51979835509; the opacity, sampled on the landscape preview, is held for all three.
 
-Also in Runa, the search entry and dash during a swipe are checked part of the way in a slowed-down session by `runa/motion`, as are the slide and fades, but the swipe's entry and dash are not compared with GNOME's capture. Neither are Runa's pixels or its panel.
+Also in Runa, `a_held_app_grid_swipe_and_release_draw_as_in_the_gnome_51_capture` holds the app grid under a held swipe and its release to GNOME 51.2's capture (run 52026252748): the grid's place within 2 px and 0.004 of the travel at states 1.2 (y 686.3984) and 1.4 (y 572.8008), opacity 255, and back below the screen 400 ms after the release, still at opacity 255. The capture sampled no frames of the release, so the places on the way are held to its ease-out-cubic curve, not to GNOME's frames. No difference was found.
+The search entry and dash during a swipe are checked part of the way in a slowed-down session by `runa/motion`, as are the slide and fades, but the swipe's entry and dash are still not compared with GNOME's capture, because the capture's `record()` in `tests/gnome-reference/overview-transitions.js` does not measure them. Runa's pixels and its panel are not compared either.
 In Runa's dash the icon also grows and shrinks as in GNOME's frames, to a point and a frame, and a dragged app's room isn't painted (`an_icon_in_the_dash_grows_later_than_its_item_and_shrinks_sooner` in rune-adwaita).
 
 Runa's dash motions are compared with GNOME 51.2's capture of them (`tests/gnome-reference/overview-dash-reference.json`, run 51888072513) by the same file, on what the headless runtime draws at each captured time:
