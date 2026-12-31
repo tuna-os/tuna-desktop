@@ -90,8 +90,9 @@
 #                         and after, speak neither. Orca is restarted to
 #                         switch it on and reloaded to switch it off
 #   G-ORCA-SPEECH-MOUSE-REVIEW the same, only when both targets were spoken.
-#                         Mouse review speech over GTK 4 windows is not
-#                         proven and does not work now: GTK's AT-SPI Contains
+#                         It needs the patched GTK 4 that CI installs
+#                         (#3898). With a stock one mouse review is silent
+#                         over GTK 4 windows: GTK's AT-SPI Contains
 #                         compares the point with the widget's origin instead
 #                         of its size (gtk/a11y/gtkatspicomponent.c, 4.22.5
 #                         and main), and Orca picks the window with it (#3641)
@@ -1019,7 +1020,7 @@ pass G-ORCA-SPEECH-DIALOG-SECRET "gnome-keyring's unlock prompt: 'Password', 'pa
 
 # ---- G-ORCA-SPEECH-MOUSE-REVIEW: Orca's mouse review reads both an
 # ordinary client window and the separate tuna-shell-gtk top bar through
-# PointerLocator. GTK's Contains keeps it silent now (see the header), which
+# PointerLocator. A stock GTK's Contains keeps it silent (see the header), which
 # only G-ORCA-MOUSE-REVIEW-DELIVERY accepts.
 cstate ".focused_app_id == \"org.tuna.ProbeGamma\" and .focused_rect != null
     and .screen_reader_state == \"active\" and .screen_reader_pid == $READER_PID" \
