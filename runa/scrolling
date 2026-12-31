@@ -5,8 +5,8 @@
 # Usage: runa/scrolling GTK_BIN_DIR RUNA_BINARY
 #
 # The workspace's name, colour, picture and folder; the position in the top bar and its wheel; the
-# map while Super is held; the offer of the tour, its steps and its end; and an agent that opens in
-# a terminal, or can't. Takes about a minute.
+# map while Super is held; the rows of the list of shortcuts; the offer of the tour, its steps and its
+# end; and an agent that opens in a terminal, or can't. Takes about a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -67,6 +67,22 @@ bar = Image.open(sys.argv[1]).convert("RGB").crop((left, 0, left + width, 32))
 sys.exit(sum(r > 200 and g < 80 and b < 100 for r, g, b in bar.getdata()) < 40)
 END
 }
+# listed TITLE: what the list of shortcuts says of its row TITLE; fails without that row.
+listed() {
+    agent snapshot --json | "$python" -c 'import json, sys
+def rows(node):
+    if isinstance(node, dict):
+        if node.get("name") == sys.argv[1]:
+            yield node.get("description", "")
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from rows(child)
+found = list(rows(json.load(sys.stdin)))
+print(*found, sep="\n")
+sys.exit(not found)' "$1"
+}
+says() { local row; row=$(listed "$1") && [[ $row == *"$2"* ]]; }
 wallpaper() { head -1 "$(agent run printenv XDG_RUNTIME_DIR)/tuna-wallpaper"; }
 wallpaper_is() { [ "$(wallpaper)" = "$1" ]; }
 wm=org.tuna.shell.wm
@@ -128,6 +144,31 @@ check "the map is there while Super is held" has "layer('$map')"
 check "and says where the view is" shows 'image "Strip minimap: Column 3 of 4'
 press keyup super
 check "then it goes" has "not layer('$map')"
+
+# A row further down than the card shows is not told of, so each one is searched for.
+search() {
+    agent key super+question >/dev/null
+    check "the list of shortcuts opens" shows 'Search shortcuts'
+    agent type "$1" >/dev/null
+}
+close() {
+    agent key Escape >/dev/null
+    check "the list goes" has "not layer('tuna-shortcuts')"
+}
+# Whether the row TITLE is there and does not say WHAT.
+never_says() { local row; row=$(listed "$1") && [[ $row != *"$2"* ]]; }
+search 'focus column left'
+check "the shortcuts have the column's key" says 'Focus the column on the left' 'Super+←'
+close
+search 'view split'
+check "nor is that key said to split the view" shows 'No Results Found'
+close
+search 'workspace left'
+check "and no sideways swipe changes workspace" never_says 'Move to workspace on the left' sideways
+close
+search 'workspace above'
+check "three fingers up or down do" says 'Move to workspace above' 'Three-finger swipe up or down'
+close
 
 agent click menu:System >/dev/null
 agent click "Window Layout Menu" >/dev/null

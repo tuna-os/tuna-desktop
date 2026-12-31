@@ -158,10 +158,10 @@ pub fn event(name: &str, body: &FeatureBody) -> Option<Reported> {
     }
 }
 
-/// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. The
-/// shortcuts overlay lists GNOME's, which differ: in scroll mode three
-/// fingers move the strip and switch workspaces up and down. "Up" is with
-/// natural scrolling, the touchpad's default, as it is in the overlay.
+/// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. They
+/// differ from GNOME's: in scroll mode three fingers move the strip and switch
+/// workspaces up and down. "Up" is with natural scrolling, the touchpad's
+/// default. The shortcuts overlay lists them too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Swipes {
     /// The fingers that slide the view sideways, if any do.
@@ -203,6 +203,19 @@ impl Swipes {
         }
     }
 
+    /// The fingers of each swipe the shortcuts overlay lists in scroll mode,
+    /// as the compositor takes them (`SwipeMapping::choose`).
+    pub fn listed(self) -> Listed {
+        Listed {
+            overview: gnome_fingers(self.workspace),
+            // Workspaces are stacked: only GNOME's mapping switches them
+            // sideways.
+            sideways: self.gnome_mapping.then(|| gnome_fingers(self.strip)),
+            view: self.strip,
+            vertical: self.workspace,
+        }
+    }
+
     /// The swipe that makes `event` happen, if one does. A swipe scroll mode
     /// does not take is GNOME's, except that scroll mode has no sideways
     /// workspace swipe: up opens the overview.
@@ -227,6 +240,18 @@ impl Swipes {
         let fingers = if fingers == 3 { "three" } else { "four" };
         Some(format!("swipe {way} with {fingers} fingers"))
     }
+}
+
+/// [`Swipes::listed`]: the fingers of each swipe, `None` where none does it.
+#[derive(Clone, Copy, Debug)]
+pub struct Listed {
+    pub overview: u32,
+    /// Switching workspaces sideways.
+    pub sideways: Option<u32>,
+    /// Sliding the view.
+    pub view: Option<u32>,
+    /// Switching workspaces up and down.
+    pub vertical: Option<u32>,
 }
 
 /// The fewest fingers whose swipe is GNOME's when scroll mode has `taken`.
