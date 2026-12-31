@@ -5,7 +5,8 @@
 # optional ones it gets the one that keeps the bar moving while the overview opens (docs/spec/runa/gpu.md).
 # Then it gets the patches in patches/: a copy that does not go to the Wayland data device says why,
 # and a surface can change its layer-shell namespace. rune-adwaita gets patches/adwaita-*.patch:
-# its apps draw in the user's font, and the wallpaper grid fits its columns beside the sidebar.
+# its apps draw in the user's font, the wallpaper grid fits its columns beside the sidebar, and the
+# top bar's fades ease in and out as GNOME's do.
 #
 # Usage: runa/setup [RUNE RUNE_ADWAITA]
 #
