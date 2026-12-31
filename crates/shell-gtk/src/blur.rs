@@ -372,6 +372,10 @@ mod tests {
         app_folder: true,
         overview: true,
         lockscreen: true,
+        transparent: Transparent {
+            panel: false,
+            dock: false,
+        },
     };
     const SUPPORTED: Conditions = Conditions {
         supported: true,
@@ -1856,6 +1860,86 @@ mod tests {
         assert_eq!(asked.get(), 1);
         blur.set_power_saver(false);
         assert_eq!(asked.get(), 2);
+    }
+
+    /// The transparent bar stays blurred next to windows; high contrast
+    /// still makes it opaque, and a transparent dash keeps its own look.
+    #[test]
+    fn a_transparent_bar_stays_blurred_next_to_windows() {
+        let near = Conditions {
+            window_near_panel: true,
+            ..SUPPORTED
+        };
+        let clear = Prefs {
+            transparent: Transparent {
+                panel: true,
+                dock: false,
+            },
+            ..ON
+        };
+        assert_eq!(blurred(clear, near), ALL);
+        let high_contrast = Conditions {
+            high_contrast: true,
+            ..near
+        };
+        assert_eq!(blurred(clear, high_contrast), Blurred::default());
+        let dock = Prefs {
+            transparent: Transparent {
+                panel: false,
+                dock: true,
+            },
+            ..ON
+        };
+        assert!(!blurred(dock, near).panel);
+        assert!(!styles_dash(dock, false));
+        assert!(styles_dash(clear, false));
+    }
+
+    /// Tuna's `transparent` keys, off by default: a transparent part shows
+    /// the live scene whatever its `static-blur` says.
+    #[test]
+    fn a_transparent_part_blurs_the_live_scene() {
+        use tuna_shell_control::features::static_blur::StaticBlur;
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        for schema in ["org.tuna.shell.panel", "org.tuna.shell.dock"] {
+            let part = fixture.settings(schema);
+            let key = part.settings_schema().unwrap().key("transparent");
+            assert_eq!(key.value_type().as_str(), "b", "{schema}");
+            assert_eq!(key.default_value().get::<bool>(), Some(false), "{schema}");
+        }
+        let settings = fixture.settings(SCHEMA);
+        settings.set_boolean("enabled", true).unwrap();
+        let blur = ShellBlur {
+            settings: Some(settings),
+            ..shell_blur(
+                &fixture.settings(STYLE_SCHEMA),
+                BlurMyShell {
+                    panel: Some(fixture.settings(PANEL_SCHEMA)),
+                    dash: Some(fixture.settings(DASH_SCHEMA)),
+                    ..Default::default()
+                },
+            )
+        };
+        let both = StaticBlur {
+            panel: true,
+            dash_to_dock: true,
+        };
+        assert_eq!(blur.static_blur(), both);
+        assert_eq!(blur.look().clear, Transparent::default());
+        for (panel, dock) in [(true, false), (false, true)] {
+            let clear = Transparent { panel, dock };
+            blur.transparent.set(clear);
+            assert_eq!(blur.prefs().transparent, clear);
+            assert_eq!(blur.look().clear, clear);
+            let still = StaticBlur {
+                panel: !panel,
+                dash_to_dock: !dock,
+            };
+            assert_eq!(blur.static_blur(), still);
+        }
     }
 
     /// Blur my Shell's `static-blur` keys, with their type and default.
