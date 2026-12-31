@@ -2,7 +2,7 @@
 
 QEMU hotplugs a USB stick (vm_removable_media's) holding a LUKS2 volume with a
 FAT filesystem in it, twice, each a fresh image made on the host without root.
-The shell automounts it (crates/shell-gtk/src/removable_media.rs), so gvfs asks
+The shell automounts it (crates/shell-common/src/removable_media.rs), so gvfs asks
 for the passphrase through the shell's own dialog (mount_operation.rs), which
 the gate answers with real keys and clicks:
 

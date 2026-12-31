@@ -262,7 +262,7 @@ No MSC attaches an outside key to a user. P2P Matrix
 
 - gnome-control-center's Online Accounts panel and `gvfs-goa` ship with
   it. The shell's `gio::VolumeMonitor`
-  (`crates/shell-gtk/src/removable_media.rs`) loads gvfs's volume
+  (`crates/shell-common/src/removable_media.rs`) loads gvfs's volume
   monitors, including the GOA one, so Nextcloud and WebDAV accounts show
   up as mounts.
 - No Tuna code talks to GOA.
@@ -279,7 +279,7 @@ out-of-process with the user's own privileges, as
 
 **Search providers.** Tuna Desktop already loads
 `org.gnome.Shell.SearchProvider2` providers from every data directory's
-`gnome-shell/search-providers` (`crates/shell-gtk/src/providers.rs`).
+`gnome-shell/search-providers` (`crates/shell-common/src/providers.rs`).
 Flatpak-exported providers are picked up through `XDG_DATA_DIRS`.
 
 ### The office suite
@@ -514,7 +514,7 @@ are not two identity portals.
     pins
     the "no default" rule, so flipping it is a deliberate change.
 - **Search.** Each app's `SearchProvider2` is exported by Flatpak and
-  loaded by the shell (`crates/shell-gtk/src/providers.rs`).
+  loaded by the shell (`crates/shell-common/src/providers.rs`).
   - The phase 0 proofs show the tuna-os OCI builds export all three
     providers' `.ini` files and D-Bus service files on Ohio, but the
     FlatPark builds Ohio installs do not. FlatPark's manifests need to

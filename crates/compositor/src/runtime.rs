@@ -15226,8 +15226,9 @@ fn stash_clip(
 }
 
 /// Stacks the window, stash and popup layers bottom to top, each a list of
-/// elements with the owner of each. While there is a stash, the popups of
-/// ordinary windows go above the miniatures, as input picks them first.
+/// elements with the owner of each. In scroll mode, and while there is a
+/// stash, the popups of ordinary windows go above every window and
+/// miniature, as input picks them first.
 fn stack_layers<E, O>(
     windows: (Vec<E>, Vec<O>),
     stash: (Vec<E>, Vec<O>),
@@ -15315,13 +15316,16 @@ fn scene_elements(
     let mut owners: Vec<Option<u64>> = Vec::new();
     let mut stashed_elements = Vec::new();
     let mut stashed_owners = Vec::new();
-    // Ordinary windows' popups, held back only while there is a stash.
+    // Ordinary windows' popups, held back in scroll mode, where the strip's
+    // column order would put a neighbour over a menu, and while there is a
+    // stash.
     let mut popup_elements = Vec::new();
     let mut popup_owners = Vec::new();
-    let has_stash = manager
-        .render_entries()
-        .iter()
-        .any(|(id, _, _)| crate::window_lifecycle::miniature_on_top(manager, *id));
+    let popups_on_top = manager.session_mode() == crate::windows::SessionMode::Scroll
+        || manager
+            .render_entries()
+            .iter()
+            .any(|(id, _, _)| crate::window_lifecycle::miniature_on_top(manager, *id));
     // Bottom-to-top index where the dragged window starts.
     let mut split_from = None;
     let tree = |renderer: &mut GlesRenderer,
@@ -15636,11 +15640,11 @@ fn scene_elements(
             );
             close_dialog(renderer, &mut elements, id, clip);
             // Popups (#88) right above their window at their anchors, or
-            // above the miniatures while there is a stash (`stack_layers`).
+            // above every window while `popups_on_top` (`stack_layers`).
             for popup in manager.window_popups(id, &surface, geometry) {
                 tree(
                     renderer,
-                    if has_stash {
+                    if popups_on_top {
                         &mut popup_elements
                     } else {
                         &mut elements

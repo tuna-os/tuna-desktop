@@ -109,8 +109,9 @@ automatic-timezone stage minutes later, by which time the daemon is gone
 (run 51950852837: no owner on the system bus at the stage's first
 observation). `fixture-observe` therefore starts the packaged unit again over
 the unchanged owned inputs and records it as `reactivated_after_idle_exit`. A
-crash, a signal exit, a never-run unit or a changed input still fails
-(#3290).
+crash, a signal exit or a changed input still fails (#3290). systemd may unload
+the inactive unit and lose how it exited (run 52870109357); preparation saw it
+active and a failed unit stays loaded, so that too counts as the idle exit.
 
 The normal image, not this fixture, must admit the real `tuna-shell` agent.
 The packaged `tuna-geoclue-agent-policy` image-construction helper checks the

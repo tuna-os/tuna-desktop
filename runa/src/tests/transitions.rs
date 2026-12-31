@@ -16,6 +16,7 @@ use crate::dash_name;
 use crate::dock::{Prefs, View};
 use crate::drag::Target;
 use crate::grid::{self as app_grid, Grid};
+use crate::panel::{self, Panel};
 use crate::spot::Spot;
 
 const CAPTURE: &str =
@@ -718,5 +719,45 @@ fn a_dragged_apps_room_keeps_what_it_draws_to_itself() {
             }
             dash.settle();
         }
+    }
+}
+
+/// GNOME's panel fade is an St CSS transition: 250 ms (`_panel.scss`) of ease-in-out-quad
+/// (`st-theme-node-transition.c`, gnome-shell 51.0). The values come from that source, not from a
+/// capture. The patched bezier is within 0.9 byte levels of the curve.
+#[test]
+fn the_panel_black_fades_as_gnome_51s_source_says() {
+    let make = |session, cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = session;
+        panel
+    };
+    // The tests' session starts in the overview.
+    let mut desktop = session();
+    desktop.overview = false;
+    let mut bar = Surface::new(make, panel::view, (1280.0, 32.0), desktop);
+    // Opening: 255 times what is left of the quad. Closing is the reverse.
+    let times = [0.0, 0.05, 0.1, 0.15, 0.2, 0.25];
+    let opening = [255.0, 234.6, 173.4, 81.6, 20.4, 0.0];
+    for overview in [true, false] {
+        bar.runtime.update(|p: &mut Panel, tx| {
+            Arc::make_mut(&mut p.session).overview = overview;
+            tx.animated();
+        });
+        bar.runtime.frame(0.0);
+        let mut at = 0.0;
+        for (t, open) in times.into_iter().zip(opening) {
+            go(&mut bar.runtime, at, t);
+            at = t;
+            let theirs = if overview { open } else { 255.0 - open };
+            let ours = byte(part(&bar.runtime, "black"));
+            near(
+                ours,
+                &theirs.into(),
+                2.0,
+                &format!("overview {overview} at {t} s"),
+            );
+        }
+        bar.settle();
     }
 }

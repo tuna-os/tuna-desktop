@@ -129,11 +129,13 @@ def dash_rect(state):
 def dash_problem(off, on, again, rect):
     """Why the dash at RECT did not gain and lose its edge, or None."""
     x, y, width, _ = rect
-    middle = x + width // 2
+    # A quarter along: a preview's app icon, drawn over the dash, can hang
+    # into the middle of its top edge.
+    clear = x + width // 4
 
     def look(pixel):
         # Down from the surface's top, short of the icons 12px below it.
-        column = [luminance(pixel(middle, y + row)) for row in range(8)]
+        column = [luminance(pixel(clear, y + row)) for row in range(8)]
         return column[-1], max(column)
 
     (fill, peak), (fill_on, peak_on) = look(off), look(on)
@@ -143,7 +145,7 @@ def dash_problem(off, on, again, rect):
     if peak_on - fill_on < OUTLINE:
         return "high contrast gave it no outline"
     # `restored` reads 4px around what it is given.
-    strip = [middle - 16, y + 4, 32, 4]
+    strip = [clear - 16, y + 4, 32, 4]
     return None if restored(off, again, strip) else "it did not return to its look with high contrast off"
 
 

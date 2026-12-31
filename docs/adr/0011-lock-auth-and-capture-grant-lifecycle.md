@@ -59,7 +59,7 @@ and every grant revoked. Paths are relative to the repository root.
   (`crates/compositor/src/sleep.rs`, `Monitor`; `Runtime::on_sleep_update`);
 - `org.gnome.ScreenSaver.Lock` or `SetActive(true)` on the shell, which asks
   the compositor to lock. `SetActive(false)` never unlocks
-  (`crates/shell-gtk/src/screensaver.rs`).
+  (`crates/shell-common/src/screensaver.rs`).
 
 `engage_lock` advances the authentication epoch, sets the lock flag in the
 idle machine and the control hub, cancels held and pending accelerators,

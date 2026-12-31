@@ -15,6 +15,7 @@ use gtk4::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_host::share_prompt::{ConfirmDelay, DialogContent, Line, CANCEL, DIALOG_TIMEOUT};
 
+#[path = "../../shell-common/src/share_prompter/service.rs"]
 mod service;
 
 use service::{Dialog, OnAnswer, Prompter, Surface, CLOSE};

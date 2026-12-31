@@ -8,7 +8,7 @@ so the same checks run in the nested proof and in the self-test
   clock-check A11Y_JSON --format {12h,24h} --date {on,off}
       Assert the panel clock's accessible text matches GNOME's
       clock-format / clock-show-date policy (see
-      `crates/shell-gtk/src/logic.rs::clock_text`).
+      `crates/shell-common/src/logic.rs::clock_text`).
   wallpaper-check CSTATE_JSON --uri URI [--identity {file,none}] [--decoded]
       Assert the compositor's wallpaper diagnostics track URI: a file
       identity snapshot (`FileIdentity`, for readable images, or `None`

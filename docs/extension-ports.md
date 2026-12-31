@@ -87,7 +87,7 @@ v1 must never grant:
   the input path of the overview; they stay in-process and synchronous.
 
 Out-of-process search providers already exist for apps
-(`org.gnome.Shell.SearchProvider2`, `crates/shell-gtk/src/providers.rs`).
+(`org.gnome.Shell.SearchProvider2`, `crates/shell-common/src/providers.rs`).
 A Tuna extension can answer searches that start with its own prefix, with
 `add-search-provider` ([extensions](extensions.md#answering-searches)). No
 port uses it yet.
@@ -173,7 +173,7 @@ shows it:
 
 The StatusNotifier watcher runs either way, so items registered while
 the tray is hidden appear as soon as it is turned on
-(`crates/shell-gtk/src/tray_switch.rs`, proof G-TRAY-OFF).
+(`crates/shell-common/src/tray_switch.rs`, proof G-TRAY-OFF).
 
 ### Fuzzy Application Search (built-in)
 
@@ -568,10 +568,11 @@ Known gap:
 `tuna-ext-budslink`, manifest `org.tuna.extensions.BudsLink`
 (`add-panel-menu`), code `crates/extension-ports/src/budslink.rs`.
 
-- Polls BlueZ every 5 s. It holds the BudsLink service
-  (`io.github.maniacx.BudsLink`, `HoldService` renewed every 120 s) only
-  while a connected device advertises a supported UUID, and releases it
-  otherwise.
+- Reads BlueZ and the app again when one of them signals a change (a
+  device connecting, `DeviceAdded`, a device's `PropertiesChanged`), not on
+  a timer. It holds the BudsLink service (`io.github.maniacx.BudsLink`,
+  `HoldService` renewed every 120 s) only while a connected device
+  advertises a supported UUID, and releases it otherwise.
 - Only `HoldService` may D-Bus-activate the app. `ReleaseService` runs
   only after a hold succeeded, so an absent Flatpak is never started.
   This follows Ohio's startup patch.

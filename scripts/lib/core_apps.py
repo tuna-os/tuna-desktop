@@ -858,6 +858,15 @@ class Desktop(NativeDesktop):
             raise RuntimeError('original actual editable field has no bounds')
         origin_x, origin_y = self._extents_origin(actor, tree, node)
         x, y, width, height = node['bounds']
+        # GTK 4 counts a centred entry's margin twice in the extents of the
+        # GtkText inside it: in the Save dialog's choices bar the field read
+        # 17 px below where it was drawn (run 52903984024). A child the size
+        # of its parent can only be drawn where its parent is.
+        parent = [row['bounds'] for row in tree['nodes'] if row.get('path') == node.get('path', [])[:-1]]
+        if (len(parent) == 1 and parent[0] is not None and parent[0] != node['bounds']
+                and (parent[0][0], parent[0][2], parent[0][3]) == (x, width, height)
+                and self._web_document(tree, node) is None):
+            y = parent[0][1]
         left = math.floor((origin_x + x) * self.scale)
         top = math.floor((origin_y + y) * self.scale)
         right = math.ceil((origin_x + x + width) * self.scale)

@@ -17,7 +17,7 @@
 mod fonts;
 #[path = "../src/high_contrast.rs"]
 mod high_contrast;
-#[path = "../src/test_settings.rs"]
+#[path = "../../shell-common/src/test_settings.rs"]
 mod test_settings;
 
 use gtk4 as gtk;

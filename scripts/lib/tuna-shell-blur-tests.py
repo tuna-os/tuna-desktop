@@ -19,7 +19,7 @@ shell_blur = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shell_blur)
 
 RED, GREEN, GREY = (255, 0, 0), (0, 255, 0), (128, 128, 128)
-BLUR_RS = HERE.parent.parent / "crates/shell-gtk/src/blur_state.rs"
+BLUR_RS = HERE.parent.parent / "crates/shell-common/src/blur_state.rs"
 
 
 def tint(name):

@@ -16,7 +16,7 @@ window {
 
 window.tuna-panel {
   /* panel_fade.rs draws the #000000 / transparent / #070708 background
-     on crate::anim_clock (GNOME 51 _panel.scss:11-18, 250 ms ease-out-quad). */
+     on crate::anim_clock (GNOME 51 _panel.scss:11-18, 250 ms ease-in-out-quad). */
   background-color: transparent;
 }
 
