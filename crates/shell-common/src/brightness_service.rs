@@ -6,6 +6,8 @@ use glib::variant::ToVariant;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
+use tuna_backlight::CONNECTOR_DISABLED;
 
 const NAME: &str = "org.gnome.Shell.Brightness";
 const PATH: &str = "/org/gnome/Shell/Brightness";
@@ -53,6 +55,13 @@ impl PolicyChange {
         self.dimming == Some(true) || self.auto.is_some_and(|auto| auto >= 0.0)
     }
 }
+/// A policy write in flight: what to commit, and the request to replay when
+/// scanout stops before it can be read back.
+#[derive(Clone, Copy)]
+struct PolicyWrite {
+    target: Policy,
+    change: PolicyChange,
+}
 pub struct Controller {
     model: RefCell<Model>,
     outputs: Rc<dyn Fn() -> Vec<tuna_output::NativeOutputInfo>>,
@@ -64,8 +73,12 @@ pub struct Controller {
     available: Cell<bool>,
     idle_requested: Cell<Option<f64>>,
     /// The dimming / auto-brightness changes that arrived while a write was
-    /// in flight; applied when it completes (gsd-power never retries).
+    /// in flight, or a dimming change while scanout is disabled; applied when
+    /// the write completes or scanout resumes (gsd-power never retries).
     policy_requested: Cell<Option<PolicyChange>>,
+    scanout_retry_queued: Cell<bool>,
+    /// Successful logind writes whose readback was blocked by scanout reset.
+    unread_dimming: RefCell<Vec<(String, u32)>>,
     settings: RefCell<Option<gio::Settings>>,
     /// `org.tuna.shell.brightness` `floor`, the user's setting.
     floor_setting: Cell<Floor>,
@@ -102,6 +115,10 @@ impl InventoryError {
                 None
             }
             Err(e) if self.0.as_deref() == Some(e) => None,
+            Err(CONNECTOR_DISABLED) => {
+                self.0 = Some(CONNECTOR_DISABLED.into());
+                None
+            }
             Err(e) => {
                 self.0 = Some(e.to_owned());
                 Some(format!("tuna-shell-gtk: brightness inventory: {e}"))
@@ -147,6 +164,8 @@ impl Controller {
             available: Cell::new(false),
             idle_requested: Cell::new(None),
             policy_requested: Cell::new(None),
+            scanout_retry_queued: Cell::new(false),
+            unread_dimming: RefCell::new(Vec::new()),
             settings: RefCell::new(None),
             floor_setting: Cell::new(Floor::Gnome),
             locked: Cell::new(false),
@@ -182,7 +201,20 @@ impl Controller {
             self.watch(devices.iter().map(|d| d.path.join("actual_brightness")));
         }
         let changed = match devices {
-            Ok(devices) => self.model.borrow_mut().refresh(devices),
+            Ok(devices) => {
+                let mut model = self.model.borrow_mut();
+                for (name, target) in self.unread_dimming.borrow_mut().drain(..) {
+                    if let Some(device) = devices
+                        .iter()
+                        .find(|d| d.name == name && d.current == target)
+                    {
+                        // Count this as a readback of our write, not an external
+                        // hotkey change. The model checks the fresh identity.
+                        let _ = model.observe_failure(device, target);
+                    }
+                }
+                model.refresh(devices)
+            }
             Err(_) => {
                 // Preserve the user baseline across transient read failures.
                 false
@@ -208,7 +240,7 @@ impl Controller {
         // The current!=target filter below avoids redundant writes; when
         // an external change on one output cancels global dimming, remaining
         // outputs (which still reflect the dimmed value) are restored here.
-        if available && changed {
+        if available && changed && !self.dimming_pending() {
             let targets = self.model.borrow().targets();
             if let Ok(targets) = targets {
                 let pending: Vec<_> = targets
@@ -230,6 +262,11 @@ impl Controller {
                 }
             }
         }
+    }
+    fn dimming_pending(&self) -> bool {
+        self.policy_requested
+            .get()
+            .is_some_and(|change| change.dimming.is_some())
     }
     /// Re-read the inventory on the main loop soon, once however often
     /// this is called before it runs: the outputs changed, or a watched
@@ -497,7 +534,9 @@ impl Controller {
                     }
                 }),
             );
-            return;
+            if self.busy.get() {
+                return;
+            }
         }
         let Some(idle) = self.idle_requested.take() else {
             return;
@@ -529,7 +568,6 @@ impl Controller {
         });
     }
     fn policy(self: &Rc<Self>, change: PolicyChange, done: Done) {
-        self.refresh();
         if change.auto.is_some_and(|auto| !auto.is_finite()) {
             done(Err("non-finite automatic brightness target".into()));
             return;
@@ -537,13 +575,25 @@ impl Controller {
         // A change still waiting for its turn comes before this one.
         let earlier = self.policy_requested.take().unwrap_or_default();
         let merged = earlier.then(change);
+        // Queued before the refresh, so the first inventory after scanout
+        // resumes does not reconcile the old dimming.
+        self.policy_requested.set(Some(merged));
+        self.refresh();
         if self.busy.get() {
             // Dropping SetDimming(false) here left `dimming` set and every
             // brightness target clamped to the idle level.
-            self.policy_requested.set(Some(merged));
             done(Ok(0.0));
             return;
         }
+        if merged.dimming.is_some()
+            && self.inventory_error.borrow().0.as_deref() == Some(CONNECTOR_DISABLED)
+            && self.system.borrow().is_some()
+        {
+            self.retry_after_scanout();
+            done(Ok(0.0));
+            return;
+        }
+        self.policy_requested.set(None);
         if !self.available.get() {
             let old = self.model.borrow().policy;
             self.model.borrow_mut().policy = merged.without_hardware().onto(old);
@@ -563,11 +613,31 @@ impl Controller {
             Ok(targets) => self.apply(
                 targets.into_iter().map(|(d, n)| (d, n, None)).collect(),
                 false,
-                Some(policy),
+                Some(PolicyWrite {
+                    target: policy,
+                    change: merged,
+                }),
                 done,
             ),
             Err(e) => done(Err(e)),
         }
+    }
+    /// Re-modesetting the same connector need not change the output inventory
+    /// or notify `actual_brightness`. Probe only while a dimming change is
+    /// waiting, with at most one timer outstanding.
+    fn retry_after_scanout(self: &Rc<Self>) {
+        if self.scanout_retry_queued.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            if let Some(service) = weak.upgrade() {
+                service.scanout_retry_queued.set(false);
+                if service.dimming_pending() {
+                    service.drain_idle();
+                }
+            }
+        });
     }
     /// One bounded batch at a time. A failed request never reports its requested
     /// percentage as observed; partial hardware writes are returned as failures.
@@ -575,7 +645,7 @@ impl Controller {
         self: &Rc<Self>,
         targets: Vec<(Device, u32, Option<u32>)>,
         user: bool,
-        policy: Option<Policy>,
+        policy: Option<PolicyWrite>,
         done: Done,
     ) {
         if targets.is_empty() {
@@ -603,20 +673,57 @@ impl Controller {
             level: 0.0,
             done: Some(done),
         }));
+        let dimming_request = policy
+            .map(|write| write.change)
+            .filter(|change| change.dimming.is_some());
+        let finish = move |service: &Rc<Self>, result: Result<f64, String>| {
+            let mut b = batch.borrow_mut();
+            match result {
+                Ok(level) => b.level = b.level.max(level),
+                Err(e) => b.error.push(e),
+            }
+            b.left -= 1;
+            if b.left != 0 {
+                return;
+            }
+            service.completed();
+            let result = if b.error.is_empty() {
+                if let Some(write) = policy {
+                    service.model.borrow_mut().policy = write.target;
+                }
+                if user {
+                    service.model.borrow_mut().sync_factors();
+                    if let Some(conn) = service.session.borrow().as_ref() {
+                        let _ = conn.emit_signal(
+                            None,
+                            PATH,
+                            NAME,
+                            "BrightnessChanged",
+                            Some(&().to_variant()),
+                        );
+                    }
+                }
+                Ok(b.level)
+            } else if let Some(change) =
+                dimming_request.filter(|_| b.error.iter().all(|e| e == CONNECTOR_DISABLED))
+            {
+                // Whatever arrived during the write is newer.
+                let later = service.policy_requested.take().unwrap_or_default();
+                service.policy_requested.set(Some(change.then(later)));
+                Ok(0.0)
+            } else {
+                Err(b.error.join("; "))
+            };
+            b.done.take().unwrap()(result);
+        };
         for (device, target, desired_user) in targets {
-            let service = self.clone();
-            let batch = batch.clone();
             // Verify original identity/range immediately before admission too.
             if let Err(e) = brightness::readback(&device) {
-                let mut b = batch.borrow_mut();
-                b.error.push(e);
-                b.left -= 1;
-                if b.left == 0 {
-                    service.completed();
-                    b.done.take().unwrap()(Err(b.error.join("; ")));
-                }
+                finish(self, Err(e));
                 continue;
             }
+            let service = self.clone();
+            let finish = finish.clone();
             conn.call(
                 Some("org.freedesktop.login1"),
                 "/org/freedesktop/login1/session/auto",
@@ -628,7 +735,7 @@ impl Controller {
                 2000,
                 gio::Cancellable::NONE,
                 move |reply| {
-                    let result = (|| {
+                    let readback = (|| {
                         if !service
                             .output_inventory()?
                             .iter()
@@ -636,53 +743,37 @@ impl Controller {
                         {
                             return Err("output disappeared during brightness update".into());
                         }
-                        let actual = brightness::readback(&device)?;
-                        match reply {
-                            Err(error) => {
-                                service
-                                    .model
-                                    .borrow_mut()
-                                    .observe_failure(&device, actual)?;
-                                Err(error.to_string())
-                            }
+                        brightness::readback(&device)
+                    })();
+                    let result = match readback {
+                        Ok(actual) => match reply {
+                            Err(error) => service
+                                .model
+                                .borrow_mut()
+                                .observe_failure(&device, actual)
+                                .and(Err(error.to_string())),
                             Ok(_) => service.model.borrow_mut().acknowledge(
                                 &device,
                                 target,
                                 actual,
                                 desired_user,
                             ),
-                        }
-                    })();
-                    let mut b = batch.borrow_mut();
-                    match result {
-                        Ok(level) => b.level = b.level.max(level),
-                        Err(e) => b.error.push(e),
-                    }
-                    b.left -= 1;
-                    if b.left == 0 {
-                        service.completed();
-                        let result = if b.error.is_empty() {
-                            if let Some(policy) = policy {
-                                service.model.borrow_mut().policy = policy;
-                            }
-                            if user {
-                                service.model.borrow_mut().sync_factors();
-                                if let Some(conn) = service.session.borrow().as_ref() {
-                                    let _ = conn.emit_signal(
-                                        None,
-                                        PATH,
-                                        NAME,
-                                        "BrightnessChanged",
-                                        Some(&().to_variant()),
-                                    );
+                        },
+                        Err(error) if dimming_request.is_some() && error == CONNECTOR_DISABLED => {
+                            match reply {
+                                Err(failure) => Err(failure.to_string()),
+                                Ok(_) => {
+                                    service
+                                        .unread_dimming
+                                        .borrow_mut()
+                                        .push((device.name, target));
+                                    Err(error)
                                 }
                             }
-                            Ok(b.level)
-                        } else {
-                            Err(b.error.join("; "))
-                        };
-                        b.done.take().unwrap()(result);
-                    }
+                        }
+                        Err(error) => Err(error),
+                    };
+                    finish(&service, result);
                 },
             );
         }
@@ -730,8 +821,6 @@ pub fn start(
             let result = conn
                 .register_object(PATH, &info)
                 .method_call(move |_, _, _, _, method, params, invocation| {
-                    // Observe external user changes before deriving the next policy.
-                    methods.refresh();
                     let change = match method {
                         "SetDimming" => {
                             let Some((value,)) = params.get::<(bool,)>() else {
@@ -798,9 +887,8 @@ pub fn start(
         |_, _| {},
         |_, _| {},
     );
-    // No timer: the inventory is read again when the outputs change
-    // (`refresh_soon` from the control pump), when a watched backlight
-    // changes, and before every request and property read.
+    // Normally inventory reads are driven by output/backlight notifications or
+    // requests. A pending dimming change also watches for scanout reactivation.
     service
 }
 
@@ -913,6 +1001,38 @@ mod tests {
         let policy = service.model.borrow().policy;
         assert!(!policy.dimming);
         assert_eq!(policy.auto, -1.0);
+    }
+
+    #[test]
+    fn a_disabled_connector_is_not_logged_but_later_failures_are() {
+        let mut latch = InventoryError::default();
+        assert_eq!(latch.note(Err(CONNECTOR_DISABLED)), None);
+        assert_eq!(latch.0.as_deref(), Some(CONNECTOR_DISABLED));
+        assert!(latch.note(Err("owned connector inactive")).is_some());
+    }
+
+    /// Reconciling the old policy first would flash the old brightness.
+    #[test]
+    fn only_a_waiting_dimming_change_holds_back_reconciliation() {
+        let service = controller();
+        service.busy.set(true);
+        service.policy(
+            PolicyChange {
+                auto: Some(-1.0),
+                ..Default::default()
+            },
+            Box::new(|r| assert!(r.is_ok())),
+        );
+        assert!(!service.dimming_pending());
+        service.policy(
+            PolicyChange {
+                dimming: Some(true),
+                ..Default::default()
+            },
+            Box::new(|r| assert!(r.is_ok())),
+        );
+        assert!(service.dimming_pending());
+        assert_eq!(service.policy_requested.get().unwrap().auto, Some(-1.0));
     }
 
     #[test]

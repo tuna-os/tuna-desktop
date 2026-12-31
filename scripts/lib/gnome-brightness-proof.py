@@ -283,6 +283,26 @@ def main():
             request('SetAutoBrightnessTarget',0.8);observe(absolute(0.8+relative-0.5))
             request('SetAutoBrightnessTarget',-1.0);observe(baseline)
             request('SetAutoBrightnessTarget',float('nan'),True);observe(baseline)
+            # Simulate a modeset on the same owned connector: no new output
+            # inventory or backlight notification announces its return.
+            enabled=parent/'enabled';dimmed=absolute(min(idle,relative))
+            other_dimmed=other_abs(min(idle,other_rel)) if other_abs else None
+            for start_dimmed,changes in [(False,[True]),(True,[False]),(False,[True,False,True]),(True,[False])]:
+                before=dimmed if start_dimmed else baseline
+                enabled.write_text('disabled\n')
+                try:
+                    for value in changes:
+                        request('SetDimming',value)
+                        if receipts[-1]['after_capability']:raise RuntimeError('inactive connector advertised brightness control')
+                        observe(before)
+                finally:enabled.write_text('enabled\n')
+                wait_for(dimmed if changes[-1] else baseline,other_dimmed if changes[-1] else other_base)
+            status=parent/'status'
+            status.write_text('disconnected\n')
+            try:
+                request('SetDimming',True,True)
+                observe(baseline)
+            finally:status.write_text('connected\n')
             if args.other_device:
                 request('SetDimming',True);observe(absolute(min(idle,relative)))
                 other_dimmed=other_abs(min(idle,other_rel))
