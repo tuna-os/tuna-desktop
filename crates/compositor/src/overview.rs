@@ -1290,14 +1290,19 @@ fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlo
 
 /// [`blend`] with the thumbnails and their miniatures left out, for
 /// [`draw_strip`] to add.
-fn blend_beside_strip(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayout {
+fn blend_beside_strip(
+    from: &OverviewLayout,
+    to: &OverviewLayout,
+    p: f64,
+    arrival: f64,
+) -> OverviewLayout {
     let without = |layout: &OverviewLayout| {
         let mut rest = layout.clone();
         rest.previews.retain(|p| !on_strip(layout, p));
         rest.thumbnails.clear();
         rest
     };
-    let mut scene = blend(&without(from), &without(to), p);
+    let mut scene = blend_arriving(&without(from), &without(to), p, arrival);
     scene.output_width = to.output_width;
     scene
 }
@@ -1600,6 +1605,17 @@ fn widened(
 /// `_doAddWindow`; a new thumbnail widens out of nothing; anything else
 /// fades in); what only `from` had leaves the same way in reverse.
 pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayout {
+    blend_arriving(from, to, p, p)
+}
+
+/// [`blend`] with a new window's preview scaled in `arrival` of the way,
+/// which may ease on its own curve.
+fn blend_arriving(
+    from: &OverviewLayout,
+    to: &OverviewLayout,
+    p: f64,
+    arrival: f64,
+) -> OverviewLayout {
     if p >= 1.0 {
         return to.clone();
     }
@@ -1710,10 +1726,10 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
                 ..*t
             },
             None if t.active => Preview {
-                rect: scale_about_center(t.rect, p),
-                exact: scale_exact_about_center(t.exact, p),
-                scale: t.scale * p,
-                alpha: if p > 0.0 { t.alpha } else { 0.0 },
+                rect: scale_about_center(t.rect, arrival),
+                exact: scale_exact_about_center(t.exact, arrival),
+                scale: t.scale * arrival,
+                alpha: if arrival > 0.0 { t.alpha } else { 0.0 },
                 ..*t
             },
             None => Preview {
@@ -2756,10 +2772,15 @@ impl OverviewMotion {
                 MorphCause::ThumbnailChange => ease_out_quad(tween.value() * 2.0),
                 _ => tween.value(),
             };
+            // GNOME scales a new window's preview in on its own curve.
+            let arrival = match cause {
+                MorphCause::Windows => ease_out_cubic(tween.time()),
+                _ => p,
+            };
             let mut drawn = if strip.is_some() {
-                blend_beside_strip(from, &scene, p)
+                blend_beside_strip(from, &scene, p, arrival)
             } else {
-                blend(from, &scene, p)
+                blend_arriving(from, &scene, p, arrival)
             };
             if *cause == MorphCause::AppGrid {
                 shape_app_grid(&mut drawn, from, &scene, p);
@@ -2767,7 +2788,7 @@ impl OverviewMotion {
             scene = drawn;
         } else if strip.is_some() {
             // At 1, `blend` returns its target: only the strip is taken out.
-            scene = blend_beside_strip(&scene, &scene, 1.0);
+            scene = blend_beside_strip(&scene, &scene, 1.0, 1.0);
         }
         if let Some((to, slots, ms)) = strip {
             draw_strip(&mut scene, &to, slots, ms);
@@ -7403,11 +7424,60 @@ mod tests {
             .find(|p| p.id == 3 && p.active)
             .unwrap();
         let shown = mid.previews.iter().find(|p| p.id == 3 && p.active).unwrap();
-        let k = ease_out_quad(0.5);
+        let k = ease_out_cubic(0.5);
         assert!((shown.scale - target.scale * k).abs() < 1e-9);
         let center = |r: Rectangle<i32, Logical>| (r.loc.x + r.size.w / 2, r.loc.y + r.size.h / 2);
         let (a, b) = (center(shown.rect), center(target.rect));
         assert!((a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1);
+    }
+
+    /// `dash-add` of the GNOME 51.2 dash capture (run 51888072513): the
+    /// started app's `WindowPreview` scales in.
+    #[test]
+    fn a_new_preview_scales_in_as_in_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/overview-dash-reference.json"
+        ))
+        .unwrap();
+        let add = &reference["directions"][0];
+        assert_eq!(add["name"], "dash-add");
+        let scales: Vec<_> = (add["transitions"].as_array().unwrap().iter())
+            .filter(|t| t["target"] == "Gjs_ui_windowPreview_WindowPreview")
+            .collect();
+        assert_eq!(scales.len(), 2);
+        for t in &scales {
+            assert_eq!(t["mode"], "EASE_OUT_CUBIC");
+            assert_eq!(t["duration_ms"], NEW_PREVIEW_MS);
+            assert_eq!(t["delay_ms"], 0);
+        }
+
+        let windows = [win(1, 0, 320, 182, 640, 420), win(2, 0, 0, 32, 640, 420)];
+        let before = layout(output(), 32, &[0, 1], 0, &windows[..1]);
+        let after = layout(output(), 32, &[0, 1], 0, &windows);
+        let target = *after
+            .previews
+            .iter()
+            .find(|p| p.id == 2 && p.active)
+            .unwrap();
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &before, cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &after, cues(false, false), None, AWAY);
+        assert_eq!(motion.diagnostics()["morph"]["cause"], "windows");
+        let mut at = 0.0;
+        for ms in [0.0, 50.0, 125.0, 200.0, 249.0, NEW_PREVIEW_MS] {
+            motion.step_scene(ms - at, &after, cues(false, false), None, AWAY);
+            at = ms;
+            let scene = motion.scene(&after, None, AWAY, output(), 32, &windows);
+            let shown = scene.previews.iter().find(|p| p.id == 2 && p.active);
+            let shown = shown.unwrap();
+            let k = ease_out_cubic(ms / NEW_PREVIEW_MS);
+            assert!((shown.scale - target.scale * k).abs() < 1e-9, "{ms} ms");
+            assert_eq!(shown.rect, scale_about_center(target.rect, k), "{ms} ms");
+            let exact = scale_exact_about_center(target.exact, k);
+            assert_eq!(shown.exact, exact, "{ms} ms");
+        }
+        assert!(!motion.animating());
     }
 
     #[test]
