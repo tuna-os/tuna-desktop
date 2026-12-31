@@ -100,10 +100,9 @@ check "and Escape is no answer" \
     grep -qx 'plain: org.freedesktop.DBus.Error.Failed' "$dir/choices.txt"
 check "the second stand-in has left" unowned org.tunaos.portal.Accounts
 
-# Both portals may ask under the Tuna backend's name. The frontend is a stand-in: the real one
-# must not have started.
+# Both portals may ask under the Tuna backend's name. The frontend is a stand-in, which takes
+# the name over if the session has activated the real one.
 for portal in org.tunaos.portal.Accounts org.freedesktop.portal.Desktop; do
-    check "$portal is free for a stand-in" unowned "$portal"
     agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --portal "$portal" \
         "$dir/$portal.txt" >"$dir/$portal.log" 2>&1 &
     check "$portal asks under the Tuna name" shows "A question of $portal?"

@@ -191,7 +191,10 @@ def ask_as(owner):
         print("taken", file=log)
         loop.quit()
 
-    Gio.bus_own_name_on_connection(bus, owner, Gio.BusNameOwnerFlags.DO_NOT_QUEUE, owned, taken)
+    # Something in the session may have activated the real xdg-desktop-portal; it allows
+    # replacement, so take its name over.
+    flags = Gio.BusNameOwnerFlags.REPLACE | Gio.BusNameOwnerFlags.DO_NOT_QUEUE
+    Gio.bus_own_name_on_connection(bus, owner, flags, owned, taken)
     loop.run()
 
 
