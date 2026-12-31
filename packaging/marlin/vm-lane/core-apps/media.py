@@ -275,7 +275,7 @@ def _permission(c, action, value=None):
 
 def _prepare(c):
     for executable in ("ffmpeg", "ffprobe", "pactl", "pw-dump", "gdbus", "xdg-user-dir",
-                       "v4l2-ctl", "scanimage", "pdfinfo", "pdfimages", "pdftoppm", "gst-inspect-1.0"):
+                       "v4l2-ctl", "scanimage", "pdfinfo", "pdfimages", "pdftocairo", "gst-inspect-1.0"):
         if shutil.which(executable) is None:
             raise MediaUnavailable("required native media tool unavailable: " + executable)
     # --exists looks the name up as any registry feature. A bare
@@ -809,7 +809,9 @@ def _scan_export(c, args):
             embedded = sane_pattern(image, expected_size=expected_size)
         # Independently render the PDF page as well, rejecting hidden/unpainted XObjects.
         rendered = _path(c, relative + "-rendered")
-        c.user(["pdftoppm", "-singlefile", "-r", "75", "-png", str(path), str(rendered)], timeout=5)
+        # pdftocairo, not pdftoppm: Splash draws this image one pixel larger than
+        # its page, which drifted the 5 px grid (mean error 26 on a correct PDF).
+        c.user(["pdftocairo", "-singlefile", "-r", "75", "-png", str(path), str(rendered)], timeout=5)
         with Image.open(str(rendered) + ".png") as image:
             # PDF decimal point rounding/antialiasing is bounded separately from PNG exactness.
             observation = {"embedded": embedded,
