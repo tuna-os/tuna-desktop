@@ -990,7 +990,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(leg['timeout-minutes'], 60)
         # Only the lifecycle leg, with five boots and every installed gate, gets longer.
         self.assertEqual(self.jobs['marlin-vm']['timeout-minutes'],
-                         "${{ matrix.profile == 'lifecycle' && 90 || 60 }}")
+                         "${{ matrix.profile == 'lifecycle' && 110 || 60 }}")
         run = self.step(leg, "Complete this leg's original native Core applications")
         self.assertEqual(run['env'], {'CORE_LEG': '${{ matrix.leg }}'})
         self.assertIn('--profile core-apps --core-leg "$CORE_LEG" --require-kvm --boots 1', run['run'])
