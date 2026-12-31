@@ -479,7 +479,6 @@ pub fn active_time_today(
 /// `_calculateWellbeingDailyLimitReachedAtSecs`. Returns 0 while the limit is
 /// not reached yet today.
 // Reached only through `daily_limit_time` (pending D-Bus property surface).
-#[allow(dead_code)]
 pub fn limit_reached_at(
     transitions: &[Transition],
     now_secs: i64,
