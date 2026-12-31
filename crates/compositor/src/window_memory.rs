@@ -8,9 +8,14 @@
 //! window that appears as the entry it matches says. What was inside a
 //! window is the app's business.
 //!
-//! `org.tuna.desktop.session restore-windows` turns it on, along with
-//! GNOME's `org.gnome.desktop.session save-restore`. The list is
+//! On by default: `org.tuna.desktop.session restore-windows` or GNOME's
+//! `org.gnome.desktop.session save-restore` turns it off. The list is
 //! `$XDG_STATE_HOME/tuna/windows.json`.
+//!
+//! An app that takes the session down must not do so at every login:
+//! `windows.opening` stands beside the list from the moment the apps are
+//! started until they have been up for [`SETTLE`] or the session ends in
+//! order, and a login that finds it starts none of them.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,6 +140,51 @@ pub(crate) fn saved_apps() -> Vec<String> {
     apps_of(&parse(&text.unwrap_or_default()))
 }
 
+/// `windows.opening` beside the list at `path`.
+fn opening_mark(path: &Path) -> PathBuf {
+    path.with_file_name("windows.opening")
+}
+
+/// Whether to start the saved apps at this login. Not when the last login
+/// that did ended before they had settled; the one after this tries again.
+pub(crate) fn may_open() -> bool {
+    path().is_some_and(|path| may_open_at(&path))
+}
+
+fn may_open_at(list: &Path) -> bool {
+    let mark = opening_mark(list);
+    match std::fs::remove_file(&mark) {
+        Ok(()) => false,
+        // Unable to leave the mark: a crash could not be told next time.
+        Err(_) => write(&mark, "").is_ok(),
+    }
+}
+
+/// Whether `app_id`'s desktop file is one to start: not one that menus
+/// hide, such as a prompt or a portal's dialog.
+pub(crate) fn openable(app_id: &str) -> bool {
+    crate::app_restore::desktop_file(app_id)
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .is_some_and(|entry| shown(&entry))
+}
+
+fn shown(entry: &str) -> bool {
+    entry_value(entry, "NoDisplay") != Some("true") && entry_value(entry, "Hidden") != Some("true")
+}
+
+/// A key of a desktop file's main group.
+fn entry_value<'a>(entry: &'a str, key: &str) -> Option<&'a str> {
+    entry
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.split_once('='))
+        .find(|(k, _)| k.trim_end() == key)
+        .map(|(_, v)| v.trim_start())
+}
+
 /// Whether the session's autostart starts `app_id` anyway: starting it here
 /// too would open it twice. Its windows are put back all the same.
 pub(crate) fn autostarted(app_id: &str) -> bool {
@@ -168,17 +218,7 @@ fn autostarted_in(dirs: &[PathBuf], app_id: &str, desktops: &[&str]) -> bool {
     else {
         return false;
     };
-    let value = |key: &str| {
-        entry
-            .lines()
-            .map(str::trim)
-            .skip_while(|line| *line != "[Desktop Entry]")
-            .skip(1)
-            .take_while(|line| !line.starts_with('['))
-            .filter_map(|line| line.split_once('='))
-            .find(|(k, _)| k.trim_end() == key)
-            .map(|(_, v)| v.trim_start())
-    };
+    let value = |key: &str| entry_value(&entry, key);
     let names_us = |list: &str| list.split(';').any(|name| desktops.contains(&name));
     value("Hidden") != Some("true")
         && value("X-GNOME-Autostart-enabled") != Some("false")
@@ -196,6 +236,8 @@ pub(crate) struct Memory {
     written: String,
     /// The session is ending and the list holds how it stood.
     last: bool,
+    /// The reopened apps are up: [`opening_mark`] is gone.
+    opened: bool,
 }
 
 impl Memory {
@@ -223,6 +265,14 @@ impl Memory {
             due: now,
             written,
             last: false,
+            opened: false,
+        }
+    }
+
+    /// The apps reopened at login did no harm.
+    fn note_opened(&mut self) {
+        if !std::mem::replace(&mut self.opened, true) {
+            let _ = std::fs::remove_file(opening_mark(&self.path));
         }
     }
 
@@ -262,6 +312,9 @@ impl Memory {
             return false;
         }
         self.due = now + INTERVAL;
+        if now >= self.settled {
+            self.note_opened();
+        }
         if ending {
             return false;
         }
@@ -278,6 +331,7 @@ impl Memory {
     /// first one closes with the session or the compositor exits. Once only:
     /// what closes afterwards was open.
     pub(crate) fn finish(&mut self, now: Instant) -> bool {
+        self.note_opened();
         !std::mem::replace(&mut self.last, true) && self.complete(now)
     }
 
@@ -356,6 +410,38 @@ mod tests {
         let mut late = Memory::load(dir.path().join("windows.json"), now);
         assert!(!late.finish(now), "windows still awaited are not dropped");
         assert_eq!(late.take("a", "one", now + SETTLE), None);
+    }
+
+    #[test]
+    fn apps_that_took_the_session_down_are_not_opened_at_the_next_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("tuna/windows.json");
+        let now = Instant::now();
+        // The first login opens them and the session dies at once.
+        assert!(may_open_at(&list));
+        assert!(!may_open_at(&list), "the login after a crash opens none");
+        // That session lasted: the next login opens them again.
+        assert!(may_open_at(&list));
+        Memory::load(list.clone(), now).write(&[window("a", "one", 0)]);
+        let mut memory = Memory::load(list.clone(), now);
+        memory.due_unless(now, false);
+        assert!(opening_mark(&list).exists(), "not settled yet");
+        memory.due_unless(now + SETTLE, false);
+        assert!(!opening_mark(&list).exists());
+        // An early but orderly logout is no crash.
+        assert!(may_open_at(&list));
+        Memory::load(list.clone(), now).finish(now);
+        assert!(may_open_at(&list));
+    }
+
+    #[test]
+    fn prompts_and_other_hidden_entries_are_not_opened() {
+        assert!(shown("[Desktop Entry]\nName=Files\n"));
+        assert!(!shown("[Desktop Entry]\nName=Prompt\nNoDisplay=true\n"));
+        assert!(!shown("[Desktop Entry]\nHidden=true\n"));
+        assert!(shown(
+            "[Desktop Entry]\nName=A\n[Desktop Action b]\nNoDisplay=true\n"
+        ));
     }
 
     #[test]

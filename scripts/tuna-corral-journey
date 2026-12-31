@@ -1634,6 +1634,10 @@ class SessionRestoreJourney(MultiBootJourney):
 
         def start_clients(check):
             need('logged_in')
+            # This journey measures the protocol: what the client's own session
+            # brings back. Reopening apps that have none would place the
+            # negative control and start a second Qt app; read at the next login.
+            g.out('gsettings set org.tuna.desktop.session restore-windows false', user=True)
             payload_dir = f'{self.home}/.cache/tuna-session-restore-payload'
             g.out(session_restore.stage_client_script(payload_dir), user=True)
             self.payload_script = f'{payload_dir}/corral_session_restore_client.py'
