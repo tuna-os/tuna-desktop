@@ -838,13 +838,15 @@ def apps_and_edges():
         guest.user("systemctl --user stop runa-vm-app", check=False)
 
         for tiling in (False, True):
-            focus_settings()
+            # A new window each time: one dropped at the edge without tiling is half off the screen.
+            guest.user("systemctl --user stop runa-vm-settings")
+            scene_until("Settings closes", lambda s: not settings_window(s))
+            open_settings()
             if guest.state()["multitasking"]["edge_tiling"] is tiling:
                 choose_row(EDGE_TILING, edge_tiling=not tiling)
             choose_row(EDGE_TILING, edge_tiling=tiling)
             before = settings_window(guest.state())["rect"]
-            # Right of the middle: once dropped at the edge without tiling, half the window is off the screen.
-            start = (max(before[0] + before[2] / 2, before[0] + before[2] - 250), before[1] + 20)
+            start = (before[0] + before[2] / 2, before[1] + 20)
             move(*start)
             try:
                 button(True)
