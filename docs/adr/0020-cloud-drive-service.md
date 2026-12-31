@@ -1565,7 +1565,7 @@ search and, for the service only, Recent:
      fails at once: no results, no row and no delay to other results.
    - The service serves `org.gnome.Shell.SearchProvider2` on its own name, at
      `/org/tuna/CloudDrive/SearchProvider`. The shell already queries providers
-     asynchronously with a 5 second deadline (`crates/shell-gtk/src/providers.rs`),
+     asynchronously with a 5 second deadline (`crates/shell-common/src/providers.rs`),
      so it cannot hold up local results.
    - `Engine::search` is read-only. An engine without it says "not supported". The
      WebDAV engine sends Nextcloud's `SEARCH` for files whose name contains every

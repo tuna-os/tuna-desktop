@@ -114,7 +114,7 @@ This checks the software camera gate; it does not grant camera permissions
 or qualify camera hardware. The receipt records the publisher executable
 hash, shipped metadata hashes, fixture override, and observed transitions.
 
-Graph leg (`crates/shell-gtk/src/privacy.rs`,
+Graph leg (`crates/shell-common/src/privacy.rs`,
 `audio_state.rs::privacy_scan`, carried out by `privacy_enforcer.rs`
 from the `pw-dump --monitor` loop in `services.rs`; Runa Tuna runs the
 same files from its own): on every graph event and every settings

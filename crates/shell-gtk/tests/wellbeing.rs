@@ -4,7 +4,7 @@
 //! registration (that wiring lands at union time); after union they keep
 //! exercising the same public API.
 
-#[path = "../src/wellbeing.rs"]
+#[path = "../../shell-common/src/wellbeing.rs"]
 mod wellbeing;
 
 /// The shell whose log it would be.

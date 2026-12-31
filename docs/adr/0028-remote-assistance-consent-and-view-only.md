@@ -164,7 +164,7 @@ helper's memory; the viewer clears its picture when the session ends.
 The lock is the compositor's. What this desktop publishes about it:
 
 - **`org.gnome.ScreenSaver`** on the session bus (`GetActive`, `ActiveChanged`), served by the shell
-  ([`screensaver.rs`](../../crates/shell-gtk/src/screensaver.rs)). This is what `tuna-assisted`
+  ([`screensaver.rs`](../../crates/shell-common/src/screensaver.rs)). This is what `tuna-assisted`
   reads. It turns active only once the lock screen is shown, after the curtain has landed, so it
   trails the compositor's lock. In that interval the compositor has already revoked every capture
   grant and admits no new one.

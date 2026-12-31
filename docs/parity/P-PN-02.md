@@ -29,6 +29,6 @@
 **Evidence:**
 
 GTK shell calendar popover lists notifications with Clear (`crates/shell-gtk/src/notify.rs`);
-events from org.gnome.Shell.CalendarServer (`crates/shell-gtk/src/events.rs`) mark days with GNOME's dot and list in the events card, titled and timed as dateMenu.js does, the card hidden without calendars;
+events from org.gnome.Shell.CalendarServer (`crates/shell-common/src/events.rs`) mark days with GNOME's dot and list in the events card, titled and timed as dateMenu.js does, the card hidden without calendars;
 the installed Marlin image's CalendarServer answers on the user bus on 5/5 boots (V-CALENDAR, CI run 38878636595 and published-image nightly 38844351544)
 On the installed Marlin image: Runa's calendar opens by a click and by Super+V, with the notifications kept while undisturbed (V-RUNA-MENUS, V-RUNA-NOTIFY, `runa/vm/drive`).

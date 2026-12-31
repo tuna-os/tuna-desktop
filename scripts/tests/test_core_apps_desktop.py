@@ -1549,6 +1549,20 @@ class ShadowedSurfacePointer(unittest.TestCase):
         self.assertEqual(desktop._field_pixels(self.ACTOR, tree, {'path': [0, 0], 'bounds': [240, 235, 393, 50]}),
                          (435, 376, 393, 50))
 
+    def test_field_crop_follows_the_entry_when_its_text_reads_lower(self):
+        # Run 52903984024: Nautilus' Save dialog, choices bar beside the name
+        # field. The entry read [391, 499, 288, 34], where it was drawn; the
+        # GtkText inside it read 17 px lower, and the OCR crop missed it.
+        nautilus = {'id': 2, 'rect': [195, 141, 890, 550], 'buffer_rect': [170, 116, 940, 600]}
+        text = {'object_path': '/text', 'path': [0, 0, 0], 'role': 'text', 'bounds': [391, 516, 288, 34]}
+        entry = {'object_path': '/entry', 'path': [0, 0], 'role': 'panel', 'bounds': [391, 499, 288, 34]}
+        tree = {'state': {'windows': [nautilus]}, 'nodes': [
+            {'object_path': '/gtk3', 'path': [0], 'role': 'frame', 'bounds': [0, 0, 890, 550]}, entry, text]}
+        self.assertEqual(self.desktop()._field_pixels(self.ACTOR, tree, text), (586, 640, 288, 34))
+        # A parent of another size says nothing about where the field is.
+        entry['bounds'] = [391, 482, 288, 68]
+        self.assertEqual(self.desktop()._field_pixels(self.ACTOR, tree, text), (586, 657, 288, 34))
+
     def test_web_content_is_placed_by_its_view(self):
         # Run 45936499585: Epiphany's view widget sits under the 46 px header
         # bar; WebKit's payload entry [171, 167, 193, 24] was drawn at
