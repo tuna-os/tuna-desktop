@@ -15,8 +15,10 @@
 //! the same way. The compositor's fixed chords (Super+Shift+T, Mosaic),
 //! its Super+wheel binds and the touch gestures are listed beside them.
 //! In scroll mode the list describes that layout: a chord a strip key takes
-//! is not listed on another row, one the switcher takes first is not listed
-//! on the strip's, and the swipes are the ones the strip settings give.
+//! is not listed on another row, nor is Super+Up or Down, which the
+//! compositor keeps, except on Maximize and Restore. One the switcher takes
+//! first is not listed on the strip's, and the swipes are the ones the strip
+//! settings give.
 //!
 //! The layout follows ChromeOS's shortcut viewer, drawn natively with
 //! libadwaita: categories in a sidebar on the left, a search over the
@@ -750,9 +752,10 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
             out.push(entry);
         }
     };
-    // In scroll mode the strip's keys win over the shell's grabs, but the
-    // switcher's chords and the layout toggle win over the strip's.
-    let strip_takes = |accel: &str| sources.scroll.is_some() && takes(&sources.strip, accel);
+    // In scroll mode the strip's keys and the compositor's Up and Down arrows
+    // win over the shell's grabs, but the switcher's chords and the layout
+    // toggle win over the strip's.
+    let strip_takes = |accel: &str| sources.scroll.is_some() && takes(&sources.strip, accel, None);
     if let Some(key) = sources.overlay_key.as_deref().filter(|k| !k.is_empty()) {
         let mut entry = Entry::new(Category::Overview, "Show the overview");
         // GNOME 51's default names both Super keys, which is no keysym.
@@ -762,7 +765,12 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         add(entry);
     }
     for binding in &sources.bindings {
-        if strip_takes(&binding.accelerator) {
+        let arrow = match binding.action {
+            Action::Maximize => Some("Up"),
+            Action::Unmaximize => Some("Down"),
+            _ => None,
+        };
+        if sources.scroll.is_some() && takes(&sources.strip, &binding.accelerator, arrow) {
             continue;
         }
         let (category, title, popular) = describe(binding.action);
@@ -888,29 +896,31 @@ fn taken_first(switcher: &[(String, SwitcherKeyKind)], accel: &str) -> bool {
             .any(|(k, m)| k == keysym && (m == mods || m | MOD_SHIFT == mods))
 }
 
-/// Whether a key of the strip takes `accel` from the shell's grabs. A column of one
-/// window leaves the Up and Down arrows with Super their GNOME meaning when
-/// only the keys that focus or move a window in the column hold them
-/// (`strip_leaves_arrow` in the compositor).
-fn takes(strip: &[MediaKey], accel: &str) -> bool {
-    let Some(chord) = crate::shell_dbus::parse_accelerator(accel) else {
+/// Whether scroll mode takes `accel` from the shell's grabs: a key of the
+/// strip holds it, or the compositor keeps it to maximize or restore
+/// (`strip_leaves_arrow`: Up or Down with Super, but not with Ctrl and no
+/// Alt). `arrow` is the one of the two that does what the row says. A column of
+/// one window leaves it that meaning when only the keys that focus or move a
+/// window in the column hold the chord.
+fn takes(strip: &[MediaKey], accel: &str, arrow: Option<&str>) -> bool {
+    let parse = crate::shell_dbus::parse_accelerator;
+    let Some(chord) = parse(accel) else {
         return false;
     };
     let (keysym, mods) = chord;
-    let arrow = ["Up", "Down"]
-        .iter()
-        .any(|key| crate::shell_dbus::parse_accelerator(key).is_some_and(|(k, _)| k == keysym))
-        && mods & MOD_LOGO != 0
-        && (mods & MOD_CTRL == 0 || mods & MOD_ALT != 0);
+    let kept = ["Up", "Down"]
+        .into_iter()
+        .find(|key| parse(key).is_some_and(|(k, _)| k == keysym))
+        .filter(|_| mods & MOD_LOGO != 0 && (mods & MOD_CTRL == 0 || mods & MOD_ALT != 0));
+    if kept.is_some() && kept != arrow {
+        return true;
+    }
     strip.iter().any(|(key, _, accels)| {
         let in_column = matches!(
             key.as_str(),
             "focus-window-up" | "focus-window-down" | "move-window-up" | "move-window-down"
         );
-        !(arrow && in_column)
-            && accels
-                .iter()
-                .any(|a| crate::shell_dbus::parse_accelerator(a) == Some(chord))
+        !(kept.is_some() && in_column) && accels.iter().any(|a| parse(a) == Some(chord))
     })
 }
 
@@ -1803,22 +1813,88 @@ pub(crate) mod tests {
         };
         assert_eq!(accels(&on, "Maximize window"), ["<Super>Up"]);
         assert!(accels(&on, "Restore window").contains(&"<Super>Down".to_owned()));
-        // With a monitor there the strip focuses it, and without one GNOME
-        // has nowhere to move the window.
+        // With a monitor there the strip focuses it, and without one the
+        // compositor maximizes the window, so the grab never runs.
         let monitor = "Move window to the monitor above";
         assert_eq!(row(&on, monitor), None);
-        // `move-window-up` alone leaves a lone window the chord too.
         let unfocused = strip_keys(|settings| {
             settings.set_strv("focus-monitor-up", [""; 0]).unwrap();
         });
         let on = entries(&layout_sources(unfocused, Some(&[])));
-        assert_eq!(accels(&on, monitor), ["<Super><Shift>Up"]);
+        assert_eq!(row(&on, monitor), None);
         // Any other strip key takes the arrow from a lone window.
         let taken = strip_keys(|settings| {
             settings.set_strv("center-column", ["<Super>Up"]).unwrap();
         });
         let on = entries(&layout_sources(taken, Some(&[])));
         assert_eq!(row(&on, "Maximize window"), None);
+    }
+
+    #[test]
+    fn in_scroll_mode_the_compositor_keeps_super_up_and_down() {
+        let _guard = crate::test_dispatch_guard();
+        // No strip key holds any of these.
+        let unbound = strip_keys(|settings| {
+            for key in settings.settings_schema().unwrap().list_keys() {
+                settings.set_strv(&key, [""; 0]).unwrap();
+            }
+        });
+        let custom = |name: &str, accel: &str| (name.into(), accel.into(), "true".into());
+        let taken = [
+            "<Super>Up",
+            "<Super>Down",
+            "<Super><Shift>Up",
+            "<Super><Alt>Down",
+            "<Super><Control><Alt>Up",
+        ];
+        let kept = [
+            "<Super><Control>Up",
+            "<Super><Control><Shift>Down",
+            "<Alt>Up",
+        ];
+        let mut sources = layout_sources(unbound, Some(&[]));
+        sources.custom = taken.iter().chain(&kept).map(|a| custom(a, a)).collect();
+        sources.media = vec![(
+            "screensaver".into(),
+            "Lock".into(),
+            vec!["<Super>Up".into()],
+        )];
+        let on = entries(&sources);
+        for accel in taken {
+            assert_eq!(row(&on, accel), None, "{accel}");
+        }
+        for accel in kept {
+            assert!(row(&on, accel).is_some(), "{accel}");
+        }
+        assert!(on.iter().all(|e| e.title != "Lock"));
+
+        // Up maximizes and Down restores, whichever row holds the chord.
+        sources.bindings = vec![
+            binding(Action::Maximize, "<Super>Down"),
+            binding(Action::Unmaximize, "<Super>Up"),
+            binding(Action::ToggleMaximized, "<Super><Alt>Up"),
+        ];
+        let on = entries(&sources);
+        for title in [
+            "Maximize window",
+            "Restore window",
+            "Toggle maximization state",
+        ] {
+            assert_eq!(row(&on, title), None, "{title}");
+        }
+        sources.bindings = vec![
+            binding(Action::Maximize, "<Super><Shift>Up"),
+            binding(Action::Unmaximize, "<Super><Alt>Down"),
+        ];
+        let on = entries(&sources);
+        assert!(row(&on, "Maximize window").is_some());
+        assert!(row(&on, "Restore window").is_some());
+
+        sources.scroll = None;
+        let off = entries(&sources);
+        for accel in taken {
+            assert!(row(&off, accel).is_some(), "{accel}");
+        }
     }
 
     #[test]

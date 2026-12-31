@@ -22,6 +22,7 @@
 - runa:in_scroll_mode_the_swipes_follow_the_strip_settings
 - runa:in_scroll_mode_the_list_reads_and_watches_the_swipe_settings
 - runa:in_scroll_mode_a_lone_windows_arrows_stay_gnomes
+- runa:in_scroll_mode_the_compositor_keeps_super_up_and_down
 - runa:in_scroll_mode_the_switcher_and_the_toggle_keep_their_chords
 - runa:in_scroll_mode_the_shells_own_rows_lose_a_chord_the_strip_takes
 - cargo:every_wheel_step_with_super_is_bound_once
@@ -38,7 +39,7 @@
 `crates/shell-gtk/src/shortcuts_overlay.rs`: a libadwaita card modelled on ChromeOS's shortcut viewer (category sidebar: Popular, Windows, Workspaces, Overview & Apps, Tiling & Scroll Mode, System, Media & Hardware Keys, Custom Shortcuts; search over descriptions, keys and gestures; chords as key caps; holding or selecting Super/Ctrl/Alt/Shift lights the shortcuts using it).
 Rows come from the bindings the shell grabs, read live from `org.gnome.shell.keybindings`, `org.gnome.desktop.wm.keybindings`, `org.gnome.mutter.keybindings`, gsd's media keys and custom shortcuts, so Dakota's/Bluefin's dconf defaults and user rebinds show as set, and an open overlay follows a rebind;
 scroll mode's shortcuts, read live from `org.tuna.shell.strip.keybindings`, and its wheel binds, from the table the compositor dispatches from (`crates/shell-control-schema/src/scroll_chords.rs`), are marked and the three-finger and edge gestures listed.
-In Scrolling the list describes that layout (#3893): a chord a strip key takes is not listed on a GNOME, Super+Return or custom row, and one the switcher or Super+Shift+T takes first is not listed on the strip's row (a row with no chord or gesture left is dropped), except the Up and Down arrows a column of one window leaves GNOME (Maximize, Restore); Focus the column on the left/right is Popular; and the swipes and their finger counts are the ones the compositor takes under the `org.tuna.shell.strip` swipe settings ([touchpad swipes](../niri-parity.md#touchpad-swipes)), with no sideways workspace swipe unless `touchpad-swipe` is `gnome`;
+In Scrolling the list describes that layout (#3893): a chord a strip key takes is not listed on a GNOME, Super+Return or custom row, and one the switcher or Super+Shift+T takes first is not listed on the strip's row (a row with no chord or gesture left is dropped), except that a column of one window leaves Up to Maximize and Down to Restore; the compositor keeps those arrows with Super (not with Ctrl and no Alt), so no other grab or custom row lists them; Focus the column on the left/right is Popular; and the swipes and their finger counts are the ones the compositor takes under the `org.tuna.shell.strip` swipe settings ([touchpad swipes](../niri-parity.md#touchpad-swipes)), with no sideways workspace swipe unless `touchpad-swipe` is `gnome`;
 `runa/scrolling` (runa-gpu.yml) opens Super+? there and checks those rows.
 Each row is a labelled accessible row whose description speaks its chords.
 Escape or its own key closes it;
