@@ -56,6 +56,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` of a file; `folder` for a folder of the last listing that is not on disk |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
+| `ListPinned` | `() → as` | The pinned files of the open drives, sorted. Reads only the records, so it answers during a transfer |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
@@ -76,6 +77,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `UnsyncedCounted` (signal) | `sx` | The folder with this root was closed because its account was removed or has Files switched off; how many of its files are not known to be on the server, or -1 if that cannot be told (Accounts, below) |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
+| `PinnedChanged` (signal) | `sb` | A file was pinned or unpinned: path, whether it is pinned now. Sent when the operation that changed it ends, or the next call on the drive if the mount did; `false` for the pinned files of a folder that closes |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
 | `StatusChanged` (signal) | `su` | What `GetStatus` now returns |
 | `PauseReasonChanged` (signal) | `s` | What `GetPauseReason` now returns |
@@ -632,8 +634,11 @@ This Device and Free Up Space (`G-CLOUDDRIVE-FILES-PIN`), which call `Pin` and
   `fuse.tuna-clouddrive` mount on top; a mixed selection shows neither. So only with `--placeholders`. Without the mount, `FreeUpSpace` removes
   the file from the real folder and Files could not bring it back. If the table
   cannot be read or understood, neither shows.
-- Both always show: building the menu makes no D-Bus call, so it does not know
-  whether the file is pinned.
+- Always Keep on This Device is hidden if every selected file is known to be
+  pinned; Free Up Space always shows. Building the menu makes no D-Bus call:
+  the plugin reads `ListPinned` when the service appears and at each
+  `StatusChanged`, and follows `PinnedChanged`. While it does not know the set,
+  as with a service that has no `ListPinned`, both show.
 - Calls do not block Files and wait up to an hour. A refusal is one
   notification with a fixed text chosen by the error name, without a path. The
   bus has one name, `Failed`, for open and for held files, so its text names
@@ -645,7 +650,7 @@ This Device and Free Up Space (`G-CLOUDDRIVE-FILES-PIN`), which call `Pin` and
   notification at the end, with a fixed text for the method and no path. Files
   quitting before the end leaves the rest without a call (*unverified*).
 - They are **untested in a running Nautilus**, and the test stands in for the
-  mount check. Folders and a pinned flag or toggle remain.
+  mount check. Folders remain.
 
 **Files emblems (slice 4).** The same plugin adds a `Nautilus.InfoProvider` that
 shows the sync state of each file (`G-CLOUDDRIVE-FILES-EMBLEMS`).
@@ -1650,8 +1655,8 @@ open call, not a file on disk.
 4. Emblems and conflict notifications in Files. Done: the emblems (above) and
    the shell's notifications of conflicts. Always Keep on This Device and Free
    Up Space are in the Files menu of mounted drives only, untested in a running
-   Nautilus (above), also for several files; folders and a pinned flag or toggle
-   remain.
+   Nautilus (above), also for several files, without Keep for pinned ones;
+   folders remain.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 

@@ -556,6 +556,94 @@ def remote(uri=REMOTE, directory=False):
                 directory=directory, uri=uri)
 
 
+class PinnedTest(MountedTest):
+    """What the service says is kept on this device."""
+
+    def setUp(self):
+        super().setUp()
+        self.other = str(self.drive / "docs/b.txt")
+        Path(self.other).write_text("x")
+
+    def known(self, *paths):
+        self.bus.answer("ListPinned", (list(paths),))
+
+    def both(self):
+        return self.offered(Info(self.path), Info(self.other))
+
+    def test_a_pinned_file_is_not_offered_to_be_kept(self):
+        self.known(self.path)
+        self.assertEqual(self.offered(), ["Free Up Space"])
+        self.assertEqual(self.offered(Info(self.other)), PIN_LABELS)
+
+    def test_keep_is_hidden_only_when_every_selected_file_is_pinned(self):
+        self.known(self.path)
+        self.assertEqual(self.both(), PIN_LABELS)
+        self.bus.emit("PinnedChanged", self.other, True)
+        self.assertEqual(self.both(), ["Free Up Space"])
+        self.bus.emit("PinnedChanged", self.path, False)
+        self.assertEqual(self.both(), PIN_LABELS)
+
+    def test_both_show_while_the_set_is_unknown(self):
+        self.assertEqual(self.offered(), PIN_LABELS)
+        self.bus.emit("PinnedChanged", self.path, True)
+        self.assertEqual(self.offered(), PIN_LABELS)
+        # An older service has no ListPinned.
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            self.known_error()
+        self.assertEqual((self.offered(), log.getvalue()), (PIN_LABELS, ""))
+
+    def known_error(self):
+        self.bus.answer("ListPinned",
+                        RemoteError("org.freedesktop.DBus.Error.UnknownMethod"))
+
+    def test_a_failed_read_forgets_the_set(self):
+        self.known(self.path)
+        self.bus.emit("StatusChanged", "syncing", 1)
+        self.known_error()
+        self.assertEqual(self.offered(), PIN_LABELS)
+
+    def test_each_status_change_reads_the_set_again(self):
+        self.known()
+        self.bus.emit("StatusChanged", "up-to-date", 0)
+        self.known(self.path)
+        self.assertEqual(self.offered(), ["Free Up Space"])
+
+    def test_a_late_reply_does_not_overwrite_a_newer_signal(self):
+        self.bus.emit("PinnedChanged", self.path, True)
+        self.known()
+        self.assertEqual(self.offered(), ["Free Up Space"])
+        self.bus.emit("StatusChanged", "syncing", 1)
+        self.bus.emit("PinnedChanged", self.path, False)
+        self.known(self.path)
+        self.assertEqual(self.offered(), PIN_LABELS)
+
+    def test_only_the_newest_read_counts(self):
+        [old] = self.bus.named("ListPinned")
+        self.bus.emit("StatusChanged", "syncing", 1)
+        self.known()
+        old.done(self.bus, ([self.path],))
+        self.assertEqual(self.offered(), PIN_LABELS)
+
+    def test_the_set_of_a_service_that_is_gone_is_forgotten_and_ignored(self):
+        [old] = self.bus.named("ListPinned")
+        self.known(self.path)
+        self.cloud.vanished(self.bus, P.NAME)
+        self.assertIsNone(self.cloud.pinned)
+        old.done(self.bus, ([self.path],))
+        self.assertIsNone(self.cloud.pinned)
+        self.start(str(self.drive))
+        self.assertEqual(self.offered(), PIN_LABELS)
+
+    def test_the_set_is_read_without_starting_the_service_or_at_the_menu(self):
+        [call] = self.bus.named("ListPinned")
+        self.assertEqual(call.flags, self.gio.DBusCallFlags.NO_AUTO_START)
+        self.known(self.path)
+        self.bus.calls.clear()
+        self.offered()
+        self.assertEqual(self.bus.calls, [])
+
+
 class LocationTest(PluginTest):
     def setUp(self):
         super().setUp()

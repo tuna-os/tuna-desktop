@@ -232,13 +232,46 @@ fn a_placeholder_is_online_only_over_the_bus() {
     }
 }
 
+/// The `PinnedChanged` signals not read yet.
+fn pinned_signals(stream: &mut zbus::MessageStream) -> Vec<(String, bool)> {
+    let mut seen = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        seen.push(message.body().deserialize().unwrap());
+    }
+    seen
+}
+
 #[test]
 fn pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus() {
-    let session = Session::start(&[("docs/a.txt", "one")]);
+    let mut session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two")]);
     let file = session.path("docs/a.txt");
+    let pinned = |session: &Session| session.call::<_, Vec<String>>("ListPinned", &()).unwrap();
+    let mut changed = signals_of(&session.client, "PinnedChanged");
+    assert!(pinned(&session).is_empty());
     let signals = session.signals_of_pin("docs/a.txt");
     let state = |state: &str| ("ItemStateChanged".into(), file.clone(), state.into());
     assert_eq!(signals, [state("syncing"), state("synced")]);
+    wait_until("the pin", || pinned(&session) == [file.clone()]);
+    give_it_time();
+    assert_eq!(pinned_signals(&mut changed), [(file.clone(), true)]);
+    // A file that is synced already changes no state, only the flag, and only
+    // once.
+    session.pin("b.txt").unwrap();
+    let other = session.path("b.txt");
+    assert_eq!(pinned(&session), [other.clone(), file.clone()]);
+    session.call::<_, ()>("FreeUpSpace", &(&other,)).unwrap();
+    session.pin("docs/a.txt").unwrap();
+    assert_eq!(
+        pinned_signals(&mut changed),
+        [(other.clone(), true), (other.clone(), false)]
+    );
+    // A failed Pin leaves the flag as it was.
+    session.remote.set_offline(true);
+    session.pin("b.txt").unwrap_err();
+    assert_eq!(pinned(&session), std::slice::from_ref(&file));
+    assert_eq!(pinned_signals(&mut changed), []);
+    session.remote.set_offline(false);
 
     session.remote.set_offline(true);
     assert_eq!(session.state("docs/a.txt"), "synced");
@@ -259,6 +292,24 @@ fn pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus() {
     assert_eq!(session.state("docs/a.txt"), "online-only");
     assert!(!std::path::Path::new(&file).exists());
     assert_eq!(session.remote.read("docs/a.txt").unwrap(), "mine");
+    assert!(pinned(&session).is_empty());
+    assert_eq!(pinned_signals(&mut changed), [(file.clone(), false)]);
+
+    // A pin outlasts the service, and is no change when it is back.
+    session.pin("docs/a.txt").unwrap();
+    session.stop();
+    pinned_signals(&mut changed);
+    let drive = session.open_drive();
+    session.serve(drive);
+    assert_eq!(pinned(&session), std::slice::from_ref(&file));
+    assert_eq!(pinned_signals(&mut changed), []);
+
+    // The sync that finds it deleted on the server drops the pin.
+    session.remote.remove("docs/a.txt");
+    let _syncing = session.start_syncing(ONCE);
+    wait_until("the pin to be dropped", || pinned(&session).is_empty());
+    give_it_time();
+    assert_eq!(pinned_signals(&mut changed), [(file, false)]);
 }
 
 #[test]
@@ -719,6 +770,8 @@ fn the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus() {
         ["Always Keep on This Device", "Free Up Space"]
     );
     assert_eq!(seen["kept"], serde_json::json!(["synced", true]));
+    // What is kept is not offered to be kept again, and is once it is freed.
+    assert_eq!(seen["kept_items"], serde_json::json!(["Free Up Space"]));
     assert_eq!(seen["freed"], serde_json::json!(["online-only", false]));
     // The edit is refused by name, and the file stays.
     assert_eq!(
@@ -730,10 +783,7 @@ fn the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus() {
         ]])
     );
     // Several files: each has its call, and one refusal does not stop the rest.
-    assert_eq!(
-        seen["several"],
-        serde_json::json!(["Always Keep on This Device", "Free Up Space"])
-    );
+    assert_eq!(seen["several"], serde_json::json!(["Free Up Space"]));
     assert_eq!(seen["both_kept"], serde_json::json!(["synced", "synced"]));
     assert_eq!(
         seen["both_freed"],
@@ -1363,6 +1413,7 @@ fn the_overall_status_and_pause_are_served_over_the_bus() {
             let paused: (String, u32) = call(&client, "GetStatus", &()).unwrap();
             call::<_, ()>(&client, "SetPaused", &(false,)).unwrap();
             let resumed: (String, u32) = call(&client, "GetStatus", &()).unwrap();
+            let _: Vec<String> = call(&client, "ListPinned", &()).unwrap();
             done.send((paused, resumed)).unwrap();
         });
         send.send(wait.recv_timeout(Duration::from_secs(5)))
@@ -2064,9 +2115,20 @@ fn an_account_switched_off_or_removed_tells_what_was_left_unsynced_over_the_bus(
     wait_until("synced", || {
         call::<_, String>(&client, "GetState", &(file.to_str().unwrap(),)).unwrap() == "synced"
     });
+    let mut pinned = signals_of(&client, "PinnedChanged");
+    call::<_, ()>(&client, "Pin", &(file.to_str().unwrap(),)).unwrap();
     goa.switch_files("account_1", false);
     closed();
     told(0);
+    // Nothing of a folder that is not listed is pinned.
+    let file_text = file.to_str().unwrap().to_owned();
+    assert_eq!(
+        pinned_signals(&mut pinned),
+        [(file_text.clone(), true), (file_text, false)]
+    );
+    assert!(call::<_, Vec<String>>(&client, "ListPinned", &())
+        .unwrap()
+        .is_empty());
 
     // A changed file and a new one.
     paused(true);
