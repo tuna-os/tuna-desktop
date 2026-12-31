@@ -8,7 +8,7 @@
 /// look like and what a click on them does. One file for both, so they can't drift apart. Runa
 /// doesn't use all of each, and their style is for the GTK shell's own checks.
 #[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src"]
+#[path = "../../crates/shell-common/src"]
 #[allow(dead_code, clippy::collapsible_if)]
 mod shared {
     pub mod app_favorites;

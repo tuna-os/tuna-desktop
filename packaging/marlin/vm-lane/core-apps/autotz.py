@@ -16,6 +16,10 @@ import time
 import traceback
 import xml.etree.ElementTree as ET
 
+# The monitor and geocode stub run this file as their own processes, which do
+# not inherit guest.py's import path to native_session.py.
+sys.path.append(str(Path(__file__).resolve().parent.parent / 'tuna-native-session'))
+
 UNIT = 'org.gnome.SettingsDaemon.Datetime.service'
 GSD_NAME = 'org.gnome.SettingsDaemon.Datetime'
 TIME_NAME = 'org.freedesktop.timedate1'

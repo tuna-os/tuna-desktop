@@ -118,6 +118,14 @@ def _secrets(context, activate=False):
     return {"name": "org.freedesktop.secrets", "process": actual}
 
 
+def _exited(base):
+    try:
+        raw = (base / "stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    return raw[raw.rfind(")") + 2:].split()[0] in ("Z", "X")
+
+
 def _original_process(context, prior):
     _require(isinstance(prior, dict) and type(prior.get("pid")) is int and prior["pid"] > 1
              and type(prior.get("start_ticks")) is int and prior["start_ticks"] > 0
@@ -125,11 +133,18 @@ def _original_process(context, prior):
              and re.fullmatch(r"[0-9a-f]{64}", prior.get("exe_sha256", "")) is not None,
              "original controlled process authority is incomplete")
     base = Path("/proc", str(prior["pid"]))
-    try:
-        actual = _identity(prior["pid"])
-    except FileNotFoundError:
-        _require(not base.exists(), "controlled process exists but its executable identity is unreadable")
-        return None
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            actual = _identity(prior["pid"])
+            break
+        except (FileNotFoundError, ProcessLookupError):
+            # An exiting process loses its executable link before its /proc
+            # entry: a zombie until reaped, as after `systemctl stop`.
+            if _exited(base):
+                return None
+            _require(time.monotonic() < deadline, "controlled process exists but its executable identity is unreadable")
+            time.sleep(0.05)
     _require(all(actual[key] == prior[key] for key in ("pid", "uid", "start_ticks", "exe", "exe_sha256")),
              "controlled process PID or executable identity changed")
     return actual
@@ -606,9 +621,20 @@ def _flatpak_remote_prepare(context, arguments):
 def _flatpak_catalog_prepare(context, arguments):
     plan = _flatpak_plan(context, arguments)
     _require(plan["stage"] == "remote", "Software catalog preparation is out of order")
-    result = context.user(["flatpak", "update", "--user", "--appstream", plan["remote"]], timeout=18)
+    update = ["flatpak", "update", "--user", "--appstream", plan["remote"]]
+    result = context.user(update, timeout=18, check=False)
+    # The session's gnome-software refreshes a newly added remote too, and the
+    # flatpak that deploys the same catalog second fails on the first's files.
+    collided = (result.returncode != 0 and "Error moving file" in result.stderr
+                and "/appstream/" + plan["remote"] + "/" in result.stderr
+                and result.stderr.rstrip().endswith("File exists"))
+    first_error = result.stderr if collided else None
+    if collided:
+        result = context.user(update, timeout=8, check=False)
+    _require(result.returncode == 0, "Software catalog refresh failed: " + result.stderr.strip())
     _require(_flatpak_remote_facts(context) == plan["remote_facts"], "Software catalog refresh changed remote trust")
-    plan["catalog"] = {"stdout": result.stdout, "stderr": result.stderr, "returncode": result.returncode}
+    plan["catalog"] = {"stdout": result.stdout, "stderr": result.stderr, "returncode": result.returncode,
+                       "concurrent_deploy_error": first_error}
     plan["stage"] = "catalog"
     plan["identity"] = context.identity()
     context.save_control("system-software-plan", plan)

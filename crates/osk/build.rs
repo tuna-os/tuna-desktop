@@ -1,7 +1,7 @@
 //! Bundle GNOME Shell's on-screen keyboard layouts and emoji list
 //! (osk-layouts/README.md) as GNOME's gnome-shell-osk-layouts.gresource does,
 //! and the icons the keyboard draws: GNOME Shell 51's own (no icon theme has
-//! them), taken from the shell's copies (`../shell-gtk/icons/README.md`) so
+//! them), taken from the shell's copies (`../shell-common/icons/README.md`) so
 //! every program that embeds the keyboard (the shell, the greeter) shows
 //! them.
 
@@ -51,7 +51,7 @@ const ICONS: [&str; 9] = [
 ];
 
 fn bundle_icons(out: &str) {
-    let root = Path::new("../shell-gtk/icons");
+    let root = Path::new("../shell-common/icons");
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gresources>\n  <gresource prefix=\"/org/tuna/Osk/icons\">\n",
     );

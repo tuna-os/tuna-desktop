@@ -20,7 +20,7 @@
 
 **Evidence:**
 
-Implemented in #1055 (`crates/shell-gtk/src/user_switch.rs`) following systemActions.js and libgdm.
+Implemented in #1055 (`crates/shell-common/src/user_switch.rs`) following systemActions.js and libgdm.
 Hardware sessions only;
 never exercised against a real GDM with two accounts.
 The unlock dialog's "Log in as another user" button follows unlockDialog.js `_otherUserButton` (`crates/shell-gtk/src/lock.rs`): shown beside the prompt while the seat can switch, AccountsService has several users (`HasMultipleUsers`), `org.gnome.desktop.screensaver user-switch-enabled` is on and `disable-user-switching` allows it, bottom right as UnlockDialogLayout places it, scaled and faded with the prompt;

@@ -304,5 +304,7 @@ check "and Escape ends it" told Styled 'saved: none'
 # Last: this session stays locked.
 app Locked camera
 check "a question before the lock shows" shows "$(camera Locked)"
-agent key super+l >/dev/null
+# Not by Super+L, which does nothing while a question is open (runa/prompts).
+agent run gdbus call --session --dest org.gnome.ScreenSaver \
+    --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.Lock >/dev/null
 check "a lock ends it and nothing is saved" told Locked 'saved: none'

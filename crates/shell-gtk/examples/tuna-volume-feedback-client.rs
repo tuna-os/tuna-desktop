@@ -2,15 +2,15 @@
 //! modules against a private real PipeWire graph. It does not qualify GTK key
 //! delivery, physical devices, or notification/input-click sound consumers.
 #![allow(dead_code)]
-#[path = "../src/audio_state.rs"]
+#[path = "../../shell-common/src/audio_state.rs"]
 mod audio_state;
-#[path = "../src/logic.rs"]
+#[path = "../../shell-common/src/logic.rs"]
 mod logic;
 #[path = "../src/media_keys.rs"]
 mod media_keys;
-#[path = "../src/privacy.rs"]
+#[path = "../../shell-common/src/privacy.rs"]
 mod privacy;
-#[path = "../src/sound_feedback.rs"]
+#[path = "../../shell-common/src/sound_feedback.rs"]
 mod sound_feedback;
 
 use gio::prelude::*;

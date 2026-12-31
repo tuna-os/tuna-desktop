@@ -21,7 +21,7 @@
 
 **Evidence:**
 
-The date menu's message list shows each MPRIS player on the session bus that can play as GNOME 51's `MediaMessage`, newest first and above the notification groups (`crates/shell-gtk/src/mpris.rs`, `crates/shell-gtk/src/notify.rs`; gnome-shell `js/ui/mpris.js`, `messageList.js` `MessageView`): its app's name and icon (else its `Identity`), cover or `audio-x-generic-symbolic`, track and artists, and Previous / Play-Pause / Next that drive the player, previous and next insensitive when it cannot skip.
+The date menu's message list shows each MPRIS player on the session bus that can play as GNOME 51's `MediaMessage`, newest first and above the notification groups (`crates/shell-common/src/mpris.rs`, `crates/shell-gtk/src/notify.rs`; gnome-shell `js/ui/mpris.js`, `messageList.js` `MessageView`): its app's name and icon (else its `Identity`), cover or `audio-x-generic-symbolic`, track and artists, and Previous / Play-Pause / Next that drive the player, previous and next insensitive when it cannot skip.
 Activating the message raises the player's app, else the player's own `Raise()`, and closes the menu.
 A player hides while its app's `enable` setting is off and leaves when it leaves the bus;
 Do Not Disturb does not hide it;
