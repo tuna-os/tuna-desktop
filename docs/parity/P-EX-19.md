@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Deliberate deviation: no general search access for extensions (#1911). The Tailscale port uses it to find devices (`ts <device>`). Not yet: Runa's own session proof (`runa/extensions`) reports no ledger assertions. Owner: shell
+**Owner:** Deliberate deviation: no general search access for extensions (#1911). The Tailscale port uses it to find devices (`ts <device>`). Owner: shell
 
 **Tests:**
 
@@ -30,6 +30,7 @@
 - cargo:device_search_leaves_out_what_has_no_files_to_open
 - cargo:device_search_finds_nothing_unless_connected
 - cargo:a_chosen_device_opens_over_sftp_at_its_current_address
+- proof:S-RUNA-EXTENSIONS
 
 **Evidence:**
 

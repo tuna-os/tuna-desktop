@@ -10,9 +10,15 @@
 
 - proof:G-TUNA-TOUR
 - runa:the_whole_tour_goes_through_every_part_and_back_to_the_layout
+- runa:a_finished_tour_says_so_and_which_layout_is_on
+- runa:only_the_last_part_of_the_whole_tour_completes_it
+- runa:an_unfinished_tour_says_nothing_of_completing
+- runa:the_last_step_leaves_a_card_that_says_so_until_done
 - runa:the_last_step_goes_on_once_whichever_reports_it_first
 - runa:the_whole_tour_offers_each_part_before_it_starts
 - runa:a_part_can_be_skipped_and_the_whole_tour_ended
+- runa:skipping_a_parts_offer_goes_on_to_the_next
+- runa:a_parts_offer_says_which_it_is_and_skips_it_or_ends_the_tour
 - runa:leaving_a_layout_midway_ends_the_whole_tour
 - runa:the_whole_tour_keeps_its_practice_windows_between_layouts
 - runa:the_whole_tour_started_over_a_layouts_closes_its_practice_windows
@@ -20,6 +26,9 @@
 - runa:a_desktop_prompt_names_keys_and_a_pointers_way
 - runa:only_the_overview_steps_point_at_the_workspace_pill
 - runa:the_card_says_which_part_of_the_whole_tour_it_is_in
+- runa:the_join_step_says_which_key_works_where
+- runa:step_two_opens_a_window_when_there_is_no_other_to_focus
+- runa:mosaics_practice_windows_are_too_large_to_fit_many
 - proof:G-SCROLL-TOUR
 - proof:G-SCROLL-TOUR-EVENTS
 - proof:G-SCROLL-TOUR-OFFER
@@ -127,10 +136,12 @@
 - cargo:a_drop_is_told_when_the_grab_ends
 - cargo:leaving_is_reported_once_and_never_from_behind_the_lock
 - cargo:scroll_workspace_switch_returns_to_the_column_it_left
+- proof:S-RUNA-TOURS
+- proof:S-RUNA-SCROLLING
 
 **Evidence:**
 
-The Tuna Tour runs the desktop part (overview, app grid, notifications and calendar, Quick Settings), then offers Scrolling and Mosaic on the same card; each layout starts only when its offer is taken, and its practice windows wait while the next part is offered. The card says which part it is in. The shell itself sees the desktop part's actions; a menu's step goes on once the menu closes.
+The Tuna Tour runs the desktop part (overview, app grid, notifications and calendar, Quick Settings), then offers Scrolling and Mosaic on the same card; each layout starts only when its offer is taken, and its practice windows wait while the next part is offered. The card says which part it is in, also on an offer, whose Skip This Part goes on to the next offer and End Tour ends the tour. The shell itself sees the desktop part's actions; a menu's step goes on once the menu closes.
 G-TUNA-TOUR in the welcome slice of the gtk-shell lane starts it from the welcome dialog, takes the desktop part by keyboard, takes the offered Scrolling part, skips to the Mosaic offer, takes that part and ends it there.
 `crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, never which window it was.
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
@@ -147,7 +158,12 @@ A view slid by holding a dragged title bar at the screen's edge is reported whil
 A held window leaves the strip, so the view slides only if the other columns overflow; two half-width columns do not, and the card therefore says to widen one window by its edge first, with another still showing (`strip_move_edge_scroll_needs_the_other_columns_to_overflow`).
 Full width would not do, as it puts every other title bar off screen (`strip_full_width_column_leaves_no_other_window_on_screen`).
 The row stays partial because its proofs run nested, not on the installed Marlin desktop.
+The join step names each of its two keys with the side it works from. With fewer than two practice windows left open as step 2 begins, the tour opens another.
+In Runa Tuna the practice windows opened for Mosaic are at least 480x360, so that a screen is soon full; `runa/tours` runs at 1536x960, checks that no more than eight are open when one does not fit, and closes both before the Scrolling tour's second step.
+The Mosaic swap step names four arrow chords as one.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
+Step 10's report names no window, so with practice windows the step is done only once the window list shows one of them on another workspace.
+While it waits and a window of the user's is focused, or another workspace is active, the card asks them back to a practice window first; G-SCROLL-TOUR goes to the user's workspace at step 9 to see it (#3889).
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
 Finally it starts the tour there again and takes all 12 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, also the one moved to another workspace, and no user window has moved.
@@ -155,4 +171,5 @@ Where scroll mode takes a GNOME chord for itself (Super+Shift+Page Up and Down m
 The same card offers each layout's tour once, on the first switch to that layout; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, sees the note follow the workspaces, presses Skip and sees no second offer.
 G-MOSAIC-TOUR-OFFER does the same for Mosaic, without the workspace check. It then takes the tour from the card, with Mosaic already on, opens a window with Super+Return and sees Skip give the key back. Last, it starts the Mosaic tour from the shortcuts overlay by keyboard and leaves it with Skip.
 The offer card does not take the keyboard as it appears, by decision, so that it never interrupts typing: the Window Layout menu and the shortcuts overlay are the keyboard routes to each tour, and no keyboard access to the offer's buttons is added.
+In Runa, a tour's last step leaves a card that says the tour is complete and which layout is on, and that the previous one was restored when the tour had turned its layout on; *Done* closes it. `runa/tours` checks it after the whole tour's last step.
 Runa Tuna has the same tours, offers and practice windows; `runa/tours` takes every step of the whole tour in a session, taking each offered layout before its steps, and `runa/scrolling` answers Scrolling's offer.

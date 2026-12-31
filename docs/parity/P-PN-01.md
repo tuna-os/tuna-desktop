@@ -27,6 +27,7 @@
 - proof:V-PANEL-STATUS-CLICK
 - proof:V-RUNA-PANEL
 - proof:V-RUNA-PANEL-FULLSCREEN
+- proof:S-RUNA-MIRRORED
 
 **Evidence:**
 
@@ -39,3 +40,4 @@ on the installed Marlin image V-PANEL-LAYOUT runs the same accessible-tree and Q
 there V-PANEL-STATUS-CLICK clicks across the system menu with the tablet and requires every click to open Quick Settings (#1994);
 RTL remains nested-only (G-PANEL-LAYOUT-RTL)
 On the installed Marlin image: Runa's bar is black over the desktop with its three parts, and opens no menu under a full-screen app (V-RUNA-PANEL, V-RUNA-PANEL-FULLSCREEN, `runa/vm/drive`).
+In a headless Runa session: the bar and its menus are mirrored for a right-to-left language and are pressed where they are drawn (S-RUNA-MIRRORED, `runa/mirrored`).

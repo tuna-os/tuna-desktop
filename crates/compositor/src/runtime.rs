@@ -12902,7 +12902,8 @@ fn preview_elements(
     let Some(layout) = overview else {
         return Vec::new();
     };
-    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews, excluded)
+    let previews = layout.drawn_previews();
+    previews_to_elements(renderer, mipmaps, manager, view, &previews, excluded)
 }
 
 /// Window surfaces drawn scaled into preview rects, front to back.
@@ -13315,6 +13316,8 @@ struct Scene {
         usize,
         smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
     )>,
+    /// The program that rounds a wallpaper copy's corners.
+    still_clip: Option<smithay::backend::renderer::gles::GlesTexProgram>,
 }
 
 /// The output [`Scene::use_stills`] draws on.
@@ -13375,7 +13378,9 @@ fn blur_behind(
         ),
     };
     let frame_scale = sx.max(sy);
+    let round = element.blur_round(&surface.rects, surface.size, scale.into());
     crate::background_blur::Behind {
+        round,
         index,
         rects,
         radius: (radius * frame_scale) as f32,
@@ -13442,6 +13447,7 @@ impl Scene {
             top_blur: Vec::new(),
             blur_markers: Vec::new(),
             stills: Vec::new(),
+            still_clip: None,
         }
     }
 
@@ -13546,6 +13552,7 @@ impl Scene {
             wallpaper.keep_stills(name, (size.w, size.h), &effects.still_looks(scale));
         }
         let whole = Rectangle::from_size(size);
+        self.still_clip = crate::overview_card::program(renderer);
         for (blur, marker) in self.blur.iter_mut().zip(&mut self.blur_markers) {
             // The other outputs' layers are in the scene too.
             if !blur.rects.iter().any(|rect| rect.overlaps(whole)) {
@@ -15765,6 +15772,7 @@ fn scene_elements(
         top_blur: Vec::new(),
         blur_markers: Vec::new(),
         stills: Vec::new(),
+        still_clip: None,
     }
     .with_blur(state, view.scale, false)
 }
@@ -15918,6 +15926,7 @@ fn backdrop(
     };
     let output = (size.w, size.h).into();
     let work_top = (f64::from(crate::windows::WORK_AREA_TOP) * view.scale).round() as i32;
+    let ceiling = layout.ceiling().map(|y| view.physical(0.0, f64::from(y)).y);
     layout
         .cards
         .iter()
@@ -15941,6 +15950,7 @@ fn backdrop(
                 renderer, output, work_top, rect, settled, card.alpha, style, geometry,
             )
         })
+        .map(|element| element.below(ceiling))
         .chain(blurred.map(BackdropElement::from))
         .collect()
 }
@@ -16037,9 +16047,13 @@ fn draw_clones(
             .map_or(0, |other| other + 1);
         if let Some(blur) = blur_of(end - 1) {
             let under: Vec<_> = blur
-                .rects
-                .iter()
-                .flat_map(|rect| plan[end - 1].iter().filter_map(|v| v.intersection(*rect)))
+                .drawn()
+                .into_iter()
+                .flat_map(|rect| {
+                    plan[end - 1]
+                        .iter()
+                        .filter_map(move |v| v.intersection(rect))
+                })
                 .collect();
             crate::background_blur::draw_behind(frame, blur, &under, output)?;
         }
@@ -16421,6 +16435,57 @@ fn plan_slots(
         .unzip()
 }
 
+/// The wallpaper's blurred copy `still` under a surface, on the pixels
+/// `under` of its blur, tinted as the backdrop is, with the region's
+/// corners smooth.
+fn draw_still(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    scene: &Scene,
+    blur: &crate::background_blur::Behind,
+    still: &smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<
+        GlesRenderer,
+    >,
+    under: &[Rectangle<i32, smithay::utils::Physical>],
+    tint: Option<&FrameColor>,
+) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    use crate::occlusion::draw_planned;
+    use smithay::backend::renderer::element::Element;
+    let still = std::slice::from_ref(still);
+    let rounded = match tint {
+        Some(tint) => tint.clip_program.as_ref(),
+        None => scene.still_clip.as_ref(),
+    };
+    let Some(program) = rounded.filter(|_| !blur.round.is_empty()) else {
+        if let Some(tint) = tint {
+            frame.override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
+        }
+        let under = [under.to_vec()];
+        let drawn = draw_planned::<GlesRenderer, _>(frame, 1.0, still, &under, false);
+        frame.clear_tex_program_override();
+        return drawn;
+    };
+    let picture = still[0].geometry(1.0.into());
+    for round in &blur.round {
+        let mut uniforms = tint.map_or_else(Vec::new, |tint| tint.uniforms(1.0));
+        let mut shape = round.shape;
+        shape.loc -= picture.loc;
+        uniforms.extend(crate::overview_card::part_clip_uniforms(
+            picture.size,
+            shape,
+            round.radius,
+        ));
+        frame.override_default_tex_program(program.clone(), uniforms);
+        let part = [under
+            .iter()
+            .filter_map(|rect| rect.intersection(round.area))
+            .collect()];
+        let drawn = draw_planned::<GlesRenderer, _>(frame, 1.0, still, &part, false);
+        frame.clear_tex_program_override();
+        drawn?;
+    }
+    Ok(())
+}
+
 /// Draw the slots bottom to top; a surface with a background blur gets
 /// it painted under itself first, over what is already drawn, and with a
 /// static one the wallpaper's blurred copy.
@@ -16441,29 +16506,16 @@ fn draw_slots(
         if let SceneSlot::Element(index) = *slot {
             if let Some(blur) = scene.blur.iter().find(|blur| blur.index == index) {
                 let under: Vec<_> = blur
-                    .rects
-                    .iter()
-                    .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
+                    .drawn()
+                    .into_iter()
+                    .flat_map(|rect| visible.iter().filter_map(move |v| v.intersection(rect)))
                     .collect();
                 let still = scene
                     .stills
                     .iter()
                     .find(|(of, _)| *of == index && blur.still.is_some());
                 if let Some((_, still)) = still {
-                    // The wallpaper again, tinted as the backdrop is.
-                    if let Some(tint) = tint {
-                        frame
-                            .override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
-                    }
-                    let drawn = draw_planned::<GlesRenderer, _>(
-                        frame,
-                        1.0,
-                        std::slice::from_ref(still),
-                        std::slice::from_ref(&under),
-                        false,
-                    );
-                    frame.clear_tex_program_override();
-                    drawn?;
+                    draw_still(frame, scene, blur, still, &under, tint)?;
                 } else {
                     crate::background_blur::draw_behind(frame, blur, &under, output)?;
                 }
@@ -18578,6 +18630,7 @@ mod overlay_planes_tests {
             marker: Id::new(),
             commit: 1,
             retain: None,
+            round: Vec::new(),
         });
 
         let snap_tex = renderer

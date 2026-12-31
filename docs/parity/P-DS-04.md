@@ -52,6 +52,7 @@
 - cargo:top_bar_touch_drags_need_the_bar_and_the_scroll_mode_desktop
 - cargo:the_strip_stays_under_a_touch_from_the_top_bar
 - cargo:a_top_bar_touch_drag_cancels_the_bar_and_scrolls_the_strip
+- proof:S-RUNA-TOUCH
 
 **Evidence:**
 
@@ -73,3 +74,4 @@ GNOME Shell 51's three-finger pans (overview, workspaces; driving the same swipe
 In scroll mode the same recognizer takes PaperWM's one-finger sideways drag from the top bar and scrolls the strip (#2013, D-TOUCH-STRIP; P-WM-07).
 Any live finger's down serial starts a drag-and-drop, as `meta_wayland_seat_get_grab_info` looks through every sequence, and the drag target follows that finger (vendored Smithay `TOUCH-SEQUENCE-API-PATCH.diff`, which also stops Smithay dropping a `wl_touch.cancel` that follows a frame);
 `crates/compositor/tests/touch_events.rs` proves delivery, framing, cancel, lock routing and the later-finger drag with a real `wl_touch` client.
+In a headless Runa session: a finger turns the pages of the app grid, carries an app, opens menus and types on the on-screen keyboard (S-RUNA-TOUCH, `runa/touch`).

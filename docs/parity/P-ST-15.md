@@ -89,6 +89,7 @@
 - runa:malcontent_usage_shutdown_sends_what_is_left
 - runa:malcontent_usage_argument_is_an_array_of_login_session_records
 - proof:V-RUNA-SCREEN-TIME
+- proof:S-RUNA-PARENT
 
 **Evidence:**
 

@@ -25,8 +25,8 @@ keyboard shortcuts overlay (Super+?) does at any time. The card starts with
 the desktop (the overview, all apps, notifications and calendar, Quick
 Settings). It then offers the Scrolling tour, and after that the Mosaic tour;
 either starts only when its offer is taken, so the tour never chains all 21
-steps on its own. *Skip This Part* leaves the current part and offers the
-next, *End Tour* or finishing the last part goes back to the layout you
+steps on its own. *Skip This Part*, on a part or on its offer, leaves it and
+offers the next, *End Tour* or finishing the last part goes back to the layout you
 started in; switching to another layout partway ends the tour there. A layout
 whose part you reached does not offer its tour again.
 
@@ -69,6 +69,14 @@ windows close with it and you stay on the workspace you are on.
 *Skip* and locking the session close the card and go back to the layout
 before the tour (Scrolling stays on when you had turned it on yourself); leaving Scrolling, for example with Super+Shift+T, closes
 it and keeps the layout chosen.
+
+In Runa, doing the last step turns the card into one that says the tour is
+complete and which layout is now on, until *Done* closes it. It says the
+previous layout was restored when the tour had turned its layout on. *Skip*,
+*End Tour*, locking and leaving the layout before the last step show no such
+card, nor does the Scrolling part of the whole tour, which goes straight to
+the Mosaic offer. Switching layouts or starting a tour closes it. The GTK
+fallback shell closes the card instead.
 
 *Take the Mosaic Tour*, beside it in the menu, does the same for Mosaic in
 five steps: open a window, close one, open windows until one does not fit,

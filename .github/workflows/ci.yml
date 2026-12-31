@@ -4286,7 +4286,8 @@ jobs:
     runs-on: *runner-26
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'orca-speech') }}
-    timeout-minutes: 60
+    # A cold build of the patched GTK 4 takes about 50 minutes, the rest 16.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -4358,9 +4359,88 @@ jobs:
           test "$ownership" = "orca: $app_script"
           dpkg-query -W -f='${Package} ${Version} ${Architecture} ${Status}\n' orca >> "$receipt"
           printf '%s\n' "$ownership" >> "$receipt"
+      # Orca's mouse review finds no GTK 4 window without the AT-SPI Contains
+      # fix of tunaos-packages 84a03bcc (#3898, G-ORCA-SPEECH-MOUSE-REVIEW).
+      # The key holds the pinned commit: change it here and in the build. The
+      # save is before the proofs, so a failed proof does not cost another
+      # build. A pull request's entry is readable by that pull request only;
+      # a merge group's would be read by nothing.
+      - name: Restore the patched GTK 4
+        id: patched-gtk
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/patched-gtk4
+          key: patched-gtk4-ubuntu-26.04-amd64-84a03bcc129e3909bc32f1aab30036bc4bc09eaa
+      - name: Build the pinned patched GTK 4
+        if: steps.patched-gtk.outputs.cache-hit != 'true'
+        timeout-minutes: 80
+        shell: bash
+        run: |
+          set -euo pipefail
+          factory_commit=84a03bcc129e3909bc32f1aab30036bc4bc09eaa
+          factory=$(mktemp -d "$RUNNER_TEMP/gtk4-factory.XXXXXX")
+          debs="$RUNNER_TEMP/patched-gtk4"
+          artifacts="$GITHUB_WORKSPACE/orca-speech-artifacts"
+          mkdir -p "$artifacts" "$debs"
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c core.askPass= clone --no-checkout \
+            https://github.com/tuna-os/tunaos-packages.git "$factory/source"
+          git -C "$factory/source" checkout --detach "$factory_commit"
+          test "$(git -C "$factory/source" rev-parse HEAD)" = "$factory_commit"
+          source_date_epoch=$(git -C "$factory/source" log -1 --format=%at -- packages/gtk4)
+          [[ "$source_date_epoch" =~ ^[0-9]+$ ]]
+          df -h "$RUNNER_TEMP"
+          (
+            cd "$factory/source"
+            env CELL_ID=tideforge-gtk4-ubuntu-amd64 ENGINE=tideforge TARGET=ubuntu \
+              ARCHITECTURE=amd64 FORMAT=deb RECIPE=packages/gtk4/package.yaml \
+              IMAGE=docker.io/library/ubuntu:26.04 OUT_DIR="$factory/output" \
+              SOURCE_DATE_EPOCH="$source_date_epoch" bash scripts/run-package-factory-cell.sh
+          ) 2>&1 | tee "$artifacts/native-gtk4-factory.log"
+          df -h "$RUNNER_TEMP"
+          cp "$factory/output/artifacts"/*.deb "$debs/"
+          (cd "$debs" && sha256sum -- *.deb > SHA256SUMS)
+          printf 'factory_commit=%s\nSOURCE_DATE_EPOCH=%s\n' \
+            "$factory_commit" "$source_date_epoch" > "$debs/factory.txt"
+          # The container wrote the build tree as root.
+          sudo rm -rf "$factory"
+      - name: Save the patched GTK 4
+        if: steps.patched-gtk.outputs.cache-hit != 'true' && github.event_name != 'merge_group'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}/patched-gtk4
+          key: patched-gtk4-ubuntu-26.04-amd64-84a03bcc129e3909bc32f1aab30036bc4bc09eaa
+      # Every GTK 4 package already installed, as they depend on one version.
+      - name: Install the patched GTK 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=4.22.4+ds-0ubuntu0.2+tuna1
+          debs="$RUNNER_TEMP/patched-gtk4"
+          artifacts="$GITHUB_WORKSPACE/orca-speech-artifacts"
+          mkdir -p "$artifacts"
+          receipt="$artifacts/native-gtk4-package.txt"
+          (cd "$debs" && sha256sum --strict -c SHA256SUMS)
+          cat "$debs/factory.txt" "$debs/SHA256SUMS" > "$receipt"
+          packages=() install=()
+          for deb in "$debs"/*.deb; do
+            package=$(dpkg-deb -f "$deb" Package)
+            status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
+            [ "$package" = libgtk-4-1 ] || [ "$status" = 'install ok installed' ] || continue
+            test "$(dpkg-deb -f "$deb" Version)" = "$version"
+            packages+=("$package")
+            install+=("$deb")
+          done
+          [[ " ${packages[*]} " = *' libgtk-4-1 '* ]]
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 \
+            -o Acquire::https::Timeout=20 install -y --no-install-recommends --allow-downgrades "${install[@]}"
+          for package in "${packages[@]}"; do
+            installed=$(dpkg-query -W -f='${Version}' "$package")
+            echo "$package $installed" | tee -a "$receipt"
+            test "$installed" = "$version"
+          done
       # orca --version initialises AT-SPI's X11 device and segfaults
       # without a display; the proof records it once Xvfb is up.
-      - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && dpkg-query -W orca speech-dispatcher
+      - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && dpkg-query -W orca speech-dispatcher libgtk-4-1
       - run: shellcheck -x scripts/tuna-orca-speech-proof
       - run: scripts/tuna-orca-speech-proof --artifacts orca-speech-artifacts
       # The login screen's Screen Reader (#1164, G-GREETER-ORCA): the
@@ -6235,7 +6315,7 @@ jobs:
     # app-integration assertions it reads.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, runa-tests, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
+    needs: [select-lanes, check, runa, runa-tests, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -6244,7 +6324,7 @@ jobs:
       ${{ !cancelled()
       && needs.select-lanes.result == 'success'
       && needs.check.result == 'success'
-      && needs.runa-tests.result == 'success'
+      && needs.runa.result == 'success' && needs.runa-tests.result == 'success'
       && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
       && needs.clouddrive-mount.result == 'success'
       && needs.runa-switcher.result == 'success'
@@ -6270,6 +6350,15 @@ jobs:
         with:
           name: runa-test-list
           path: ledger-in
+      # The S-RUNA-* results of Runa's session checks (runa-gpu.yml).
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-session-report
+          path: ledger-in/runa-session
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-speech-report
+          path: ledger-in/runa-speech
       - uses: actions/download-artifact@v8.0.2
         with:
           name: journey-shots
@@ -6451,6 +6540,8 @@ jobs:
           fi
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
             --runa-tests ledger-in/runa-test-list.txt \
+            --assertions ledger-in/runa-session/assertions.txt \
+            --assertions ledger-in/runa-speech/assertions.txt \
             --assertions ledger-in/journey/assertions.txt \
             --assertions ledger-in/installed/controls/assertions.txt \
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
@@ -6711,7 +6802,7 @@ jobs:
   # Also once per queued pull request, like coverage and visual-capture.
   runa:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && ((github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa')) || contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')) }}
     permissions:
       contents: read
     uses: $/.github/workflows/runa-gpu.yml

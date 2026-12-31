@@ -31,6 +31,7 @@
 - proof:G-VALENT-QS
 - proof:G-EXT-BUDSLINK
 - proof:G-EXT-POWER-STATUS
+- proof:S-RUNA-EXTENSIONS
 
 **Evidence:**
 
@@ -41,3 +42,4 @@ the G-EXTENSIONS fixture asserts the JSON needs.
 G-VALENT-QS, G-EXT-BUDSLINK and G-EXT-POWER-STATUS run the three ports that declare `dbus-talk` behind its filter.
 D-EXTENSION-MEMORY (`scripts/tuna-extension-memory-proof`, in `drm-smoke`) runs the broker under a real systemd user manager:
 an extension that takes 1 GiB is killed at its scope's memory limit and counted as one failure.
+In a headless Runa session: Valent runs with the status "filesystem confined, network denied" and still reaches its stand-in service (S-RUNA-EXTENSIONS, `runa/extensions`). That is the status the shell reports, not an attempt to get out.

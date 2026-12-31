@@ -1091,6 +1091,15 @@ The existing `orca-speech` artifact retains `native-orca-factory.log` and
 version and application-script package ownership). This is nested speech-proof
 evidence, not package or image qualification.
 
+The job also replaces the installed GTK 4 packages with
+`4.22.4+ds-0ubuntu0.2+tuna1`, which corrects the AT-SPI `Contains` comparison
+that `G-ORCA-SPEECH-MOUSE-REVIEW` needs. The same factory builds it at
+`84a03bcc129e3909bc32f1aab30036bc4bc09eaa`. A cold build takes about 50 minutes,
+so the packages are cached under that commit. `native-gtk4-package.txt` records
+the commit, the DEB SHA-256 values and the installed versions;
+`native-gtk4-factory.log` exists only when the run built them. The job fails
+when another version is installed.
+
 `G-ORCA-SPEECH-PANEL-INACTIVE` reads the accessibility bus, not speech: once
 Super+S and Super+V each close on Escape, no frame of the shell may keep the
 AT-SPI active state and the focused window's frame must have it. A new Orca

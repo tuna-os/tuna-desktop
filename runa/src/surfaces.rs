@@ -339,7 +339,7 @@ impl Dock {
             self.dash.handle.set_display(on.target.clone());
             self.strip.handle.set_display(on.target.clone());
         }
-        let place = dash::layout_on(s, &on, 0);
+        let place = dash::layout_on(s, &on, 0, false);
         let prefs = s.dock.as_ref().map(|d| d.prefs).filter(|_| dock.is_some());
         // Over the overview it is there at once.
         let fades = dock.is_some() && !open;
@@ -1402,7 +1402,7 @@ pub fn run() {
             }
             popup.set(on);
         }
-        let toured_now = on && s.layout_tour.is_some();
+        let toured_now = on && layout_guide::shown(s.layout_tour.as_ref(), s.overview);
         if toured_now {
             let next = s.clone();
             tour.handle.update(move |v: &mut Popup, _| v.session = next);
