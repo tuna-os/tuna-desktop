@@ -341,23 +341,24 @@ Follow-up work is tracked in ledger row
 
 ### Transparent top bar and dock
 
-Two Tuna keys, both false by default, draw a part with no tint over its
-blur, as clear glass (Runa only; the GTK shell ignores them):
+Two Tuna keys, both false by default, make a part transparent (Runa only;
+the GTK shell ignores them):
 
 | Key | Part |
 |---|---|
 | `org.tuna.shell.panel transparent` | The top bar |
 | `org.tuna.shell.dock transparent` | The dock and the overview's dash, which are one part |
 
-They apply live, while the shell blur is on and that part is blurred. A
-transparent part blurs the live scene whatever its `static-blur` says, and
-the transparent bar stays blurred next to windows whatever
-`panel-opaque-near-windows` says. A transparent dash also keeps its own look
-under the overview's component styles. High contrast and the Power Saver
-profile keep both opaque as before. With no tint, nothing guarantees the
-contrast of the white text and dots over a bright backdrop. Transparency
-with the blur off is not done yet. The bar keeps its reserved strip, so only
-the wallpaper is ever behind it.
+They apply live. While that part is blurred it is clear glass: no tint over
+its blur. A transparent part blurs the live scene whatever its `static-blur`
+says, and the transparent bar stays blurred next to windows whatever
+`panel-opaque-near-windows` says. While the part is not blurred (the shell
+blur off, the part's blur switch off, or the Power Saver profile) it has no
+background and no tint, and asks for no blur. A transparent dash also keeps
+its own look under the overview's component styles. High contrast keeps both
+opaque. With no tint, nothing guarantees the contrast of the white text and
+dots over a bright backdrop. The bar keeps its reserved strip, so only the
+wallpaper is ever behind it.
 
 The Blur page of the Extensions app has both switches.
 

@@ -500,6 +500,8 @@ pub struct Session {
     pub text_scaling: f32,
     /// Which parts are over a blur, and their colours then.
     pub glass: adw::shell::Glass,
+    /// Which parts have no background at all: transparent ones with no blur over them.
+    pub bare: crate::blur_state::Transparent,
     /// The fonts to look for, best first.
     pub fonts: String,
     /// Another number once symbolic icons are to be drawn again, for there is another theme.

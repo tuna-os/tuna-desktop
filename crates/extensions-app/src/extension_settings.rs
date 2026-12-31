@@ -648,7 +648,7 @@ pub fn builtins() -> Vec<Builtin> {
                     row(
                         "transparent",
                         "Transparent Top Bar",
-                        "No tint over its blur, also next to windows",
+                        "No background or tint, also next to windows",
                         "Shell",
                     ),
                 ),
@@ -657,7 +657,7 @@ pub fn builtins() -> Vec<Builtin> {
                     row(
                         "transparent",
                         "Transparent Dock",
-                        "No tint over the blur of the dock and dash",
+                        "No background or tint on the dock and dash",
                         "Shell",
                     ),
                 ),
