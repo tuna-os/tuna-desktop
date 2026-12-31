@@ -794,6 +794,10 @@ function load({searches = Infinity, resizable = true} = {}) {
     // As GNOME creates it: hidden, but opaque until a first search is cleared.
     const search = new Actor({visible: false, _searchResults: {_scrollView: {visible: true}}});
     const grid = new Actor();
+    const searchEntry = new Actor();
+    searchEntry.get_transformed_size = () => [5, 6];
+    const dash = new Actor();
+    dash.get_transformed_size = () => [7, 8];
     const controls = {
         _stateAdjustment: new Adjustment(),
         _workspacesDisplay: {_workspacesViews: [{_workspaces: [new Actor(), workspace]}]},
@@ -899,15 +903,15 @@ function load({searches = Infinity, resizable = true} = {}) {
                 visible: true, animationInProgress: false, _overview: {controls},
                 hide() { this.visible = false; },
                 show() { this.visible = true; },
-                dash: {showAppsButton: {set checked(on) {
+                dash: Object.assign(dash, {showAppsButton: {set checked(on) {
                     controls._stateAdjustment.ease(on ? 2 : 1, {duration: 200, mode: 7});
                     // Longer than its delay leaves before the next sample.
                     grid.ease({opacity: on ? 200 : 100, duration: 300, delay: 120, mode: 3});
                     // Replaced at once: GNOME does not run the first one.
                     controls._appDisplay.ease({opacity: 1, duration: 200, mode: 3});
                     controls._appDisplay.ease({opacity: on ? 254 : 255, duration: 200, mode: 3});
-                }}},
-                searchEntry: {
+                }}}),
+                searchEntry: Object.assign(searchEntry, {
                     grab_key_focus() { focused.push('entry'); },
                     set_text(text) {
                         const on = text !== '';
@@ -916,7 +920,7 @@ function load({searches = Infinity, resizable = true} = {}) {
                         search.ease({opacity: on ? 255 : 0, duration: 200, mode: 3,
                             onComplete: () => (search.visible = on)});
                     },
-                },
+                }),
             },
         },
         Scripting: {sleep: async () => {
@@ -1057,11 +1061,18 @@ assert.deepEqual(swipe.held.map(h => h.tracker_progress), [1 + 68 / 300, 1 + 128
 assert.deepEqual(swipe.held.map(h => h.state), swipe.held.map(h => h.tracker_progress));
 for (const held of swipe.held) {
     assert.deepEqual(Object.keys(held).sort(),
-        ['app_display', 'card', 'png', 'search_results', 'state', 't_ms', 'thumbnails', 'tracker_progress']);
+        ['app_display', 'card', 'dash', 'png', 'search_entry', 'search_results', 'state', 't_ms', 'thumbnails',
+            'tracker_progress']);
     assert.equal(held.thumbnails, null);
     assert.equal(held.search_results.visible, false);
 }
 assert(swipe.held[1].card.rect[2] < swipe.held[0].card.rect[2]);
+// The swipe alone measures the search entry and the dash.
+for (const record of [...swipe.held, swipe.settled]) {
+    assert.deepEqual(record.search_entry.rect, [1, 2, 5, 6]);
+    assert.deepEqual(record.dash.rect, [1, 2, 7, 8]);
+}
+assert(!('search_entry' in show.samples[0]) && !('dash' in show.settled));
 assert.deepEqual(swipe.release, {duration_ms: 220, end_progress: 1});
 assert.equal(swipe.settled.png, 'overview-app-grid-swipe-settled.png');
 assert.equal(swipe.settled.state, 1);
