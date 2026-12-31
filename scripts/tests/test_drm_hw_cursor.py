@@ -1228,6 +1228,7 @@ class SmartcardUnlockLegTest(unittest.TestCase):
             r'-f packaging/marlin/vm-lane/Containerfile\.smartcard \\\n'
             r'(?:\s+--build-arg [^\n]*\n)+'
             r'\s+-t localhost/marlin-tuna-vm:ci \.\n'
+            r'\s+if \[\[ "\$MATRIX_PROFILE" == smartcard-unlock \]\]; then\n'
             r'\s+sudo podman build -f packaging/marlin/vm-lane/Containerfile\.smartcard-hw-cursor \\\n'
             r'\s+-t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci \.\n'
             r'\s+sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci\n',

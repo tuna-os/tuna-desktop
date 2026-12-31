@@ -5607,10 +5607,12 @@ jobs:
           printf '%s\n' sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Install host smartcard NSS tools and libcacard
-        if: matrix.profile == 'smartcard-unlock'
+        if: matrix.profile == 'smartcard-unlock' || matrix.profile == 'smartcard-runa'
         run: scripts/ci-apt-get install -y --no-install-recommends libnss3-tools libcacard0 openssl
       - name: Build the smart-card unlock VM fixture on pinned marlin:tuna-testing
-        if: matrix.profile == 'smartcard-unlock'
+        if: matrix.profile == 'smartcard-unlock' || matrix.profile == 'smartcard-runa'
+        env:
+          MATRIX_PROFILE: ${{ matrix.profile }}
         run: |
           shopt -s nullglob
           packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
@@ -5620,9 +5622,14 @@ jobs:
             --build-arg TUNA_PKG=tuna.pkg.tar.zst \
             --build-arg "TUNA_PKG_SHA256=$(sha256sum tuna.pkg.tar.zst | cut -d' ' -f1)" \
             -t localhost/marlin-tuna-vm:ci .
-          sudo podman build -f packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor \
-            -t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci .
-          sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci
+          if [[ "$MATRIX_PROFILE" == smartcard-unlock ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor \
+              -t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci .
+            sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci
+          else
+            sudo podman build -f runa/vm/Containerfile.smartcard -t localhost/runa-smartcard-vm:ci .
+            sudo podman tag localhost/runa-smartcard-vm:ci localhost/marlin-tuna-vm:ci
+          fi
           printf '%s\n' sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
@@ -5875,6 +5882,9 @@ jobs:
       - name: Use Runa on the installed image
         if: matrix.profile == 'runa'
         run: /usr/bin/python3 runa/vm/drive /mnt/vm/disk.raw vm-lane-artifacts
+      - name: Unlock Runa with an emulated smart card and real sssd
+        if: matrix.profile == 'smartcard-runa'
+        run: /usr/bin/python3 runa/vm/drive --smartcard /mnt/vm/disk.raw vm-lane-artifacts
       - name: Observe the actual paired native switcher member
         if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         env:
@@ -6503,6 +6513,10 @@ jobs:
           path: ledger-in/marlin-vm-runa
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: marlin-vm-smartcard-runa
+          path: ledger-in/marlin-vm-smartcard-runa
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: native-explicit-sync
           path: ledger-in/native-explicit-sync
       - uses: actions/download-artifact@v8.0.2
@@ -6668,6 +6682,7 @@ jobs:
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
             --assertions ledger-in/marlin-vm-smartcard/assertions.txt \
             --assertions ledger-in/marlin-vm-runa/assertions.txt \
+            --assertions ledger-in/marlin-vm-smartcard-runa/assertions.txt \
             --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \
