@@ -1726,6 +1726,7 @@ impl Drop for Runtime {
         // Mutter does when its display closes at logout.
         let recorded = self.manager.save_window_sessions(&mut self.state);
         eprintln!("tuna-compositor: window sessions saved at exit: {recorded} open windows");
+        self.manager.keep_last_windows(&self.state.outputs);
         if let Some(worker) = &self.unlock_worker {
             worker.cancel.cancel();
         }

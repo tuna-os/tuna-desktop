@@ -32,17 +32,14 @@ their first commit.
                            before the kill, and `aux` maximized as last recorded
                            although it was unmaximized since. The store holds
                            no window title or app id
-
-The same client without a session then stands for an app with no session
-support, with TUNA_RESTORE_WINDOWS=1 (`restore-windows`):
-
-  G-WINDOW-MEMORY           the next compositor starts it from its desktop file
-                            and puts its moved window back
-  G-WINDOW-MEMORY-STRIP     in scroll mode its column order and widths, then its
-                            tile order in one column, come back
-  G-WINDOW-MEMORY-AUTOSTART with an XDG autostart entry for it, the compositor
-                            leaves starting it to autostart, which the proof
-                            plays: two windows, not four, placed as saved
+  G-WINDOW-MEMORY          with `restore-windows` on, the app without a session
+                           is started again at login and its windows go back to
+                           their place, workspace and state, a change made just
+                           before the logout included
+  G-WINDOW-MEMORY-STRIP    in scroll mode they return to their columns, in
+                           order and at their widths, and to a shared column
+  G-WINDOW-MEMORY-AUTOSTART  an app that autostart opens is not opened by this
+                           too, but its windows are put back
 
 Without --bin-dir the compositor and client are built into the Cargo target
 directory first. Assertions go to DIR/assertions.txt for the parity ledger.
@@ -99,7 +96,8 @@ for binary in (compositor_bin, client_bin):
 runtime = Path(tempfile.mkdtemp(prefix="tuna-session-restore.", dir="/tmp"))
 (art / "runtime-directory.txt").write_text(f"{runtime}\n")
 data = art / "data"
-shutil.rmtree(data, ignore_errors=True)
+for old in (data, art / "config", art / "state-home"):
+    shutil.rmtree(old, ignore_errors=True)
 store = data / "tuna" / "window-sessions.json"
 state = art / "state.json"
 stub_shell = art / "stub-shell"
@@ -113,6 +111,8 @@ env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(art / "config"), XD
            TUNA_XWAYLAND="0", TUNA_COMPOSITOR_STATE=str(state))
 SOCKET = "tuna-session-restore-proof"
 
+starts = art / "starts.txt"
+starts.unlink(missing_ok=True)
 children = []
 logs = []
 receipt = {"scope": __doc__.splitlines()[0], "runtime_directory": str(runtime), "runs": []}
@@ -224,93 +224,39 @@ def check_restored(document, report, main_rect):
     return events
 
 
-def window_memory():
-    """`restore-windows`: an app without session support, across three logouts."""
-    schemas, apps, autostart = art / "schemas", data / "applications", art / "config" / "autostart"
-    for directory in (schemas, apps, autostart):
-        directory.mkdir(parents=True, exist_ok=True)
-    (autostart / f"{APP_ID}.desktop").unlink(missing_ok=True)
-    shutil.copy(ROOT / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
-    subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
-    env.update(GSETTINGS_SCHEMA_DIR=str(schemas), XDG_CURRENT_DESKTOP="Tuna:GNOME")
-    run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "windowed"])
-    for offer in ("scrolling-tour-offer", "mosaic-tour-offer"):
-        run(["gsettings", "set", "org.tuna.shell.wm", offer, "skip"])
-    report = art / "client-memory.json"
-    entry = f"[Desktop Entry]\nType=Application\nName=Proof\nExec={client_bin} --report {report} --no-session\n"
-    (apps / f"{APP_ID}.desktop").write_text(entry)
-    saved_list = art / "state-home" / "tuna" / "windows.json"
-    saved_list.unlink(missing_ok=True)
-    relaunching = f"session manager: relaunching {APP_ID}"
+def key(*keys):
+    for k in keys:
+        run(["xdotool", "key", "--clearmodifiers", k])
+        time.sleep(0.4)
 
-    def login(name):
-        return start_compositor(name, {"TUNA_RESTORE_WINDOWS": "1"})
 
-    def log(name):
-        return (art / f"{name}.log").read_text(errors="replace")
+def place(document):
+    """Title to (rectangle, workspace)."""
+    return {w["title"]: (w["rect"], w["workspace"]) for w in proof_windows(document)}
 
-    def both(label, check=lambda d, w: True):
-        return settle(lambda d: len(w := proof_windows(d)) == 2 and check(d, w), label)
 
-    def columns(document):
-        ids = [w["id"] for w in proof_windows(document)]
-        return [[("main", "aux")[ids.index(i)] for i in column]
-                for strip in document["strips"] for column in strip["columns"]]
+def settled_place(label):
+    """Where the two windows are once they stop moving."""
+    seen = []
 
-    def rects(document):
-        return [w["rect"] for w in proof_windows(document)]
+    def still():
+        seen.append(place(read(state)))
+        time.sleep(0.5)
+        return seen[-1] if len(seen) > 1 and seen[-1] == seen[-2] and len(seen[-1]) == 2 else False
 
-    def logout(core, name, check):
-        """End the compositor once the list, written every few seconds, holds `check`."""
-        wait(lambda: check({w["title"].split()[-1]: w["window"] for w in read(saved_list)["windows"]}),
-             f"{name}: list written")
-        assert stop(core, name) == 0, f"{name} exited uncleanly"
+    return wait(still, label)
 
-    def key(chord):
-        run(["xdotool", "key", "--clearmodifiers", chord])
 
-    core, window = login("memory-1")
-    client, _ = start_client("client-memory", "--no-session")
-    placed = both("app open", lambda d, w: all(x["rect"][2:] == [420, 300] for x in w))
-    # aux was mapped last, so it is on top: drag it by its header.
-    x, y = rects(placed)[1][:2]
-    drag(window, (x + 20, y + 20), (x - 180, y - 90))
-    moved = both("aux moved", lambda d, w: w[1]["rect"][:2] == [x - 200, y - 110])
-    logout(core, "memory-1", lambda w: w["aux"]["floating-rect"] == rects(moved)[1])
-    assert client.wait(timeout=10) == 0
+def logout(core, label):
+    """Log Out without the dialog; its apps go with the compositor."""
+    run(["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager", "--object-path",
+         "/org/gnome/SessionManager", "--method", "org.gnome.SessionManager.Logout", "1"])
+    assert core.wait(timeout=20) == 0, f"{label} exited uncleanly"
 
-    core, window = login("memory-2")
-    both("app reopened and placed", lambda d, w: rects(d) == rects(moved))
-    assert relaunching in log("memory-2"), "the compositor did not start the app"
 
-    run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "scrolling"])
-    opened = both("scroll mode", lambda d, w: columns(d) == [["main"], ["aux"]])
-    key("super+r")
-    wide = both("aux widened", lambda d, w: w[1]["rect"][2] != rects(opened)[1][2])
-    key("super+shift+Left")
-    swapped = both("aux column first", lambda d, w: columns(d) == [["aux"], ["main"]])
-    widths = [r[2] for r in rects(wide)]
-    assert widths[0] != widths[1], widths
-    logout(core, "memory-2", lambda w: w["aux"].get("strip", {}).get("column") == 0)
-
-    core, window = login("memory-3")
-    restored = both("columns and widths back", lambda d, w: columns(d) == [["aux"], ["main"]]
-                    and [x["rect"][2] for x in w] == widths)
-    receipt["window_memory"] = {"moved": rects(moved), "columns": columns(swapped), "restored": rects(restored)}
-    run(["xdotool", "mousemove", "--window", window, str(WIDTH - 2), str(HEIGHT - 2)])
-    key("super+Right")
-    key("super+shift+bracketleft")
-    tiled = both("main under aux", lambda d, w: columns(d) == [["aux", "main"]])
-    logout(core, "memory-3", lambda w: w["main"].get("strip", {}).get("tile") == 1)
-
-    (autostart / f"{APP_ID}.desktop").write_text(entry)
-    core, window = login("memory-4")
-    time.sleep(5)  # Past the two seconds the relaunch waits.
-    assert relaunching not in log("memory-4") and not proof_windows(read(state)), "the compositor started it too"
-    start_client("client-autostarted", "--no-session")
-    back = both("tile order back", lambda d, w: columns(d) == [["aux", "main"]] and rects(d) == rects(tiled))
-    receipt["window_memory"]["tiled"] = rects(back)
-    assert stop(core, "memory-4") == 0, "memory-4 exited uncleanly"
+def started_apps():
+    """How often the app was started through its desktop file, this proof over."""
+    return len(starts.read_text().splitlines()) if starts.exists() else 0
 
 
 success = False
@@ -447,7 +393,95 @@ try:
     events = check_restored(recovered, report, crash_rect)
     receipt["runs"].append({"recovered": proof_windows(recovered), "events": events})
     assert stop(core, "compositor-4") == 0, "compositor-4 exited uncleanly"
-    window_memory()
+
+    # Runs 5 on: `restore-windows`, for the same app without a session.
+    schemas = art / "schemas"
+    schemas.mkdir(exist_ok=True)
+    for xml in [*Path("/usr/share/glib-2.0/schemas").glob("*.xml"), *(ROOT / "share/glib-2.0/schemas").glob("*.xml")]:
+        shutil.copy(xml, schemas)
+    subprocess.run(["glib-compile-schemas", str(schemas)], check=True, stderr=subprocess.DEVNULL)
+    env.update(GSETTINGS_SCHEMA_DIR=str(schemas), TUNA_SESSION_KIND="hardware")
+    assert run(["gsettings", "get", "org.tuna.desktop.session", "restore-windows"]) == "true", "off by default"
+    keeping = {"TUNA_RESTORE_WINDOWS": "1"}
+    starter = art / "start-app"
+    starter.write_text(f"#!/bin/sh\necho start >>'{starts}'\n"
+                       f"exec '{client_bin}' --report '{art}/remembered.json' --no-session\n")
+    starter.chmod(0o755)
+    entry = f"[Desktop Entry]\nType=Application\nName=Session Restore Proof\nExec={starter}\n"
+    (data / "applications").mkdir(exist_ok=True)
+    (data / "applications" / f"{APP_ID}.desktop").write_text(entry)
+
+    core, window = start_compositor("compositor-5", keeping)
+    spawn([str(starter)], "remembered-1", {"WAYLAND_DISPLAY": SOCKET})
+    settled_place("both windows open")
+    aux = next(w for w in proof_windows(read(state)) if w["title"].endswith("aux"))
+    run(["xdotool", "mousemove", "--window", window, str(aux["rect"][0] + 200), str(aux["rect"][1] + 150), "click", "1"])
+    settle(lambda d: d["focused"] == aux["id"], "aux focused")
+    key("super+Up")
+    settle(lambda d: any(w["rect"] == [0, PANEL, WIDTH, HEIGHT - PANEL] for w in proof_windows(d)), "aux maximized")
+    # Past the next look at the open windows; the last change is not.
+    memory = art / "state-home/tuna/windows.json"
+    wait(lambda: any(w["window"]["state"] == 2 for w in read(memory)["windows"]), "the list has aux maximized")
+    key("super+shift+Next")
+    before = settled_place("aux on the second workspace")
+    assert sorted(w for _, w in before.values()) == [0, 1], before
+    logout(core, "compositor-5")
+    count = started_apps()
+    core, window = start_compositor("compositor-6", keeping)
+    after = settled_place("the app opened again")
+    receipt["runs"].append({"remembered": before, "back": after})
+    assert after == before, (before, after)
+    assert started_apps() == count + 1, "the app was not started exactly once"
+    logout(core, "compositor-6")
+
+    # Scroll mode: columns of different widths, then one shared column.
+    run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "scrolling"])
+    core, window = start_compositor("compositor-7", keeping)
+    settled_place("the app in columns")
+    steps = []
+
+    def press(*keys):
+        for k in keys:
+            key(k)
+            doc = read(state)
+            steps.append((k, doc["active_workspace"], place(doc)))
+
+    receipt["runs"].append({"keys": steps})
+    press("super+Next", "super+ctrl+Prior")
+    columns = settled_place("both in one strip")
+    assert len({w for _, w in columns.values()}) == 1, columns
+    press("super+r", "super+shift+Left")
+    before = settled_place("arranged columns")
+    assert before != columns and len({r[0] for r, _ in before.values()}) == 2, (columns, before)
+    logout(core, "compositor-7")
+    core, window = start_compositor("compositor-8", keeping)
+    after = settled_place("the columns again")
+    receipt["runs"].append({"columns": before, "back": after})
+    offset = min(r[0] for r, _ in before.values()) - min(r[0] for r, _ in after.values())
+    assert {t: ([r[0] + offset, *r[1:]], w) for t, (r, w) in after.items()} == before, (before, after)
+    key("super+shift+bracketleft")
+    before = settled_place("a shared column")
+    if len({r[0] for r, _ in before.values()}) != 1:
+        key("super+shift+bracketright")
+        before = settled_place("a shared column")
+    assert len({r[0] for r, _ in before.values()}) == 1, before
+    logout(core, "compositor-8")
+
+    # Autostart opens the app: this does not, and still puts its windows back.
+    autostart = art / "config/autostart"
+    autostart.mkdir(parents=True, exist_ok=True)
+    (autostart / f"{APP_ID}.desktop").write_text(entry)
+    count = started_apps()
+    core, window = start_compositor("compositor-9", keeping)
+    spawn([str(starter)], "autostarted", {"WAYLAND_DISPLAY": SOCKET})
+    after = settled_place("the shared column again")
+    # Longer than the relaunch waits after login.
+    time.sleep(4)
+    receipt["runs"].append({"shared": before, "back": after})
+    assert {t: (r[1:], w) for t, (r, w) in after.items()} == {t: (r[1:], w) for t, (r, w) in before.items()}, (before, after)
+    assert len({r[0] for r, _ in after.values()}) == 1, after
+    assert started_apps() == count + 1, "autostart and the saved list both opened the app"
+    logout(core, "compositor-9")
     success = True
 finally:
     for proc in reversed(children):
@@ -476,9 +510,9 @@ finally:
     "from one the app leaves first in, its windows not recorded\n"
     "G-SESSION-RESTORE-CRASH pass after SIGKILL the next compositor restores the layout last saved, a window closed "
     "before the kill included; the store holds no title or app id\n"
-    "G-WINDOW-MEMORY pass with restore-windows on, an app without session support is started at login and its "
-    "window placed back\n"
-    "G-WINDOW-MEMORY-STRIP pass in scroll mode its column order, widths and tile order come back\n"
-    "G-WINDOW-MEMORY-AUTOSTART pass an app XDG autostart starts is not started a second time, and its windows "
-    "are still placed\n")
+    "G-WINDOW-MEMORY pass with restore-windows on, an app without a session is started once at login and its windows "
+    "return to their place, workspace and state, a change just before the logout included\n"
+    "G-WINDOW-MEMORY-STRIP pass in scroll mode they return to their columns in order at their widths, and to a shared "
+    "column\n"
+    "G-WINDOW-MEMORY-AUTOSTART pass an app that autostart opens is not opened twice, and its windows are put back\n")
 print(f"session restore proof passed: {art}")

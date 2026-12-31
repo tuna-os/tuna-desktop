@@ -59,17 +59,15 @@
 //! `RegisterClient` refuses long ids and more than
 //! [`MAX_CLIENTS_PER_SENDER`] clients per caller, a refusal's reason is cut
 //! to [`MAX_TEXT_BYTES`], and an answer goes with its client.
-//! `RestoreSupported` is false, as gnome-session 51 sets it ("For
-//! GNOME 50, we've disabled the save/restore feature",
-//! `_gsm_manager_set_active_session`): GNOME Settings then hides its
-//! "Reopen Windows After Login" switch, and window restoration is what
-//! clients opt into through `xdg_session_manager_v1`
-//! ([`crate::xdg_session`]). Tuna's off-by-default switch
-//! `org.tuna.desktop.session app-restore` turns on app relaunch
-//! ([`crate::app_restore`], #1634): `RestoreSupported` is then true and
-//! gnome-session 51's private `RegisterRestore`, `UnregisterRestore` and
-//! `DeletedInstanceIds` are served; while it is off they answer
-//! `UnknownMethod`, as before. The `org.gnome.SessionManager.Client`
+//! App relaunch ([`crate::app_restore`], #1634) is on by default, through
+//! `org.tuna.desktop.session app-restore`: `RestoreSupported` is true, so
+//! GNOME Settings shows "Reopen Windows After Login", and gnome-session
+//! 51's private `RegisterRestore`, `UnregisterRestore` and
+//! `DeletedInstanceIds` are served. While it is off `RestoreSupported` is
+//! false, as gnome-session 51 sets it ("For GNOME 50, we've disabled the
+//! save/restore feature", `_gsm_manager_set_active_session`), those methods
+//! answer `UnknownMethod`, and window restoration is only what clients opt
+//! into through `xdg_session_manager_v1` ([`crate::xdg_session`]). The `org.gnome.SessionManager.Client`
 //! interface gnome-session 51 no longer exports stays for older callers.
 //! `CanShutdown` answers as gnome-session 51 does: false under
 //! `disable-log-out`, otherwise whether logind can stop the machine.
@@ -439,6 +437,8 @@ struct Restore {
     state: Arc<Mutex<RestoreState>>,
     has_desktop_file: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     save_restore: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The end of the session was asked for, and not cancelled.
+    ending: Arc<AtomicBool>,
 }
 
 struct RestoreState {
@@ -470,6 +470,7 @@ impl Restore {
                 )
                 .unwrap_or(true)
             }),
+            ending: Arc::default(),
         }
     }
 
@@ -514,17 +515,20 @@ impl Restore {
         Some(value)
     }
 
-    /// The end of the session was asked for.
-    fn seal(&self) {
+    /// The end of the session was asked for. Returns whether it already was.
+    fn seal(&self) -> bool {
+        let ending = self.ending.swap(true, Ordering::AcqRel);
         crate::window_memory::set_ending(true);
         self.change(|store| {
             store.seal();
             ((), true)
         });
+        ending
     }
 
     /// It was cancelled.
     fn unseal(&self) {
+        self.ending.store(false, Ordering::Release);
         crate::window_memory::set_ending(false);
         self.change(|store| {
             store.unseal();
@@ -533,19 +537,21 @@ impl Restore {
     }
 
     /// It was confirmed: with `save-restore` false nothing comes back.
-    async fn confirm(&self) {
+    /// Returns whether the saved apps do.
+    async fn confirm(&self) -> bool {
         if !self.enabled() {
-            return;
+            return false;
         }
         let save_restore = self.save_restore.clone();
         if off_executor(move || save_restore()).await.unwrap_or(true) {
-            return;
+            return true;
         }
         eprintln!("tuna-compositor: session manager: save-restore is off: saved apps discarded");
         self.change(|store| {
             store.discard();
             ((), true)
         });
+        false
     }
 }
 
@@ -810,16 +816,7 @@ impl Manager {
         // gnome-session seals its relaunch store as the end of the session
         // is asked for: apps quitting from here on are saved as running.
         self.restore.seal();
-        if let Ok(portal) = conn
-            .object_server()
-            .interface::<_, SaveRestorePortal>(save_restore_portal::PATH)
-            .await
-        {
-            let handles = portal.get().await.handles();
-            for handle in handles {
-                let _ = SaveRestorePortal::save_hint(portal.signal_emitter(), &handle).await;
-            }
-        }
+        save_restore_portal::request_saves(conn).await;
         // A forced logout never asks; otherwise each registered client is
         // asked first, and an objection shows the dialog.
         let flags = if mode == LOGOUT_MODE_FORCE {
@@ -840,7 +837,10 @@ impl Manager {
         // The nested preview's logind session is the host's: there the
         // session only ends through the dialog.
         if route == Route::Now && logind_session_is_ours() {
-            self.restore.confirm().await;
+            // A forced logout does not wait for the saves it asked for.
+            if self.restore.confirm().await && mode != LOGOUT_MODE_FORCE {
+                save_restore_portal::saves_done(conn, save_restore_portal::SAVE_TIMEOUT).await;
+            }
             self.clients_handle(conn.clone())
                 .end_and_perform(kind, flags)
                 .await;
@@ -872,7 +872,12 @@ impl Manager {
                 return Err(EndSessionError::Cancelled);
             };
             eprintln!("tuna-compositor: session manager: {confirmed:?} confirmed");
-            this.restore.confirm().await;
+            if this.restore.confirm().await {
+                // The apps stayed in use behind the dialog.
+                save_restore_portal::request_saves(&this.conn).await;
+                save_restore_portal::saves_done(&this.conn, save_restore_portal::SAVE_TIMEOUT)
+                    .await;
+            }
             // handle_end_session_dialog_confirmation: the confirmed end is
             // forced (`logout_mode = FORCE`).
             this.end_and_perform(confirmed, END_FLAG_FORCEFUL).await;
@@ -2150,6 +2155,78 @@ fn follow_own_logind_session(session: &zbus::Connection) {
     .and_then(|(system, path)| follow_logind_session(session, &system, path));
 }
 
+/// Have apps saved before logind sleeps, or powers off or restarts without
+/// this manager being asked (`systemctl reboot`, the power key, a remote
+/// shell). The latter seals the store as [`Manager::end_session`] does, so
+/// that the apps logind is about to stop count as open, not as crashed.
+///
+/// With app restore on, logind is held back until the apps have answered
+/// (at most [`save_restore_portal::SAVE_TIMEOUT`]). The delay inhibitor is
+/// this manager's own: the compositor locks the screen under its other one
+/// ([`crate::sleep`]) without waiting for this.
+async fn save_before_logind_acts(
+    session: zbus::Connection,
+    system: zbus::Connection,
+    restore: Restore,
+) -> zbus::Result<()> {
+    let logind = zbus::Proxy::new(
+        &system,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+    )
+    .await?;
+    let sleep = logind.receive_signal("PrepareForSleep").await?;
+    let shutdown = logind.receive_signal("PrepareForShutdown").await?;
+    let mut signals = sleep
+        .map(|signal| (false, signal))
+        .or(shutdown.map(|signal| (true, signal)));
+    let mut inhibitor = None;
+    let mut under_way = false;
+    loop {
+        if !under_way && inhibitor.is_none() && restore.enabled() {
+            inhibitor = logind
+                .call::<_, _, zbus::OwnedFd>(
+                    "Inhibit",
+                    &(
+                        "sleep:shutdown",
+                        "Tuna Desktop session",
+                        "Apps are saving their state",
+                        "delay",
+                    ),
+                )
+                .await
+                .inspect_err(|e| {
+                    eprintln!(
+                        "tuna-compositor: session manager: logind will not wait for apps to save: {e}"
+                    )
+                })
+                .ok();
+        }
+        let Some((shutdown, signal)) = signals.next().await else {
+            return Ok(());
+        };
+        let Ok((begins,)) = signal.body().deserialize::<(bool,)>() else {
+            continue;
+        };
+        under_way = begins;
+        if !begins {
+            if shutdown {
+                restore.unseal();
+            }
+            continue;
+        }
+        // What was asked for through this manager, it has seen to.
+        let save = !shutdown || (!restore.seal() && restore.confirm().await);
+        if save {
+            save_restore_portal::request_saves(&session).await;
+            save_restore_portal::saves_done(&session, save_restore_portal::SAVE_TIMEOUT).await;
+        }
+        // Closing it lets logind go ahead.
+        inhibitor = None;
+    }
+}
+
 /// How long after the manager takes its name the first saved app is
 /// relaunched, and the pause between two (the shell and the XDG autostart
 /// apps start meanwhile; a relaunch storm would compete with them).
@@ -2189,19 +2266,30 @@ fn relaunch(instances: Vec<(String, String)>, wayland_display: String) {
 }
 
 /// Start the apps whose windows the last session remembered
-/// ([`crate::window_memory`]), but those the relaunch store or XDG
-/// autostart starts itself.
+/// ([`crate::window_memory`]), but those the relaunch store or autostart
+/// starts itself.
 pub(crate) fn reopen_windows(wayland_display: &str) {
     let store = crate::app_restore::default_store_path()
         .map(|path| crate::app_restore::AppStore::load(&path))
         .unwrap_or_default();
     let apps: Vec<_> = crate::window_memory::saved_apps()
         .into_iter()
-        .filter(|app| !store.relaunches(app) && !crate::window_memory::autostarted(app))
+        .filter(|app| {
+            !store.relaunches(app)
+                && crate::window_memory::openable(app)
+                && !crate::window_memory::autostarted(app)
+        })
         .map(|app| (app, "windows".to_owned()))
         .collect();
-    if !apps.is_empty() {
+    if apps.is_empty() {
+        return;
+    }
+    if crate::window_memory::may_open() {
         relaunch(apps, wayland_display.to_owned());
+    } else {
+        eprintln!(
+            "tuna-compositor: windows: the last session ended as its apps were reopened; not reopening them"
+        );
     }
 }
 
@@ -2266,6 +2354,14 @@ pub fn start(wayland_display: &str) -> Share {
                         if !instances.is_empty() {
                             relaunch(instances, wayland_display);
                         }
+                    }
+                    if logind_session_is_ours() {
+                        let session = conn.clone();
+                        zruntime::spawn(async move {
+                            let system = zbus::Connection::system().await?;
+                            save_before_logind_acts(session, system, restore).await
+                        })
+                        .detach();
                     }
                     let _ = watcher.join();
                 }
@@ -3807,6 +3903,274 @@ mod tests {
         // Closed by the app: a clean quit, nothing to bring back.
         close(&handle, true);
         assert_eq!(states(), []);
+    }
+
+    /// An app registered through the portal, as xdg-desktop-portal does it,
+    /// that has been sent `hints` save hints.
+    struct PortalApp {
+        handle: zbus::OwnedObjectPath,
+        frontend: zbus::Connection,
+        hints: Arc<AtomicU32>,
+    }
+
+    impl PortalApp {
+        fn register(bus: &TestBus, app_id: &str) -> Self {
+            let frontend = bus.connect();
+            let token = app_id.replace('.', "_");
+            let handle = zbus::OwnedObjectPath::try_from(format!(
+                "/org/freedesktop/portal/desktop/session/t/{token}"
+            ))
+            .unwrap();
+            let hints = Arc::new(AtomicU32::new(0));
+            let mut signals = zbus::block_on(async {
+                Self::portal(&frontend)
+                    .await
+                    .receive_signal("SaveHint")
+                    .await
+            })
+            .unwrap();
+            let (mine, count) = (handle.clone(), hints.clone());
+            std::thread::spawn(move || {
+                while let Some(signal) = zbus::block_on(signals.next()) {
+                    let (handle,): (zbus::OwnedObjectPath,) = signal.body().deserialize().unwrap();
+                    if handle == mine {
+                        count.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+            });
+            let options: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
+            let _: HashMap<String, zbus::OwnedVariant> = zbus::block_on(async {
+                Self::portal(&frontend)
+                    .await
+                    .call("Register", &(&handle, app_id, options))
+                    .await
+            })
+            .unwrap();
+            Self {
+                handle,
+                frontend,
+                hints,
+            }
+        }
+
+        async fn portal(frontend: &zbus::Connection) -> zbus::Proxy<'static> {
+            zbus::Proxy::new(
+                frontend,
+                save_restore_portal::BUS_NAME,
+                save_restore_portal::PATH,
+                "org.freedesktop.impl.portal.SaveRestore",
+            )
+            .await
+            .unwrap()
+        }
+
+        fn hints(&self) -> u32 {
+            self.hints.load(Ordering::Acquire)
+        }
+
+        fn saved(&self) {
+            let (): () = zbus::block_on(async {
+                Self::portal(&self.frontend)
+                    .await
+                    .call("SaveHintResponse", &(&self.handle,))
+                    .await
+            })
+            .unwrap();
+        }
+
+        fn quit(&self) {
+            let (): () = zbus::block_on(async {
+                zbus::Proxy::new(
+                    &self.frontend,
+                    save_restore_portal::BUS_NAME,
+                    self.handle.as_str(),
+                    "org.freedesktop.impl.portal.Session",
+                )
+                .await
+                .unwrap()
+                .call("Close", &())
+                .await
+            })
+            .unwrap();
+        }
+    }
+
+    /// Serve the manager with app restore on.
+    fn serve_restoring(bus: &TestBus, restore: Restore) -> (zbus::Connection, Performed) {
+        let service = bus.connect();
+        let (perform, performed) = recorder();
+        let watcher = serve_timed(
+            &service,
+            Arc::new(Mutex::new(Registry::default())),
+            Share::default(),
+            true,
+            Hooks {
+                policy: Arc::new(|| (false, true)),
+                perform,
+                ends: Arc::new(|_| false),
+                end_timeout: END_SESSION_TIMEOUT,
+                restore,
+            },
+        )
+        .unwrap();
+        drop(watcher);
+        zbus::block_on(service.request_name(save_restore_portal::BUS_NAME)).unwrap();
+        zbus::block_on(service.request_name(NAME)).unwrap();
+        (service, performed)
+    }
+
+    #[test]
+    fn a_confirmed_logout_waits_for_apps_to_save_but_not_for_ones_that_left_or_never_answer() {
+        let bus = TestBus::spawn();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tuna/app-sessions.json");
+        let keep = Arc::new(AtomicBool::new(true));
+        let (_service, performed) = serve_restoring(&bus, restore_on(&path, keep.clone()));
+        let (shell, opened) = fake_shell(&bus);
+        let ended = || performed.lock().unwrap().len();
+        let mut dialogs = 0;
+        let mut log_out = |button: &str| {
+            dialogs += 1;
+            call_in_thread(&bus, "Logout", Some(LOGOUT_MODE_NORMAL))
+                .join()
+                .unwrap()
+                .unwrap();
+            wait_until("the dialog", || opened.lock().unwrap().len() == dialogs);
+            answer(&shell, button);
+        };
+        let notes = PortalApp::register(&bus, "org.example.Notes");
+        let mail = PortalApp::register(&bus, "org.example.Mail");
+
+        // Cancelled: the apps were asked to save, and nothing waits.
+        log_out("Canceled");
+        wait_until("the store to unseal", || !stored(&path).sealed);
+        wait_until("one hint each", || notes.hints() == 1 && mail.hints() == 1);
+        notes.saved();
+        mail.saved();
+
+        // Confirmed: asked again, for what changed behind the dialog. One
+        // answer each is only the first save.
+        log_out("ConfirmedLogout");
+        wait_until("two more hints each", || {
+            notes.hints() == 3 && mail.hints() == 3
+        });
+        notes.saved();
+        mail.saved();
+        notes.saved();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(ended(), 0, "ended before Mail's last save");
+        mail.saved();
+        wait_until("the logout", || ended() == 1);
+
+        // An app that quits instead of answering is not waited for.
+        log_out("ConfirmedLogout");
+        wait_until("two more hints each", || {
+            notes.hints() == 5 && mail.hints() == 5
+        });
+        notes.saved();
+        notes.saved();
+        let asked = Instant::now();
+        mail.quit();
+        wait_until("the second logout", || ended() == 2);
+        assert!(asked.elapsed() < save_restore_portal::SAVE_TIMEOUT / 2);
+
+        // One that never answers holds the logout up for the limit only.
+        let asked = Instant::now();
+        log_out("ConfirmedLogout");
+        wait_until("the third logout", || ended() == 3);
+        assert!(asked.elapsed() >= save_restore_portal::SAVE_TIMEOUT);
+
+        // Nothing comes back with save-restore off: nothing to wait for.
+        keep.store(false, Ordering::Release);
+        let asked = Instant::now();
+        log_out("ConfirmedLogout");
+        wait_until("the fourth logout", || ended() == 4);
+        assert!(asked.elapsed() < save_restore_portal::SAVE_TIMEOUT / 2);
+    }
+
+    /// logind's `Inhibit`: held while the pipe's write end is open.
+    struct Inhibitors(Arc<Mutex<Vec<std::io::PipeReader>>>);
+
+    #[interface(name = "org.freedesktop.login1.Manager")]
+    impl Inhibitors {
+        fn inhibit(&self, what: &str, _who: &str, _why: &str, mode: &str) -> zbus::OwnedFd {
+            assert_eq!((what, mode), ("sleep:shutdown", "delay"));
+            let (reader, writer) = std::io::pipe().unwrap();
+            self.0.lock().unwrap().push(reader);
+            std::os::fd::OwnedFd::from(writer).into()
+        }
+    }
+
+    #[test]
+    fn sleep_and_an_outside_reboot_wait_for_apps_to_save() {
+        use std::os::fd::AsRawFd;
+        let bus = TestBus::spawn();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tuna/app-sessions.json");
+        let restore = restore_on(&path, Arc::new(AtomicBool::new(true)));
+        let (service, _) = serve_restoring(&bus, restore.clone());
+        let notes = PortalApp::register(&bus, "org.example.Notes");
+
+        let pipes = Arc::new(Mutex::new(Vec::new()));
+        let logind = bus.connect();
+        zbus::block_on(
+            logind
+                .object_server()
+                .at("/org/freedesktop/login1", Inhibitors(pipes.clone())),
+        )
+        .unwrap();
+        zbus::block_on(logind.request_name("org.freedesktop.login1")).unwrap();
+        let prepare = |signal: &str, begins: bool| {
+            zbus::block_on(logind.emit_signal(
+                None::<()>,
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                signal,
+                &(begins,),
+            ))
+            .unwrap();
+        };
+        let taken = || pipes.lock().unwrap().len();
+        let held = |index: usize| {
+            let pipes = pipes.lock().unwrap();
+            let mut poll = libc::pollfd {
+                fd: pipes[index].as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd for a descriptor `pipes` keeps open.
+            assert!(unsafe { libc::poll(&mut poll, 1, 0) } >= 0);
+            poll.revents & libc::POLLHUP == 0
+        };
+        let system = bus.connect();
+        std::thread::spawn(move || {
+            zbus::block_on(save_before_logind_acts(service, system, restore))
+        });
+
+        wait_until("the inhibitor", || taken() == 1);
+        prepare("PrepareForSleep", true);
+        wait_until("a hint", || notes.hints() == 1);
+        assert!(held(0), "sleep went ahead of the save");
+        notes.saved();
+        wait_until("sleep to go ahead", || !held(0));
+        assert_eq!(taken(), 1, "nothing is held back while asleep");
+        prepare("PrepareForSleep", false);
+        wait_until("the inhibitor again", || taken() == 2);
+        assert!(held(1));
+        assert_eq!(notes.hints(), 1, "waking asks for no save");
+        assert!(!stored(&path).sealed);
+
+        // `systemctl reboot`: what logind stops now was open, not crashed.
+        prepare("PrepareForShutdown", true);
+        wait_until("another hint", || notes.hints() == 2);
+        assert!(stored(&path).sealed);
+        assert!(held(1), "the reboot went ahead of the save");
+        notes.saved();
+        wait_until("the reboot to go ahead", || !held(1));
+        // Called off: the session goes on as before.
+        prepare("PrepareForShutdown", false);
+        wait_until("the inhibitor once more", || taken() == 3);
+        assert!(!stored(&path).sealed);
     }
 
     #[test]

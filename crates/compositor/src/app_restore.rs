@@ -1,6 +1,6 @@
 //! App relaunch after logout and reboot (#1634): gnome-session 51's
 //! private `RegisterRestore` family and its relaunch store, behind Tuna's
-//! off-by-default switch.
+//! switch.
 //!
 //! GNOME 51 ships this code hidden: gnome-session 51 implements
 //! `RegisterRestore`, `UnregisterRestore` and `DeletedInstanceIds`
@@ -13,7 +13,7 @@
 //! delete the state files of the ids they are handed back to clean up
 //! (then `DeletedInstanceIds`), and call `UnregisterRestore` when they quit.
 //!
-//! The switch is `org.tuna.desktop.session app-restore` (default false,
+//! The switch is `org.tuna.desktop.session app-restore` (default true,
 //! docs/design/session-restore.md, decision 2). While it is off the
 //! `RegisterRestore` family answers `UnknownMethod`, as Tuna always did,
 //! and GTK carries on with reason `launch` and instance `fallback`: what a

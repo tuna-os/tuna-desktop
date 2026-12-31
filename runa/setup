@@ -7,10 +7,8 @@
 # every surface can be told how to rasterise text,
 # an open popup menu is drawn again when subpixel text is ready for it,
 # a surface can change its layer-shell namespace,
-# and the watch for a screen reader sleeps where there is no accessibility service. rune-adwaita gets patches/adwaita-*.patch:
-# its apps draw in the user's font, the wallpaper grid fits its columns beside the sidebar, a lasting
-# scroll bar can have another colour than white, and the top bar's fades ease in and out as GNOME's do,
-# a button's pill in GNOME's shorter time.
+# and the watch for a screen reader sleeps where there is no accessibility service. rune-adwaita gets patches/adwaita-*.patch,
+# when there are any: changes it doesn't have yet, such as a button's pill in GNOME's shorter time.
 #
 # Usage: runa/setup [RUNE RUNE_ADWAITA]
 #
@@ -42,6 +40,7 @@ have() {
     git -C "$1" add -AN && git -C "$1" diff HEAD | sha256sum
 }
 
+shopt -s nullglob
 adw_patches=("$PWD"/patches/adwaita-*.patch)
 
 mkdir -p .deps
@@ -54,7 +53,7 @@ if [ $# = 2 ]; then
     cp -r "$adw_from" .deps/rune-adwaita
     chmod -R u+w .deps
 else
-    adw_want="$adw_rev $(cat "${adw_patches[@]}" | sha256sum | cut -d' ' -f1)"
+    adw_want="$adw_rev $(cat /dev/null "${adw_patches[@]}" | sha256sum | cut -d' ' -f1)"
     adw_stamp=$(cat .deps/rune-adwaita.stamp 2>/dev/null || true)
     adw_have=$(have .deps/rune-adwaita 2>/dev/null || true)
     if [ "$adw_stamp" != "$adw_want $adw_have" ]; then
