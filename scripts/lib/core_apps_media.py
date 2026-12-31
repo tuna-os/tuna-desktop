@@ -1102,7 +1102,11 @@ def _camera(d):
             lambda observation: vivid_gallery_pixels(
                 observation["frame_path"], observation["frame_bounds"])["matches"], timeout=30)
         persisted_pixels = vivid_gallery_pixels(gallery["frame_path"], gallery["frame_bounds"])
-        d.keys("esc")
+        # Its Back button, not Escape: Snapshot binds Escape on the gallery
+        # widget, so it only works with the keyboard focus inside, and a
+        # button pressed through accessibility leaves none
+        # (run 52849614327; GNOME Snapshot 51 gallery.rs).
+        _button(d, current, "Back")
         _wait_text(d, current, "camera-back-from-gallery", "Take Picture")
         return {"gallery": gallery, "actual_persisted_pixels": persisted_pixels,
                 "new_native_capture": probe(current, phase)}
