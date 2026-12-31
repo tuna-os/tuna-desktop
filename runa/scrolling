@@ -103,7 +103,7 @@ set_key org.gnome.desktop.wm.preferences workspace-names "['Mail', 'Code']"
 sleep 1
 hides '"Mail"' || fail "the other layouts don't name the workspace"
 echo "ok: the other layouts don't name the workspace"
-agent key super+Page_Down >/dev/null
+press key super+Page_Down
 check "their workspace popup is at the bottom centre" popup 'abs(x + w / 2 - W / 2) <= 1 and y + h == H - 59'
 agent key super+Page_Up >/dev/null
 check "and goes" has "not layer('tuna-workspace-popup')"
@@ -133,7 +133,7 @@ check "a command can be run" shows 'Run a Command'
 agent type tuna-where >/dev/null
 agent key Return >/dev/null
 check "programs start in its folder" grep -qx "$dir/folder" "$dir/where"
-agent key super+Page_Down >/dev/null
+press key super+Page_Down
 check "the popup is in the middle of the right edge" popup 'x + w == W and abs(y + h / 2 - H / 2) <= 1'
 check "the next workspace has its own name" shows '"Code"'
 check "and the desktop's picture" wallpaper_is "$desktop"
