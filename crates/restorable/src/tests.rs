@@ -2,6 +2,7 @@
 //! layout and stand-in contexts, driven through the registered vfuncs.
 
 use super::*;
+use gtk4::gio;
 
 #[derive(Default)]
 struct Context {
@@ -72,7 +73,7 @@ fn window() -> Window {
         restore: Box::new(move |state| to.borrow_mut().push(state.clone())),
         keys: &["page", "absent"],
     };
-    let object = unsafe { restorable_object(API, glib::Object::static_type(), hooks) };
+    let object = restorable_object(API, glib::Object::static_type(), hooks);
     Window {
         object,
         page,
@@ -106,7 +107,7 @@ impl Window {
 
 #[test]
 fn stock_gtk_has_no_api_so_the_helper_is_inactive() {
-    assert!(Api::load().is_none());
+    assert!(!available());
 }
 
 #[test]
@@ -130,6 +131,15 @@ fn state_saved_through_the_interface_comes_back_after_a_logout_or_crash() {
 }
 
 #[test]
+fn what_a_window_carries_goes_with_it() {
+    let before = ATTACHED.with(|all| all.borrow().len());
+    let first = window();
+    assert_eq!(ATTACHED.with(|all| all.borrow().len()), before + 1);
+    drop(first);
+    assert_eq!(ATTACHED.with(|all| all.borrow().len()), before);
+}
+
+#[test]
 fn an_ordinary_launch_restores_nothing() {
     let mut context = Context {
         state: BTreeMap::from([("page".into(), "dock".to_variant())]),
@@ -138,4 +148,36 @@ fn an_ordinary_launch_restores_nothing() {
     let after = window();
     after.call(after.iface().restore_state, &mut context);
     assert!(after.restored.borrow().is_empty());
+}
+
+/// Two first windows of one type at once register its subtype once, and
+/// neither sees it before it has the interface.
+#[test]
+fn windows_built_at_once_share_one_complete_subtype() {
+    for parent in [
+        gio::Menu::static_type(),
+        gio::Cancellable::static_type(),
+        gio::SimpleActionGroup::static_type(),
+    ] {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    let hooks = Hooks {
+                        save: Box::new(State::new),
+                        restore: Box::new(|_| {}),
+                        keys: &[],
+                    };
+                    start.wait();
+                    let object = restorable_object(API, parent, hooks);
+                    let interface: glib::Type = unsafe { from_glib(stand_in_type()) };
+                    assert!(object.type_().is_a(interface));
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("a window");
+        }
+    }
 }

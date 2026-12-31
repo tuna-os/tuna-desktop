@@ -105,7 +105,10 @@ An app keeps only what it implements `GtkRestorable` for; other GTK apps
 are relaunched with their windows at most. Of Tuna's own apps, only
 Extensions saves state: its open page, beside its window
 (G-RESTORE-EXTENSIONS). It finds the API at run time (`crates/restorable`),
-so the same binary runs on stock GTK and saves nothing there. The transfer
+so the same binary runs on stock GTK and saves nothing there. GTK registers
+an app for restore as it starts, so the run D-Bus starts for the overview's
+search does not turn saving on: asked for a window, it leaves and starts an
+ordinary run, which restores as any launch does. The transfer
 and remote help apps do not use it yet (#4014).
 
 ## Where upstream is

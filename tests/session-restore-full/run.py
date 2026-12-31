@@ -24,7 +24,10 @@ arranges its four windows.
                       waited for, and what was typed last is kept
   G-RESTORE-EXTENSIONS
                       tuna-extensions, run on the patched GTK, is relaunched
-                      after logout and login at the same size on the same page
+                      after logout and login at the same size on the same page;
+                      its search service is neither relaunched nor changes
+                      what was saved, and a window opened from a search after
+                      a crash recovers that page
 """
 import argparse
 import json
@@ -167,6 +170,10 @@ def extensions_size():
     return wait(same, "a settled Extensions window")
 
 
+def extensions_states():
+    return {f.name: f.read_bytes() for f in state_home.glob(f"{EXTENSIONS_APP}@*.state")}
+
+
 def saved_page():
     files = list(state_home.glob(f"{EXTENSIONS_APP}@*.state"))
     check(len(files) == 1, f"one Extensions state file: {files}")
@@ -174,6 +181,19 @@ def saved_page():
     doc = GLib.Variant.new_from_bytes(GLib.VariantType("(a{sv}a{sv}a(a{sv}a{sv}))"), raw, False).unpack()
     check(len(doc[2]) == 1, f"one saved Extensions window: {doc}")
     return doc[2][0][1].get("page")
+
+
+def search_call(method, *values):
+    """A call to Extensions' search provider, once it serves it."""
+    wait(lambda: run(["gdbus", "call", "--session", "--dest", EXTENSIONS_APP, "--object-path",
+                      "/org/tuna/Extensions/SearchProvider", "--method",
+                      f"org.gnome.Shell.SearchProvider2.{method}", *values]), f"the search provider's {method}")
+
+
+def search_service(name):
+    """Extensions as D-Bus starts it for the overview's search."""
+    spawn([*extensions.split(), "--gapplication-service"], name, {"WAYLAND_DISPLAY": SOCKET})
+    search_call("GetInitialResultSet", "['dock']")
 
 
 def layout():
@@ -453,7 +473,40 @@ try:
     # Saving again writes the page now open.
     logout(core, daemon)
     check(saved_page() == "builtin:dock", f"the restored window is on {saved_page()!r}")
-    results["G-RESTORE-EXTENSIONS"] = "relaunched at login with its window at the same size, on the Dock's page"
+
+    # Killed: its page waits for the next window.
+    core, daemon = login(8)
+    wait(lambda: f"relaunching {EXTENSIONS_APP}" in log_of("compositor-8"), "Extensions is relaunched", 15)
+    extensions_size()
+    time.sleep(2)
+    for pid in extensions_pids():
+        os.kill(pid, signal.SIGKILL)
+    wait(lambda: not windows(EXTENSIONS_APP), "Extensions is gone")
+    time.sleep(2)
+    logout(core, daemon)
+
+    # A search alone does not register for restore.
+    core, daemon = login(9)
+    time.sleep(5)
+    before = extensions_states()
+    search_service("extensions-search-9")
+    time.sleep(2)
+    logout(core, daemon)
+    check(extensions_states() == before, "a search changed the saved state")
+
+    core, daemon = login(10)
+    time.sleep(5)
+    check(not windows(EXTENSIONS_APP) and not extensions_pids(), "a search run was relaunched")
+    search_service("extensions-search-10")
+    search_call("LaunchSearch", "['dock']", "0")
+    recovered = extensions_size()
+    check(recovered == sized, f"Extensions was recovered as {recovered}, not {sized}")
+    time.sleep(2)
+    logout(core, daemon)
+    check(saved_page() == "builtin:dock", f"the recovered window is on {saved_page()!r}")
+    results["G-RESTORE-EXTENSIONS"] = ("relaunched at login with its window at the same size, on the Dock's page; "
+                                       "a search alone left that state as it was, and the window a search "
+                                       "opened after a crash recovered it")
     success = True
 except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
     receipt["failure"] = str(error)

@@ -9,11 +9,16 @@
 //! GTK only saves objects that implement the interface, so [`window`]
 //! registers a subtype of the window's type that does and forwards to the
 //! app's [`Hooks`]. The state is strings by key.
+//!
+//! GTK registers an app for restore as it starts up. A run that may never
+//! show a window (a search service) must not call [`enable`]; see
+//! [`available`].
 
-use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use glib::gobject_ffi;
 use glib::object::IsClass;
@@ -58,13 +63,13 @@ struct Api {
 impl Api {
     /// The functions, if the GTK this process runs on has all of them.
     fn load() -> Option<Api> {
-        fn symbol(name: &CStr) -> Option<*mut c_void> {
-            // SAFETY: looks a name up among the loaded libraries.
-            let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-            (!found.is_null()).then_some(found)
-        }
-        // SAFETY: each symbol has the type the patched GTK declares for it.
+        // SAFETY: looks names up among the loaded libraries, and each
+        // symbol has the type the patched GTK declares for it.
         unsafe {
+            let symbol = |name: &CStr| {
+                let found = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
+                (!found.is_null()).then_some(found)
+            };
             Some(Api {
                 restorable_type: std::mem::transmute::<*mut c_void, GetType>(symbol(
                     c"gtk_restorable_get_type",
@@ -83,12 +88,15 @@ impl Api {
     }
 }
 
+/// Whether the GTK this process runs on can save state.
+pub fn available() -> bool {
+    Api::load().is_some()
+}
+
 /// Session restore, on a GTK that has it.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Restore {
     api: Api,
-    /// Whether this run has built a window.
-    built: Rc<Cell<bool>>,
 }
 
 /// Turn on saving for `app`, before it runs. `build` must build the app's
@@ -98,7 +106,6 @@ pub fn enable<A: IsA<gtk::Application>>(app: &A, build: impl Fn(&A) + 'static) -
     let app_ref = app.upcast_ref::<gtk::Application>();
     app_ref.find_property("support-save")?;
     app_ref.set_property("support-save", true);
-    let built = Rc::new(Cell::new(false));
     let weak = app.downgrade();
     app_ref.connect_local("restore-window", false, move |_| {
         if let Some(app) = weak.upgrade() {
@@ -112,15 +119,7 @@ pub fn enable<A: IsA<gtk::Application>>(app: &A, build: impl Fn(&A) + 'static) -
         }
         None
     });
-    // GTK saves on the way out. A run with no window (a search provider
-    // answering the overview) would replace the saved state with nothing.
-    let seen = built.clone();
-    app_ref.connect_shutdown(move |app| {
-        if !seen.get() {
-            app.set_property("support-save", false);
-        }
-    });
-    Some(Restore { api, built })
+    Some(Restore { api })
 }
 
 /// A new `W`, saved and restored through `hooks` when `restore` is some.
@@ -129,14 +128,9 @@ pub fn window<W: IsA<gtk::Window> + IsA<glib::Object> + IsClass>(
     hooks: Hooks,
 ) -> W {
     match restore {
-        Some(restore) => {
-            restore.built.set(true);
-            // SAFETY: `api` holds the running GTK's own functions.
-            let object = unsafe { restorable_object(restore.api, W::static_type(), hooks) };
-            object
-                .downcast()
-                .unwrap_or_else(|_| unreachable!("a subtype of W"))
-        }
+        Some(restore) => restorable_object(restore.api, W::static_type(), hooks)
+            .downcast()
+            .unwrap_or_else(|_| unreachable!("a subtype of W")),
         None => glib::Object::new::<W>(),
     }
 }
@@ -163,14 +157,14 @@ struct Attached {
     saved: RefCell<State>,
 }
 
-const ATTACHED: &str = "tuna-restorable";
+thread_local! {
+    /// By object address, until the object goes. GTK objects stay on one
+    /// thread.
+    static ATTACHED: RefCell<HashMap<usize, Rc<Attached>>> = RefCell::default();
+}
 
-/// # Safety
-/// `object` is a live instance made by [`restorable_object`].
-unsafe fn attached<'a>(object: *mut gobject_ffi::GObject) -> Option<&'a Attached> {
-    let key = CString::new(ATTACHED).ok()?;
-    let data = gobject_ffi::g_object_get_data(object, key.as_ptr());
-    (data as *const Attached).as_ref()
+fn attached(object: *mut gobject_ffi::GObject) -> Option<Rc<Attached>> {
+    ATTACHED.with(|all| all.borrow().get(&(object as usize)).cloned())
 }
 
 unsafe extern "C" fn save_state(object: *mut gobject_ffi::GObject, context: *mut c_void) {
@@ -231,44 +225,55 @@ unsafe extern "C" fn iface_init(iface: glib::ffi::gpointer, _: glib::ffi::gpoint
     iface.check_state_dirty = Some(check_state_dirty);
 }
 
-/// `parent`'s subtype that implements the interface, registered once.
-unsafe fn subtype(parent: glib::Type, interface: glib::Type) -> glib::Type {
+/// A new instance of `parent`'s subtype that implements the interface,
+/// carrying `hooks`.
+fn restorable_object(api: Api, parent: glib::Type, hooks: Hooks) -> glib::Object {
+    /// Held from the look-up to the added interface.
+    static REGISTERING: Mutex<()> = Mutex::new(());
     let name = format!("TunaRestorable_{}", parent.name());
-    if let Some(found) = glib::Type::from_name(&name) {
-        return found;
-    }
-    let mut query: gobject_ffi::GTypeQuery = std::mem::zeroed();
-    gobject_ffi::g_type_query(parent.into_glib(), &mut query);
-    let name = CString::new(name).expect("a type name has no NUL");
-    let new = gobject_ffi::g_type_register_static_simple(
-        parent.into_glib(),
-        name.as_ptr(),
-        query.class_size,
-        None,
-        query.instance_size,
-        None,
-        0,
-    );
-    let info = gobject_ffi::GInterfaceInfo {
-        interface_init: Some(iface_init),
-        interface_finalize: None,
-        interface_data: std::ptr::null_mut(),
-    };
-    gobject_ffi::g_type_add_interface_static(new, interface.into_glib(), &info);
-    from_glib(new)
-}
-
-unsafe fn restorable_object(api: Api, parent: glib::Type, hooks: Hooks) -> glib::Object {
-    let interface: glib::Type = from_glib((api.restorable_type)());
-    let object = glib::Object::with_type(subtype(parent, interface));
-    object.set_data(
-        ATTACHED,
-        Attached {
-            api,
-            hooks,
-            saved: RefCell::default(),
-        },
-    );
+    let registering = REGISTERING.lock().unwrap_or_else(|held| held.into_inner());
+    // SAFETY: `api` holds the running GTK's own functions; the new type
+    // adds no fields to `parent`, and `iface_init` fills the layout the
+    // interface declares.
+    let subtype = glib::Type::from_name(&name).unwrap_or_else(|| unsafe {
+        let interface = (api.restorable_type)();
+        let mut query: gobject_ffi::GTypeQuery = std::mem::zeroed();
+        gobject_ffi::g_type_query(parent.into_glib(), &mut query);
+        let name = CString::new(name.as_str()).expect("a type name has no NUL");
+        let new = gobject_ffi::g_type_register_static_simple(
+            parent.into_glib(),
+            name.as_ptr(),
+            query.class_size,
+            None,
+            query.instance_size,
+            None,
+            0,
+        );
+        let info = gobject_ffi::GInterfaceInfo {
+            interface_init: Some(iface_init),
+            interface_finalize: None,
+            interface_data: std::ptr::null_mut(),
+        };
+        gobject_ffi::g_type_add_interface_static(new, interface, &info);
+        from_glib(new)
+    });
+    drop(registering);
+    let object = glib::Object::with_type(subtype);
+    let address = object.as_ptr() as usize;
+    ATTACHED.with(|all| {
+        all.borrow_mut().insert(
+            address,
+            Rc::new(Attached {
+                api,
+                hooks,
+                saved: RefCell::default(),
+            }),
+        )
+    });
+    object.add_weak_ref_notify_local(move || {
+        // Gone already when the thread is ending.
+        let _ = ATTACHED.try_with(|all| all.borrow_mut().remove(&address));
+    });
     object
 }
 

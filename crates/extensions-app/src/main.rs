@@ -20,13 +20,18 @@
 //! extensions, built-in features and their settings by name, and opens
 //! the window on the page that holds one (`extensions_search.rs`, #1923).
 //! `tuna-extensions --extension <id>` opens on a page directly.
+//!
+//! Where GTK can save state, the search service shows no window itself: it
+//! leaves, and starts an ordinary run that does (docs/design/session-restore.md).
 
 mod dev;
 mod extension_settings;
 mod extensions_search;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::unix::process::CommandExt;
 use std::rc::Rc;
 
 use extension_settings::{Notify, Store};
@@ -47,7 +52,11 @@ const BUS_PATH: &str = "/org/tuna/Shell/Extensions";
 thread_local! {
     /// The window's state, once built (for `--show` from a later launch).
     static UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
-    static RESTORE: RefCell<Option<tuna_restorable::Restore>> = const { RefCell::new(None) };
+    static RESTORE: Cell<Option<tuna_restorable::Restore>> = const { Cell::new(None) };
+    /// Whether this run leaves its windows to a new one.
+    static HANDS_OVER: Cell<bool> = const { Cell::new(false) };
+    /// The arguments of the run that takes over, once this one has left.
+    static NEXT_RUN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
 const SEARCH_PATH: &str = "/org/tuna/Extensions/SearchProvider";
@@ -92,12 +101,17 @@ fn main() -> glib::ExitCode {
     // Started by D-Bus for a search, it leaves soon after the last call.
     app.set_inactivity_timeout(10_000);
     // Where GTK can save state, the open page comes back after a logout.
-    let restore = tuna_restorable::enable(&app, |app| {
-        build(app);
-    });
-    RESTORE.with(|slot| *slot.borrow_mut() = restore);
+    // GTK registers for that as it starts, so a search service, which may
+    // never show a window, leaves it off and hands its windows over.
+    if hands_windows_over(std::env::args_os(), tuna_restorable::available()) {
+        HANDS_OVER.set(true);
+    } else {
+        RESTORE.set(tuna_restorable::enable(&app, |app| {
+            build(app);
+        }));
+    }
     app.connect_startup(serve_search);
-    app.connect_activate(|app| show(app, None));
+    app.connect_activate(|app| launch(app, &[APP_ID.to_owned()]));
     // The running instance gets every launch's arguments: `--show ID` (the
     // shell's notice about a failed extension) or `--extension ID` (a
     // search result; also `builtin:<id>`). Read by hand: with no options
@@ -108,14 +122,49 @@ fn main() -> glib::ExitCode {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        let page = option_value(&args, "--extension").and_then(|text| Page::parse(&text));
-        show(app, page.as_ref());
-        if let Some(id) = option_value(&args, "--show") {
-            show_row(&id);
-        }
+        launch(app, &args);
         glib::ExitCode::SUCCESS
     });
-    app.run()
+    let status = app.run();
+    // The bus name is free by now, so the new run is the primary one.
+    let Some(args) = NEXT_RUN.take() else {
+        return status;
+    };
+    let error = std::env::current_exe()
+        .map(|exe| std::process::Command::new(exe).args(args).exec())
+        .unwrap_or_else(|error| error);
+    eprintln!("tuna-extensions: starting again: {error}");
+    glib::ExitCode::FAILURE
+}
+
+/// Whether a run started with `args` is a search service on a GTK that
+/// `saves` state.
+fn hands_windows_over(args: impl IntoIterator<Item = OsString>, saves: bool) -> bool {
+    saves && args.into_iter().any(|a| a == "--gapplication-service")
+}
+
+/// What to start the run that takes over with: the launch's arguments, less
+/// the program and the service's own flag.
+fn next_run_args(args: &[String]) -> Vec<String> {
+    args.iter()
+        .skip(1)
+        .filter(|a| *a != "--gapplication-service")
+        .cloned()
+        .collect()
+}
+
+/// Show what a launch with `args` asks for, here or in a new run.
+fn launch(app: &adw::Application, args: &[String]) {
+    if HANDS_OVER.get() {
+        NEXT_RUN.set(Some(next_run_args(args)));
+        app.quit();
+        return;
+    }
+    let page = option_value(args, "--extension").and_then(|text| Page::parse(&text));
+    show(app, page.as_ref());
+    if let Some(id) = option_value(args, "--show") {
+        show_row(&id);
+    }
 }
 
 /// `FLAG VALUE` (or `FLAG=VALUE`) among the arguments.
@@ -320,11 +369,11 @@ fn serve_search(app: &adw::Application) {
                     }
                     "ActivateResult" => {
                         let id = params.child_value(0).str().unwrap_or("").to_owned();
-                        show(&app, Page::parse(&id).as_ref());
+                        launch(&app, &[APP_ID.to_owned(), "--extension".to_owned(), id]);
                         invocation.return_value(None);
                     }
                     "LaunchSearch" => {
-                        show(&app, None);
+                        launch(&app, &[APP_ID.to_owned()]);
                         invocation.return_value(None);
                     }
                     _ => invocation
@@ -1127,7 +1176,7 @@ fn build(app: &adw::Application) -> gtk::Window {
     root.set_tag(Some("extensions"));
     nav.add(&root);
     toasts.set_child(Some(&nav));
-    let restore = RESTORE.with(|slot| slot.borrow().clone());
+    let restore = RESTORE.get();
     let open = nav.clone();
     let window: adw::ApplicationWindow = tuna_restorable::window(
         restore.as_ref(),
@@ -1155,6 +1204,18 @@ fn build(app: &adw::Application) -> gtk::Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_service_leaves_windows_to_another_run_where_gtk_saves() {
+        let service = ["tuna-extensions", "--gapplication-service"].map(OsString::from);
+        assert!(hands_windows_over(service.clone(), true));
+        assert!(!hands_windows_over(service, false), "stock GTK");
+        assert!(!hands_windows_over(["tuna-extensions".into()], true));
+        let args = [APP_ID, "--extension", "builtin:dock"].map(str::to_owned);
+        assert_eq!(next_run_args(&args), ["--extension", "builtin:dock"]);
+        let args = ["tuna-extensions", "--gapplication-service"].map(str::to_owned);
+        assert!(next_run_args(&args).is_empty());
+    }
 
     #[test]
     fn the_saved_page_names_what_is_open() {
@@ -1232,6 +1293,16 @@ mod tests {
             eprintln!("skipping: needs TUNA_REQUIRE_SCROLLBARS=1");
             return;
         }
+        // An installed extension, for its log page. This test runs alone.
+        let data = std::env::temp_dir().join(format!("tuna-restore-page-{}", std::process::id()));
+        std::fs::create_dir_all(data.join("tuna/extensions")).unwrap();
+        std::fs::write(
+            data.join("tuna/extensions/org.example.Demo.toml"),
+            "id = \"org.example.Demo\"\nname = \"Demo\"\ndescription = \"A demo\"\n\
+             exec = \"/bin/true\"\napi = 1\ncapabilities = []\nlicense = \"MIT\"\n",
+        )
+        .unwrap();
+        std::env::set_var("XDG_DATA_HOME", &data);
         adw::init().expect("actual GTK display required");
         let app = adw::Application::builder()
             .application_id("org.tuna.ExtensionsRestoreProof")
@@ -1248,6 +1319,9 @@ mod tests {
         // A page that is gone leaves the list.
         restore_page("logs:org.example.Gone");
         assert_eq!(shown(), "");
+        restore_page("logs:org.example.Demo");
+        assert_eq!(shown(), "logs:org.example.Demo");
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     /// P-A11Y-05 (#351): the window's page shows a bar of its own with
