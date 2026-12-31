@@ -3742,19 +3742,25 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_
                                 eprintln!("tuna-shell-gtk: screenshot failed");
                                 return;
                             };
-                            let name = file
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            // Gradia's hand-off when it is installed.
-                            gradia::post_saved(
-                                &notify,
-                                "Screenshot",
-                                "Screenshot captured",
-                                &name,
-                                Some(&file),
-                            );
-                            done(Some(file));
+                            let notify = notify.clone();
+                            screenshot_ui::copy_saved_png(&file.clone(), move |copied| {
+                                let body = if copied {
+                                    "You can paste the image from the clipboard.".to_owned()
+                                } else {
+                                    file.file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_default()
+                                };
+                                // Gradia's hand-off when it is installed.
+                                gradia::post_saved(
+                                    &notify,
+                                    "Screenshot",
+                                    "Screenshot captured",
+                                    &body,
+                                    Some(&file),
+                                );
+                                done(Some(file));
+                            });
                         }
                         Err(e) => eprintln!("tuna-shell-gtk: screenshot failed: {e}"),
                     },
