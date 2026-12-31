@@ -34,7 +34,7 @@ pub mod host;
 mod menu_rows;
 pub mod registry;
 mod remote;
-mod watch;
+pub(crate) mod watch;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -568,10 +568,11 @@ Known gap:
 `tuna-ext-budslink`, manifest `org.tuna.extensions.BudsLink`
 (`add-panel-menu`), code `crates/extension-ports/src/budslink.rs`.
 
-- Polls BlueZ every 5 s. It holds the BudsLink service
-  (`io.github.maniacx.BudsLink`, `HoldService` renewed every 120 s) only
-  while a connected device advertises a supported UUID, and releases it
-  otherwise.
+- Reads BlueZ and the app again when one of them signals a change (a
+  device connecting, `DeviceAdded`, a device's `PropertiesChanged`), not on
+  a timer. It holds the BudsLink service (`io.github.maniacx.BudsLink`,
+  `HoldService` renewed every 120 s) only while a connected device
+  advertises a supported UUID, and releases it otherwise.
 - Only `HoldService` may D-Bus-activate the app. `ReleaseService` runs
   only after a hold succeeded, so an absent Flatpak is never started.
   This follows Ohio's startup patch.

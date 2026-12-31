@@ -10,6 +10,7 @@ use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
 
+use crate::extensions::watch::PathWatch;
 use crate::updates::*;
 
 /// The indicator: the top-bar icon, the Quick Settings tile and the
@@ -21,7 +22,7 @@ pub struct Updates {
     summary: Cell<Summary>,
     checking: Cell<bool>,
     timer: RefCell<Option<glib::SourceId>>,
-    _monitors: RefCell<Vec<gio::FileMonitor>>,
+    _monitors: RefCell<Vec<PathWatch>>,
 }
 
 impl Updates {
@@ -62,17 +63,13 @@ impl Updates {
         }
         let monitors = changed_files()
             .into_iter()
-            .filter_map(|path| {
-                let monitor = gio::File::for_path(path)
-                    .monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
-                    .ok()?;
+            .map(|path| {
                 let weak = Rc::downgrade(&me);
-                monitor.connect_changed(move |_, _, _, _| {
+                PathWatch::file(path, move || {
                     if let Some(me) = weak.upgrade() {
                         me.schedule(AFTER_CHANGE);
                     }
-                });
-                Some(monitor)
+                })
             })
             .collect();
         *me._monitors.borrow_mut() = monitors;

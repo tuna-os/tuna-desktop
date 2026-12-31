@@ -15,6 +15,7 @@ use tuna_shell_host::apps;
 use crate::caffeine::{self, DbusInhibitor};
 use crate::cloud_drives::CloudDrives;
 use crate::cloud_state::{self, Review, Service};
+use crate::extensions::watch::PathWatch;
 use crate::indicators::{Place, Status};
 use crate::kbd_backlight::{self, KeyboardState};
 use crate::layout_guide::Answer;
@@ -89,7 +90,7 @@ struct Updates {
     waiting: Cell<Summary>,
     checking: Cell<bool>,
     timer: RefCell<Option<glib::SourceId>>,
-    monitors: RefCell<Vec<gio::FileMonitor>>,
+    monitors: RefCell<Vec<PathWatch>>,
 }
 
 #[derive(Default)]
@@ -311,20 +312,15 @@ impl Extras {
                 });
             }
         });
-        let monitor = |path| {
-            let none = (gio::FileMonitorFlags::NONE, gio::Cancellable::NONE);
-            let monitor = gio::File::for_path(path)
-                .monitor_file(none.0, none.1)
-                .ok()?;
+        let follow = |path| {
             let extras = Rc::downgrade(self);
-            monitor.connect_changed(move |_, _, _, _| {
+            PathWatch::file(path, move || {
                 if let Some(extras) = extras.upgrade() {
                     extras.check_in(updates::AFTER_CHANGE);
                 }
-            });
-            Some(monitor)
+            })
         };
-        let all = updates::changed_files().into_iter().filter_map(monitor);
+        let all = updates::changed_files().into_iter().map(follow);
         u.monitors.borrow_mut().extend(all);
         self.check_in(updates::FIRST_CHECK);
     }

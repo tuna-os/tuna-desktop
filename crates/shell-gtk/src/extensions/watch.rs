@@ -2,7 +2,9 @@
 //! directory does not exist yet, watch the next component in its nearest
 //! existing ancestor and move the watch down after it appears.
 
+use gio::glib;
 use gio::prelude::*;
+use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -111,6 +113,47 @@ impl Drop for Watch {
     }
 }
 
+/// A file or a directory to be told about, which need not exist yet.
+///
+/// Gio's own monitor of a path whose parent is missing looks for it again
+/// every four seconds, for as long as it is missing. This one sleeps on the
+/// nearest directory there is, and moves down as the rest appears.
+pub struct PathWatch {
+    _watch: Rc<RefCell<Option<Watch>>>,
+}
+
+impl PathWatch {
+    pub fn file(path: PathBuf, changed: impl Fn() + 'static) -> Self {
+        Self::new(path, Interest::File, changed)
+    }
+
+    /// Anything in the directory.
+    // Runa builds this file too, and watches the apps with it.
+    #[allow(dead_code)]
+    pub fn directory(path: PathBuf, changed: impl Fn() + 'static) -> Self {
+        Self::new(path, Interest::Directory, changed)
+    }
+
+    fn new(path: PathBuf, interest: Interest, changed: impl Fn() + 'static) -> Self {
+        let slot: Rc<RefCell<Option<Watch>>> = Rc::default();
+        let weak = Rc::downgrade(&slot);
+        let changed = Rc::new(changed);
+        let notify = Rc::new(move || {
+            let (weak, changed) = (weak.clone(), changed.clone());
+            // Not from within the monitor that is about to be replaced.
+            glib::MainContext::ref_thread_default().spawn_local(async move {
+                let Some(slot) = weak.upgrade() else { return };
+                if let Some(watch) = slot.borrow_mut().as_mut() {
+                    watch.refresh();
+                }
+                changed();
+            });
+        });
+        *slot.borrow_mut() = Some(Watch::new(path, interest, notify));
+        Self { _watch: slot }
+    }
+}
+
 pub(super) struct Binary {
     path: Watch,
     resolved: Option<Watch>,
@@ -156,7 +199,6 @@ impl Binary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gio::glib;
     use std::cell::Cell;
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::time::{Duration, Instant};
@@ -193,6 +235,26 @@ mod tests {
                 fs::rename(&staging, &manifest).unwrap();
                 wait_for(&context, &events);
                 fs::remove_file(manifest).unwrap();
+                wait_for(&context, &events);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_followed_file_is_seen_once_its_missing_directories_appear() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("run/tuna-update/status.json");
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let events = Rc::new(Cell::new(0));
+                let sink = events.clone();
+                let _follow = PathWatch::file(file.clone(), move || sink.set(sink.get() + 1));
+                fs::create_dir(root.path().join("run")).unwrap();
+                wait_for(&context, &events);
+                fs::create_dir(file.parent().unwrap()).unwrap();
+                wait_for(&context, &events);
+                fs::write(&file, "{}").unwrap();
                 wait_for(&context, &events);
             })
             .unwrap();
