@@ -19,6 +19,7 @@
 - runa:each_flag_turning_on_is_a_signal_and_both_off_withdraws
 - runa:the_notification_follows_the_title_and_goes_with_the_window
 - cargo:launcher_token_activates_another_clients_mapped_window
+- proof:S-RUNA-NOTICES
 
 **Evidence:**
 
@@ -31,3 +32,4 @@ a direct click withdraws it too.
 Calendar on the installed image (`native-core-apps` data leg, [testing.md](../testing.md#gnome-core-applications-installed-image-evidence)): Files opens an `.ics` in the running Calendar with a valid token, but `gcal_application_open` calls `g_application_activate`, whose local `before_emit` (GLib 1bb48a76, 2.85.2 and later; the image ships 2.90.2) resets GTK's startup id, so Calendar presents with a token it mints unfocused;
 the leg asserts Calendar stays unfocused with `demands_attention`, the banner reads "“<window title>” is ready" under "Calendar", and clicking it focuses Calendar.
 Matches GNOME 51 in the reference container.
+In a headless Runa session: a window that may not come to the front is announced as ready and a click goes to it (S-RUNA-NOTICES, `runa/notices`).

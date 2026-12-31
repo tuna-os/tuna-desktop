@@ -25,6 +25,7 @@
 - cargo:an_item_started_before_the_shell_activates_the_watcher
 - cargo:rows_take_the_extensions_ornaments
 - cargo:tray_menus_are_styled_as_gnome_popup_menus
+- proof:S-RUNA-PROGRAMS
 
 **Evidence:**
 
@@ -37,3 +38,4 @@ Menus are GNOME 51's popup menu as `dbusMenu.js` builds it: flat 37px rows, ever
 The host runs `org.kde.StatusNotifierWatcher` on a worker thread (`crates/shell-host/src/watcher.rs`, `crates/shell-gtk/src/tray.rs`);
 before the shell runs the name is D-Bus activatable (`share/dbus-1/services/org.kde.StatusNotifierWatcher.service`, `tuna-shell-gtk --status-notifier-watcher`), a replaceable early watcher whose registrations the shell adopts when it takes the name, so an item started ahead of the shell (himachal's `tailscale systray`, a `default.target` unit) is not refused where the package installs that service file (the .deb, Arch and RPM recipes here; images with their own recipe must install it too);
 on the installed Marlin image (V-TRAY, marlin-vm lifecycle) the same stub, run as the session user, shows in the top bar's AT-SPI tree with its tooltip, a QMP click opens its menu, Escape closes it and it leaves when the item exits
+In a headless Runa session: a program in the tray has its menu and submenu, by keyboard too, and brings its window to the front (S-RUNA-PROGRAMS, `runa/programs`).

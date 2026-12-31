@@ -44,6 +44,7 @@
 - cargo:hkdf_sha256_matches_rfc_5869_case_3
 - cargo:peers_that_cannot_be_trusted_are_refused
 - cargo:damaged_secrets_are_refused
+- proof:S-RUNA-PROMPTS
 
 **Evidence:**
 
@@ -65,3 +66,4 @@ The Caps Lock warning follows `CapsLockWarning` of 51.2's `shellEntry.js` (text,
 Of the card's pixels 1.0%, 1.5% and 2.4% are still off by more than 24 levels: some text is drawn up to 1 px to the left, the entry's caret is 2 px further left and taller, and the focused entry's ring is slightly darker.
 Not done: those last pixel differences, and a pair at another scale or on the installed image.
 ([#2736](https://github.com/tuna-os/tuna-desktop/issues/2736))
+In a headless Runa session: the keyring's prompter gets a password and a new one typed twice from the shell's dialog, and none is in the log or the accessibility tree (S-RUNA-PROMPTS, `runa/prompts`).

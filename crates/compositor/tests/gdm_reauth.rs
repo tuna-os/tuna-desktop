@@ -2135,6 +2135,54 @@ fn a_begin_cancelled_before_gdm_answered_it_is_cancelled_there_too() {
     fingerprint.shutdown();
 }
 
+/// A conversation that GDM's reset already ended sends no `Cancel` of its
+/// own when it stops later: that one would end the attempts begun since.
+#[test]
+fn a_conversation_ended_by_a_reset_cancels_nothing_begun_since() {
+    let gdm = FakeGdm::start(false, right_password());
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let source = Source::with_manager(&gdm.manager, true);
+    let password = backend(Reauth::password(source.clone()), &helpers);
+    let fingerprint = backend(Reauth::fingerprint(source), &helpers);
+    let mut scan = conversation(&fingerprint, 7);
+    let cue = challenge(&scan);
+    let mut ticket = conversation(&password, 1);
+    let welcome = challenge(&ticket);
+    ticket.cancel();
+    drop(welcome);
+    assert_eq!(
+        outcome(&mut ticket),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    // The fingerprint conversation stops only once the next attempt began.
+    let mut again = conversation(&password, 2);
+    let begin = format!("BeginVerificationForUser(gdm-password, {})", user());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while gdm.count(&begin) < 2 {
+        assert!(Instant::now() < deadline, "no second begin");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(cue);
+    assert_eq!(
+        outcome(&mut scan),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    assert_eq!(gdm.count("Cancel"), 1);
+    answer_password(&again, 2, "right");
+    assert_eq!(
+        outcome(&mut again),
+        Verification::Retired {
+            authenticated: true
+        }
+    );
+    password.shutdown();
+    fingerprint.shutdown();
+}
+
 /// Opening, beginning and the first question share one wait: a GDM that
 /// never gets there ends the attempt when that wait ends.
 #[test]

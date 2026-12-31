@@ -44,6 +44,7 @@
 - runa:movement_break_cut_short_does_not_count_as_taken
 - cargo:entry_exit_and_motion_policy_match_effects
 - cargo:wellbeing_effects_are_atomic_bounded_and_strictly_decoded
+- proof:S-RUNA-WELLBEING
 
 **Evidence:**
 

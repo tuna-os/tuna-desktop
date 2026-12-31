@@ -608,6 +608,8 @@ fn dash_room(
         .key(format!("room-{at}"))
         .items_center()
         .justify_center()
+        // The mark in it is as wide as an item: it is seen no wider than the room is now.
+        .clip_rounded(0.0)
         .frame_motion(Anim::INSTANT);
     match here || closing == Some(at) {
         true => room.child(shell::dash_room(look)),

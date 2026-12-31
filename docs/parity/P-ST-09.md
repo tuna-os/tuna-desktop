@@ -45,6 +45,8 @@
 - proof:V-REMOVABLE-MEDIA
 - proof:V-MOUNT-HANDLER
 - proof:V-ENCRYPTED-MEDIA
+- proof:S-RUNA-PROMPTS
+- proof:S-RUNA-NOTICES
 
 **Evidence:**
 
@@ -78,3 +80,4 @@ V-ENCRYPTED-MEDIA opened the passphrase dialog with the stick locked, but the cl
 The clicks missed because GTK's AT-SPI extents leave out every ancestor's CSS padding. The mount dialogs now space their card with margins, and MOUNT-BUTTON-EXTENTS checks on real GTK that each button's accessible extents lie on the drawn button. Both gates passed in the `marlin-vm-integration` job of main run 51697866030 (commit caea43ee).
 Runa Tuna runs the same files under dialogs of its own; `runa/prompts` drives the handler in a session.
 Remaining: passing the `V-SETTINGS-APPS` negative control in CI plus runtime enforcement beyond that one portal answer, restart persistence, native-app controls and the other Apps controls (sound/camera/microphone/location), a sandboxed caller of the mount handler, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))
+In a headless Runa session: a drive that is plugged in is mounted and announced, and an encrypted one asks for its passphrase again after a wrong one (S-RUNA-NOTICES, `runa/notices`).

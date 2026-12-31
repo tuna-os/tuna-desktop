@@ -53,6 +53,7 @@
 - proof:G-SET-FONTS
 - proof:G-WALLPAPER-URI
 - cargo:escaped_wallpaper_selects_real_pixels_without_double_decoding
+- proof:S-RUNA-LOOKS
 
 **Evidence:**
 
@@ -64,3 +65,4 @@ G-SET-WALLPAPER proves picture-uri writes publish, identify, decode and visibly 
 installed image 2026-10-30 (Marlin `sha256:ae6363c1…`, Corral VM, [evidence](../marlin/2026-10-30-settings-p-st-01/README.md)): stock GNOME Settings 51.1 with real pointer input changed 24-hour format, weekday and seconds and Text Size, each visible at once in the panel clock and apps, and all persisted across GDM log-out/log-in;
 font-name/monospace/document were set by gsettings because GNOME Settings 51 has no font UI — font-name repainted the shell, monospace reached new Ptyxis tabs (app-owned), document-font-name has no consumer installed on the image.
 Owner decision 2026-11-20 ([#594](https://github.com/tuna-os/tuna-desktop/issues/594#issuecomment-7044260751)): passes for v1 on the fixture-backed brightness proofs (G-KEY-BRIGHTNESS, G-MONITOR-BRIGHTNESS-KEYS) plus this 2026-10-30 Corral qualification
+In a headless Runa session: the font, the icon theme, the accent colour and the background's colours change while Runa runs (S-RUNA-LOOKS, `runa/looks`).

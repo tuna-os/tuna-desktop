@@ -111,6 +111,9 @@ check "the stand-in for Valent is there" grep -q owns "$dir/valent.out"
 port Valent tuna-ext-valent
 enable "['org.tuna.extensions.Valent']"
 check "Valent runs" field org.tuna.extensions.Valent state running
+# What the kernel is asked for. The bus is closed only from Landlock's ABI 9 on, so not asserted.
+check "in the sandbox that its manifest asks for" field org.tuna.extensions.Valent sandbox_status \
+    "filesystem confined, network denied"
 agent click menu:System >/dev/null
 check "its toggle is in quick settings" shows '"Valent"'
 check "and names the connected device" shows 'Pixel 8'
@@ -309,7 +312,22 @@ check "a press reaches it" shows "Hello ×1"
 enable "[]"
 check "the program comes back" shows "Tuna Desktop Tray Probe"
 
+# Manifests are followed while the shell runs, without anyone asking for it
+known() { list | jq -e --arg i "org.tuna.extensions.$1" 'any(.[]; .id == $i)'; }
+unknown() { local all; all=$(list) && jq -e --arg i "org.tuna.extensions.$1" 'all(.[]; .id != $i)' <<<"$all"; }
+unknown Later >/dev/null || fail "an extension that isn't installed yet isn't known"
+enable "['org.tuna.extensions.Later']"
+peer Later good '"add-indicator"'
+check "one that is installed meanwhile starts" shows "Peer Later"
+sed -i 's/^name = .*/name = "Later Still"/' "$manifests/org.tuna.extensions.Later.toml"
+check "a changed manifest is read" field org.tuna.extensions.Later name "Later Still"
+rm "$manifests/org.tuna.extensions.Later.toml"
+check "one that is removed is forgotten" unknown Later
+check "and off the bar" hides "Peer Later"
+enable "[]"
+
 # What an extension may not
+: >"$dir/peers"
 peer Good good '"add-indicator"'
 bad() {
     local label=$1 mode=$2 why=$3

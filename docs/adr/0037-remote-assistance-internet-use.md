@@ -1,0 +1,186 @@
+# ADR 0037: Remote assistance over the internet
+
+- Status: Proposed. Nothing is built, and nothing here is accepted
+- Date: 2026-12-30
+- Owner: project
+- Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
+  [ADR 0022](0022-attended-remote-assistance.md),
+  [ADR 0023](0023-remote-assistance-pairing-handshake.md),
+  [ADR 0028](0028-remote-assistance-consent-and-view-only.md),
+  [ADR 0030](0030-remote-assistance-control.md),
+  [design](../design/remote-assist.md#delivery-slices)
+
+This is slice 4 of the design: attended help between two machines that are not on the same LAN.
+Unattended access, files and clipboard are not part of it. Facts about p2panda-net 0.8.3,
+p2panda-discovery 0.8.3 and iroh, iroh-relay and iroh-dns 1.7.0 were read from the published crate
+source on 2026-12-30. *(to verify)* marks what was not checked. Nothing was run over a network for
+this record.
+
+## Context
+
+Today's path is LAN-only by construction. The host announces over mDNS, both endpoints listen only
+on local subnets with no default route and no relay
+([`wire.rs`](../../crates/assisted/src/wire.rs)), and a session ends if a path leaves those subnets.
+Over the internet there is no mDNS, and three earlier rulings stop at the LAN:
+
+- the unaudited CPace and mDNS crates
+  ([ADR 0023](0023-remote-assistance-pairing-handshake.md#security-review));
+- NAT traversal probes and replies off the subnet
+  ([limits of step 3a](0023-remote-assistance-pairing-handshake.md#limits-of-step-3a));
+- remote input reaching unlocked shell prompts
+  ([ADR 0030](0030-remote-assistance-control.md#answers)).
+
+## Decision (proposed)
+
+### 1. Plain iroh, not p2panda-net
+
+The issue names p2panda, so both were weighed. `p2panda-core` still supplies the identity keys.
+
+| | Plain iroh (proposed) | p2panda-net 0.8.3 |
+|---|---|---|
+| Finding the other side | The helper is given the host's endpoint key and dials it through the relay | Its address book and discovery, which start from a node already known or from mDNS. Two strangers on the internet still have to be given a node ID *(to verify that there is no other bootstrap)* |
+| A rendezvous from a short code | None | A `Topic`. Discovery compares topics as salted BLAKE3 hashes (`psi_hash.rs`), and the responder sends its hashes to a peer that sends half a salt. A topic derived from the code could then be guessed offline |
+| Relay | `RelayMode::Custom` | `relay_url` on its builder |
+| Listening addresses | Chosen per endpoint | One IPv4 and one IPv6 bind address |
+| Router port mapper (UPnP, PCP, NAT-PMP) | Turned off, as today | No option; on by default ([ADR 0023](0023-remote-assistance-pairing-handshake.md#transport)) |
+| Extra state | None | An address book with an SQLite store |
+| Code shared with the LAN path | Handshake, session and path handling | Handshake; the endpoint would be a second stack |
+
+p2panda-net is built for groups that stay in touch and sync data. This is one connection between two
+people, once.
+
+### 2. The invitation carries the host's key
+
+An internet invitation is text that the host's app shows and the person sends by chat or mail, or
+as a QR code. It holds a version, the host's endpoint key (32 bytes), the invitation identifier (16
+bytes) and the code.
+
+- The endpoint key and the identifier are random, new for each invitation and independent of the
+  code. The code is still used only as the CPace password.
+- **Nothing is published.** No DNS, pkarr, DHT, topic or rendezvous server. The presets `N0` and
+  `N0DisableRelay` stay forbidden. Nothing that the relay or an observer sees derives from the code,
+  except the PAKE shares and confirmations inside the encrypted connection.
+- The cost: about 90 characters in base32, too long to read out on the phone. The ten-character
+  code alone stays the LAN's.
+- Whoever reads the whole invitation can claim it first, as with the code today. The host's prompt
+  still names them, and the person can refuse.
+- The helper's endpoint key is new for every run (requirement 12 of ADR 0023). The other
+  requirements of ADR 0023 stay: no 0-RTT, one run per typed invitation, no automatic retry, five
+  attempts. Requirements 6 and 13 concern mDNS and do not apply.
+
+### 3. The relay is a setting with no default
+
+- The setting holds one relay URL and an optional access token. TunaOS runs and pays for no relay,
+  ships none, and this record chooses no public relay service.
+- **The URL must be `https`.** The setting refuses every other scheme, with no exception for tests.
+  iroh-relay also accepts `http` and `ws`, and would then send the access token and everything
+  meant for the relay without TLS. The certificate must chain to the Mozilla roots that iroh
+  compiles in, so a relay with a self-signed or private-CA certificate does not work. Verification
+  is never turned off.
+- Two iroh defaults are turned off for internet sessions. The captive portal check asks the relay
+  host for `/generate_204` over plain `http`, whatever the URL says (`NetReportConfig`). The DNS
+  resolver falls back to public resolvers when the system's fail, so it is built without that
+  fallback (`Builder::dns_resolver`).
+- **With no relay set, behaviour stays LAN-only as today**: the same endpoints, subnets, path check
+  and mDNS. The app does not offer internet help.
+- With a relay set, internet help is still off by default. The person chooses it for one invitation,
+  and that invitation is not also announced on the LAN.
+- The helper uses only the relay of their own setting, never one named by an invitation, so the
+  invitation carries no URL. Both sides therefore set the same relay, for example one run by a
+  family member or an employer. A different one fails to connect, and the app says to compare the
+  settings.
+- The relay forwards the connection and helps both sides find a direct path. When no direct path
+  works, the whole session goes through it, and its operator pays for that traffic.
+
+### 4. The connection
+
+- An internet endpoint listens on the default route as well. The port mapper stays off.
+- The off-subnet check of ADR 0028 cannot apply: the peer is off the subnet by intent. In an
+  internet session a path may be the configured relay or any IP address. The LAN check is unchanged.
+- The session stays one authenticated QUIC connection with no resume, the 60 minute limit, the
+  consent prompts and every ending of ADR 0028 and 0030.
+- The 1.5 s silence limit and the 64 KiB send window were chosen for a LAN. By arithmetic, 64 KiB
+  per round trip of 150 ms is about 3.5 Mbit/s, under the encoder's 4 Mbit/s. Step 3 measures both
+  and changes them only for internet sessions if needed.
+
+### 5. View only at first
+
+An internet session refuses `control-request`. The LAN acceptance of control is not carried over;
+see [decision 6](#what-must-be-decided-to-accept-this).
+
+## Threats
+
+The rows of [ADR 0028](0028-remote-assistance-consent-and-view-only.md#threats), for the internet:
+
+| Attacker | Guarantee | Not covered |
+|---|---|---|
+| Malicious helper holding the invitation | Sees nothing before both prompts; sends no input; can only ask for a keyframe, stay or leave | Recording what is shown; talking the person into it |
+| Helper posing as someone else | Only a verified Matrix ID gets the mark | A person who accepts an unknown fingerprint; a look-alike Matrix ID. Support scams are a larger risk when the caller can be anywhere; the prompt should say so |
+| Helper flooding the host | Control messages capped at 1 KiB and rate limited, one helper per invitation | Ending the invitation or session (denial of help) |
+| Malicious host | Only the host named by the invitation; capped video and two messages | A bug in the VP8 decoder; a misleading picture |
+| Attacker without the invitation | QUIC is authenticated to both endpoint keys and encrypted; the host's key is random and published nowhere | Blocking or delaying traffic; seeing that traffic flows |
+| Off-subnet leak | None: traffic leaves the LAN by intent | A paired peer can move its path |
+
+The rows of [ADR 0030](0030-remote-assistance-control.md#5-threats-this-adds). They matter only if
+control is later allowed, and until then an internet session accepts no input:
+
+| Threat | Over the internet |
+|---|---|
+| A helper takes control that the person did not allow | As on the LAN: the press, the caller check and the portal's dialog |
+| Input replayed or injected | It travels on the authenticated session. A relay or anyone on the path cannot read, change or add input |
+| Input flood, stuck keys | The same bounds and releases. A slow or stalled link can delay a key release until control ends *(to verify)* |
+| The pointer leaves the shared monitor | As on the LAN: the service confines it, the compositor does not |
+| A dangerous key or button | As on the LAN |
+| The helper types a password or confirms a polkit prompt | Remote input reaches unlocked shell prompts, polkit and consent windows included. This was **accepted for attended LAN use only** |
+| The person cannot tell that control is on | As on the LAN |
+| A same-user process asks for input | As on the LAN |
+
+What is new on the internet:
+
+| Subject | What happens |
+|---|---|
+| What the relay learns | Both sides' public addresses and endpoint keys, when they connect, how long, and how much traffic flows through it. The session is encrypted end to end. The outer layer of a QUIC handshake can be read by whoever carries it, the ALPN included, so the relay can tell that this is remote help. It can drop or delay everything. What else iroh sends it, such as its address and reachability probes, is *(to verify)* |
+| What a network observer learns | That a machine talks to the relay: its DNS lookup, its address and the server name in the TLS setup. The first packets of iroh's address discovery with the relay name iroh (ALPN `/iroh-qad/0`). On a direct path: both public addresses, timing and volume, but not the session's ALPN, because the handshake goes through the relay and direct paths are added to the established connection. This relies on TLS to the relay: without it an observer would read what the relay reads, and the access token. No screen, input, code or identity key |
+| Online guessing | A run is counted only for the right invitation identifier (`pairing.rs` checks it first), so guessing needs the endpoint key and the identifier: in practice, having seen the invitation. Five attempts against 50 bits, about 1 in 2^47.7, then it ends, and the same person can end it on purpose. The relay operator learns the key and not the identifier, so cannot spend attempts, but can connect and hold the few places for unstarted connections |
+| Path check | It no longer limits where a session goes. The protection that remains is the authenticated connection and the consent prompts. The migration limit of ADR 0028 no longer matters |
+| Unaudited crates | `pakery-cpace`, `pakery-core` and `pakery-crypto` were **accepted for LAN only**. The mDNS crates are not used on this path. Of iroh, only the TLS setup was reviewed, and the relay and hole-punching code now faces the internet |
+| NAT traversal probes | A peer can name addresses before it proves the code, and the other side probes them. With a default route, that includes any internet address and the machine's own networks, its gateway included. ADR 0023 measured 10 datagrams of 35 bytes per address from the host and 18 from the helper, at most 32 addresses a round, and no limit on rounds within the run's 10 s |
+| The host's own addresses | A peer that reaches the endpoint may be told the host's local addresses before it proves the code *(to verify)* |
+| Replies | A datagram with a spoofed source is answered there *(from the source, not tested)* |
+
+## Delivery steps: one pull request each
+
+Gate names are proposals. Each step routes its gate with `scripts/ci-select-lanes` and cites it in
+the [ledger row](../parity/P-EX-ASSIST.md).
+
+| Step | Content and tests | Gate and lane | Security review |
+|---|---|---|---|
+| 1 | No new behaviour. The built `tuna-assist-app`, as host and as helper, each against the real `tuna-assisted`, which no lane does today: pair, consent, a frame shown, control asked, granted and its input received, stop, end. Two network namespaces as in `scripts/tuna-assist-net-proof`, Xvfb and AT-SPI; identity and portal are stand-ins | `G-ASSIST-APPS-JOINED`, `desktop-proofs`. That the lane's GTK and libadwaita can run the app is *(to verify)* | No: test only |
+| 2 | The invitation text and the relay setting, as library code with no network use. Cargo tests: round trip, every malformed input, an `http`, `ws` or other non-`https` relay URL refused, no code or access token in errors or debug output, no relay means LAN only | `G-ASSIST-INTERNET-TICKET`, `desktop-proofs` | Yes |
+| 3 | The internet endpoint and path rule. A local test relay, with TLS from a test root that only the test trusts, and two namespaces behind separate NATs: a direct path, a relay-only path, a wrong code, no relay set. A capture shows no traffic to any other server, no plain `http` to the relay and no session ALPN on the direct path, and a hostile peer's probes are counted. Silence limit and send window measured with added delay | `G-ASSIST-INTERNET-NAT`, `desktop-proofs` | Yes |
+| 4 | `org.tunaos.Assist1`: invite and join over the internet, off unless chosen. Private-bus tests: the LAN path is unchanged, no mDNS announcement, `control-request` is refused in an internet session | `G-ASSIST-INTERNET-SERVICE`, `desktop-proofs` | Yes |
+| 5 | The apps: the relay setting, the choice on the host, the warning, the field for the invitation. State tests and AT-SPI journeys; step 1's test gains an internet run | `G-ASSIST-INTERNET-APPS`, `gtk-shell` and `desktop-proofs` | Yes, the prompts |
+| 6 | The two-VM run across NAT: two installed images behind separate NATs, a relay between them, one direct and one relay-only run. **Connect time** is measured from the helper's press to the first frame shown, over several runs, and kept with the captures in a dated directory. No threshold until there are numbers | `G-ASSIST-INTERNET-VM`, `marlin-vm`. That its runners can boot two guests at once is *(to verify)* | No new code path; the results are reviewed |
+
+A run over real home networks with a relay someone set up is manual evidence for the same dated
+directory. The simulated NATs do not show how often hole punching works.
+
+## What must be decided to accept this
+
+Decisions 4 to 6 are security policy, which is the owner's.
+
+| # | Question | Proposed answer |
+|---|---|---|
+| 1 | p2panda-net or plain iroh? | Plain iroh. Look at p2panda-net again if help ever needs contacts that persist |
+| 2 | Is a long pasted or scanned invitation acceptable, with no rendezvous server? | Yes. A short spoken code over the internet needs a server that someone runs |
+| 3 | Must both sides set the same relay? | Yes. An invitation never chooses which server the helper's machine contacts |
+| 4 | Are the unaudited CPace crates acceptable beyond the LAN? | Yes, for attended help, with the pins kept and the vectors and known vulnerabilities checked again in step 3's review. The host runs the exchange only for a caller that names the invitation identifier |
+| 5 | Are NAT traversal probes to any address acceptable, with the path check gone? | Decide on step 3's measurements. The recommendation is yes if the probes stay within the bounds above; otherwise iroh needs a change before step 4 |
+| 6 | May remote input reach unlocked shell prompts over the internet? | Not decided here, and not assumed. Ship view only. Control needs its own ruling: either accept the risk for attended internet use, or first make the prompts refuse remote input, with its own gate *(to verify that the compositor can tell this input from other remote desktop input)* |
+| 7 | Is an agent's security review enough for each step? | Yes for view only, recorded as not an independent audit. Ask for an audit by a person before control over the internet |
+
+## Consequences
+
+- Help works across networks only for people who have, or are given, a relay.
+- The LAN path keeps its limits and behaviour.
+- The first version is view only, which is less than Quick Assist.

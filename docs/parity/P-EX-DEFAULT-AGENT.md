@@ -34,6 +34,7 @@
 - cargo:a_flatpak_is_known_by_its_scope
 - cargo:the_state_directory_defaults_under_home
 - runa:the_open_agent_key_is_unbound_by_default_and_follows_the_schema
+- proof:S-RUNA-SCROLLING
 
 **Evidence:**
 

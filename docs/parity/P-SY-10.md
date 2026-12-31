@@ -24,6 +24,7 @@
 - runa:the_primary_starts_checked_and_the_check_survives_until_monitors_change
 - runa:the_compositors_outputs_parse_with_scale_and_primary
 - runa:recordings_take_the_checked_monitor_or_the_area_in_global_pixels
+- proof:S-RUNA-SCREENSHOT-WINDOWS
 
 **Evidence:**
 
@@ -42,3 +43,4 @@ D-SCREENSHOT-KEYS-MULTI drives this on a two-connector vkms device with A at sca
 its unit tests reject the old single-overlay behaviour.
 Unit tests cover oriented endpoint crossings, modifier precedence, exact binding matches, odd output sizes, reset and monitor navigation;
 paired GNOME 51 interactive capture, the area selection across monitors, and hardware qualification remain missing ([#363](https://github.com/tuna-os/tuna-desktop/issues/363))
+In a headless Runa session: Window mode offers every open window, in the windowed and the scrolling layout (S-RUNA-SCREENSHOT-WINDOWS, `runa/screenshot-windows`).

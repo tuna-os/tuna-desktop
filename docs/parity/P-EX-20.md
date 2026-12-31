@@ -14,6 +14,7 @@
 - cargo:a_contributions_tone_reaches_the_shell_and_updates_in_place
 - cargo:the_tone_sample_tones_all_three_contributions_and_its_toggle_keeps_the_tone
 - cargo:headless_host_renders_updates_and_stays_bounded_under_a_hostile_sequence
+- proof:S-RUNA-MARKS
 
 **Evidence:**
 
@@ -23,3 +24,4 @@ In the nested proof a sample's panel icon and panel menu go from plain to accent
 Its Quick Settings toggle is read the same way in `accent` while it is off; one that is on keeps its icon's own colour for `accent`, so only its description is checked.
 A toggle's `warning` and `error`, and the tone of an indicator in the Quick Settings area, are widget-tested only.
 See [extensions](../extensions.md#protocol).
+In a headless Runa session: an extension's mark has its tone in pixels (S-RUNA-MARKS, `runa/marks`).

@@ -17,6 +17,7 @@
 - cargo:lock_notifications::tests::play_pause_icon_follows_playback_status
 - cargo:notify::media_list_tests::media_messages_sit_above_notifications_like_gnome
 - cargo:notify::media_list_tests::players_keep_the_placeholder_away_but_never_make_clear_sensitive
+- proof:S-RUNA-LOCK-PARTS
 
 **Evidence:**
 
@@ -28,3 +29,4 @@ players keep "No Notifications" away but never make Clear sensitive (G-NOTIFY-CA
 The lock screen lists the same `MediaMessage` (P-NT-03, G-NOTIFY-LOCK-MEDIA).
 Nested proofs only: a paired GNOME 51 VM capture, a real player's cover art and the add/remove zoom are unmeasured, and raising on activation is unit-tested only.
 ([#1037](https://github.com/tuna-os/tuna-desktop/issues/1037))
+In a headless Runa session: a player shows on the lock screen and its button reaches it (S-RUNA-LOCK-PARTS, `runa/lock-parts`).
