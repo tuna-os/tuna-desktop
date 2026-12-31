@@ -27,7 +27,8 @@ use crate::protocol::Event;
 /// never see it.
 pub const ROOT_ENV: &str = "TUNA_SYSTEM_STATUS_ROOT";
 
-/// How often a host with a subscriber reads the status.
+/// How often a host that watches no files reads the status, and how often
+/// one that does looks for `bootc`'s answer ([`Monitor::next_read`]).
 pub const POLL: Duration = Duration::from_secs(5);
 /// How often `uptime` is sent.
 pub const UPTIME_EVERY: Duration = Duration::from_secs(3600);
@@ -213,6 +214,24 @@ impl Monitor {
         Self::new(std::env::var_os(ROOT_ENV).unwrap_or_else(|| "/".into()))
     }
 
+    /// The files that say a restart is pending. A host that hears of them
+    /// need not poll: it reads when one changes and after [`Self::next_read`].
+    pub fn markers(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        MARKERS.into_iter().map(|(file, _)| self.root.join(file))
+    }
+
+    /// When to read again after a read at `now`, if no marker changes before:
+    /// for `bootc`'s answer, to ask it again, and for the hourly uptime.
+    pub fn next_read(&self, now: Instant) -> Duration {
+        if self.asking.is_some() {
+            return POLL;
+        }
+        self.asked
+            .map(|at| BOOTC_EVERY.saturating_sub(now.saturating_duration_since(at)))
+            .filter(|left| !left.is_zero())
+            .unwrap_or(BOOTC_EVERY)
+    }
+
     /// Read `topics` now, without blocking. `bootc status` runs on its
     /// own thread, and only while no marker answers; `restart` is `None`
     /// until its first answer, never a guess.
@@ -386,6 +405,25 @@ mod tests {
             std::fs::remove_file(&path).unwrap();
             assert_eq!(restart(&mut monitor), RestartPending::default(), "{file}");
         }
+    }
+
+    #[test]
+    fn a_host_that_watches_the_markers_reads_only_for_bootc() {
+        let root = tempfile::tempdir().unwrap();
+        fake_bootc(root.path(), "echo '{}'");
+        let mut monitor = Monitor::new(root.path());
+        let start = Instant::now();
+        monitor.read(&[Topic::RestartPending], start);
+        assert_eq!(monitor.next_read(start), POLL, "bootc has not answered");
+        restart(&mut monitor);
+        assert_eq!(monitor.next_read(start), BOOTC_EVERY);
+        let later = start + Duration::from_secs(100);
+        assert_eq!(monitor.next_read(later), BOOTC_EVERY - (later - start));
+        // While a marker answers, bootc is not asked: no spin once it is due.
+        assert_eq!(monitor.next_read(start + 2 * BOOTC_EVERY), BOOTC_EVERY);
+        assert!(monitor
+            .markers()
+            .any(|path| path == root.path().join("run/ostree/staged-deployment")));
     }
 
     #[test]

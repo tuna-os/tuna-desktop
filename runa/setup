@@ -6,7 +6,8 @@
 # Then it gets the patches in patches/: a copy that does not go to the Wayland data device says why,
 # every surface can be told how to rasterise text,
 # an open popup menu is drawn again when subpixel text is ready for it,
-# and a surface can change its layer-shell namespace. rune-adwaita gets patches/adwaita-*.patch:
+# a surface can change its layer-shell namespace,
+# and the watch for a screen reader sleeps where there is no accessibility service. rune-adwaita gets patches/adwaita-*.patch:
 # its apps draw in the user's font, the wallpaper grid fits its columns beside the sidebar, a lasting
 # scroll bar can have another colour than white, and the top bar's fades ease in and out as GNOME's do,
 # a button's pill in GNOME's shorter time.
