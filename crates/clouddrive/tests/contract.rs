@@ -747,7 +747,7 @@ fn the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus() {
              Check them later and try again."
         ]])
     );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited again");
     assert_eq!(errors, "");
 }
 
