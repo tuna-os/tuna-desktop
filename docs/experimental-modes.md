@@ -379,6 +379,20 @@ Each workspace keeps its own arrangement. A workspace switch slides the
 miniatures of both workspaces in their slots, and an overflowing window the
 user moved is still there on the way back.
 
+A window tiled to the left or right half takes that part of the work area:
+the other windows are laid out in the other half, with the transient in
+front, the stash slots, the drop preview, floated-window placement and the
+`new-workspace` fit check (#3895). A quarter tile takes its whole half.
+Untiling, minimizing or closing the tiled window gives the area back, and so
+does minimizing the parent of a tiled dialog, which hides it. With both
+halves taken the others use the whole work area, and may lie under the tiled
+windows. A window wider than the free half (a transient that cannot
+shrink that far, or a floated window at its own size) stays inside the work
+area and reaches under the tile. So does a dialog that follows its parent
+to or from that half. A dialog that is itself tiled, maximized or fullscreen
+stays where it is when its parent moves, and takes its half like any other
+window; restored, it is back over its parent.
+
 Maximized and fullscreen windows hold the current layout until restored,
 so windows behind them do not churn. The miniatures stay in their slots,
 right below the covering window: they are there while it grows, shrinks or
@@ -530,7 +544,8 @@ for every output, by name.
     a stashed window's miniature lands at the matching client point.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
-  opens four libadwaita windows of different sizes, then a fifth,
+  opens four libadwaita windows of different sizes, tiles one to the left
+  half and back with Super+Left, then opens a fifth,
   fixed-size one that is too large. It drags a tiled window and the
   overflowing one, floats a window with the key, clicks a tiled window under
   it and tiles it again from the window menu, and closes two on the way. It
@@ -545,7 +560,7 @@ for every output, by name.
   sets `overflow` to `new-workspace`: a window that does
   not fit, then a maximized and a fullscreen one, each go to their own
   workspace and come back. It starts from a profile with both old
-  `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
+  `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`, `G-MOSAIC-EDGE-TILE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-FLOAT`, `G-MOSAIC-RELAYOUT`,
   `G-MOSAIC-REORDER`, `G-MOSAIC-KEYS-SAVED`, `G-MOSAIC-DROP-PREVIEW`,
   `G-MOSAIC-FREE-SPACE`, `G-MOSAIC-SWAP`,
