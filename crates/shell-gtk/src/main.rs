@@ -7393,6 +7393,17 @@ fn build(app: &adw::Application) {
         let app = app.clone();
         let shell = shell.clone();
         glib::idle_add_local_once(move || {
+            let window_shell = shell.clone();
+            let setup_window = move || {
+                window_shell
+                    .borrow()
+                    .control
+                    .as_ref()
+                    .is_some_and(|control| {
+                        let windows = control.model().windows().iter();
+                        welcome_rules::setup_window(windows.map(|w| w.app_id.as_deref()))
+                    })
+            };
             let setup_shell = shell.clone();
             let close_for_setup = move || {
                 let mut shell = setup_shell.borrow_mut();
@@ -7416,6 +7427,7 @@ fn build(app: &adw::Application) {
                 settings(SHELL_SCHEMA).as_ref(),
                 shell_dbus::SHELL_VERSION,
                 hide_overview,
+                setup_window,
                 close_for_setup,
                 whole_tour,
             );

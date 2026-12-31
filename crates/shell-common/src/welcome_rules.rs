@@ -9,7 +9,8 @@
 //! the key is written either way, so installing an offer later does not
 //! bring the dialog back. A live medium is left alone: the installer is
 //! what belongs on screen there. So is a session that is not a person's
-//! own, and the dialog waits for GNOME Initial Setup to exit (#3585).
+//! own, and the dialog waits for GNOME Initial Setup (#3585) or Tuna Setup
+//! (#3983) to exit.
 
 use std::cmp::Ordering;
 
@@ -146,7 +147,10 @@ fn user_session(user: Option<&str>, class: Option<&str>, mode: Option<&str>) -> 
 
 /// GNOME Initial Setup's application id: its bus name while its window is up.
 const SETUP_NAME: &str = "org.gnome.InitialSetup";
-/// The unit a first login runs it from, before the name has an owner.
+/// Tuna Setup's Wayland app id. It takes no bus name, so its window is all
+/// there is to see (#3983).
+const SETUP_APP_ID: &str = "org.tunaos.Setup";
+/// The unit a first login runs a setup assistant from, before it shows itself.
 const SETUP_UNIT: &str = "gnome-initial-setup-first-login.service";
 
 /// Whether systemd still has Initial Setup to run or is running it: a job is
@@ -177,8 +181,17 @@ async fn call(
     .ok()
 }
 
-/// Where Initial Setup is. No answer means it is done.
-async fn initial_setup(bus: &gio::DBusConnection) -> Setup {
+/// Whether one of the windows with these app ids is Tuna Setup's.
+pub fn setup_window<'a>(app_ids: impl IntoIterator<Item = Option<&'a str>>) -> bool {
+    app_ids.into_iter().any(|id| id == Some(SETUP_APP_ID))
+}
+
+/// Where setup is: `window` is [`setup_window`] of the compositor's windows.
+/// No answer means it is done.
+async fn initial_setup(bus: &gio::DBusConnection, window: bool) -> Setup {
+    if window {
+        return Setup::OnScreen;
+    }
     let owned = call(
         bus,
         "org.freedesktop.DBus",
@@ -234,14 +247,14 @@ fn setup_reply_pending(reply: &glib::Variant) -> bool {
     setup_unit_pending(state.as_deref().unwrap_or(""), job.unwrap_or(0))
 }
 
-/// What GNOME Initial Setup has left to do.
+/// What the setup assistants have left to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Setup {
     Done,
-    /// Its unit is queued or running without the bus name: systemd may yet
+    /// Its unit is queued or running with nothing to see yet: systemd may yet
     /// skip it, or it may exit with no window.
     Pending,
-    /// It owns its bus name.
+    /// GNOME Initial Setup owns its bus name, or Tuna Setup has a window.
     OnScreen,
 }
 
@@ -254,15 +267,23 @@ fn hold_for(setup: Setup, closed: &mut bool, close_overview: &mut impl FnMut() -
     setup != Setup::Done
 }
 
-/// Returns once GNOME Initial Setup has nothing left to show, so the welcome
-/// never covers it. Once Setup is on screen, `close_overview` is called until it
+/// Returns once neither setup assistant has anything left to show, so the
+/// welcome never covers one. Once one is on screen, `close_overview` is called until it
 /// says it could act, so that setup is not a thumbnail in the startup overview.
-pub async fn after_initial_setup(mut close_overview: impl FnMut() -> bool) {
+/// `setup_window` is [`setup_window`] of the windows there are now.
+pub async fn after_initial_setup(
+    mut setup_window: impl FnMut() -> bool,
+    mut close_overview: impl FnMut() -> bool,
+) {
     let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
         return;
     };
     let mut closed = false;
-    while hold_for(initial_setup(&bus).await, &mut closed, &mut close_overview) {
+    while hold_for(
+        initial_setup(&bus, setup_window()).await,
+        &mut closed,
+        &mut close_overview,
+    ) {
         glib::timeout_future(std::time::Duration::from_millis(500)).await;
     }
 }
@@ -407,6 +428,116 @@ mod tests {
         assert!(setup_reply_pending(&reply("inactive", 7)));
         assert!(setup_reply_pending(&reply("activating", 0)));
         assert!(!setup_reply_pending(&reply("inactive", 0)));
+    }
+
+    /// [`initial_setup`]'s answer on a bus where only `owner` has an owner and
+    /// the setup unit is in `unit_state`. The bus is the far end of a socket.
+    fn setup_seen(owner: &'static str, unit_state: &'static str, window: bool) -> Setup {
+        const BUS: &str = "<node>\
+            <interface name='org.freedesktop.DBus'>\
+            <method name='NameHasOwner'><arg type='s' direction='in'/>\
+            <arg type='b' direction='out'/></method></interface>\
+            <interface name='org.freedesktop.systemd1.Manager'>\
+            <method name='LoadUnit'><arg type='s' direction='in'/>\
+            <arg type='o' direction='out'/></method></interface>\
+            <interface name='org.freedesktop.systemd1.Unit'>\
+            <property name='ActiveState' type='s' access='read'/>\
+            </interface></node>";
+        const UNIT: &str = "/org/freedesktop/systemd1/unit/setup";
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    let stream = |socket: std::os::unix::net::UnixStream| {
+                        gio::Socket::from_fd(socket.into())
+                            .unwrap()
+                            .connection_factory_create_connection()
+                    };
+                    let (near, far) = std::os::unix::net::UnixStream::pair().unwrap();
+                    let guid = gio::dbus_generate_guid();
+                    // Each end waits for the other to authenticate.
+                    let server = glib::spawn_future_local(gio::DBusConnection::new_future(
+                        &stream(far),
+                        Some(&guid),
+                        gio::DBusConnectionFlags::AUTHENTICATION_SERVER,
+                        None,
+                    ));
+                    let client = gio::DBusConnection::new_future(
+                        &stream(near),
+                        None,
+                        gio::DBusConnectionFlags::AUTHENTICATION_CLIENT,
+                        None,
+                    )
+                    .await;
+                    let server = server.await.unwrap().unwrap();
+                    let node = gio::DBusNodeInfo::for_xml(BUS).unwrap();
+                    let interface = |name| node.lookup_interface(name).unwrap();
+                    server
+                        .register_object(
+                            "/org/freedesktop/DBus",
+                            &interface("org.freedesktop.DBus"),
+                        )
+                        .method_call(move |_, _, _, _, _, args, invocation| {
+                            let asked = args.child_value(0);
+                            let owned = asked.str() == Some(owner);
+                            invocation.return_value(Some(&(owned,).to_variant()));
+                        })
+                        .build()
+                        .unwrap();
+                    server
+                        .register_object(
+                            "/org/freedesktop/systemd1",
+                            &interface("org.freedesktop.systemd1.Manager"),
+                        )
+                        .method_call(|_, _, _, _, _, _, invocation| {
+                            let unit = glib::variant::ObjectPath::try_from(UNIT).unwrap();
+                            invocation.return_value(Some(&(unit,).to_variant()));
+                        })
+                        .build()
+                        .unwrap();
+                    server
+                        .register_object(UNIT, &interface("org.freedesktop.systemd1.Unit"))
+                        .property(move |_, _, _, _, _| unit_state.to_variant())
+                        .build()
+                        .unwrap();
+                    initial_setup(&client.unwrap(), window).await
+                })
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn initial_setup_is_on_screen_while_it_owns_its_name() {
+        let name = "org.gnome.InitialSetup";
+        assert_eq!(setup_seen(name, "active", false), Setup::OnScreen);
+        assert_eq!(setup_seen("", "inactive", false), Setup::Done);
+    }
+
+    #[test]
+    fn tuna_setup_is_on_screen_while_it_has_a_window() {
+        // It owns no name: the unit it runs from only says to wait.
+        assert_eq!(setup_seen("", "active", false), Setup::Pending);
+        assert_eq!(setup_seen("", "active", true), Setup::OnScreen);
+        assert_eq!(setup_seen("", "inactive", true), Setup::OnScreen);
+        let mut asked = 0;
+        let mut close = || {
+            asked += 1;
+            true
+        };
+        let mut closed = false;
+        assert!(hold_for(
+            setup_seen("", "active", true),
+            &mut closed,
+            &mut close
+        ));
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn only_tuna_setups_window_is_a_setup_window() {
+        assert!(setup_window([None, Some("org.tunaos.Setup")]));
+        assert!(!setup_window([None, Some("org.tunaos.Agents")]));
+        assert!(!setup_window([]));
     }
 
     #[test]

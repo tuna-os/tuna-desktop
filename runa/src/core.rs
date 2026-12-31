@@ -105,6 +105,7 @@ use crate::tray::{Tray, TrayItem};
 use crate::webcam_bubble::{self, SessionWebcam};
 use crate::welcome::Greeter;
 use crate::welcome_offers::Offer;
+use crate::welcome_rules;
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{
@@ -1916,6 +1917,15 @@ fn start_own_notices(core: &Shared) {
     if let Some(shell) = &shell {
         let core = core.clone();
         let tour = core.borrow().layout_tour.is_some();
+        let window_core = core.clone();
+        let setup_window = move || {
+            window_core.try_borrow().is_ok_and(|c| {
+                c.control.as_ref().is_some_and(|control| {
+                    let windows = control.model().windows().iter();
+                    welcome_rules::setup_window(windows.map(|w| w.app_id.as_deref()))
+                })
+            })
+        };
         let setup_core = core.clone();
         let close_overview = move || {
             let Ok(mut c) = setup_core.try_borrow_mut() else {
@@ -1929,7 +1939,7 @@ fn start_own_notices(core: &Shared) {
             }
             !control.model().is_overview_open() || control.toggle_overview().is_ok()
         };
-        Greeter::start(shell, tour, close_overview, move |greeter| {
+        Greeter::start(shell, tour, setup_window, close_overview, move |greeter| {
             core.borrow_mut().greeter = Some(greeter);
             refresh(&core);
         });
