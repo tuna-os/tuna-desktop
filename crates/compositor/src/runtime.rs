@@ -10776,6 +10776,8 @@ impl Runtime {
             if let Some(ids) = &raw.round_corner_app_ids {
                 self.manager.set_round_corner_app_ids(ids);
             }
+            self.manager
+                .set_round_all_corners(raw.round_all_corners.unwrap_or(false));
             // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
             self.manager.set_launcher_app_ids(
                 &mut self.state,
@@ -11499,6 +11501,7 @@ impl Runtime {
                             .night_light
                             .effect_bits()
                             .into_iter()
+                            .chain([self.manager.round_corner_generation()])
                             .chain(wellbeing.bits())
                             .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                             .collect(),
@@ -12055,6 +12058,7 @@ impl Runtime {
                                 .chain([u32::from(out.tint_fallback)])
                                 // A brightness step repaints in HDR mode.
                                 .chain(sdr_gain.map(f32::to_bits))
+                                .chain([self.manager.round_corner_generation()])
                                 .chain(wellbeing.bits())
                                 .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                                 .collect(),
@@ -13306,11 +13310,12 @@ struct Scene {
     /// drawn in front of `elements[index..]`, in physical pixels.
     snapshots: Vec<(usize, SnapshotElement, f32)>,
     /// The snapshots (by element id) drawn with their corners clipped round.
-    /// With the size of the whole snapshot, which a clip may cut.
+    /// With where the frame lies in the whole snapshot, which a clip may
+    /// cut.
     snapshot_corners: Vec<(
         smithay::backend::renderer::element::Id,
         crate::scaled_surface::Corner,
-        smithay::utils::Size<i32, smithay::utils::Physical>,
+        crate::overview_card::ClipArea,
     )>,
     brightness: Vec<f32>,
     dim_program: Option<smithay::backend::renderer::gles::GlesTexProgram>,
@@ -15462,14 +15467,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
-                round_listed_window(
-                    renderer,
-                    manager,
-                    id,
-                    &window,
-                    buffer_size,
-                    &mut elements[first..],
-                );
+                round_window_corners(renderer, manager, id, &window, &mut elements[first..]);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -15508,29 +15506,22 @@ fn scene_elements(
                             crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                         );
                     }
-                    round_listed_window(
-                        renderer,
-                        manager,
-                        id,
-                        &window,
-                        buffer_size,
-                        &mut elements[first..],
-                    );
+                    round_window_corners(renderer, manager, id, &window, &mut elements[first..]);
                 }
                 // The old frame has the window's square corners too.
-                let corner = rounded_corner(renderer, manager, id, &window, buffer_size);
+                let corner = rounded_corner(renderer, manager, id);
                 snapshots.extend(
                     crate::size_change::snapshot_element(renderer, snapshot, &frame, view, clip)
                         .map(|element| {
                             if let (Some(corner), Some(whole)) = (
-                                corner,
+                                corner.clone(),
                                 crate::size_change::snapshot_destination(&frame, view),
                             ) {
                                 snapshot_corners.push((
                                     smithay::backend::renderer::element::Element::id(&element)
                                         .clone(),
                                     corner,
-                                    whole.size,
+                                    snapshot_clip_area(&window, whole.size),
                                 ));
                             }
                             (elements.len(), element, manager.modal_dim().multiplier(id))
@@ -15568,14 +15559,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
-                round_listed_window(
-                    renderer,
-                    manager,
-                    id,
-                    &window,
-                    buffer_size,
-                    &mut elements[first..],
-                );
+                round_window_corners(renderer, manager, id, &window, &mut elements[first..]);
                 close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
@@ -15598,14 +15582,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
-                round_listed_window(
-                    renderer,
-                    manager,
-                    id,
-                    &window,
-                    buffer_size,
-                    &mut elements[first..],
-                );
+                round_window_corners(renderer, manager, id, &window, &mut elements[first..]);
                 close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
@@ -15627,14 +15604,7 @@ fn scene_elements(
             let alpha = manager.render_alpha(&window);
             let first = elements.len();
             tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
-            round_listed_window(
-                renderer,
-                manager,
-                id,
-                &window,
-                buffer_size,
-                &mut elements[first..],
-            );
+            round_window_corners(renderer, manager, id, &window, &mut elements[first..]);
             close_dialog(renderer, &mut elements, id, clip);
             // Popups (#88) right above their window at their anchors, or
             // above every window while `popups_on_top` (`stack_layers`).
@@ -15795,26 +15765,19 @@ fn scene_elements(
     .with_blur(state, view.scale, false)
 }
 
-/// The corner clip of window `id`'s square-cornered client, when it is on
-/// the round-corner list (#3511), floats or sits on the strip, and its
-/// buffer is its window (no client shadow around it), `buffer_size` being
-/// the size of the buffer. Without the clip shader there is none.
+/// The corner clip of window `id`, when its corners are rounded
+/// ([`WindowManager::round_corner_radius`]). Without the clip shader there
+/// is none.
 fn rounded_corner(
     renderer: &mut GlesRenderer,
     manager: &crate::windows::WindowManager,
     id: u64,
-    window: &smithay::desktop::Window,
-    buffer_size: smithay::utils::Size<i32, Logical>,
 ) -> Option<crate::scaled_surface::Corner> {
     let radius = manager.round_corner_radius(id);
-    let surface = window.wl_surface()?;
-    if radius <= 0
-        || crate::popup::window_geometry_loc(&surface) != Point::default()
-        || buffer_size != window.geometry().size
-    {
+    if radius <= 0 {
         return None;
     }
-    let plain = crate::overview_card::program(renderer)?;
+    let plain = crate::overview_card::window_program(renderer)?;
     let dim = crate::modal_dim::clip_program(renderer);
     Some(crate::scaled_surface::Corner {
         radius: radius as f32,
@@ -15823,27 +15786,55 @@ fn rounded_corner(
     })
 }
 
-/// Clip the corners of window `id`'s surface among `elements`, which draw
-/// it at any placement (steady, opening, restoring, minimizing, resizing):
-/// see [`rounded_corner`].
-fn round_listed_window(
+/// The rectangle of `window`'s frame, without the shadow margins its client
+/// draws, from its buffer origin: the xdg window geometry, or what an X11
+/// window's invisible borders (`_GTK_FRAME_EXTENTS`) leave of it.
+fn visible_frame(window: &smithay::desktop::Window) -> Rectangle<i32, Logical> {
+    #[cfg(feature = "xwayland")]
+    if let Some(x11) = window.x11_surface() {
+        return x11
+            .frame_extents()
+            .buffer_rect_to_frame_rect(window.geometry());
+    }
+    window.geometry()
+}
+
+/// Where the frame of `window` lies in its size-change snapshot, drawn
+/// `whole` pixels large: the snapshot is of its window geometry.
+fn snapshot_clip_area(
+    window: &smithay::desktop::Window,
+    whole: smithay::utils::Size<i32, smithay::utils::Physical>,
+) -> crate::overview_card::ClipArea {
+    let (geometry, frame) = (window.geometry(), visible_frame(window));
+    let kx = f64::from(whole.w) / f64::from(geometry.size.w.max(1));
+    let ky = f64::from(whole.h) / f64::from(geometry.size.h.max(1));
+    let px = |v: i32, k: f64| (f64::from(v) * k).round() as i32;
+    let at = frame.loc - geometry.loc;
+    crate::overview_card::ClipArea::part(
+        whole,
+        Rectangle::new(
+            (px(at.x, kx), px(at.y, ky)).into(),
+            (px(frame.size.w, kx), px(frame.size.h, ky)).into(),
+        ),
+    )
+}
+
+/// Clip the corners of window `id` among `elements`, which draw its surface
+/// tree (subsurfaces too) at any placement (steady, opening, restoring,
+/// minimizing, resizing): see [`rounded_corner`].
+fn round_window_corners(
     renderer: &mut GlesRenderer,
     manager: &crate::windows::WindowManager,
     id: u64,
     window: &smithay::desktop::Window,
-    buffer_size: smithay::utils::Size<i32, Logical>,
     elements: &mut [PreviewElement],
 ) {
-    use smithay::backend::renderer::element::Element;
-    let Some(corner) = rounded_corner(renderer, manager, id, window, buffer_size) else {
+    let Some(corner) = rounded_corner(renderer, manager, id) else {
         return;
     };
-    let Some(surface) = window.wl_surface() else {
-        return;
-    };
-    let id = smithay::backend::renderer::element::Id::from_wayland_resource(&*surface);
-    for element in elements.iter_mut().filter(|e| *e.id() == id) {
-        element.round(corner.clone());
+    let frame = visible_frame(window);
+    for element in elements {
+        element.round(corner.clone(), frame);
     }
 }
 
@@ -16566,8 +16557,10 @@ fn draw_slots(
                 use smithay::backend::renderer::element::Element;
                 let element = &scene.elements[index];
                 rounded_draw(
-                    element.corner().filter(|_| !colors.manages(element.id())),
-                    element.quad(scale.into()).size,
+                    element
+                        .corner()
+                        .filter(|_| !colors.manages(element.id()))
+                        .zip(element.clip_area(scale.into())),
                     scale,
                     tint,
                     brightness,
@@ -16580,14 +16573,8 @@ fn draw_slots(
                     .snapshot_corners
                     .iter()
                     .find(|(id, ..)| id == element.id())
-                    .map(|(_, corner, whole)| (corner, *whole));
-                rounded_draw(
-                    corner.map(|(corner, _)| corner),
-                    corner.map_or_else(|| element.geometry(1.0.into()).size, |(_, whole)| whole),
-                    scale,
-                    tint,
-                    brightness,
-                )
+                    .map(|(_, corner, area)| (corner, *area));
+                rounded_draw(corner, scale, tint, brightness)
             }
             SceneSlot::Bell(_) => None,
         };
@@ -16660,15 +16647,17 @@ fn draw_slots(
     Ok(())
 }
 
-/// The program and uniforms that draw an element of `size` (physical
-/// pixels) with its corners clipped round to `corner` (#3511), over the
+/// The program and uniforms that draw an element with the corners of the
+/// frame at its clip area rounded to `corner` (#3511), over the
 /// tint or modal dim it takes, at output `scale`. `None` when its corners
 /// are square (`corner` is `None`: no listed app, or a colour-managed
 /// surface, whose program has no clip), or the clip shader for what it
 /// takes did not compile: it is then drawn square.
 fn rounded_draw(
-    corner: Option<&crate::scaled_surface::Corner>,
-    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    corner: Option<(
+        &crate::scaled_surface::Corner,
+        crate::overview_card::ClipArea,
+    )>,
     scale: f64,
     tint: Option<&FrameColor>,
     brightness: f32,
@@ -16676,10 +16665,10 @@ fn rounded_draw(
     smithay::backend::renderer::gles::GlesTexProgram,
     Vec<smithay::backend::renderer::gles::Uniform<'static>>,
 )> {
-    let corner = corner?;
-    let clip = crate::overview_card::clip_uniforms(size, corner.radius * scale as f32);
+    let (corner, area) = corner?;
+    let clip = area.uniforms(corner.radius * scale as f32);
     let (program, mut uniforms) = match tint {
-        Some(tint) => (tint.clip_program.clone()?, tint.uniforms(brightness)),
+        Some(tint) => (tint.window_clip_program.clone()?, tint.uniforms(brightness)),
         None if brightness < 1.0 => (
             corner.dim.clone()?,
             vec![smithay::backend::renderer::gles::Uniform::new(

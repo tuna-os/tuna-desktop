@@ -762,6 +762,15 @@ pub fn builtins() -> Vec<Builtin> {
                     ),
                 ),
                 (
+                    WM,
+                    row(
+                        "round-all-corners",
+                        "Rounded Corners for All Apps",
+                        "Floating and scrolling windows; maximized, tiled and fullscreen ones stay square",
+                        "",
+                    ),
+                ),
+                (
                     STRIP,
                     with_choices(
                         row(
