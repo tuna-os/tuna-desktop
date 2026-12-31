@@ -23,6 +23,9 @@
 - proof:G-SCREENSHOT-FLASH-AREA
 - proof:G-SCREENSHOT-FLASH-POLICY
 - proof:G-SCREENSHOT-FLASH-DENIED
+- cargo:screenshot_request::tests::a_direct_screenshot_asks_for_no_flash
+- runa:shared::screenshot_request::tests::a_direct_screenshot_asks_for_no_flash
+- proof:G-RUNA-SCREENSHOT-COPY
 - proof:G-LOCK-SLIDE
 - proof:G-STARTUP-REVEAL
 - proof:G-WALLPAPER-CROSSFADE
@@ -110,6 +113,7 @@ G-LOCK-CURTAIN-HINT samples 0/150/300 ms on the frozen clock under full motion a
 The shell samples the compositor's proof clock, so G-LOCK-CURTAIN-CLOCK/-POLICY check frames at exact delays and G-LOCK-CURTAIN-DRAG drives real xdotool drags, a flick and a PAM unlock.
 Screenshot methods pass their flash request to an output-only white fade (`crates/compositor/src/screenshot_flash.rs`);
 G-SCREENSHOT-FLASH-CLOCK compares its output pixels at 0/125/250/375/500 ms on the frozen clock with the opacities GNOME 51 drew and checks that the saved PNG has no flash in it, G-SCREENSHOT-FLASH-AREA that `FlashArea` stays in its rectangle, G-SCREENSHOT-FLASH-POLICY Reduced Motion (fade kept), animations off and slow-down factor 2 applied live, and G-SCREENSHOT-FLASH-DENIED that an unrelated caller or a failed capture draws none ([proof](../testing/screenshot-flash-proof.md)).
+The shells' direct screenshot keys (whole screen and focused window) ask for no flash (#3964), so no white covers the screen: both shells build the call with `direct_call` (`crates/shell-common/src/screenshot_request.rs`), whose unit test `a_direct_screenshot_asks_for_no_flash` checks the arguments, and G-RUNA-SCREENSHOT-COPY takes both with animation time frozen, where an asked-for flash would stay on screen, and compares screen pixels inside the window and on the desktop.
 Wallpaper replacement crossfades over 1000 ms ease-out quad (background.js:119,897-900; `crates/compositor/src/wallpaper.rs`), the hot corner draws ripples.js's three rings, and the startup cover and monitor-change transition (layout.js:21-28 timings, `ScreenTransition`) run in `transitions.rs`;
 their gates pass on main CI.
 The unlock dialog's three other parts ([#1454](https://github.com/tuna-os/tuna-desktop/issues/1454)): the notifications box lists unseen notifications and media players (P-NT-03, P-NT-04; G-NOTIFY-LOCK, G-NOTIFY-LOCK-PUSH, G-NOTIFY-LOCK-MEDIA);

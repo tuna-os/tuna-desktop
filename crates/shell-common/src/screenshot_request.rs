@@ -67,6 +67,17 @@ impl Drop for Waiting {
     }
 }
 
+/// The `org.gnome.Shell.Screenshot` method and arguments of a direct
+/// screenshot key: the focused `window` or the whole screen, saved to `into`
+/// (empty: the compositor's default place). No flash is asked for: GNOME shows
+/// no effect for these keys, and a white screen is harsh on the eyes (#3964).
+pub fn direct_call(window: bool, into: &str) -> (&'static str, glib::Variant) {
+    match window {
+        true => ("ScreenshotWindow", (true, false, false, into).to_variant()),
+        false => ("Screenshot", (false, false, into).to_variant()),
+    }
+}
+
 /// The file `org.gnome.Shell.Screenshot` says it saved, from its
 /// `(success, filename_used)` reply.
 pub fn saved_file(reply: &glib::Variant) -> Option<PathBuf> {
@@ -231,6 +242,22 @@ mod tests {
         assert!(answers.borrow().is_empty());
         drop(done);
         assert_eq!(*answers.borrow(), [None]);
+    }
+
+    #[test]
+    fn a_direct_screenshot_asks_for_no_flash() {
+        let (method, args) = direct_call(false, "/p/a.png");
+        assert_eq!(method, "Screenshot");
+        assert_eq!(
+            args.get::<(bool, bool, String)>(),
+            Some((false, false, "/p/a.png".to_owned()))
+        );
+        let (method, args) = direct_call(true, "");
+        assert_eq!(method, "ScreenshotWindow");
+        assert_eq!(
+            args.get::<(bool, bool, bool, String)>(),
+            Some((true, false, false, String::new()))
+        );
     }
 
     #[test]

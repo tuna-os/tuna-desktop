@@ -1002,25 +1002,28 @@ def run(args):
             toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
 
             def first_column():
-                """(strip output, the first column's x in the strip, B's rectangle)."""
+                """(strip output, the first column's x in the strip and its
+                width, B's rectangle)."""
                 snapshot = state()
                 rects = {w["id"]: w["rect"] for w in snapshot.get("windows", [])}
                 for strip in snapshot.get("strips", []):
                     if strip["workspace"] == snapshot.get("active_workspace") and strip["columns"]:
-                        x = rects[strip["columns"][0][0]][0] + round(strip["offset"])
-                        return strip["output"], x, outputs()[B]["rect"]
+                        rect = rects[strip["columns"][0][0]]
+                        x = rect[0] + round(strip["offset"])
+                        return strip["output"], x, rect[2], outputs()[B]["rect"]
                 return None
 
             def on_b():
                 found = first_column()
-                # A gap inside B's left edge, once the view offset is undone.
-                return found and found[0] == B and 0 <= found[1] - found[2][0] < 64 and found
+                # The strip's only column is centered on B.
+                return (found and found[0] == B
+                        and abs(2 * (found[1] - found[3][0]) + found[2] - found[3][2]) <= 2 and found)
 
             send(toggle)
             try:
                 wait_for("H-SCROLL-ORIGIN: scroll mode", lambda: state().get("session_mode") == "scroll")
                 try:
-                    _, x, rect = wait_for(f"H-SCROLL-ORIGIN: the strip starts on {B}", on_b)
+                    _, x, width, rect = wait_for(f"H-SCROLL-ORIGIN: the strip is centered on {B}", on_b)
                 except RuntimeError as error:
                     raise RuntimeError(f"{error}; strip and {B}: {first_column()}; {seen()}") from None
             finally:
@@ -1028,7 +1031,7 @@ def run(args):
                 wait_for("H-SCROLL-ORIGIN: scroll mode off", lambda: state().get("session_mode") == "gnome")
             apply([(A, 0, 1.0, True)] + [(n, x_, scale, False) for n, x_, scale in row])
             check(f"scroll origin: {A} primary again", [A, B, C])
-            return f"with {B} primary at x={rect[0]}, right of {A}, the strip's first column started at x={x}"
+            return f"with {B} primary at x={rect[0]}, right of {A}, the strip's only column, {width}px wide, was centered at x={x}"
 
         @ends_with_a_alone
         def scroll_clip():
@@ -1076,17 +1079,20 @@ def run(args):
                 theirs = [i for strip in snapshot.get("strips", []) if strip["output"] == B
                           for column in strip["columns"] for i in column]
                 bx, by, bw, bh = outputs()[B]["rect"]
-                # Right of B's own columns: a click there reaches A's column
-                # or nothing.
-                clear = max([bx] + [w["rect"][0] + w["rect"][2]
-                                    for w in snapshot.get("windows", []) if w["id"] in theirs])
+                # Beside B's own columns, which are centered when there is
+                # one: a click there reaches A's column or nothing.
+                taken = [w["rect"] for w in snapshot.get("windows", []) if w["id"] in theirs]
+                free = ([(bx, min(r[0] for r in taken)), (max(r[0] + r[2] for r in taken), bx + bw)]
+                        if taken else [(bx, bx + bw)])
                 for w in snapshot.get("windows", []):
                     x, y, width, height = w["rect"]
-                    left, right = max(x, clear), min(x + width, bx + bw)
                     top, bottom = max(y, by), min(y + height, by + bh)
-                    if (w["layout"] == "Strip" and w["id"] in ours and w["id"] not in first
-                            and right - left > 40 and bottom - top > 40):
-                        return w["id"], ((left + right) // 2, (top + bottom) // 2)
+                    if w["layout"] != "Strip" or w["id"] not in ours or w["id"] in first or bottom - top <= 40:
+                        continue
+                    for start, end in free:
+                        left, right = max(x, start), min(x + width, end)
+                        if right - left > 40:
+                            return w["id"], ((left + right) // 2, (top + bottom) // 2)
                 return None
 
             def toggle_full_widths():

@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
+V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
 V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
@@ -150,7 +150,7 @@ PROTOCOL_PROBES = ("xdg-foreign-v1", "frame-pacing", "idle-inhibit", "xdg-dialog
 # as the program name), ScreenCast's source type for a window, and the title of
 # each candidate window (tuna-vm-sandbox-client.c, tuna-vm-app-integration).
 SHARE_APP = "xdg-desktop-portal-gnome"
-SOURCE_WINDOW = 2
+SOURCE_MONITOR, SOURCE_WINDOW = 1, 2
 PICK_TITLES = {"host": "Tuna VM sandbox host", "dialog": "Tuna VM sandbox dialog",
                "ordinary": "Tuna VM scale wayland"}
 # V-INTROSPECT-X11: the X11-only Flatpak app, and the unrelated WM_CLASS its
@@ -170,6 +170,12 @@ PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
 # (tuna-vm-app-integration scale_client_worker).
 CAST_CASES = ("frame",)
 CAST_COLOUR = (255, 0, 255)
+
+# V-CAPTURE-CAST-MONITOR: its cases in order; the points compared in each half
+# of the shot window, as fractions of the window.
+MONITOR_CAST_CASES = ("frame", "lock-revokes")
+MONITOR_CAST_POINTS = tuple(((x / 8, y / 4), half) for half, columns in enumerate(((1, 2, 3), (5, 6, 7)))
+                            for x in columns for y in (1, 2, 3))
 
 # V-CAPTURE-SCREENSHOT: its cases in order; the shell's screenshot UI by its
 # layer namespace (tuna_shell_control::SCREENSHOT_NAMESPACE).
@@ -1103,6 +1109,17 @@ def cast_frame_image(picture):
     if len(image[2]) != size[0] * size[1] * 3:
         return None, f"decode: the {size} frame has {len(image[2])} bytes, not {size[0] * size[1] * 3}"
     return image, None
+
+
+def monitor_share_problems(answer):
+    """Why the portal's answer is not one stream of a monitor."""
+    if answer["response"] != 0:
+        return [f"Share answered {answer['response']}, not 0"]
+    streams = answer["streams"] or []
+    if len(streams) != 1:
+        return [f"Share gave {len(streams)} streams, not one"]
+    source = streams[0][1].get("source_type")
+    return [] if source == SOURCE_MONITOR else [f"the stream has source_type {source}, not a monitor's {SOURCE_MONITOR}"]
 
 
 def screencast_ui_problems(movie, size):
@@ -2488,6 +2505,26 @@ class Lane:
         self.share_focus("Share")
         self.qmp.keys("ret")
 
+    def share_monitors(self):
+        """The dialog's monitor buttons (screencastwidget.c create_monitor_button)."""
+        return [node for node in self.share_tree() if node["role"] == "toggle button"]
+
+    def share_monitor(self):
+        """Choose the only monitor, so the primary one, with real keys, then
+        Share. The dialog preselects a sole monitor; Space would unselect it."""
+        def focused():
+            buttons = self.share_monitors()
+            if len(buttons) == 1 and buttons[0].get("focused"):
+                return buttons[0]
+            self.qmp.keys("tab")
+            return None
+        if not wait_for(focused, 20, "the keyboard never reached the monitor button", interval=0.5).get("checked"):
+            self.qmp.keys("spc")
+            wait_for(lambda: any(node.get("checked") for node in self.share_monitors()), 10,
+                     "the monitor was never selected")
+        self.share_focus("Share")
+        self.qmp.keys("ret")
+
     def pick_case(self, step, name, expected, clients, act):
         """pick_request, after which its caller closes the session."""
         client, answer = self.pick_request(step, name, expected, clients, act)
@@ -2497,7 +2534,8 @@ class Lane:
     def pick_request(self, step, name, expected, clients, act, action="app-screencast-start", gate="introspect-pick"):
         """One ScreenCast request for a window: its dialog must offer exactly
         the `expected` candidates; `act` answers it. Returns the caller, whose
-        session stays open, and the answer.
+        session stays open, and the answer. With `expected` None the request is
+        for a monitor, and the dialog must offer exactly one.
 
         xdg-desktop-portal-gnome 51.0 src/screencastwidget.c: the list is
         Introspect GetWindows (shellintrospect.c), one AdwActionRow titled with
@@ -2518,14 +2556,18 @@ class Lane:
             return self.only_window(SHARE_APP) if state()["response"] is None else None
 
         def listed():
+            if expected is None:
+                return len(self.share_monitors()) == 1
             step["rows"] = [title for title, _ in share_rows(self.share_tree())]
             return {title for title in step["rows"] if title in PICK_TITLES.values()} == wanted
-        wanted = {PICK_TITLES[role] for role in expected}
+        wanted = {PICK_TITLES[role] for role in expected or ()}
         wait_for(dialog, 40, f"{name}: the GNOME share dialog never mapped")
         self.focus_dialog(SHARE_APP, "the GNOME share dialog")
         try:
             wait_for(listed, 20, "wrong rows")
         except AppError as error:
+            if expected is None:
+                raise AppError(f"{name}: the share dialog does not offer exactly one monitor") from error
             shown = set(step["rows"]) & set(PICK_TITLES.values())
             raise AppError(f"{name}: the share dialog lists {step['rows']}: missing {sorted(wanted - shown)}, "
                            f"closed {sorted(shown - wanted)}") from error
@@ -2758,10 +2800,10 @@ class Lane:
         shared["client"], answer = self.pick_request(
             detail, "granted", {"ordinary"}, shared["clients"], lambda: self.share_window("ordinary"),
             action="app-screencast-consume", gate=gate)
-        problems = share_problems(answer, rects, "ordinary")
-        if problems:
-            return problems
+        return share_problems(answer, rects, "ordinary") or self.capture_reading(shared, detail)
 
+    def capture_reading(self, shared, detail):
+        """Why the granted stream is not live."""
         def reading(seconds):
             """The caller's stream gave a frame, or ended, within this time."""
             deadline = time.monotonic() + seconds
@@ -2872,6 +2914,68 @@ class Lane:
         with open(os.path.join(self.evidence, "capture-cast-pixels-frame.ppm"), "wb") as stream:
             stream.write(b"P6 %d %d 255\n" % image[:2] + image[2])
         return cast_frame_problems(picture, size, image=image, record=detail)
+
+    # ---- V-CAPTURE-CAST-MONITOR -----------------------------------------
+    def run_capture_cast_monitor(self):
+        """A monitor cast granted with real keys shows the screen, and a lock
+        ends it for good."""
+        return self.run_lock_cases("capture-cast-monitor", MONITOR_CAST_CASES,
+                                   (self.capture_monitor_frame, self.capture_monitor_revoked),
+                                   cleanup_with=self.capture_monitor_cleanup)
+
+    def capture_monitor_cleanup(self, shared):
+        failures = self.capture_cleanup(shared)
+        for kind in list(shared.get("shot_windows", ())):
+            try:
+                self.shot_window_stop(kind, shared)
+            except (RuntimeError, OSError) as error:
+                failures.append(f"cleanup: {error}")
+        return failures
+
+    def capture_monitor_frame(self, shared, detail):
+        """One frame of the primary output's mode size, with the two-colour
+        window where it is on screen."""
+        rect = shared["rect"] = self.shot_window_start("target", shared)["rect"]
+        shared["client"], answer = self.pick_request(
+            detail, "granted", None, shared["clients"], self.share_monitor,
+            action="app-screencast-monitor", gate="capture-cast-monitor")
+        problems = monitor_share_problems(answer)
+        if problems:
+            return problems
+        wait_for(lambda: not self.only_window(SHARE_APP), 10, "the share dialog stayed open after Share")
+        problems = self.capture_reading(shared, detail)
+        if problems:
+            return problems
+        time.sleep(1)  # a frame without the dialog
+        display = self.app("app-display")
+        size = detail["output"] = output_pixels(display)
+        origin = next(row for row in display["logical"] if row["primary"])
+        picture = self.app("app-screencast-frame", shared["client"])
+        image, problem = cast_frame_image(picture)
+        if problem:
+            return [problem]
+        with open(os.path.join(self.evidence, "capture-cast-monitor-frame.ppm"), "wb") as stream:
+            stream.write(b"P6 %d %d 255\n" % image[:2] + image[2])
+        if list(image[:2]) != list(size):
+            return [f"the frame is {list(image[:2])}, the primary output's mode {list(size)}"]
+        for (across, down), half in MONITOR_CAST_POINTS:
+            point = (int((rect[0] + across * rect[2] - origin["x"]) * origin["scale"]),
+                     int((rect[1] + down * rect[3] - origin["y"]) * origin["scale"]))
+            if problem := colour_problem(image, point, SHOT_HALVES[half]):
+                return [problem]
+        return []
+
+    def capture_monitor_revoked(self, shared, detail):
+        """The lock ends the stream, and unlocking does not bring it back."""
+        problems = self.capture_revoked(shared, detail)
+        if problems:
+            return problems
+        # Unlocking repaints the whole screen, so a live stream would show it.
+        self.capture_unlock(shared)
+        samples = detail["unlocked_samples"] = self.capture_samples(shared)
+        problems = silence_problems(shared["last"], samples, "after the unlock")
+        detail["reopen"] = self.app("app-screencast-reopen", shared["client"])
+        return problems + reopen_problems(detail["reopen"])
 
     # ---- V-CAPTURE-SCREENSHOT -------------------------------------------
     def run_capture_screenshot(self):
@@ -6062,7 +6166,7 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
-         "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI", "V-CAPTURE-SCREENSHOT-POINTER",
+         "V-CAPTURE-CAST-MONITOR", "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI", "V-CAPTURE-SCREENSHOT-POINTER",
          "V-CAPTURE-SCREENCAST", "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
@@ -6287,6 +6391,13 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(cast)[:900] if cast else
                "a window cast granted with real keys in the GNOME share dialog gives a decoded PipeWire frame of the "
                "window's size with the window's colour throughout (app-integration/capture-cast-pixels.json)")
+        monitor = lane.run_capture_cast_monitor()
+        record("V-CAPTURE-CAST-MONITOR", not monitor,
+               "; ".join(monitor)[:900] if monitor else
+               "a monitor cast granted with real keys in the GNOME share dialog gives a decoded PipeWire frame of the "
+               "primary output's mode size with a two-colour window where it is on screen; loginctl lock-session "
+               "closes the caller's portal session and removes its PipeWire node, and neither node nor frames return "
+               "after unlock-session (app-integration/capture-cast-monitor.json)")
         screenshot = lane.run_capture_screenshot()
         record("V-CAPTURE-SCREENSHOT", not screenshot,
                "; ".join(screenshot)[:900] if screenshot else

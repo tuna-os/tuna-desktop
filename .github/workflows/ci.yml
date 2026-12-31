@@ -479,6 +479,10 @@ jobs:
       # transitions too (#1542).
       - name: Login screen animation inhibition on a display
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 scripts/tuna-prebuilt-test "$RUNNER_TEMP/test-build.json" tuna-greeter bin:tuna-greeter -- --exact a11y::tests::the_login_screen_turns_gtk_transitions_off_only_while_inhibited
+      # The point over the workspace dots is the Activities button, so
+      # Orca's mouse review can name it (#3898).
+      - name: Activities button hit test on a display
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 scripts/tuna-prebuilt-test "$RUNNER_TEMP/test-build.json" tuna-shell-gtk bin:tuna-shell-gtk -- --exact activities_button::tests::the_point_over_the_dots_is_the_activities_button
       # Every listed test just passed: the parity-ledger job resolves
       # the ledger's cargo:<name> references against this list.
       # Without -q, and failing on any build: listing right after the tests
