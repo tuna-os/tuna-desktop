@@ -211,14 +211,20 @@ def _tree(context, prepare=False):
     return {"scanned": inventory(scanned), "unscanned": inventory(unscanned), "identity": context.identity()}
 
 
+# journald reads the sender's name from /proc when it handles a line, and drops
+# _COMM if the sender has already exited: `cat` or `tee` lost it about one time
+# in six. The shell writes the line itself and outlives that.
+JOURNAL_PRODUCER = 'IFS= read -r line; printf "%s\\n" "$line"; sleep 1; :'
+
+
 def _journal(context, prepare=False):
     tag = "tuna-core-" + context.nonce[:16]
     token = "CORE_JOURNAL_" + context.nonce.replace("-", "")
     absent = "CORE_ABSENT_" + context.nonce.replace("-", "")
     if prepare:
         _require(not context.control_exists("system-journal"), "journal producers already have original authority")
-        context.user(["systemd-cat", "--identifier=" + tag, "--priority=info"], input=token + " producer-payload\n")
-        context.user(["systemd-cat", "--identifier=" + tag + "-negative", "--priority=warning", "tee"], input="UNSELECTED_" + token + "\n")
+        context.user(["systemd-cat", "--identifier=" + tag, "--priority=info", "sh", "-c", JOURNAL_PRODUCER], input=token + " producer-payload\n")
+        context.user(["systemd-cat", "--identifier=" + tag + "-negative", "--priority=warning", "bash", "-c", JOURNAL_PRODUCER], input="UNSELECTED_" + token + "\n")
         context.command(["journalctl", "--sync"])
     command = ["journalctl", "--no-pager", "--output=json", "_UID=" + str(context.uid), "SYSLOG_IDENTIFIER=" + tag]
     read = context.user(command)

@@ -3789,14 +3789,7 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_
                 let Ok(conn) = conn else {
                     return;
                 };
-                let (method, args) = if window {
-                    (
-                        "ScreenshotWindow",
-                        (true, false, true, target.as_str()).to_variant(),
-                    )
-                } else {
-                    ("Screenshot", (false, true, target.as_str()).to_variant())
-                };
+                let (method, args) = screenshot_request::direct_call(window, &target);
                 conn.call(
                     Some("org.gnome.Shell.Screenshot"),
                     "/org/gnome/Shell/Screenshot",

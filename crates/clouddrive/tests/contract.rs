@@ -693,16 +693,18 @@ fn the_files_menu_opens_and_copies_the_web_address_of_a_gvfs_location_over_the_b
 
 #[test]
 fn the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus() {
-    let session = Session::start(&[]);
+    let session = Session::start(&[("remote.txt", "theirs")]);
     let path = session.path("new.txt");
     std::fs::write(&path, "mine").unwrap();
+    session.pin("remote.txt").unwrap();
+    let other = session.path("remote.txt");
     let manifest = env!("CARGO_MANIFEST_DIR");
     let output = Command::new("/usr/bin/python3")
         .arg(format!("{manifest}/tests/files_pin.py"))
         .arg(format!(
             "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
         ))
-        .arg(&path)
+        .args([&path, &other])
         .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
@@ -727,7 +729,25 @@ fn the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus() {
              Sync it first."
         ]])
     );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited");
+    // Several files: each has its call, and one refusal does not stop the rest.
+    assert_eq!(
+        seen["several"],
+        serde_json::json!(["Always Keep on This Device", "Free Up Space"])
+    );
+    assert_eq!(seen["both_kept"], serde_json::json!(["synced", "synced"]));
+    assert_eq!(
+        seen["both_freed"],
+        serde_json::json!([true, "online-only", false])
+    );
+    assert_eq!(
+        seen["told_several"],
+        serde_json::json!([[
+            "Could not free up space for every file",
+            "The space of some of the selected files may not have been freed. \
+             Check them later and try again."
+        ]])
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited again");
     assert_eq!(errors, "");
 }
 
