@@ -48,8 +48,9 @@
 //! recently used sessions go first); `remove_toplevel` forgets a stored
 //! name even when no window holds it this run, as the protocol text asks;
 //! the staging protocol's `already_added`, `invalid_reason` and `rename`
-//! are honoured, which Mutter 51 does not check or implement; a floating
-//! rectangle no output shows any more is moved onto one; and a session is
+//! are honoured, which Mutter 51 does not check or implement; a window
+//! returns to its saved output while that is connected, and is otherwise
+//! moved wholly onto one ([`constrain_restored`]); and a session is
 //! bound to the sandbox that created it ([`SessionOwner`], #1633): Mutter
 //! lets any client that presents an id take the session over, Tuna only a
 //! client of the same `wp_security_context_v1` engine and app id (or, for
@@ -944,21 +945,38 @@ pub(crate) fn output_at(
     })
 }
 
-/// A restored floating rectangle, kept where it was when an output still
-/// shows it. Otherwise it moves inside the work area (below the top bar,
-/// `work_top` high) of its saved output, or the primary one, shrinking
-/// to fit. With no outputs at all it is left as saved.
+/// A restored floating rectangle, by the output rule of
+/// `docs/design/session-restore.md`. Its saved output, when connected,
+/// gets the window: kept as saved while that output shows its centre.
+/// Otherwise the output holding most of the rectangle gets it, or the
+/// primary one. A rectangle that moves goes wholly inside that output's
+/// work area (below the top bar, `work_top` high), shrinking to fit.
+/// With no outputs at all it is left as saved.
 pub(crate) fn constrain_restored(
     outputs: &[OutputEntry],
     rect: Rectangle<i32, Logical>,
     saved_output: Option<&str>,
     work_top: i32,
 ) -> Rectangle<i32, Logical> {
-    if outputs.is_empty() || output_at(outputs, rect).is_some() {
+    let saved = saved_output.and_then(|name| outputs.iter().find(|entry| entry.name == name));
+    if saved
+        .is_some_and(|saved| output_at(outputs, rect).is_some_and(|shown| shown.name == saved.name))
+    {
         return rect;
     }
-    let Some(target) = saved_output
-        .and_then(|name| outputs.iter().find(|entry| entry.name == name))
+    let held = |entry: &OutputEntry| {
+        Rectangle::<i32, Logical>::new(entry.loc.into(), entry.size)
+            .intersection(rect)
+            .map_or(0, |part| i64::from(part.size.w) * i64::from(part.size.h))
+    };
+    let most = || {
+        outputs
+            .iter()
+            .filter(|entry| held(entry) > 0)
+            .max_by_key(|entry| held(entry))
+    };
+    let Some(target) = saved
+        .or_else(most)
         .or_else(|| outputs.iter().find(|entry| entry.primary))
         .or_else(|| outputs.first())
     else {
@@ -2002,16 +2020,14 @@ mod tests {
             output("DP-1", (0, 0), 1280, 800, true),
             output("HDMI-1", (1280, 0), 1920, 1080, false),
         ];
-        // Straddling both outputs, centre on HDMI-1: kept as saved, even
-        // though it was saved on DP-1 (Mutter picks the monitor from the
-        // rectangle too).
+        // Straddling both outputs, centre on the saved one: kept as saved.
         let straddling = rect(1000, 100, 800, 600);
         assert_eq!(
             output_at(&outputs, straddling).map(|o| o.name.as_str()),
             Some("HDMI-1")
         );
         assert_eq!(
-            constrain_restored(&outputs, straddling, Some("DP-1"), 32),
+            constrain_restored(&outputs, straddling, Some("HDMI-1"), 32),
             straddling
         );
         // Off every output with no saved output: onto the primary.
@@ -2033,6 +2049,38 @@ mod tests {
         assert_eq!(
             constrain_restored(&unflagged, lost, None, 32),
             rect(880, 500, 400, 300)
+        );
+    }
+
+    #[test]
+    fn a_restored_window_returns_to_its_saved_output_when_the_layout_moved() {
+        // Saved on DP-1 near its right edge; DP-1 is now scaled, so HDMI-1
+        // starts further left and shows the rectangle's centre.
+        let scaled = [
+            output("DP-1", (0, 0), 819, 614, true),
+            output("HDMI-1", (819, 0), 1024, 768, false),
+        ];
+        assert_eq!(
+            constrain_restored(&scaled, rect(620, 100, 420, 300), Some("DP-1"), 32),
+            rect(399, 100, 420, 300)
+        );
+    }
+
+    #[test]
+    fn a_window_from_a_missing_output_lands_wholly_on_screen() {
+        let outputs = [
+            output("DP-1", (0, 0), 1280, 800, false),
+            output("DP-2", (1280, 0), 1280, 800, true),
+        ];
+        // Saved on DP-9, gone now; most of it lies on DP-1, not the primary:
+        // moved wholly onto DP-1.
+        assert_eq!(
+            constrain_restored(&outputs[..1], rect(1000, 600, 400, 300), Some("DP-9"), 32),
+            rect(880, 500, 400, 300)
+        );
+        assert_eq!(
+            constrain_restored(&outputs, rect(1000, -100, 400, 300), Some("DP-9"), 32),
+            rect(880, 32, 400, 300)
         );
     }
 
