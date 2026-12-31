@@ -2,7 +2,8 @@
 # P-SY-08, #1631): the candidate compositor nested on Xvfb with GTK clients
 # that opt in to xdg_session_manager_v1. Fedora 45 ships GNOME 51's GTK
 # 4.24, the control that cannot opt in, and the GLib 2.84+, Pango 1.58+ and
-# wayland-protocols 1.48+ that the pinned GTK 4.23.2 (build-gtk.sh) needs.
+# wayland-protocols 1.48+ that the pinned GTK 4.23.2 (build-gtk.sh) needs,
+# and Qt 6.12.
 FROM quay.io/fedora/fedora:45
 # GTK 4.23.2's build dependencies, for the options build-gtk.sh sets, and
 # a compiler for the test client.
@@ -20,4 +21,7 @@ RUN dnf -y --setopt=install_weak_deps=False install gtk4 gtk4-devel mesa-dri-dri
 # tests/blur-reference).
 RUN dnf -y --setopt=install_weak_deps=False install libseat libinput libwacom libxkbcommon-x11 libXcursor libXi \
       libX11-xcb libglvnd-egl libglvnd-gles pipewire-libs mesa-libgbm libgudev \
+    && dnf clean all
+# Qt 6 (6.12 or later) and a compiler for the Qt client (qt.py, #4018).
+RUN dnf -y --setopt=install_weak_deps=False install gcc-c++ qt6-qtbase-devel qt6-qtbase-gui \
     && dnf clean all

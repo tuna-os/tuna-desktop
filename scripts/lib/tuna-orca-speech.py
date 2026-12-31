@@ -18,8 +18,9 @@ Usage:
       the first SKIP, and print it on one line.
   tuna-orca-speech.py children PID OUT
       Write to OUT every child of the accessible application with process
-      id PID, by its children list and by child-at-index, read straight
-      over D-Bus (no cache), and print it on one line. Always exits 0.
+      id PID, by its children list and by child-at-index, and every
+      toplevel its AT-SPI cache holds, read straight over D-Bus (no client
+      cache), and print it on one line. Always exits 0.
   tuna-orca-speech.py mouse-blocked DEBUG SKIP FRAME X Y MARGIN
       Exit 0 when Orca's debug lines after the first SKIP show that mouse
       review was silent because GTK's AT-SPI Contains refused the point: in
@@ -284,9 +285,39 @@ def attempt(get):
         return f"<{type(error).__name__}: {error}>"
 
 
+def cache_toplevels(call, bus, root, listed):
+    """The application's toplevels as its AT-SPI cache hands them to a client
+    (GetItems), which GetChildren need not list: libatspi puts each into its
+    parent's child list at `index`, over whatever was there (#3898). `inside`
+    names a few descendants, to tell which window an unnamed one is."""
+    items = call(bus, "/org/a11y/atspi/cache", "org.a11y.atspi.Cache", "GetItems")[0]
+    below = {}
+    for item in items:
+        below.setdefault(item[2][1], []).append(item)
+    found = []
+    for item in below.get(root, []):
+        path, index, name = item[0][1], item[3], item[6]
+        inside, queue = [], list(below.get(path, []))
+        while queue and len(inside) < 8:
+            child = queue.pop(0)
+            queue += below.get(child[0][1], [])
+            if child[6]:
+                inside.append(child[6])
+        found.append({
+            "path": path,
+            "index": index,
+            "name": name,
+            "listed": path in listed,
+            "extents": attempt(lambda: list(call(
+                bus, path, "org.a11y.atspi.Component", "GetExtents", "(u)", 1)[0])),
+            "inside": inside,
+        })
+    return found
+
+
 def shell_children(call, pid):
     """Each accessible application of process `pid` with its children, by its
-    children list and by child-at-index. `call(dest, path, interface, method,
+    children list and by child-at-index, and its cache's toplevels. `call(dest, path, interface, method,
     signature, *args)` returns the unpacked reply of one a11y bus call."""
 
     def prop(bus, path, name):
@@ -329,6 +360,9 @@ def shell_children(call, pid):
             "child_at_index": [attempt(lambda: node(call(
                 bus, path, ACCESSIBLE, "GetChildAtIndex", "(i)", index)[0]))
                 for index in range(count if isinstance(count, int) else 0)],
+            "cache_toplevels": attempt(lambda: cache_toplevels(
+                call, bus, path,
+                {child[1] for child in call(bus, path, ACCESSIBLE, "GetChildren")[0]})),
         })
     return found
 
