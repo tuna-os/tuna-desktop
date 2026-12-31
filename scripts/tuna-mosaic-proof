@@ -20,6 +20,9 @@ Gates (assertions.txt):
                      own size, none overlapping, all inside the work area
   G-MOSAIC-FREEZE    maximizing a tiled window holds the other windows'
                      layout until it is restored
+  G-MOSAIC-EDGE-TILE  Super+Left tiles the focused window: the others are
+                     laid out in the right half, none under it; again, and
+                     they take the whole work area back (#3895)
   G-MOSAIC-OVERFLOW  a fifth, fixed-size window too big to fit even with
                      everyone shrunk floats (overflow) and the four tiled
                      windows do not move
@@ -418,6 +421,26 @@ try:
     # The client commits its restored size a moment after the layout changes.
     wait(lambda d: rects(d) == before_freeze, "restore-freeze")
     results.append("G-MOSAIC-FREEZE pass maximized coverage held the layout; restore moved no windows")
+
+    # An edge-tiled window takes its half: the others move beside it (#3895).
+    half = work[2] // 2
+    free = [work[0] + half, work[1], work[2] - half, work[3]]
+
+    def beside(d):
+        tiled_ids = d["mosaic"]["tiled"]
+        return (d["mosaic"]["work_area"] == free and not d["mosaic"]["drawn"]
+                and len(tiled_ids) == 3 and frozen_id not in tiled_ids
+                and all(inside(rects(d)[i], free) and not overlaps(rects(d)[i], rects(d)[frozen_id])
+                        for i in tiled_ids))
+
+    subprocess.run(["xdotool", "key", "super+Left"], env=env, check=True)
+    edge = wait(beside, "edge-tile")
+    screenshot("01a-edge-tiled")
+    valid_arrangement(edge, "edge-tiled")
+    subprocess.run(["xdotool", "key", "super+Left"], env=env, check=True)
+    wait(lambda d: d["mosaic"]["work_area"] == work and rects(d) == before_freeze, "edge-untile")
+    results.append(f"G-MOSAIC-EDGE-TILE pass window {frozen_id} tiled left; 3 windows laid out in {free}, "
+                   "and back over the whole work area")
 
     before = {i: rects(four)[i] for i in four["mosaic"]["tiled"]}
 
