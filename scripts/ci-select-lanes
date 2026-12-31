@@ -1061,6 +1061,8 @@ OWNED = [
     ("runa/previews", ["desktop-proofs"]),
     # G-RUNA-STUCK, run by the same job.
     ("runa/stuck", ["desktop-proofs"]),
+    # G-RUNA-WINDOW-MENU, run by the same job.
+    ("runa/window-menu", ["desktop-proofs"]),
     # G-RUNA-SCREENSHOT-COPY, run by the same job.
     ("runa/screenshot-copy", ["desktop-proofs"]),
     # The agent-driven session, its proof and the MCP server it drives live.
