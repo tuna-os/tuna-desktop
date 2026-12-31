@@ -87,7 +87,7 @@ jobs:
           ./setup
           cargo build --release --locked
           cargo build --release --locked --example lock-says
-          # The wallpaper columns runa/patches/adwaita-pane-width.patch gives Tuna Settings (#3940).
+          # The wallpaper columns rune-adwaita gives Tuna Settings (#3940).
           cargo test --release --locked -p tuna-settings columns_fit
           # No other pull request job runs Runa's unit tests (#2566); these guard what an app and
           # a person may do, the Show Apps icon (#3727), motions with animations off, the icon of a

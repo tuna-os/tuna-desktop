@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use zbus::object_server::SignalEmitter;
 use zbus::{interface, ObjectServer, OwnedObjectPath, OwnedVariant, Variant};
@@ -20,8 +21,62 @@ use super::Restore;
 pub(super) const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.tuna.session";
 pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
 
-/// Portal session handle to the app id and instance id it registered.
-type Sessions = Arc<Mutex<HashMap<String, (String, String)>>>;
+/// How long applications have to answer `SaveHint`: the portal's own limit.
+pub(super) const SAVE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What an application registered through one portal session.
+struct Registered {
+    app_id: String,
+    instance: String,
+    /// `SaveHint`s it has not answered yet. It answers each one, once what
+    /// it held at that time is written.
+    unanswered: u32,
+}
+
+/// Registered applications by portal session handle.
+type Sessions = Arc<Mutex<HashMap<String, Registered>>>;
+
+/// Ask every registered application to save now.
+pub(super) async fn request_saves(conn: &zbus::Connection) {
+    let Ok(portal) = conn
+        .object_server()
+        .interface::<_, SaveRestorePortal>(PATH)
+        .await
+    else {
+        return;
+    };
+    let handles = portal.get().await.ask();
+    for handle in handles {
+        let _ = SaveRestorePortal::save_hint(portal.signal_emitter(), &handle).await;
+    }
+}
+
+/// Wait until every application asked has saved or left, at most `timeout`
+/// in all.
+pub(super) async fn saves_done(conn: &zbus::Connection, timeout: Duration) {
+    let Ok(portal) = conn
+        .object_server()
+        .interface::<_, SaveRestorePortal>(PATH)
+        .await
+    else {
+        return;
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        let unsaved = portal.get().await.unsaved();
+        if unsaved.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            eprintln!(
+                "tuna-compositor: session manager: not waiting any longer for {} to save",
+                unsaved.join(", ")
+            );
+            return;
+        }
+        async_io::Timer::after(Duration::from_millis(10)).await;
+    }
+}
 
 pub(super) struct SaveRestorePortal {
     restore: Restore,
@@ -36,19 +91,38 @@ impl SaveRestorePortal {
         }
     }
 
-    /// The handles of the registered applications.
-    pub(super) fn handles(&self) -> Vec<OwnedObjectPath> {
-        let Ok(sessions) = self.sessions.lock() else {
+    /// The handles of the registered applications, each now owing one more
+    /// answer to `SaveHint`.
+    fn ask(&self) -> Vec<OwnedObjectPath> {
+        let Ok(mut sessions) = self.sessions.lock() else {
             return Vec::new();
         };
         sessions
-            .keys()
-            .filter_map(|handle| OwnedObjectPath::try_from(handle.as_str()).ok())
+            .iter_mut()
+            .filter_map(|(handle, app)| {
+                let handle = OwnedObjectPath::try_from(handle.as_str()).ok()?;
+                app.unanswered += 1;
+                Some(handle)
+            })
             .collect()
     }
 
-    fn app_of(&self, handle: &str) -> Option<(String, String)> {
-        self.sessions.lock().ok()?.get(handle).cloned()
+    /// The applications that still owe an answer.
+    fn unsaved(&self) -> Vec<String> {
+        self.sessions
+            .lock()
+            .map(|sessions| {
+                sessions
+                    .values()
+                    .filter(|app| app.unanswered > 0)
+                    .map(|app| app.app_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn app_of(&self, handle: &str) -> Option<String> {
+        Some(self.sessions.lock().ok()?.get(handle)?.app_id.clone())
     }
 }
 
@@ -87,7 +161,14 @@ impl SaveRestorePortal {
             .ok_or_else(|| refused("App restore is switched off".into()))?
             .map_err(|refusal| refused(format!("{app_id:?} cannot be restored: {refusal:?}")))?;
         if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.insert(handle.clone(), (app_id.to_owned(), instance.clone()));
+            sessions.insert(
+                handle.clone(),
+                Registered {
+                    app_id: app_id.to_owned(),
+                    instance: instance.clone(),
+                    unanswered: 0,
+                },
+            );
         }
         server
             .at(
@@ -118,18 +199,23 @@ impl SaveRestorePortal {
         session_handle: OwnedObjectPath,
         instance_ids: Vec<String>,
     ) {
-        if let Some((app_id, _)) = self.app_of(session_handle.as_str()) {
+        if let Some(app_id) = self.app_of(session_handle.as_str()) {
             self.restore
                 .change(|store| ((), store.deleted(&app_id, &instance_ids)));
         }
     }
 
-    /// Ending the session does not wait for saves: applications also save
-    /// as they quit.
-    async fn save_hint_response(&self, _session_handle: OwnedObjectPath) {}
+    /// The application has saved what it held at one `SaveHint`.
+    async fn save_hint_response(&self, session_handle: OwnedObjectPath) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            if let Some(app) = sessions.get_mut(session_handle.as_str()) {
+                app.unanswered = app.unanswered.saturating_sub(1);
+            }
+        }
+    }
 
     #[zbus(signal)]
-    pub(super) async fn save_hint(
+    async fn save_hint(
         emitter: &SignalEmitter<'_>,
         session_handle: &OwnedObjectPath,
     ) -> zbus::Result<()>;
@@ -151,10 +237,10 @@ impl RestoreSession {
             .lock()
             .ok()
             .and_then(|mut sessions| sessions.remove(&self.handle));
-        if let Some((app_id, instance)) = gone {
+        if let Some(app) = gone {
             self.restore.change(|store| {
                 let changed = if voluntary {
-                    store.unregister(&app_id, &instance)
+                    store.unregister(&app.app_id, &app.instance)
                 } else {
                     store.vanished(&self.handle)
                 };
