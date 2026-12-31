@@ -31,6 +31,9 @@
 - proof:CLOSE-DIALOG-SCALE-IN
 - proof:CLOSE-DIALOG-SCALE-OUT
 - proof:V-CLOSE-DIALOG
+- runa:each_window_that_does_not_answer_has_its_own_dialog
+- runa:the_dialog_over_a_stuck_window_keeps_its_own_buttons
+- proof:S-RUNA-WINDOWS
 - proof:G-RUNA-STUCK
 
 **Evidence:**
@@ -66,3 +69,4 @@ After Force Quit: the dialog is a layer surface that the compositor draws only a
 Shown again: the compositor takes one dialog per window, so the shell removes the leaving one when it shows the new one.
 The difference is at most the 150 ms exit animation, neither the answer nor input is affected, and no follow-up is planned.
 ([#1035](https://github.com/tuna-os/tuna-desktop/issues/1035))
+In a headless Runa session: a window that answers is never asked about, one held by SIGSTOP is, a click on Wait leaves the app running and the question comes back, and a click on Force Quit ends the app, its window and the question (S-RUNA-WINDOWS, `runa/windows`).

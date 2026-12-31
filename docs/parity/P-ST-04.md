@@ -31,6 +31,7 @@
 - cargo:mutter::tests::current_state_reports_privacy_screens_as_mutter_does
 - cargo:session_manager::tests::session_is_locked_follows_loginds_locked_hint
 - cargo:session_manager::tests::a_lock_from_before_the_follower_counts_even_when_active_is_unreadable
+- proof:S-RUNA-WELLBEING
 
 **Evidence:**
 

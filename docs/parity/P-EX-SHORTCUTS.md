@@ -25,6 +25,7 @@
 - runa:every_action_and_category_has_words
 - cargo:shifted_keysyms_grab_with_shift_held_like_mutter
 - cargo:only_the_shortcuts_overlay_follows_the_current_monitor
+- proof:S-RUNA-PROGRAMS
 
 **Evidence:**
 
@@ -41,3 +42,4 @@ SHORTCUTS-LAYOUT lays the card out at 1024×768 too.
 `share/gnome-control-center/keybindings/50-tuna-shell.xml` lists the key in Settings > Keyboard (System);
 the Ohio image must install it.
 Not proven: the multi-monitor placement (unit-tested only), Orca speech of the rows, and an installed image
+In a headless Runa session: Super+? opens and closes the list, and a shortcut can be searched for (S-RUNA-PROGRAMS, `runa/programs`).

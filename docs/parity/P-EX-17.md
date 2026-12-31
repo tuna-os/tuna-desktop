@@ -18,6 +18,7 @@
 - cargo:subscribing_needs_read_system_status
 - cargo:unknown_topics_are_denied_so_extensions_can_probe
 - cargo:a_restart_marker_reaches_a_subscribed_extension_with_since
+- proof:S-RUNA-MARKS
 
 **Evidence:**
 
@@ -26,3 +27,4 @@ in the nested proof a fixture `reboot-required` marker appears and the sample ex
 Power Status shows a restart icon toned from these topics, checked in pixels.
 `bootc status` is tested with a stand-in program only, not on an image-based system.
 [docs/extensions.md](../extensions.md#system-status), [security-model.md](../security-model.md#system-status-topics)
+In a headless Runa session: an extension with the permission hears of a restart that is due and since when, and one without it hears nothing (S-RUNA-MARKS, `runa/marks`).

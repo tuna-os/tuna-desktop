@@ -8,8 +8,8 @@
   [security review of step 3](#security-review-of-step-3) and the
   [security review of step 4a](#security-review-of-step-4a) and the
   [security review of step 4b-i](#security-review-of-step-4b-i) and the
-  [security review of step 4b-ii](#security-review-of-step-4b-ii). Step 3's gate has not yet run in
-  CI, and each step that handles input needs a security review of its code before it merges
+  [security review of step 4b-ii](#security-review-of-step-4b-ii). Step 3's gate has passed in CI
+  ([as built](#as-built-step-3)), and each step that handles input needs a security review of its code before it merges
 - Date: 2026-12-26
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -493,8 +493,10 @@ stream and nothing reaches the window; that after the grant a click, a key and a
 it, the move by as many pixels as were sent; and that a held Left Shift leaves the compositor's seat
 within two seconds of `StopControl` from either side, Stop Screen Sharing, `End`, caller loss, a
 killed service and a lock. It has one monitor, so the choice between regions and a non-zero origin
-are covered by cargo tests with a stand-in EIS server only. **It has not run in CI yet**, so the
-behaviour of the real portal and compositor for this path is not verified.
+are covered by cargo tests with a stand-in EIS server only. **It passed** in [run 52817352257](https://github.com/tuna-os/tuna-desktop/actions/runs/52817352257),
+a `workflow_dispatch` on `main` at commit `262788d1b6`, in the `package-proofs` step
+"Test packaged compositor with actual GNOME 51 portal consent". That step stops at the first failing stage and runs
+`assist-control` among them. The job and the run failed for other reasons.
 
 ## Security review of step 3
 
@@ -515,7 +517,8 @@ An agent's review, not an independent audit by a person:
 - **A hostile EIS server or portal** is the desktop's own and is trusted. `reis` runs on a thread of
   its own, which ends when the socket is shut.
 - **Release.** Tested against the stand-in for `StopControl`, the portal's `Closed`, `End`, and by
-  the gate for every ending on the real compositor, once it runs.
+  the gate for every ending on the real compositor, where it has passed
+  ([as built](#as-built-step-3)).
 - **Accepted limits carried over:** remote input reaches unlocked shell prompts ([answer 2](#answers)).
 
 ## As built: step 4a

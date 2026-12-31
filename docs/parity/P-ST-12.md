@@ -12,6 +12,7 @@
 - runa:full_connectivity_closes_an_open_helper
 - runa:done_with_retry_rechecks_connectivity
 - proof:V-CAPTIVE-PORTAL
+- proof:S-RUNA-NOTICES
 
 **Evidence:**
 
@@ -23,3 +24,4 @@ The installed Marlin image passed the check in ci.yml run [50901677011](https://
 The portal is emulated by a local HTTP server in the VM;
 no physical hotspot was tested.
 ([#1042](https://github.com/tuna-os/tuna-desktop/issues/1042))
+In a headless Runa session: a network with a login page is announced and a click opens the page (S-RUNA-NOTICES, `runa/notices`).

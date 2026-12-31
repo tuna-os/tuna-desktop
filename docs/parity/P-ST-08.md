@@ -42,6 +42,7 @@
 - cargo:formats_no_in_process_codec_reads_go_to_the_native_loader
 - cargo:actual_svg_beyond_the_retained_budget_renders_at_the_retained_size
 - cargo:a_helper_that_fails_once_is_run_again
+- proof:S-RUNA-LOOKS
 
 **Evidence:**
 
@@ -71,3 +72,4 @@ V-BACKGROUND-OUTPUTS failed once on main (run 51942162437, #3433): the second he
 Open ([#360](https://github.com/tuna-os/tuna-desktop/issues/360), [#452](https://github.com/tuna-os/tuna-desktop/issues/452)):
 these gates run on the source-built test image, so qualification on a published image carrying the XML/SVG code and #1502 is open.
 Unmeasured: physical multi-output and scale (every gate's heads are virtual), and paired GNOME 51 captures.
+In a headless Runa session: a background without a picture has its colour and shades into the second one (S-RUNA-LOOKS, `runa/looks`).
