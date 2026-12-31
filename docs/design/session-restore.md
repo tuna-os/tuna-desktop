@@ -68,6 +68,7 @@ decision 6 below. Nothing is submitted to GNOME or Flatpak.
 | GTK | `patches/gtk-session-restore/`: GTK 4.24.1 with Vovk's `avovk/async-state-saving` (`GtkRestorable`, `GtkStateNode`, builder `<state>`, his authorship kept), plus GtkApplication and GtkApplicationWindow saving and restoring through it, asynchronously, and registration with the portal, falling back to gnome-session's methods |
 | Portal | `patches/xdg-desktop-portal-save-restore/`: xdg-desktop-portal 1.22.1 with `org.freedesktop.portal.SaveRestore` from #1818, fixed and tested |
 | Backend | the compositor serves `org.freedesktop.impl.portal.SaveRestore` over the same relaunch store (`tuna-session.portal`) |
+| Saving | at logout, restart and power off the compositor sends `SaveHint` as the end is asked for and again once it is confirmed, then waits at most 3 s in all for the answers; a forced logout does not wait. It does the same as the system goes to sleep, or restarts or powers off without asking the session (`systemctl reboot`), holding logind back under its own delay inhibitor, so the lock screen does not wait for it; such a restart also seals the store, so the apps it stops come back |
 | Scroll mode | a window's session keeps its strip column, tile order, width, height share, tabbing and full screen |
 | Switch | unchanged: `org.tuna.desktop.session app-restore`, off by default, in Tuna Settings (hanthor/rune-adwaita) |
 
@@ -75,6 +76,28 @@ Proven nested (`scripts/tuna-session-restore-full-proof`, G-RESTORE-*)
 with the patched GTK's demo app: four windows in two strip columns over
 two workspaces come back after logout and login with their text, and after
 a kill on the next launch.
+
+### Apps with no support of their own
+
+`org.tuna.desktop.session restore-windows` (#3570, `window_memory.rs`) is a
+second switch, also off by default, for the apps that save nothing, which is
+most of them. Every few seconds, and once more as the session ends, the
+compositor writes the open windows to `$XDG_STATE_HOME/tuna/windows.json`:
+app, title, output, workspace, rectangle, state, strip place and order. At
+login it starts those apps and, for a minute, puts each window that opens
+where the saved one of the same title was, else the app's first.
+
+- **With `app-restore`.** Both can be on. An app that registers to be
+  restored is started once, by the relaunch store, and one with a window
+  session places its own windows; this list then leaves it alone.
+- **With autostart.** An app that has an active autostart entry is not started
+  again. Its windows are still put back when it opens them.
+- **Limits.** What a window showed is lost. Several windows of an app return
+  only if the app opens them. An app whose ID has no desktop file is not
+  started. The list holds window titles, unlike the window-session store.
+
+Proven nested (`scripts/tuna-session-restore-proof`, G-WINDOW-MEMORY*) in both
+floating and scroll mode; an installed logout and reboot are not.
 
 Not proven: a Flatpak app, real hardware and more than one output, the
 installed image, and any shipped GNOME app (none calls the save API).
@@ -366,7 +389,8 @@ synced, then renamed over the old one, in a `0700` directory
 2. Inside a session, toplevels are keyed by the client's name.
 3. Restore applies only to `restore_toplevel` sent before the first
    commit. After that, the request is `already_mapped`.
-4. Output: the saved output name, if that output is connected. If not,
+4. Output: the saved output name, if that output is connected. The
+   rectangle moves with it when it stands elsewhere now. If not,
    the output that holds most of the saved rectangle. If none does, the
    primary output; the rectangle is moved onto it.
 5. Workspace: the saved index, if it exists. Under dynamic workspaces, a
@@ -577,7 +601,7 @@ for GNOME 51 parity: the ledger row cites their assertions. Slices 4 and
 the feature.
 
 Multi-output restore on real hardware stays a hardware-qualification
-item (#1049), not a slice.
+item (#4017), not a slice.
 
 ## Risks
 

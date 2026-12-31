@@ -4,7 +4,7 @@
 
 **Status:** pass
 
-**Owner:** Store is JSON at `$XDG_DATA_HOME/tuna/` rather than Mutter's `session.gvdb`; also kept: output name and the floating rectangle under maximized/tiled/fullscreen; at most 256 sessions (least recently used go) of 256 toplevels; `remove_toplevel` forgets unheld names; `already_added`, `invalid_reason` and `rename` honoured (Mutter 51 does not); a rectangle no output shows moves onto one; sessions are bound to their Flatpak sandbox (#1633, owner-accepted deviation): a session created inside a `wp_security_context_v1` context is stored with its sandbox engine and app id and opens again only for a client of the same engine and app id, an unsandboxed session only for an unsandboxed client, and any other id is treated as unknown (a new session, no error, no `replaced`), where Mutter 51 lets any client holding an id take the session over; a Flatpak app that changes engine or app id loses its layout; sessions stored by an earlier build have no `sandbox` key and load as `Host`, so a Flatpak app's old session is refused to that app once (a one-time layout loss) and stays claimable by any unsandboxed client until it is replaced; app relaunch (#1634) is built but off by default, as gnome-session 51 ships it hidden: with Tuna's `org.tuna.desktop.session app-restore` on, the compositor's `org.gnome.SessionManager` reports `RestoreSupported` true and serves gnome-session 51's private `RegisterRestore`, `UnregisterRestore` and `DeletedInstanceIds` (store `$XDG_STATE_HOME/tuna/app-sessions.json`, sealed when the end of the session is asked for, discarded when `save-restore` is false), and relaunches the apps open at logout through `gio launch` of their desktop files; unlike gnome-session, XDG autostart still runs when apps are relaunched (G-APP-RESTORE*, docs/design/session-restore.md decisions); pass is for GNOME 51 parity, with multi-output hardware restore (#1049) and a stock GTK 4.26 app as later, unproven scope — owner #338, #1633
+**Owner:** Store is JSON at `$XDG_DATA_HOME/tuna/` rather than Mutter's `session.gvdb`; also kept: output name and place, and the floating rectangle under maximized/tiled/fullscreen; at most 256 sessions (least recently used go) of 256 toplevels; `remove_toplevel` forgets unheld names; `already_added`, `invalid_reason` and `rename` honoured (Mutter 51 does not); a rectangle no output shows moves onto one; sessions are bound to their Flatpak sandbox (#1633, owner-accepted deviation): a session created inside a `wp_security_context_v1` context is stored with its sandbox engine and app id and opens again only for a client of the same engine and app id, an unsandboxed session only for an unsandboxed client, and any other id is treated as unknown (a new session, no error, no `replaced`), where Mutter 51 lets any client holding an id take the session over; a Flatpak app that changes engine or app id loses its layout; sessions stored by an earlier build have no `sandbox` key and load as `Host`, so a Flatpak app's old session is refused to that app once (a one-time layout loss) and stays claimable by any unsandboxed client until it is replaced; app relaunch (#1634) is built but off by default, as gnome-session 51 ships it hidden: with Tuna's `org.tuna.desktop.session app-restore` on, the compositor's `org.gnome.SessionManager` reports `RestoreSupported` true and serves gnome-session 51's private `RegisterRestore`, `UnregisterRestore` and `DeletedInstanceIds` (store `$XDG_STATE_HOME/tuna/app-sessions.json`, sealed when the end of the session is asked for, discarded when `save-restore` is false), and relaunches the apps open at logout through `gio launch` of their desktop files; unlike gnome-session, XDG autostart still runs when apps are relaunched (G-APP-RESTORE*, docs/design/session-restore.md decisions); pass is for GNOME 51 parity, with multi-output hardware restore (#4017) and a stock GTK 4.26 app as later, unproven scope — owner #338, #1633
 
 **Tests:**
 
@@ -13,6 +13,11 @@
 - proof:G-SESSION-RESTORE-OPTIN
 - proof:G-SESSION-RESTORE-ORDER
 - proof:G-SESSION-RESTORE-CRASH
+- proof:G-WINDOW-MEMORY
+- proof:G-WINDOW-MEMORY-STRIP
+- proof:G-WINDOW-MEMORY-AUTOSTART
+- cargo:an_app_that_autostart_opens_is_not_opened_again
+- cargo:a_new_window_takes_its_title_first_then_the_apps_first_and_only_at_login
 - proof:G-SESSION-RESTORE-GTK
 - proof:G-SESSION-RESTORE-GTK-EXIT
 - proof:G-SESSION-RESTORE-GTK-PRISTINE
@@ -34,6 +39,7 @@
 - cargo:a_session_opens_only_for_the_sandbox_that_created_it
 - cargo:the_sandbox_owner_is_stored_and_fails_closed_when_unreadable
 - cargo:a_truncated_store_restores_nothing_and_the_next_write_replaces_it
+- cargo:windows_follow_their_output_when_monitors_are_rearranged_or_gone
 - cargo:a_rectangle_across_two_outputs_stays_where_its_centre_is_shown
 - cargo:a_saved_workspace_past_the_last_one_lands_after_the_last_non_empty_one
 - cargo:bus_callers_inhibit_and_their_departure_releases_the_idle_lock
@@ -49,6 +55,9 @@
 - proof:G-RESTORE-PORTAL
 - proof:G-RESTORE-LOGOUT
 - proof:G-RESTORE-CRASH
+- proof:G-RESTORE-SLOW-SAVE
+- cargo:a_confirmed_logout_waits_for_apps_to_save_but_not_for_ones_that_left_or_never_answer
+- cargo:sleep_and_an_outside_reboot_wait_for_apps_to_save
 - cargo:a_column_comes_back_with_its_windows_order_width_and_tabs
 - cargo:a_place_in_the_strip_survives_the_file_and_bad_ones_are_dropped
 - cargo:the_portal_registers_into_the_same_store_and_close2_tells_quits_from_crashes
