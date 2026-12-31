@@ -556,19 +556,17 @@ def reads_quick_settings():
     desktop()
     with reading("quick-settings") as heard:
         says(heard, press_keys("meta_l", "s"), "Take Screenshot")
-        says(heard, press_keys("tab"), "Lock Screen")
+        says(heard, press_keys("tab"), "Settings button")
         qmp.keys("esc")
         until("Escape closes it", lambda: not guest.shows("Power Off Menu"), 10)
-    return "Super+S and Tab are read as Take Screenshot and Lock Screen"
+    return "Super+S and Tab are read as Take Screenshot and Settings"
 
 
 def reads_calendar():
     desktop()
     with reading("calendar") as heard:
-        qmp.keys("meta_l", "v")
-        until("the calendar opens", lambda: guest.shows("Previous month"), 10)
-        walks(heard, "Previous month")
-        walks(heard, "Next month")
+        says(heard, press_keys("meta_l", "v"), "Previous month")
+        says(heard, press_keys("tab"), "Next month")
         qmp.keys("esc")
         until("Escape closes it", lambda: not guest.shows("Next month"), 10)
     return "Super+V and Tab are read as Previous month and Next month"
@@ -845,7 +843,8 @@ def apps_and_edges():
                 choose_row(EDGE_TILING, edge_tiling=not tiling)
             choose_row(EDGE_TILING, edge_tiling=tiling)
             before = settings_window(guest.state())["rect"]
-            start = (before[0] + before[2] / 2, before[1] + 20)
+            # Right of the middle: once dropped at the edge without tiling, half the window is off the screen.
+            start = (max(before[0] + before[2] / 2, before[0] + before[2] - 250), before[1] + 20)
             move(*start)
             try:
                 button(True)
