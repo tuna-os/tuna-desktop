@@ -6103,6 +6103,10 @@ impl WindowManager {
         }
         .filter(|name| !name.is_empty())
         .or_else(|| crate::xdg_session::output_at(outputs, geometry).map(|o| o.name.clone()));
+        let output_loc = output
+            .as_ref()
+            .and_then(|name| outputs.iter().find(|entry| entry.name == *name))
+            .map(|entry| (entry.loc.0, entry.loc.1));
         Some(ToplevelState {
             strip,
             state,
@@ -6115,6 +6119,7 @@ impl WindowManager {
                 i32::try_from(entry.workspace).unwrap_or(-1)
             },
             output,
+            output_loc,
         })
     }
 
@@ -6315,7 +6320,7 @@ impl WindowManager {
         let floating = saved.floating_rect.map(|rect| {
             crate::xdg_session::constrain_restored(
                 &state.outputs,
-                rect,
+                crate::xdg_session::follow_output(&state.outputs, rect, saved),
                 saved.output.as_deref(),
                 WORK_AREA_TOP,
             )

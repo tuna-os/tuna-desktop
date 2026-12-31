@@ -384,7 +384,8 @@ synced, then renamed over the old one, in a `0700` directory
 2. Inside a session, toplevels are keyed by the client's name.
 3. Restore applies only to `restore_toplevel` sent before the first
    commit. After that, the request is `already_mapped`.
-4. Output: the saved output name, if that output is connected. If not,
+4. Output: the saved output name, if that output is connected. The
+   rectangle moves with it when it stands elsewhere now. If not,
    the output that holds most of the saved rectangle. If none does, the
    primary output; the rectangle is moved onto it.
 5. Workspace: the saved index, if it exists. Under dynamic workspaces, a
@@ -591,7 +592,7 @@ for GNOME 51 parity: the ledger row cites their assertions. Slices 4 and
 the feature.
 
 Multi-output restore on real hardware stays a hardware-qualification
-item (#1049), not a slice.
+item (#4017), not a slice.
 
 ## Risks
 
