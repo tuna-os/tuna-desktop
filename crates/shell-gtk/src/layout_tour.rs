@@ -753,9 +753,11 @@ impl Desktop {
 /// no more than the list shrank, or up by no more than a workspace inserted
 /// before it could push it. An insertion shows as the active workspace
 /// going up with no practice window on it, or as the list growing with the
-/// active workspace left below where the window was. A window moved up from
-/// the first workspace also grows the list, though the view follows it and
-/// stays there; the user's window is then focused on it before and after.
+/// active workspace left below where the window was. A column moved to a
+/// new workspace above the active one, or up from the first, also grows the
+/// list, though the view follows it and keeps its number; the user's window
+/// is then focused on the active workspace before and after, and the
+/// windows it left there are pushed up.
 fn practice_moved(was: &Desktop, is: &Desktop, practice: &[u64]) -> bool {
     // Each window listed both times: its id, and its workspace then and now.
     let (ours, others): (Vec<_>, Vec<_>) = is
@@ -779,17 +781,16 @@ fn practice_moved(was: &Desktop, is: &Desktop, practice: &[u64]) -> bool {
         is.active.saturating_sub(was.active)
     };
     let grown = is.workspaces.len().saturating_sub(was.workspaces.len()) as u32;
-    // The user's focused window stayed on the first workspace with the view,
-    // as when it is moved up from there and a new first one takes it.
+    // The user's focused window stayed on the active workspace's number, as
+    // when its column goes to a new workspace inserted there.
     let focused = |list: &Desktop, id| list.windows.iter().any(|w| w.id == id && w.focused);
-    let prepended = was.active == 0
-        && is.active == 0
-        && others
-            .iter()
-            .any(|&(id, then, now)| (then, now) == (0, 0) && focused(was, id) && focused(is, id));
+    let inserted_here = was.active == is.active
+        && others.iter().any(|&(id, then, now)| {
+            (then, now) == (was.active, is.active) && focused(was, id) && focused(is, id)
+        });
     let unexplained = |&(_, then, now): &(u64, u32, u32)| {
         if now > then {
-            let below = is.active < then || prepended;
+            let below = is.active < then || (inserted_here && then == is.active);
             now - then > followed.max(if below { grown } else { 0 })
         } else {
             (then - now) as usize > removed
@@ -2511,6 +2512,23 @@ mod tests {
                 focusing(1, listed(0, 1, &[(1, 0), (3, 0), (4, 0)])),
                 focusing(1, listed(0, 2, &[(1, 0), (3, 1), (4, 1)])),
             ],
+            // The user's column moved to a new workspace above the practice
+            // one (Super+Y), which is not the first: it keeps the number.
+            vec![
+                focusing(2, listed(1, 3, &[(1, 0), (2, 1), (3, 1), (4, 1)])),
+                focusing(2, listed(1, 4, &[(1, 0), (2, 1), (3, 2), (4, 2)])),
+            ],
+            // The same with one practice window left.
+            vec![
+                focusing(2, listed(1, 3, &[(1, 0), (2, 1), (4, 1)])),
+                focusing(2, listed(1, 4, &[(1, 0), (2, 1), (4, 2)])),
+            ],
+            // To a new workspace below the user's own (Super+U), which
+            // pushes the practice one along.
+            vec![
+                focusing(2, listed(0, 3, &[(1, 0), (2, 0), (3, 1), (4, 1)])),
+                focusing(2, listed(1, 4, &[(1, 0), (2, 1), (3, 2), (4, 2)])),
+            ],
         ];
         for (case, lists) in cases.into_iter().enumerate() {
             let guide = at_the_move_step(&fixture);
@@ -2534,8 +2552,8 @@ mod tests {
         assert_eq!(guide.step(), Some((11, 12)));
     }
 
-    /// By window menu, which leaves the view behind: the list grows by the
-    /// new last workspace.
+    /// By window menu, which leaves the view behind and focuses a window
+    /// that stayed: the list grows by the new last workspace.
     #[test]
     fn a_lone_practice_window_moved_to_the_right_completes_the_move_step() {
         let _guard = crate::test_dispatch_guard();
@@ -2549,6 +2567,11 @@ mod tests {
             [
                 focusing(4, listed(0, 1, &[(1, 0), (4, 0)])),
                 focusing(1, listed(0, 2, &[(1, 0), (4, 1)])),
+            ],
+            // The same from a later workspace.
+            [
+                focusing(4, listed(1, 3, &[(1, 1), (4, 1)])),
+                focusing(1, listed(1, 4, &[(1, 1), (4, 2)])),
             ],
         ];
         for (case, [before, after]) in cases.into_iter().enumerate() {
