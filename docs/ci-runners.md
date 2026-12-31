@@ -923,6 +923,13 @@ started after 2026-12-28T01:30Z all failed or were cancelled in the boot step
 was read). Several ran 85 to 90 min against the 90-minute job timeout, and run
 52408529772 was cancelled at 90.2 min.
 
+**2026-12-31: the limit is 110 min.** The green lifecycle jobs of runs
+51942162437, 52103470749, 52870109357, 52911900527 and 52969015499 took 78 to
+87 min of the 90. Run 53014343063 was cancelled at 90 min in the fifth boot,
+after 71.6 min of the boot step, with no gate failed. The limit only stops a
+hung job; the lane's own waits are unchanged. Making the job shorter is still
+open, as below.
+
 **Decision: nothing moves yet.** Only the boot step is large enough to be worth
 splitting. It is one `tuna-vm-lane` command that boots five times and records the
 tour, and the API does not time the parts. The lane now writes each boot's and

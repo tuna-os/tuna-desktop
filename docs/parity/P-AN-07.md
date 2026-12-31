@@ -123,6 +123,7 @@
 - cargo:dash_motion::tests::icons_match_the_gnome_51_frames
 - cargo:dash_motion::tests::an_icon_box_ends_at_nothing_and_at_rest_is_whole
 - cargo:dash_motion::tests::labels_match_the_gnome_51_capture
+- cargo:a_new_preview_scales_in_beside_a_changing_strip
 - cargo:the_window_drag_matches_the_gnome_51_capture
 - cargo:the_window_drag_revert_matches_the_gnome_51_capture
 - cargo:the_window_drag_revert_hover_matches_the_gnome_51_capture
@@ -292,7 +293,10 @@ another animation started meanwhile (a window, a workspace switch) runs beside i
 a leaving or faded-out thumbnail takes no click, drop or drag hover, and a window dragged over a changing strip still spreads it.
 Right-to-left mirrors the row;
 a column (scroll mode, which GNOME does not have) uses the same two steps and stays centered.
-Not compared: pixels, the strip's own rectangle (the compositor draws no strip), the miniature windows, the workspace cards and window previews (which keep their 200 ms ease), the strip appearing or going (200 ms), a change that also switches the active workspace (the strip keeps its two steps, the rest takes 250 ms) and adding and removing at once.
+Not compared: pixels, the strip's own rectangle (the compositor draws no strip), the miniature windows, the workspace cards and existing window previews (which keep their 200 ms ease), the strip appearing or going (200 ms), a change that also switches the active workspace (the strip keeps its two steps, the rest takes 250 ms) and adding and removing at once.
+A window that arrives in the open overview while the strip changes scales in as GNOME does, 250 ms ease-out-cubic (`a_new_preview_scales_in_beside_a_changing_strip`, slow-down included);
+one that arrives as the strip first appears still uses the 200 ms morph.
+This curve rests on the `dash-add` capture (run 51888072513) and GNOME's source (`workspace.js` `_doAddWindow`): no capture sampled a thumbnail change together with an arrival, and pixels are not compared.
 
 The window drag and its dash fade are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-drag`, run 51813661867, image `0027cb1d8eafe6f93e72f28034f61eec7a627641ba7a89c31f34cb485ae9a3b8`), at 0 to 300 ms as a preview starts to be dragged and as it is dropped on nothing.
 `the_window_drag_matches_the_gnome_51_capture` holds the compositor's shrink and snap-back (250 ms ease-out-quad, no delay), from GNOME's resting rectangle and pointer, to the captured rectangle within 0.15 px and the opacity within one byte level.
