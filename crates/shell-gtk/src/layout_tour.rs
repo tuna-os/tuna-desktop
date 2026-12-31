@@ -738,9 +738,12 @@ impl Desktop {
 }
 
 /// Whether a practice window went to another workspace between two lists.
-/// The compositor's report names no window, and a removed workspace renumbers
-/// those after it: two practice windows parting or meeting is a move, and so
-/// is one changing its number while no other window does.
+/// The compositor's report names no window, and removed or inserted
+/// workspaces renumber those after them. Two practice windows parting or
+/// meeting is a move. So is one changing its number while no window of the
+/// user's does, unless the workspaces alone may explain it: it went down by
+/// no more than the list shrank, or up by no more than the active workspace
+/// did with no practice window on it.
 fn practice_moved(was: &Desktop, is: &Desktop, practice: &[u64]) -> bool {
     // Each window listed both times: its id, and its workspace then and now.
     let (ours, others): (Vec<_>, Vec<_>) = is
@@ -755,8 +758,22 @@ fn practice_moved(was: &Desktop, is: &Desktop, practice: &[u64]) -> bool {
     let split = ours
         .iter()
         .any(|a| ours.iter().any(|b| (a.1 == b.1) != (a.2 == b.2)));
+    let removed = was.workspaces.len().saturating_sub(is.workspaces.len());
     let renumbered = |&(_, then, now): &(u64, u32, u32)| then != now;
-    split || (ours.iter().any(renumbered) && !others.iter().any(renumbered))
+    // How far an insertion moved the active workspace, with none of ours.
+    let inserted = if ours.iter().any(|window| window.2 == is.active) {
+        0
+    } else {
+        is.active.saturating_sub(was.active)
+    };
+    let unexplained = |&(_, then, now): &(u64, u32, u32)| {
+        if now > then {
+            now - then > inserted
+        } else {
+            (then - now) as usize > removed
+        }
+    };
+    split || (ours.iter().any(unexplained) && !others.iter().any(renumbered))
 }
 
 /// Where the user has to go before the move step can be done.
@@ -2384,6 +2401,78 @@ mod tests {
         guide.observe(lone(opened_desktop()));
         assert_eq!(guide.step(), Some((10, 12)));
         guide.observe(lone(moved_desktop()));
+        assert_eq!(guide.step(), Some((11, 12)));
+    }
+
+    /// `count` workspaces with `windows` as `(id, workspace)`; 3 and 4 are
+    /// the practice windows, any other the user's.
+    fn listed(active: u32, count: u32, windows: &[(u64, u32)]) -> Desktop {
+        Desktop {
+            active,
+            workspaces: (0..count).collect(),
+            windows: windows
+                .iter()
+                .map(|&(id, workspace)| window(id, workspace, false))
+                .collect(),
+            ..Desktop::default()
+        }
+    }
+
+    #[test]
+    fn a_removed_workspace_does_not_complete_the_move_step() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let cases = [
+            // The user's window moved down a workspace, then its emptied one
+            // removed: only the practice windows change number.
+            vec![
+                listed(1, 4, &[(1, 0), (2, 1), (3, 2), (4, 2)]),
+                listed(0, 4, &[(1, 0), (2, 0), (3, 2), (4, 2)]),
+                listed(0, 3, &[(1, 0), (2, 0), (3, 1), (4, 1)]),
+            ],
+            // The user's only window closed, and its workspace removed.
+            vec![
+                listed(1, 3, &[(1, 0), (3, 1), (4, 1)]),
+                listed(0, 2, &[(3, 0), (4, 0)]),
+            ],
+            // The user's only window moved to the practice workspace, and
+            // the old one removed in the same list.
+            vec![
+                listed(1, 3, &[(1, 0), (3, 1), (4, 1)]),
+                listed(0, 2, &[(1, 0), (3, 0), (4, 0)]),
+            ],
+            // The user's window moved to a workspace inserted before the
+            // practice one.
+            vec![
+                listed(1, 4, &[(1, 0), (2, 2), (3, 1), (4, 1)]),
+                listed(2, 4, &[(1, 0), (2, 1), (3, 2), (4, 2)]),
+            ],
+            // The user's lone window moved to a workspace inserted before
+            // its own, which they are on: it keeps its number.
+            vec![
+                listed(0, 3, &[(1, 0), (3, 1), (4, 1)]),
+                listed(1, 4, &[(1, 0), (3, 2), (4, 2)]),
+            ],
+        ];
+        for (case, lists) in cases.into_iter().enumerate() {
+            let guide = at_the_move_step(&fixture);
+            for list in lists {
+                guide.handle(Event::WindowMovedToWorkspace);
+                guide.observe(list);
+                assert_eq!(guide.step(), Some((10, 12)), "case {case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lone_practice_window_moved_to_the_left_completes_the_move_step() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = at_the_move_step(&fixture);
+        guide.observe(listed(1, 3, &[(1, 0), (4, 1)]));
+        assert_eq!(guide.step(), Some((10, 12)));
+        // The workspace it left is kept for a moment.
+        guide.observe(listed(0, 3, &[(1, 0), (4, 0)]));
         assert_eq!(guide.step(), Some((11, 12)));
     }
 
