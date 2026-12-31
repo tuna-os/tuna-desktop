@@ -7,7 +7,7 @@
 # every surface can be told how to rasterise text,
 # an open popup menu is drawn again when subpixel text is ready for it,
 # and a surface can change its layer-shell namespace. rune-adwaita gets patches/adwaita-*.patch,
-# when there are any: changes it doesn't have yet.
+# when there are any: changes it doesn't have yet, such as a button's pill in GNOME's shorter time.
 #
 # Usage: runa/setup [RUNE RUNE_ADWAITA]
 #
