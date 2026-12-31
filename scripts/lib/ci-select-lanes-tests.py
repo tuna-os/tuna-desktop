@@ -58,6 +58,14 @@ def pr(*changed, run=0, size=2):
 
 
 class Selection(unittest.TestCase):
+    def test_the_restore_login_time_proof_runs_where_it_is_timed(self):
+        for path in ("scripts/tuna-restore-login-time-proof", "scripts/lib/restore_login_time.py"):
+            with self.subTest(path=path):
+                self.assertEqual(pr(path), ["desktop-proofs"])
+        # Its client is also the one of the gtk-shell restore proof.
+        self.assertEqual(pr("crates/compositor/examples/tuna-session-restore-client.rs"),
+                         ["desktop-proofs", "gtk-shell"])
+
     def test_the_animation_policys_files_run_their_drm_gate(self):
         # D-ANIMATIONS-SOFTWARE (#1542), whatever the rotation picked.
         for path in ("crates/shell-control-schema/src/motion.rs",

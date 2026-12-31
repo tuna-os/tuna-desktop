@@ -543,6 +543,7 @@ jobs:
       - run: python3 scripts/tests/test_crate_boundaries.py
       # No visible Tuna launcher names a -symbolic icon (#3728).
       - run: python3 scripts/tests/test_launcher_icons.py
+      - run: python3 scripts/tests/test_restore_login_time.py
       - run: python3 scripts/tests/test_assist_net_capture.py
       # One pinned Rust release for every lane and the runner image (#2859).
       - run: python3 scripts/tests/test_rust_toolchain.py
@@ -2819,7 +2820,21 @@ jobs:
           cargo build --locked -p tuna-extension -p tuna-extension-ports --bins
           runa/setup
           cd runa && cargo build --locked --bin runa-tuna
+      # The time from login to a usable desktop, with ten apps coming back and
+      # with none (#4019, P-SY-08), and all ten back where they were.
+      - name: Time a login that brings ten apps back
+        timeout-minutes: 15
+        run: |
+          mkdir -p "$RUNNER_TEMP/runa-switcher"
+          s=0
+          scripts/tuna-restore-login-time-proof --artifacts "$RUNNER_TEMP/restore-login-time" \
+            --shell runa/target/debug/runa-tuna > "$RUNNER_TEMP/runa-switcher/restore-login-time.log" 2>&1 || s=$?
+          cat "$RUNNER_TEMP/runa-switcher/restore-login-time.log"
+          cat "$RUNNER_TEMP/restore-login-time/assertions.txt" >>"$RUNNER_TEMP/runa-switcher/assertions.txt"
+          cp "$RUNNER_TEMP/restore-login-time/receipt.json" "$RUNNER_TEMP/runa-switcher/restore-login-time.json"
+          exit "$s"
       - name: Alt+Tab lists the floating layer apart
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: |
           mkdir -p "$RUNNER_TEMP/runa-switcher"
