@@ -480,6 +480,9 @@ class CloudDrive:
         self.folders = ()  # (name, root) of each, for the menu
         self.listed = False  # whether the roots are those of this service
         self.locations = ()  # the GVfs URI of each drive's account
+        self.pinned = None  # the files kept on this device, None while unknown
+        self.pinned_read = None  # the token of the read that counts
+        self.pinned_since = {}  # what was signalled after it was asked
         self.subscriptions = ()
         self.emblems = None  # told of changed folders and states
 
@@ -516,10 +519,21 @@ class CloudDrive:
             # No signal tells that the folders changed; the status may.
             if self.owner == owner:
                 self.read_folders()
+                self.read_pinned()
+
+        def pinned_changed(_connection, _sender, _path, _interface, _signal, params):
+            if self.owner != owner:
+                return
+            path, pinned = params.unpack()
+            self.pinned_since[path] = pinned
+            if self.pinned is not None:
+                self.apply_pinned(path, pinned)
 
         self.subscriptions = (signalled("ItemStateChanged", item_changed),
-                              signalled("StatusChanged", status_changed))
+                              signalled("StatusChanged", status_changed),
+                              signalled("PinnedChanged", pinned_changed))
         self.read_folders()
+        self.read_pinned()
         self.call("ListLocations", None, "(as)", LIST_TIMEOUT, located)
 
     def read_folders(self):
@@ -545,6 +559,27 @@ class CloudDrive:
 
         self.call("ListFolders", None, "(a(ss))", LIST_TIMEOUT, listed)
 
+    def read_pinned(self):
+        token = self.pinned_read = object()
+        self.pinned_since = {}
+
+        def listed(connection, result):
+            if self.pinned_read is not token:  # a newer read, or no service
+                return
+            try:
+                paths, = connection.call_finish(result).unpack()
+            except Exception:  # also a service that has no ListPinned
+                self.pinned = None
+                return
+            self.pinned = set(paths)
+            for path, pinned in self.pinned_since.items():
+                self.apply_pinned(path, pinned)
+
+        self.call("ListPinned", None, "(as)", LIST_TIMEOUT, listed)
+
+    def apply_pinned(self, path, pinned):
+        (self.pinned.add if pinned else self.pinned.discard)(path)
+
     def folders_changed(self, before):
         if self.emblems is not None and before != self.roots:
             self.emblems.refresh({*before, *self.roots})
@@ -557,6 +592,7 @@ class CloudDrive:
         self.subscriptions, self.owner = (), None
         self.roots, self.folders, self.locations = (), (), ()
         self.listed = False
+        self.pinned, self.pinned_read, self.pinned_since = None, None, {}
         self.folders_changed(before)
 
     def vanished(self, _connection, _name):
@@ -1110,8 +1146,8 @@ def address_items(path, cloud, method="GetWebUrl"):
 
 def pin_items(paths, cloud):
     """Always Keep on This Device and Free Up Space, if every one of paths is a
-    local regular file of a mounted drive. Whether one is pinned is not known
-    here."""
+    local regular file of a mounted drive. The first is left out if every one
+    is known to be kept on this device."""
     # The mount table is read once for each root, however many files there are.
     mounted = [root for root in cloud.roots
                if any(is_below(root, path) for path in paths) and is_mounted_drive(root)]
@@ -1125,12 +1161,13 @@ def pin_items(paths, cloud):
             return lambda: cloud.keep_or_free(paths[0], method, summary, messages)
         return lambda: cloud.keep_or_free_each(paths, method)
 
-    return [
-        Item("TunaCloudDrive::KeepOnDevice", "Always Keep on This Device",
-             run("Pin", "Could not keep on this device", PIN_MESSAGES)),
-        Item("TunaCloudDrive::FreeUpSpace", "Free Up Space",
-             run("FreeUpSpace", "Could not free up space", FREE_MESSAGES)),
-    ]
+    keep = Item("TunaCloudDrive::KeepOnDevice", "Always Keep on This Device",
+                run("Pin", "Could not keep on this device", PIN_MESSAGES))
+    free = Item("TunaCloudDrive::FreeUpSpace", "Free Up Space",
+                run("FreeUpSpace", "Could not free up space", FREE_MESSAGES))
+    if cloud.pinned is not None and cloud.pinned.issuperset(paths):
+        return [free]
+    return [keep, free]
 
 
 def items_for(paths, cloud=CLOUD):
