@@ -10776,6 +10776,8 @@ impl Runtime {
             if let Some(ids) = &raw.round_corner_app_ids {
                 self.manager.set_round_corner_app_ids(ids);
             }
+            self.manager
+                .set_round_all_corners(raw.round_all_corners.unwrap_or(false));
             // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
             self.manager.set_launcher_app_ids(
                 &mut self.state,
@@ -11499,6 +11501,7 @@ impl Runtime {
                             .night_light
                             .effect_bits()
                             .into_iter()
+                            .chain([self.manager.round_corner_generation()])
                             .chain(wellbeing.bits())
                             .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                             .collect(),
@@ -12055,6 +12058,7 @@ impl Runtime {
                                 .chain([u32::from(out.tint_fallback)])
                                 // A brightness step repaints in HDR mode.
                                 .chain(sdr_gain.map(f32::to_bits))
+                                .chain([self.manager.round_corner_generation()])
                                 .chain(wellbeing.bits())
                                 .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                                 .collect(),

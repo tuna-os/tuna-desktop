@@ -180,6 +180,16 @@
         Off by default to match GNOME Shell 51.
       </description>
     </key>
+    <key name="round-all-corners" type="b">
+      <default>false</default>
+      <summary>Rounded corners for all apps</summary>
+      <description>
+        While on, every app's floating or scrolling-strip window is clipped
+        to the 15 px radius of libadwaita windows, not only the apps in
+        round-corner-app-ids. Maximized, tiled and fullscreen windows stay
+        square, as do windows that draw their own shadows.
+      </description>
+    </key>
     <key name="round-corner-app-ids" type="as">
       <default>['zen', 'zen-browser', 'app.zen_browser.zen']</default>
       <summary>Apps whose windows get rounded corners</summary>

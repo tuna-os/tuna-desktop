@@ -2805,6 +2805,68 @@ fn a_listed_apps_window_is_drawn_with_rounded_corners() {
     assert_eq!(plain(&mut renderer, &s), [RED; 3]);
 }
 
+/// #3991: `round-all-corners` rounds an unlisted app's floating window
+/// too, live, and leaves it square when maximized or turned off again. Each
+/// change bumps the generation the frame signature carries, so the corners
+/// are repainted although no client damaged anything.
+#[cfg(feature = "drm")]
+#[test]
+fn round_all_corners_rounds_an_unlisted_apps_window() {
+    const BODY: [u8; 4] = [200, 160, 120, 255];
+    const RED: u8 = 120;
+    let Some(mut renderer) = headless_renderer() else {
+        skipped_without_gl();
+        return;
+    };
+    let mut s = Session::new();
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let surface = s.app.surface();
+    let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+    let toplevel = xdg.get_toplevel(&s.app.qh, ());
+    toplevel.set_app_id("firefox".into());
+    surface.commit();
+    s.pump(|s| s.app.globals.configures >= 1);
+    let server = s.app.server_surface(&s.comp, &surface);
+    let id = s
+        .manager
+        .window_ids()
+        .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+        .unwrap();
+    let frame = s.manager.geometry(id).unwrap();
+    s.app.fill(&surface, frame.size.w, frame.size.h, BODY);
+    s.roundtrip();
+    s.manager.reconcile(&mut s.comp.state);
+    let size = (
+        frame.loc.x + frame.size.w + 8,
+        frame.loc.y + frame.size.h + 8,
+    );
+    // The red channel of the window's top left pixel: 0 is the black behind.
+    let corner = |renderer: &mut GlesRenderer, s: &Session| {
+        let red = red_channel(renderer, s, size, 1.0, None, 1.0);
+        red[(frame.loc.y * size.0 + frame.loc.x) as usize]
+    };
+
+    assert_eq!(s.manager.round_corner_radius(id), 0, "off by default");
+    assert_eq!(corner(&mut renderer, &s), RED);
+    let before = s.manager.round_corner_generation();
+    s.manager.set_round_all_corners(true);
+    assert_ne!(s.manager.round_corner_generation(), before, "repaints");
+    assert_eq!(s.manager.round_corner_radius(id), 15);
+    assert_eq!(corner(&mut renderer, &s), 0);
+    let on = s.manager.round_corner_generation();
+    s.manager.set_round_all_corners(true);
+    assert_eq!(s.manager.round_corner_generation(), on, "nothing changed");
+    assert!(s.manager.set_maximized(&mut s.comp.state, id, true));
+    s.manager.reconcile(&mut s.comp.state);
+    assert_eq!(s.manager.round_corner_radius(id), 0, "maximized");
+    assert!(s.manager.set_maximized(&mut s.comp.state, id, false));
+    s.manager.reconcile(&mut s.comp.state);
+    s.manager.set_round_all_corners(false);
+    assert_ne!(s.manager.round_corner_generation(), on, "repaints");
+    assert_eq!(s.manager.round_corner_radius(id), 0);
+    assert_eq!(corner(&mut renderer, &s), RED);
+}
+
 /// #3511: a listed app's window keeps its round corners while it opens,
 /// minimizes, restores and changes size (its old frame included), instead
 /// of snapping from square to round when the effect ends.

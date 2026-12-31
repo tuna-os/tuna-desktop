@@ -120,6 +120,8 @@ pub(crate) const LAUNCHER_SCHEMA: &str = "org.tuna.shell.launcher";
 const KEY_LAUNCHER_APP_IDS: &str = "app-ids";
 /// The apps whose windows the compositor rounds (`org.tuna.shell.wm`, #3511).
 const KEY_ROUND_CORNER_APP_IDS: &str = "round-corner-app-ids";
+/// Round every app's windows (#3991). Read only when the schema has it.
+const KEY_ROUND_ALL_CORNERS: &str = "round-all-corners";
 /// Tuna Desktop's bump at the first and last workspace (#1726).
 pub(crate) const WORKSPACES_SCHEMA: &str = "org.tuna.shell.workspaces";
 const KEY_EDGE_FEEDBACK: &str = "edge-feedback";
@@ -178,6 +180,9 @@ pub(crate) struct RawWmPreferences {
     /// `org.tuna.shell.wm round-corner-app-ids`; `None` when the schema
     /// lacks it.
     pub(crate) round_corner_app_ids: Option<Vec<String>>,
+    /// `org.tuna.shell.wm round-all-corners`; `None` when the schema lacks
+    /// it.
+    pub(crate) round_all_corners: Option<bool>,
     /// `org.tuna.shell.workspaces edge-feedback`; `None` when not installed.
     pub(crate) edge_feedback: Option<bool>,
     /// `workspace-names`; `None` when the schema lacks it.
@@ -1425,6 +1430,14 @@ impl NativeReader for GioReader {
                 corners
                     .set_strv(KEY_ROUND_CORNER_APP_IDS, ["org.example.Rounded"])
                     .expect("set the round-corner-app-ids fixture");
+                if corners
+                    .settings_schema()
+                    .is_some_and(|schema| schema.has_key(KEY_ROUND_ALL_CORNERS))
+                {
+                    corners
+                        .set_boolean(KEY_ROUND_ALL_CORNERS, true)
+                        .expect("set the round-all-corners fixture");
+                }
             }
         }
         if let Some(mosaic) = &self.mosaic {
@@ -1839,6 +1852,15 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
+        let round_all_corners = self
+            .corners
+            .as_ref()
+            .filter(|corners| {
+                corners
+                    .settings_schema()
+                    .is_some_and(|schema| schema_matches(&schema, &[(KEY_ROUND_ALL_CORNERS, "b")]))
+            })
+            .map(|corners| corners.boolean(KEY_ROUND_ALL_CORNERS));
         let edge_feedback = match &self.workspaces {
             Some(workspaces) => Some(
                 workspaces
@@ -1877,6 +1899,7 @@ impl NativeReader for GioReader {
             mosaic_overflow,
             launcher_app_ids,
             round_corner_app_ids,
+            round_all_corners,
             edge_feedback,
             workspace_names,
             scratch_overlay_windows,
@@ -2025,6 +2048,7 @@ mod tests {
         </schema>";
     const CORNERS_XML: &str = "<schema id='org.tuna.shell.wm' path='/tuna/corners-proof/'>\
         <key name='round-corner-app-ids' type='as'><default>['zen']</default></key>\
+        <key name='round-all-corners' type='b'><default>false</default></key>\
         </schema>";
     const STRIP_XML: &str = "<enum id='org.tuna.shell.OpenWindowPosition'>\
         <value nick='right' value='0'/><value nick='left' value='1'/>\
@@ -3007,6 +3031,7 @@ mod tests {
         let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
         let first = completed(&reader, &mut loop_, poll_at);
         assert_eq!(first.round_corner_app_ids, Some(vec!["zen".to_owned()]));
+        assert_eq!(first.round_all_corners, Some(false));
         let source = glib::idle_source_new(
             Some("tuna-wm-preferences-corners-watch"),
             glib::Priority::DEFAULT,
@@ -3030,6 +3055,7 @@ mod tests {
             changed.round_corner_app_ids,
             Some(vec!["org.example.Rounded".to_owned()])
         );
+        assert_eq!(changed.round_all_corners, Some(true));
         retire(&reader);
     }
 
