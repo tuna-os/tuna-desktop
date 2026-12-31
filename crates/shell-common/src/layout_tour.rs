@@ -775,6 +775,11 @@ impl Desktop {
         })
     }
 
+    fn focused(&self) -> Option<u64> {
+        let window = self.windows.iter().find(|window| window.focused)?;
+        Some(window.id)
+    }
+
     fn workspace_of(&self, id: u64) -> Option<u32> {
         let window = self.windows.iter().find(|window| window.id == id)?;
         Some(window.workspace)
@@ -839,17 +844,19 @@ struct Practice {
 }
 
 impl Practice {
-    fn new(desktop: &Desktop) -> Option<Self> {
+    /// `focused` is the window to go back to, if it is on the active
+    /// workspace.
+    fn new(desktop: &Desktop, focused: Option<u64>) -> Option<Self> {
         let workspace = desktop.empty_workspace()?;
         let mut here: Vec<&DesktopWindow> = desktop
             .windows
             .iter()
             .filter(|window| !window.everywhere && window.workspace == desktop.active)
             .collect();
-        here.sort_by_key(|window| !window.focused);
+        here.sort_by_key(|window| Some(window.id) != focused);
         Some(Self {
             origin: desktop.active,
-            focused: here.first().filter(|w| w.focused).map(|w| w.id),
+            focused: here.first().map(|w| w.id).filter(|id| Some(*id) == focused),
             anchors: here.iter().map(|window| window.id).collect(),
             workspace,
             before: Vec::new(),
@@ -940,6 +947,9 @@ pub struct Guide {
     /// Without one the tour runs on the open windows.
     host: RefCell<Option<Host>>,
     desktop: RefCell<Desktop>,
+    /// The window the user has focused, or had as the overview opened: the
+    /// compositor lists none as focused until it has closed again.
+    focused: Cell<Option<u64>>,
     practice: RefCell<Option<Practice>>,
     /// An ended tour's way back, kept until the session is unlocked.
     returning: RefCell<Option<Practice>>,
@@ -959,6 +969,7 @@ impl Guide {
             offered_parts: Cell::default(),
             host: RefCell::default(),
             desktop: RefCell::default(),
+            focused: Cell::default(),
             practice: RefCell::default(),
             returning: RefCell::default(),
         }
@@ -976,7 +987,12 @@ impl Guide {
     /// Take the compositor's workspaces and windows as they are now.
     pub fn observe(&self, desktop: Desktop) {
         let (overview, apps) = (desktop.overview, desktop.apps);
+        let focused = desktop.focused();
         let was = self.desktop.replace(desktop);
+        // One lost outside the overview is gone; the overview gives it back.
+        if focused.is_some() || (!overview && was.focused().is_some()) {
+            self.focused.set(focused);
+        }
         self.advance_practice();
         self.go_back();
         self.take_held_opening();
@@ -1109,7 +1125,7 @@ impl Guide {
             return;
         }
         if self.practice.borrow().is_none() {
-            let practice = Practice::new(&self.desktop.borrow());
+            let practice = Practice::new(&self.desktop.borrow(), self.focused.get());
             self.practice.replace(practice);
             self.switch_to_practice();
             return;
@@ -2509,6 +2525,44 @@ mod tests {
             guide.layout_changed(true);
             assert_eq!(take(&asked), back, "{chosen:?}");
         }
+    }
+
+    /// Started from the overview's search, where no window is focused.
+    #[test]
+    fn a_tour_started_in_the_overview_goes_back_to_the_window_focused_before_it() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let unfocused = |overview| {
+            let mut desktop = desktop();
+            desktop.overview = overview;
+            desktop.windows[1].focused = false;
+            desktop
+        };
+        let back = |seen: Vec<Desktop>| {
+            let guide = guide(&fixture, Layout::Windowed);
+            let asked = hosted(&guide);
+            for desktop in seen {
+                guide.observe(desktop);
+            }
+            guide.start(Layout::Scrolling);
+            let mut there = unfocused(false);
+            there.active = 1;
+            guide.observe(there);
+            guide.observe(practising_desktop());
+            take(&asked);
+            guide.skip();
+            take(&asked)
+        };
+        let window = [Request::Activate(2), Request::Close];
+        assert_eq!(back(vec![desktop(), unfocused(true)]), window);
+        // Closed, with the focus not given back yet.
+        let closing = vec![desktop(), unfocused(true), unfocused(false)];
+        assert_eq!(back(closing), window);
+        // No window was focused: only the workspace is the user's.
+        let workspace = [Request::Focus(0), Request::Close];
+        assert_eq!(back(vec![desktop(), unfocused(false)]), workspace);
+        let none = vec![desktop(), unfocused(false), unfocused(true)];
+        assert_eq!(back(none), workspace);
     }
 
     #[test]
