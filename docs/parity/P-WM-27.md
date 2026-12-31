@@ -85,6 +85,12 @@
 - cargo:layout_events_report_the_user_sliding_the_view
 - cargo:layout_events_report_switching_and_moving_between_workspaces
 - cargo:layout_events_leave_out_workspaces_renumbered_by_compaction
+- cargo:layout_events_name_the_window_moved_to_another_workspace
+- cargo:layout_events_name_no_window_a_workspace_renumbers
+- cargo:moved_windows_are_taken_once_with_their_event
+- cargo:a_moved_window_round_trips_as_its_id_alone
+- cargo:moving_a_practice_window_completes_the_move_step_in_either_order
+- cargo:moving_the_users_window_does_not_complete_the_move_step
 - cargo:layout_events_report_the_overview_and_leaving_scroll_mode
 - cargo:layout_events_are_sent_once_in_order_to_a_shell_that_lists_them
 - cargo:a_layout_event_is_one_byte_that_never_changes
@@ -143,7 +149,7 @@
 
 The Tuna Tour runs the desktop part (overview, app grid, notifications and calendar, Quick Settings), then offers Scrolling and Mosaic on the same card; each layout starts only when its offer is taken, and its practice windows wait while the next part is offered. The card says which part it is in, also on an offer, whose Skip This Part goes on to the next offer and End Tour ends the tour. The shell itself sees the desktop part's actions; a menu's step goes on once the menu closes.
 G-TUNA-TOUR in the welcome slice of the gtk-shell lane starts it from the welcome dialog, takes the desktop part by keyboard, takes the offered Scrolling part, skips to the Mosaic offer, takes that part and ends it there.
-`crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, never which window it was.
+`crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, which names no window; for each window moved to another workspace it also sends `layout_window_moved` with its id.
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 `crates/compositor/src/mosaic_events.rs` does the same for Mosaic and sends `mosaic_event`: a window opened, closed, did not fit or was dropped after a drag, and Mosaic was left; G-MOSAIC-TOUR-EVENTS proves it. The Mosaic tour has five steps on the same card, practice windows and way back; the shell grabs Super+Return while it runs.
 G-MOSAIC-TOUR in the gtk-shell lane starts it from the menu, takes its first step with Super+Return and leaves it with Skip.
@@ -162,7 +168,7 @@ The join step names each of its two keys with the side it works from. With fewer
 In Runa Tuna the practice windows opened for Mosaic are at least 480x360, so that a screen is soon full; `runa/tours` runs at 1536x960, checks that no more than eight are open when one does not fit, and closes both before the Scrolling tour's second step.
 The Mosaic swap step names four arrow chords as one.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
-Step 10's report names no window, so with practice windows the step is done only once the window list shows one of them on another workspace.
+With practice windows listed, step 10 is done only when `layout_window_moved` names one of them; the shell infers no move from workspace numbers (#3924).
 While it waits and a window of the user's is focused, or another workspace is active, the card asks them back to a practice window first; G-SCROLL-TOUR goes to the user's workspace at step 9 to see it (#3889).
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.

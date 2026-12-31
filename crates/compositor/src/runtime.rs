@@ -36,6 +36,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Transform},
     wayland::seat::WaylandFocus,
 };
+use tuna_shell_control::features::layout_window_moved::LayoutWindowMoved;
 
 use crate::control::{ControlHub, PeerGate};
 use crate::lock::{content_visible, SessionLock, UnlockDecision, DEFAULT_IDLE_TIMEOUT_MS};
@@ -8412,7 +8413,8 @@ impl Runtime {
     }
 
     /// What the user did in scroll mode since the last tick
-    /// (`LayoutEvent`), for its tour (#2015). What changes behind the lock
+    /// (`LayoutEvent`, and `LayoutWindowMoved` naming each window moved to
+    /// another workspace), for its tour (#2015). What changes behind the lock
     /// screen is not reported, then or later.
     fn publish_layout_events(&mut self) {
         if self.is_locked() {
@@ -8423,6 +8425,12 @@ impl Runtime {
         for event in events {
             if let Err(error) = self.control.send_feature(&event) {
                 eprintln!("tuna-compositor: layout event not sent: {error}");
+            }
+        }
+        for window in self.layout_events.take_moved() {
+            let moved = LayoutWindowMoved { window };
+            if let Err(error) = self.control.send_feature(&moved) {
+                eprintln!("tuna-compositor: moved window not sent: {error}");
             }
         }
     }
