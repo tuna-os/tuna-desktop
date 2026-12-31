@@ -743,7 +743,16 @@ asked, the choice and why.
    `RestoreSupported` on.
    **Changed by the owner on 2026-12-31 (#4019): both switches,
    `app-restore` and `restore-windows`, are on by default.** Turning off
-   "Reopen Windows After Login" turns both off.
+   "Reopen Windows After Login" turns both off. The verification still
+   owed for that default:
+   - [ ] The installed Ohio proof passes
+   - [ ] `restore-windows` passes a real logout and reboot
+   - [ ] Logout waits for apps to save
+   - [ ] Several monitors are proven
+   - [ ] The time from login to a usable desktop, with ten apps coming
+     back, is measured against none (nested only so far,
+     [below](#login-time-with-ten-apps-coming-back))
+   - [ ] Someone has used it daily for a week
 2. **The switch is `org.tuna.desktop.session app-restore`, a boolean,
    default true since 2026-12-31**, in Tuna's own schema file
    (`share/glib-2.0/schemas/org.tuna.shell.gschema.xml`, which already
@@ -789,6 +798,38 @@ Implementation notes for slice 4, where it narrows the design above:
 - The store is sealed when an end of the session is asked for (before
   the dialog), for logout, power off and restart alike, and unsealed on
   cancel.
+
+## Login time with ten apps coming back
+
+**Nested results, not an installed image or hardware.**
+`scripts/tuna-restore-login-time-proof` (G-RESTORE-LOGIN-TIME, runa-switcher
+job) runs the compositor and Runa on Xvfb with `restore-windows` and
+`save-restore` on, and times a login with nothing saved and one that brings
+ten saved apps back. Times are from compositor start. "Usable" is the first
+popover opened by a click on the top bar's clock.
+
+Five runs on 2026-12-31, in a 2-CPU container with software rendering and
+debug builds, after an untimed login that fills the caches:
+
+| Seconds, median (range) of 5 | Nothing saved | Ten apps |
+|---|---|---|
+| Usable desktop | 0.48 (0.45 to 0.51) | 0.45 (0.44 to 0.55) |
+| Tenth window placed | | 6.65 (6.63 to 6.68) |
+
+- The ten apps made no measurable difference to the time to a usable
+  desktop. The first relaunch waits 2 s after login, so the desktop is
+  usable before any app starts. Responsiveness while they start was not
+  measured.
+- About 6.5 s of the 6.65 s is deliberate pacing: the 2 s delay and 0.5 s
+  between apps.
+- The apps are one-window Wayland test clients that start almost at once.
+  Real apps will take longer and compete for the CPU and disk.
+- A nested compositor keeps windows only with `TUNA_RESTORE_WINDOWS=1`, so
+  the proof sets it as well as the two keys. It does not show that the keys
+  alone turn restore on in an installed session.
+
+Each CI run records its own times in `restore-login-time.json` in the
+`runa-switcher` artifact. No time has a limit.
 
 ## Sources
 

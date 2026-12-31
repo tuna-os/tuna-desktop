@@ -76,6 +76,7 @@
 - proof:G-RESTORE-FLATPAK-CRASH
 - proof:G-RESTORE-FLATPAK-SLOW-SAVE
 - proof:G-RESTORE-FLATPAK-ISOLATION
+- proof:G-RESTORE-LOGIN-TIME
 - cargo:a_column_comes_back_with_its_windows_order_width_and_tabs
 - cargo:a_place_in_the_strip_survives_the_file_and_bad_ones_are_dropped
 - cargo:the_portal_registers_into_the_same_store_and_close2_tells_quits_from_crashes
