@@ -922,7 +922,10 @@ opening (`G-SCROLL-OVERVIEW-ORDER`, [#3513](https://github.com/tuna-os/tuna-desk
 Changing the layout while the overview is open re-arranges it at once,
 without an animation, and keeps the workspaces' order and windows
 (`G-SCROLL-WS-VERTICAL`). The workspace switcher popup is a column too in
-scroll mode, the first workspace on top. The Activities dots stay a row in
+scroll mode, the first workspace on top. Runa also stands it in the middle of the
+monitor's right edge, left in a right-to-left locale, where the thumbnails are
+([#3992](https://github.com/tuna-os/tuna-desktop/issues/3992)); the deprecated GTK
+shell keeps it at the bottom centre. The Activities dots stay a row in
 every layout: they sit in the top bar, which is one row high, so a column
 does not fit.
 

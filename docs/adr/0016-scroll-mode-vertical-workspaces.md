@@ -133,7 +133,9 @@ renumbers the rest:
   slide, so the two are never drawn together.
 - **Workspace popup.** Super+Page_Down/Up keeps GNOME's popup, with its dots
   in a column in scroll mode, the first workspace on top (#2004); this ADR
-  first proposed keeping the row. The new binds show it too, since both
+  first proposed keeping the row. In Runa the column stands in the middle of
+  the monitor's right edge (left in a right-to-left locale), the side of the
+  overview's thumbnails (#3992); the GTK shell keeps it at the bottom centre. The new binds show it too, since both
   change the active workspace's position. As with Super+Page_Down/Up at an
   end, it also appears when the move does nothing.
 - **`org.tuna.shell.strip touchpad-swipe`** (#1648) and

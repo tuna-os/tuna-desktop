@@ -1069,7 +1069,7 @@ pub fn run() {
     let greeted = RefCell::new(None);
     let greets = cmds.clone();
     let sheet_on = RefCell::new(DisplayTarget::Primary);
-    let stacked = Cell::new(popups::osd_size());
+    let stacked = Cell::new(false);
     // Which part of the overview gets the keyboard as soon as it is there.
     let asked_for = Cell::new(0);
     let going = Cell::new(None::<Place>);
@@ -1102,9 +1102,10 @@ pub fn run() {
             map.handle.place(ScreenEdge::Top, columns::map_top());
             tour.handle.resize(layout_guide::size());
         }
-        let size = popups::workspace_size(s.strip.stacked);
-        if stacked.replace(size) != size {
-            workspace.handle.resize(size);
+        if stacked.replace(s.strip.stacked) != s.strip.stacked {
+            let at = popups::workspace_place(s.strip.stacked);
+            workspace.handle.place(at.edge, at.margin);
+            workspace.handle.resize(at.size);
         }
         if glazed.replace(s.glass) != s.glass {
             let glass = s.glass;

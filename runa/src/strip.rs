@@ -424,12 +424,12 @@ mod tests {
         shell::set_look(shell::Look::default());
     }
 
-    /// They stand in a column, as in the overview then.
+    /// They stand in a column, as in the overview then, at the side where its thumbnails are.
     #[test]
     fn the_workspace_popup_is_upright() {
         let mut s = scrolling();
         s.workspace_popup = Some((1, 12));
-        let size = popups::workspace_size(true);
+        let size = popups::workspace_place(true).size;
         let popup = |session, cmds| Popup {
             session,
             cmds,
@@ -440,10 +440,29 @@ mod tests {
         let all = ui.runtime.elements();
         let of = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
         let [x, y, w, h] = of("workspace-switcher").unwrap().rect;
-        assert_eq!((x + w / 2.0, w), (size.0 / 2.0, 58.0));
-        assert_eq!((y + h, h), (size.1, 12.0 * 44.0 - 12.0 + 38.0));
+        assert_eq!((x, w), (12.0, 58.0));
+        assert_eq!(size.0, x + w + 12.0);
+        assert_eq!((y + h / 2.0, h), (size.1 / 2.0, 12.0 * 44.0 - 12.0 + 38.0));
         let (first, second) = (of("slot-0").unwrap().rect, of("slot-1").unwrap().rect);
         assert_eq!((second[0], second[1]), (first[0], first[1] + 44.0));
+    }
+
+    #[test]
+    fn the_upright_popup_is_at_the_side_of_the_monitor() {
+        use crate::direction::FORCED;
+        use rune::ScreenEdge;
+
+        for (rtl, side) in [(false, ScreenEdge::Right), (true, ScreenEdge::Left)] {
+            FORCED.set(Some(rtl));
+            let place = popups::workspace_place(true);
+            assert_eq!((place.edge, place.margin), (side, 0.0), "rtl {rtl}");
+            let row = popups::workspace_place(false);
+            assert_eq!(
+                (row.edge, row.margin, row.size),
+                (ScreenEdge::Bottom, popups::OSD_MARGIN, popups::osd_size())
+            );
+        }
+        FORCED.set(None);
     }
 
     fn ui_cmds() -> crate::session::Cmds {

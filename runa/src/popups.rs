@@ -25,14 +25,37 @@ pub fn osd_size() -> (f32, f32) {
     (600.0, shell::osd_height() + 5.0)
 }
 
-/// As high as all the dots of a popup whose workspaces are one above the other.
-pub fn workspace_size(stacked: bool) -> (f32, f32) {
-    match stacked {
-        true => (600.0, 44.0 * MOST_DOTS as f32 + 40.0),
-        false => osd_size(),
+/// Where the workspace popup's surface is, and its size.
+pub struct Place {
+    pub edge: ScreenEdge,
+    /// From that edge.
+    pub margin: f32,
+    pub size: (f32, f32),
+}
+
+/// A row of dots floats as the OSDs do. Dots one above the other stand in the middle of the side
+/// that reading goes to, where the overview's thumbnails are then.
+pub fn workspace_place(stacked: bool) -> Place {
+    if !stacked {
+        return Place {
+            edge: ScreenEdge::Bottom,
+            margin: OSD_MARGIN,
+            size: osd_size(),
+        };
+    }
+    let edge = match crate::direction::right_to_left() {
+        true => ScreenEdge::Left,
+        false => ScreenEdge::Right,
+    };
+    Place {
+        edge,
+        margin: 0.0,
+        // As high as all the dots, and as wide as the pill with room to the monitor's edge.
+        size: (58.0 + 2.0 * SIDE_GAP, 44.0 * MOST_DOTS as f32 + 40.0),
     }
 }
 
+const SIDE_GAP: f32 = 12.0;
 const MOST_DOTS: u32 = 12;
 
 fn floating(pill: El) -> El {
@@ -74,9 +97,12 @@ pub fn workspace_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let Some((index, count)) = p.session.workspace_popup.filter(|_| p.shown) else {
         return el();
     };
-    let pill = match p.session.strip.stacked {
-        true => shell::workspace_switcher_stacked,
-        false => shell::workspace_switcher,
-    };
-    floating(pill(count.min(MOST_DOTS) as usize, index as usize))
+    let (count, index) = (count.min(MOST_DOTS) as usize, index as usize);
+    if !p.session.strip.stacked {
+        return floating(shell::workspace_switcher(count, index));
+    }
+    let page = row().w_full().h_full().items_center().justify_center();
+    page.child(shell::fading(shell::workspace_switcher_stacked(
+        count, index,
+    )))
 }
