@@ -4864,6 +4864,13 @@ mod readiness_tests {
     fn partial_buffer_and_unread_kernel_bytes_rewake_without_a_new_write() {
         use std::os::fd::AsRawFd;
 
+        // A sibling test's fork would keep the closed socket's interest alive.
+        if crate::control_readiness::isolated(
+            "control::readiness_tests::partial_buffer_and_unread_kernel_bytes_rewake_without_a_new_write",
+        ) {
+            return;
+        }
+
         for old_edge in [true, false] {
             let (receiver, mut sender) = UnixStream::pair().unwrap();
             let mut conn = ControlConn::new(receiver).unwrap();

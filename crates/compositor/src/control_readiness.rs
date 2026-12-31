@@ -69,6 +69,24 @@ pub(crate) fn drain(fd: impl AsFd) -> std::io::Result<()> {
 #[path = "control_readiness_test_peer.rs"]
 pub(crate) mod test_peer;
 
+/// Run `test` again alone in a child process; false in that child.
+#[cfg(test)]
+pub(crate) fn isolated(test: &str) -> bool {
+    const CHILD: &str = "TUNA_CONTROL_READINESS_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        return false;
+    }
+    // A sibling test's concurrent fork can inherit our socket until exec.
+    // Create the watched descriptors only after this exact-test child execs.
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--test-threads=1"])
+        .env(CHILD, test)
+        .status()
+        .unwrap();
+    assert!(status.success(), "readiness child failed: {status}");
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,22 +94,6 @@ mod tests {
     use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
-
-    fn isolated(test: &str) -> bool {
-        const CHILD: &str = "TUNA_CONTROL_READINESS_CHILD";
-        if std::env::var(CHILD).as_deref() == Ok(test) {
-            return false;
-        }
-        // A sibling test's concurrent fork can inherit our socket until exec.
-        // Create the watched descriptors only after this exact-test child execs.
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--test-threads=1"])
-            .env(CHILD, test)
-            .status()
-            .unwrap();
-        assert!(status.success(), "readiness child failed: {status}");
-        true
-    }
 
     fn registered_fds(readiness: &ControlReadiness) -> Vec<RawFd> {
         // Inspect only this still-owned epoll instance, never process-wide fd
