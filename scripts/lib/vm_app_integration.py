@@ -5313,50 +5313,97 @@ class Lane:
                 raise AppError(f"with the background store at {value!r}, RequestBackground answered "
                                f"Response {response}, background={background}")
 
+    def open_settings_apps_page(self, evidence, list_frame=None):
+        """Open Settings > Apps and click through to the Flatpak app's page;
+        returns that page's nodes."""
+        self.app("wm-settings", "open", self.settings_key, "applications")
+        self.focus_settings_apps()
+
+        def list_settled():
+            nodes = self.settings_apps_tree()
+            evidence["last_tree"] = nodes
+            status, detail = apps_list_ready(nodes)
+            if status == "error":
+                raise AppError(f"Settings > Apps showed {detail!r}")
+            return (nodes, detail) if status == "ready" else None
+
+        _, listed = wait_for(list_settled, SETTINGS_APPS_TIMEOUT,
+                             "Settings > Apps did not list a native app and the Flatpak app")
+        evidence["listed"] = listed
+        if list_frame:
+            self.frame(list_frame)
+
+        point, _, _ = self.settings_apps_bring(
+            lambda nodes: app_list_label(nodes, SETTINGS_APPS_NAME),
+            SETTINGS_APPS_NAME,
+            f"the row of {SETTINGS_APPS_NAME!r}",
+        )
+        self.qmp.click(*point)
+
+        def page_opened():
+            nodes = self.settings_apps_tree()
+            evidence["last_tree"] = nodes
+            return nodes if apps_page_permissions_shown(nodes) else None
+
+        page_nodes = wait_for(page_opened, SETTINGS_APPS_TIMEOUT,
+                              f"clicking {SETTINGS_APPS_NAME!r} did not open its Permissions page")
+        return page_nodes
+
+    def settings_apps_persistence(self, evidence):
+        """Both switches, turned off with real clicks, are still off after
+        Settings and the permission store have each been restarted."""
+        record = evidence["persistence"] = {}
+        off = ["no"]
+        for key, title, subtitle in SETTINGS_APPS_TOGGLES:
+            point, node, _ = self.settings_apps_bring(
+                lambda nodes: apps_switch_row(nodes, title, subtitle), title, f"the {title!r} switch")
+            if node["checked"]:
+                self.qmp.click(*point)
+            wait_for(lambda: self.app("app-settings-apps-store", "get")[key] == off, 15,
+                     f"turning {title!r} off did not update the backing store")
+            wait_for(lambda: (sw := apps_switch_row(self.settings_apps_tree(), title, subtitle))
+                     and not sw["checked"], 10, f"the {title!r} switch did not turn off")
+
+        def state():
+            # The store call comes first: it activates a store that is not running.
+            store = self.app("app-settings-apps-store", "get")
+            return {"store": store, "processes": self.app("app-settings-apps-identity")}
+
+        before = record["before"] = state()
+        self.app("wm-settings", "close", self.settings_key)
+        record["restart"] = self.app("app-settings-apps-restart-store", timeout=70)
+        self.settings_key = secrets.token_hex(8)
+        self.open_settings_apps_page(evidence)
+        after = record["after"] = state()
+        for name in ("store", "settings"):
+            old, new = before["processes"][name], after["processes"][name]
+            if not old or not new:
+                raise AppError(f"no {name} process to compare across the restart: {old!r}, {new!r}")
+            if (old["pid"], old["start_ticks"]) == (new["pid"], new["start_ticks"]):
+                raise AppError(f"after the restart {name} is the same process: {new!r}")
+        switches = record["switches_after"] = {}
+        for key, title, subtitle in SETTINGS_APPS_TOGGLES:
+            if after["store"][key] != off:
+                raise AppError(f"the restart lost the {key} value: PermissionStore holds {after['store'][key]!r}")
+            _, node, _ = self.settings_apps_bring(
+                lambda nodes: apps_switch_row(nodes, title, subtitle), title, f"the {title!r} switch")
+            switches[key] = bool(node["checked"])
+            if switches[key]:
+                raise AppError(f"after the restart the {title!r} switch shows the old state")
+        self.frame("settings-apps-restarted.png")
+
     def run_settings_apps(self):
         """GNOME Settings' Apps page on the installed Marlin image (#361,
         P-ST-09)."""
         failures, evidence = [], {"app_id": SETTINGS_APPS_ID, "app_name": SETTINGS_APPS_NAME, "toggles": {}}
         self.settings_key = secrets.token_hex(8)
         original_store = None
-        last_tree = None
         errors = (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError, StopIteration,
                   subprocess.SubprocessError)
         try:
             evidence["install"] = self.app("app-flatpak-apps-install", timeout=400)
             original_store = evidence["store_before"] = self.app("app-settings-apps-store", "get")
-            self.app("wm-settings", "open", self.settings_key, "applications")
-            self.focus_settings_apps()
-
-            def list_settled():
-                nonlocal last_tree
-                nodes = self.settings_apps_tree()
-                last_tree = nodes
-                status, detail = apps_list_ready(nodes)
-                if status == "error":
-                    raise AppError(f"Settings > Apps showed {detail!r}")
-                return (nodes, detail) if status == "ready" else None
-
-            _, listed = wait_for(list_settled, SETTINGS_APPS_TIMEOUT,
-                                 "Settings > Apps did not list a native app and the Flatpak app")
-            evidence["listed"] = listed
-            self.frame("settings-apps-list.png")
-
-            point, _, _ = self.settings_apps_bring(
-                lambda nodes: app_list_label(nodes, SETTINGS_APPS_NAME),
-                SETTINGS_APPS_NAME,
-                f"the row of {SETTINGS_APPS_NAME!r}",
-            )
-            self.qmp.click(*point)
-
-            def page_opened():
-                nonlocal last_tree
-                nodes = self.settings_apps_tree()
-                last_tree = nodes
-                return nodes if apps_page_permissions_shown(nodes) else None
-
-            page_nodes = wait_for(page_opened, SETTINGS_APPS_TIMEOUT,
-                                  f"clicking {SETTINGS_APPS_NAME!r} did not open its Permissions page")
+            page_nodes = self.open_settings_apps_page(evidence, "settings-apps-list.png")
             if apps_not_sandboxed_shown(page_nodes):
                 raise AppError(f"{SETTINGS_APPS_NAME!r} showed {SETTINGS_APPS_NOT_SANDBOXED!r}")
             evidence["permissions_shown"] = True
@@ -5366,16 +5413,14 @@ class Lane:
 
             for key, title, subtitle in SETTINGS_APPS_TOGGLES:
                 self.toggle_apps_permission(key, title, subtitle, evidence)
-                page_nodes = self.settings_apps_tree()
-                last_tree = page_nodes
             missing = [key for key, _, _ in SETTINGS_APPS_TOGGLES if key not in evidence["toggles"]]
             if missing:
                 raise AppError(f"Settings > Apps did not toggle {', '.join(missing)}")
             self.settings_apps_background_control(evidence)
+            self.settings_apps_persistence(evidence)
+            evidence.pop("last_tree", None)  # kept only for a failed run
         except errors as error:
             failures.append(f"{type(error).__name__}: {error}")
-            if last_tree is not None:
-                evidence["last_tree"] = last_tree
             try:
                 evidence["failure_scene"] = self.app("app-scene")
                 self.frame("settings-apps-failure.png")
