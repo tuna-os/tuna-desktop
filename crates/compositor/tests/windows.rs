@@ -4779,12 +4779,12 @@ fn strip_border_bounds_the_insert_hint_and_the_edge_scroll() {
     assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
 
-    // The only window of a workspace: where its column would start.
+    // The only window of a workspace: in the middle, where its column goes.
     for id in [f.id_b, f.id_c] {
         assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 1));
     }
     start_strip_drag(&mut f, id_a);
-    assert_eq!(insert_hint_at(&mut f, (700, 400)), (24, 56, 300, 720));
+    assert_eq!(insert_hint_at(&mut f, (700, 400)), (490, 56, 300, 720));
 }
 
 /// Struts too large for the output shrink until the smallest window fits
@@ -6498,7 +6498,11 @@ fn super_ctrl_wheel_moves_the_column_between_workspaces() {
     assert_eq!(f.manager.model().active_workspace(), 1);
     assert_eq!(f.manager.model().focused(), Some(a));
     let moved = rects3(&f);
-    assert_eq!(moved[..2], shared[..2], "the column keeps its shape");
+    assert_eq!(
+        moved[..2],
+        alone_in_strip(&shared[..2]),
+        "the column keeps its shape"
+    );
     assert_centered_on(&f.manager, dialog, a);
 
     // 50 ms later: still cooling down.
@@ -6544,9 +6548,10 @@ fn super_ctrl_page_keys_move_the_whole_column_between_workspaces() {
     assert_eq!(after(&mut f, &up), [0, 0, 0], "nothing above the first");
     assert_eq!(rects3(&f), shared);
     assert_eq!(after(&mut f, &down), [1, 1, 0]);
-    assert_eq!(rects3(&f)[..2], shared[..2], "the column keeps its shape");
+    let moved = alone_in_strip(&shared[..2]);
+    assert_eq!(rects3(&f)[..2], moved, "the column keeps its shape");
     assert_eq!(after(&mut f, &down), [1, 1, 0], "nothing below the last");
-    assert_eq!(rects3(&f)[..2], shared[..2]);
+    assert_eq!(rects3(&f)[..2], moved);
     assert_eq!(after(&mut f, &up), [0, 0, 0]);
 
     sync_three(&mut f);
@@ -13063,13 +13068,13 @@ fn click_tab(f: &mut ThreeFixture, id: u64, button: u32) {
 fn tab_indicator_has_one_segment_per_member_beside_the_column() {
     let mut f = three_tabs();
     let [a, _, _] = rects3(&f);
-    assert_eq!((a.loc.x, a.loc.y, a.size.h), (16, 48, 736));
+    assert_eq!((a.loc.x, a.loc.y, a.size.h), (332, 48, 736));
     assert_eq!(
         tab_rows(&f),
         vec![
-            (f.id_a, 7, 48, 4, 242, true),
-            (f.id_b, 7, 294, 4, 243, false),
-            (f.id_c, 7, 541, 4, 243, false),
+            (f.id_a, 323, 48, 4, 242, true),
+            (f.id_b, 323, 294, 4, 243, false),
+            (f.id_c, 323, 541, 4, 243, false),
         ]
     );
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_DOWN_KEYCODE]);
@@ -13086,9 +13091,9 @@ fn tab_indicator_stays_outside_the_strip_border() {
         .set_strip_border(&mut f.comp.state, strip_border(8));
     f.manager.step_strip_view(0.0);
     let [a, _, _] = rects3(&f);
-    assert_eq!((a.loc.x, a.loc.y, a.size.h), (24, 56, 720));
+    assert_eq!((a.loc.x, a.loc.y, a.size.h), (340, 56, 720));
     for (_, x, _, w, _, _) in tab_rows(&f) {
-        assert_eq!((x, w), (7, 4));
+        assert_eq!((x, w), (323, 4));
         assert!(x + w <= a.loc.x - 8);
     }
     let bordered: Vec<u64> = f
@@ -14869,7 +14874,8 @@ fn a_full_width_column_on_an_output_without_focus_is_resized_by_the_gap() {
     f.manager
         .pointer_motion(&mut f.comp.state, (x - 200.0, y).into(), 10_002);
     left_button(&mut f, false, 10_003);
-    assert_eq!(width_of(&f, b), 792);
+    // Alone on its output, the column is centered and shrinks on both sides.
+    assert_eq!(width_of(&f, b), 592);
 }
 
 /// A parent its modal dialog blocks has no border to drag: a press there is
@@ -15609,12 +15615,12 @@ fn strip_insert_hint_covers_niris_areas() {
     assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
 
-    // The only window of a workspace: where its column would start.
+    // The only window of a workspace: in the middle, where its column goes.
     for id in [f.id_b, f.id_c] {
         assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 1));
     }
     start_strip_drag(&mut f, id_a);
-    assert_eq!(insert_hint_at(&mut f, (700, 400)), (16, 48, 300, 736));
+    assert_eq!(insert_hint_at(&mut f, (700, 400)), (490, 48, 300, 736));
 }
 
 #[test]
@@ -26982,6 +26988,18 @@ fn bind_new_workspace_keys(f: &mut ThreeFixture) {
     );
 }
 
+/// `rects` as drawn once their column is alone in its strip: in the middle.
+fn alone_in_strip(rects: &[Rectangle<i32, Logical>]) -> Vec<Rectangle<i32, Logical>> {
+    rects
+        .iter()
+        .map(|rect| {
+            let mut rect = *rect;
+            rect.loc.x = (1280 - rect.size.w) / 2;
+            rect
+        })
+        .collect()
+}
+
 const NEW_BELOW_KEYCODE: u32 = STRIP_K_KEYCODE;
 const NEW_ABOVE_KEYCODE: u32 = 21;
 
@@ -27009,7 +27027,11 @@ fn strip_column_moves_whole_to_a_new_workspace_below_and_above() {
             let dialog_on = f.manager.model().window(dialog).unwrap().workspace;
             assert_eq!(dialog_on, column_on);
             assert_eq!(f.manager.model().focused(), Some(a));
-            assert_eq!(rects3(&f)[..2], shape[..2], "the column keeps its shape");
+            assert_eq!(
+                rects3(&f)[..2],
+                alone_in_strip(&shape[..2]),
+                "the column keeps its shape"
+            );
             assert_centered_on(&f.manager, dialog, a);
             // Nor does the next tick undo it.
             tick_compaction(&mut f.manager);
@@ -33102,4 +33124,229 @@ fn mosaic_new_workspace_policy_fits_beside_an_edge_tiled_window() {
     mosaic_tick(&mut f);
     mosaic_move_when_due(&mut f);
     assert_eq!(workspace_of(&f, f.id_b), 0);
+}
+
+/// A scroll session and one client, with nothing mapped yet.
+fn empty_strip(
+    mode: tuna_compositor::windows::CenterFocusedColumn,
+) -> (TestCompositor, WindowManager) {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    comp.state.set_output_size(1280, 800);
+    manager.set_motion_allowed(false);
+    manager.set_strip_preferences(&mut comp.state, 16, vec![0.5], mode);
+    assert!(manager.set_scroll(&mut comp.state, true));
+    (comp, manager)
+}
+
+fn open_in_strip(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    title: &str,
+) -> (u64, (Connection, EventQueue<Client>, Client)) {
+    let (conn, mut queue, mut client) = connect(comp);
+    map_toplevel(comp, &conn, &mut queue, &mut client, title);
+    manager.reconcile(&mut comp.state);
+    sync_client(comp, &conn, &mut queue, &mut client);
+    let id = manager
+        .model()
+        .windows()
+        .find(|window| window.title == title)
+        .unwrap()
+        .id;
+    (id, (conn, queue, client))
+}
+
+/// Where a strip's only column starts on the 1280px work area: in the
+/// middle in every focus mode but `edge`.
+fn lone_column_x(mode: tuna_compositor::windows::CenterFocusedColumn, width: i32) -> i32 {
+    if mode == tuna_compositor::windows::CenterFocusedColumn::Edge {
+        16
+    } else {
+        (1280 - width) / 2
+    }
+}
+
+#[test]
+fn strip_lone_column_opens_centered_and_returns_to_center() {
+    use tuna_compositor::windows::CenterFocusedColumn::{Always, Edge, Never, OnOverflow};
+    for mode in [Never, Always, OnOverflow, Edge] {
+        let (mut comp, mut manager) = empty_strip(mode);
+        let (first, _first_client) = open_in_strip(&mut comp, &mut manager, "alpha");
+        let lone = manager.geometry(first).unwrap();
+        assert_eq!(lone.size.w, 616);
+        assert_eq!(lone.loc.x, lone_column_x(mode, 616), "{mode:?}");
+        assert_eq!(manager.strip_offset(), 0.0, "{mode:?}");
+
+        let (second, (conn, mut queue, mut client)) =
+            open_in_strip(&mut comp, &mut manager, "beta");
+        let pair = [first, second].map(|id| manager.geometry(id).unwrap().loc.x);
+        // Two columns lay out from the strip's start, as before.
+        assert_eq!(pair, [16, 648], "{mode:?}");
+
+        client.toplevel.as_ref().unwrap().destroy();
+        client.xdg_surface.as_ref().unwrap().destroy();
+        client.surface.as_ref().unwrap().destroy();
+        sync_client(&mut comp, &conn, &mut queue, &mut client);
+        manager.reconcile(&mut comp.state);
+        assert!(manager.geometry(second).is_none());
+        assert_eq!(
+            manager.geometry(first).unwrap().loc.x,
+            lone_column_x(mode, 616),
+            "{mode:?} after the second window closed"
+        );
+    }
+}
+
+#[test]
+fn strip_lone_column_stays_centered_through_scrolls_and_swipes() {
+    let mode = tuna_compositor::windows::CenterFocusedColumn::Never;
+    let (mut comp, mut manager) = empty_strip(mode);
+    let (id, _client) = open_in_strip(&mut comp, &mut manager, "alpha");
+    for by in [500.0, -500.0] {
+        manager.scroll_strip_view(&mut comp.state, by);
+        assert_eq!(manager.geometry(id).unwrap().loc.x, 332);
+        assert!(manager.strip_swipe_begin(&mut comp.state, 1000, SwipeTuning::default()));
+        manager.strip_swipe_update(&mut comp.state, by, 1010);
+        assert_eq!(manager.geometry(id).unwrap().loc.x, 332);
+        manager.strip_swipe_end(&mut comp.state, 1020);
+        manager.reconcile(&mut comp.state);
+        assert_eq!(manager.geometry(id).unwrap().loc.x, 332);
+    }
+}
+
+#[test]
+fn strip_lone_centered_column_resizes_under_the_pointer_from_either_edge() {
+    for left in [false, true] {
+        let mut f = three_windows();
+        f.manager.set_strip_preferences(
+            &mut f.comp.state,
+            16,
+            vec![0.5],
+            tuna_compositor::windows::CenterFocusedColumn::Never,
+        );
+        for id in [f.id_b, f.id_c] {
+            assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 1));
+        }
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        let pos = start_strip_resize(&mut f, left);
+        let before = f.manager.geometry(f.id_a).unwrap();
+        assert_eq!((before.loc.x, before.size.w), (332, 616));
+        let outward = if left { -50.0 } else { 50.0 };
+        f.manager
+            .pointer_motion(&mut f.comp.state, (pos.x + outward, pos.y).into(), 30);
+        let grown = f.manager.geometry(f.id_a).unwrap();
+        // The column stays centered, so the dragged edge follows the
+        // pointer only if both edges move (niri does the same).
+        assert_eq!((grown.loc.x, grown.size.w), (282, 716), "left: {left}");
+    }
+}
+
+/// A strip holding only client A's column, 616px of the 1280px view.
+fn lone_column_fixture() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        16,
+        vec![0.5],
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    for id in [f.id_b, f.id_c] {
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 1));
+    }
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f
+}
+
+/// Start a client resize of the lone column by its left or right edge, with
+/// the pointer on `x`.
+fn start_lone_resize(f: &mut ThreeFixture, left: bool, x: f64, time: u32) {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let pos = Point::<f64, Logical>::from((x, 100.0));
+    f.manager.pointer_motion(&mut f.comp.state, pos, time);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, time + 1);
+    sync_three(f);
+    let serial = f.client_a.pointer_press_serial.expect("press serial");
+    f.client_a.toplevel.as_ref().unwrap().resize(
+        f.client_a.seat.as_ref().unwrap(),
+        serial,
+        if left {
+            ResizeEdge::Left
+        } else {
+            ResizeEdge::Right
+        },
+    );
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.grab_active());
+}
+
+/// Drag to `x` and give the column's left edge and width.
+fn drag_lone_resize(f: &mut ThreeFixture, x: f64, time: u32) -> (i32, i32) {
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x, 100.0).into(), time);
+    let geometry = f.manager.geometry(f.id_a).unwrap();
+    (geometry.loc.x, geometry.size.w)
+}
+
+#[test]
+fn strip_lone_column_resized_past_the_view_keeps_the_edge_under_the_pointer() {
+    // The right edge, pressed 2px inside at x=946, dragged 400px out.
+    let mut f = lone_column_fixture();
+    start_lone_resize(&mut f, false, 946.0, 30);
+    let (x, w) = drag_lone_resize(&mut f, 1346.0, 40);
+    assert_eq!((x + w, w), (1348, 1332));
+    // And back within the view in the same drag.
+    assert_eq!(drag_lone_resize(&mut f, 996.0, 41), (282, 716));
+
+    // The left edge, pressed at x=334, dragged the same distance out: the
+    // column scrolls by what is wider than the view.
+    let mut f = lone_column_fixture();
+    start_lone_resize(&mut f, true, 334.0, 30);
+    assert_eq!(drag_lone_resize(&mut f, -66.0, 40), (-68, 1332));
+}
+
+#[test]
+fn strip_lone_column_wider_than_the_view_shrinks_under_the_pointer() {
+    // Widened to 1332px: its left edge is at the gap and its right edge
+    // 84px past it, at x=1348.
+    let widened = || {
+        let mut f = lone_column_fixture();
+        start_lone_resize(&mut f, false, 946.0, 30);
+        drag_lone_resize(&mut f, 1346.0, 32);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 33);
+        let to_start = -f.manager.strip_offset();
+        f.manager.scroll_strip_view(&mut f.comp.state, to_start);
+        let geometry = f.manager.geometry(f.id_a).unwrap();
+        assert_eq!((geometry.loc.x, geometry.size.w), (16, 1332));
+        sync_three(&mut f);
+        f
+    };
+    // The left edge follows the pointer as soon as the column is centered.
+    for by in [100, 300] {
+        let mut f = widened();
+        start_lone_resize(&mut f, true, 18.0, 40);
+        let (x, w) = drag_lone_resize(&mut f, f64::from(18 + by), 50);
+        assert_eq!((x, x + w), (16 + by, 1280 - 16 - by));
+    }
+    // Outward from there, one edge: it scrolls along with the pointer.
+    let mut f = widened();
+    start_lone_resize(&mut f, true, 18.0, 40);
+    assert_eq!(drag_lone_resize(&mut f, -32.0, 50), (-34, 1382));
+
+    // The right edge, from the strip's far end where it is on screen.
+    let mut f = widened();
+    f.manager.scroll_strip_view(&mut f.comp.state, 1000.0);
+    let geometry = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!(geometry.loc.x + geometry.size.w, 1264);
+    // The test client's buffer stays 616px wide, so press within that; the
+    // edge moves by as much as the pointer does.
+    // Long enough after the last release not to be a double click.
+    start_lone_resize(&mut f, false, 500.0, 2000);
+    for by in [100, 300] {
+        let (x, w) = drag_lone_resize(&mut f, f64::from(500 - by), 2010 + by as u32);
+        assert_eq!(x + w, 1264 - by);
+    }
 }
