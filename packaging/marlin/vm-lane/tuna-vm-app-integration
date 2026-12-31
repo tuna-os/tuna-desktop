@@ -247,7 +247,10 @@ def picker(action, role, key):
         if path.exists():
             raise RuntimeError("picker fixture already exists")
         extra = ("GDK_BACKEND=x11",) if role == "x11" else ("GDK_BACKEND=wayland",)
-        spawn_user(PICKER, role, key, extra=extra)
+        # What it says before it dies on its own; nothing else names the cause.
+        fd = os.open(path.with_suffix(".log"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as log:
+            spawn_user(PICKER, role, key, extra=extra, stderr=log)
 
         def ready():
             if not path.exists():
@@ -261,7 +264,13 @@ def picker(action, role, key):
             return {"client": client, "window": window, "scene": current}
         return wait_for(ready, 40, f"{role} picker caller did not map, take focus and publish its handle")
     client = owned_json(path)
-    client_pid(client["pid"], "tuna-vm-picker")
+    log = path.with_suffix(".log")
+    try:
+        client_pid(client["pid"], "tuna-vm-picker")
+    except (FileNotFoundError, ProcessLookupError) as error:
+        said = log.read_text(errors="replace")[-800:].strip() if log.exists() else ""
+        raise RuntimeError(f"the {role} picker client (pid {client['pid']}) exited on its own: "
+                           f"{said or 'it wrote nothing to stderr'}") from error
     if action == "state":
         current = scene()
         return {"client": client, "window": picker_window(client, current), "scene": current}
@@ -298,6 +307,7 @@ def picker(action, role, key):
         os.kill(client["pid"], signal.SIGTERM)
         wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "picker client did not exit")
         path.unlink()
+        log.unlink(missing_ok=True)
         return {"stopped": client["pid"]}
     if action == "kill":
         # V-PICKER-TEARDOWN's crashed caller. Its state goes with it, so a
@@ -307,6 +317,7 @@ def picker(action, role, key):
         os.kill(client["pid"], signal.SIGKILL)
         wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "the killed caller is still there")
         path.unlink()
+        log.unlink(missing_ok=True)
         path.with_suffix(".cmd").unlink(missing_ok=True)
         return {"killed": client["pid"]}
     raise ValueError("unknown picker action")
