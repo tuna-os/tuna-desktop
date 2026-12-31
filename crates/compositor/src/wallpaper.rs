@@ -766,6 +766,20 @@ fn fading_at<B: Clone>(
     out
 }
 
+/// End the fades that are over at `now`; whether any is still running.
+fn retire_finished<B: Clone>(
+    shown: &mut [Shown<B>],
+    now: std::time::Duration,
+    slowdown: f64,
+) -> bool {
+    // Every slot, not `any`: asking also retires a finished crossfade.
+    let mut running = false;
+    for slot in shown {
+        running |= fading_at(slot, now, slowdown).is_some();
+    }
+    running
+}
+
 /// Crossfade observations for the proofs: swaps seen, frames drawn
 /// mid-fade, and whether one is running now.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -1546,6 +1560,15 @@ impl Wallpaper {
     /// The animation time of the frame about to be drawn.
     pub fn set_time(&mut self, now: std::time::Duration) {
         self.now = now;
+        // A fade ends on time even while nothing draws its output (the
+        // overview covers it): left to the next draw, it would stay active
+        // and keep waking the compositor.
+        if self.fades.active {
+            self.fades.active = retire_finished(&mut self.shown, now, self.policy.slowdown());
+            if !self.fades.active {
+                self.fades.value = None;
+            }
+        }
     }
 
     /// Crossfade counters for the compositor state document.
@@ -5502,6 +5525,23 @@ mod tests {
             false
         ));
         assert_eq!(shown.len(), 2);
+    }
+
+    #[test]
+    fn a_crossfade_nothing_draws_still_ends() {
+        use std::time::Duration;
+        let size = Size::from((1280, 800));
+        let start = Duration::ZERO;
+        let mut shown = Vec::new();
+        present(&mut shown, size, "a", "a", Some(1u32), start, false);
+        present(&mut shown, size, "b", "b", Some(2), start, false);
+        assert!(retire_finished(&mut shown, Duration::from_millis(500), 1.0));
+        assert!(!retire_finished(
+            &mut shown,
+            Duration::from_millis(1000),
+            1.0
+        ));
+        assert!(shown[0].fading.is_none());
     }
 
     /// The same capture against a swap through the slots that are drawn.
