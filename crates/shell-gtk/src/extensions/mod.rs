@@ -28,12 +28,18 @@
 //! window (`tuna-extensions`) reads state over
 //! `org.tuna.Shell.Extensions` on the session bus.
 
+#[path = "../../../shell-common/src/extensions/crash_guard.rs"]
 pub mod crash_guard;
+#[path = "../../../shell-common/src/extensions/dev.rs"]
 mod dev;
+#[path = "../../../shell-common/src/extensions/host.rs"]
 pub mod host;
 mod menu_rows;
+#[path = "../../../shell-common/src/extensions/registry.rs"]
 pub mod registry;
+#[path = "../../../shell-common/src/extensions/remote.rs"]
 mod remote;
+#[path = "../../../shell-common/src/extensions/watch.rs"]
 mod watch;
 
 use std::cell::RefCell;

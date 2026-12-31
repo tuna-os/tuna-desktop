@@ -25,9 +25,9 @@ The GTK shell (`crates/shell-gtk`) is deprecated; Runa (`runa/`) is its
 replacement ([ADR 0027](docs/adr/0027-rune-shell.md)).
 
 - Add new shell features to Runa, not to the GTK shell. The GTK shell gets
-  fixes only. Shared, toolkit-free files that Runa builds from
-  `crates/shell-gtk/src` (`mod shared` in `runa/src/main.rs`) may change for a
-  Runa feature.
+  fixes only. Shared, toolkit-free files that both shells build
+  live in [`crates/shell-common`](crates/shell-common/README.md) (`mod shared`
+  in `runa/src/main.rs`); new shared code goes there.
 - If an issue asks for a new feature in the GTK shell, build it in Runa, or say
   on the issue why that can't be done.
 - Runa is the default and the GTK shell its fallback: keep it working, and

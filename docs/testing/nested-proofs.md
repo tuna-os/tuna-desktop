@@ -950,7 +950,7 @@ the write is not a fix: it only makes the race rarer.
 ## Settings bindings in unit tests
 
 Shell unit tests that read GSettings use
-`crates/shell-gtk/src/test_settings.rs`. `SettingsFixture::new(xml)`
+`crates/shell-common/src/test_settings.rs`. `SettingsFixture::new(xml)`
 compiles a `<schemalist>` with `glib-compile-schemas --strict` into a
 temporary directory, and `settings(id)` opens it on a private memory
 backend, so no dconf, session bus or host schema is involved and
@@ -1327,7 +1327,7 @@ a valid hello instead of the frame decoder. It builds arbitrary
 sequences of extension requests plus shell-side events (settings/registry
 rescans, revocation, restart timers, manual restart, heartbeats and clock
 jumps) and drives them through the real broker `Session` and the real
-`crates/shell-gtk/src/extensions/registry.rs` lifecycle. After every
+`crates/shell-common/src/extensions/registry.rs` lifecycle. After every
 operation it asserts the shell's bounds hold: at most 8 live
 contributions, at most 32 menu rows, bounded text and themed icon names,
 a granted capability behind every contribution, and tray-superseding
