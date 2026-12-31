@@ -116,11 +116,10 @@ pub(crate) mod testing {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
-    /// Force a reload in the middle of the first write of `key`, when the
+    /// Force a reload in the middle of the first write of `settings`' `key`, when the
     /// thread that calls this is the one that writes it: a watcher on that
     /// thread's context runs between the backend's change and its write out.
-    pub(crate) fn reload_mid_write(schema: &str, key: &'static str) {
-        let settings = gio::Settings::new(schema);
+    pub(crate) fn reload_mid_write(settings: gio::Settings, key: &'static str) {
         let seen = Cell::new(false);
         settings.connect_changed(Some(key), move |_, _| {
             if !seen.replace(true) {

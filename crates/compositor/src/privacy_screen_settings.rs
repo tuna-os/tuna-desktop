@@ -208,7 +208,9 @@ mod tests {
         loop_.handle().insert_source(source, |_, _, _| {}).unwrap();
         let settings = PrivacyScreenSettings::start(&wake);
         assert!(!next(&settings, &mut loop_));
-        settings.context.invoke(|| reload_mid_write(SCHEMA, KEY));
+        settings
+            .context
+            .invoke(|| reload_mid_write(gio::Settings::new(SCHEMA), KEY));
         settings.write(true);
         let (done, written) = mpsc::channel();
         settings.context.invoke(move || {
