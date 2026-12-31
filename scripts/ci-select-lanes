@@ -994,7 +994,7 @@ OWNED = [
     ("crates/transfer-list/*", ["desktop-proofs"]),
     ("crates/transfer-app/*", ["desktop-proofs"]),
     ("scripts/tuna-transfer-list-proof", ["desktop-proofs"]),
-    ("scripts/tuna-assist-viewer-proof", ["gtk-shell"]),
+    ("scripts/tuna-assist-viewer-proof", ["desktop-proofs", "gtk-shell"]),
     ("share/applications/org.tunaos.AssistApp.desktop", ["journey", "arch-package"]),
     ("share/systemd/user/tuna-assisted.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Assist1.service", ["journey", "arch-package"]),
@@ -1005,6 +1005,9 @@ OWNED = [
     # capture rules and the rules' tests.
     ("scripts/tuna-assist-net-proof", ["desktop-proofs"]),
     # The bodies of desktop-proofs steps.
+    # G-ASSIST-APPS-JOINED. It loads tuna-assist-net-proof and
+    # tuna-assist-viewer-proof, so the latter runs its lane too.
+    ("scripts/tuna-assist-apps-proof", ["desktop-proofs"]),
     ("scripts/tuna-assist-control-service-proof", ["desktop-proofs"]),
     ("scripts/tuna-assist-control-viewer-logic-proof", ["desktop-proofs"]),
     ("scripts/tuna-assist-control-wire-proof", ["desktop-proofs"]),

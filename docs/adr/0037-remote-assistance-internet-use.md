@@ -1,6 +1,6 @@
 # ADR 0037: Remote assistance over the internet
 
-- Status: Proposed. Nothing is built, and nothing here is accepted
+- Status: Proposed. No internet use is built, and nothing here is accepted
 - Date: 2026-12-30
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -155,7 +155,7 @@ the [ledger row](../parity/P-EX-ASSIST.md).
 
 | Step | Content and tests | Gate and lane | Security review |
 |---|---|---|---|
-| 1 | No new behaviour. The built `tuna-assist-app`, as host and as helper, each against the real `tuna-assisted`, which no lane does today: pair, consent, a frame shown, control asked, granted and its input received, stop, end. Two network namespaces as in `scripts/tuna-assist-net-proof`, Xvfb and AT-SPI; identity and portal are stand-ins | `G-ASSIST-APPS-JOINED`, `desktop-proofs`. That the lane's GTK and libadwaita can run the app is *(to verify)* | No: test only |
+| 1 | No new behaviour. The built `tuna-assist-app`, as host and as helper, each against the real `tuna-assisted`: pair, consent, a frame shown, control asked, granted and its input received, stop, end. Two network namespaces as in `scripts/tuna-assist-net-proof`, Xvfb and AT-SPI; identity and portal are stand-ins. Built without control: asked, granted, input and stop are still to do, and need a stand-in EIS server | `G-ASSIST-APPS-JOINED`, `desktop-proofs` | No: test only |
 | 2 | The invitation text and the relay setting, as library code with no network use. Cargo tests: round trip, every malformed input, an `http`, `ws` or other non-`https` relay URL refused, no code or access token in errors or debug output, no relay means LAN only | `G-ASSIST-INTERNET-TICKET`, `desktop-proofs` | Yes |
 | 3 | The internet endpoint and path rule. A local test relay, with TLS from a test root that only the test trusts, and two namespaces behind separate NATs: a direct path, a relay-only path, a wrong code, no relay set. A capture shows no traffic to any other server, no plain `http` to the relay and no session ALPN on the direct path, and a hostile peer's probes are counted. Silence limit and send window measured with added delay | `G-ASSIST-INTERNET-NAT`, `desktop-proofs` | Yes |
 | 4 | `org.tunaos.Assist1`: invite and join over the internet, off unless chosen. Private-bus tests: the LAN path is unchanged, no mDNS announcement, `control-request` is refused in an internet session | `G-ASSIST-INTERNET-SERVICE`, `desktop-proofs` | Yes |

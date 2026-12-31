@@ -1,0 +1,392 @@
+#!/usr/bin/python3
+"""G-ASSIST-APPS-JOINED (#1825, delivery step 1 of ADR 0037): the built
+tuna-assist-app, as host and as helper, against the built tuna-assisted, on
+the LAN path.
+
+Each side has a network namespace, a private D-Bus, its own tuna-assisted and
+a stand-in org.tunaos.Identity1, as in tuna-assist-net-proof. No side has a
+stand-in org.tunaos.Assist1. Both apps are driven through AT-SPI: the host
+invites, the helper finds it and types the code, the host is shown the
+helper's key and presses View only, and the helper shows a decoded picture.
+The session is then ended from the host, and a second one from the helper.
+
+The host's screen is a stand-in: a ScreenCast portal and a screen saver on
+the host's bus, whose PipeWire remote is a private PipeWire daemon with one
+videotestsrc node. Control is not requested.
+
+Run it as tuna-assist-net-proof is run, on an X display. It needs ip,
+dbus-daemon, unshare, nsenter, mount, pipewire, wireplumber, pw-dump,
+gst-launch-1.0 with pipewiresink, at-spi2-core and PyGObject, and these built
+first:
+
+    cargo build -p tuna-assist-app -p tuna-assisted --bins --examples
+    xvfb-run -a sudo --preserve-env=DISPLAY,XAUTHORITY \\
+      scripts/tuna-assist-apps-proof --bin-dir target/debug --artifacts out
+
+xvfb-run goes first, so that the X cookie is the caller's: where sudo lacks a
+capability the script drops back to that user, who must be able to read it.
+"""
+
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+
+
+def script(name, module):
+    """Another proof, as a module."""
+    loader = SourceFileLoader(module, str(SCRIPTS / name))
+    loaded = importlib.util.module_from_spec(importlib.util.spec_from_loader(module, loader))
+    loader.exec_module(loaded)
+    return loaded
+
+
+# The machines and their services, and the app as assistive technology sees it.
+net = script("tuna-assist-net-proof", "assist_net_proof")
+viewer = script("tuna-assist-viewer-proof", "assist_viewer_proof")
+
+from gi.repository import Atspi, Gio, GLib  # noqa: E402
+
+TOOLS = ("ip", "dbus-daemon", "unshare", "nsenter", "mount", "pipewire", "wireplumber",
+         "pw-dump", "gst-launch-1.0")
+A11Y_LAUNCHERS = ("/usr/libexec/at-spi-bus-launcher", "/usr/lib/at-spi2-core/at-spi-bus-launcher")
+# A size no other source has, so the helper's picture is this one.
+SIZE = (336, 208)
+NODE = "tuna-assist-picture"
+
+PORTAL_NAME = "org.freedesktop.portal.Desktop"
+PORTAL_PATH = "/org/freedesktop/portal/desktop"
+PORTAL_XML = """<node>
+  <interface name="org.freedesktop.portal.ScreenCast">
+    <method name="CreateSession">
+      <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="SelectSources">
+      <arg type="o" direction="in"/><arg type="a{sv}" direction="in"/>
+      <arg type="o" direction="out"/>
+    </method>
+    <method name="Start">
+      <arg type="o" direction="in"/><arg type="s" direction="in"/>
+      <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="OpenPipeWireRemote">
+      <arg type="o" direction="in"/><arg type="a{sv}" direction="in"/>
+      <arg type="h" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.freedesktop.portal.Session">
+    <method name="Close"/>
+  </interface>
+  <interface name="org.gnome.ScreenSaver">
+    <method name="GetActive"><arg type="b" direction="out"/></method>
+  </interface>
+</node>"""
+
+HOST_ENDED = "The help session was ended on this computer."
+PEER_ENDED = "The other person ended the help session."
+
+
+def own(connection, name):
+    reply = connection.call_sync(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "RequestName", GLib.Variant("(su)", (name, 4)), None, Gio.DBusCallFlags.NONE, 5000, None)
+    viewer.check(reply.unpack()[0] == 1, "the stand-in owns " + name)
+
+
+def connect(address):
+    return Gio.DBusConnection.new_for_address_sync(
+        address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+        | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+
+
+class Screen:
+    """The stand-in ScreenCast portal and screen saver on the host's bus."""
+
+    def __init__(self, address, remote, node):
+        self.remote, self.node = remote, node
+        self.calls, self.sessions = [], {}
+        self.bus = connect(address)
+        interfaces = {i.name: i for i in Gio.DBusNodeInfo.new_for_xml(PORTAL_XML).interfaces}
+        self.session_interface = interfaces["org.freedesktop.portal.Session"]
+        self.bus.register_object(PORTAL_PATH, interfaces["org.freedesktop.portal.ScreenCast"],
+                                 self.called, None, None)
+        self.bus.register_object("/org/gnome/ScreenSaver", interfaces["org.gnome.ScreenSaver"],
+                                 self.unlocked, None, None)
+        own(self.bus, PORTAL_NAME)
+        own(self.bus, "org.gnome.ScreenSaver")
+
+    def unlocked(self, _bus, _sender, _path, _interface, _method, _args, invocation):
+        invocation.return_value(GLib.Variant("(b)", (False,)))
+
+    def closed(self, _bus, _sender, path, _interface, _method, _args, invocation):
+        self.calls.append("Close")
+        self.bus.unregister_object(self.sessions.pop(path))
+        invocation.return_value(None)
+
+    def called(self, _bus, sender, _path, _interface, method, args, invocation):
+        self.calls.append(method)
+        args = args.unpack()
+        if method == "OpenPipeWireRemote":
+            remote = socket.socket(socket.AF_UNIX)
+            remote.connect(str(self.remote))
+            fds = Gio.UnixFDList()
+            index = fds.append(remote.fileno())
+            remote.close()
+            invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (index,)), fds)
+            return
+        options = args[-1]
+        caller = sender.lstrip(":").replace(".", "_")
+        request = f"{PORTAL_PATH}/request/{caller}/{options['handle_token']}"
+        results = {}
+        if method == "CreateSession":
+            session = f"{PORTAL_PATH}/session/{caller}/{options['session_handle_token']}"
+            self.sessions[session] = self.bus.register_object(
+                session, self.session_interface, self.closed, None, None)
+            results["session_handle"] = GLib.Variant("s", session)
+        elif method == "Start":
+            stream = {"source_type": GLib.Variant("u", 1),
+                      "position": GLib.Variant("(ii)", (0, 0)),
+                      "size": GLib.Variant("(ii)", SIZE)}
+            results["streams"] = GLib.Variant("a(ua{sv})", [(self.node, stream)])
+        invocation.return_value(GLib.Variant("(o)", (request,)))
+        self.bus.emit_signal(sender, request, "org.freedesktop.portal.Request", "Response",
+                             GLib.Variant("(ua{sv})", (0, results)))
+
+
+class App(viewer.App):
+    """The built app on one side's bus."""
+
+    def __init__(self, binary, environment, log):
+        self.process = subprocess.Popen([binary], env=environment, stdout=log, stderr=log)
+        net.processes.append(self.process)
+
+    def says(self, name, text):
+        # One of the showing nodes of that name: the host says two statuses.
+        viewer.until(lambda: text in [n.get_description() for n in self.showing().get(name, [])],
+                     f"{name!r} to say {text!r}")
+        viewer.check(True, f"{name!r} says {text!r}")
+
+    def described(self, name):
+        return viewer.until(lambda: self.one(name).get_description(), f"what {name!r} says")
+
+
+def bus(work, name):
+    """A private session bus; its address."""
+    home = work / name
+    home.mkdir()
+    config = home / "bus.conf"
+    config.write_text(net.BUS_CONFIG.format(path=home / "bus"))
+    daemon = net.Lines(f"the {name} bus", [
+        "dbus-daemon", f"--config-file={config}", "--nofork", "--print-address"])
+    return daemon.line()
+
+
+def accessibility(work, artifacts):
+    """One accessibility bus for the driver and both apps; its address."""
+    session = bus(work, "driver")
+    runtime = work / "driver" / "runtime"
+    runtime.mkdir(mode=0o700)
+    environment = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=session,
+                       XDG_RUNTIME_DIR=str(runtime))
+    launcher = next(path for path in A11Y_LAUNCHERS if Path(path).is_file())
+    log = (artifacts / "accessibility.log").open("w")
+    net.processes.append(subprocess.Popen(
+        [launcher, "--launch-immediately"], env=environment, stdout=log, stderr=log))
+    connection = connect(session)
+
+    def address():
+        try:
+            return connection.call_sync(
+                "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", None, None,
+                Gio.DBusCallFlags.NO_AUTO_START, 5000, None).unpack()[0]
+        except GLib.Error:
+            return None
+
+    found = viewer.until(address, "the accessibility bus")
+    os.environ.update(DBUS_SESSION_BUS_ADDRESS=session, AT_SPI_BUS_ADDRESS=found,
+                      XDG_RUNTIME_DIR=str(runtime))
+    return found
+
+
+def picture(work, artifacts):
+    """A private PipeWire daemon with one test-picture node: (socket, node id)."""
+    home = work / "pipewire"
+    home.mkdir(mode=0o700)
+    session = bus(work, "pipewire-bus")
+    environment = {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_RUNTIME_DIR": str(home),
+                   "DBUS_SESSION_BUS_ADDRESS": session}
+    log = (artifacts / "pipewire.log").open("w")
+
+    def start(*command):
+        net.processes.append(subprocess.Popen(
+            command, env=environment, stdout=log, stderr=log))
+
+    remote = home / "pipewire-0"
+    start("pipewire")
+    viewer.until(remote.exists, "PipeWire's socket")
+    start("wireplumber")
+    start("gst-launch-1.0", "videotestsrc", "is-live=true", "pattern=ball", "!",
+          f"video/x-raw,format=BGRx,width={SIZE[0]},height={SIZE[1]},framerate=15/1", "!",
+          "pipewiresink", "mode=provide",
+          f"stream-properties=props,media.class=Video/Source,node.name={NODE}")
+
+    def node():
+        dump = subprocess.run(["pw-dump"], env=environment, capture_output=True, text=True,
+                              timeout=30)
+        try:
+            objects = json.loads(dump.stdout)
+        except ValueError:
+            return None
+        for found in objects:
+            if ((found.get("info") or {}).get("props") or {}).get("node.name") == NODE:
+                return found["id"]
+        return None
+
+    return remote, viewer.until(node, "the test picture's node")
+
+
+def grouped(key):
+    return " ".join(key[i:i + 4] for i in range(0, len(key), 4))
+
+
+def session(host_app, helper_app, screen, host, helper):
+    """Pairs the two apps and shows the helper the host's picture."""
+    screen.calls.clear()
+    host_app.press("Invite a helper")
+    code = host_app.described("Invitation code")
+    label = host_app.described("Invitation label")
+    viewer.check(True, "the host app shows an invitation code and label")
+
+    helper_app.press("Help someone")
+    viewer.check(helper_app.host(label).get_action_iface().do_action(0),
+                 "the helper app lists the host, and it is chosen")
+    viewer.until(lambda: viewer.chosen(helper_app, label), f"{label} to be chosen")
+    helper_app.type_code(code)
+    helper_app.press("Connect")
+
+    host_app.says("Helper identity", grouped(helper.key))
+    viewer.check(not screen.calls, f"the portal is not asked before the answer: {screen.calls}")
+    # The app holds this button back for a second; press() waits for it.
+    host_app.press("View only")
+    helper_app.says("Helper identity", grouped(host.key))
+    helper_app.says("Remote screen", f"{SIZE[0]} by {SIZE[1]} pixels. Control is off.")
+    viewer.check(screen.calls == ["CreateSession", "SelectSources", "Start",
+                                  "OpenPipeWireRemote"],
+                 f"the service asked the stand-in portal for the screen: {screen.calls}")
+
+
+def ended(ender, ender_text, other, other_text, screen):
+    ender.press("End")
+    ender.says("Assist status", ender_text)
+    other.says("Assist status", other_text)
+    viewer.until(lambda: "Close" in screen.calls, "the portal session to be closed")
+    viewer.check(True, "the screen share was withdrawn from the portal")
+
+
+def joined(app_binary, bin_dir, artifacts):
+    work = net.isolate_files()
+    net.run("ip", "link", "set", "lo", "up")
+    net.run("ip", "link", "add", "br0", "type", "bridge", "mcast_snooping", "0")
+    net.no_ipv6("br0")
+    net.run("ip", "addr", "add", f"{net.GATEWAY}/24", "brd", "+", "dev", "br0")
+    net.run("ip", "link", "set", "br0", "up")
+
+    accessible = accessibility(work, artifacts)
+    Atspi.init()
+    remote, node = picture(work, artifacts)
+    host, helper = (net.Side(name, work, bin_dir, artifacts) for name in net.ADDRESSES)
+    screen = Screen(f"unix:path={work / 'host' / 'bus'}", remote, node)
+
+    apps = []
+    for side in (host, helper):
+        home = work / side.name
+        runtime = home / "runtime"
+        runtime.mkdir(mode=0o700)
+        environment = {
+            "PATH": os.environ["PATH"], "HOME": str(home), "XDG_RUNTIME_DIR": str(runtime),
+            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={home / 'bus'}",
+            "AT_SPI_BUS_ADDRESS": accessible, "GDK_BACKEND": "x11", "GTK_A11Y": "atspi",
+            "GSETTINGS_BACKEND": "memory",
+        }
+        for name in ("DISPLAY", "XAUTHORITY"):
+            if name in os.environ:
+                environment[name] = os.environ[name]
+        log = (artifacts / f"{side.name}-app.log").open("w")
+        apps.append(App(app_binary, environment, log))
+    host_app, helper_app = apps
+
+    session(host_app, helper_app, screen, host, helper)
+    ended(host_app, HOST_ENDED, helper_app, PEER_ENDED, screen)
+    print("the host ended it; a second session, which the helper ends", flush=True)
+    session(host_app, helper_app, screen, host, helper)
+    ended(helper_app, HOST_ENDED, host_app, PEER_ENDED, screen)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--bin-dir", required=True, type=Path)
+    parser.add_argument("--artifacts", required=True, type=Path)
+    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    options = parser.parse_args()
+    bin_dir, artifacts = options.bin_dir.resolve(), options.artifacts.resolve()
+    app_binary = bin_dir / "tuna-assist-app"
+
+    if not options.inside:
+        missing = [tool for tool in TOOLS if not shutil.which(tool)]
+        missing += [str(path) for path in (
+            app_binary, bin_dir / "tuna-assisted",
+            bin_dir / "examples" / "assist-net-proof-side") if not path.is_file()]
+        if not any(Path(path).is_file() for path in A11Y_LAUNCHERS):
+            missing.append("at-spi-bus-launcher")
+        if "DISPLAY" not in os.environ:
+            missing.append("an X display")
+        if missing:
+            sys.exit(f"missing: {', '.join(missing)}")
+        become, user_namespace = net.privileges(
+            os.geteuid(), Path("/proc/self/status").read_text(), os.environ)
+        if become:
+            os.setgroups([])
+            os.setgid(become[1])
+            os.setuid(become[0])
+        artifacts.mkdir(parents=True, exist_ok=True)
+        user = ["--user", "--map-root-user"] if user_namespace else []
+        code = subprocess.run([
+            "unshare", *user, "--net", "--mount", sys.executable, "-I", "-B",
+            os.path.abspath(__file__), "--inside", "--bin-dir", str(bin_dir),
+            "--artifacts", str(artifacts)], timeout=300).returncode
+        return code
+
+    # Never in a network namespace with a link to anywhere.
+    if [name for _, name in socket.if_nameindex()] != ["lo"]:
+        sys.exit("--inside is for this script's own use")
+    try:
+        joined(app_binary, bin_dir, artifacts)
+    except (net.Failed, RuntimeError, OSError, subprocess.SubprocessError, GLib.Error) as failure:
+        print(f"FAILED: {failure}", file=sys.stderr)
+        return 1
+    finally:
+        for process in reversed(net.processes):
+            process.kill()
+    (artifacts / "assertions.txt").write_text(
+        "G-ASSIST-APPS-JOINED pass The built tuna-assist-app, as host and as helper, against "
+        "two built tuna-assisted in their own network namespaces (no stand-in "
+        "org.tunaos.Assist1; a stand-in identity service, ScreenCast portal and screen saver, "
+        "and a test picture on a private PipeWire daemon): the helper finds the host and pairs "
+        "with its code, the host's prompt shows the helper's identity key, View only asks the "
+        "portal for the screen, the helper's app shows a decoded picture of the source's size, "
+        "and End from the host and, in a second session, from the helper reaches the other app "
+        "and closes the portal session. Control is not requested, and the picture's content is "
+        "not compared\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

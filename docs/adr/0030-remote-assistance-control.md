@@ -223,9 +223,9 @@ compositor runs in `portal-security`, as `G-ASSIST-CONSENT` does. `gtk-shell` bu
 | 3 | The input path: the service passes the helper's messages to libei, and confines the pointer. The packages' dependencies | Cargo tests for the mapping of the fractions to the region, the clamp and the table. Real portal and compositor: a key and a pointer move reach a GTK test window; view-only delivers none; held keys are released at every ending | `G-ASSIST-CONTROL`, `portal-security` | Yes |
 | 4 | The apps: the second prompt, the persistent line and **Stop control** in the host's app; **Request control** and the input of the viewer in the helper's | State logic as cargo tests (`desktop-proofs`). Journeys driven through AT-SPI against a stand-in service: the prompt and its click protection, the line, the button, and the events the viewer sends | `G-ASSIST-CONTROL-HOST-APP`, `G-ASSIST-CONTROL-VIEWER`, `gtk-shell` | Yes, the prompt |
 
-No lane today runs the apps against the real service, so the effect of a click in the app is proved
-in two halves: step 4 shows what the app sends and step 3 shows what the service does with it. A
-lane that joins them needs a `ci.yml` change that a person makes, and is not in these steps.
+`G-ASSIST-APPS-JOINED` (`desktop-proofs`) since runs the apps against the real service for viewing,
+but does not ask for control. The effect of a control click in the app is still proved in two halves:
+step 4 shows what the app sends and step 3 shows what the service does with it.
 
 Each step adds its own gate to the lane named, routed by `scripts/ci-select-lanes`, and cites it in
 the [ledger row](../parity/P-EX-ASSIST.md), as [CONTRIBUTING.md](../../CONTRIBUTING.md) requires.
@@ -661,7 +661,8 @@ Tests: state, encoding, private-bus and X11 widget tests (`G-ASSIST-CONTROL-VIEW
 
 Limits:
 
-- Every test uses a stand-in service. The app has not run against the real `tuna-assisted`.
+- Every test of this step uses a stand-in service. Control has not been tested with the app against
+  the real `tuna-assisted`; `G-ASSIST-APPS-JOINED` runs only viewing that way.
 - The codes are those of the helper's keys, which the host's keyboard layout interprets.
 - Shortcuts that the helper's own desktop grabs never reach the app, so they are not sent.
 

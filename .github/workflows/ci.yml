@@ -2575,6 +2575,26 @@ jobs:
             printf '%s\n' 'G-ASSIST-NET-HOSTILE-HELPER pass A helper that has not proved the code and offers canary addresses makes the built host probe those on its subnet and send nothing off it, over IPv4; a host with a default route, offered the same, does probe off it'
             printf '%s\n' 'G-ASSIST-NET-HOSTILE-HOST pass A host that offers canary addresses and never answers makes the built helper probe those on its subnet and send nothing off it, over IPv4; a helper with a default route, offered the same, does probe off it'
           } >> "$RUNNER_TEMP/assist/assertions.txt"
+      # The built tuna-assist-app, as host and as helper, against the built
+      # tuna-assisted on that network (#1825, ADR 0037 delivery step 1). The
+      # identity service, ScreenCast portal and screen saver are stand-ins,
+      # and the screen is a test picture on a private PipeWire daemon.
+      - name: Verify the attended-help apps against the real service
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          out="$RUNNER_TEMP/assist/apps"
+          mkdir -p "$out"
+          scripts/ci-apt-get install -y dbus-daemon iproute2
+          cargo build --locked -p tuna-assist-app -p tuna-assisted --bins --examples
+          # Xvfb as the runner's user: the script drops to that user where
+          # root lacks a capability, and must still read the X cookie.
+          xvfb-run -a sudo --preserve-env=DISPLAY,XAUTHORITY \
+            /usr/bin/python3 -I -B scripts/tuna-assist-apps-proof \
+            --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$out"
+          cat "$out/assertions.txt" >> "$RUNNER_TEMP/assist/assertions.txt"
       # The real tuna-identityd signs for the real tuna-assisted (#1825,
       # ADR 0023): both built, installed root-owned in /usr/bin, and run in a
       # network namespace of their own by a contract test. Root makes
