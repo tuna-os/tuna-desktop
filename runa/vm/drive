@@ -14,6 +14,7 @@ fails doesn't end the run; the exit status is 1 when one did. OUT/assertions.txt
 "V-RUNA-<step> pass|fail <what>", as the parity ledger reads them.
 """
 import base64
+import contextlib
 import importlib.machinery
 import importlib.util
 import io
@@ -42,8 +43,11 @@ def script(name):
 
 
 lane = script("tuna-vm-lane")
+from vm_multitasking import (ALL_APPS, ALL_DISPLAYS, COUNT, CURRENT_APPS, DYNAMIC, EDGE_TILING,  # noqa: E402
+                             FIXED, PAGE, PRIMARY_ONLY, edge_drop_problems, in_silent_control, page_focus)
 USER, PARENT = "tuna-test", "tuna-parent"
 MONITOR = "org.gnome.SystemMonitor"
+SETTINGS = "org.gnome.Settings"
 SMARTCARD = sys.argv[1] == "--smartcard"
 disk, out = sys.argv[1 + SMARTCARD:]
 disk, out = os.path.abspath(disk), pathlib.Path(out).resolve()
@@ -466,12 +470,14 @@ def polkit():
     return "a wrong one refused, the right one taken, Escape says no"
 
 
-def orca():
+@contextlib.contextmanager
+def reading(name):
+    """Orca on; what it has said so far is what the yielded function returns."""
     guest.user("gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true")
     try:
         until("Orca runs", lambda: "org.gnome.Orca1.Service" in guest.user("busctl --user list --no-legend"), 60, 1)
         time.sleep(5)
-        log = f"/run/user/{guest.uid}/orca-said"
+        log = f"/run/user/{guest.uid}/orca-{name}"
         said = guest.user(f"busctl --user call org.gnome.Orca1.Service /org/gnome/Orca1/Service/SpeechPresenter "
                           "org.gnome.Orca1.SpeechPresenter SetLogFileForTesting ss "
                           f"\"$(cat /run/user/{guest.uid}/tuna-vm-orca-token)\" {log}")
@@ -480,6 +486,44 @@ def orca():
 
         def heard():
             return guest.sh(f"cat {log} 2>/dev/null; true")
+        try:
+            yield heard
+        finally:
+            (out / f"orca-{name}.jsonl").write_text(heard(), encoding="utf-8")
+    finally:
+        guest.user("gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false")
+        time.sleep(2)
+        accessible()  # it goes with Orca
+        # Of a bar under a full-screen window there is only the frame.
+        until("Runa can be read again", lambda: guest.shows("Top Bar"), 20, 1)
+
+
+def says(heard, does, *words, timeout=15):
+    """`does`, after which Orca says each of `words`."""
+    mark = len(heard())
+    does()
+    until(f"Orca says {' and '.join(words)}", lambda: all(word in heard()[mark:] for word in words), timeout)
+
+
+def walks(heard, word, key="tab", presses=40):
+    """Presses `key` until Orca says `word`."""
+    for _ in range(presses):
+        mark = len(heard())
+        qmp.keys(key)
+        end = time.monotonic() + 3
+        while time.monotonic() < end:
+            if word in heard()[mark:]:
+                return
+            time.sleep(0.3)
+    raise Failed(f"{presses} times {key} never reached what Orca calls {word}")
+
+
+def press_keys(*names):
+    return lambda: qmp.keys(*names)
+
+
+def orca():
+    with reading("lock") as heard:
         lock()
         question()
         until("Orca reads the question", lambda: "assword" in heard(), 20)
@@ -490,18 +534,339 @@ def orca():
         unlock()
         time.sleep(1)
         everything = heard()
-        (out / "orca.jsonl").write_text(everything, encoding="utf-8")
         spoken = [json.dumps(json.loads(line)) for line in everything.splitlines()]
         alone = [line for line in spoken if any(f'"{c}"' in line for c in set(right + wrong))]
         if right in everything or wrong in everything or alone:
             raise Failed(f"Orca said what was typed: {len(alone)} letters")
         return f"{len(spoken)} things said, nothing of what was typed"
+
+
+def reads_top_bar():
+    desktop()
+    app("max")
+    with reading("top-bar") as heard:
+        says(heard, press_keys("ctrl", "alt", "tab"), "Activities")
+        says(heard, press_keys("right"), "Date and Time")
+        qmp.keys("esc")
+        until("Escape gives the app the keys back", lambda: in_front("org.tuna.VmTyped"), 10)
+    return "Ctrl+Alt+Tab and Right are read as Activities and Date and Time"
+
+
+def reads_quick_settings():
+    desktop()
+    with reading("quick-settings") as heard:
+        says(heard, press_keys("meta_l", "s"), "Take Screenshot")
+        says(heard, press_keys("tab"), "Settings button")
+        qmp.keys("esc")
+        until("Escape closes it", lambda: not guest.shows("Power Off Menu"), 10)
+    return "Super+S and Tab are read as Take Screenshot and Settings"
+
+
+def reads_calendar():
+    desktop()
+    with reading("calendar") as heard:
+        says(heard, press_keys("meta_l", "v"), "Previous month")
+        says(heard, press_keys("tab"), "Next month")
+        qmp.keys("esc")
+        until("Escape closes it", lambda: not guest.shows("Next month"), 10)
+    return "Super+V and Tab are read as Previous month and Next month"
+
+
+def reads_search():
+    desktop()
+    with reading("search") as heard:
+        says(heard, press_keys("meta_l"), "Search")
+        mark = len(heard())
+        qmp.type_text("system monitor")
+        until("the search finds the app", lambda: guest.shows("System Monitor"))
+        time.sleep(3)
+        if "System Monitor" not in heard()[mark:]:
+            walks(heard, "System Monitor", presses=6)
+        qmp.keys("ret")
+        until("Enter opens it", lambda: in_front(MONITOR), 40)
+    guest.sh("pkill -x gnome-system-mo; true")
+    return "the search entry and the result System Monitor are read, and Enter opens it"
+
+
+def reads_switcher():
+    desktop()
+    app("max")
+    guest.start("runa-vm-other", "exec gnome-system-monitor")
+    until("a second app is in front", lambda: in_front(MONITOR), 40)
+    try:
+        with reading("switcher") as heard:
+            time.sleep(2)
+            mark = len(heard())
+            key("alt", True)
+            try:
+                qmp.keys("tab")
+                until("Orca says the app Tab selects", lambda: "Typed" in heard()[mark:], 15)
+            finally:
+                key("alt", False)
+            until("letting go of Alt goes to it", lambda: in_front("org.tuna.VmTyped"), 10)
     finally:
-        guest.user("gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false")
+        guest.sh("pkill -x gnome-system-mo; true")
+    return "Alt+Tab is read as the app it selects, which letting go of Alt focuses"
+
+
+def reads_banner():
+    desktop()
+    with reading("banner") as heard:
+        says(heard, lambda: guest.start("runa-vm-notify", "notify-send -a Post \"Spoken letter\" Hello"),
+             "Spoken letter")
+        time.sleep(1)
+        says(heard, press_keys("meta_l", "n"), "Spoken letter")
+        qmp.keys("esc")
+    return "a banner is read when it comes and again on Super+N"
+
+
+def reads_run_dialog():
+    desktop()
+    with reading("run-dialog") as heard:
+        says(heard, press_keys("alt", "f2"), "Run a Command")
+        qmp.keys("esc")
+        until("Escape closes it", lambda: not guest.shows("Run a Command"), 10)
+    return "Alt+F2 is read as Run a Command, and Escape closes it"
+
+
+def reads_log_out():
+    desktop()
+    with reading("log-out") as heard:
+        says(heard, press_keys("meta_l", "s"), "Take Screenshot")
+        walks(heard, "Power Off Menu")
+        qmp.keys("ret")
+        until("the menu has Log Out", lambda: guest.shows("Log Out…"), 10)
+        walks(heard, "Log Out")
+        mark = len(heard())
+        qmp.keys("ret")
+        until("it asks first", lambda: guest.shows("automatically in", "Cancel"), 15)
+        until("Orca reads the question", lambda: "Log Out" in heard()[mark:], 15)
+        if "Cancel" not in heard()[mark:]:
+            walks(heard, "Cancel", presses=6)
+        qmp.keys("esc")
+        until("Escape says no", lambda: not guest.shows("automatically in"), 10)
+    return "the power menu's Log Out and its question are read by keys, and Escape says no"
+
+
+def reads_keyring():
+    desktop()
+    secrets_bus = "org.freedesktop.secrets /org/freedesktop/secrets"
+    collection = "/org/freedesktop/secrets/collection/login"
+
+    def locked():
+        return "b true" in guest.user(f"busctl --user get-property org.freedesktop.secrets {collection} "
+                                      "org.freedesktop.Secret.Collection Locked")
+    try:
+        with reading("keyring") as heard:
+            guest.user(f"busctl --user call {secrets_bus} org.freedesktop.Secret.Service Lock ao 1 {collection}")
+            until("the login keyring locks", locked, 10)
+            says(heard, lambda: guest.start("runa-vm-secret", "echo x | secret-tool store --label=vm runa vm"),
+                 "assword", timeout=30)
+            walks(heard, "Cancel", presses=8)
+            qmp.keys("esc")
+            until("the question is gone", lambda: not guest.shows("password text"), 10)
+            if not locked():
+                raise Failed("cancelling unlocked the keyring")
+    finally:
+        guest.user("systemctl --user stop runa-vm-secret", check=False)
+        lock()  # the lock screen's password opens the keyring again
+        unlock()
+    until("the keyring is open again", lambda: not locked(), 10)
+    return "the keyring's question is read, its entry and Cancel, and Escape leaves the keyring locked"
+
+
+def key(name, down):
+    """One key held down or let go."""
+    qmp.cmd("input-send-event", events=[{"type": "key", "data": {"down": down,
+                                                                  "key": {"type": "qcode", "data": name}}}])
+    time.sleep(0.1)
+
+
+def move(x, y):
+    """The pointer to a place of the whole desktop, however many monitors it has."""
+    rects = [output["rect"] for output in guest.state()["outputs"]]
+    size = (max(r[0] + r[2] for r in rects), max(r[1] + r[3] for r in rects))
+    qmp.cmd("input-send-event", events=[
+        {"type": "abs", "data": {"axis": axis, "value": max(0, min(32767, round(at * 32767 / whole)))}}
+        for axis, at, whole in (("x", x, size[0]), ("y", y, size[1]))])
+    time.sleep(0.06)
+
+
+def button(down):
+    qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+    time.sleep(0.1)
+
+
+def scene_until(what, true, timeout=15):
+    """The compositor's state once `true` of it."""
+    def read():
+        scene = guest.state()
+        return scene if true(scene) else None
+    return until(what, read, timeout, 0.3)
+
+
+def settings_window(scene):
+    return next((w for w in scene["windows"] if w.get("app_id") == SETTINGS), None)
+
+
+def focus_settings():
+    scene = scene_until("GNOME Settings is there", settings_window, 40)
+    if scene["focused"] != settings_window(scene)["id"]:
+        x, y, width, _ = settings_window(scene)["rect"]
+        move(x + width / 2, y + 24)
+        button(True)
+        button(False)
+    scene_until("a click on its title focuses it", lambda s: s["focused"] == settings_window(s)["id"])
+
+
+def open_settings():
+    guest.start("runa-vm-settings", "exec gnome-control-center multitasking")
+    focus_settings()
+
+
+def focus_row(title, control=False):
+    """Tab, or Shift+Tab, to a row of the Multitasking page; with `control`, into it."""
+    focus_settings()
+    at = previous = pressed = None
+    for _ in range(80):
+        nodes = json.loads(guest.user("/usr/libexec/runa-vm tree gnome-control-center"))
+        previous = at
+        at, role = page_focus(nodes)
+        if at == title and not (control and role == "list item"):
+            return
+        if at is None and control and in_silent_control(title, previous, pressed):
+            return  # each arrow key is checked against the compositor
+        if at is not None:
+            pressed = ("shift", "tab") if PAGE.index(at) > PAGE.index(title) else ("tab",)
+        pressed = pressed or ("tab",)
+        qmp.keys(*pressed)
+        time.sleep(0.2)
+    raise Failed(f"the keyboard never reached {title} in GNOME Settings (last on {at})")
+
+
+def choose_row(title, **expected):
+    focus_row(title)
+    qmp.keys("ret")
+    return scene_until(f"{title} reaches the compositor",
+                       lambda s: all(s["multitasking"][name] == value for name, value in expected.items()))
+
+
+def put_back():
+    guest.user("systemctl --user stop runa-vm-settings runa-vm-app", check=False)
+    for schema, name in (("org.gnome.mutter", "dynamic-workspaces"), ("org.gnome.mutter", "edge-tiling"),
+                         ("org.gnome.mutter", "workspaces-only-on-primary"),
+                         ("org.gnome.desktop.wm.preferences", "num-workspaces"),
+                         ("org.gnome.shell.app-switcher", "current-workspace-only")):
+        guest.user(f"gsettings reset {schema} {name}")
+
+
+def switch_workspace(chord, index):
+    qmp.keys("meta_l", chord)
+    return scene_until(f"Super+{chord}", lambda s: s["active_workspace"] == s["workspaces"][index]
+                       and (s.get("workspace_slide") or {}).get("in_flight") is None)
+
+
+def workspace_settings():
+    desktop()
+    try:
+        head(1, 1280, 720)
+        until("the second monitor is there", lambda: displays().count("(") > 1, 20)
+        app("max")
+        qmp.keys("meta_l", "shift", "right")
+        until("the app is on the second monitor", lambda: red(picture("moved", 1)), 10)
+        open_settings()
+
+        for title, only in ((ALL_DISPLAYS, False), (PRIMARY_ONLY, True)):
+            choose_row(title, workspaces_only_on_primary=only)
+            switch_workspace("pgdn", 1)
+            until(f"with {title} the second monitor {'keeps' if only else 'loses'} its window",
+                  lambda: red(picture(f"second-{int(only)}", 1)) is only, 10)
+            switch_workspace("pgup", 0)
+
+        scene = choose_row(FIXED, dynamic_workspaces=False)
+        count = len(scene["workspaces"])
+        for want in (5, 2):
+            focus_row(COUNT, control=True)
+            while count != want:
+                chord = "up" if count < want else "down"
+                count += 1 if chord == "up" else -1
+                qmp.keys(chord)
+                scene_until(f"{chord} gives {count} workspaces", lambda s: len(s["workspaces"]) == count)
+            if want == 5:
+                focus_settings()
+                qmp.keys("meta_l", "shift", "end")
+                scene_until("Settings goes to the last workspace",
+                            lambda s: settings_window(s)["workspace"] == s["workspaces"][-1])
+        scene_until("Settings stays on the last workspace",
+                    lambda s: settings_window(s)["workspace"] == s["workspaces"][-1])
+        picture("workspace-settings")
+        choose_row(DYNAMIC, dynamic_workspaces=True)
+    finally:
+        put_back()
+        head(1, 0, 0)
         time.sleep(2)
-        accessible()  # it goes with Orca
-        # Of a bar under a full-screen window there is only the frame.
-        until("Runa can be read again", lambda: guest.shows("Top Bar"), 20, 1)
+    return "displays, a fixed count of 5 then 2, and dynamic workspaces, each chosen by keys in GNOME Settings"
+
+
+def apps_and_edges():
+    desktop()
+    try:
+        app("max")
+        qmp.keys("meta_l", "shift", "pgdn")
+        scene_until("the app is on the second workspace",
+                    lambda s: s["active_workspace"] == s["workspaces"][1])
+        switch_workspace("pgup", 0)
+        open_settings()
+        for title, current in ((ALL_APPS, False), (CURRENT_APPS, True), (ALL_APPS, False)):
+            focus_row(title)
+            qmp.keys("ret")
+            time.sleep(1)
+            focus_settings()
+            key("meta_l", True)
+            try:
+                qmp.keys("tab")
+                time.sleep(1.5)
+            finally:
+                key("meta_l", False)
+            time.sleep(1.5)
+            if current:
+                holds(f"with {title}, Super+Tab stays", lambda: guest.state()["focused_app_id"] == SETTINGS)
+            else:
+                until(f"with {title}, Super+Tab goes to the other workspace's app",
+                      lambda: in_front("org.tuna.VmTyped"), 10)
+                switch_workspace("pgup", 0)
+        guest.user("systemctl --user stop runa-vm-app", check=False)
+
+        for tiling in (False, True):
+            # A new window each time: one dropped at the edge without tiling is half off the screen.
+            guest.user("systemctl --user stop runa-vm-settings")
+            scene_until("Settings closes", lambda s: not settings_window(s))
+            open_settings()
+            if guest.state()["multitasking"]["edge_tiling"] is tiling:
+                choose_row(EDGE_TILING, edge_tiling=not tiling)
+            choose_row(EDGE_TILING, edge_tiling=tiling)
+            before = settings_window(guest.state())["rect"]
+            start = (before[0] + before[2] / 2, before[1] + 20)
+            move(*start)
+            try:
+                button(True)
+                for n in range(1, 13):
+                    move(start[0] + (1 - start[0]) * n / 12, start[1] + (lane.HEIGHT / 2 - start[1]) * n / 12)
+                scene_until("its title bar drags it", lambda s: s["interactive_move_window"] is not None)
+                if tiling:
+                    scene_until("a tile preview shows", lambda s: s["tile_preview"] is not None)
+                else:
+                    holds("no tile preview shows", lambda: guest.state()["tile_preview"] is None, 2)
+            finally:
+                button(False)
+            time.sleep(1.5)
+            after = settings_window(guest.state())["rect"]
+            wrong_place = edge_drop_problems(before, after, tiling, lane.WIDTH)
+            if wrong_place:
+                raise Failed("; ".join(wrong_place))
+    finally:
+        put_back()
+    return "which apps Super+Tab offers, and edge tiling, each chosen by keys in GNOME Settings"
 
 
 def fingerprint():
@@ -891,7 +1256,12 @@ STEPS = {
     suspend_by_menu: "V-RUNA-SUSPEND-MENU", suspend_by_lid: "V-RUNA-SUSPEND-LID",
     monitors: "V-RUNA-LOCK-MONITORS", orca: "V-RUNA-LOCK-ORCA", fingerprint: "V-RUNA-LOCK-FPRINT",
     switch_user: "V-RUNA-LOCK-USER-SWITCH", flatpak: "V-RUNA-LOCATION", log_out: "V-RUNA-LOGOUT",
-    screen_time: "V-RUNA-SCREEN-TIME", logs: "V-RUNA-NO-SECRETS", restart: "V-RUNA-RESTART",
+    reads_top_bar: "V-RUNA-ORCA-PANEL", reads_quick_settings: "V-RUNA-ORCA-QUICK-SETTINGS",
+    reads_calendar: "V-RUNA-ORCA-CALENDAR", reads_search: "V-RUNA-ORCA-SEARCH",
+    reads_switcher: "V-RUNA-ORCA-SWITCHER", reads_banner: "V-RUNA-ORCA-NOTIFY",
+    reads_run_dialog: "V-RUNA-ORCA-DIALOG", reads_log_out: "V-RUNA-ORCA-LOGOUT",
+    reads_keyring: "V-RUNA-ORCA-KEYRING", workspace_settings: "V-RUNA-WORKSPACES-SETTINGS",
+    apps_and_edges: "V-RUNA-MULTITASKING-SETTINGS-APPS-EDGES", screen_time: "V-RUNA-SCREEN-TIME", logs: "V-RUNA-NO-SECRETS", restart: "V-RUNA-RESTART",
     power_off: "V-RUNA-POWER-OFF",
 }
 # With --smartcard: an image of its own, so steps of their own.
