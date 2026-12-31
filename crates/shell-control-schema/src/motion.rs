@@ -30,6 +30,21 @@ pub fn inhibits_animations(software_rendering: bool, force: Option<&str>) -> boo
     software_rendering && force != Some("1")
 }
 
+/// `1` keeps the shell's blur although the hardware session renders in
+/// software.
+pub const FORCE_BLUR_ENV: &str = "TUNA_FORCE_BLUR";
+
+/// How the compositor tells its shell to blur nothing (`1`) or as the
+/// settings say (`0`).
+pub const INHIBIT_BLUR_ENV: &str = "TUNA_INHIBIT_BLUR";
+
+/// A hardware session that renders in software blurs nothing, unless blur
+/// is forced: there every blur is computed on the CPU. `force` is
+/// [`FORCE_BLUR_ENV`].
+pub fn inhibits_blur(software_rendering: bool, force: Option<&str>) -> bool {
+    software_rendering && force != Some("1")
+}
+
 /// How much animation the session allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum MotionLevel {

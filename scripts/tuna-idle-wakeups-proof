@@ -253,6 +253,8 @@ default_reply="$(animations_enabled)" || fail D-ANIMATIONS-SOFTWARE "AnimationsE
 default_motion="$(shell_motion)" || fail D-ANIMATIONS-SOFTWARE "the shell reported no motion policy"
 [ "$default_motion" = off ] ||
     fail D-ANIMATIONS-SOFTWARE "the default software-rendered session's shell animates at $default_motion"
+grep -q 'software rendering: blur is off' "$LOG" ||
+    fail D-ANIMATIONS-SOFTWARE "the default software-rendered session kept the shell's blur"
 kill "$COMP_PID"
 wait "$COMP_PID" 2>/dev/null || true
 COMP_PID=""
