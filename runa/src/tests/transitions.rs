@@ -761,3 +761,47 @@ fn the_panel_black_fades_as_gnome_51s_source_says() {
         bar.settle();
     }
 }
+
+/// GNOME's `.panel-button` takes 150 ms (the `panel_button` mixin in `_drawing.scss`, gnome-shell
+/// 51.0, which `_panel.scss` includes over the panel's own 250 ms) of the same ease-in-out-quad.
+/// The values come from that source, not from a capture.
+#[test]
+fn the_panel_buttons_pill_fades_as_gnome_51s_source_says() {
+    let make = |session, cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = session;
+        panel
+    };
+    // The tests' session starts in the overview, where Activities is open.
+    let mut desktop = session();
+    desktop.overview = false;
+    let mut bar = Surface::new(make, panel::view, (1280.0, 32.0), desktop);
+    // Every button's pill has the key `open`: Activities' is the first one after its button.
+    let pill = |runtime: &Runtime<Panel>| {
+        let all = runtime.elements().into_iter();
+        let mut after = all.skip_while(|e| e.key.as_deref() != Some("activities"));
+        byte(after.find(|e| e.key.as_deref() == Some("open")))
+    };
+    let times = [0.0, 0.05, 0.075, 0.1, 0.15];
+    let opening = [0.0, 56.7, 127.5, 198.3, 255.0];
+    for overview in [true, false] {
+        bar.runtime.update(|p: &mut Panel, tx| {
+            Arc::make_mut(&mut p.session).overview = overview;
+            tx.animated();
+        });
+        bar.runtime.frame(0.0);
+        let mut at = 0.0;
+        for (t, open) in times.into_iter().zip(opening) {
+            go(&mut bar.runtime, at, t);
+            at = t;
+            let theirs: f64 = if overview { open } else { 255.0 - open };
+            near(
+                pill(&bar.runtime),
+                &theirs.into(),
+                2.0,
+                &format!("overview {overview} at {t} s"),
+            );
+        }
+        bar.settle();
+    }
+}
