@@ -597,11 +597,19 @@ pub fn progress(
     let Some((part, parts)) = part else {
         return format!("Step {step} of {total}");
     };
+    format!(
+        "{}, step {step} of {total}",
+        part_name(layout, (part, parts))
+    )
+}
+
+/// Which of the whole tour's parts `layout`'s is, for its offer and its steps.
+pub fn part_name(layout: Layout, (part, parts): (usize, usize)) -> String {
     let name = match layout {
         Layout::Windowed => "Desktop",
         layout => layout.label(),
     };
-    format!("Part {part} of {parts}: {name}, step {step} of {total}")
+    format!("Part {part} of {parts}: {name}")
 }
 
 pub fn words(layout: Layout) -> Words {
@@ -1351,6 +1359,13 @@ impl Guide {
         Some((PARTS.len() - rest.len(), PARTS.len()))
     }
 
+    /// The whole tour's part on offer, from 1, and how many there are;
+    /// `None` for a layout's own offer.
+    pub fn offered_part(&self) -> Option<(usize, usize)> {
+        let rest = self.offered_parts.get()?;
+        Some((PARTS.len() - rest.len(), PARTS.len()))
+    }
+
     /// The layout of the tour under way.
     pub fn tour_layout(&self) -> Option<Layout> {
         Some(self.running.borrow().as_ref()?.tour.layout)
@@ -1489,7 +1504,11 @@ impl Guide {
     }
 
     /// End the tour, and turn its layout off again if the tour turned it on.
+    /// From the offer of one of the whole tour's parts, that answers it.
     pub fn skip(&self) {
+        if let Some(layout) = self.offering.take() {
+            remember_answer(&self.settings, layout, Answer::Skip);
+        }
         self.completed.set(None);
         let running = self.running.take();
         let now = layout_mode::current(&self.settings);
@@ -1499,7 +1518,6 @@ impl Guide {
         if let Some(before) = before {
             self.restore(before);
         }
-        self.offering.set(None);
         self.offered_parts.set(None);
         self.end_practice();
     }
@@ -1553,13 +1571,18 @@ impl Guide {
         self.offering.get()
     }
 
-    /// The offer's Skip: remember it, and leave the layout on.
+    /// The offer's Skip, or Skip This Part: remember it, and leave the layout
+    /// on. In the whole tour, offer the part after, if there is one.
     pub fn decline(&self) {
         if let Some(layout) = self.offering.take() {
             remember_answer(&self.settings, layout, Answer::Skip);
         }
-        self.offered_parts.set(None);
-        self.end_practice();
+        if let Some([next, rest @ ..]) = self.offered_parts.take() {
+            self.offered_parts.set(Some(rest));
+            self.offering.set(Some(*next));
+        } else {
+            self.end_practice();
+        }
     }
 
     /// The session locked, which ends the tour as [`Self::skip`] does and
@@ -2811,6 +2834,28 @@ mod tests {
         whole.start(Layout::Mosaic);
         assert_eq!(whole.part(), None);
         whole.skip();
+    }
+
+    #[test]
+    fn skipping_a_parts_offer_goes_on_to_the_next() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = unoffered(&fixture, Layout::Windowed);
+        guide.start(Layout::Windowed);
+        guide.next_part();
+        assert_eq!(guide.offering(), Some(Layout::Scrolling));
+        guide.decline();
+        assert_eq!(guide.offering(), Some(Layout::Mosaic));
+        assert_eq!(offer_value(&guide), "skip");
+        guide.start(Layout::Mosaic);
+        assert_eq!(guide.part(), Some((3, 3)));
+        // End Tour, from the offer of part 2.
+        guide.start(Layout::Windowed);
+        guide.next_part();
+        guide.skip();
+        assert_eq!(guide.offering(), None);
+        assert_eq!(guide.step(), None);
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Windowed);
     }
 
     #[test]

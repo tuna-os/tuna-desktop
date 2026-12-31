@@ -25,8 +25,8 @@ keyboard shortcuts overlay (Super+?) does at any time. The card starts with
 the desktop (the overview, all apps, notifications and calendar, Quick
 Settings). It then offers the Scrolling tour, and after that the Mosaic tour;
 either starts only when its offer is taken, so the tour never chains all 21
-steps on its own. *Skip This Part* leaves the current part and offers the
-next, *End Tour* or finishing the last part goes back to the layout you
+steps on its own. *Skip This Part*, on a part or on its offer, leaves it and
+offers the next, *End Tour* or finishing the last part goes back to the layout you
 started in; switching to another layout partway ends the tour there. A layout
 whose part you reached does not offer its tour again.
 
