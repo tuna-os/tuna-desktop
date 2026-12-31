@@ -4745,7 +4745,7 @@ jobs:
           shellcheck scripts/tuna-session-restore-gtk-proof tests/session-restore-gtk/build-gtk.sh
           scripts/tuna-session-restore-gtk-proof --candidate "$RUNNER_TEMP/candidate" \
             --gtk-cache "$RUNNER_TEMP/tuna-gtk-4.23.2" --artifacts session-restore-gtk-artifacts
-          shellcheck scripts/tuna-session-restore-full-proof tests/session-restore-full/build.sh
+          shellcheck scripts/tuna-session-restore-full-proof tests/session-restore-full/*.sh
           scripts/tuna-session-restore-full-proof --compositor "$RUNNER_TEMP/candidate/usr/bin/tuna-compositor" \
             --extensions "$RUNNER_TEMP/candidate/usr/bin/tuna-extensions" \
             --cache "$RUNNER_TEMP/tuna-session-restore-full" --artifacts session-restore-gtk-artifacts/full

@@ -1,0 +1,39 @@
+{
+  "app-id": "org.gtk.SessionRestoreExample",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "51",
+  "sdk": "org.gnome.Sdk",
+  "command": "session-restore-demo",
+  "finish-args": [
+    "--socket=wayland",
+    "--device=dri"
+  ],
+  "modules": [
+    "../../packaging/flatpak/gtk-session-restore.json",
+    {
+      "name": "session-restore-demo",
+      "buildsystem": "simple",
+      "build-commands": [
+        "cc -O1 -Wall -o /app/bin/session-restore-demo examples/session-restore.c $(pkg-config --cflags --libs gtk4)",
+        "wayland-scanner client-header $(pkg-config --variable=pkgdatadir wayland-protocols)/staging/xdg-session-management/xdg-session-management-v1.xml xdg-session-management-v1-client-protocol.h",
+        "wayland-scanner private-code $(pkg-config --variable=pkgdatadir wayland-protocols)/staging/xdg-session-management/xdg-session-management-v1.xml protocol.c",
+        "wayland-scanner private-code $(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml shell.c",
+        "cc -O1 -Wall -I. -o /app/bin/session-probe session-probe.c protocol.c shell.c $(pkg-config --cflags --libs wayland-client)"
+      ],
+      "sources": [
+        {
+          "type": "patch",
+          "path": "../../patches/gtk-session-restore/0011-examples-Add-a-session-save-and-restore-demo.patch",
+          "options": [
+            "--include=examples/session-restore.c"
+          ],
+          "use-git": true
+        },
+        {
+          "type": "file",
+          "path": "session-probe.c"
+        }
+      ]
+    }
+  ]
+}
