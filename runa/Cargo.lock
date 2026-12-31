@@ -2210,6 +2210,7 @@ version = "0.1.0"
 dependencies = [
  "roxmltree",
  "rune",
+ "rune-dbus",
 ]
 
 [[package]]

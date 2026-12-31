@@ -164,6 +164,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/checked session-report settings runa/settings bin bin/runa-tuna
+      - name: Tuna Settings after a logout and a crash
+        if: '!cancelled()'
+        env: *programs
+        run: runa/checked session-report restore runa/restore bin bin/runa-tuna
       - name: A German locale
         if: '!cancelled()'
         run: sudo locale-gen de_DE.UTF-8
