@@ -15,3 +15,6 @@ RUN dnf -y --setopt=install_weak_deps=False install xdg-desktop-portal-gtk mesa-
       libseat libinput libwacom libxkbcommon-x11 libXcursor libXi libX11-xcb libglvnd-egl libglvnd-gles \
       pipewire-libs mesa-libgbm libgudev \
     && dnf clean all
+# The sandboxed run (run.py --flatpak).
+RUN dnf -y --setopt=install_weak_deps=False install flatpak xdg-dbus-proxy \
+    && dnf clean all
