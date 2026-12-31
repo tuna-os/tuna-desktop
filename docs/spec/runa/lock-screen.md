@@ -75,6 +75,8 @@ with random passwords. While locked:
 - after suspend, by the menu and by the lid, no picture shows anything of the app behind the lock
 - a finger unlocks through GDM and pam_fprintd, and another finger doesn't
 - Switch User goes to GDM and back into the same session
+- with memory and swap full and every processor busy, the password unlocks in at most 20 s of waiting,
+  which is not always so yet ([P-SY-17](../../parity/P-SY-17.md))
 - no password is in the journal or in any program's arguments
 
 `runa/vm/drive --smartcard`, on the `marlin-vm-smartcard-runa` leg, unlocks with a real sssd and an
