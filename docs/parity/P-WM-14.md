@@ -16,6 +16,22 @@
 - cargo:actual_gtk_rows_write_the_keys_the_shell_watches
 - proof:G-MOSAIC-MIGRATE
 - proof:G-MOSAIC-ARRANGE
+- proof:G-MOSAIC-EDGE-TILE
+- cargo:mosaic_lays_out_beside_an_edge_tiled_window
+- cargo:mosaic_uses_the_whole_work_area_when_both_halves_are_tiled
+- cargo:mosaic_keeps_the_overflow_beside_an_edge_tiled_window
+- cargo:mosaic_edge_tile_leaves_other_outputs_their_work_area
+- cargo:mosaic_float_places_a_window_beside_an_edge_tiled_one
+- cargo:mosaic_new_workspace_policy_fits_beside_an_edge_tiled_window
+- cargo:mosaic_keeps_a_transient_wider_than_the_free_half_on_screen
+- cargo:mosaic_drag_preview_beside_an_edge_tiled_window
+- cargo:mosaic_drag_preview_of_a_wide_transient_beside_an_edge_tiled_window
+- cargo:mosaic_keeps_a_wide_dialog_on_screen_beside_an_edge_tiled_window
+- cargo:mosaic_leaves_a_managed_dialog_in_place_when_its_parent_moves
+- cargo:mosaic_leaves_the_dialog_of_a_tiled_dialog_in_place
+- cargo:mosaic_carries_the_dialog_under_a_tiled_dialogs_restore_rectangle
+- cargo:mosaic_float_keeps_a_carried_wide_dialog_on_screen
+- cargo:mosaic_gives_back_the_half_of_a_tiled_dialog_hidden_with_its_parent
 - proof:G-MOSAIC-OVERFLOW
 - proof:G-MOSAIC-DRAG
 - proof:G-MOSAIC-RELAYOUT
@@ -150,6 +166,7 @@
 centred-shelf layout as a pure, deterministic function (`crates/compositor/src/mosaic_layout.rs`), applied by `crates/compositor/src/windows/mosaic.rs`;
 overflow follows the 2026-12-03 transient-windows mockup by default, including scaled bottom-edge stash slots and one foreground transient, the 2023 new-workspace rule by choice;
 maximized and fullscreen windows hold the arrangement until restored;
+beside a window tiled to one side the others are laid out in the other half;
 a tiled window dropped with the pointer on another's slot takes that slot, an order kept by app id across relaunches;
 dropped in free space it takes the place in the order nearest the pointer;
 the transient in front dropped on a tiled window's slot, or a tiled window dropped on a miniature, swaps the two, the tiled one becoming the transient in front (not under `new-workspace`);
