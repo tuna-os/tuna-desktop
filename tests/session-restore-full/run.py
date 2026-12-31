@@ -385,7 +385,6 @@ try:
     wait(lambda: subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0, "Xvfb")
     if args.flatpak:
         flatpak_install()
-    run(["gsettings", "set", "org.tuna.desktop.session", "app-restore", "true"])
     run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "scrolling"])
 
     # --- First login: a column of two and one of one, another on workspace 2.
