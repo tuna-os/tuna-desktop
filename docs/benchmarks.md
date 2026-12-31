@@ -338,6 +338,11 @@ unless `TUNA_FORCE_ANIMATIONS=1` is set, which the bench does not set (#1542).
 The 2026-12-30 run below is the first recorded here with it: Ohio's journal says
 `software rendering: animations are off`.
 
+Since 2026-12-31 such a session also blurs nothing
+([dock-and-blur.md](dock-and-blur.md)); the runs recorded above and before that
+date have Tuna's blur on. A later VM run's figures say nothing about what blur
+costs on a graphics card. `TUNA_FORCE_BLUR=1` keeps it.
+
 ### VM, 2026-12-05
 
 Run [47489491938](https://github.com/tuna-os/tuna-desktop/actions/runs/47489491938)

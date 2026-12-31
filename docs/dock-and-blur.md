@@ -260,6 +260,14 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `power-saver` | Honoured, as `org.tuna.shell.blur-my-shell power-saver`, on by default as in Blur my Shell: while the power profile is Power Saver (power-profiles-daemon's `ActiveProfile`) nothing is blurred: the shell's own surfaces, the windows of `applications` and the overview, and the lock screen keeps GNOME's own look. The blur comes back live with another profile, or with the key false |
 | `panel static-blur`, `dash-to-dock static-blur` | Honoured, on by default as in Blur my Shell: the bar, or the dock, shows the wallpaper blurred once and cached, so windows under or beside it do not show through and nothing is blurred again each frame. False blurs the live scene, as Mutter does; each key applies live. See [Static blur](#static-blur) for when the blur is live anyway. Every other part (pop-ups, app folders, `applications`) is always live |
 
+A hardware session that renders in software (no graphics card: llvmpipe,
+softpipe) blurs nothing either, as if Blur my Shell were off: every blur there
+is computed on the CPU, and was most of what opening the overview cost. The
+overview has GNOME's flat backdrop and the bar is opaque. The compositor logs
+`software rendering: blur is off` and tells its shell; `TUNA_FORCE_BLUR=1` in
+the compositor's environment keeps the blur. Nested sessions, and sessions on
+a GPU, blur as the settings say.
+
 The shell sends the windows to blur behind with `SetBlurWindows`
 (control protocol 0.71); the compositor gives each matching toplevel a
 blur region covering its window frame (`WindowManager::blurred_windows`,

@@ -1207,13 +1207,17 @@ impl ShellBlur {
     }
 
     /// The keys now, not `enabled` while the Power Saver profile stops
-    /// the blur: every blur, the compositor's too, needs `enabled`.
+    /// the blur, or in a hardware session that renders in software
+    /// (`INHIBIT_BLUR_ENV`): every blur, the compositor's too, needs
+    /// `enabled`.
     pub fn prefs(&self) -> Prefs {
         let mut prefs = Prefs::read(self.settings.as_ref()).with_blur_my_shell(&self.bms);
         prefs.enabled |=
             crate::dock::shell_extension_enabled(self.shell.as_ref(), &[EXTENSION_UUID]);
         prefs.enabled &=
             !power_saver_stops_blur(self.style_settings.as_ref(), self.now.get().power_saver);
+        prefs.enabled &=
+            std::env::var_os(tuna_shell_control::motion::INHIBIT_BLUR_ENV).is_none_or(|v| v != "1");
         prefs.transparent = self.transparent.get();
         prefs
     }

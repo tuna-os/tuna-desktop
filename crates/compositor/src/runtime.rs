@@ -2409,8 +2409,17 @@ impl Runtime {
                     motion::FORCE_ANIMATIONS_ENV
                 );
             }
+            let force_blur = std::env::var(motion::FORCE_BLUR_ENV).ok();
+            let no_blur = motion::inhibits_blur(software_hardware_session, force_blur.as_deref());
+            if no_blur {
+                eprintln!(
+                    "tuna-compositor: software rendering: blur is off ({}=1 forces it)",
+                    motion::FORCE_BLUR_ENV
+                );
+            }
             // Always set, so a value inherited from an outer session
             // never reaches this session's shell.
+            shell.set_env(motion::INHIBIT_BLUR_ENV, if no_blur { "1" } else { "0" });
             shell.set_env(
                 motion::INHIBIT_ANIMATIONS_ENV,
                 if inhibit { "1" } else { "0" },
