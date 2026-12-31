@@ -6,6 +6,8 @@
 
 **Owner:** Remains: a dynamic workspace's trailing empty slot still creates the next one on a key, as before. Owner: shell; tracked in [#1726](https://github.com/tuna-os/tuna-desktop/issues/1726)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-WS-EDGE-OFF

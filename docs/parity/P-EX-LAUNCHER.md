@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate opt-in addition for Compass (default `[]` leaves GNOME 51 behaviour unchanged). Slices T2 (`org.tunaos.compass.Shell.Windows`) and T3 (clipboard paste) stay separate. Owner: compositor and shell; tracked in [#1686](https://github.com/tuna-os/tuna-desktop/issues/1686)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-LAUNCHER-OFF

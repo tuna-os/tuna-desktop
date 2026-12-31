@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
+V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOTE-KEYSYM, V-REMOVABLE-MEDIA,
 V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
@@ -209,6 +209,15 @@ REMOTE_BINARIES = {
     "frontend": ("/usr/lib/xdg-desktop-portal", "/usr/libexec/xdg-desktop-portal"),
     "backend": ("/usr/lib/xdg-desktop-portal-gnome", "/usr/libexec/xdg-desktop-portal-gnome"),
     "provider": ("/usr/bin/tuna-compositor",)}
+
+
+# V-REMOTE-KEYSYM: its cases in order; the Notify calls its caller makes
+# (tuna-vm-app-integration REMOTE_KEYSYMS), and what the window must be given,
+# as [keyval, modifiers] with GDK's Shift bit: "a", then "!" with Shift held.
+KEYSYM_CASES = ("granted", "types", "closed-refuses")
+KEYSYM_CALLS = tuple(f"NotifyKeyboardKeysym {keysym:#x} {edge}" for keysym in (0x61, 0x21)
+                     for edge in ("press", "release"))
+SHIFT_L, KEYSYM_TYPED, REAL_TYPED = 0xffe1, [[0x61, 0], [0x21, 1]], [0x63, 0]
 
 
 # V-CLOUDDRIVE-MOUNT: sample files served by the guest GOA/WebDAV stand-in
@@ -871,6 +880,13 @@ def remote_identity_problems(rows):
     return problems
 
 
+def unrefused(answers, calls):
+    """The calls the portal did not itself refuse."""
+    return [call for call in calls
+            if not (error := answers.get(call)) or not error.startswith("org.freedesktop.")
+            or error in PORTAL_GONE]
+
+
 def route_problems(attempt, when):
     """Both revoked RemoteDesktop sessions' injection routes are dead: the
     portal itself refused each of one session's Notify* calls, and the other
@@ -878,9 +894,7 @@ def route_problems(attempt, when):
     A locked session hands the test window no input, so this, unlike the window,
     shows a route left live."""
     problems = []
-    live = [call for call in NOTIFY_CALLS
-            if not (error := attempt["notify"].get(call)) or not error.startswith("org.freedesktop.")
-            or error in PORTAL_GONE]
+    live = unrefused(attempt["notify"], NOTIFY_CALLS)
     if live:
         problems.append(f"the portal did not refuse {', '.join(live)} {when}: {attempt['notify']}")
     if attempt["eis"] != "dead":
@@ -3620,7 +3634,7 @@ class Lane:
                 return []
             time.sleep(0.5)
 
-    def remote_request(self, shared, detail, name, act, action="app-screencast-remote"):
+    def remote_request(self, shared, detail, name, act, action="app-screencast-remote", gate="remote-lock"):
         """One RemoteDesktop request; `act` answers its consent dialog."""
         client = shared["client"] = secrets.token_hex(8)
         shared["clients"].append(client)
@@ -3638,7 +3652,7 @@ class Lane:
         self.focus_dialog(SHARE_APP, "the GNOME consent dialog")
         wait_for(lambda: any(n["name"] == REMOTE_SWITCH for n in self.share_tree()), 20,
                  f"{name}: the dialog offers no {REMOTE_SWITCH!r}")
-        self.frame(f"remote-lock-{name}.png")
+        self.frame(f"{gate}-{name}.png")
         act()
         detail["answer"] = wait_for(lambda: (lambda value: value if value["response"] is not None else None)(state()),
                                     30, f"{name}: Start was never answered")
@@ -3759,6 +3773,79 @@ class Lane:
         if answer["response"] == 0 or answer["devices"]:
             return [f"Start answered {answer['response']} with devices {answer['devices']} after Escape"]
         return []
+
+    # ---- V-REMOTE-KEYSYM ------------------------------------------------
+    def run_remote_keysym(self):
+        """A consented RemoteDesktop keyboard types by keysym into a real
+        window, holding Shift only while a keysym needs it, and nothing once
+        its session is closed."""
+        return self.run_lock_cases("remote-keysym", KEYSYM_CASES, (
+            self.keysym_granted, self.keysym_types, self.keysym_closed_refuses))
+
+    def keysym_typed(self, shared):
+        """[keyval, modifiers] of every key the test window has been given."""
+        return self.app("app-scale-state", "wayland", shared["key"])["client"]["typed"]
+
+    def keysym_real_key(self, shared, detail, when):
+        """A key typed for real reaches the window with no modifier held."""
+        before = len(self.keysym_typed(shared))
+        self.qmp.keys(REAL_KEY[0])
+        try:
+            wait_for(lambda: len(self.keysym_typed(shared)) > before, 10, "")
+        except AppError:
+            return [f"a real key never reached the window {when}"]
+        received = detail["real_key"] = self.keysym_typed(shared)[before:]
+        if received != [REAL_TYPED]:
+            return [f"a real key {when} arrived as {received}, not {[REAL_TYPED]}: a key or modifier is held"]
+        return []
+
+    def keysym_granted(self, shared, detail):
+        rows = detail["identity"] = self.app("app-screencast-identity")
+        problems = remote_identity_problems(rows)
+        if problems:
+            return problems
+        shared["window"] = True
+        window = self.app("app-scale-start", "wayland", shared["key"])["window"]["id"]
+        shared["rect"] = detail["rect"] = self.pick_windows(window)["ordinary"]
+        answer = self.remote_request(shared, detail, "granted", self.remote_allow,
+                                     "app-screencast-keysym", "remote-keysym")
+        if answer["response"] != 0 or answer["devices"] != 1:
+            return [f"Start answered {answer['response']} with devices {answer['devices']}, not 0 with 1"]
+        wait_for(lambda: self.capture_state(shared)["stage"] == "injecting", 20, "the keysym caller never got ready")
+        return []
+
+    def keysym_types(self, shared, detail):
+        self.remote_focus_click(shared)
+        before = len(self.keysym_typed(shared))
+        answers = detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        refused = {call: error for call, error in answers["keysym"].items() if error}
+        if refused or set(answers["keysym"]) != set(KEYSYM_CALLS):
+            return [f"the portal refused or skipped calls of a granted session: {answers['keysym']}"]
+
+        def characters():
+            received = detail["received"] = self.keysym_typed(shared)[before:]
+            # Shift's own press is a key of its own, not a character.
+            return [key for key in received if key[0] != SHIFT_L]
+        try:
+            wait_for(lambda: len(characters()) >= len(KEYSYM_TYPED), 10, "")
+        except AppError:
+            pass  # compared below
+        typed = detail["typed"] = characters()
+        if typed != KEYSYM_TYPED:
+            return [f"the window received {detail['received']}, not the keys and modifiers {KEYSYM_TYPED}"]
+        return self.keysym_real_key(shared, detail, "after the keysyms")
+
+    def keysym_closed_refuses(self, shared, detail):
+        self.app("app-screencast-close-session", shared["client"])
+        before = self.remote_window(shared)
+        answers = detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        problems = []
+        live = unrefused(answers["keysym"], KEYSYM_CALLS)
+        if live:
+            problems.append(f"the portal did not refuse {', '.join(live)} after Close: {answers['keysym']}")
+        problems += self.remote_untouched(shared, before, "after Close")
+        # The window still takes keys, so the silence above means something.
+        return problems or self.keysym_real_key(shared, detail, "after Close")
 
     # ---- a portal service's own dialog ----------------------------------
     def only_window(self, app_id):
@@ -6212,7 +6299,7 @@ GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSP
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
          "V-CAPTURE-CAST-MONITOR", "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI", "V-CAPTURE-SCREENSHOT-POINTER",
-         "V-CAPTURE-SCREENCAST", "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK",
+         "V-CAPTURE-SCREENCAST", "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK", "V-REMOTE-KEYSYM",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
          "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, SETTINGS_APPS_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA",
@@ -6492,6 +6579,13 @@ def run(qmp, connect, out, record, display_bus):
                "while real input does; with both callers ended, a new request shows the dialog again and Escape "
                "grants nothing "
                "(app-integration/remote-lock.json)")
+        keysym = lane.run_remote_keysym()
+        record("V-REMOTE-KEYSYM", not keysym,
+               "; ".join(keysym)[:900] if keysym else
+               "a RemoteDesktop keyboard given with real keys in the GNOME consent dialog types \"a\" and \"!\" by "
+               "NotifyKeyboardKeysym into a test window, \"!\" with Shift held and no modifier left after it; once "
+               "the session is closed the portal refuses every call and the window receives nothing, while a real key "
+               "still reaches it (app-integration/remote-keysym.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,
                "; ".join(shortcuts)[:900] if shortcuts else

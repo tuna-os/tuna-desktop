@@ -38,6 +38,9 @@ pub const NOTIFY_EVERY_SECONDS: f64 = 2.0;
 /// The shell pings this often; a missing pong by the next ping counts
 /// as a hang (ADR 0012: 30 s heartbeat).
 pub const HEARTBEAT_SECONDS: u64 = 30;
+/// The same for an extension that nothing was sent to or came from since
+/// its last pong.
+pub const IDLE_HEARTBEAT_SECONDS: u64 = 300;
 /// From launch to a valid hello.
 pub const HELLO_TIMEOUT_SECONDS: u64 = 10;
 /// Outgoing events queued for a slow extension before it is

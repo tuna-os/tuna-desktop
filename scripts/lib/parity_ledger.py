@@ -11,6 +11,8 @@ different parts of a row merge without a conflict:
 
     **Owner:** the deviation and who owns it, or —
 
+    **Approved:** James, 2026-12-31 (optional; only on a deviation row)
+
     **Tests:**
 
     - proof:G-SCROLL-DND-EDGE
@@ -35,6 +37,10 @@ HEADER = ["ID", "GNOME 51 behavior", "Tuna Desktop status", "Tests",
           "Evidence / notes", "Deviation and owner"]
 KEYS = ["id", "behavior", "status", "tests", "evidence", "owner"]
 FIELDS = ["Behavior", "Status", "Owner", "Tests", "Evidence"]
+# Not in FIELDS: a row has it only once the owner has accepted its deviation.
+OPTIONAL = ["Approved"]
+# Who may accept a deviation for v1, and when they did.
+APPROVAL = re.compile(r"James, \d{4}-\d{2}-\d{2}")
 ID = re.compile(r"P(-[A-Z0-9]+)+")
 FIELD = re.compile(r"\*\*(\w+):\*\*(?: (.*))?")
 CONFLICT = re.compile(r"(<{7}|={7}|>{7}|\|{7})( |$)")
@@ -58,7 +64,7 @@ def parse_row(text, name):
                 errors.append(f"{name}:{number}: must start with a '# <ID>' heading, got '{line[:60]}'")
             elif f"{ident}.md" != name:
                 errors.append(f"{name}:{number}: heading is {ident}; the file must be named after its ID")
-        elif match and match[1] in FIELDS:
+        elif match and match[1] in FIELDS + OPTIONAL:
             field = match[1]
             if field in fields:
                 errors.append(f"{name}:{number}: repeats the {field} field")
@@ -76,7 +82,8 @@ def parse_row(text, name):
             errors.append(f"{name}:{number}: expected a field ({', '.join(FIELDS)}), got '{line[:60]}'")
     errors += [f"{name}: no {field} field" for field in FIELDS if field not in fields]
     return {"id": ident or "", "behavior": fields.get("Behavior", ""), "status": fields.get("Status", ""),
-            "tests": tests, "evidence": " ".join(evidence), "owner": fields.get("Owner", "")}, errors
+            "tests": tests, "evidence": " ".join(evidence), "owner": fields.get("Owner", ""),
+            "approved": fields.get("Approved")}, errors
 
 
 def parse_files(files):

@@ -20,6 +20,7 @@
 - proof:G-OVERVIEW-HOVER-FADE
 - proof:G-SWIPE-PROGRESS
 - proof:G-SWIPE-GNOME51
+- cargo:a_new_preview_scales_in_as_in_the_gnome_51_capture
 - cargo:opening_and_closing_match_the_gnome_51_capture
 - cargo:overview::tests::card_shadows_do_not_scale_with_the_card
 - cargo:overview::tests::app_grid_cards_are_square_over_the_gnome_51_shadow
@@ -352,7 +353,7 @@ The dash's item add and remove and its hover label are captured on GNOME 51.2 (`
 
 These durations are the ones `dash_motion::tests::gnome_51_dash_durations` and the text above claim.
 The capture does not record the 300 ms hover timeout.
-While the item is added, the started app's window preview also scales over 250 ms ease-out-cubic; it is not part of the dash.
+While the item is added, the started app's window preview also scales over 250 ms ease-out-cubic; it is not part of the dash. Tuna drew that arriving preview ease-out-quad and now draws it ease-out-cubic (the other previews, cards and thumbnails keep their curves), which `a_new_preview_scales_in_as_in_the_gnome_51_capture` holds. The capture recorded the transition's mode and duration, not the preview's rectangles, and pixels are not compared.
 `items_match_the_gnome_51_capture` holds Tuna's item tweens to the capture's duration, delay and mode, and at every sampled time, 0 to 200 ms both ways, to its scale (the capture's four decimals) and opacity (within one byte level).
 It also holds the width an item asks for to GNOME's within 1 px (whole-pixel rounding): to the item's own (its captured rectangle's width over its scale), and to how much the row grew from its first item to its last.
 `labels_match_the_gnome_51_capture` does the same for the label's opacity, 0 to 150 ms in and 0 to 100 ms out.

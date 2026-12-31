@@ -14,11 +14,17 @@
 //!
 //! The group is `ietf-ike-grp-modp-1536` (RFC 3526 group 5, generator 2),
 //! with a private key of up to 1535 bits (egg/egg-dh-libgcrypt.c
-//! `egg_dh_gen_pair`). The shared secret is `peer^private mod p` as 192
-//! big-endian bytes; HKDF-SHA256 with the default salt and no info turns it
-//! into the 16-byte AES key (egg/egg-hkdf-libgcrypt.c). The first exchange
+//! `egg_dh_gen_pair`). The shared secret is `peer^private mod p`, big-endian
+//! with no leading zeros; HKDF-SHA256 with the default salt and no info turns
+//! it into the 16-byte AES key (egg/egg-hkdf-libgcrypt.c). The first exchange
 //! string either end receives fixes the key; later `public` fields are
 //! ignored, as gcr does.
+//!
+//! One shared secret in 256 starts with a zero byte, and gcr's versions
+//! disagree on it. gcr 3 (gnome-keyring's), gcr 4 before 4.3 and gcr 4.3 or
+//! later on GnuTLS leave the zeros out, as here. gcr 4.3 or later on
+//! libgcrypt pads to 192 bytes, so with such a client that one prompt still
+//! fails. The exchange says nothing about the peer's version.
 //!
 //! This protects a secret from a process that only reads the bus. The
 //! public keys are not authenticated, so a process that can also rewrite
@@ -43,7 +49,7 @@ use num_bigint::BigUint;
 use rustix::io::Errno;
 use rustix::rand::{getrandom, GetRandomFlags};
 use sha2::Sha256;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 pub const PROTOCOL: &str = "sx-aes-1";
 const PRIME_BYTES: usize = 192;
@@ -297,12 +303,9 @@ impl Exchange {
             return Err(ExchangeError::BadPublicKey);
         }
         let shared = y.modpow(&BigUint::from_bytes_be(&self.private), &p);
-        let bytes = shared.to_bytes_be();
-        // gcr pads the secret with zero bytes up to the prime's length.
-        let mut ikm = Zeroizing::new(vec![0u8; PRIME_BYTES]);
-        ikm[PRIME_BYTES - bytes.len()..].copy_from_slice(&bytes);
-        let mut bytes = bytes;
-        bytes.zeroize();
+        // No leading zeros, as gnome-keyring's gcr (see the module's head).
+        // Padded, the client could not read 1 password in 256 (#3338).
+        let ikm = Zeroizing::new(shared.to_bytes_be());
         Ok(derive_key(&ikm))
     }
 }
@@ -410,6 +413,16 @@ mod tests {
         let gcr = &v["gcr_send"];
         let secret = a.receive(text(gcr, "exchange")).unwrap().unwrap();
         assert_eq!(secret.as_slice(), text(gcr, "secret").as_bytes());
+    }
+
+    /// #3338: a shared secret that starts with a zero byte.
+    #[test]
+    fn a_string_libgcr_wrote_decrypts_when_the_shared_secret_is_short() {
+        let v = vectors();
+        let short = &v["gcr_send_short"];
+        let mut ours = Exchange::from_private(&hex(text(short, "private")));
+        let secret = ours.receive(text(short, "exchange")).unwrap().unwrap();
+        assert_eq!(secret.as_slice(), text(short, "secret").as_bytes());
     }
 
     #[test]

@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, nothing on by default. Not yet: a real microphone in CI, live text while speaking, API keys for remote servers, a Settings page for the endpoint. Owner: input; tracked in [#1915](https://github.com/tuna-os/tuna-desktop/issues/1915)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-DICTATION-LISTED

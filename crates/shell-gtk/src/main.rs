@@ -4027,6 +4027,8 @@ fn build(app: &adw::Application) {
     window.set_keyboard_mode(KeyboardMode::OnDemand);
     // A stale AT-SPI child index must resolve to a mapped window (#1077).
     accessibility::keep_last_toplevel(&window);
+    // A hidden window must not be listed in the bar's place (#3898).
+    accessibility::park_hidden_toplevels();
 
     let pills = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     pills.set_valign(gtk::Align::Center);

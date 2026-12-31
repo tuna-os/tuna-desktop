@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate opt-in addition; false leaves GNOME 51's fixed grid unchanged and ignores the stored `layout` and `hidden`. Owner: shell; tracked in [#1645](https://github.com/tuna-os/tuna-desktop/issues/1645)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-QS-EDIT

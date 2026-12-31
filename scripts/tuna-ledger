@@ -14,9 +14,13 @@ the same command in runa/, a workspace of its own, for --runa-tests. Each
 
 Fails (exit 1) when:
   - a row whose status starts with "pass" cites no test;
+  - a row has an Approved field that is not "James, <date>", is not a
+    deviation, or cites no test;
   - a cited cargo test does not exist in LIST, or a cited runa test in Runa's;
   - a cited journey assertion is not recorded as passing;
   - a row file is malformed (scripts/lib/parity_ledger.py has the format).
+With --require-complete (v1 qualification) every row must also be "pass", or
+"deviation" with an Approved field.
 check and summary write a status summary to stdout and to
 $GITHUB_STEP_SUMMARY when set. table prints every row as one Markdown table,
 with links relative to docs/; it is not committed, or parallel pull requests
@@ -91,7 +95,7 @@ def main():
     ap.add_argument("--tests")
     ap.add_argument("--runa-tests")
     ap.add_argument("--require-complete", action="store_true",
-                    help="fail unless every row is exactly 'pass' (v1 qualification)")
+                    help="fail unless every row is 'pass' or an approved deviation (v1 qualification)")
     ap.add_argument("--assertions", action="append", default=[])
     a = ap.parse_args()
     if a.require_complete and a.cmd != "check":
@@ -104,9 +108,21 @@ def main():
         runa_tests = load_tests(a.runa_tests) if a.runa_tests else set()
         passed = load_assertions(a.assertions)
         for r in rows:
-            if a.require_complete and r["status"] != "pass":
-                errors.append(f"{r['id']}: v1 requires pass; got '{r['status']}'")
             cited = r["tests"]
+            # An Approved field is checked in every run, so a bad one fails
+            # the pull request that adds it and not the v1 check later.
+            approved = False
+            if r.get("approved") is not None:
+                if r["status"] != "deviation":
+                    errors.append(f"{r['id']}: only a deviation row can be approved; got '{r['status']}'")
+                elif not parity_ledger.APPROVAL.fullmatch(r["approved"]):
+                    errors.append(f"{r['id']}: Approved must read 'James, YYYY-MM-DD'; got '{r['approved']}'")
+                elif not cited:
+                    errors.append(f"{r['id']}: approved deviation cites no test")
+                else:
+                    approved = True
+            if a.require_complete and r["status"] != "pass" and not approved:
+                errors.append(f"{r['id']}: v1 requires pass or an approved deviation; got '{r['status']}'")
             if r["status"].startswith("pass") and not cited:
                 errors.append(f"{r['id']}: status is pass but cites no test")
             for ref in cited:

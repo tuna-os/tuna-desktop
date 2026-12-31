@@ -6,6 +6,8 @@
 
 **Owner:** Tuna's extension API and development command, not GNOME Shell's extension runtime. Owner: shell.
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-EXTENSIONS

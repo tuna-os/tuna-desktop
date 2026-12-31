@@ -6,11 +6,13 @@ known-answer vectors (crates/shell-agents/src/keyring_exchange_vectors.json).
     keyring-sx-aes-tests.py --write-vectors  regenerate the vectors file
 
 The vectors are deterministic (fixed private keys and IV) except
-"gcr_send", a string real libgcr wrote for the first message; it is kept
-as recorded, and the tests check it decrypts. When libgcr is installed
+"gcr_send", a string real libgcr wrote for the first message, and
+"gcr_send_short", one whose shared secret starts with a zero byte (#3338);
+they are kept as recorded, and the tests check they decrypt. When libgcr is installed
 (libgcr-4 or libgcr-base-3), the tests also run the reference against the
 real GcrSecretExchange in both directions; without it they skip.
 """
+import base64
 import ctypes
 import hashlib
 import json
@@ -58,14 +60,15 @@ def gcr_text(pointer):
     return ctypes.string_at(pointer).decode()
 
 
-def build_vectors(gcr_send):
+def build_vectors(gcr_send, gcr_send_short):
     a = sx.Exchange(int.from_bytes(PRIVATE_A, "big"))
     b = sx.Exchange(int.from_bytes(PRIVATE_B, "big"))
     a_begin, b_begin = a.begin(), b.begin()
     b.receive(a_begin)
     a.receive(b_begin)
     assert a.key == b.key
-    shared = pow(b.public, int.from_bytes(PRIVATE_A, "big"), sx.PRIME).to_bytes(sx.PRIME_BYTES, "big")
+    shared = pow(b.public, int.from_bytes(PRIVATE_A, "big"), sx.PRIME)
+    shared = shared.to_bytes((shared.bit_length() + 7) // 8, "big")
     return {
         "private_a": PRIVATE_A.hex(),
         "private_b": PRIVATE_B.hex(),
@@ -79,7 +82,20 @@ def build_vectors(gcr_send):
             for s in SECRETS
         ],
         "gcr_send": {"secret": GCR_SECRET, "exchange": gcr_send},
+        "gcr_send_short": gcr_send_short,
     }
+
+
+def short_exchange(gcr):
+    """Our end for gcr's, with a shared secret that starts with a zero byte."""
+    first = gcr_text(GCR.gcr_secret_exchange_begin(gcr))
+    peer = int.from_bytes(base64.b64decode(sx.parse(first)["public"]), "big")
+    private = int.from_bytes(PRIVATE_A, "big")
+    while pow(peer, private, sx.PRIME).bit_length() > 8 * (sx.PRIME_BYTES - 1):
+        private += 1
+    ours = sx.Exchange(private)
+    ours.receive(first)
+    return ours
 
 
 def record_gcr_send():
@@ -88,6 +104,17 @@ def record_gcr_send():
     gcr = GCR.gcr_secret_exchange_new(None)
     assert GCR.gcr_secret_exchange_receive(gcr, a.begin().encode())
     return gcr_text(GCR.gcr_secret_exchange_send(gcr, GCR_SECRET.encode(), -1))
+
+
+def record_gcr_send_short():
+    gcr = GCR.gcr_secret_exchange_new(None)
+    ours = short_exchange(gcr)
+    assert GCR.gcr_secret_exchange_receive(gcr, ours.begin().encode())
+    return {
+        "private": ours.private.to_bytes(32, "big").hex(),
+        "secret": GCR_SECRET,
+        "exchange": gcr_text(GCR.gcr_secret_exchange_send(gcr, GCR_SECRET.encode(), -1)),
+    }
 
 
 class Reference(unittest.TestCase):
@@ -136,7 +163,8 @@ class Reference(unittest.TestCase):
     def test_vectors_file_is_what_the_generator_writes(self):
         with open(VECTORS, encoding="utf-8") as fh:
             recorded = json.load(fh)
-        self.assertEqual(recorded, build_vectors(recorded["gcr_send"]["exchange"]))
+        self.assertEqual(recorded, build_vectors(recorded["gcr_send"]["exchange"],
+                                                 recorded["gcr_send_short"]))
 
     def test_recorded_gcr_string_decrypts(self):
         with open(VECTORS, encoding="utf-8") as fh:
@@ -144,6 +172,15 @@ class Reference(unittest.TestCase):
         a = sx.Exchange(int.from_bytes(PRIVATE_A, "big"))
         got = a.receive(recorded["gcr_send"]["exchange"])
         self.assertEqual(got, GCR_SECRET.encode())
+
+    def test_recorded_short_gcr_string_decrypts(self):
+        with open(VECTORS, encoding="utf-8") as fh:
+            short = json.load(fh)["gcr_send_short"]
+        ours = sx.Exchange(int(short["private"], 16))
+        self.assertEqual(ours.receive(short["exchange"]), short["secret"].encode())
+        peer = int.from_bytes(base64.b64decode(sx.parse(short["exchange"])["public"]), "big")
+        self.assertLessEqual(pow(peer, ours.private, sx.PRIME).bit_length(),
+                             8 * (sx.PRIME_BYTES - 1))
 
 
 @unittest.skipIf(GCR is None, "libgcr is not installed")
@@ -161,6 +198,15 @@ class AgainstLibgcr(unittest.TestCase):
         self.assertTrue(GCR.gcr_secret_exchange_receive(gcr, ours.begin().encode()))
         self.assertEqual(ours.receive(gcr_text(GCR.gcr_secret_exchange_send(gcr, b"from gcr", -1))),
                          b"from gcr")
+
+    def test_a_shared_secret_that_starts_with_a_zero_byte(self):
+        # gcr 4.3 and later on libgcrypt pads it, unlike gnome-keyring's
+        # gcr 3 and the others: see keyring_exchange.rs.
+        gcr = GCR.gcr_secret_exchange_new(None)
+        ours = short_exchange(gcr)
+        if not GCR.gcr_secret_exchange_receive(gcr, ours.send(b"p4ss").encode()):
+            self.skipTest("this libgcr pads the shared secret")
+        self.assertEqual(GCR.gcr_secret_exchange_get_secret(gcr, None), b"p4ss")
 
     def test_gcr_as_the_prompter_side(self):
         # The prompter begins; the client answers with its key and no secret;
@@ -198,7 +244,7 @@ if __name__ == "__main__":
         if GCR is None:
             sys.exit("libgcr is needed to record a string it wrote")
         with open(VECTORS, "w", encoding="utf-8") as fh:
-            json.dump(build_vectors(record_gcr_send()), fh, indent=1, ensure_ascii=False)
+            json.dump(build_vectors(record_gcr_send(), record_gcr_send_short()), fh, indent=1, ensure_ascii=False)
             fh.write("\n")
         print("wrote", os.path.normpath(VECTORS))
     else:

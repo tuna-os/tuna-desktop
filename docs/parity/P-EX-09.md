@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, off by default so GNOME 51's battery icons are unchanged. High contrast (`org.gnome.desktop.a11y.interface high-contrast`) draws in the foreground colour only, keeping the "!" and bolt. Not yet: the mockup's low-battery pop-ups (gsd-power's notifications today), a real battery. Owner: shell; tracked in [#1724](https://github.com/tuna-os/tuna-desktop/issues/1724)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-BATGAUGE-OFF

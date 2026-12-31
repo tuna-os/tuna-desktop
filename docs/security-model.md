@@ -352,6 +352,11 @@ the protocol. What it gets and what it cannot get:
   messages on the session bus could substitute its own key. gcr has the same
   limit: the exchange keeps a bus eavesdropper out, and the session bus
   itself stays the same-user trust boundary.
+- gcr's versions disagree on a shared secret that starts with a zero byte
+  (1 prompt in 256): most leave the zeros out before HKDF, gcr 4.3 and later on
+  libgcrypt pads to 192 bytes. The shell leaves them out, as gnome-keyring's
+  gcr 3 does (#3338); a client of the padding kind cannot read that one answer
+  and the user is asked again or the request fails. No secret is exposed.
 - The password exists in this process only: in the dialog's entry, then in
   zeroizing buffers until it is encrypted. `num-bigint` and GTK's text widget
   do not zeroize; copies of the private exponent's integer form and of the
