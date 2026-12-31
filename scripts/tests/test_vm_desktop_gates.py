@@ -2069,6 +2069,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
                                           "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
                                           "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
+                                          "V-CAPTURE-CAST-MONITOR",
                                           "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI",
                                           "V-CAPTURE-SCREENSHOT-POINTER",
                                           "V-CAPTURE-SCREENCAST",
