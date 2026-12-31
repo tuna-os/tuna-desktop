@@ -118,6 +118,14 @@ def _secrets(context, activate=False):
     return {"name": "org.freedesktop.secrets", "process": actual}
 
 
+def _exited(base):
+    try:
+        raw = (base / "stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    return raw[raw.rfind(")") + 2:].split()[0] in ("Z", "X")
+
+
 def _original_process(context, prior):
     _require(isinstance(prior, dict) and type(prior.get("pid")) is int and prior["pid"] > 1
              and type(prior.get("start_ticks")) is int and prior["start_ticks"] > 0
@@ -125,11 +133,18 @@ def _original_process(context, prior):
              and re.fullmatch(r"[0-9a-f]{64}", prior.get("exe_sha256", "")) is not None,
              "original controlled process authority is incomplete")
     base = Path("/proc", str(prior["pid"]))
-    try:
-        actual = _identity(prior["pid"])
-    except FileNotFoundError:
-        _require(not base.exists(), "controlled process exists but its executable identity is unreadable")
-        return None
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            actual = _identity(prior["pid"])
+            break
+        except (FileNotFoundError, ProcessLookupError):
+            # An exiting process loses its executable link before its /proc
+            # entry: a zombie until reaped, as after `systemctl stop`.
+            if _exited(base):
+                return None
+            _require(time.monotonic() < deadline, "controlled process exists but its executable identity is unreadable")
+            time.sleep(0.05)
     _require(all(actual[key] == prior[key] for key in ("pid", "uid", "start_ticks", "exe", "exe_sha256")),
              "controlled process PID or executable identity changed")
     return actual

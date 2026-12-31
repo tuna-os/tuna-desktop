@@ -226,6 +226,27 @@ class ArchPackageControls(unittest.TestCase):
                 context.command.assert_not_called()
 
 
+class ExitingProcessControls(unittest.TestCase):
+    def setUp(self):
+        self.context = SimpleNamespace(uid=os.getuid())
+        self.child = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(self.child.wait)
+        self.addCleanup(self.child.kill)
+        self.prior = guest._identity(self.child.pid)
+
+    def test_unreaped_zombie_counts_as_stopped(self):
+        self.child.kill()
+        os.waitid(os.P_PID, self.child.pid, os.WEXITED | os.WNOWAIT)
+        self.assertTrue(Path("/proc", str(self.child.pid)).exists())
+        self.assertIsNone(guest._original_process(self.context, self.prior))
+
+    def test_live_process_with_unreadable_executable_still_fails(self):
+        with mock.patch.object(guest, "_identity", side_effect=FileNotFoundError), mock.patch.object(
+                guest.time, "monotonic", side_effect=[0, 3]):
+            with self.assertRaisesRegex(RuntimeError, "identity is unreadable"):
+                guest._original_process(self.context, self.prior)
+
+
 class FiniteSoftwarePreparationControls(unittest.TestCase):
     current = "a" * 64
     previous = "b" * 64
