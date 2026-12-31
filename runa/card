@@ -14,6 +14,10 @@ there again. No call to the driver fails in that, and Runa's own device stays.
 It also tells how long the top bar stands still as the overview opens, and how much of that is waiting for
 the compositor. runa/gpu does so in a window, whose compositor waits for the X server in each frame.
 
+And what wakes Runa's session while nothing happens (#1542): how often each thread of the compositor, Runa and
+its extensions woke, and which of Runa's surfaces it drew again, and when. idle.txt has it. This says and fails
+nothing: the budget is bench-vs-gnome's.
+
 Mesa draws with the CPU, so this says nothing about the speed of drawing. Its Vulkan driver hands windows over in
 ordinary memory, so it says nothing either about frames that stay on a GPU: only runa/gpu on a real
 one does.
@@ -22,6 +26,7 @@ For a throwaway machine, such as a CI runner: with sudo it loads vkms, starts se
 input devices. Needs ffmpeg, seatd, python3-evdev and python3-pil.
 """
 import argparse
+import collections
 import contextlib
 import grp
 import importlib.machinery
@@ -42,6 +47,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # A missing bar or menu is more than this; other letters and edges are less.
 MOST_OFF = 2
 SEATD = Path("/run/seatd.sock")
+# Seconds for a session to quieten and for it to be watched: both before it would blank the screen, at 300.
+SETTLE, IDLE = 60, 180
 
 
 loader = importlib.machinery.SourceFileLoader("runa_gpu", str(ROOT / "runa/gpu"))
@@ -235,6 +242,58 @@ def pauses(name, compositor, shell, card, out):
     return gpu.presses(pressed, gpu.bar_frames(log)), gpu.round_trips(pressed, log)
 
 
+def switches():
+    """How often each thread of the session has gone to sleep by itself, and so been woken again."""
+    found = {}
+    for task in Path("/proc").glob("[0-9]*/task/[0-9]*"):
+        with contextlib.suppress(OSError):
+            process = (task.parents[1] / "comm").read_text().strip()
+            if process.startswith(("tuna-compositor", "runa-tuna", "tuna-ext-")):
+                count = (task / "status").read_text().split("\nvoluntary_ctxt_switches:")[1].split()[0]
+                found[process, (task / "comm").read_text().strip(), task.name] = int(count)
+    return found
+
+
+def redrawn(log, start, end):
+    """When, in seconds after `start`, each surface of the shell was handed a new picture until `end`."""
+    name, drawn, found = {}, set(), collections.defaultdict(list)
+    for line in log.splitlines():
+        if made := gpu.LAYER.search(line):
+            name[made[1]] = made[2]
+        elif said := gpu.FRAME.match(line):
+            time_, surface, what = said.groups()
+            at = float(time_.replace(",", "."))
+            if what == "attach":
+                drawn.add(surface)
+            elif surface in drawn:
+                drawn.discard(surface)
+                if start <= at < end:
+                    found[name.get(surface, f"surface {surface}")].append((at - start) / 1000)
+    return found
+
+
+def idle(compositor, shell, card, out):
+    """What a session of `shell` does while nothing happens."""
+    said = out / "idle-frames.log"
+    logging = out / "idle-logging"
+    logging.write_text(f'#!/bin/sh\nexport WAYLAND_DEBUG=client\nexec "{shell}" "$@" 2>"{said}"\n')
+    logging.chmod(0o755)
+    with session_on(card, "idle", compositor, logging, out) as (_, state, _, _):
+        time.sleep(SETTLE)
+        frames, before, start = state()["rendered_frames"], switches(), gpu.clock()
+        time.sleep(IDLE)
+        end, after, frames = gpu.clock(), switches(), state()["rendered_frames"] - frames
+    threads = collections.Counter()
+    for thread, count in after.items():
+        threads[thread[:2]] += count - before.get(thread, 0)
+    lines = [f"{IDLE} s idle: {sum(threads.values()) / IDLE:.2f} wakeups/s, {frames} frames on the screen"]
+    lines += [f"  {count:5}  {process} {thread}" for (process, thread), count in threads.most_common() if count]
+    for surface, times in sorted(redrawn(said.read_text(errors="replace"), start, end).items()):
+        lines.append(f"  {surface} drawn {len(times)} times, at " + " ".join(f"{t:.1f}" for t in times[:40]))
+    (out / "idle.txt").write_text("\n".join(lines) + "\n")
+    print(*lines, sep="\n")
+
+
 def unlike(a, b):
     """The share of pixels, in %, that clearly differ."""
     off = ImageChops.difference(a, b).convert("L").point(lambda v: 255 * (v > 32))
@@ -263,6 +322,7 @@ def main():
         for name, shell in (("gtk", args.gtk / "tuna-shell-gtk"), ("runa", args.runa)):
             moved, waited = pauses(name, compositor, shell.resolve(strict=True), card, out)
             print(f"{name}'s bar: {moved}\n  waits for the compositor per opening: {waited}")
+        idle(compositor, args.runa.resolve(strict=True), card, out)
         reset_shots = reset("reset", compositor, args.runa.resolve(strict=True), card, out, False)
         locked_shots = reset("reset-locked", compositor, args.runa.resolve(strict=True), card, out, True)
     finally:
