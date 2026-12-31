@@ -307,6 +307,8 @@ pub struct View {
     pub docks: Vec<One>,
     /// The first has the keyboard, outside of the overview.
     pub keys: bool,
+    /// How often it was left. It can have the keyboard without `keys`, from an overview that closed.
+    pub left: u64,
 }
 
 /// The dock of one monitor.
@@ -328,6 +330,7 @@ impl View {
             places: Same::new(Vec::new()),
             docks: vec![One { on, shown, strip }],
             keys: false,
+            left: 0,
         }
     }
 }
@@ -495,6 +498,7 @@ pub struct Dock {
     told: Option<(u64, u32)>,
     /// The first dock has the keyboard, which it got from this window.
     keys: Option<Option<u64>>,
+    left: u64,
 }
 
 /// Whether the dock of one monitor is there, and why.
@@ -689,6 +693,7 @@ impl Dock {
 
     pub fn leave(&mut self) {
         self.keys = None;
+        self.left += 1;
     }
 
     /// Lets the keyboard go once there is something else for it.
@@ -737,6 +742,7 @@ impl Dock {
             places: self.places.clone(),
             docks: self.docks.iter().map(one).collect(),
             keys: self.keys.is_some(),
+            left: self.left,
         })
     }
 }
@@ -1032,6 +1038,11 @@ mod tests {
         assert!(d.take_keys(None));
         d.keep_keys(None, true);
         assert_eq!(now(&d).map(|n| n.1), Some(false));
+        // Escape after that overview closed: it says so without having been given the keyboard.
+        let left = |d: &Dock| d.view().map(|v| v.left);
+        let before = left(&d);
+        d.leave();
+        assert_ne!(left(&d), before);
         assert!(!Dock::default().take_keys(None));
     }
 
