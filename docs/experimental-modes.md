@@ -46,7 +46,10 @@ turns Scrolling on if it is off. A small card at the screen's edge
 (`crates/shell-gtk/src/layout_tour_window.rs`) asks for one action at a
 time, with the keys and swipes set now, and goes on when the compositor
 reports the action done (`crates/compositor/src/layout_events.rs`, the
-named feature `layout_event`).
+named feature `layout_event`). The step that moves a window to another
+workspace counts only a practice window: the compositor names each window it
+saw move (the named feature `layout_window_moved`), and removing or inserting
+a workspace moves none.
 
 The keyboard shortcuts overlay (Super+?) starts it too, with *Take the
 Scrolling Tour* at its foot: click it, or press Shift+Tab from the search and

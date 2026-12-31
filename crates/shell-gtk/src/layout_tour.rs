@@ -93,6 +93,7 @@ pub fn may_offer(welcome_up: bool, session_class: Option<&str>) -> bool {
 /// `LayoutLeft` is what the last step asks for, and it ends the tour of that
 /// layout at any other.
 pub use tuna_shell_control::features::layout_event::LayoutEvent as Event;
+use tuna_shell_control::features::layout_window_moved::LayoutWindowMoved;
 pub use tuna_shell_control::features::mosaic_event::MosaicEvent;
 
 /// What the shell itself sees the user do in the desktop part. A menu counts
@@ -111,6 +112,15 @@ pub enum Reported {
     Desktop(DesktopEvent),
     Scrolling(Event),
     Mosaic(MosaicEvent),
+    /// The window the user moved to another workspace in scroll mode. It is
+    /// no step's event: [`Guide::handle`] judges whose window it was.
+    WindowMoved(u64),
+}
+
+impl From<LayoutWindowMoved> for Reported {
+    fn from(moved: LayoutWindowMoved) -> Self {
+        Self::WindowMoved(moved.window)
+    }
 }
 
 impl From<DesktopEvent> for Reported {
@@ -154,6 +164,7 @@ pub fn event(name: &str, body: &FeatureBody) -> Option<Reported> {
     match name {
         Event::NAME => decode::<Event>(body),
         MosaicEvent::NAME => decode::<MosaicEvent>(body),
+        LayoutWindowMoved::NAME => decode::<LayoutWindowMoved>(body),
         _ => None,
     }
 }
@@ -770,86 +781,6 @@ impl Desktop {
     }
 }
 
-/// Whether a practice window went to another workspace between two lists.
-/// The compositor's report names no window, and removed or inserted
-/// workspaces renumber those after them. Two practice windows parting or
-/// meeting is a move. So is one changing its number while no window of the
-/// user's does, unless the workspaces alone may explain it: it went down by
-/// no more than the workspaces below it that could have been removed, or up
-/// by no more than a workspace inserted before it could push it. An
-/// insertion shows as the active workspace going up with no practice window
-/// on it, or as the list growing with the active workspace left below where
-/// the window was. A column moved to a new workspace above the active one,
-/// or up from the first, also grows the list, though the view follows it and
-/// keeps its number; the user's window
-/// is then focused on the active workspace before and after, and the
-/// windows it left there are pushed up.
-fn practice_moved(was: &Desktop, is: &Desktop, practice: &[u64]) -> bool {
-    // Each window listed both times: its id, and its workspace then and now.
-    let (ours, others): (Vec<_>, Vec<_>) = is
-        .windows
-        .iter()
-        .filter(|window| !window.everywhere)
-        .filter_map(|window| {
-            let then = was.workspace_of(window.id)?;
-            Some((window.id, then, window.workspace))
-        })
-        .partition(|(id, ..)| practice.contains(id));
-    let split = ours
-        .iter()
-        .any(|a| ours.iter().any(|b| (a.1 == b.1) != (a.2 == b.2)));
-    let renumbered = |&(_, then, now): &(u64, u32, u32)| then != now;
-    // How far an insertion moved the active workspace, with none of ours.
-    let followed = if ours.iter().any(|window| window.2 == is.active) {
-        0
-    } else {
-        is.active.saturating_sub(was.active)
-    };
-    let grown = is.workspaces.len().saturating_sub(was.workspaces.len()) as u32;
-    // The user's focused window stayed on the active workspace's number, as
-    // when its column goes to a new workspace inserted there.
-    let focused = |list: &Desktop, id| list.windows.iter().any(|w| w.id == id && w.focused);
-    let inserted_here = was.active == is.active
-        && others.iter().any(|&(id, then, now)| {
-            (then, now) == (was.active, is.active) && focused(was, id) && focused(is, id)
-        });
-    let unexplained = |&(_, then, now): &(u64, u32, u32)| {
-        if now > then {
-            let below = is.active < then || (inserted_here && then == is.active);
-            now - then > followed.max(if below { grown } else { 0 })
-        } else {
-            then - now > removable_below(was, then, &ours, &others)
-        }
-    };
-    split || (ours.iter().any(unexplained) && !others.iter().any(renumbered))
-}
-
-/// How many workspaces below `below` in `was` may have been removed: those
-/// that were empty, or whose windows all closed or moved away. The windows
-/// are listed as in [`practice_moved`]. A window of the user's and a practice
-/// window that come to share a workspace look the same whichever of them
-/// moved: it was the practice one if that had the focus.
-fn removable_below(
-    was: &Desktop,
-    below: u32,
-    ours: &[(u64, u32, u32)],
-    others: &[(u64, u32, u32)],
-) -> u32 {
-    let practice_focused = was
-        .windows
-        .iter()
-        .any(|window| window.focused && ours.iter().any(|o| o.0 == window.id));
-    let joined = |then, now| !practice_focused && ours.iter().any(|o| o.2 == now && o.1 != then);
-    let mut removable = 0;
-    for workspace in 0..below {
-        let stayed = others.iter().any(|&(_, then, now)| {
-            then == workspace && now == workspace - removable && !joined(then, now)
-        });
-        removable += u32::from(!stayed);
-    }
-    removable
-}
-
 /// Where the user has to go before the move step can be done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Away {
@@ -1046,7 +977,6 @@ impl Guide {
     pub fn observe(&self, desktop: Desktop) {
         let (overview, apps) = (desktop.overview, desktop.apps);
         let was = self.desktop.replace(desktop);
-        self.take_practice_move(&was);
         self.advance_practice();
         self.go_back();
         self.take_held_opening();
@@ -1080,19 +1010,6 @@ impl Guide {
             .borrow()
             .as_ref()
             .is_some_and(|running| running.tour.waits_for(Event::WindowMovedToWorkspace.into()))
-    }
-
-    /// With practice windows listed, the list tells the move step is done:
-    /// the report alone may be of the user's own window.
-    fn take_practice_move(&self, was: &Desktop) {
-        if !self.asks_a_move()
-            || !practice_moved(was, &self.desktop.borrow(), &self.listed_practice())
-        {
-            return;
-        }
-        if let Some(running) = self.running.borrow_mut().as_mut() {
-            running.tour.handle(Event::WindowMovedToWorkspace);
-        }
     }
 
     /// Set while the move step waits and the user would move a window of
@@ -1503,10 +1420,19 @@ impl Guide {
         if preparing && !event.left(layout) {
             return false;
         }
-        // The list tells, not this report: see [`Self::take_practice_move`].
-        if event == Event::WindowMovedToWorkspace.into() && !self.listed_practice().is_empty() {
-            return false;
-        }
+        // With practice windows listed, only the report that names one of
+        // them counts: the anonymous one may be of the user's own window.
+        let practice = self.listed_practice();
+        let event = match event {
+            Reported::WindowMoved(window) if practice.contains(&window) => {
+                Event::WindowMovedToWorkspace.into()
+            }
+            Reported::WindowMoved(_) => return false,
+            _ if event == Event::WindowMovedToWorkspace.into() && !practice.is_empty() => {
+                return false;
+            }
+            _ => event,
+        };
         let opening = matches!(
             event,
             Reported::Scrolling(Event::WindowOpened) | Reported::Mosaic(MosaicEvent::WindowOpened)
@@ -2456,9 +2382,17 @@ mod tests {
             window.workspace = 0;
         }
         assert!(!guide.handle(Event::WindowMovedToWorkspace));
+        assert!(!guide.handle(window_moved(2)));
         guide.observe(brought);
         assert!(!guide.handle(Event::WindowMovedToWorkspace));
+        assert!(!guide.handle(window_moved(9)));
         assert_eq!(guide.step(), Some((10, 12)));
+    }
+
+    /// The compositor's report of the move of window `id`, as it sends it.
+    fn window_moved(id: u64) -> Reported {
+        let body = features::encode(&LayoutWindowMoved { window: id }).unwrap();
+        event(LayoutWindowMoved::NAME, &body).unwrap()
     }
 
     #[test]
@@ -2467,13 +2401,13 @@ mod tests {
         let fixture = wm_fixture();
         for event_first in [true, false] {
             let guide = at_the_move_step(&fixture);
-            if event_first {
-                guide.handle(Event::WindowMovedToWorkspace);
+            if !event_first {
                 guide.observe(moved_desktop());
-            } else {
-                guide.observe(moved_desktop());
-                guide.handle(Event::WindowMovedToWorkspace);
+                assert_eq!(guide.step(), Some((10, 12)), "not by the list");
             }
+            assert!(!guide.handle(Event::WindowMovedToWorkspace));
+            assert!(guide.handle(window_moved(4)), "{event_first}");
+            guide.observe(moved_desktop());
             assert_eq!(guide.step(), Some((11, 12)), "{event_first}");
         }
     }
@@ -2483,190 +2417,20 @@ mod tests {
         let _guard = crate::test_dispatch_guard();
         let fixture = wm_fixture();
         let guide = at_the_move_step(&fixture);
-        let lone = |mut desktop: Desktop| {
-            desktop.windows.retain(|w| w.id != 3 && w.id != 9);
-            desktop
-        };
-        guide.observe(lone(opened_desktop()));
-        assert_eq!(guide.step(), Some((10, 12)));
-        guide.observe(lone(moved_desktop()));
+        let mut lone = opened_desktop();
+        lone.windows.retain(|w| w.id != 3 && w.id != 9);
+        guide.observe(lone);
+        assert!(guide.handle(window_moved(4)));
         assert_eq!(guide.step(), Some((11, 12)));
     }
 
-    /// `count` workspaces with `windows` as `(id, workspace)`; 3 and 4 are
-    /// the practice windows, any other the user's.
-    fn listed(active: u32, count: u32, windows: &[(u64, u32)]) -> Desktop {
-        Desktop {
-            active,
-            workspaces: (0..count).collect(),
-            windows: windows
-                .iter()
-                .map(|&(id, workspace)| window(id, workspace, false))
-                .collect(),
-            ..Desktop::default()
-        }
-    }
-
-    /// `desktop` with window `id` focused.
-    fn focusing(id: u64, mut desktop: Desktop) -> Desktop {
-        for window in &mut desktop.windows {
-            window.focused = window.id == id;
-        }
-        desktop
-    }
-
-    /// A guide at the move step whose last list is `desktop`, which is not
-    /// judged as a change from the lists before it.
-    fn at_the_move_step_on(fixture: &SettingsFixture, desktop: Desktop) -> Guide {
-        let guide = at_the_move_step(fixture);
-        guide.desktop.replace(desktop);
-        guide
-    }
-
     #[test]
-    fn a_removed_workspace_does_not_complete_the_move_step() {
+    fn a_moved_window_completes_no_other_step() {
         let _guard = crate::test_dispatch_guard();
         let fixture = wm_fixture();
-        let cases = [
-            // The user's window moved down a workspace, then its emptied one
-            // removed: only the practice windows change number.
-            vec![
-                listed(1, 4, &[(1, 0), (2, 1), (3, 2), (4, 2)]),
-                listed(0, 4, &[(1, 0), (2, 0), (3, 2), (4, 2)]),
-                listed(0, 3, &[(1, 0), (2, 0), (3, 1), (4, 1)]),
-            ],
-            // The user's only window closed, and its workspace removed.
-            vec![
-                listed(1, 3, &[(1, 0), (3, 1), (4, 1)]),
-                listed(0, 2, &[(3, 0), (4, 0)]),
-            ],
-            // The user's only window moved to the practice workspace, and
-            // the old one removed in the same list.
-            vec![
-                listed(1, 3, &[(1, 0), (3, 1), (4, 1)]),
-                listed(0, 2, &[(1, 0), (3, 0), (4, 0)]),
-            ],
-            // The same by shortcut, which keeps their window focused.
-            vec![
-                focusing(1, listed(0, 3, &[(1, 0), (3, 1), (4, 1)])),
-                focusing(1, listed(0, 2, &[(1, 0), (3, 0), (4, 0)])),
-            ],
-            // The same past another of the user's workspaces.
-            vec![
-                focusing(2, listed(1, 4, &[(1, 0), (2, 1), (3, 2), (4, 2)])),
-                focusing(2, listed(1, 3, &[(1, 0), (2, 1), (3, 1), (4, 1)])),
-            ],
-            // The user's window moved to a workspace inserted before the
-            // practice one.
-            vec![
-                listed(1, 4, &[(1, 0), (2, 2), (3, 1), (4, 1)]),
-                listed(2, 4, &[(1, 0), (2, 1), (3, 2), (4, 2)]),
-            ],
-            // The user's lone window moved to a workspace inserted before
-            // its own, which they are on: it keeps its number.
-            vec![
-                listed(0, 3, &[(1, 0), (3, 1), (4, 1)]),
-                listed(1, 4, &[(1, 0), (3, 2), (4, 2)]),
-            ],
-            // The same by shortcut or window menu: the view follows the
-            // window to the new first workspace, so it stays on number 0.
-            // The workspace it left is then removed.
-            vec![
-                listed(0, 3, &[(1, 0), (3, 1), (4, 1)]),
-                listed(0, 4, &[(1, 0), (3, 2), (4, 2)]),
-                listed(0, 3, &[(1, 0), (3, 1), (4, 1)]),
-            ],
-            // The same from the practice workspace, when that is the first.
-            vec![
-                focusing(1, listed(0, 1, &[(1, 0), (3, 0), (4, 0)])),
-                focusing(1, listed(0, 2, &[(1, 0), (3, 1), (4, 1)])),
-            ],
-            // The user's column moved to a new workspace above the practice
-            // one (Super+Y), which is not the first: it keeps the number.
-            vec![
-                focusing(2, listed(1, 3, &[(1, 0), (2, 1), (3, 1), (4, 1)])),
-                focusing(2, listed(1, 4, &[(1, 0), (2, 1), (3, 2), (4, 2)])),
-            ],
-            // The same with one practice window left.
-            vec![
-                focusing(2, listed(1, 3, &[(1, 0), (2, 1), (4, 1)])),
-                focusing(2, listed(1, 4, &[(1, 0), (2, 1), (4, 2)])),
-            ],
-            // To a new workspace below the user's own (Super+U), which
-            // pushes the practice one along.
-            vec![
-                focusing(2, listed(0, 3, &[(1, 0), (2, 0), (3, 1), (4, 1)])),
-                focusing(2, listed(1, 4, &[(1, 0), (2, 1), (3, 2), (4, 2)])),
-            ],
-        ];
-        for (case, lists) in cases.into_iter().enumerate() {
-            let mut lists = lists.into_iter();
-            let guide = at_the_move_step_on(&fixture, lists.next().unwrap());
-            for list in lists {
-                guide.handle(Event::WindowMovedToWorkspace);
-                guide.observe(list);
-                assert_eq!(guide.step(), Some((10, 12)), "case {case}");
-            }
-        }
-    }
-
-    /// The compositor drops the empty last workspace in the same list, so
-    /// the list shrinks, but nothing below the practice window went.
-    #[test]
-    fn a_lone_practice_window_moved_to_the_left_completes_the_move_step() {
-        let _guard = crate::test_dispatch_guard();
-        let fixture = wm_fixture();
-        let alone = focusing(4, listed(1, 3, &[(1, 0), (4, 1)]));
-        let cases = [
-            // By shortcut, which the view follows.
-            [alone.clone(), focusing(4, listed(0, 2, &[(1, 0), (4, 0)]))],
-            // By window menu or overview drag, which leave the view behind.
-            [alone, listed(1, 2, &[(1, 0), (4, 0)])],
-            // From above two workspaces of the user's.
-            [
-                focusing(4, listed(2, 4, &[(1, 0), (2, 1), (4, 2)])),
-                focusing(4, listed(1, 3, &[(1, 0), (2, 1), (4, 1)])),
-            ],
-            // A column holding both practice windows.
-            [
-                focusing(4, listed(1, 3, &[(1, 0), (3, 1), (4, 1)])),
-                focusing(4, listed(0, 2, &[(1, 0), (3, 0), (4, 0)])),
-            ],
-        ];
-        for (case, [before, after]) in cases.into_iter().enumerate() {
-            let guide = at_the_move_step_on(&fixture, before);
-            guide.observe(after);
-            assert_eq!(guide.step(), Some((11, 12)), "case {case}");
-        }
-    }
-
-    /// By window menu, which leaves the view behind and focuses a window
-    /// that stayed: the list grows by the new last workspace.
-    #[test]
-    fn a_lone_practice_window_moved_to_the_right_completes_the_move_step() {
-        let _guard = crate::test_dispatch_guard();
-        let fixture = wm_fixture();
-        let cases = [
-            [
-                listed(1, 3, &[(1, 0), (4, 1)]),
-                listed(1, 4, &[(1, 0), (4, 2)]),
-            ],
-            // From the first workspace, beside a window of the user's.
-            [
-                focusing(4, listed(0, 1, &[(1, 0), (4, 0)])),
-                focusing(1, listed(0, 2, &[(1, 0), (4, 1)])),
-            ],
-            // The same from a later workspace.
-            [
-                focusing(4, listed(1, 3, &[(1, 1), (4, 1)])),
-                focusing(1, listed(1, 4, &[(1, 1), (4, 2)])),
-            ],
-        ];
-        for (case, [before, after]) in cases.into_iter().enumerate() {
-            let guide = at_the_move_step_on(&fixture, before);
-            guide.observe(after);
-            assert_eq!(guide.step(), Some((11, 12)), "case {case}");
-        }
+        let (guide, _) = practising(&fixture, Layout::Windowed);
+        assert!(!guide.handle(window_moved(4)));
+        assert_eq!(guide.step(), Some((1, 12)));
     }
 
     #[test]
@@ -2731,6 +2495,7 @@ mod tests {
         guide.observe(opened_desktop());
         for step in &SCROLLING {
             if step.done == Event::WindowMovedToWorkspace.into() {
+                assert!(guide.handle(window_moved(4)));
                 guide.observe(moved_desktop());
             } else {
                 assert!(report(&guide, step.done), "{:?}", step.done);
