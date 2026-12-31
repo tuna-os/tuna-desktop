@@ -296,7 +296,7 @@ class Repeatability(unittest.TestCase):
                                    ('stock', 'Check budgets against the paired GNOME 51 run')):
             step = source.split(f'      - name: Measure three alternating {profile} pairs\n', 1)[1].split(following, 1)[0]
             self.assertIn("          PERF_HW_CURSOR: ${{ inputs.hw_cursor && 'true' || 'false' }}\n", step)
-        self.assertIn("name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}${{ env.RUNA == 'true' && '-runa' || '' }}\n", source)
+        self.assertIn("name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}${{ env.RUNA != 'true' && '-gtk' || '' }}\n", source)
         validation = source.split('Validate compact disk export request', 1)[1].split('python3-yaml', 1)[0]
         self.assertIn('HW_CURSOR: ${{ inputs.hw_cursor }}', validation)
         for export in ('"$EXPORT_ONLY" == true', '"$EXPORT_DISK" == stock', '"$EXPORT_DISK" == diagnostic'):
@@ -337,14 +337,13 @@ class Repeatability(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertFalse(any(row['command'] in ('sudo', 'tuna-vm-perf') for row in rows))
 
-    def test_a_runa_run_never_enforces_the_gtk_shells_budgets(self):
+    def test_the_budgets_are_enforced_on_runa_alone(self):
         source = (ROOT / '.github/workflows/performance-baseline.yml').read_text()
         declared = source.split('      runa:\n', 1)[1].split('permissions:', 1)[0]
-        self.assertIn('        type: boolean\n        default: false\n', declared)
+        self.assertIn('        type: boolean\n        default: true\n', declared)
         self.assertEqual(source.count("          PERF_RUNA: ${{ env.RUNA }}\n"), 2)
-        self.assertIn("      RUNA: ${{ (inputs.runa || github.event.schedule == '53 4 * * *') && 'true' || 'false' }}\n", source)
-        self.assertIn("    - cron: '53 4 * * *'\n", source)
-        self.assertIn("ENFORCE: ${{ env.RUNA != 'true' && ", source)
+        self.assertIn("      RUNA: ${{ (github.event_name != 'workflow_dispatch' || inputs.runa) && 'true' || 'false' }}\n", source)
+        self.assertIn("ENFORCE: ${{ env.RUNA == 'true' && ", source)
         self.assertIn('runa cannot be combined with a disk export', source)
         session = (ROOT / 'packaging/marlin/perf/tuna-perf-session').read_text()
         self.assertIn('\nexport TUNA_SHELL_BIN=/usr/bin/tuna-shell-gtk\n', session)

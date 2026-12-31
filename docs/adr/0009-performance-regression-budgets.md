@@ -27,7 +27,7 @@ Every budget starts enforced, including the per-role "desktop" (compositor plus 
 
 A nightly scheduled run measures the latest trusted main package and fails on any enforced budget. Pull requests do not run it, except the existing trigger on measurement-code changes, which only reports. The run can be dispatched on any branch.
 
-Since Runa became the default shell (ADR 0027), a second nightly run measures the same sessions with Runa, and `runa.yml` counts its idle wakeups on a DRM session nightly. Runa is only reported: the budgets above were measured with the GTK shell, and Runa's are set from its own measured runs.
+Since Runa became the default shell (ADR 0027), the nightly run measures Runa against budgets from its own runs ([0038](0038-runa-performance-budgets.md)), and `runa.yml` counts its idle wakeups on a DRM session nightly.
 
 ## Alternatives
 

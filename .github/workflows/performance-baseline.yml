@@ -3,16 +3,12 @@ on:
   # Pull requests: ci.yml calls this workflow behind ci-gate when the
   # change touches the paths scripts/ci-select-workflows lists for it.
   workflow_call:
-  # Nightly regression gate (#315): the latest trusted main package against
-  # GNOME 51 in the same job, failing when a budget in docs/perf/budgets.json
-  # regresses. Kept off the per-PR critical path; dispatch it on a PR branch
+  # Nightly regression gate (#315): the latest trusted main package, with Runa,
+  # against GNOME 51 in the same job, failing when a budget in
+  # docs/perf/budgets.json regresses (ADR 0038). Kept off the per-PR critical path; dispatch it on a PR branch
   # with `gh workflow run performance-baseline.yml --ref <branch>`.
-  # The second schedule is the same measurement of Runa, the default shell. It
-  # only reports until Runa has budgets (ADR 0009). It is a run of its own so
-  # that it cannot turn the budgeted one red.
   schedule:
     - cron: '23 3 * * *'
-    - cron: '53 4 * * *'
   workflow_dispatch:
     inputs:
       package_run:
@@ -60,17 +56,17 @@ on:
         type: boolean
         default: false
       runa:
-        description: Measure the Tuna sessions with the default shell, Runa, instead of the GTK shell the budgets are of (ADR 0009); reports only, uploads marlin-performance-runa, never the site's benchmark, and cannot be combined with a disk export
+        description: Measure the Tuna sessions with the default shell, Runa, which the budgets are of (ADR 0038). Off measures the GTK shell, reports only and uploads marlin-performance-gtk, never the site's benchmark; a disk export needs it off
         required: false
         type: boolean
-        default: false
+        default: true
 permissions:
   contents: read
   actions: read
 
 concurrency:
   # A literal prefix: called from ci.yml, github.workflow is the caller's.
-  group: performance-baseline-${{ github.event.pull_request.number || github.ref }}${{ github.event.schedule == '53 4 * * *' && '-runa' || '' }}
+  group: performance-baseline-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -79,7 +75,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     env:
-      RUNA: ${{ (inputs.runa || github.event.schedule == '53 4 * * *') && 'true' || 'false' }}
+      RUNA: ${{ (github.event_name != 'workflow_dispatch' || inputs.runa) && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -340,11 +336,10 @@ jobs:
       - name: Check budgets against the paired GNOME 51 run
         # Scheduled and dispatched runs enforce; a pull request changing the
         # measurement code only reports, since it measures main's package. So
-        # does a run with Runa, scheduled or dispatched: the budgets were
-        # measured with the GTK shell.
+        # does a run of the GTK shell: the budgets were measured with Runa.
         if: ${{ !cancelled() && !inputs.export_only && steps.shared_payload.outcome == 'success' }}
         env:
-          ENFORCE: ${{ env.RUNA != 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.enforce)) }}
+          ENFORCE: ${{ env.RUNA == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.enforce)) }}
         run: |
           set -euo pipefail
           mode=()
@@ -354,7 +349,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          # A run with either flag is not the default benchmark scripts/tuna-site publishes.
-          name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}${{ env.RUNA == 'true' && '-runa' || '' }}
+          # A hardware cursor or GTK shell run is not the default benchmark scripts/tuna-site publishes.
+          name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}${{ env.RUNA != 'true' && '-gtk' || '' }}
           path: perf-artifacts
           retention-days: 14
