@@ -200,7 +200,7 @@ killed: it is given the compositor's pid in
 `TUNA_EXTENSION_BROKER_OWNER_PID`, asks the kernel to be killed with it, and
 exits at once if it is already gone.
 
-A shell given the socket (`crates/shell-gtk/src/extensions/remote.rs`)
+A shell given the socket (`crates/shell-common/src/extensions/remote.rs`)
 launches no installed extension itself. It reads and writes the link on threads,
 waits up to 3 s for the socket before it counts a loss, and draws the
 broker's contributions with the same code as its own: panel indicators and
@@ -273,7 +273,7 @@ enforces the 0700 directory rule; the compositor chooses the path.
 
 Development extensions run in the shell beside the broker
 (`a_development_extension_is_not_the_brokers` in
-`crates/shell-gtk/src/extensions/registry.rs` and the broker-mode scenarios
+`crates/shell-common/src/extensions/registry.rs` and the broker-mode scenarios
 of the headless host test in `mod.rs`).
 
 What remains is turning the switch on by default, a separate decision.

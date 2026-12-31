@@ -1696,6 +1696,39 @@ fn the_window_menu_leaves_out_what_a_window_cannot_do() {
     assert_eq!(menu.press(Key::Escape), [Cmd::CloseWindowMenu(None)]);
 }
 
+/// The surface takes the pointer only where the view asks for it: without that, hover and clicks
+/// go to the window under the menu (#3957).
+#[test]
+fn the_window_menu_takes_the_pointer_over_the_whole_screen() {
+    let row = WindowRow {
+        label: "Close",
+        enabled: true,
+        checked: false,
+        icon: None,
+        cmd: Cmd::CloseWindow(1),
+    };
+    let s = Session {
+        window_menu: Some(WindowMenu {
+            at: (100.0, 100.0),
+            monitor: None,
+            rows: vec![Some(row)],
+        }),
+        ..session()
+    };
+    let mut menu = over_the_screen(dialogs::window_menu, s);
+    assert_eq!(menu.runtime.hit_regions(), [[0.0, 0.0, 1280.0, 800.0]]);
+    let [x, y, w, h] = menu.drawn("row-0").expect("the row is drawn");
+    let mut click = |x, y| {
+        menu.runtime.pointer_move(x, y);
+        menu.runtime.pointer_down(x, y);
+        menu.runtime.pointer_up(x, y);
+        menu.settle();
+        menu.commands()
+    };
+    assert_eq!(click(x + w / 2.0, y + h / 2.0), [Cmd::CloseWindow(1)]);
+    assert_eq!(click(900.0, 600.0), [Cmd::CloseWindowMenu(None)]);
+}
+
 pub(crate) fn locked(lock: LockView) -> Session {
     Session {
         locked: true,

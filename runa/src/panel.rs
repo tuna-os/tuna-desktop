@@ -971,7 +971,11 @@ impl MenuState {
 
     /// The menu, which moves in once its surface is there.
     pub fn unfolding(&self, menu: El) -> El {
-        let surface = direction::read(col().w_full().h_full());
+        let mut surface = direction::read(col().w_full().h_full());
+        // With animations off the card doesn't move, but Rune would fade in what it holds.
+        if shell::look().still {
+            surface = surface.instant_entrances();
+        }
         match self.shown {
             true => surface.child(shell::unfolding(menu).enter_in_instant()),
             false => surface,

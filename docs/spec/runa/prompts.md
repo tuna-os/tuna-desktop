@@ -25,7 +25,7 @@ its own dialog for them, so a fix to a service is made once:
 | `mount_rules.rs`, `mount_handler.rs` | The password of an encrypted drive that was plugged in, and what GVfs asks for other programs: passwords, questions, which apps use a volume | GVfs and UDisks, who also store it if the user wants that | Yes |
 | `crates/shell-agents/src/location.rs` | The location | The user; the portal's permission store remembers | Yes |
 | `crates/shell-agents/src/shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
-| `crates/shell-gtk/src/share_prompter/service.rs`, `crates/shell-host/src/share_prompt.rs` | Sharing a file of a cloud drive | The user; the cloud drive service shares | Yes |
+| `crates/shell-common/src/share_prompter/service.rs`, `crates/shell-host/src/share_prompt.rs` | Sharing a file of a cloud drive | The user; the cloud drive service shares | Yes |
 | `runa/src/access.rs` | An app's access to the Matrix identity | The user; the Accounts portal remembers | Runa only; elsewhere the GTK portal backend asks |
 
 Runa's part:

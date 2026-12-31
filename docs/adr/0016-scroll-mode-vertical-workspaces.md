@@ -204,7 +204,7 @@ does not give each output its own workspaces, as niri does. GNOME's
   accelerators the shell grabs, and the compositor's built-in handler
   stands aside. The scroll-mode chord must win over that grab, and the
   shell's window move must not run as well.
-- The shortcuts overlay (`crates/shell-gtk/src/shortcuts_overlay.rs`) and
+- The shortcuts overlay (`crates/shell-common/src/shortcuts_overlay.rs`) and
   these documents change with the binds: the key table in
   `docs/niri-parity.md`; the Super+PgUp/PgDn row of `docs/keymap.md`, and
   its "Drag a preview to another workspace" row, whose keyboard alternative

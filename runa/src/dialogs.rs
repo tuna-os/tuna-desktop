@@ -766,7 +766,10 @@ pub fn window_menu(p: &Popup, cx: &mut Cx<Popup>) -> El {
         .w(menu_width())
         .children(rows);
     let close = |p: &mut Popup| p.cmds.send(Cmd::CloseWindowMenu(None));
+    // The surface takes the pointer only where this asks for it: all of it, so that a click
+    // outside the menu closes it and none reaches the window under it.
     el().size(w, h)
+        .hit()
         .child(shell::appearing(card).modal(true, close))
 }
 

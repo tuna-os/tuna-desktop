@@ -37,4 +37,4 @@ The nested proof restarts the shell under the supervisor for each case against s
 The fresh session starts in the overview, as a login does: the dialog holds the keyboard over it and Escape is its Skip (#2530).
 G-WELCOME-LARGE-TEXT starts the shell at text scale 1.0 and again at 1.25 (Large Text) and compares the accessible heights of the title, description and buttons (#3590).
 V-WELCOME-DIALOG repeats the keyboard on the installed image's first login (#3584): Tab, Up and Down, then Return, or Escape on the app-integration boot.
-Runa Tuna offers the same from the same rules (`crates/shell-gtk/src/welcome_offers.rs`), checked in a session by `runa/welcome`, which also holds it back while a stand-in owns GNOME Initial Setup's bus name, with the overview closed (#3585).
+Runa Tuna offers the same from the same rules (`crates/shell-common/src/welcome_offers.rs`), checked in a session by `runa/welcome`, which also holds it back while a stand-in owns GNOME Initial Setup's bus name, with the overview closed (#3585).

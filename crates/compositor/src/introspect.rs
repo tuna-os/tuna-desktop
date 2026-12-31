@@ -10,7 +10,7 @@
 //!
 //! GNOME Shell serves this object under `org.gnome.Shell` too, and the
 //! portal's Background implementation asks there (#410). That name is the
-//! GTK shell's, which relays the object (`shell-gtk/src/introspect_forward.rs`)
+//! GTK shell's, which relays the object (`shell-common/src/introspect_forward.rs`)
 //! through `org.tuna.Introspect` here, naming the original caller; this
 //! service admits that caller with the same rule, so one policy guards
 //! both names.
