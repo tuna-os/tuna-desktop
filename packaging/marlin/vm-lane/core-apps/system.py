@@ -606,9 +606,20 @@ def _flatpak_remote_prepare(context, arguments):
 def _flatpak_catalog_prepare(context, arguments):
     plan = _flatpak_plan(context, arguments)
     _require(plan["stage"] == "remote", "Software catalog preparation is out of order")
-    result = context.user(["flatpak", "update", "--user", "--appstream", plan["remote"]], timeout=18)
+    update = ["flatpak", "update", "--user", "--appstream", plan["remote"]]
+    result = context.user(update, timeout=18, check=False)
+    # The session's gnome-software refreshes a newly added remote too, and the
+    # flatpak that deploys the same catalog second fails on the first's files.
+    collided = (result.returncode != 0 and "Error moving file" in result.stderr
+                and "/appstream/" + plan["remote"] + "/" in result.stderr
+                and result.stderr.rstrip().endswith("File exists"))
+    first_error = result.stderr if collided else None
+    if collided:
+        result = context.user(update, timeout=8, check=False)
+    _require(result.returncode == 0, "Software catalog refresh failed: " + result.stderr.strip())
     _require(_flatpak_remote_facts(context) == plan["remote_facts"], "Software catalog refresh changed remote trust")
-    plan["catalog"] = {"stdout": result.stdout, "stderr": result.stderr, "returncode": result.returncode}
+    plan["catalog"] = {"stdout": result.stdout, "stderr": result.stderr, "returncode": result.returncode,
+                       "concurrent_deploy_error": first_error}
     plan["stage"] = "catalog"
     plan["identity"] = context.identity()
     context.save_control("system-software-plan", plan)
