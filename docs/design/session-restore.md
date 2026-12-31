@@ -78,7 +78,12 @@ a kill on the next launch.
 
 Not proven: a Flatpak app, real hardware and more than one output, the
 installed image, and any shipped GNOME app (none calls the save API).
-Tuna's own apps do not save state yet. An app keeps only what it
+Tuna Settings, drawn with Rune, comes back too: on the page that was
+open, in its place, after logout and on the next launch after a kill
+(`runa/restore`, nested, through the session manager's `RegisterRestore`
+and not yet through the patched portal). Its half is in
+hanthor/rune-adwaita, whose README says how another Rune app opts in.
+Tuna's GTK apps do not save state yet. A GTK app keeps only what it
 implements `GtkRestorable` for; other GTK apps are relaunched with their
 windows at most.
 
