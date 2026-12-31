@@ -25,7 +25,7 @@ use tuna_extension::protocol::{
     Event, FrameError, FrameReader, MenuItem, NotifyAction, SearchResult,
 };
 use tuna_extension::supervisor::Decision;
-use tuna_extension::system_status::{Monitor, Topic, POLL};
+use tuna_extension::system_status::{Monitor, Topic};
 use tuna_extension::tray::SupersedeRule;
 use tuna_extension::{supervisor, Capability};
 
@@ -164,8 +164,10 @@ pub struct Core {
     breadcrumb_timer: Cell<bool>,
     /// Detects what `read-system-status` extensions subscribe to.
     pub(super) monitor: RefCell<Monitor>,
-    /// A status poll is due: only while something is subscribed.
-    status_due: Cell<bool>,
+    /// Tells of the monitor's files: only while something is subscribed.
+    status_watches: RefCell<Vec<watch::PathWatch>>,
+    /// The latest status timer; an earlier one does nothing.
+    status_timer: Cell<u64>,
 }
 
 /// What a shell does for the extensions that run. Everything here has
@@ -214,7 +216,8 @@ impl Core {
             breadcrumb: RefCell::new(crash_guard::Breadcrumb::open(None)),
             breadcrumb_timer: Cell::new(false),
             monitor: RefCell::new(Monitor::from_env()),
-            status_due: Cell::new(false),
+            status_watches: RefCell::new(Vec::new()),
+            status_timer: Cell::new(0),
         });
         let weak = Rc::downgrade(&host);
         glib::spawn_future_local(async move {
@@ -1092,6 +1095,7 @@ impl Core {
         let result = {
             let conns = self.conns.borrow();
             let Some(conn) = conns.get(id) else { return };
+            conn.session.sent(event);
             (conn.generation, conn.out.try_send(encode(event)))
         };
         if let (generation, Err(mpsc::TrySendError::Full(_))) = result {
@@ -1104,16 +1108,18 @@ impl Core {
     }
 
     fn heartbeat(self: &Rc<Self>) {
-        let pings: Vec<(String, u64, Result<Event, Fault>)> = self
+        let now = Instant::now();
+        let pings: Vec<(String, u64, Result<Option<Event>, Fault>)> = self
             .conns
             .borrow_mut()
             .iter_mut()
             .filter(|(_, c)| c.session.welcomed())
-            .map(|(id, c)| (id.clone(), c.generation, c.session.ping()))
+            .map(|(id, c)| (id.clone(), c.generation, c.session.heartbeat(now)))
             .collect();
         for (id, generation, ping) in pings {
             match ping {
-                Ok(event) => self.send(&id, &event),
+                Ok(Some(event)) => self.send(&id, &event),
+                Ok(None) => {}
                 Err(fault) => self.fault(&id, generation, fault),
             }
         }
@@ -1128,19 +1134,34 @@ impl Core {
             .values()
             .flat_map(|c| c.session.topics())
             .collect();
+        let timer = self.status_timer.get() + 1;
+        self.status_timer.set(timer);
         if topics.is_empty() {
+            self.status_watches.take();
             return;
         }
-        if !self.status_due.replace(true) {
-            let weak = Rc::downgrade(self);
-            glib::timeout_add_local_once(POLL, move || {
-                if let Some(host) = weak.upgrade() {
-                    host.status_due.set(false);
-                    host.send_status(Instant::now());
-                }
+        // Before the read, so that a change in between is not lost.
+        if self.status_watches.borrow().is_empty() {
+            let markers: Vec<_> = self.monitor.borrow().markers().collect();
+            let watches = markers.into_iter().map(|path| {
+                let weak = Rc::downgrade(self);
+                watch::PathWatch::new(path, watch::Interest::File, move || {
+                    if let Some(host) = weak.upgrade() {
+                        host.send_status(Instant::now());
+                    }
+                })
             });
+            self.status_watches.replace(watches.collect());
         }
         let readings = self.monitor.borrow_mut().read(&topics, now);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(self.monitor.borrow().next_read(now), move || {
+            if let Some(host) = weak.upgrade() {
+                if host.status_timer.get() == timer {
+                    host.send_status(Instant::now());
+                }
+            }
+        });
         let due: Vec<(String, Vec<Event>)> = self
             .conns
             .borrow_mut()
