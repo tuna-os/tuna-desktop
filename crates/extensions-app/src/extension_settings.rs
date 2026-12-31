@@ -643,6 +643,24 @@ pub fn builtins() -> Vec<Builtin> {
                     ),
                 ),
                 (BLUR, row("dash", "Dash and Dock", "", "Shell")),
+                (
+                    "org.tuna.shell.panel",
+                    row(
+                        "transparent",
+                        "Transparent Top Bar",
+                        "No tint over its blur, also next to windows",
+                        "Shell",
+                    ),
+                ),
+                (
+                    DOCK,
+                    row(
+                        "transparent",
+                        "Transparent Dock",
+                        "No tint over the blur of the dock and dash",
+                        "Shell",
+                    ),
+                ),
                 (BLUR, row("quick-settings", "Quick Settings", "", "Shell")),
                 (
                     BLUR,

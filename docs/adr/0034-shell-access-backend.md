@@ -1,9 +1,9 @@
 # ADR 0034: The shell as the Access backend for all permissions
 
 - Status: Accepted. Ruled on 2026-12-29 by hive-lite, the delegated decision agent, on the
-  maintainer's behalf; not an independent security audit. Step 1 of the order below is
-  implemented, step 2 is not, portal routing is unchanged, and [#3589](https://github.com/tuna-os/tuna-desktop/issues/3589) tracks
-  the implementation. The ruling:
+  maintainer's behalf; not an independent security audit. Steps 1 and 2 of the order below are
+  implemented: `Access` is routed to the Tuna backend
+  ([#3589](https://github.com/tuna-os/tuna-desktop/issues/3589)). The ruling:
   1. Option 1: Runa, and only Runa, serves `impl.portal.Access` for all permissions, in the order
      and under the contract below. The GTK shell gets no dialog and there is no exception to
      ADR 0027's amendment; its pass-through to the GTK backend (step 2) is accepted as a fallback
@@ -21,14 +21,14 @@
 
 ## Context
 
-The permission question of `xdg-desktop-portal` stays light in Dark Style and does not look like
-the shell. `packaging/marlin/tuna-portals.conf` routes
+This is what was so when the decision was made. Before step 2 the permission question of `xdg-desktop-portal` stayed light in Dark Style and did not look like
+the shell. `packaging/marlin/tuna-portals.conf` routed
 `org.freedesktop.impl.portal.Access` to `xdg-desktop-portal-gtk`. That backend is GTK 3 (1.15.3
 `meson.build`), which does not follow `org.gnome.desktop.interface color-scheme`. The GNOME backend
 is no alternative: its dialog is drawn by GNOME Shell
 ([Screenshot consent](../portal-screenshot-consent.md)).
 
-What exists today:
+What existed then:
 
 - Both shells publish Lockdown, and beside it an `Access` object that refuses everything, on
   `org.freedesktop.impl.portal.desktop.tuna` (`crates/shell-host/src/lockdown.rs`).
@@ -135,7 +135,8 @@ location, screenshot and wallpaper refusals are saved. No routed session may kee
 
 ## Consequences
 
-- The light dialog in #3589 stays until step 2.
+- Under Runa the light dialog of #3589 is gone. Under the GTK shell, the fallback, the question
+  is still the GTK backend's and stays light.
 - A person has 20 s to answer. After that the app is not allowed, nothing is saved, and it may ask
   again.
 - A background question that ends without Allow (Escape, lock, full queue, deadline) turns off an
@@ -147,7 +148,7 @@ location, screenshot and wallpaper refusals are saved. No routed session may kee
   backend by what is installed, so GTK does not step in while the shell restarts.
 - To move with step 1, as Escape and the other endings become errors: `runa/src/access.rs` and its
   tests, `runa/consent` and [Runa's prompts spec](../spec/runa/prompts.md).
-- To move with step 2:
+- Moved with step 2:
   - `runa/src/access.rs`, `runa/consent` and the prompts spec again, for the private name and "No
     portal configuration changes";
   - `crates/portal-accounts/src/host.rs` and `shell.rs`, with their tests;
@@ -167,7 +168,8 @@ location, screenshot and wallpaper refusals are saved. No routed session may kee
     [Screenshot consent](../portal-screenshot-consent.md),
     [portal services](../portal-service-integration.md) and the parity row
     [P-EX-ACCOUNTS](../parity/P-EX-ACCOUNTS.md).
-- The gate for step 2 asks through the installed frontend. In Runa: Allow, Deny, Escape with nothing
+- The gate for step 2 asks through the installed frontend (`runa/consent`, and
+  `crates/shell-host/tests/access_portal.rs` for the GTK fallback). In Runa: Allow, Deny, Escape with nothing
   saved, a lock, a camera request the app closes with nothing saved, an unanswered screenshot
   question that is gone before 25 s with nothing saved and the next one shown, and the dialog in
   dark and in light. In the GTK fallback: Allow, Deny and Escape with nothing saved.

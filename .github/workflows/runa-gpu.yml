@@ -20,7 +20,7 @@ name: Runa on a GPU
 on:
   push:
     branches: [claude/upbeat-dirac-m6jn8d]
-    paths: ['runa/**', '!runa/vm/**', 'crates/**', 'Cargo.lock', 'rust-toolchain.toml', 'tests/gnome-reference/overview-dash-reference.json', '.github/workflows/runa-gpu.yml']
+    paths: ['runa/**', '!runa/vm/**', 'crates/**', 'Cargo.lock', 'rust-toolchain.toml', 'tests/gnome-reference/overview-dash-reference.json', 'share/xdg-desktop-portal/portals/tuna.portal', 'packaging/marlin/tuna-portals.conf', '.github/workflows/runa-gpu.yml']
   # Merge queue: ci.yml calls this workflow as a job behind ci-gate when the
   # change touches the paths scripts/ci-select-workflows lists for it.
   # Wherever parity-ledger runs too, which reads the S-RUNA-* lines of runa/checked.
@@ -213,7 +213,7 @@ jobs:
       - name: Let bubblewrap make a sandbox
         if: '!cancelled()'
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-      - name: The Accounts portal's consent question
+      - name: The portals' consent question
         if: '!cancelled()'
         env: *programs
         run: runa/checked session-report consent runa/consent bin bin/runa-tuna session-report

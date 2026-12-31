@@ -1794,6 +1794,16 @@
         it on too.
       </description>
     </key>
+    <key name="transparent" type="b">
+      <default>false</default>
+      <summary>Transparent dock</summary>
+      <description>
+        While the shell blur covers the dock and the overview's dash, draw
+        them with no tint, as clear glass: they blur the live scene whatever
+        static-blur says. High contrast keeps them opaque. Nothing changes
+        while the blur is off. Only the Runa shell follows it.
+      </description>
+    </key>
     <key name="dock-position" enum="org.tuna.shell.dock.position">
       <default>'BOTTOM'</default>
       <summary>Dock position</summary>
@@ -2517,6 +2527,16 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.panel" path="/org/tuna/shell/panel/">
+    <key name="transparent" type="b">
+      <default>false</default>
+      <summary>Transparent top bar</summary>
+      <description>
+        While the shell blur covers the top bar, draw it with no tint, as
+        clear glass: it blurs the live scene whatever static-blur says and
+        stays so next to windows. High contrast keeps it opaque. Nothing
+        changes while the blur is off. Only the Runa shell follows it.
+      </description>
+    </key>
     <key name="battery-gauge" type="b">
       <default>false</default>
       <summary>Battery gauge in the top bar and quick settings</summary>

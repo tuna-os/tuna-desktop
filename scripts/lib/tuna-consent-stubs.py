@@ -5,10 +5,12 @@ Usage: tuna-consent-stubs.py LOG
        tuna-consent-stubs.py --ask LOG
        tuna-consent-stubs.py --choices LOG
        tuna-consent-stubs.py --portal NAME LOG
+       tuna-consent-stubs.py --screenshot-backend LOG
+       tuna-consent-stubs.py --app camera|screenshot LOG
 
 org.tunaos.Identity1 (WhoAmI), the compositor's org.tuna.Shell.Identity, which
 a headless compositor doesn't take and which names the owner of
-org.tuna.Shell.Access as the shell, and the GTK backend's Access, which
+org.freedesktop.impl.portal.desktop.tuna as the shell, and the GTK backend's Access, which
 refuses and records that it was asked. Run it from a file that passes the
 portal's check of the compositor.
 
@@ -23,6 +25,14 @@ and a check box, and one without any of them, records the answer of each, and ex
 
 With --portal it stands in for the portal that owns NAME: it asks one question
 under the Tuna backend's name, records the answer and exits.
+
+With --screenshot-backend it is the Screenshot backend that the real portal frontend
+needs before it asks anybody about a screenshot. It takes no picture.
+
+With --app it is an app, to run in a sandbox: it asks the real frontend for the camera
+or for a screenshot and records the response's code and then what the permission
+store has for it (`saved: none` when nothing). Once LOG.close is there it closes its
+request instead of waiting for the response.
 """
 import os
 import sys
@@ -57,12 +67,12 @@ def ask():
     loop = GLib.MainLoop()
 
     def close():
-        bus.call_sync("org.tuna.Shell.Access", handle, "org.freedesktop.impl.portal.Request",
+        bus.call_sync("org.freedesktop.impl.portal.desktop.tuna", handle, "org.freedesktop.impl.portal.Request",
                       "Close", None, None, Gio.DBusCallFlags.NONE, 5000, None)
 
     def dialog(at, title, timeout, done):
         question = (at, "org.example.Closed", "", title, "", "Body", {})
-        bus.call("org.tuna.Shell.Access", "/org/freedesktop/portal/desktop",
+        bus.call("org.freedesktop.impl.portal.desktop.tuna", "/org/freedesktop/portal/desktop",
                  "org.freedesktop.impl.portal.Access", "AccessDialog",
                  GLib.Variant("(osssssa{sv})", question), None, Gio.DBusCallFlags.NONE,
                  timeout, None, done)
@@ -82,7 +92,7 @@ def ask():
                     ends.append(Gio.DBusError.get_remote_error(error))
 
             dialog(early, "Early question?", 5000, ended)
-            bus.call("org.tuna.Shell.Access", early, "org.freedesktop.impl.portal.Request",
+            bus.call("org.freedesktop.impl.portal.desktop.tuna", early, "org.freedesktop.impl.portal.Request",
                      "Close", None, None, Gio.DBusCallFlags.NONE, 5000, None,
                      lambda _bus, result: None)
             while not ends:
@@ -148,7 +158,7 @@ def ask_choices():
                 print(f"{name}:", Gio.DBusError.get_remote_error(error), file=log)
             ask_next()
 
-        bus.call("org.tuna.Shell.Access", "/org/freedesktop/portal/desktop",
+        bus.call("org.freedesktop.impl.portal.desktop.tuna", "/org/freedesktop/portal/desktop",
                  "org.freedesktop.impl.portal.Access", "AccessDialog",
                  GLib.Variant("(osssssa{sv})", question), None, Gio.DBusCallFlags.NONE,
                  60000, None, answered)
@@ -185,12 +195,75 @@ def ask_as(owner):
     loop.run()
 
 
+def screenshot_backend():
+    node = Gio.DBusNodeInfo.new_for_xml("""<node>
+      <interface name="org.freedesktop.impl.portal.Screenshot">
+        <property name="version" type="u" access="read"/>
+      </interface></node>""")
+    bus.register_object("/org/freedesktop/portal/desktop", node.interfaces[0], None,
+                        lambda *_: GLib.Variant("u", 2), None)
+    Gio.bus_own_name_on_connection(bus, "org.tuna.proof.Screenshot",
+                                   Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+                                   lambda *_: print("ready", file=log), None)
+    GLib.MainLoop().run()
+
+
+def app(portal):
+    loop = GLib.MainLoop()
+    desktop, path = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+    table = {"camera": ("devices", "camera"), "screenshot": ("screenshot", "screenshot")}[portal]
+    with open("/.flatpak-info") as info:
+        app_id = next(line.split("=", 1)[1].strip() for line in info if line.startswith("name="))
+
+    def saved():
+        try:
+            permissions = bus.call_sync(
+                "org.freedesktop.impl.portal.PermissionStore",
+                "/org/freedesktop/impl/portal/PermissionStore",
+                "org.freedesktop.impl.portal.PermissionStore", "Lookup",
+                GLib.Variant("(ss)", table), None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+        except GLib.Error:
+            permissions = {}
+        print("saved:", permissions.get(app_id, ["none"])[0], file=log)
+        loop.quit()
+
+    def response(*arguments):
+        print("response:", arguments[5].unpack()[0], file=log)
+        # The frontend stores the answer before it emits the response.
+        saved()
+
+    bus.signal_subscribe(desktop, "org.freedesktop.portal.Request", "Response", None, None,
+                         Gio.DBusSignalFlags.NONE, response)
+    if portal == "camera":
+        method = ("org.freedesktop.portal.Camera", "AccessCamera", GLib.Variant("(a{sv})", ({},)))
+    else:
+        options = {"interactive": GLib.Variant("b", False)}
+        method = ("org.freedesktop.portal.Screenshot", "Screenshot",
+                  GLib.Variant("(sa{sv})", ("", options)))
+    handle = bus.call_sync(desktop, path, *method, None, Gio.DBusCallFlags.NONE, 30000,
+                           None).unpack()[0]
+    print("asked", file=log)
+
+    def close_when_told():
+        if not os.path.exists(sys.argv[-1] + ".close"):
+            return True
+        bus.call_sync(desktop, handle, "org.freedesktop.portal.Request", "Close", None, None,
+                      Gio.DBusCallFlags.NONE, 5000, None)
+        print("closed", file=log)
+        # Time for the backend's answer to reach the frontend.
+        GLib.timeout_add(1000, saved)
+        return False
+
+    GLib.timeout_add(200, close_when_told)
+    loop.run()
+
+
 def call(_bus, _sender, _path, _interface, method, _parameters, invocation):
     print(method, file=log)
     if method == "ListShellNames":
         owner = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
                               "org.freedesktop.DBus", "GetNameOwner",
-                              GLib.Variant("(s)", ("org.tuna.Shell.Access",)), None,
+                              GLib.Variant("(s)", ("org.freedesktop.impl.portal.desktop.tuna",)), None,
                               Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
         invocation.return_value(GLib.Variant("(as)", ([owner],)))
     elif method == "WhoAmI":
@@ -210,6 +283,12 @@ if sys.argv[1] == "--choices":
     sys.exit()
 if sys.argv[1] == "--portal":
     ask_as(sys.argv[2])
+    sys.exit()
+if sys.argv[1] == "--screenshot-backend":
+    screenshot_backend()
+    sys.exit()
+if sys.argv[1] == "--app":
+    app(sys.argv[2])
     sys.exit()
 
 for name, (path, xml) in SERVICES.items():

@@ -143,7 +143,8 @@ SOUND_GATES_ONLY = ["arch-package", "marlin-vm"]
 # required native automatic-timezone leg, the required native DEV virgl
 # colour leg (P-DS-03), the required explicit-sync dual-GPU virgl leg
 # (P-SY-09), and the required Runa leg, which uses the package's default shell
-# (runa/vm/drive, V-RUNA-*); the others drive the deprecated GTK shell.
+# (runa/vm/drive, V-RUNA-*), and the required Runa smart-card leg
+# (runa/vm/drive --smartcard); the others drive the deprecated GTK shell.
 # The primary lifecycle leg runs the V-ORCA-* gates against the
 # image's own Arch Orca 51, and the ledger reads them from
 # `marlin-vm/assertions.txt`, as it reads the app-integration gates from
@@ -160,6 +161,7 @@ VM_PRIMARY = [
     {"profile": "colour", "artifact": "native-colour"},
     {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
     {"profile": "runa", "artifact": "marlin-vm-runa"},
+    {"profile": "smartcard-runa", "artifact": "marlin-vm-smartcard-runa"},
 ]
 VM_REFERENCES = [
     {"profile": "gnome-reference", "session": "gnome", "artifact": "native-gnome51-reference"},
@@ -406,6 +408,8 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # G-ORCA-SPEECH-OUTSIDE-OFF (#3918) runs only in orca-speech.
+    ("crates/shell-gtk/src/orca.rs", ["orca-speech"]),
     # The reader-only PointerLocator (G-ORCA-SPEECH-POINTER-DENIED), served
     # beside the KeyboardMonitor.
     ("crates/compositor/src/a11y_keyboard.rs", ["orca-speech"]),
@@ -1218,6 +1222,9 @@ OWNED = [
     (".copr/*", ["fedora-package"]),
     ("scripts/tuna-copr-srpm", ["fedora-package"]),
     ("docs/nested-session.md", ["arch-package"]),
+    # The portal routing is also what desktop-proofs asks the real frontend
+    # with (G-ACCESS-GTK-*, ADR 0034).
+    ("packaging/marlin/tuna-portals.conf", ["desktop-proofs", "marlin-image", "marlin-vm"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),

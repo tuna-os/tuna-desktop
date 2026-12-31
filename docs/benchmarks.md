@@ -122,8 +122,9 @@ the shell's cost. Which shell ran is `meta.tuna_shell` in `summary.json`, a
 column of *Workload checks*, and `tuna_shell=` in the parity check's `SUMMARY`
 line. A run also fails if a first-run assistant (`gnome-initial-setup` or
 `tuna-setup`) is open once the session has settled: its window would be in the
-overview of one desktop only. **All the runs recorded under [Results](#results) measured the GTK
-shell**: Runa became the default on 2026-12-30, after the last of them.
+overview of one desktop only. Runa became the default on 2026-12-30: of the runs recorded under
+[Results](#results), only [VM, 2026-12-30, Runa](#vm-2026-12-30-runa) measured
+it, and the others the GTK shell.
 
 ## VM A/B
 
@@ -449,6 +450,43 @@ so the run failed at its parity budget step, after uploading the artifact.
 | Desktop CPU-s, overview (50 cycles) | 24.01 (23.54–24.03) | 12.06 (11.87–12.21) | 28.33 (28.14–28.60) |
 | Desktop CPU-s, app grid (5 cycles) | 2.07 (2.00–2.10) | 2.05 (1.98–2.12) | 4.83 (4.70–4.90) |
 | Flips per overview transition | 2 (2–2) | 2 (2–2) | 3 (3–3) |
+
+### VM, 2026-12-30, Runa
+
+Run [52815636525](https://github.com/tuna-os/tuna-desktop/actions/runs/52815636525),
+the same setup, three runs of each variant, the first-run assistant masked. The
+GNOME image is as above; Ohio is
+`ghcr.io/tuna-os/ohio@sha256:d09efbbd8a37fd31b899507988cf4298b82dcd2931faba6a83d24667fb3942f1`
+(`testing-20261230`). Every Ohio run had `runa-tuna` as its shell and mapped
+10/10 windows.
+
+| | Dakota GNOME (default extensions) | Dakota GNOME (no extensions) | Ohio Tuna | Tuna / GNOME |
+|---|---|---|---|---|
+| Desktop CPU-s, idle1 (300 s) | 0.18 | 0.14 | 0.16 | 0.89x |
+| Desktop wakeups/s, idle1 | 1.6 | 1.7 | 5.2 | 3.25x |
+| Desktop CPU-s, overview (50 cycles) | 15.56 | 8.96 | 45.44 | 2.92x |
+| Desktop CPU-s, app grid (5 cycles) | 1.49 | 1.54 | 13.99 | 9.39x |
+| Flips per overview transition | 2 | 2 | 16 | |
+| PSS MiB at idle | 479 | 405 | 452 | 0.94x |
+| Session PSS MiB | 820 | 711 | 674 | 0.82x |
+
+- **Over the 1.5x budget:** idle wakeups, overview CPU and app grid CPU.
+- With the shell blur off, the overview took 6.69 CPU-s instead of 45.44, and
+  492 flips instead of 1065. `tuna-compositor`'s llvmpipe threads used 40 of
+  the 42 CPU-s it spent with blur on. Why the overview still presents 16 frames
+  per transition with animations off is not established.
+- An earlier run on the same image,
+  [52768651545](https://github.com/tuna-os/tuna-desktop/actions/runs/52768651545),
+  had the first-run assistant `tuna-setup` open. It reported 6.35x idle
+  wakeups, 3.08x overview, 5.83x app grid and 18.40 CPU-s with blur off. Don't
+  compare against it. The app grid's rise in the second run is not explained.
+- GNOME's own overview figure is 24.01 CPU-s in the run above and 14.90 to
+  15.56 in these two, on the same image, so compare ratios within a run, not
+  CPU seconds across runs.
+- The nightly-style measurement of Runa
+  ([52769080722](https://github.com/tuna-os/tuna-desktop/actions/runs/52769080722))
+  is not comparable: blur off, 1280×800, animations forced on for Tuna and app
+  windows open.
 
 The latest VM results are in the job summary of the most recent
 [bench-vs-gnome run](https://github.com/tuna-os/tuna-desktop/actions/workflows/bench-vs-gnome.yml);

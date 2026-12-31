@@ -116,6 +116,58 @@ fn the_app_grid_slides_as_in_the_gnome_51_capture() {
     }
 }
 
+/// GNOME 51.2's `app-grid-swipe-return` (run 52026252748, 1280x800): its `app_display` at the two
+/// holds, and back below the screen 400 ms after the fingers let go.
+#[test]
+fn a_held_app_grid_swipe_and_release_draw_as_in_the_gnome_51_capture() {
+    let mut s = session();
+    s.screen = (1280.0, 800.0);
+    let mut grid = grid(s);
+    grid.runtime.update(|g: &mut Grid, tx| {
+        g.shown = false;
+        tx.instant();
+    });
+    grid.settle();
+    // GNOME's place in the app grid and the way to it from below the screen.
+    let (rest, below) = (232.0, 800.0);
+    let top = f64::from(app_grid::top((1280.0, 800.0)));
+    assert_eq!(top, rest);
+    let check = |runtime: &Runtime<Grid>, theirs: f64, what: &str| {
+        let pages = part(runtime, "pages").expect("the grid");
+        let y = top + f64::from(pages.rect[1]);
+        near(y, &theirs.into(), 2.0, what);
+        let travel = |y: f64| (y - rest) / (below - rest);
+        near(travel(y), &travel(theirs).into(), 0.004, what);
+        near(byte(Some(pages)), &255.into(), 1.0, what);
+    };
+    // Held at state 1.2, then 1.4.
+    for (part, theirs) in [(0.2, 686.3984), (0.4, 572.8008)] {
+        grid.runtime.update(move |g: &mut Grid, tx| {
+            g.pull = Some((part, 0.0));
+            tx.instant();
+        });
+        grid.runtime.frame(0.0);
+        check(&grid.runtime, theirs, &format!("held at part {part}"));
+    }
+    // Let go, back to the window picker.
+    grid.runtime.update(|g: &mut Grid, tx| {
+        g.pull = Some((0.0, 0.4));
+        tx.animated();
+    });
+    grid.runtime.frame(0.0);
+    // The capture sampled no frames of the release: the places on the way are not GNOME's frames
+    // but its ease-out-cubic over the 400 ms it took.
+    let held = 572.8008;
+    let mut at = 0.0;
+    for t in [0.0, 0.1, 0.2, 0.3, 0.4] {
+        go(&mut grid.runtime, at, t);
+        at = t;
+        let left = (1.0_f64 - t / 0.4).powi(3);
+        let theirs = below - (below - held) * left;
+        check(&grid.runtime, theirs, &format!("released, at {t} s"));
+    }
+}
+
 #[test]
 fn the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture() {
     // GNOME's was taken from the window picker, where its grid is below the screen. Runa's is only

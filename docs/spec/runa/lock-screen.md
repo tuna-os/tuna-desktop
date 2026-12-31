@@ -77,6 +77,9 @@ with random passwords. While locked:
 - Switch User goes to GDM and back into the same session
 - no password is in the journal or in any program's arguments
 
+`runa/vm/drive --smartcard`, on the `marlin-vm-smartcard-runa` leg, unlocks with a real sssd and an
+emulated smart card: a wrong PIN stays locked, and the card's PIN unlocks.
+
 The lid and the fingerprint reader are made up there, and there is one account more, but nobody logs
 in with it. Losing the GPU while locked is only tried on a made-up card (`runa/card`). None of this has
 run on a real computer.

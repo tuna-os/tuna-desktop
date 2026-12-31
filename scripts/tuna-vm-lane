@@ -155,7 +155,7 @@ def session_records(text):
     console records (run 38855306157: `lock command result applied=`, then
     `false`, then ` request_id=` from the same PID). A fragment from a PID
     continues that PID's previous record unless it opens a new `tuna-`
-    component record or a foreign record (runs 40822024326, 40468688011:
+    component record, one of Runa's (`runa-tuna: `) or a foreign record (runs 40822024326, 40468688011:
     the compositor's resume-time `libinput error: ` line must not extend its
     owned-retirement receipt). Returns whole records in serial order.
     """
@@ -165,7 +165,7 @@ def session_records(text):
         if match is None:
             continue
         pid, fragment = match.groups()
-        if (pid in open_by_pid and not fragment.startswith("tuna-")
+        if (pid in open_by_pid and not fragment.startswith(("tuna-", "runa-tuna: "))
                 and FOREIGN_RECORD_RE.match(fragment) is None):
             records[open_by_pid[pid]] += fragment
         else:

@@ -79,16 +79,18 @@ interface itself at `/org/freedesktop/portal/desktop` under
 GSettings keys, with `PropertiesChanged` on every move — the same
 contract as GNOME's backend, so a session whose portal
 configuration maps Lockdown here gets identical denial without
-GNOME's backend installed. A fail-closed Access dialog
-(response 1, cancelled) rides the same object so Camera exports;
-a prompting UI stays with the desktop backend. Bus-originated
+GNOME's backend installed. `Access` rides the same object
+([ADR 0034](adr/0034-shell-access-backend.md)): the GTK shell draws no
+dialog and passes each permission question of the portals on to the GTK
+backend. Only that backend's answers 0 and 1 come back; everything else is
+a D-Bus error, so no refusal is saved that nobody made. Bus-originated
 property sets persist back to GSettings on the next poll. This paragraph's
-refusing dialog and poll are the GTK application's.
+pass-through and poll are the GTK application's.
 
 Runa serves the same interface from `runa/src/portal_lockdown.rs`, on
 the connection that also serves its
-[permission dialog](spec/runa/prompts.md#the-accounts-portals-question)
-instead of the refusing object. Anybody may read the properties, but only
+[permission dialog](spec/runa/prompts.md#the-portals-permission-question)
+instead of the pass-through. Anybody may read the properties, but only
 the current owner of `org.freedesktop.portal.Desktop` may set one: that
 connection also owns names that sandboxed apps may talk to. A set is
 written at once; one from another caller, or one that the settings
@@ -97,15 +99,16 @@ refuse, is an error.
 The GTK publisher runs on a worker with its own GLib context, reads persisted
 policy before acquiring the backend name, and refreshes every 100 ms. Arch,
 DEB, and Marlin install the same `tuna.portal` metadata and desktop mapping:
-Lockdown resolves to Tuna; prompting Access remains GTK. This publication
-runs directly in `tuna-shell-gtk`.
+Lockdown and Access resolve to Tuna. This publication runs directly in
+`tuna-shell-gtk`.
 
 `G-PRIVACY-PORTAL` in the GTK CI proof verifies the bus owner is the actual
 GTK executable, a camera-disabled setting persisted before startup is
 observed, and a real portal frontend admits request handles while allowed,
 denies with its exact lockdown error while disabled, and readmits after
-restore. Its isolated Access-only fixture cancels dialogs through Tuna's
-fail-closed Access implementation; it preserves shipped Lockdown selection.
+restore. Its isolated Access-only fixture routes `Access` to a name nobody
+owns, so a permission question ends in an error and shows no dialog; it
+preserves shipped Lockdown selection.
 Timeout, absent interface, generic denial, and malformed reply are failures.
 This checks the software camera gate; it does not grant camera permissions
 or qualify camera hardware. The receipt records the publisher executable
@@ -163,12 +166,15 @@ Committed tests (all in-repo, `cargo test -p tuna-shell-host
   installed schema; read-only).
 - `lockdown::tests::*`: poll sync/write-back/refusal-retry;
   private-bus stub portal proving hyphenated wire names,
-  introspection, `PropertiesChanged` content, fail-closed
-  `AccessDialog`, and name contention; and
+  introspection, `PropertiesChanged` content and name contention; and
   `real_portal_denies_camera_while_disabled_and_readmits_on_restore`,
   which drives the real `xdg-desktop-portal` daemon: allowed
   (past the gate), disabled (exact `NOT_ALLOWED` denial), restored
   (past the gate again). Skips without the daemon or `dbus-daemon`.
+- `crates/shell-host/tests/access_portal.rs`: the GTK shell passes permission questions on
+  to the GTK backend and turns every ending but 0 and 1 into an error, also
+  through the real frontend with the shipped routing. A background question
+  that ends without Allow can turn off an app's existing autostart.
 - Runa's `portal_lockdown::tests::*`: the switches read before the
   name is taken, sets written and followed, sets refused to anyone but
   the portal frontend, and name contention.
@@ -220,11 +226,12 @@ lookup).
 ## Open items
 
 - Packaging (tunaos-packages/tunaos, other repos): ship a
-  `.portal`/`portals.conf` mapping Lockdown (and only Lockdown)
+  `.portal`/`portals.conf` mapping Lockdown and Access
   at `org.freedesktop.impl.portal.desktop.tuna` for sessions
   without GNOME's backend. Until then the publisher is correct
   but unreferenced in production.
-- A prompting Access UI (production uses the desktop backend's).
+- A prompting Access UI in the GTK shell is not planned: its questions are
+  the GTK backend's and stay light. Runa draws its own (ADR 0034).
 - Mutter full-tree consumer check for the two audio keys.
 - Installed-image qualification on hardware with a real camera.
 
