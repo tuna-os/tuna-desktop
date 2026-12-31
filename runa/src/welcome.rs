@@ -72,9 +72,11 @@ pub struct Greeter {
 impl Greeter {
     /// Calls `ready` later if there is, or may still be, something to show.
     /// A setup assistant goes first, with `close_overview` to show it.
+    /// `setup_window` says whether Tuna Setup has a window.
     pub fn start(
         settings: &gio::Settings,
         tour: bool,
+        setup_window: impl FnMut() -> bool + 'static,
         close_overview: impl FnMut() -> bool + 'static,
         ready: impl FnOnce(Rc<Self>) + 'static,
     ) {
@@ -86,7 +88,7 @@ impl Greeter {
         }
         let settings = settings.clone();
         glib::spawn_future_local(async move {
-            rules::after_initial_setup(close_overview).await;
+            rules::after_initial_setup(setup_window, close_overview).await;
             rules::shown(&settings, SHELL_VERSION);
             let release = rules::os_release();
             let picture = |name: String| async move {

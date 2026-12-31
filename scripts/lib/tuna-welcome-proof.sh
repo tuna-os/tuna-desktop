@@ -13,9 +13,10 @@
 #                      overview stays open (#2530)
 #   G-WELCOME-ONCE     a recorded version is never shown again; a version
 #                      before 40.beta is, and 40.0 is not
-#   G-WELCOME-SETUP    while Tuna Setup or GNOME Initial Setup owns its bus name
-#                      the welcome waits, unrecorded, with the startup overview
-#                      closed; it opens once the name is released (#3585, #3983)
+#   G-WELCOME-SETUP    while Tuna Setup has a window (#3983), or GNOME Initial
+#                      Setup owns its bus name (#3585), the welcome waits,
+#                      unrecorded, with the startup overview closed; it opens
+#                      once the window or the name is gone
 #   G-WELCOME-TOUR     Return on Take Tour starts the Tuna Tour, not an installed
 #                      gnome-tour, and the dialog leaves the screen for it
 #   G-TUNA-TOUR        the Tuna Tour goes on by keyboard through the desktop
@@ -120,13 +121,42 @@ welcome_all_taller() {
         jq -e 'length == 4 and all(.[]; .normal != null and .normal > 0 and .large != null and .large > .normal)' >/dev/null
 }
 
+# Restart the shell with the overview open over the setup assistant NAME, as
+# at a first login with the key at 3.38: the overview closes and the welcome
+# waits, unrecorded.
+welcome_restart_to_setup() {
+    xdotool key Super_L
+    cstate '.overview_open' "overview before the restart" 10 ||
+        fail G-WELCOME-SETUP "Super did not open the overview"
+    welcome_restart G-WELCOME-SETUP
+    welcome_layer_is false 5 || fail G-WELCOME-SETUP "the welcome opened over $1"
+    cstate '.overview_open | not' "overview closed for $1" 10 ||
+        fail G-WELCOME-SETUP "$1 was left behind the overview"
+    [ "$(welcome_key)" = "'3.38'" ] || fail G-WELCOME-SETUP "a waiting welcome recorded $(welcome_key)"
+}
+
 # G-WELCOME-NO-TOUR's restart gave the dialog at 1.0: this one is the
 # fifth and last the supervisor's crash budget allows (RestartPolicy).
 welcome_large_text_gate() {
     welcome_shown="$(welcome_key)"
     tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor 1.25
-    tuna_gsettings_reset org.gnome.shell "$WELCOME_KEY"
-    welcome_restart G-WELCOME-LARGE-TEXT
+    # The same restart is G-WELCOME-SETUP's for GNOME Initial Setup: a
+    # stand-in owns its bus name.
+    tuna_gsettings_set org.gnome.shell "$WELCOME_KEY" "'3.38'"
+    "$PY" -c 'from gi.repository import Gio, GLib
+Gio.bus_own_name(Gio.BusType.SESSION, "org.gnome.InitialSetup", 0, None,
+                 lambda *_: print("owned", flush=True), None)
+GLib.MainLoop().run()' >"$ARTIFACTS/initial-setup-stub" &
+    setup_stub=$!
+    end=$(($(date +%s) + 10))
+    until grep -q owned "$ARTIFACTS/initial-setup-stub"; do
+        [ "$(date +%s)" -le "$end" ] || fail G-WELCOME-SETUP "the stand-in never owned the name"
+        sleep 0.2
+    done
+    welcome_restart_to_setup "GNOME Initial Setup"
+    kill "$setup_stub"
+    wait "$setup_stub" 2>/dev/null || true
+    pass G-WELCOME-SETUP "the welcome waits for Tuna Setup's window and for GNOME Initial Setup's name to go, unrecorded and with the overview closed"
     welcome_layer_is true 10 || fail G-WELCOME-LARGE-TEXT "no dialog at text scale 1.25"
     welcome_at_scale 1.25
     heights="$(welcome_heights "$1" "$ARTIFACTS/a11y-welcome-scale-1.0.json" "$ARTIFACTS/a11y-welcome-scale-1.25.json")" ||
@@ -284,45 +314,21 @@ welcome_proof() {
     [ "$(welcome_key)" = "'40.0'" ] || fail G-WELCOME-ONCE "a not-due session rewrote the key to $(welcome_key)"
     tuna_gsettings_set org.gnome.shell "$WELCOME_KEY" "'3.38'"
 
-    # A setup assistant goes first: Tuna Setup (#3983), then GNOME Initial
-    # Setup (#3585). A stand-in owns Tuna Setup's bus name over the 3.38
-    # restart with the overview open, as at a first login. One restart for
-    # both gates: the crash budget has none to spare.
-    setup_standin() { # NAME: owns it until killed; its pid is $setup_stub.
-        "$PY" -c 'import sys
-from gi.repository import Gio, GLib
-Gio.bus_own_name(Gio.BusType.SESSION, sys.argv[1], 0, None,
-                 lambda *_: print("owned", flush=True), None)
-GLib.MainLoop().run()' "$1" >"$ARTIFACTS/setup-stub-$1" &
-        setup_stub=$!
-        end=$(($(date +%s) + 10))
-        until grep -q owned "$ARTIFACTS/setup-stub-$1"; do
-            [ "$(date +%s)" -le "$end" ] || fail G-WELCOME-SETUP "the stand-in never owned $1"
-            sleep 0.2
-        done
-    }
-    setup_standin org.tunaos.Setup
-    xdotool key Super_L
-    cstate '.overview_open' "overview before the restart" 10 ||
-        fail G-WELCOME-SETUP "Super did not open the overview"
-    welcome_restart G-WELCOME-SETUP
-    welcome_layer_is false 5 || fail G-WELCOME-SETUP "the welcome opened over Tuna Setup"
-    cstate '.overview_open | not' "overview closed for Tuna Setup" 10 ||
-        fail G-WELCOME-SETUP "Tuna Setup was left behind the overview"
-    [ "$(welcome_key)" = "'3.38'" ] || fail G-WELCOME-SETUP "a waiting welcome recorded $(welcome_key)"
-    # GNOME Initial Setup's name holds it the same way once Tuna Setup exits.
-    local tuna_setup_stub=$setup_stub
-    setup_standin org.gnome.InitialSetup
-    kill "$tuna_setup_stub"
-    wait "$tuna_setup_stub" 2>/dev/null || true
-    sleep 2 # several of the shell's half-second looks
-    welcome_layer_is false 5 || fail G-WELCOME-SETUP "the welcome opened over Initial Setup"
+    # A setup assistant goes first: Tuna Setup (#3983) here, GNOME Initial
+    # Setup in welcome_large_text_gate, as each needs a restart with the
+    # overview open and the crash budget has none to spare. Tuna Setup takes no
+    # bus name: its stand-in is only a window with its app id.
+    TUNA_TEST_APP_ID=org.tunaos.Setup WAYLAND_DISPLAY="$SOCKET_NAME" \
+        "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Tuna Setup" >"$ARTIFACTS/setup-stub-tuna.log" 2>&1 &
+    setup_stub=$!
+    cstate '.windows | any(.app_id == "org.tunaos.Setup")' "Tuna Setup's stand-in" 10 ||
+        fail G-WELCOME-SETUP "the stand-in never opened its window"
+    welcome_restart_to_setup "Tuna Setup"
     kill "$setup_stub"
     wait "$setup_stub" 2>/dev/null || true
     welcome_layer_is true 10 || fail G-WELCOME-ONCE "3.38 predates 40.beta but did not show the dialog"
     [ "$(welcome_key)" = "'51.0'" ] || fail G-WELCOME-ONCE "the key is $(welcome_key) after showing"
     pass G-WELCOME-ONCE "a recorded version stays quiet across restarts; 40.0 is not due and is left alone; 3.38 predates 40.beta, shows it and records 51.0"
-    pass G-WELCOME-SETUP "the welcome waits for Tuna Setup and GNOME Initial Setup to release their names, unrecorded and with the overview closed, then opens"
 
     # Take Tour (this dialog is still up from the 3.38 session).
     # By Return on the focused button, as a keyboard user does (#3584).
