@@ -40,7 +40,7 @@ pub mod registry;
 #[path = "../../../shell-common/src/extensions/remote.rs"]
 mod remote;
 #[path = "../../../shell-common/src/extensions/watch.rs"]
-mod watch;
+pub(crate) mod watch;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

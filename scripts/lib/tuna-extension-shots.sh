@@ -164,9 +164,15 @@ budslink_gate() {
         fail G-EXT-BUDSLINK "the BudsLink manifest does not declare its sandbox needs"
     }
     extension_shot org.tuna.extensions.BudsLink menu right
+    kill -USR1 "$bl_pid"
+    port_wait "Pixel Buds Pro 70%" || {
+        kill "$bl_pid" 2>/dev/null || true
+        port_stop
+        fail G-EXT-BUDSLINK "the menu did not follow the battery level the app signalled"
+    }
     kill "$bl_pid" 2>/dev/null || true
     port_stop
-    pass G-EXT-BUDSLINK "connected supported earbuds put BudsLink's menu in the top bar with their controls"
+    pass G-EXT-BUDSLINK "connected supported earbuds put BudsLink's menu in the top bar with their controls, and it follows the app's signals"
 }
 
 # power_status_start DAYS true|false: the port, with `power-button` so set,
