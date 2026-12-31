@@ -208,8 +208,19 @@ class ContainsProbe(unittest.TestCase):
         self.assertIn("application 'tuna-shell-gtk'", "".join(lines))
 
 
+def cache_item(path, parent, index, name):
+    """One org.a11y.atspi.Cache.GetItems entry, as GTK sends it."""
+    return ((":1.19", path), (":1.19", "/root"), (":1.19", parent), index, 0, [], name, 23, "", [0, 0])
+
+
 def fake_a11y_bus(dest, path, interface, method, signature=None, *args):
     """The a11y bus: the registry, and a shell whose second child cannot be named."""
+    if method == "GetItems":
+        return ([cache_item("/root", "/null", -1, "tuna-shell-gtk"),
+                 cache_item("/a", "/root", 0, "Top Bar"),
+                 cache_item("/hidden", "/root", 0, ""),
+                 cache_item("/box", "/hidden", 0, ""),
+                 cache_item("/label", "/box", 0, "Volume")],)
     if method == "GetChildren":
         if dest == "org.a11y.atspi.Registry":
             return ([(":1.7", "/other"), (":1.19", "/root")],)
@@ -238,6 +249,17 @@ class ShellChildren(unittest.TestCase):
         self.assertEqual(app["child_at_index"][0], first)
         self.assertEqual(app["child_at_index"][1]["name"], "<RuntimeError: gone>")
         self.assertEqual(app["child_at_index"][1]["role"], "frame")
+
+    def test_the_cache_shows_an_unlisted_toplevel_sharing_the_top_bars_index(self):
+        (app,) = m.shell_children(fake_a11y_bus, 777)
+        extents = [0, 0, 1280, 32]
+        self.assertEqual(app["cache_toplevels"], [
+            {"path": "/a", "index": 0, "name": "Top Bar", "listed": True,
+             "extents": extents, "inside": []},
+            # Not listed by GetChildren; its label says which window it is.
+            {"path": "/hidden", "index": 0, "name": "", "listed": False,
+             "extents": extents, "inside": ["Volume"]},
+        ])
 
 
 class Sections(unittest.TestCase):

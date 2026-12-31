@@ -68,6 +68,7 @@ decision 6 below. Nothing is submitted to GNOME or Flatpak.
 | GTK | `patches/gtk-session-restore/`: GTK 4.24.1 with Vovk's `avovk/async-state-saving` (`GtkRestorable`, `GtkStateNode`, builder `<state>`, his authorship kept), plus GtkApplication and GtkApplicationWindow saving and restoring through it, asynchronously, and registration with the portal, falling back to gnome-session's methods |
 | Portal | `patches/xdg-desktop-portal-save-restore/`: xdg-desktop-portal 1.22.1 with `org.freedesktop.portal.SaveRestore` from #1818, fixed and tested |
 | Backend | the compositor serves `org.freedesktop.impl.portal.SaveRestore` over the same relaunch store (`tuna-session.portal`) |
+| Saving | at logout, restart and power off the compositor sends `SaveHint` as the end is asked for and again once it is confirmed, then waits at most 3 s in all for the answers; a forced logout does not wait. It does the same as the system goes to sleep, or restarts or powers off without asking the session (`systemctl reboot`), holding logind back under its own delay inhibitor, so the lock screen does not wait for it; such a restart also seals the store, so the apps it stops come back |
 | Scroll mode | a window's session keeps its strip column, tile order, width, height share, tabbing and full screen |
 | Switch | unchanged: `org.tuna.desktop.session app-restore`, off by default, in Tuna Settings (hanthor/rune-adwaita) |
 
@@ -75,6 +76,28 @@ Proven nested (`scripts/tuna-session-restore-full-proof`, G-RESTORE-*)
 with the patched GTK's demo app: four windows in two strip columns over
 two workspaces come back after logout and login with their text, and after
 a kill on the next launch.
+
+### Apps with no support of their own
+
+`org.tuna.desktop.session restore-windows` (#3570, `window_memory.rs`) is a
+second switch, also off by default, for the apps that save nothing, which is
+most of them. Every few seconds, and once more as the session ends, the
+compositor writes the open windows to `$XDG_STATE_HOME/tuna/windows.json`:
+app, title, output, workspace, rectangle, state, strip place and order. At
+login it starts those apps and, for a minute, puts each window that opens
+where the saved one of the same title was, else the app's first.
+
+- **With `app-restore`.** Both can be on. An app that registers to be
+  restored is started once, by the relaunch store, and one with a window
+  session places its own windows; this list then leaves it alone.
+- **With autostart.** An app that has an active autostart entry is not started
+  again. Its windows are still put back when it opens them.
+- **Limits.** What a window showed is lost. Several windows of an app return
+  only if the app opens them. An app whose ID has no desktop file is not
+  started. The list holds window titles, unlike the window-session store.
+
+Proven nested (`scripts/tuna-session-restore-proof`, G-WINDOW-MEMORY*) in both
+floating and scroll mode; an installed logout and reboot are not.
 
 Not proven: a Flatpak app, real hardware and more than one output, the
 installed image, and any shipped GNOME app (none calls the save API).
@@ -247,12 +270,17 @@ gnome-session and xdg-desktop-portal". GTK 4.24 still calls it directly.
 - **GTK 4.23.0 to 4.23.2 development builds:** `gtk4-demo`, and briefly
   `gtk4-node-editor` until !9161 and !9413 removed it.
 - **Qt:** QtWayland has a client implementation. KDE says it is
-  experimental in Qt 6.11. A Yakuake bug report on Plasma 6.8.4 and Qt
-  6.12.1 shows Qt apps binding `xdg_session_manager_v1` by default; the
-  reporter turned it off with
-  `QT_WAYLAND_DISABLED_INTERFACES=xdg_session_manager_v1`. Qt apps on
-  that Qt should therefore restore their windows on Tuna today; no Tuna
-  proof covers this yet.
+  experimental in Qt 6.11. Qt 6.12.1 binds `xdg_session_manager_v1` by
+  default, and its windows are restored on Tuna (**proven**,
+  G-SESSION-RESTORE-QT), on these conditions:
+  - the app gives each window a role (`QWidget::setWindowRole`);
+    QtWayland sends `restore_toplevel` only for those;
+  - the app saves `QGuiApplication::sessionId()` and is started again with
+    `-session <id>`;
+  - Qt's 6.12 branch after 6.12.1 does not bind the protocol when
+    `XDG_CURRENT_DESKTOP` contains `GNOME` (Tuna sets `Tuna:GNOME`)
+    unless `QT_WAYLAND_ENABLE_XDG_SESSION_MANAGER` is set. Tuna does not
+    set it.
 - **Electron and Firefox:** no client support yet
   (electron/electron#56078).
 
@@ -276,10 +304,9 @@ gnome-session and xdg-desktop-portal". GTK 4.24 still calls it directly.
 
 On an unmodified GNOME 51 session with GNOME's own apps, **windows do
 not come back after logout or reboot, and apps do not relaunch.** The
-global is advertised, but no GNOME app uses it. A Qt app that binds the
-protocol (Qt 6.12, per the Yakuake report), or a custom client, gets
-its window placement back. "Reopen Windows After
-Login" is not in Settings.
+global is advertised, but no GNOME app uses it. A custom client, or a Qt
+6.12 app that meets [Qt's conditions](#which-apps-support-it), gets its
+window placement back. "Reopen Windows After Login" is not in Settings.
 
 This is the parity baseline. Tuna's P-SY-08 row already records it.
 
@@ -321,7 +348,8 @@ since #840, as Mutter 51 does, and on purpose differs in a few places:
   (`crates/compositor/examples/tuna-session-restore-client.rs`), not GTK.
   `scripts/tuna-session-restore-gtk-proof` (G-SESSION-RESTORE-GTK*) uses
   a real GTK 4.23.2 app, and the `session-restore-journey` workflow
-  covers logout and reboot of the installed session.
+  covers logout and reboot of the installed session. The same script
+  drives a Qt 6.12 app (G-SESSION-RESTORE-QT).
 - Not proven: multi-output hardware and a stock GTK 4.26 app. Those are
   the gaps in #338.
 
@@ -366,7 +394,8 @@ synced, then renamed over the old one, in a `0700` directory
 2. Inside a session, toplevels are keyed by the client's name.
 3. Restore applies only to `restore_toplevel` sent before the first
    commit. After that, the request is `already_mapped`.
-4. Output: the saved output name, if that output is connected. If not,
+4. Output: the saved output name, if that output is connected. The
+   rectangle moves with it when it stands elsewhere now. If not,
    the output that holds most of the saved rectangle. If none does, the
    primary output; the rectangle is moved onto it.
 5. Workspace: the saved index, if it exists. Under dynamic workspaces, a
@@ -487,7 +516,7 @@ the GNOME runtime does not have.
 | GTK 4.24 (every GNOME 51 app) | no; GTK never binds the global | no |
 | GTK 4.23.0 to 4.23.2 apps with `support-save` (gtk4-demo) | **yes**, today | yes, unsandboxed, with Layer 2 on |
 | GTK 4.26 apps (expected) | yes | unsandboxed through Layer 2; Flatpak through Layer 3 once GTK uses the portal |
-| Qt 6.12 apps | expected yes, unproven | no (out of scope) |
+| Qt 6.12 apps with window roles and a saved session id | **proven** (6.12.1; [conditions](#which-apps-support-it)) | no (out of scope) |
 | Electron, Firefox, X11 apps | no | no |
 
 Apps that do not opt in are placed as usual. Tuna does not guess at
@@ -527,6 +556,10 @@ pinned by tag and commit, once into a cached proof image, and run its
 When GTK 4.26 ships, switch the pin to it. Assertion names:
 `G-SESSION-RESTORE-GTK`, `G-SESSION-RESTORE-GTK-PRISTINE`,
 `G-SESSION-RESTORE-GTK424`.
+
+The same image holds Fedora 45's Qt 6, and `qt.py` restores a two-window Qt
+app (`qt-client.cpp`) the same way, with a control run that passes no
+`-session`: `G-SESSION-RESTORE-QT`.
 
 **VM journey** (slice 2), a Corral journey on the published Marlin image:
 
@@ -573,7 +606,7 @@ for GNOME 51 parity: the ledger row cites their assertions. Slices 4 and
 the feature.
 
 Multi-output restore on real hardware stays a hardware-qualification
-item (#1049), not a slice.
+item (#4017), not a slice.
 
 ## Risks
 
@@ -598,7 +631,8 @@ item (#1049), not a slice.
 - **Divergence from Mutter on security** (sandbox owner). A Flatpak app
   that moves between engines, or changes app id, loses its layout. That
   is acceptable, and is recorded in the ledger's Differences column.
-- **Qt apps probably already restore on Tuna**, unlike GNOME's own apps
+- **Qt apps already restore on Tuna** (on the
+  [conditions above](#which-apps-support-it)), unlike GNOME's own apps
   on stock GNOME 51. That is not a divergence: Mutter restores Qt apps too. The Yakuake
   bug shows Qt's per-screen geometry can be wrong. Treat Qt reports as Qt
   bugs unless the store shows the compositor saved the wrong rectangle.
