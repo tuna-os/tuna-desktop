@@ -239,6 +239,7 @@
 - runa:the_map_has_nothing_in_it_until_it_is_shown
 - runa:the_workspace_popup_is_upright
 - runa:the_upright_popup_is_at_the_side_of_the_monitor
+- runa:the_workspace_popups_surface_grows_with_the_text
 - runa:shared::strip_position::tests::every_position_has_its_own_icon_and_tooltip
 - cargo:take_mode_drops_taken_windows_as_columns
 - cargo:take_mode_drops_in_place_and_clears_on_mode_change

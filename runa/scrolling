@@ -5,8 +5,9 @@
 # Usage: runa/scrolling GTK_BIN_DIR RUNA_BINARY
 #
 # The workspace's name, colour, picture and folder; the position in the top bar and its wheel; the
-# map while Super is held; where the workspace popup is; the rows of the list of shortcuts; the offer of the tour, its steps and its
-# end; and an agent that opens in a terminal, or can't. Takes about a minute.
+# map while Super is held; where the workspace popup is; the rows of the list of shortcuts; the offer
+# of the tour, its steps and its end; and an agent that opens in a terminal, or can't. Takes about a
+# minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)

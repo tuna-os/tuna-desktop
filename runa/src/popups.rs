@@ -1,6 +1,7 @@
 //! What comes up by itself: the on-screen display and the workspace popup. Banners are in
 //! `banner.rs`, and Alt+Tab in `switcher.rs`.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use adw::icon::symbolic;
@@ -26,6 +27,7 @@ pub fn osd_size() -> (f32, f32) {
 }
 
 /// Where the workspace popup's surface is, and its size.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub edge: ScreenEdge,
     /// From that edge.
@@ -53,6 +55,12 @@ pub fn workspace_place(stacked: bool) -> Place {
         // As high as all the dots, and as wide as the pill with room to the monitor's edge.
         size: (58.0 + 2.0 * SIDE_GAP, 44.0 * MOST_DOTS as f32 + 40.0),
     }
+}
+
+/// The place to move and resize the popup's surface to, if it is not the `last` one any more.
+pub fn workspace_moved(last: &Cell<Place>, stacked: bool) -> Option<Place> {
+    let at = workspace_place(stacked);
+    (last.replace(at) != at).then_some(at)
 }
 
 const SIDE_GAP: f32 = 12.0;

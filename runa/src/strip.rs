@@ -465,6 +465,36 @@ mod tests {
         FORCED.set(None);
     }
 
+    /// Large text makes the row's pill higher, and its surface with it, in the same layout.
+    #[test]
+    fn the_workspace_popups_surface_grows_with_the_text() {
+        let last = std::cell::Cell::new(popups::workspace_place(false));
+        assert_eq!(popups::workspace_moved(&last, false), None);
+        shell::set_look(shell::Look {
+            text_scale: 3.0,
+            ..Default::default()
+        });
+        let at = popups::workspace_moved(&last, false).expect("a new size");
+        let mut s = scrolling();
+        s.strip.stacked = false;
+        s.workspace_popup = Some((1, 4));
+        let popup = |session, cmds| Popup {
+            session,
+            cmds,
+            shown: true,
+            alt: false,
+        };
+        let ui = Surface::new(popup, popups::workspace_view, at.size, s);
+        let all = ui.runtime.elements();
+        let pill = all
+            .iter()
+            .find(|e| e.key.as_deref() == Some("workspace-switcher"));
+        let [_, y, _, h] = pill.unwrap().rect;
+        assert!(y >= 0.0 && y + h <= at.size.1, "{y} {h} {:?}", at.size);
+        assert_eq!(popups::workspace_moved(&last, false), None);
+        shell::set_look(shell::Look::default());
+    }
+
     fn ui_cmds() -> crate::session::Cmds {
         crate::session::Cmds(async_channel::unbounded().0, async_channel::unbounded().0)
     }
