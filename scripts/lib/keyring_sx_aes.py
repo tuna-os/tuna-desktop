@@ -14,8 +14,8 @@ The exchange is a GKeyFile with one group:
     iv=<base64 16 bytes>                             (with secret)
 
 Group ietf-ike-grp-modp-1536 (RFC 3526 group 5, generator 2), a private key
-below 2**1535, the shared secret the 192-byte big-endian g**xy mod p,
-HKDF-SHA256 with the default salt and empty info down to a 16-byte key.
+below 2**1535, the shared secret g**xy mod p, big-endian with no leading
+zeros, HKDF-SHA256 with the default salt and empty info down to a 16-byte key.
 """
 import base64
 import hashlib
@@ -229,7 +229,8 @@ class Exchange:
         fields = parse(text)
         if self.key is None:
             peer = int.from_bytes(base64.b64decode(fields["public"]), "big")
-            shared = pow(peer, self.private, PRIME).to_bytes(PRIME_BYTES, "big")
+            # No leading zeros, as gcr 3, gcr 4 before 4.3 and gcr on GnuTLS (#3338).
+            shared = _int_bytes(pow(peer, self.private, PRIME))
             self.key = hkdf_sha256(shared, KEY_BYTES)
         if "secret" not in fields:
             return None
