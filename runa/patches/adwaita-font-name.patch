@@ -1,0 +1,91 @@
+diff --git a/crates/rune-adwaita/src/app.rs b/crates/rune-adwaita/src/app.rs
+index 012a94b..8155477 100644
+--- a/crates/rune-adwaita/src/app.rs
++++ b/crates/rune-adwaita/src/app.rs
+@@ -13,6 +13,42 @@ use crate::window::Window;
+ /// GNOME's interface and monospace fonts, for `AppSpec::families`.
+ pub const FONTS: (&str, &str) = ("Adwaita Sans, Inter", "Adwaita Mono, ui-monospace");
+ 
++/// What Pango takes for style and not for the name of a font, at the end of a description,
++/// without the dashes.
++#[rustfmt::skip]
++const STYLES: [&str; 46] = [
++    "normal", "roman", "oblique", "italic", "smallcaps", "allsmallcaps", "petitecaps",
++    "allpetitecaps", "unicase", "titlecaps", "thin", "ultralight", "extralight", "light",
++    "semilight", "demilight", "book", "regular", "medium", "semibold", "demibold", "bold",
++    "ultrabold", "extrabold", "heavy", "black", "ultraheavy", "extraheavy", "ultrablack",
++    "extrablack", "ultracondensed", "extracondensed", "condensed", "semicondensed",
++    "semiexpanded", "expanded", "extraexpanded", "ultraexpanded", "notrotated", "south",
++    "upsidedown", "north", "rotatedleft", "east", "rotatedright", "west",
++];
++
++/// The families to draw in for a Pango font description such as `Inter Bold 11`, as in
++/// `org.gnome.desktop.interface font-name`, with [`FONTS`] for when they aren't there.
++pub fn font_families(description: &str) -> String {
++    let size = |word: &str| {
++        let number = word.strip_suffix("px");
++        let number = number.unwrap_or_else(|| word.strip_suffix("pt").unwrap_or(word));
++        number.parse().is_ok_and(|n: f32| n > 0.0 && n.is_finite())
++    };
++    let style = |word: &str| STYLES.contains(&word.replace('-', "").to_ascii_lowercase().as_str());
++    let mut words: Vec<&str> = description.split_whitespace().collect();
++    if words.last().is_some_and(|word| size(word)) {
++        words.pop();
++    }
++    // A comma ends the families: what is before it is no style.
++    while words.last().is_some_and(|word| style(word)) {
++        words.pop();
++    }
++    match words.join(" ").trim_end_matches(',') {
++        "" => FONTS.0.to_owned(),
++        family => format!("{family}, {}", FONTS.0),
++    }
++}
++
+ const TOAST_SECONDS: f64 = 5.0;
+ 
+ /// An Adwaita app.
+@@ -270,6 +306,11 @@ impl<A: App> Shell<A> {
+ 
+     fn poll(&mut self, tx: &mut Tx) -> bool {
+         let mut changed = self.app.poll();
++        // The user's font, at the start and whenever something wakes the app: an app that
++        // [watches](crate::gsettings::Settings::watch) `org.gnome.desktop.interface` follows
++        // it as it changes. Asking for the families that are in use costs nothing.
++        #[cfg(feature = "gsettings")]
++        tx.set_font_families(font_families(&crate::gsettings::font_name()), FONTS.1);
+         if !self.ui.toasts.is_empty() && tx.clock() >= self.ui.toast_due {
+             self.ui.dismiss_toast(tx);
+             changed = true;
+diff --git a/crates/rune-adwaita/src/gsettings.rs b/crates/rune-adwaita/src/gsettings.rs
+index dcf572e..76c10c5 100644
+--- a/crates/rune-adwaita/src/gsettings.rs
++++ b/crates/rune-adwaita/src/gsettings.rs
+@@ -366,6 +366,14 @@ impl Settings {
+     }
+ }
+ 
++/// The user's font for interfaces; empty when the system has no such setting.
++pub(crate) fn font_name() -> String {
++    thread_local! {
++        static SYSTEM: Settings = Settings::system();
++    }
++    SYSTEM.with(|s| s.string(Key::new("org.gnome.desktop.interface", "font-name")))
++}
++
+ fn lookup(id: &str) -> Option<gio::SettingsSchema> {
+     gio::SettingsSchemaSource::default()?.lookup(id, true)
+ }
+diff --git a/crates/rune-adwaita/src/lib.rs b/crates/rune-adwaita/src/lib.rs
+index 2322218..4812c26 100644
+--- a/crates/rune-adwaita/src/lib.rs
++++ b/crates/rune-adwaita/src/lib.rs
+@@ -53,7 +53,7 @@ pub mod ui;
+ mod widgets;
+ mod window;
+ 
+-pub use app::{App, Application, Build, Event, FONTS, Handle, Shell, ViewCx};
++pub use app::{App, Application, Build, Event, FONTS, Handle, Shell, ViewCx, font_families};
+ pub use button::{Button, ButtonStyle};
+ pub use controls::{Choice, ToggleGroup};
+ pub use dialog::{AboutDialog, AlertDialog, Dialog, ResponseStyle, ShortcutsDialog};

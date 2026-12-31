@@ -123,7 +123,8 @@ Rune has no releases, and Runa gets it with rune-adwaita's patches, so the two m
    `tuna-settings`.
 3. Run `runa/setup`. It applies every `rune-adwaita/patches/rune-*.patch`, not only the one for
    popup menus, in the order of their names, then `optional/rune-wayland-surface-facts.patch`, and then
-   every `runa/patches/rune-*.patch`.
+   every `runa/patches/rune-*.patch`. rune-adwaita gets `runa/patches/adwaita-*.patch`, which go
+   once the revision has their change.
 4. If a patch no longer applies, fix it in rune-adwaita: apply it to the new Rune with
    `git apply --3way` or `--reject`, resolve the conflicts, write the patch again from `git diff`
    and commit that there. If Rune now does what a patch added, delete the patch. Then go back to
