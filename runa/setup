@@ -4,7 +4,8 @@
 # names: a panel can open popup menus, and assistive technology hears which surface is in use. Of the
 # optional ones it gets the one that keeps the bar moving while the overview opens (docs/spec/runa/gpu.md).
 # Then it gets the patches in patches/: a copy that does not go to the Wayland data device says why,
-# and a surface can change its layer-shell namespace.
+# and a surface can change its layer-shell namespace. rune-adwaita gets patches/adwaita-*.patch:
+# its apps draw in the user's font.
 #
 # Usage: runa/setup [RUNE RUNE_ADWAITA]
 #
@@ -28,6 +29,16 @@ checkout() { # checkout DIR URL REV
     git -C "$1" checkout -qf "$3"
 }
 
+# What is in a checkout of ours, down to each changed or added file: Cargo.lock says nothing of a
+# path.
+have() {
+    [ -d "$1/.git" ] || return 1
+    git -C "$1" rev-parse HEAD
+    git -C "$1" add -AN && git -C "$1" diff HEAD | sha256sum
+}
+
+adw_patches=("$PWD"/patches/adwaita-*.patch)
+
 mkdir -p .deps
 if [ $# = 2 ]; then
     # Not over a checkout, or an earlier copy: that could hold someone's changes.
@@ -38,7 +49,18 @@ if [ $# = 2 ]; then
     cp -r "$adw_from" .deps/rune-adwaita
     chmod -R u+w .deps
 else
-    checkout .deps/rune-adwaita https://github.com/hanthor/rune-adwaita "$adw_rev"
+    adw_want="$adw_rev $(cat "${adw_patches[@]}" | sha256sum | cut -d' ' -f1)"
+    adw_stamp=$(cat .deps/rune-adwaita.stamp 2>/dev/null || true)
+    adw_have=$(have .deps/rune-adwaita 2>/dev/null || true)
+    if [ "$adw_stamp" != "$adw_want $adw_have" ]; then
+        # As the last run left it: our patches go, so that checkout finds no change of anyone's.
+        if [ -n "$adw_have" ] && [[ $adw_stamp == *" $adw_have" ]]; then
+            git -C .deps/rune-adwaita reset -q --hard && git -C .deps/rune-adwaita clean -qfd
+        fi
+        checkout .deps/rune-adwaita https://github.com/hanthor/rune-adwaita "$adw_rev"
+        for patch in "${adw_patches[@]}"; do git -C .deps/rune-adwaita apply "$patch"; done
+        echo "$adw_want $(have .deps/rune-adwaita)" > .deps/rune-adwaita.stamp
+    fi
 fi
 grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml || {
     echo "setup: rune-adwaita $adw_rev pins another Rune than $rune_rev" >&2
@@ -51,21 +73,16 @@ if [ $# = 2 ]; then
     # Without this, Git would take the folder for a part of the repository around it and skip the files.
     export GIT_CEILING_DIRECTORIES="$PWD/.deps"
     for patch in "${patches[@]}"; do git -C .deps/rune apply "$patch"; done
+    for patch in "${adw_patches[@]}"; do git -C .deps/rune-adwaita apply "$patch"; done
     echo "Rune ${rune_rev:0:12} with its patches is in runa/.deps/rune, from $rune_from"
     exit
 fi
 want="$rune_rev $(cat "${patches[@]}" | sha256sum | cut -d' ' -f1)"
-# What is there, down to each changed or added file: Cargo.lock says nothing of a path.
-have() {
-    [ -d .deps/rune/.git ] || return 1
-    git -C .deps/rune rev-parse HEAD
-    git -C .deps/rune add -AN && git -C .deps/rune diff HEAD | sha256sum
-}
-if [ "$(cat .deps/rune.stamp 2>/dev/null)" != "$want $(have 2>/dev/null)" ]; then
+if [ "$(cat .deps/rune.stamp 2>/dev/null)" != "$want $(have .deps/rune 2>/dev/null)" ]; then
     # Only our own checkout: files the patch added must go before it is applied again.
     [ -d .deps/rune/.git ] && git -C .deps/rune reset -q --hard && git -C .deps/rune clean -qfd
     checkout .deps/rune https://github.com/anomalyco/rune "$rune_rev"
     for patch in "${patches[@]}"; do git -C .deps/rune apply "$patch"; done
-    echo "$want $(have)" > .deps/rune.stamp
+    echo "$want $(have .deps/rune)" > .deps/rune.stamp
 fi
 echo "Rune ${rune_rev:0:12} with its patches is in runa/.deps/rune"
