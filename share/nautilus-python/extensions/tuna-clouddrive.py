@@ -20,8 +20,8 @@ Send to Cloud Drive copies local files into a chosen folder of a cloud drive,
 where a later sync of the service uploads them, unless it holds local files. It never replaces a file, leaves
 the sources where they are and shares nothing.
 
-Always Keep on This Device and Free Up Space show only where the drive is
-mounted as placeholders: without the mount, freeing a file's space removes it
+Always Keep on This Device and Free Up Space, also for several files at once,
+show only where the drive is mounted as placeholders: without the mount, freeing a file's space removes it
 from the folder, and Files could not bring it back.
 
 The menu is built on Files's UI thread, so it only reads the lists of cloud
@@ -170,6 +170,17 @@ FREE_MESSAGES = {
 }
 NO_ANSWER_MESSAGE = ("The cloud drive has not answered. It may still be working. "
                      "Check the file later.")
+
+# For several files at once: one text whatever failed, also a lost answer, so
+# it does not say that nothing happened.
+SEVERAL_MESSAGES = {
+    "Pin": ("Could not keep every file on this device",
+            "Some of the selected files may not have been kept on this device. "
+            "Check them later and try again."),
+    "FreeUpSpace": ("Could not free up space for every file",
+                    "The space of some of the selected files may not have been freed. "
+                    "Check them later and try again."),
+}
 
 NOT_A_DRIVE_MESSAGE = "Choose a folder in a cloud drive."
 
@@ -638,6 +649,33 @@ class CloudDrive:
         except Exception as error:
             failed(error)
 
+    def keep_or_free_each(self, paths, method):
+        """Call method, Pin or FreeUpSpace, on each of paths, the next once the
+        last is answered: the service works on one file of a drive at a time,
+        and a waiting call would run out of time. Never raises; any failures
+        are one notification at the end."""
+        left, failures = iter(paths), []
+
+        def answered(connection, result):
+            try:
+                connection.call_finish(result)
+            except Exception:
+                failures.append(True)
+            send_next()
+
+        def send_next():
+            for path in left:
+                try:
+                    self.call(method, GLib.Variant("(s)", (path,)), "()", PIN_TIMEOUT,
+                              answered)
+                    return
+                except Exception:
+                    failures.append(True)
+            if failures:
+                notify(self.connection, *SEVERAL_MESSAGES[method])
+
+        send_next()
+
     def has_item(self, path):
         """Whether the drive knows a file or folder at path, which need not be on disk.
         Blocks; raises if the service does not say."""
@@ -1070,20 +1108,28 @@ def address_items(path, cloud, method="GetWebUrl"):
     ]
 
 
-def pin_items(path, cloud):
-    """Always Keep on This Device and Free Up Space, for a local regular file
-    of a mounted drive. Whether it is pinned is not known here."""
-    if not any(is_below(root, path) and is_mounted_drive(root) for root in cloud.roots):
+def pin_items(paths, cloud):
+    """Always Keep on This Device and Free Up Space, if every one of paths is a
+    local regular file of a mounted drive. Whether one is pinned is not known
+    here."""
+    # The mount table is read once for each root, however many files there are.
+    mounted = [root for root in cloud.roots
+               if any(is_below(root, path) for path in paths) and is_mounted_drive(root)]
+    if not all(any(is_below(root, path) for root in mounted) and is_local_file(path)
+               for path in paths):
         return []
-    if not is_local_file(path):
-        return []
+    paths = tuple(paths)
+
+    def run(method, summary, messages):
+        if len(paths) == 1:
+            return lambda: cloud.keep_or_free(paths[0], method, summary, messages)
+        return lambda: cloud.keep_or_free_each(paths, method)
+
     return [
         Item("TunaCloudDrive::KeepOnDevice", "Always Keep on This Device",
-             lambda: cloud.keep_or_free(path, "Pin", "Could not keep on this device",
-                                        PIN_MESSAGES)),
+             run("Pin", "Could not keep on this device", PIN_MESSAGES)),
         Item("TunaCloudDrive::FreeUpSpace", "Free Up Space",
-             lambda: cloud.keep_or_free(path, "FreeUpSpace", "Could not free up space",
-                                        FREE_MESSAGES)),
+             run("FreeUpSpace", "Could not free up space", FREE_MESSAGES)),
     ]
 
 
@@ -1092,7 +1138,9 @@ def items_for(paths, cloud=CLOUD):
     if not paths or any(path is None for path in paths):
         return []
     path = paths[0]
-    if len(paths) != 1 or not any(is_below(root, path) for root in cloud.roots):
+    if len(paths) != 1:
+        return pin_items(paths, cloud) or send_items(paths, cloud)
+    if not any(is_below(root, path) for root in cloud.roots):
         return send_items(paths, cloud)
     return [
         *address_items(path, cloud),
@@ -1100,7 +1148,7 @@ def items_for(paths, cloud=CLOUD):
              lambda: cloud.show_versions(path)),
         Item("TunaCloudDrive::Sharing", "Sharing\u2026",
              lambda: cloud.show_shares(path)),
-        *pin_items(path, cloud),
+        *pin_items(paths, cloud),
     ]
 
 

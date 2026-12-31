@@ -627,9 +627,9 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
 This Device and Free Up Space (`G-CLOUDDRIVE-FILES-PIN`), which call `Pin` and
 `FreeUpSpace`.
 
-- They show only for one local regular file strictly below a root that the
-  plugin finds in `/proc/self/mountinfo` with a `fuse.tuna-clouddrive` mount on
-  top, so only with `--placeholders`. Without the mount, `FreeUpSpace` removes
+- They show only if every selected item is a local regular file strictly below
+  a root that the plugin finds in `/proc/self/mountinfo` with a
+  `fuse.tuna-clouddrive` mount on top; a mixed selection shows neither. So only with `--placeholders`. Without the mount, `FreeUpSpace` removes
   the file from the real folder and Files could not bring it back. If the table
   cannot be read or understood, neither shows.
 - Both always show: building the menu makes no D-Bus call, so it does not know
@@ -639,9 +639,13 @@ This Device and Free Up Space (`G-CLOUDDRIVE-FILES-PIN`), which call `Pin` and
   bus has one name, `Failed`, for open and for held files, so its text names
   both. Without an answer from the service, the text does not say that the
   call failed.
+- Several files get one call each, the next once the last is answered, as the
+  service works on one file of a drive at a time and a waiting call would run
+  out of time. A failure does not stop the rest; any failures are one
+  notification at the end, with a fixed text for the method and no path. Files
+  quitting before the end leaves the rest without a call (*unverified*).
 - They are **untested in a running Nautilus**, and the test stands in for the
-  mount check. Folders, several files at once, and a pinned flag or toggle
-  remain.
+  mount check. Folders and a pinned flag or toggle remain.
 
 **Files emblems (slice 4).** The same plugin adds a `Nautilus.InfoProvider` that
 shows the sync state of each file (`G-CLOUDDRIVE-FILES-EMBLEMS`).
@@ -1641,20 +1645,20 @@ open call, not a file on disk.
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Sub-slices 3a-1 to 3g-2a
    under [Placeholders on disk](#placeholders-on-disk) are done; 3g-2b's
-   `V-CLOUDDRIVE-MOUNT` gate has run and fails: browsing downloads a file that
-   nothing opened on purpose (3g-2b, below). The service mounts drive folders
+   `V-CLOUDDRIVE-MOUNT` gate passes (3g-2b, below). The service mounts drive folders
    only with `--placeholders` (the packaged unit is unchanged).
 4. Emblems and conflict notifications in Files. Done: the emblems (above) and
    the shell's notifications of conflicts. Always Keep on This Device and Free
    Up Space are in the Files menu of mounted drives only, untested in a running
-   Nautilus (above); folders, several files and a pinned flag or toggle remain.
+   Nautilus (above), also for several files; folders and a pinned flag or toggle
+   remain.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Placeholders on disk
 
 **Decided; sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b, 3f, 3g-1 and 3g-2a are implemented, and 3g-2b's VM gate is added (it has run and fails).** This is the design
+3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b, 3f, 3g-1 and 3g-2a are implemented, and 3g-2b's VM gate passes.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -2258,7 +2262,7 @@ the evidence.
   describe. The mock server answers each connection on a thread of its own,
   so that a held download stops no other request, and holds a `GET` for 180
   seconds at most.
-- 3g-2b (gate added, run and failing; `V-CLOUDDRIVE-MOUNT`, `scripts/lib/vm_app_integration.py`
+- 3g-2b (done; `V-CLOUDDRIVE-MOUNT`, `scripts/lib/vm_app_integration.py`
   and `packaging/marlin/vm-lane/tuna-vm-app-integration`): for the booted stock
   Marlin session (`marlin-vm-integration`), checks that
   `tuna-clouddrive.service` is inactive by default with its hardened shipped
@@ -2277,37 +2281,14 @@ the evidence.
   downloads and reads its expected content (also after a browsing failure, so
   that the run shows whether an opener is recorded), and cleans up afterwards
   (including restoring `goa-daemon` via D-Bus activation if stopped).
-  Thumbnailers and LocalSearch are only recorded, not asserted. The gate has
-  run in `marlin-vm-integration` and fails: while Files only listed, navigated
-  and searched, the service sent a `GET` for `picture.png`. That run does not
-  show which process opened it, so the guard is unchanged. The gate now records,
-  for each `GET` of a file, the threads then waiting on a FUSE reply, with
-  their program, command line and parents (`openers` in
-  `clouddrive-mount.json`). The kernel hides what a thread waits for from a
-  reader that may not inspect its process, a non-dumpable one for example, and
-  the guard does not refuse such a process. So the gate also lists the session
-  user's processes of that kind, with their threads' states and their parents
-  (`uninspected`): these are candidates, not proof that they opened the file.
-  The next run on main should show the cause or narrow it to those. The
-  same run also reported `.nomedia` missing: that was the gate looking as root,
-  which cannot look into the user's mount, and it now looks as the user.
+  Thumbnailers and LocalSearch are only recorded, not asserted.
 
-  Main runs 52735604201 and 52769660712 still failed with one `GET` for
-  `picture.png` while Files only listed, navigated and searched. The second
-  already refused `localsearch-3` and `tracker-miner-fs-3`. In its record the
-  only waiter on the mount that is not a FUSE server reading its own requests
-  is a thread of Nautilus, and no session process that may not be inspected
-  other than `systemd`, `(sd-pam)` and `fusermount3` is listed. The record does
-  not show what in Nautilus opened the file or how, and a person's copy or open
-  comes from programs like it, so the guard still does not refuse it. The
-  service now logs one line for each download that an open or a change of size
-  starts or is refused: the calling thread and its name, its process, the names
-  of its program and its parent's, and the open flags, but no file name or path.
-  The gate records these lines (`downloads` in `clouddrive-mount.json`), so
-  that the next run on main names the caller.
-  The refusal of an open with `O_NOATIME` (above) was added for this `GET`.
-  Such an open is refused before the guard and is not logged. No full run on
-  main has yet shown the gate passing with it.
+  Earlier runs on main failed with a `GET` for `picture.png` while Files only
+  listed, navigated and searched; the refusal of an open with `O_NOATIME`
+  (above) was added for it. Main run 52892124078 (commit 55009a31a) passes:
+  no `GET` until the explicit read of `unread.txt`. The service also logs each
+  download that an open starts or refuses, without a file name or path, and the
+  gate records these lines (`downloads` in `clouddrive-mount.json`).
 
 ### Crate, runtime and packages
 
@@ -2367,7 +2348,7 @@ container pods of `desktop-proofs` have no `/dev/fuse`.
 | 3f (done) | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder`, `a_mounted_folder_that_cannot_be_mounted_again_is_told_once` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g-1 (done) | The Flatpak half of the VM test above: a sandboxed app chooses, reads and saves in a mounted drive through the portals, across a restart, and offline | `tuna-clouddrive-flatpak-proof`, with the helper tests in `scripts/tests/test_clouddrive_flatpak_proof.py` | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
 | 3g-2a (done) | A `--filesystem=home` app, already running, across a kill and restart of the service; the chooser and the document portal during a held download | `tuna-clouddrive-flatpak-proof`, with the helper tests in `scripts/tests/test_clouddrive_flatpak_proof.py`, `a_held_download_stalls_no_other_request` and the examples' unit tests | `G-CLOUDDRIVE-MOUNT-FLATPAK-LIVE` |
-| 3g-2b (gate added, run and failing) | What Files, thumbnailers and LocalSearch open in a mounted drive, in a stock session with the packaged service and the example drop-in (asserts the unit, drop-in, FUSE mount, Nautilus navigation/search with zero `GET`s, explicit read and cleanup; only records thumbnailers and LocalSearch; fails in `marlin-vm-integration` on a `GET` while browsing) | `scripts/lib/vm_app_integration.py`, `packaging/marlin/vm-lane/tuna-vm-app-integration`, and unit tests in `scripts/tests/test_vm_app_integration.py` | `V-CLOUDDRIVE-MOUNT` |
+| 3g-2b (done) | What Files, thumbnailers and LocalSearch open in a mounted drive, in a stock session with the packaged service and the example drop-in (asserts the unit, drop-in, FUSE mount, Nautilus navigation/search with zero `GET`s, explicit read and cleanup; only records thumbnailers and LocalSearch) | `scripts/lib/vm_app_integration.py`, `packaging/marlin/vm-lane/tuna-vm-app-integration`, and unit tests in `scripts/tests/test_vm_app_integration.py` | `V-CLOUDDRIVE-MOUNT` |
 
 With the option, an existing real folder is entered, and a mounted one is moved
 back when its account is disabled, removed or has no drive (3e-2b). If a move or
@@ -2382,7 +2363,7 @@ is not opened. It posts it once for each account ID while it runs, so a later
 try, after the drive was closed and opened again, or after the account was
 removed and added again, does not repeat it, and it does not remember it across
 a restart. Making placeholders the default is not part of these, and
-needs 3g-2b first.
+needed 3g-2b first.
 
 ## Alternatives
 
