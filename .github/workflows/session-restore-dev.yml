@@ -1,0 +1,47 @@
+name: session restore (temporary)
+# These proofs do not run on pull requests; this runs them once on this branch
+# and is removed before merging.
+on:
+  push:
+    branches: [claude/project-thread-4t5axj]
+    paths: [.github/workflows/session-restore-dev.yml]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+jobs:
+  full:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends podman shellcheck libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libpipewire-0.3-dev pkg-config clang libpam0g-dev libglib2.0-dev libgtk-4-dev libadwaita-1-dev
+      - run: cargo build --release --locked -p tuna-compositor --bin tuna-compositor -p tuna-extensions-app --bin tuna-extensions
+      - run: |
+          shellcheck scripts/tuna-session-restore-full-proof tests/session-restore-full/*.sh
+          time scripts/tuna-session-restore-full-proof --compositor target/release/tuna-compositor \
+            --extensions target/release/tuna-extensions --cache "$RUNNER_TEMP/cache" --artifacts out
+      - if: always()
+        run: |
+          for d in out out/flatpak; do echo "=== $d"; tail -c 3000 $d/receipt.json || true; tail -n 25 $d/run.log || true; done
+          for f in out/extensions-*.log; do echo "=== $f"; tail -n 20 "$f"; done
+  login-time:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libclang-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev libglib2.0-bin xvfb xdotool scrot xwayland dbus dbus-x11 dconf-gsettings-backend dconf-service at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-4.0 gir1.2-adw-1 gsettings-desktop-schemas gnome-settings-daemon-common adwaita-icon-theme fonts-inter mesa-vulkan-drivers libgl1-mesa-dri jq xdg-dbus-proxy gnome-calculator
+      - run: |
+          cargo build --locked -p tuna-compositor
+          cargo build --locked -p tuna-extension -p tuna-extension-ports --bins
+          runa/setup
+          cd runa && cargo build --locked --bin runa-tuna
+      - run: scripts/tuna-restore-login-time-proof --artifacts "$RUNNER_TEMP/out" --shell runa/target/debug/runa-tuna
+      - if: always()
+        run: cat "$RUNNER_TEMP/out/assertions.txt" "$RUNNER_TEMP/out/receipt.json"
