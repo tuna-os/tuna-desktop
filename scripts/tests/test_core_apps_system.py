@@ -226,6 +226,27 @@ class ArchPackageControls(unittest.TestCase):
                 context.command.assert_not_called()
 
 
+class ExitingProcessControls(unittest.TestCase):
+    def setUp(self):
+        self.context = SimpleNamespace(uid=os.getuid())
+        self.child = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(self.child.wait)
+        self.addCleanup(self.child.kill)
+        self.prior = guest._identity(self.child.pid)
+
+    def test_unreaped_zombie_counts_as_stopped(self):
+        self.child.kill()
+        os.waitid(os.P_PID, self.child.pid, os.WEXITED | os.WNOWAIT)
+        self.assertTrue(Path("/proc", str(self.child.pid)).exists())
+        self.assertIsNone(guest._original_process(self.context, self.prior))
+
+    def test_live_process_with_unreadable_executable_still_fails(self):
+        with mock.patch.object(guest, "_identity", side_effect=FileNotFoundError), mock.patch.object(
+                guest.time, "monotonic", side_effect=[0, 3]):
+            with self.assertRaisesRegex(RuntimeError, "identity is unreadable"):
+                guest._original_process(self.context, self.prior)
+
+
 class FiniteSoftwarePreparationControls(unittest.TestCase):
     current = "a" * 64
     previous = "b" * 64
@@ -291,6 +312,38 @@ class FiniteSoftwarePreparationControls(unittest.TestCase):
         descriptor = Path(plan["flatpakref"])
         descriptor.write_text("user-replaced consumer input")
         self.assertEqual(guest._flatpak_plan(self.context, self.args)["current_commit"], self.current)
+
+    def catalog_updates(self, errors):
+        """Run catalog preparation with `flatpak update` failing as given."""
+        self.remote()
+        updates = []
+
+        def command(argv, **kwargs):
+            if argv[:2] != ["flatpak", "update"]:
+                return self.command(argv, **kwargs)
+            updates.append(kwargs)
+            error = errors[len(updates) - 1] if len(updates) <= len(errors) else ""
+            return subprocess.CompletedProcess(argv, 1 if error else 0, "", error)
+        self.context.user = command
+        return updates
+
+    COLLISION = ("error: Error moving file /home/u/.local/share/flatpak/appstream/"
+                 "flathub/x86_64/.abc-X: File exists\n")
+
+    def test_catalog_collision_with_gnome_software_is_run_once_more(self):
+        updates = self.catalog_updates([self.COLLISION])
+        plan = guest._flatpak_catalog_prepare(self.context, self.args)
+        self.assertEqual([update["timeout"] for update in updates], [18, 8])
+        self.assertEqual(plan["catalog"]["concurrent_deploy_error"], self.COLLISION)
+
+    def test_other_catalog_failures_and_a_second_collision_still_fail(self):
+        for errors, runs in ((["error: Unable to load summary\n"], 1), ([self.COLLISION] * 2, 2)):
+            with self.subTest(runs=runs):
+                self.setUp()
+                updates = self.catalog_updates(errors)
+                with self.assertRaises(RuntimeError):
+                    guest._flatpak_catalog_prepare(self.context, self.args)
+                self.assertEqual(len(updates), runs)
 
     def test_missing_plan_wrong_ref_or_changed_trust_cannot_start_catalog(self):
         with self.assertRaises(FileNotFoundError):

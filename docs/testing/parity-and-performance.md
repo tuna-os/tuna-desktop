@@ -232,6 +232,8 @@ release target/duration;
 `a_held_app_grid_swipe_and_release_match_the_gnome_51_capture`
 (`crates/shell-gtk/src/grid_slide.rs`) checks `app_display` visibility, y
 offset and full opacity (`255`) at both holds and on release.
+The script now also records the search entry and dash at each hold and at the
+settled picker, and the distiller requires them; no run has captured them yet.
 `scripts/tuna-overview-transitions-reference` distils it and rejects a failed or
 incomplete capture, a direction that never moved and a preview that is missing,
 comes or goes, or never moves. The
@@ -459,7 +461,9 @@ lock-pipeline and lock-off):
   region and the stripes behind its glyph-free columns are blurred (mean
   neighbour step under 16, against 255 in the wallpaper) and tinted.
 - G-SHELL-BLUR-DASH: in the overview the bar commits nothing (GNOME's
-  see-through bar) and the dash commits its rounded background box.
+  see-through bar). The dash commits nothing while Blur my Shell's component
+  style tints it over the blurred backdrop, and its rounded background box
+  with `override-overview-component-style false`.
 - G-SHELL-BLUR-NEAR: a maximized window turns the bar opaque (no region),
   and the blur returns once the window is gone (`WindowNearPanel`).
 - G-SHELL-BLUR-LIVE: disabled live, the region goes and the bar is opaque.

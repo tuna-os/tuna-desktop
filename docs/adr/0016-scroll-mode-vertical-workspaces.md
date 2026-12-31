@@ -6,6 +6,12 @@
   decider under the maintainer's delegation, and revisable. Per-output
   strips (#1669) follow [ADR 0019](0019-scroll-mode-output-model.md),
   accepted the same way; its slices are implemented
+- Superseded in part (2026-12-28): no sideways touchpad swipe switches
+  workspaces in scroll mode while `touchpad-swipe` is `niri`; one that does
+  not scroll the strip moves nothing. This replaces what the Context,
+  decision item 3, the swipe table and the last-but-one alternative below
+  say of those touchpad swipes. [Touchpad swipes](../niri-parity.md#touchpad-swipes)
+  has the current behaviour
 - Date: 2026-12-21
 - Owner: project
 - Related: [scroll mode and niri](../niri-parity.md), ledger rows
@@ -134,6 +140,8 @@ renumbers the rest:
   **`strip-swipe-fingers`** (#2028). Neither changes meaning. Together they
   decide what a touchpad swipe does in scroll mode, outside the overview:
 
+  (Superseded for sideways swipes under `niri`; see the status above.)
+
   | `touchpad-swipe` | `strip-swipe-fingers` | Scrolls the strip | Switches workspaces, sideways slide, 400 units | Switches workspaces, vertical slide, 300 units |
   | --- | --- | --- | --- | --- |
   | `niri` (default) | `three` (default) | three fingers sideways | four or more sideways | three up or down |
@@ -196,7 +204,7 @@ does not give each output its own workspaces, as niri does. GNOME's
   accelerators the shell grabs, and the compositor's built-in handler
   stands aside. The scroll-mode chord must win over that grab, and the
   shell's window move must not run as well.
-- The shortcuts overlay (`crates/shell-gtk/src/shortcuts_overlay.rs`) and
+- The shortcuts overlay (`crates/shell-common/src/shortcuts_overlay.rs`) and
   these documents change with the binds: the key table in
   `docs/niri-parity.md`; the Super+PgUp/PgDn row of `docs/keymap.md`, and
   its "Drag a preview to another workspace" row, whose keyboard alternative

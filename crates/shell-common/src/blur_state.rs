@@ -43,6 +43,15 @@ pub const OVERVIEW_SCHEMA: &str = "org.tuna.shell.blur-my-shell.overview";
 
 pub const LOCKSCREEN_SCHEMA: &str = "org.tuna.shell.blur-my-shell.lockscreen";
 
+/// Which parts are clear glass while blurred: no tint, and always the live
+/// scene. Only Runa follows the keys ([`ShellBlur::transparent`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Transparent {
+    pub panel: bool,
+    /// The dock and the overview's dash, which are one part.
+    pub dock: bool,
+}
+
 /// GNOME's `color-scheme`: Blur my Shell's light or dark pipelines.
 pub const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 
@@ -299,6 +308,8 @@ pub struct Look {
     pub popup: f64,
     pub app_folder: f64,
     pub dash_transparent: bool,
+    /// The parts with no tint at all.
+    pub clear: Transparent,
     /// `screenshot-corner-radius`, logical pixels.
     pub screenshot_radius: i32,
 }
@@ -312,6 +323,7 @@ impl Default for Look {
             popup: 1.0,
             app_folder: 1.0,
             dash_transparent: false,
+            clear: Transparent::default(),
             screenshot_radius: 32,
         }
     }
@@ -403,6 +415,8 @@ pub struct Prefs {
     pub overview: bool,
     /// Blur my Shell's `lockscreen blur`; Tuna has no key of its own.
     pub lockscreen: bool,
+    /// Tuna's `transparent` keys, from schemas of their own.
+    pub transparent: Transparent,
 }
 
 impl Default for Prefs {
@@ -418,6 +432,7 @@ impl Default for Prefs {
             app_folder: true,
             overview: true,
             lockscreen: true,
+            transparent: Transparent::default(),
         }
     }
 }
@@ -489,6 +504,7 @@ impl Prefs {
             app_folder: key("app-folder", defaults.app_folder),
             overview: key("overview", defaults.overview),
             lockscreen: defaults.lockscreen,
+            transparent: defaults.transparent,
         }
     }
 
@@ -565,7 +581,9 @@ pub fn blurred(prefs: Prefs, now: Conditions) -> Blurred {
         panel: on
             && prefs.panel
             && !now.overview
-            && !(prefs.panel_opaque_near_windows && now.window_near_panel),
+            && !(prefs.panel_opaque_near_windows
+                && !prefs.transparent.panel
+                && now.window_near_panel),
         dash: on && prefs.dash,
         quick_settings: on && prefs.quick_settings,
         popups: prefs.popups.and(on),
@@ -793,7 +811,7 @@ pub fn overview_style(
 /// transparent (`style-dash-to-dock` 0), whose tint the parts' rules draw
 /// for its white dots.
 pub fn styles_dash(prefs: Prefs, transparent: bool) -> bool {
-    prefs.dash && !transparent
+    prefs.dash && !transparent && !prefs.transparent.dock
 }
 
 /// The overview's components as they are drawn now.
@@ -834,6 +852,9 @@ pub struct ShellBlur {
     /// The windows blurred behind now ([`window_blur`]).
     pub windows: std::cell::RefCell<WindowBlur>,
     pub now: Cell<Conditions>,
+    /// The parts to draw clear, as the shell's keys say; follow a change
+    /// with [`Self::apply`].
+    pub transparent: Cell<Transparent>,
     pub shown: Cell<Blurred>,
     /// Whether the toolkit and the compositor blur, once known. The compositor
     /// offers blur only after its first frame passes renderer admission
@@ -869,6 +890,7 @@ impl ShellBlur {
             lock_effects: Cell::default(),
             windows: Default::default(),
             now: Cell::default(),
+            transparent: Cell::default(),
             shown: Cell::default(),
             supported: Cell::new(None),
             probes: Cell::new(0),
@@ -1043,14 +1065,16 @@ impl ShellBlur {
 
     /// Which parts show the wallpaper blurred once instead of the live
     /// scene: Blur my Shell's `static-blur` of the bar and of the dash and
-    /// dock. None while the blur is off, so that the compositor keeps no
-    /// copy of the wallpaper then.
+    /// dock, never for a transparent one. None while the blur is off, so
+    /// that the compositor keeps no copy of the wallpaper then.
     pub fn static_blur(&self) -> tuna_shell_control::features::static_blur::StaticBlur {
-        let on = self.prefs().enabled;
-        let is_static = |part| on && crate::blur_my_shell::switch(part, "static-blur");
+        let prefs = self.prefs();
+        let is_static = |part, clear: bool| {
+            prefs.enabled && !clear && crate::blur_my_shell::switch(part, "static-blur")
+        };
         tuna_shell_control::features::static_blur::StaticBlur {
-            panel: is_static(self.bms.panel.as_ref()),
-            dash_to_dock: is_static(self.bms.dash.as_ref()),
+            panel: is_static(self.bms.panel.as_ref(), prefs.transparent.panel),
+            dash_to_dock: is_static(self.bms.dash.as_ref(), prefs.transparent.dock),
         }
     }
 
@@ -1073,6 +1097,7 @@ impl ShellBlur {
             popup: brightness(self.bms.popup.as_ref()),
             app_folder: brightness(self.bms.appfolder.as_ref()),
             dash_transparent: crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
+            clear: self.transparent.get(),
             screenshot_radius: crate::blur_my_shell::screenshot_radius(self.bms.popup.as_ref()),
         }
     }
@@ -1182,13 +1207,18 @@ impl ShellBlur {
     }
 
     /// The keys now, not `enabled` while the Power Saver profile stops
-    /// the blur: every blur, the compositor's too, needs `enabled`.
+    /// the blur, or in a hardware session that renders in software
+    /// (`INHIBIT_BLUR_ENV`): every blur, the compositor's too, needs
+    /// `enabled`.
     pub fn prefs(&self) -> Prefs {
         let mut prefs = Prefs::read(self.settings.as_ref()).with_blur_my_shell(&self.bms);
         prefs.enabled |=
             crate::dock::shell_extension_enabled(self.shell.as_ref(), &[EXTENSION_UUID]);
         prefs.enabled &=
             !power_saver_stops_blur(self.style_settings.as_ref(), self.now.get().power_saver);
+        prefs.enabled &=
+            std::env::var_os(tuna_shell_control::motion::INHIBIT_BLUR_ENV).is_none_or(|v| v != "1");
+        prefs.transparent = self.transparent.get();
         prefs
     }
 
@@ -1284,6 +1314,7 @@ pub fn shell_blur(root: &gio::Settings, bms: BlurMyShell) -> ShellBlur {
         lock_effects: Cell::default(),
         windows: Default::default(),
         now: Cell::default(),
+        transparent: Cell::default(),
         shown: Cell::default(),
         supported: Cell::default(),
         probes: Cell::default(),

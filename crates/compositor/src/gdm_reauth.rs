@@ -1270,9 +1270,15 @@ impl Conversation {
     /// GDM's `Cancel`: the session's verification stops (GNOME's unlock
     /// dialog cancels the whole verifier the same way); returns once its
     /// `Reset` came or the channel closed, bounded ([`Gate::cancel`]).
+    /// Nothing is sent once a `Reset` since the begin ended this
+    /// conversation: a `Cancel` would only end the attempts begun since.
     fn cancel(&self) {
         self.channel.gate.cancel(
             || {
+                // Asked in the `Cancel`'s turn, after any other's `Reset`.
+                if self.channel.gate.resets() != self.resets {
+                    return Err("already reset".into());
+                }
                 self.channel
                     .dispatch(Call::Cancel, Limit::after(CALL_TIMEOUT))
             },

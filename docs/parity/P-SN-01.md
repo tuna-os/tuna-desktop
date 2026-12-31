@@ -66,10 +66,11 @@
 - cargo:runtime::scene_slot_tests::frame_bell_stays_under_higher_windows_and_only_in_its_slice
 - cargo:tests::live_bell_policy_survives_the_positional_control_wire
 - runa:gsd_media_keys_owns_every_media_schema_key_and_nothing_else
+- proof:S-RUNA-WELLBEING
 
 **Evidence:**
 
-In the installed session the volume and mic-mute keys are gnome-settings-daemon 51's own: gsd-media-keys (started by `tuna-session.target`) grabs them through `org.gnome.Shell` and applies `volume-step`, the `allow-volume-above-100-percent` ceiling, its feedback sound and the OSD through `ShowOSD`, while the shell binds none of the media-keys schema's keys (`crates/shell-gtk/src/keybindings.rs`);
+In the installed session the volume and mic-mute keys are gnome-settings-daemon 51's own: gsd-media-keys (started by `tuna-session.target`) grabs them through `org.gnome.Shell` and applies `volume-step`, the `allow-volume-above-100-percent` ceiling, its feedback sound and the OSD through `ShowOSD`, while the shell binds none of the media-keys schema's keys (`crates/shell-common/src/keybindings.rs`);
 G-GSD-MIC-MUTE and G-GSD-VOLUME-ONCE run the distribution gsd-media-keys against the nested shell (mic-mute with its OSD; one key press, one step).
 Without gsd-media-keys (the nested preview) the shell's native keys follow `allow-volume-above-100-percent` live up to GNOME's +11 dB ceiling like the slider, and disabling it clamps an already amplified level (`crates/shell-gtk/src/media_keys.rs`, `services.rs`);
 G-MEDIA-AMPLIFICATION proves it in the nested shell and V-AUDIO-AMPLIFICATION on the real HDA/PipeWire sink of the Marlin image (CI run 38878636595 and the published image, nightly 38844351544);
@@ -103,3 +104,4 @@ Sound playback in the `G-*` gates is a logging `canberra-gtk-play` stand-in, not
 the delivered nine-case audio proof ([native-sound-proof.md](../testing/native-sound-proof.md)) runs outside CI.
 Still missing: physical-device and installed-image qualification (the libcanberra GTK3 module is a declared deb/rpm dependency, with `check-deb-clean-install` asserting it is installed and loads; the module's version and digests on the CI-built installed image are recorded above; qualification of the published image stays with #1072 and physical hardware with #1049);
 the GTK proof's gsd-media-keys and gsd-xsettings are the runner distribution's, not 51.0 ([#353](https://github.com/tuna-os/tuna-desktop/issues/353))
+In a headless Runa session: the volume slider changes the sound of a PipeWire device (S-RUNA-WELLBEING, `runa/wellbeing`).

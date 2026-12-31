@@ -3,7 +3,10 @@
 check with stand-ins, here with the real services (#3197): GDM, PAM, logind, polkit,
 AccountsService, malcontent, Orca, Flatpak and GeoClue. Only the fingerprint reader and the lid are not real ones.
 
-Usage: runa/vm/drive DISK OUT
+Usage: runa/vm/drive [--smartcard] DISK OUT
+
+--smartcard logs in and unlocks with an emulated smart card and a real sssd, and nothing else
+(V-RUNA-LOCK-SMARTCARD-UNLOCK). DISK then has the image of runa/vm/Containerfile.smartcard.
 
 DISK is a raw disk with the image of runa/vm/Containerfile. QEMU never writes to it. The accounts
 are the image's own fixtures, with random passwords that no log may have. Needs KVM. A step that
@@ -41,7 +44,9 @@ def script(name):
 lane = script("tuna-vm-lane")
 USER, PARENT = "tuna-test", "tuna-parent"
 MONITOR = "org.gnome.SystemMonitor"
-disk, out = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
+SMARTCARD = sys.argv[1] == "--smartcard"
+disk, out = sys.argv[1 + SMARTCARD:]
+disk, out = os.path.abspath(disk), pathlib.Path(out).resolve()
 out.mkdir(parents=True, exist_ok=True)
 right, wrong, parent = (secrets.token_hex(6) for _ in range(3))
 results = []
@@ -642,6 +647,39 @@ def crashed():
     return "killed while locked: locked, back, and unlocked with the password"
 
 
+def smartcard():
+    """The judge and the guest's sssd are those of the GTK shell's V-LOCK-SMARTCARD-UNLOCK."""
+    from vm_lock_smartcard_unlock import run as prove
+
+    def recorded(does):
+        """The judge catches a RuntimeError, and still restores the guest and writes what it saw."""
+        try:
+            does()
+        except Failed as error:
+            raise RuntimeError(str(error)) from error
+
+    def choose():
+        guest.press("Login Options")
+        guest.press("Smartcard")
+
+    def password_unlock():
+        # The lock may still ask for the card's PIN. Escape goes back to the clock, which chooses
+        # the password again; it takes a second one if a menu was open.
+        for _ in range(2):
+            qmp.keys("esc")
+            time.sleep(1)
+        unlock()
+    said = {}
+    prove(qmp, guest.agent, str(out), lambda gate, ok, detail: said.update(ok=ok, detail=detail),
+          lambda: len(lane.complete_serial(serial)),
+          lambda mark: lane.session_records(lane.complete_serial(serial)[mark:]),
+          lambda: recorded(password_unlock), card, gate=SMARTCARD_STEPS[smartcard], shell="runa-tuna",
+          choose=lambda: recorded(choose))
+    if not said["ok"]:
+        raise Failed(said["detail"])
+    return said["detail"]
+
+
 def logs():
     guest.sh("journalctl -b --no-pager -o export >/run/runa-vm-journal; cat /proc/[0-9]*/cmdline >>/run/runa-vm-journal; true")
     found = guest.run("/bin/bash", "-c", "grep -acFf /dev/stdin /run/runa-vm-journal; true",
@@ -856,6 +894,10 @@ STEPS = {
     screen_time: "V-RUNA-SCREEN-TIME", logs: "V-RUNA-NO-SECRETS", restart: "V-RUNA-RESTART",
     power_off: "V-RUNA-POWER-OFF",
 }
+# With --smartcard: an image of its own, so steps of their own.
+SMARTCARD_STEPS = {login: "V-RUNA-SMARTCARD-LOGIN", smartcard: "V-RUNA-LOCK-SMARTCARD-UNLOCK"}
+if SMARTCARD:
+    STEPS = SMARTCARD_STEPS
 
 
 def assertions():
@@ -872,7 +914,12 @@ scratch = tempfile.mkdtemp(prefix="runa-vm-")
 bus = f"unix:path={scratch}/bus"
 daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", f"--address={bus}"])
 until("the bus for QEMU's display", lambda: os.path.exists(f"{scratch}/bus"), 10, 0.1)
-vm, qmp_path, _, _, agent_path = lane.boot(disk, str(out), scratch, 0, True, guest_agent=True, display_bus=bus)
+card, devices = None, {"display_bus": bus}
+if SMARTCARD:
+    from vm_lock_smartcard_unlock import create_emulated_card
+    card = create_emulated_card(os.path.join(scratch, "card"))
+    devices = {"profile": "smartcard-unlock", "smartcard": card}
+vm, qmp_path, serial, _, agent_path = lane.boot(disk, str(out), scratch, 0, True, guest_agent=True, **devices)
 try:
     qmp = lane.baseline.Qmp(qmp_path)
     guest = Guest(agent_path)

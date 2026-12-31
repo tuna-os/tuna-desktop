@@ -7630,6 +7630,7 @@ dependencies = [
  "gstreamer-app",
  "gtk4",
  "libadwaita",
+ "rustix 1.1.7",
  "serde",
  "zbus",
  "zeroize",
@@ -8041,6 +8042,8 @@ dependencies = [
 name = "tuna-shell-host"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "async-io",
  "freedesktop-desktop-entry",
  "futures-lite",
  "gio",

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Checks that Runa and Tuna Settings, which is drawn with Rune too, work as one desktop.
+# Checks that Runa and Tuna Settings, which is drawn with Rune too, work as one desktop, and that
+# Runa's words follow the font settings.
 #
 # Usage: runa/settings GTK_BIN_DIR RUNA_BINARY
 #
 # tuna-settings has to be beside RUNA_BINARY, as Cargo puts it. Its desktop file is taken from
-# there too, or from where runa/setup puts it. Takes about 20 seconds.
+# there too, or from where runa/setup puts it. Needs PIL and the font DejaVu Sans. Takes about
+# half a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,6 +27,35 @@ api = 1
 search-prefix = "nt "
 capabilities = ["add-search-provider"]
 END
+# Wallpapers to fill a row of the Background grid.
+mkdir -p "$bins/share/gnome-background-properties"
+{
+    echo '<wallpapers>'
+    for i in 1 2 3 4; do
+        : >"$bins/proof-$i.jpg"
+        echo "<wallpaper><name>Proof $i</name><filename>$bins/proof-$i.jpg</filename></wallpaper>"
+    done
+    echo '</wallpapers>'
+} >"$bins/share/gnome-background-properties/proof.xml"
+cat >"$bins/columns.py" <<'END'
+# Succeeds if the proof wallpapers stand in as many columns as the argument says.
+import sys
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+
+across = set()
+todo = [Atspi.get_desktop(0)]
+while todo:
+    node = todo.pop()
+    if node is None:
+        continue
+    if node.get_role_name() == "radio button" and (node.get_name() or "").startswith("Proof "):
+        across.add(node.get_extents(Atspi.CoordType.WINDOW).x)
+    todo += [node.get_child_at_index(i) for i in range(node.get_child_count())]
+print(f"{len(across)} columns at {sorted(across)}")
+sys.exit(len(across) != int(sys.argv[1]))
+END
 cat >"$bins/tuna-shell-gtk" <<END
 #!/bin/sh
 # As on a real desktop; the test session's own kind can't tell one program of another's changes.
@@ -37,7 +68,7 @@ END
 chmod +x "$bins/tuna-shell-gtk"
 name=runa-settings-$$
 for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
-    "$python" -c 'import gi' 2>/dev/null && break
+    "$python" -c 'import gi, PIL' 2>/dev/null && break
 done
 agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
 trap 'agent stop >/dev/null 2>&1 || true; rm -r "$bins"' EXIT
@@ -97,6 +128,49 @@ check "it asks again" shows "$question"
 agent click "button:Turn On" >/dev/null
 check "Turn On turns it on" on
 
+# The interface font, by the pixels below the top bar, where only the window of Settings has words.
+font() { agent run env GSETTINGS_BACKEND=dconf gsettings "$1" org.gnome.desktop.interface font-name "${@:2}" >/dev/null; }
+picture() { agent screenshot "$bins/$1.png" >/dev/null; }
+# differs PICTURE EXPRESSION: of `changed`, how many pixels are not as they were in PICTURE.
+differs() {
+    picture now || return
+    "$python" - "$bins/$1.png" "$bins/now.png" "$2" <<'EOF'
+import sys
+from PIL import Image, ImageChops
+was, now = (Image.open(path).convert("RGB") for path in sys.argv[1:3])
+below = (0, 40, *was.size)
+changed = sum(max(p) > 40 for p in ImageChops.difference(was.crop(below), now.crop(below)).getdata())
+print(f"changed {changed}")
+sys.exit(not eval(sys.argv[3]))
+EOF
+}
+sleep 1
+picture usual
+font set 'DejaVu Sans 11'
+check "the open window draws its words in another interface font" differs usual 'changed > 500'
+font reset
+check "and in the usual one again" differs usual 'changed < 10'
+font set "''"
+sleep 1
+picture own
+font set 'No Such Font 11'
+sleep 1
+check "a font that isn't there is as none at all" differs own 'changed < 10'
+
+font set 'DejaVu Sans 11'
+pkill -f "^$bins/path/tuna-settings|^tuna-settings"
+gone_settings() { [ "$(settings)" = 0 ]; }
+check "Settings is gone" gone_settings
+agent click menu:System >/dev/null
+agent click button:Settings >/dev/null
+check "and starts again" one
+check "with its window" shows 'frame "Settings"'
+sleep 1
+picture started
+font set "''"
+check "it started in the interface font" differs started 'changed > 500'
+font reset
+
 agent open gnome-calculator >/dev/null
 check "another window has the focus" shows 'focused: org.gnome.Calculator'
 agent click menu:System >/dev/null
@@ -104,5 +178,45 @@ agent click button:Settings >/dev/null
 check "the button brings Settings back to the front" shows 'focused: org.tunaos.Settings'
 check "and still there is only one" one
 
+# The Background grid makes its columns from the room beside the sidebar (#3940): the window as
+# it opens, 980 wide, has room for three, and tiled to half the screen, 640, for two.
+ask appearance
+check "a wide window has three columns of wallpapers" agent run "$python" "$bins/columns.py" 3
+agent key super+Left >/dev/null
+check "a narrower one with its sidebar has two" agent run "$python" "$bins/columns.py" 2
+
 grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"
+
+# Smoothing and hinting, by the words of quick settings: the shell's own, which follow the keys
+# while they are on the screen. pkill takes Settings out of the way.
+pkill -f "^$bins/path/tuna-settings|^tuna-settings"
+check "Settings is gone again" gone_settings
+rendering() { agent run env GSETTINGS_BACKEND=dconf gsettings "$1" org.gnome.desktop.interface "font-$2" "${@:3}" >/dev/null; }
+agent click menu:System >/dev/null
+check "quick settings are open" shows 'button "Settings"'
+sleep 1
+picture smooth
+# coloured EXPRESSION: of `pixels`, how many have subpixel text's colour fringes: grey words on
+# grey tiles have none, so those there with grayscale smoothing are icons and accents.
+coloured() {
+    picture now || return
+    "$python" - "$bins/smooth.png" "$bins/now.png" "$1" <<'EOF2'
+import sys
+from PIL import Image
+def fringes(path):
+    image = Image.open(path).convert("RGB")
+    return sum(max(p) - min(p) > 40 for p in image.crop((0, 40, *image.size)).getdata())
+pixels = fringes(sys.argv[2]) - fringes(sys.argv[1])
+print(f"pixels {pixels}")
+sys.exit(not eval(sys.argv[3]))
+EOF2
+}
+rendering set antialiasing rgba
+check "subpixel smoothing colours the edges of the shell's words" coloured 'pixels > 200'
+rendering reset antialiasing
+check "and grayscale draws them as before" differs smooth 'changed < 10'
+rendering set hinting none
+check "without hinting the words are drawn differently" differs smooth 'changed > 100'
+rendering reset hinting
+check "and with it as before" differs smooth 'changed < 10'

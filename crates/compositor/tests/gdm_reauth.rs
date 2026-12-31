@@ -2122,8 +2122,58 @@ fn a_begin_cancelled_before_gdm_answered_it_is_cancelled_there_too() {
     let begun = log.iter().position(|entry| *entry == begin);
     let cancelled = log.iter().position(|entry| entry == "Cancel");
     assert!(begun.is_some() && begun < cancelled, "{log:?}");
-    drop(cue);
     let mut again = conversation(&password, 2);
+    answer_password(&again, 2, "right");
+    assert_eq!(
+        outcome(&mut again),
+        Verification::Retired {
+            authenticated: true
+        }
+    );
+    // Not before the second attempt: dropping the cue ends the fingerprint
+    // attempt, whose own `Cancel` could then stop the password's.
+    drop(cue);
+    password.shutdown();
+    fingerprint.shutdown();
+}
+
+/// A conversation that GDM's reset already ended sends no `Cancel` of its
+/// own when it stops later: that one would end the attempts begun since.
+#[test]
+fn a_conversation_ended_by_a_reset_cancels_nothing_begun_since() {
+    let gdm = FakeGdm::start(false, right_password());
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let source = Source::with_manager(&gdm.manager, true);
+    let password = backend(Reauth::password(source.clone()), &helpers);
+    let fingerprint = backend(Reauth::fingerprint(source), &helpers);
+    let mut scan = conversation(&fingerprint, 7);
+    let cue = challenge(&scan);
+    let mut ticket = conversation(&password, 1);
+    let welcome = challenge(&ticket);
+    ticket.cancel();
+    drop(welcome);
+    assert_eq!(
+        outcome(&mut ticket),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    // The fingerprint conversation stops only once the next attempt began.
+    let mut again = conversation(&password, 2);
+    let begin = format!("BeginVerificationForUser(gdm-password, {})", user());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while gdm.count(&begin) < 2 {
+        assert!(Instant::now() < deadline, "no second begin");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(cue);
+    assert_eq!(
+        outcome(&mut scan),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    assert_eq!(gdm.count("Cancel"), 1);
     answer_password(&again, 2, "right");
     assert_eq!(
         outcome(&mut again),

@@ -16,7 +16,7 @@ pub struct Card {
 }
 
 impl Card {
-    fn set(&mut self, named: Option<Named>, tx: &mut Tx) {
+    pub(crate) fn set(&mut self, named: Option<Named>, tx: &mut Tx) {
         tx.animated();
         self.shown = named.is_some();
         self.leaving.stop();

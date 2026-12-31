@@ -83,7 +83,8 @@ def synthetic_swipe():
                     "rect": [100.123456, 200.123456, width, height]}
 
         return {"state": state, "card": actor(1200 / state, 700 / state), "app_display": actor(),
-                "thumbnails": None, "search_results": actor(visible=False)}
+                "thumbnails": None, "search_results": actor(visible=False),
+                "search_entry": actor(400, 36), "dash": actor(600, 96)}
 
     events = [{"phase": "BEGIN", "t_ms": 0, "dx": 0, "dy": 0}]
     events += [{"phase": "UPDATE", "t_ms": t, "dx": 0, "dy": dy} for t, dy in zip(SWIPE_TIMES[1:-1], SWIPE_DELTAS)]
@@ -182,6 +183,14 @@ class OverviewTransitionsReference(unittest.TestCase):
         self.assertEqual([f["state"] for f in swipe["held"]], [1.2267, 1.4267])
         self.assertEqual([f["tracker_progress"] for f in swipe["held"]], [1.2267, 1.4267])
         self.assertIsNone(swipe["held"][0]["thumbnails"])
+        for frame in (*swipe["held"], swipe["settled"]):
+            self.assertEqual(frame["search_entry"]["rect"], [100.1235, 200.1235, 400, 36])
+            self.assertEqual(frame["dash"]["rect"], [100.1235, 200.1235, 600, 96])
+        # Only the swipe measures the search entry and the dash.
+        for direction in directions.values():
+            for record in (direction, direction["settled"]):
+                self.assertNotIn("search_entry", record)
+                self.assertNotIn("dash", record)
         self.assertEqual(swipe["release"], {"duration_ms": 220, "end_progress": 1})
         self.assertEqual(swipe["settled"]["state"], 1)
         self.assertFalse(swipe["settled"]["search_results"]["visible"])
@@ -316,6 +325,12 @@ class OverviewTransitionsReference(unittest.TestCase):
                  lambda c: c["app_grid_swipe"]["held"][0].pop("search_results")),
                 (f"{SWIPE}: held frame 1: missing thumbnails",
                  lambda c: c["app_grid_swipe"]["held"][1].pop("thumbnails")),
+                (f"{SWIPE}: held frame 0: missing search_entry",
+                 lambda c: c["app_grid_swipe"]["held"][0].pop("search_entry")),
+                (f"{SWIPE}: held frame 1: missing dash", lambda c: c["app_grid_swipe"]["held"][1].update(dash=None)),
+                (f"{SWIPE} settled: missing search_entry",
+                 lambda c: c["app_grid_swipe"]["settled"].update(search_entry=None)),
+                (f"{SWIPE} settled: missing dash", lambda c: c["app_grid_swipe"]["settled"].pop("dash")),
                 (f"{SWIPE}: held frame 0: state 1.2267 is not the tracker's progress 1.3",
                  lambda c: c["app_grid_swipe"]["held"][0].update(tracker_progress=1.3)),
                 (f"{SWIPE}: held frame 0: card is not visible",

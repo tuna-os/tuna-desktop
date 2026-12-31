@@ -2465,10 +2465,20 @@ unset TUNA_TEST_SOLID_BACKGROUND
 zeta_pid=$dash_pid
 cstate '.previews | any(.app_id == "tuna-test-zeta")' "Zeta preview" ||
     fail G-DASH-DRAG-FADE "no preview for Zeta"
-drag_px="$(jq -r '[.previews[] | select(.app_id == "tuna-test-zeta")][0].rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+# A window that maps into the open overview eases into its slot: read the
+# preview once it has stopped, or the icon is expected at a smaller size.
+drag_rect=""
+drag_reads=0
+while drag_seen="$(jq -r '[.previews[] | select(.app_id == "tuna-test-zeta")][0].rect | join(" ")' "$CSTATE")" &&
+    [ "$drag_seen" != "$drag_rect" ]; do
+    drag_reads=$((drag_reads + 1))
+    [ "$drag_reads" -le 20 ] || fail G-DASH-DRAG-FADE "Zeta's preview did not come to rest"
+    drag_rect="$drag_seen"
+    sleep 0.3
+done
+drag_px="$(echo "$drag_rect" | awk '{ print int($1 + $3 / 2), int($2 + $4 / 2) }')"
 drag_x="${drag_px% *}"
 drag_y="${drag_px#* }"
-drag_rect="$(jq -r '[.previews[] | select(.app_id == "tuna-test-zeta")][0].rect | join(" ")' "$CSTATE")"
 # Where the icon belongs $1 of the way home from the drop below: "x y size".
 # The preview is let go 24 px down and right of its slot, 125 ms into its
 # 250 ms ease-out-quad shrink to 256 px (three quarters of it), and glides

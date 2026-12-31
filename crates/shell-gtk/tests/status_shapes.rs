@@ -22,7 +22,7 @@ mod high_contrast;
 mod menu_rows;
 #[path = "../src/status_shapes.rs"]
 mod status_shapes;
-#[path = "../src/test_settings.rs"]
+#[path = "../../shell-common/src/test_settings.rs"]
 mod test_settings;
 
 use gtk4 as gtk;

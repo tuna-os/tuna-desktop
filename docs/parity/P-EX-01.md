@@ -61,6 +61,8 @@
 - cargo:a_window_is_its_entrys_app_else_its_sandboxs_else_its_own
 - cargo:windows_without_an_app_share_an_item_by_app_id
 - cargo:window_sandboxes_are_sent_on_change_and_to_newcomers_from_minor_102
+- proof:S-RUNA-DOCKS
+- proof:S-RUNA-DEFAULTS
 
 **Evidence:**
 
@@ -75,4 +77,6 @@ Multi-monitor and preferred-monitor docks and the pressure barrier are proven on
 `disable-overview-on-startup` starts the session on the desktop while the dock is on (`crates/compositor/src/dock_startup.rs`).
 Runa also shows volumes that are not mounted, with `show-mounts-only-mounted` off: a click mounts one, asks for its passphrase where it has one, and opens it (`runa/notices`, with a stand-in for the volume monitor; run by `runa-gpu.yml`, so not cited above). The GTK shell does not.
 In Runa Ctrl+Alt+Tab goes to the dock too, outside the overview: a hidden one comes, Tab and the arrows walk it, and Escape or a click on a window gives the keyboard back (`runa/accessible`, run by `runa-gpu.yml`). The GTK shell's list has no dock.
-The Extensions app (`tuna-extensions`, #1573) turns the dock on and edits its main keys under Built-in Features, writing the same keys (`crates/extensions-app/src/extension_settings.rs`, gtk-shell step "Prove the Extensions window's settings rows write their keys")
+The Extensions app (`tuna-extensions`, #1573) turns the dock on and edits its main keys under Built-in Features, writing the same keys (`crates/extensions-app/src/extension_settings.rs`, gtk-shell step "Prove the Extensions window's settings rows write their keys").
+In a headless Runa session: each of two monitors has a dock that hides from its own windows and comes back at a push, also after a monitor is unplugged (S-RUNA-DOCKS, `runa/docks`).
+In a headless Runa session: the dock hides from a window and a click goes through an app's windows (S-RUNA-DEFAULTS, `runa/defaults`).

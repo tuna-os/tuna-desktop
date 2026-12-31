@@ -15,8 +15,8 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::layout_mode::{self, Layout};
 use crate::layout_tour::{
-    card_title, may_offer, progress, windows_note, words, Desktop, DesktopEvent, Guide, Reported,
-    Request, Swipes, Words, PRACTICE_PREFIX, PRACTICE_TEXT, PRACTICE_TITLES, SKIP_PART,
+    card_title, may_offer, part_name, progress, windows_note, words, Desktop, DesktopEvent, Guide,
+    Reported, Request, Swipes, Words, PRACTICE_PREFIX, PRACTICE_TEXT, PRACTICE_TITLES, SKIP_PART,
 };
 use crate::shortcuts_overlay::{entries, Watched};
 
@@ -270,6 +270,7 @@ impl LayoutTourWindow {
                 guide.uses_practice_windows(),
                 guide.tour_layout(),
                 guide.part(),
+                guide.away(),
             )
         };
         let before = state();
@@ -282,7 +283,7 @@ impl LayoutTourWindow {
                 changed(pointing);
             }
         }
-        let (offering, step, _, layout, part) = after;
+        let (offering, step, _, layout, part, _) = after;
         if (before.3 == Some(Layout::Mosaic)) != (layout == Some(Layout::Mosaic)) {
             if let Some(changed) = self.mosaic_changed.borrow().clone() {
                 // Later: the caller may hold the shell it borrows.
@@ -330,7 +331,10 @@ impl LayoutTourWindow {
         if let Some(card) = card.as_ref() {
             let note = windows_note(guide, card.layout);
             let Words { title, offer, .. } = words(card.layout);
-            let text = format!("{title}. {offer} {note}");
+            let part = guide.offered_part().map_or(String::new(), |part| {
+                format!("{}. ", part_name(card.layout, part))
+            });
+            let text = format!("{title}. {part}{offer} {note}");
             crate::accessibility::announce(&card.window, &text);
         }
     }
@@ -453,6 +457,10 @@ impl LayoutTourWindow {
     fn build_offer(self: &Rc<Self>, layout: Layout) -> Card {
         let words = words(layout);
         let (window, body) = self.build(words.title);
+        let part = self.guide.as_ref().and_then(Guide::offered_part);
+        if let Some(part) = part {
+            body.append(&label(&part_name(layout, part), "layout-tour-note"));
+        }
         body.append(&label(words.offer, "layout-tour-prompt"));
         let note = self
             .guide
@@ -462,7 +470,15 @@ impl LayoutTourWindow {
         body.append(&note);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         buttons.set_halign(gtk::Align::End);
-        buttons.append(&self.button("Skip", words.skip, Guide::decline));
+        if let Some((part, parts)) = part {
+            let end = crate::layout_tour::words(Layout::Windowed).skip;
+            buttons.append(&self.button(end, end, Guide::skip));
+            if part < parts {
+                buttons.append(&self.button(SKIP_PART, SKIP_PART, Guide::decline));
+            }
+        } else {
+            buttons.append(&self.button("Skip", words.skip, Guide::decline));
+        }
         buttons.append(&self.button("Take the tour", words.take, move |guide| {
             guide.start(layout)
         }));

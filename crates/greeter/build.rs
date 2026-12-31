@@ -2,7 +2,7 @@
 //! bundles its icons, so the greeter shows GNOME's icons whatever the
 //! system theme:
 //! - the accessibility menu's toggles, GNOME Shell 51's own icons shared
-//!   with the shell (`../shell-gtk/icons`, see its README);
+//!   with the shell (`../shell-common/icons`, see its README);
 //! - `icons/scalable/apps/org.gnome.Settings-accessibility-symbolic.svg`,
 //!   the menu button's icon (`loginDialog.js` `A11yMenuButton`), copied
 //!   unchanged from gnome-control-center 51.1
@@ -31,7 +31,7 @@ const ICONS: [&str; 11] = [
 
 fn main() {
     let own = Path::new("icons");
-    let shell = Path::new("../shell-gtk/icons");
+    let shell = Path::new("../shell-common/icons");
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gresources>\n  <gresource prefix=\"/org/tuna/Greeter/icons\">\n",
     );

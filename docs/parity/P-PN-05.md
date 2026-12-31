@@ -18,7 +18,7 @@
 
 **Evidence:**
 
-Implemented in #1053 (`crates/shell-gtk/src/rfkill.rs`, `kbd_backlight.rs`) following gnome-shell 51 `rfkill.js` and `backlight.js`.
+Implemented in #1053 (`crates/shell-common/src/rfkill.rs`, `kbd_backlight.rs`) following gnome-shell 51 `rfkill.js` and `backlight.js`.
 Emulated nested proof (`scripts/tuna-gtk-shell-proof --airplane-kbd-only`, `scripts/lib/tuna-airplane-kbd-proof.sh`): a gsd-rfkill and gsd-power stand-in (`scripts/lib/tuna-gsd-rfkill-kbd-stub.py`) over UPower's `KbdBacklight` in `tuna-service-stubs.py`;
 real pointer clicks toggle both tiles and the level buttons, each `AirplaneMode` and `Brightness` write is read back with `tuna-shell-gtk` as its writer and UPower's level with it, the tiles' checked state and the panel airplane icon from the accessible tree, and both tiles hide when the daemons leave.
 The proof found and #1038 fixed two divergences: a click back on now restores GNOME's `_savedBrightness` instead of 100, and the checked level button is drawn in the accent colour.

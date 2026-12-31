@@ -32,6 +32,10 @@
 - cargo:enabling_blur_my_shell_in_gnome_shell_counts
 - cargo:enabled_blurs_each_part_its_key_names
 - cargo:a_window_near_the_bar_or_the_overview_makes_the_bar_opaque
+- cargo:a_transparent_bar_stays_blurred_next_to_windows
+- cargo:a_transparent_part_blurs_the_live_scene
+- runa:a_transparent_part_has_no_tint_over_its_blur
+- runa:a_transparent_part_with_no_blur_is_bare
 - cargo:high_contrast_or_no_support_keeps_the_shell_opaque
 - proof:G-BLUR-PIPELINE
 - proof:G-BLUR-OVERVIEW
@@ -153,6 +157,9 @@
 - cargo:rim_width_and_reach_widen_the_lens_and_style_gathers_it_at_the_edge
 - cargo:the_shape_alone_draws_nothing
 - cargo:refraction_shape_changes_the_lens_and_the_neutral_shape_does_not
+- proof:S-RUNA-DEFAULTS
+- proof:S-RUNA-LOOKS
+- proof:S-RUNA-WALLPAPER
 
 **Evidence:**
 
@@ -162,7 +169,7 @@ the mapping from Blur my Shell's keys is in `docs/dock-and-blur.md`.
 Per-app blur behind translucent windows (Blueshell, Ghostty) follows the extension's `applications` keys at its dconf path (`SetBlurWindows`, control 0.71).
 Its `applications` `blur-on-overview` key (off by default, as in the extension) keeps that blur in the windows' overview previews, live, with the applications pipeline (the `overview_window_blur` control feature; G-BLUR-APPS-OVERVIEW checks the preview's pixels). Alt+Tab thumbnails do not show the whole-window blur.
 Sigma and brightness follow its root keys (`SetBlurStyle`, control 0.72).
-Blur my Shell's per-part switches (panel, dash-to-dock, popup and its blur-* switches, appfolder, overview, lockscreen) and its pipelines (each part's blur radius and brightness, light or dark by color-scheme) are read at its dconf paths (`crates/shell-gtk/src/blur_my_shell.rs`);
+Blur my Shell's per-part switches (panel, dash-to-dock, popup and its blur-* switches, appfolder, overview, lockscreen) and its pipelines (each part's blur radius and brightness, light or dark by color-scheme) are read at its dconf paths (`crates/shell-common/src/blur_my_shell.rs`);
 the overview's backdrop is the wallpaper blurred (`SetOverviewBlur`, control 0.81), and with pipelines set the lock background takes the lockscreen pipeline's radius and brightness, never brighter than GNOME's 0.65 (`SetLockBlur`, control 0.90; G-SHELL-BLUR-LOCK), with that pipeline's colour, noise and luminosity capped at the same brightness (the `lock_effects` control feature; G-SHELL-BLUR-LOCK-EFFECTS);
 each part's tint thins with its own pipeline's brightness at constant contrast.
 The compositor's blur composite supports colour blend modes (`cargo:blend_modes_match_color_glsl_reference_values`, `cargo:a_colour_tint_draws_through_the_composite`, `cargo:every_blend_mode_matches_the_reference_on_the_gpu`), and the shell sends the bar's pipeline's colour, noise and luminosity effects as the fallback for a part never sent (`SetBlurEffects`, control 0.83; `cargo:set_blur_effects_follows_clipboard_consent_roundtrips_and_is_bounded`, `cargo:the_neutral_wire_effects_are_the_default_and_a_colour_reaches_the_params`).
@@ -181,3 +188,4 @@ The Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its pa
 The window switcher's list is blurred with `blur-switchers`, like the other switcher lists; the app icons' surface over its window images stays unpainted (`cargo:the_switcher_rule_blurs_the_window_list_but_not_its_icons`; G-SHELL-BLUR-SWITCHER). Blur my Shell has no separate switcher vignette to draw.
 
 Runa Tuna sends the same settings through the same file, with the refraction, the lock screen's effects and the overview's windows, and has the overview's component styles; `runa/defaults` checks the lock screen's effects and the overview's windows in a session and `runa/looks` a light dash. Nothing in a session checks the refraction there. `runa/wallpaper` checks the blur of the bar, of the dash in the overview and of the window switcher with its own switch on and off, and that the popup with the size of a window that is resized shows and is blurred.
+In a headless Runa session: the bar, the overview's dash and Alt+Tab are blurred, and no blur stays behind (S-RUNA-WALLPAPER, `runa/wallpaper`). There too, a maximized window makes the bar opaque; `org.tuna.shell.panel transparent` keeps it blurred, live, and `org.tuna.shell.dock transparent` makes the dock's blur live. With the shell blur off, each key leaves its part with no background and no blur.

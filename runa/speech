@@ -446,6 +446,26 @@ step off super+alt+s
 state '.screen_reader_state == "disabled"' 30 && ok "Super+Alt+S stops Orca" || bad "Orca goes on"
 kill -0 "$SESSION" 2>/dev/null || bad "the session is gone"
 if grep -qE "panicked|control socket closed" "$OUT/session.log"; then bad "Runa crashed"; fi
+
+# A reader started at login from the stored key stops when something else turns the key off.
+kill "$SESSION"
+wait "$SESSION" 2>/dev/null || true
+rm -f "$STATE"
+gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true
+"$COMPOSITOR" --backend winit --socket "$SOCKET" --screen-reader --width 1280 --height 800 \
+    --shell-bin "$RUN/bin/tuna-shell-gtk" >"$OUT/session-again.log" 2>&1 &
+SESSION=$!
+state '.screen_reader_state == "active" and .screen_reader_pid != null' 90 ||
+    die "a session with the screen reader on didn't start Orca"
+reader=$(jq -r .screen_reader_pid "$STATE")
+gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
+if state '.screen_reader_state == "disabled" and .screen_reader_pid == null' 30 &&
+    ! kill -0 "$reader" 2>/dev/null; then
+    ok "turning the key off stops an Orca started at login"
+else
+    bad "Orca goes on with screen-reader-enabled off"
+fi
+if grep -qE "panicked|control socket closed" "$OUT/session-again.log"; then bad "Runa crashed"; fi
 if [ "$FAILED" != 0 ]; then
     echo "All that Orca said is in $SPOKEN" >&2
     exit 1

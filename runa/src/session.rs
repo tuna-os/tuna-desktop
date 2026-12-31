@@ -1,6 +1,7 @@
 //! What the surfaces draw: a plain copy of the session's state, and the
 //! commands and answers they send back. No GLib or socket in here.
 
+use crate::font::Rendering;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -453,7 +454,7 @@ pub struct Session {
     pub strip_choices: BTreeMap<&'static str, String>,
     /// The tours of the desktop and its layouts: the card, and the windows to practise on.
     pub layout_tour: Option<crate::layout_guide::Card>,
-    pub practice: Vec<(u64, String)>,
+    pub practice: Vec<crate::practice::Sheet>,
     /// The list of shortcuts offers them.
     pub tours: bool,
     /// The screenshot tool.
@@ -500,8 +501,12 @@ pub struct Session {
     pub text_scaling: f32,
     /// Which parts are over a blur, and their colours then.
     pub glass: adw::shell::Glass,
+    /// Which parts have no background at all: transparent ones with no blur over them.
+    pub bare: crate::blur_state::Transparent,
     /// The fonts to look for, best first.
     pub fonts: String,
+    /// How text is rasterised, from the font settings.
+    pub text_rendering: Rendering,
     /// Another number once symbolic icons are to be drawn again, for there is another theme.
     pub icons: u64,
     /// The switches of the accessibility menu, and whether the top bar has its button.
@@ -729,6 +734,8 @@ pub struct Asker {
     /// Its own labels of the two buttons, in their order.
     pub labels: [Option<String>; 2],
     pub choices: Vec<Control>,
+    /// The themed icon the portal names for the question.
+    pub icon: Option<String>,
 }
 
 /// What a question about a folder of the cloud drives has besides its text.

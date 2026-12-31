@@ -40,6 +40,8 @@ depends=(
     'gst-plugins-good'
     # Its video source, pipewiresrc.
     'gst-plugin-pipewire'
+    # v4l2-ctl, for Settings' Webcam panel.
+    'v4l-utils'
     'librsvg'
     'glycin'
     'fontconfig'
@@ -230,6 +232,12 @@ package() {
     # GNOME Settings is installed. runa/setup fetched it.
     install -Dm0644 "$root/runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop" \
         "$pkgdir/usr/share/applications/org.tunaos.Settings.desktop"
+    # What polkit asks before Settings' Disk Encryption page changes anything.
+    install -Dm0644 "$root/runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.settings.disk.policy" \
+        "$pkgdir/usr/share/polkit-1/actions/org.tunaos.settings.disk.policy"
+    # Sets cameras up again as they are connected, in Runa's session.
+    install -Dm0644 "$root/runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.Camera.desktop" \
+        "$pkgdir/etc/xdg/autostart/org.tunaos.Settings.Camera.desktop"
     install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
     install -Dm0644 "$root/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg" \

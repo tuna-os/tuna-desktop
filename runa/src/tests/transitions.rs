@@ -1,23 +1,37 @@
 //! What Runa draws at each time of GNOME 51.2's captures of the app grid's slide and the search
 //! fades (tests/gnome-reference/overview-transitions-reference.json), of the dash under a dragged
-//! window and of the title and close button of a hovered one.
+//! window and of the title and close button of a hovered one; and of the dash's items, their names
+//! and the room for a dragged app (overview-dash-reference.json).
 
 use adw::shell::GridWay;
 use rune::edit::{Key, KeyEvent};
-use rune::{ElementInfo, Runtime};
+use rune::{ElementInfo, Env, Runtime, ScreenEdge};
 use serde_json::Value;
 use tuna_shell_control::{PreviewInfo, preview_hover_growth};
 
 use super::launcher::{dash, grid};
 use super::*;
+use crate::dash::Named;
+use crate::dash_name;
+use crate::dock::{Prefs, View};
+use crate::drag::Target;
 use crate::grid::{self as app_grid, Grid};
+use crate::panel::{self, Panel};
+use crate::spot::Spot;
 
 const CAPTURE: &str =
     include_str!("../../../tests/gnome-reference/overview-transitions-reference.json");
 
-/// One direction of the capture, and its times in seconds.
+const DASH_CAPTURE: &str =
+    include_str!("../../../tests/gnome-reference/overview-dash-reference.json");
+
+/// One direction of a capture, and its times in seconds.
 fn gnome(name: &str) -> (Value, Vec<f64>) {
-    let capture: Value = serde_json::from_str(CAPTURE).unwrap();
+    let capture = match name.starts_with("dash-") || name.starts_with("label-") {
+        true => DASH_CAPTURE,
+        false => CAPTURE,
+    };
+    let capture: Value = serde_json::from_str(capture).unwrap();
     let all = capture["directions"].as_array().unwrap().iter();
     let found = all.clone().find(|d| d["name"] == name).unwrap().clone();
     let times = found["t_ms"].as_array().unwrap().iter();
@@ -103,6 +117,58 @@ fn the_app_grid_slides_as_in_the_gnome_51_capture() {
     }
 }
 
+/// GNOME 51.2's `app-grid-swipe-return` (run 52026252748, 1280x800): its `app_display` at the two
+/// holds, and back below the screen 400 ms after the fingers let go.
+#[test]
+fn a_held_app_grid_swipe_and_release_draw_as_in_the_gnome_51_capture() {
+    let mut s = session();
+    s.screen = (1280.0, 800.0);
+    let mut grid = grid(s);
+    grid.runtime.update(|g: &mut Grid, tx| {
+        g.shown = false;
+        tx.instant();
+    });
+    grid.settle();
+    // GNOME's place in the app grid and the way to it from below the screen.
+    let (rest, below) = (232.0, 800.0);
+    let top = f64::from(app_grid::top((1280.0, 800.0)));
+    assert_eq!(top, rest);
+    let check = |runtime: &Runtime<Grid>, theirs: f64, what: &str| {
+        let pages = part(runtime, "pages").expect("the grid");
+        let y = top + f64::from(pages.rect[1]);
+        near(y, &theirs.into(), 2.0, what);
+        let travel = |y: f64| (y - rest) / (below - rest);
+        near(travel(y), &travel(theirs).into(), 0.004, what);
+        near(byte(Some(pages)), &255.into(), 1.0, what);
+    };
+    // Held at state 1.2, then 1.4.
+    for (part, theirs) in [(0.2, 686.3984), (0.4, 572.8008)] {
+        grid.runtime.update(move |g: &mut Grid, tx| {
+            g.pull = Some((part, 0.0));
+            tx.instant();
+        });
+        grid.runtime.frame(0.0);
+        check(&grid.runtime, theirs, &format!("held at part {part}"));
+    }
+    // Let go, back to the window picker.
+    grid.runtime.update(|g: &mut Grid, tx| {
+        g.pull = Some((0.0, 0.4));
+        tx.animated();
+    });
+    grid.runtime.frame(0.0);
+    // The capture sampled no frames of the release: the places on the way are not GNOME's frames
+    // but its ease-out-cubic over the 400 ms it took.
+    let held = 572.8008;
+    let mut at = 0.0;
+    for t in [0.0, 0.1, 0.2, 0.3, 0.4] {
+        go(&mut grid.runtime, at, t);
+        at = t;
+        let left = (1.0_f64 - t / 0.4).powi(3);
+        let theirs = below - (below - held) * left;
+        check(&grid.runtime, theirs, &format!("released, at {t} s"));
+    }
+}
+
 #[test]
 fn the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture() {
     // GNOME's was taken from the window picker, where its grid is below the screen. Runa's is only
@@ -116,6 +182,56 @@ fn the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture() {
         let what = format!("app grid at {t} s");
         let ours = byte(part(&grid.runtime, "pages"));
         near(ours, &gnome["app_display"]["opacity"][i], 1.0, &what);
+    }
+}
+
+/// GNOME 51.2's `search-show-app-grid` and `search-clear-app-grid` (run 52004968303, 1280x800),
+/// every 50 ms: the app grid's opacity as a search starts over Show Apps and as it is cleared.
+/// The committed capture doesn't hold these two directions.
+///
+/// The results go the same two series the other way round. Runa's search surface draws them the
+/// same over Show Apps as over the window picker, so
+/// `search_results_fade_as_in_the_gnome_51_capture` holds them for both.
+#[test]
+fn the_app_grid_comes_back_from_a_search_as_in_the_gnome_51_capture() {
+    let out = [255.0, 163.0, 91.0, 40.0, 10.0, 0.0];
+    let back = [0.0, 91.0, 163.0, 214.0, 244.0, 255.0];
+    let top = f64::from(app_grid::top((1280.0, 800.0)));
+    let mut grid = moving_grid(false, GridWay::Search);
+    for (name, shows, theirs) in [
+        ("search-show-app-grid", false, out),
+        ("search-clear-app-grid", true, back),
+    ] {
+        // The grid went in the first direction: once it is at rest, it is brought back.
+        if shows {
+            grid.settle();
+            grid.runtime.update(|g: &mut Grid, tx| {
+                g.moves(true, GridWay::Search, tx.clock());
+                g.shown = true;
+                tx.animated();
+            });
+            grid.runtime.frame(0.0);
+        }
+        let mut at = 0.0;
+        for (i, theirs) in theirs.into_iter().enumerate() {
+            let t = i as f64 * 0.05;
+            go(&mut grid.runtime, at, t);
+            at = t;
+            let what = format!("{name} at {t} s");
+            let pages = part(&grid.runtime, "pages").expect("the grid");
+            near(
+                top + f64::from(pages.rect[1]),
+                &232.into(),
+                2.0,
+                &format!("{what}: y"),
+            );
+            near(
+                byte(Some(pages)),
+                &theirs.into(),
+                1.0,
+                &format!("{what}: opacity"),
+            );
+        }
     }
 }
 
@@ -384,9 +500,308 @@ fn a_hovered_previews_title_and_close_button_move_as_in_the_gnome_51_capture() {
     }
 }
 
+/// The overview's dash with these favorites.
+fn pinned(apps: &[&str]) -> Session {
+    Session {
+        favorites: apps.iter().map(|a| a.to_string()).collect(),
+        ..session()
+    }
+}
+
+#[test]
+fn an_item_comes_into_the_dash_and_leaves_it_as_in_the_gnome_51_capture() {
+    let (with, without) = (pinned(&["calc", "editor"]), pinned(&["editor"]));
+    for (name, from, to) in [
+        ("dash-add", &without, &with),
+        ("dash-remove", &with, &without),
+    ] {
+        let (gnome, times) = gnome(name);
+        let mut dash = dash(from.clone());
+        // It has been filled once: what comes after that moves.
+        let first = Arc::new(from.clone());
+        dash.runtime.update(|d: &mut Dash, tx| {
+            d.set(first, tx);
+        });
+        dash.settle();
+        let next = Arc::new(to.clone());
+        dash.runtime.update(|d: &mut Dash, tx| {
+            d.set(next, tx);
+        });
+        dash.runtime.frame(0.0);
+        dash.runtime.update(|d: &mut Dash, tx| d.places.come(tx));
+        dash.runtime.frame(0.0);
+        let mut at = 0.0;
+        for (i, &t) in times.iter().enumerate() {
+            go(&mut dash.runtime, at, t);
+            at = t;
+            let what = format!("{name} at {t} s");
+            let item = &gnome["item"];
+            let drawn = part(&dash.runtime, "dash-calc").expect("the item");
+            let opacity = byte(Some(drawn));
+            near(
+                opacity,
+                &item["opacity"][i],
+                1.0,
+                &format!("{what}: opacity"),
+            );
+            // GNOME draws the item's room scaled, and that room is as wide as the scale: an item
+            // of 64 px icons is 80 px wide at rest.
+            let scale = item["scale_x"][i].as_f64().unwrap();
+            let room = f64::from(part(&dash.runtime, "place-of-calc").unwrap().rect[2]);
+            near(room, &(80.0 * scale).into(), 1.0, &format!("{what}: room"));
+            // What is in the room is scaled by the same: 76 px wide at rest. GNOME's rectangle is
+            // narrower, as it lays the item out in the scaled room before it scales it, which
+            // only the icon shows (`dash_place_icon`).
+            let width = f64::from(part(&dash.runtime, "dash-calc").unwrap().rect[2]);
+            near(
+                width,
+                &(76.0 * scale).into(),
+                1.0,
+                &format!("{what}: scale"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_name_fades_in_and_out_as_in_the_gnome_51_capture() {
+    let mut card = Runtime::new(
+        dash_name::Card::default(),
+        dash_name::view,
+        (400.0, 33.0),
+        Env::new(true, 1.0),
+    );
+    card.frame(0.0);
+    for (name, shows) in [("label-show", true), ("label-hide", false)] {
+        let (gnome, times) = gnome(name);
+        let named = shows.then(|| Named {
+            name: "Files".into(),
+            on: Default::default(),
+            at: [600.0, 700.0],
+            edge: ScreenEdge::Bottom,
+        });
+        card.update(|c: &mut dash_name::Card, tx| c.set(named, tx));
+        card.frame(0.0);
+        let mut at = 0.0;
+        for (i, &t) in times.iter().enumerate() {
+            go(&mut card, at, t);
+            at = t;
+            let ours = byte(part(&card, "name"));
+            near(
+                ours,
+                &gnome["label"]["opacity"][i],
+                1.0,
+                &format!("{name} at {t} s"),
+            );
+        }
+        for _ in 0..30 {
+            card.frame(0.01);
+        }
+    }
+}
+
+/// How far apart Calculator and Text Editor are, which is around the first room.
+fn gap(dash: &Surface<Dash>) -> f64 {
+    let left = |key| f64::from(part(&dash.runtime, key).expect(key).rect[0]);
+    left("place-of-editor") - left("place-of-calc")
+}
+
+/// An app is dragged there, or away.
+fn aim(dash: &mut Surface<Dash>, over: Option<Target>) {
+    dash.runtime.update(|d: &mut Dash, tx| d.aim(over, tx));
+    dash.runtime.frame(0.0);
+}
+
+#[test]
+fn the_dash_opens_and_closes_a_dragged_apps_room_as_in_the_gnome_51_capture() {
+    // GNOME's placeholder's scale from `the_placeholder_matches_the_gnome_51_capture` in
+    // crates/shell-gtk/src/dash_motion.rs: GNOME 51.2, run 51915584814. Its room is 64 px wide
+    // at rest, for icons of 64 px.
+    let times = [0.05, 0.1, 0.125, 0.15, 0.2];
+    let shown = [0.4375, 0.75, 0.8594, 0.9375, 1.0];
+    let hidden = [0.5625, 0.25, 0.1406, 0.0625, 0.0];
+    let mut dash = dash(pinned(&["calc", "editor"]));
+    dash.settle();
+    let without = gap(&dash);
+    for (over, theirs) in [(Some(Target::Dash(1)), shown), (None, hidden)] {
+        let from = if over.is_some() { 0.0 } else { 64.0 };
+        let shows = over.is_some();
+        aim(&mut dash, over);
+        assert!((gap(&dash) - without - from).abs() <= 1.0, "it jumps");
+        let mut at = 0.0;
+        for (t, scale) in times.into_iter().zip(theirs) {
+            go(&mut dash.runtime, at, t);
+            at = t;
+            let ours = gap(&dash) - without;
+            assert!(
+                (ours - 64.0 * scale).abs() <= 1.0,
+                "shown {shows} at {t} s: {ours}, GNOME {}",
+                64.0 * scale
+            );
+        }
+        dash.settle();
+        let rest = if shows { 64.0 } else { 0.0 };
+        assert!((gap(&dash) - without - rest).abs() <= 1.0, "it stays");
+    }
+}
+
+#[test]
+fn a_dragged_apps_room_moves_at_once_and_grows_again_from_where_it_is() {
+    let mut dash = dash(pinned(&["calc", "editor"]));
+    dash.settle();
+    let without = gap(&dash);
+    aim(&mut dash, Some(Target::Dash(1)));
+    go(&mut dash.runtime, 0.0, 0.05);
+    // Another slot, also while it grows: it is there whole.
+    aim(&mut dash, Some(Target::Dash(0)));
+    assert!((gap(&dash) - without).abs() <= 1.0, "{}", gap(&dash));
+    let calc = |dash: &Surface<Dash>| part(&dash.runtime, "place-of-calc").unwrap().rect[0];
+    let room = |dash: &Surface<Dash>| part(&dash.runtime, "room-0").unwrap().rect;
+    assert!((room(&dash)[2] - 64.0).abs() <= 1.0);
+    assert!((calc(&dash) - room(&dash)[0] - 64.0).abs() <= 1.0);
+    // It goes, and the drag is back before it has.
+    aim(&mut dash, None);
+    go(&mut dash.runtime, 0.0, 0.05);
+    let left = room(&dash)[2];
+    assert!((left - 36.0).abs() <= 1.0, "{left}");
+    aim(&mut dash, Some(Target::Dash(0)));
+    assert!((room(&dash)[2] - left).abs() <= 1.0, "it jumps");
+    dash.settle();
+    assert!((room(&dash)[2] - 64.0).abs() <= 1.0);
+}
+
 fn pressed(key: Key) -> KeyEvent {
     KeyEvent {
         key,
         mods: Default::default(),
+    }
+}
+
+/// Whether the mark in the room before item `at` is seen only inside the room.
+fn mark_stays_in_room(dash: &Surface<Dash>, at: usize) {
+    let room = part(&dash.runtime, &format!("room-{at}")).expect("the room");
+    let mark = part(&dash.runtime, "dash-room").expect("the mark");
+    let ([x, y, w, h], [left, top, width, height]) = (mark.visible, room.rect);
+    assert!(
+        w <= 0.0
+            || h <= 0.0
+            || (x >= left - 0.5
+                && y >= top - 0.5
+                && x + w <= left + width + 0.5
+                && y + h <= top + height + 0.5),
+        "{:?} is seen out of {:?}",
+        mark.visible,
+        room.rect
+    );
+}
+
+#[test]
+fn a_dragged_apps_room_keeps_what_it_draws_to_itself() {
+    for edge in [None, Some(ScreenEdge::Left)] {
+        let mut session = pinned(&["calc", "editor"]);
+        if let Some(edge) = edge {
+            let prefs = Prefs {
+                edge,
+                ..Prefs::default()
+            };
+            let spot = Spot::primary(session.screen);
+            session.dock = Some(View::alone(prefs, spot));
+        }
+        let mut dash = dash(session);
+        dash.settle();
+        for over in [Some(Target::Dash(1)), None] {
+            aim(&mut dash, over);
+            let mut at = 0.0;
+            for t in [0.02, 0.1, 0.15] {
+                go(&mut dash.runtime, at, t);
+                at = t;
+                mark_stays_in_room(&dash, 1);
+            }
+            dash.settle();
+        }
+    }
+}
+
+/// GNOME's panel fade is an St CSS transition: 250 ms (`_panel.scss`) of ease-in-out-quad
+/// (`st-theme-node-transition.c`, gnome-shell 51.0). The values come from that source, not from a
+/// capture. The patched bezier is within 0.9 byte levels of the curve.
+#[test]
+fn the_panel_black_fades_as_gnome_51s_source_says() {
+    let make = |session, cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = session;
+        panel
+    };
+    // The tests' session starts in the overview.
+    let mut desktop = session();
+    desktop.overview = false;
+    let mut bar = Surface::new(make, panel::view, (1280.0, 32.0), desktop);
+    // Opening: 255 times what is left of the quad. Closing is the reverse.
+    let times = [0.0, 0.05, 0.1, 0.15, 0.2, 0.25];
+    let opening = [255.0, 234.6, 173.4, 81.6, 20.4, 0.0];
+    for overview in [true, false] {
+        bar.runtime.update(|p: &mut Panel, tx| {
+            Arc::make_mut(&mut p.session).overview = overview;
+            tx.animated();
+        });
+        bar.runtime.frame(0.0);
+        let mut at = 0.0;
+        for (t, open) in times.into_iter().zip(opening) {
+            go(&mut bar.runtime, at, t);
+            at = t;
+            let theirs = if overview { open } else { 255.0 - open };
+            let ours = byte(part(&bar.runtime, "black"));
+            near(
+                ours,
+                &theirs.into(),
+                2.0,
+                &format!("overview {overview} at {t} s"),
+            );
+        }
+        bar.settle();
+    }
+}
+
+/// GNOME's `.panel-button` takes 150 ms (the `panel_button` mixin in `_drawing.scss`, gnome-shell
+/// 51.0, which `_panel.scss` includes over the panel's own 250 ms) of the same ease-in-out-quad.
+/// The values come from that source, not from a capture.
+#[test]
+fn the_panel_buttons_pill_fades_as_gnome_51s_source_says() {
+    let make = |session, cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = session;
+        panel
+    };
+    // The tests' session starts in the overview, where Activities is open.
+    let mut desktop = session();
+    desktop.overview = false;
+    let mut bar = Surface::new(make, panel::view, (1280.0, 32.0), desktop);
+    // Every button's pill has the key `open`: Activities' is the first one after its button.
+    let pill = |runtime: &Runtime<Panel>| {
+        let all = runtime.elements().into_iter();
+        let mut after = all.skip_while(|e| e.key.as_deref() != Some("activities"));
+        byte(after.find(|e| e.key.as_deref() == Some("open")))
+    };
+    let times = [0.0, 0.05, 0.075, 0.1, 0.15];
+    let opening = [0.0, 56.7, 127.5, 198.3, 255.0];
+    for overview in [true, false] {
+        bar.runtime.update(|p: &mut Panel, tx| {
+            Arc::make_mut(&mut p.session).overview = overview;
+            tx.animated();
+        });
+        bar.runtime.frame(0.0);
+        let mut at = 0.0;
+        for (t, open) in times.into_iter().zip(opening) {
+            go(&mut bar.runtime, at, t);
+            at = t;
+            let theirs: f64 = if overview { open } else { 255.0 - open };
+            near(
+                pill(&bar.runtime),
+                &theirs.into(),
+                2.0,
+                &format!("overview {overview} at {t} s"),
+            );
+        }
+        bar.settle();
     }
 }

@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Checks that Runa's direct screenshot keys save the picture, offer the same bytes on the
+# clipboard and flash nothing, in a headless session.
+#
+# Usage: runa/screenshot-copy GTK_BIN_DIR RUNA_BINARY [ASSERTIONS]
+#
+# ASSERTIONS gets the line the parity ledger reads. Takes about half a minute.
+set -euo pipefail
+[ $# = 2 ] || [ $# = 3 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-shot-copy-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() { agent stop >/dev/null 2>&1 || true; rm -r "$dir"; }
+trap stop EXIT
+
+fail() { echo "FAIL: $1" >&2; agent logs >&2 || true; exit 1; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+# The file of the last screenshot that the compositor saved, when it is the COUNTth.
+saved() {
+    local all; all=$(agent logs) || return 1
+    all=$(sed -n 's/^tuna-compositor: screenshot saved to //p' <<<"$all")
+    [ "$(grep -c . <<<"$all")" = "$1" ] && tail -n 1 <<<"$all"
+}
+# Only a focused window may read the clipboard: this one takes the PNG from it and closes.
+cat >"$dir/paste.py" <<'PY'
+import sys, gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gio, GLib, Gtk
+loop = GLib.MainLoop()
+def read(clipboard, result):
+    stream, _ = clipboard.read_finish(result)
+    out = Gio.MemoryOutputStream.new_resizable()
+    out.splice_async(stream, Gio.OutputStreamSpliceFlags.CLOSE_TARGET, GLib.PRIORITY_DEFAULT, None, done)
+def done(out, result):
+    out.splice_finish(result)
+    open(sys.argv[1], "wb").write(out.steal_as_bytes().get_data())
+    loop.quit()
+def focused(window, _):
+    if window.is_active():
+        window.get_clipboard().read_async(["image/png"], GLib.PRIORITY_DEFAULT, None, read)
+window = Gtk.Window()
+window.connect("notify::is-active", focused)
+window.present()
+loop.run()
+PY
+pasted() {
+    rm -f "$dir/pasted.png"
+    agent run timeout 5 "$python" "$dir/paste.py" "$dir/pasted.png" && cmp -s "$dir/pasted.png" "$1"
+}
+
+# The screen's colour inside the test window and on the bare desktop beside it.
+colours() {
+    agent screenshot "$dir/screen.png" >/dev/null && "$python" - "$dir/screen.png" <<'PY'
+import sys, gi
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk
+download = Gdk.TextureDownloader.new(Gdk.Texture.new_from_filename(sys.argv[1]))
+download.set_format(Gdk.MemoryFormat.R8G8B8)
+data, stride = download.download_bytes()
+pixels = data.get_data()
+for x, y in ((400, 300), (100, 700)):
+    print(*pixels[y * stride + x * 3:][:3], sep=",")
+PY
+}
+
+# A flash never fades while the compositor's animation time is frozen, so it would still be there.
+export TUNA_ANIMATION_CLOCK=$dir/clock
+agent start --bin-dir "$dir/bin" >/dev/null
+for _ in $(seq 50); do shows 'button "Activities"' && break; sleep 0.2; done
+shows 'button "Activities"' || fail "the bar has no buttons"
+# A window for Alt+Print to take.
+agent run "$python" "$root/scripts/lib/tuna-test-window.py" ShotAlpha >/dev/null 2>&1 &
+for _ in $(seq 50); do shows '"ShotAlpha"' && break; sleep 0.2; done
+shows '"ShotAlpha"' || fail "the test window did not open"
+
+sleep 1 # The window's opening animation ends first.
+before=$(colours)
+[[ $before != *255,255,255* ]] || fail "a sample point is white before any screenshot: $before"
+
+count=0
+for chord in shift+Print alt+Print; do
+    sleep 1.1 # GNOME filenames have one-second resolution.
+    count=$((count + 1))
+    echo "$count" >"$TUNA_ANIMATION_CLOCK"
+    agent key "$chord" >/dev/null
+    file=
+    for _ in $(seq 50); do file=$(saved $count) && break; sleep 0.2; done
+    [ -s "$file" ] || fail "$chord saved no file"
+    sleep 0.5 # A frame with a flash would be drawn by now.
+    after=$(colours)
+    [ "$after" = "$before" ] || fail "$chord changed the screen from ${before//$'\n'/ } to ${after//$'\n'/ }"
+    rm "$TUNA_ANIMATION_CLOCK"
+    for _ in $(seq 25); do pasted "$file" && break; sleep 0.2; done
+    pasted "$file" || fail "$chord did not put the saved PNG on the clipboard"
+    echo "ok: $chord saves the picture and copies it, with no flash"
+done
+
+if [ $# = 3 ]; then
+    printf '%s\n' "G-RUNA-SCREENSHOT-COPY pass Runa's Shift+Print and Alt+Print each save a PNG with no flash on the screen, and a focused window reads the same bytes back as image/png" >>"$3"
+fi

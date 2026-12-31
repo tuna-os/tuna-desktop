@@ -89,10 +89,11 @@
 - runa:malcontent_usage_shutdown_sends_what_is_left
 - runa:malcontent_usage_argument_is_an_array_of_login_session_records
 - proof:V-RUNA-SCREEN-TIME
+- proof:S-RUNA-PARENT
 
 **Evidence:**
 
-`crates/shell-gtk/src/wellbeing.rs` models `GetEstimatedTimes("login-session")` and `EstimatedTimesChanged` as a pure state machine;
+`crates/shell-common/src/wellbeing.rs` models `GetEstimatedTimes("login-session")` and `EstimatedTimesChanged` as a pure state machine;
 the GTK wellbeing runtime consumes its events, posting a 60 s warning and a reached notice separate from the wellbeing ones (P-ST-02).
 Reaching the limit also locks the screen once, through the compositor's `Lock` command. `disable-lock-screen` denies that command, but is the user's own key to set, so the compositor also locks by itself when it hears that the limit is reached (`G-WELLBEING-PARENTAL`, `runa/parent`).
 While the limit is reached the compositor refuses to unlock, both after a successful authentication and on logind's `Unlock` (`unlock_decision` in `crates/compositor/src/lock.rs`):
@@ -105,10 +106,10 @@ a refusal, a failed call, timerd leaving or the release makes it work again, and
 Nothing unlocks it automatically: after an extension the session stays locked until the user authenticates.
 `unlock_allowed()` stays false until timerd reports an extended deadline, no limit, or limits disabled;
 losing timerd keeps the limit, also when the deadline passed before the loss was noticed.
-`crates/shell-gtk/src/malcontent.rs` feeds it asynchronously from the system bus: `LimitType` of `com.endlessm.ParentalControls.SessionLimits` on the user's AccountsService object, and malcontent-timerd's estimate, which is requested only while limits are enabled, and again after every policy change, since a timerd that has exited idle announces none.
+`crates/shell-common/src/malcontent.rs` feeds it asynchronously from the system bus: `LimitType` of `com.endlessm.ParentalControls.SessionLimits` on the user's AccountsService object, and malcontent-timerd's estimate, which is requested only while limits are enabled, and again after every policy change, since a timerd that has exited idle announces none.
 A call timerd fails to answer keeps the last estimate;
 failed calls are retried after 5 s, doubling up to 5 min.
-While limits are on, `crates/shell-gtk/src/malcontent_usage.rs` reports active time with `RecordUsage` when a period ends, before each estimate read that timerd did not announce, every 5 min of continuous use and at shutdown;
+While limits are on, `crates/shell-common/src/malcontent_usage.rs` reports active time with `RecordUsage` when a period ends, before each estimate read that timerd did not announce, every 5 min of continuous use and at shutdown;
 it does not depend on `history-enabled`.
 `G-WELLBEING-PARENTAL` drives that path with AccountsService and timerd stubs and asserts that timerd is neither asked nor sent usage while limits are off, that usage is recorded once they are on, also with the history off, without a feedback loop or a refused record, the warning, the reached state, the screen lock it causes and the shield there with its Ignore and without a password entry, that typing the right password into it neither unlocks nor asks for more time, that Ignore sends one request until the parent answers, that a refusal keeps the limit and the shield, that a granted extension gives the password entry back, that losing timerd or a failed call keeps the limit, its release by an extension, a policy edit with limits still on and the retry after a failed call, and that the session stays locked after each release until the password is typed.
 Its timerd stub asks polkit nothing: the approval dialog itself is proven by `G-POLKIT-LOCKED`, and over the shield by `LOCK-POLKIT`.

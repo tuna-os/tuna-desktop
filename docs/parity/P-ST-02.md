@@ -44,10 +44,11 @@
 - runa:movement_break_cut_short_does_not_count_as_taken
 - cargo:entry_exit_and_motion_policy_match_effects
 - cargo:wellbeing_effects_are_atomic_bounded_and_strictly_decoded
+- proof:S-RUNA-WELLBEING
 
 **Evidence:**
 
-GTK main runs the wellbeing consumers (`crates/shell-gtk/src/wellbeing.rs`): the GNOME-format `$XDG_DATA_HOME/gnome-shell/session-active-history.json`, the daily-limit warning/reached as one resident `Urgency.HIGH` notification updated in place (GNOME's `TimeLimitsNotificationSource`), the warning posted only at exactly 600 s left (so a limit of 10 min or less gets none) and the notification removed when the limit is turned off, history is disabled or over 10 min remain again (day rollover);
+GTK main runs the wellbeing consumers (`crates/shell-common/src/wellbeing.rs`): the GNOME-format `$XDG_DATA_HOME/gnome-shell/session-active-history.json`, the daily-limit warning/reached as one resident `Urgency.HIGH` notification updated in place (GNOME's `TimeLimitsNotificationSource`), the warning posted only at exactly 600 s left (so a limit of 10 min or less gets none) and the notification removed when the limit is turned off, history is disabled or over 10 min remain again (day rollover);
 bedtime limits (GNOME 52 candidate `gnome-shell !4140`, `org.gnome.desktop.bedtime` in `tests/settings/gnome52-bedtime.gschema.xml`, guarded by `has_key` so older images keep defaults) combine with the daily limit by taking the earliest deadline, post `Bedtime in 10 Minutes` and `Time for bed` with grayscale and lift at the 03:00 rollover or when disabled (unit-tested plus controlled-clock nested gate `G-WELLBEING-BEDTIME`, #1640);
 eyesight and movement scheduling with a countdown OSD, upcoming/due/overdue/in-progress notices as one resident notification updated in place with Take/Delay/Skip (GNOME's `BreakNotificationSource`), `Urgency.HIGH` with the break type's notify toggle on and `LOW` (list only, no banner) with it off, removed when the break completes or reminders are disabled;
 lock-screen and completion sound;

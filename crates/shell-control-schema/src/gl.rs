@@ -15,6 +15,16 @@ pub const GSK_RENDERER_ENV: &str = "GSK_RENDERER";
 /// GSK's CPU renderer.
 pub const GSK_RENDERER_CAIRO: &str = "cairo";
 
+/// The compositor tells the shell here whether OpenGL is a software
+/// rasterizer: `1` or `0`.
+pub const SOFTWARE_GL_ENV: &str = "TUNA_SOFTWARE_GL";
+
+/// GDK reads this at start: a list of features to do without.
+pub const GDK_DISABLE_ENV: &str = "GDK_DISABLE";
+
+/// The same for Vulkan's features.
+pub const GDK_VULKAN_DISABLE_ENV: &str = "GDK_VULKAN_DISABLE";
+
 /// Whether a `GL_RENDERER` string names one of Mesa's software
 /// rasterizers.
 pub fn is_software_renderer(renderer: &str) -> bool {
@@ -31,9 +41,55 @@ pub fn shell_gsk_renderer(chosen: bool, gl_renderer: Option<&str>) -> Option<&'s
     (!chosen && gl_renderer.is_some_and(is_software_renderer)).then_some(GSK_RENDERER_CAIRO)
 }
 
+/// The environment the shell adds when it starts `app_id`: on software GL,
+/// Camera (Snapshot) draws with Vulkan and without OpenGL.
+///
+/// GTK reads each camera frame, a dma-buf, back through OpenGL. llvmpipe
+/// unmaps a read-only one, such as PipeWire's camera buffers, while its
+/// threads still sample it, and Camera crashes
+/// (`docs/upstream-reports/mesa-llvmpipe-dmabuf-unmap.md`). Without OpenGL
+/// GTK maps the frame itself. `dmabuf` would not do: `gtk4paintablesink`
+/// then fails on its first frame. The shell's own cairo renderer, which
+/// Camera would inherit, converts each frame so slowly that Camera lags;
+/// without a Vulkan driver GTK still falls back to it. Vulkan must not import
+/// the frame either: lavapipe cannot take a read-only one, and each failed try
+/// leaks a file descriptor until Camera dies. Only Camera, because
+/// applications that draw with OpenGL stop working without it. `chosen` is
+/// whether [`GDK_DISABLE_ENV`] is already set, which still decides.
+pub fn app_environment(
+    app_id: &str,
+    software_gl: bool,
+    chosen: bool,
+) -> &'static [(&'static str, &'static str)] {
+    if software_gl && !chosen && app_id == "org.gnome.Snapshot" {
+        &[
+            (GDK_DISABLE_ENV, "gl"),
+            (GSK_RENDERER_ENV, "vulkan"),
+            (GDK_VULKAN_DISABLE_ENV, "dmabuf"),
+        ]
+    } else {
+        &[]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_camera_on_software_gl_goes_without_opengl() {
+        assert_eq!(
+            app_environment("org.gnome.Snapshot", true, false),
+            [
+                ("GDK_DISABLE", "gl"),
+                ("GSK_RENDERER", "vulkan"),
+                ("GDK_VULKAN_DISABLE", "dmabuf")
+            ]
+        );
+        assert!(app_environment("org.gnome.Snapshot", true, true).is_empty());
+        assert!(app_environment("org.gnome.Snapshot", false, false).is_empty());
+        assert!(app_environment("com.mitchellh.ghostty", true, false).is_empty());
+    }
 
     #[test]
     fn mesa_software_rasterizers_are_software() {

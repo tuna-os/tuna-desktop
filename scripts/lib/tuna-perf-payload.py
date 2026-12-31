@@ -19,6 +19,7 @@ import tarfile
 import threading
 import zipfile
 
+# The package has two shells since Runa became the default, and is just over 128 MiB.
 MAX_PACKAGE = 256 * 1024 * 1024
 MAX_MEMBER = 64 * 1024 * 1024
 MAX_TAR = 512 * 1024 * 1024

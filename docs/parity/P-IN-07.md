@@ -17,6 +17,7 @@
 - cargo:sequences_time_out_after_fifteen_seconds
 - cargo:launches_and_new_windows_begin_a_startup_sequence_raises_do_not
 - cargo:a_launch_begins_its_startup_sequence_under_the_bare_desktop_id
+- proof:S-RUNA-EFFECTS
 
 **Evidence:**
 
@@ -25,3 +26,4 @@ Sequences: every minted xdg-activation token (completed on activation) and the s
 `crates/compositor/src/startup.rs`;
 state file `startup`.
 Nested proof G-BUSY-CURSOR: an overview search launch shows `wait` (cursor source `busy`) while the app holds its window back and clears when that window maps, well inside the 15 s timeout
+In a headless Runa session: the pointer is busy while an app starts (S-RUNA-EFFECTS, `runa/effects`).

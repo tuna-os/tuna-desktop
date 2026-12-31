@@ -1,0 +1,65 @@
+The bar that stays beside a long list can be drawn in another colour than white, for Runa's light
+card of a portal's question.
+
+diff --git a/crates/rune-adwaita/src/shell/scroll.rs b/crates/rune-adwaita/src/shell/scroll.rs
+index 4a230cb..6f7aeef 100644
+--- a/crates/rune-adwaita/src/shell/scroll.rs
++++ b/crates/rune-adwaita/src/shell/scroll.rs
+@@ -23,13 +23,19 @@ struct Long(HashMap<&'static str, Live<f32>>);
+ /// With [`Look::scroll_bars`](super::Look::scroll_bars) it has a bar there while it is longer than
+ /// its room, and what is in it gets that much narrower.
+ pub fn scrolling(list: El, key: &'static str, end: f32) -> El {
++    scrolling_in(list, key, end, tint(1.0))
++}
++
++/// The same with a bar in `ink`, for a list on a ground that white doesn't show on.
++pub fn scrolling_in(list: El, key: &'static str, end: f32, ink: Color) -> El {
+     let list = list.key(key).scroll(ScrollSpec::default());
+     if !look().scroll_bars {
+         return list;
+     }
++    let style = style(SCROLL_BAR, 0.0, ink);
+     match is_long(key) {
+-        true => with_bar(list.pr(end + SCROLL_BAR), key, 1, style(SCROLL_BAR, 0.0)),
+-        false => with_bar(list, key, 1, style(SCROLL_BAR, 0.0)),
++        true => with_bar(list.pr(end + SCROLL_BAR), key, 1, style),
++        false => with_bar(list, key, 1, style),
+     }
+ }
+ 
+@@ -40,7 +46,12 @@ pub fn scrolling_beside(list: El, key: &'static str, margin: f32) -> El {
+         return list;
+     }
+     let past = -(SCROLL_BAR + margin) / 2.0;
+-    with_bar(list, key, 1, style(SCROLL_BAR, 0.0).track_offset(0.0, past))
++    with_bar(
++        list,
++        key,
++        1,
++        style(SCROLL_BAR, 0.0, tint(1.0)).track_offset(0.0, past),
++    )
+ }
+ 
+ /// Makes a [`dash`](super::dash) scroll that has its size and items. Its bar goes in its padding.
+@@ -53,7 +64,8 @@ pub fn scrolling_dash(dash: El, of: DashLook) -> El {
+         return dash;
+     }
+     // Not where its corners are round.
+-    let style = style(12.0, if of.flat { 0.0 } else { 20.0 });
++    let ends = if of.flat { 0.0 } else { 20.0 };
++    let style = style(12.0, ends, tint(1.0));
+     let key = "dash-items";
+     match of.vertical() {
+         true => with_bar(dash.key(key), key, 1, style),
+@@ -100,8 +112,9 @@ fn with_bar(list: El, key: &'static str, axis: usize, style: ScrollBarStyle) ->
+ }
+ 
+ /// A bar `thick` with the space on both sides, that ends so far from the ends of what scrolls.
+-fn style(thick: f32, ends: f32) -> ScrollBarStyle {
+-    let [rest, hover, press] = pick([0.2, 0.4, 0.6], [0.4, 0.6, 0.8]).map(tint);
++fn style(thick: f32, ends: f32, ink: Color) -> ScrollBarStyle {
++    let [rest, hover, press] =
++        pick([0.2, 0.4, 0.6], [0.4, 0.6, 0.8]).map(|amount| ink.alpha(amount));
+     let around = (thick - THUMB.0) / 2.0;
+     ScrollBarStyle::native(rest, hover)
+         .thumb_press(press)

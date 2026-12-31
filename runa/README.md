@@ -65,6 +65,8 @@ runa/accessible target/debug runa/target/debug/runa-tuna  # by accessible ID and
 runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50; CI runs it
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/controls target/debug runa/target/debug/runa-tuna    # quick settings, with stand-ins for their services
+runa/windows target/debug runa/target/debug/runa-tuna     # the menu of a window, Alt+Tab's pictures, and one that hangs
+runa/window-menu target/debug runa/target/debug/runa-tuna # the pointer on the window menu
 runa/defaults target/debug runa/target/debug/runa-tuna    # with what Ohio switches on for everybody
 runa/wallpaper target/debug runa/target/debug/runa-tuna  # the wallpaper's menu, blur of the bar and the dash
 runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do
@@ -123,7 +125,8 @@ Rune has no releases, and Runa gets it with rune-adwaita's patches, so the two m
    `tuna-settings`.
 3. Run `runa/setup`. It applies every `rune-adwaita/patches/rune-*.patch`, not only the one for
    popup menus, in the order of their names, then `optional/rune-wayland-surface-facts.patch`, and then
-   every `runa/patches/rune-*.patch`.
+   every `runa/patches/rune-*.patch`. rune-adwaita gets `runa/patches/adwaita-*.patch`, which go
+   once the revision has their change.
 4. If a patch no longer applies, fix it in rune-adwaita: apply it to the new Rune with
    `git apply --3way` or `--reject`, resolve the conflicts, write the patch again from `git diff`
    and commit that there. If Rune now does what a patch added, delete the patch. Then go back to

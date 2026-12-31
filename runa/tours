@@ -55,7 +55,7 @@ quick_layout() {
     agent click "$1" >/dev/null
 }
 
-agent start --bin-dir "$dir/bin" >/dev/null
+agent start --bin-dir "$dir/bin" --size 1536x960 >/dev/null
 state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
 check "the bar has its buttons" shows 'button "Activities"'
 agent run "$python" "$root/scripts/lib/tuna-test-window.py" Mine >/dev/null 2>&1 &
@@ -138,12 +138,21 @@ step 'step 2 of 5'
 check "another opens" shows 'Practice Window 4'
 agent click 'button:Close' >/dev/null 2>&1 || agent key alt+F4 >/dev/null
 step 'step 3 of 5'
+# No more than eight practice windows fill this screen. The Scrolling tour leaves some on other
+# workspaces, so only those here are counted.
 for _ in 1 2 3 4 5 6 7 8; do
     shows 'step 4 of 5' && break
     agent key super+Return >/dev/null
-    sleep 1.5
+    # The card moves on once a window does not fit; a busy machine shows that late, and
+    # another press would open one window too many.
+    for _ in $(seq 20); do
+        shows 'step 4 of 5' && break
+        sleep 0.2
+    done
 done
 step 'step 4 of 5'
+here_now="[w for w in s['windows'] if w['workspace'] == s['active_workspace']]"
+has "len($here_now) <= 8" || fail "more than eight practice windows were open before one did not fit"
 # The window that didn't fit has the focus and no place to swap.
 tiled="[w for o in s['mosaic']['outputs'] for w in o['tiled']]"
 for way in Left Up Right Down; do
@@ -158,7 +167,9 @@ for way in Left Right Up Down; do
 done
 step 'step 5 of 5'
 agent key super+shift+t >/dev/null
-check "the tour ends with its last step" has "not layer('$tour')"
+check "the last step says the tour is complete" shows 'Tour complete. Your previous layout was restored: Windowed is on.'
+agent click 'button:Done' >/dev/null
+check "Done closes the card" has "not layer('$tour')"
 check "the practice windows go" has "len(s['windows']) == 1"
 check "the user's window is where it was, and focused" as_before
 check "and so is the layout" is_set $wm layout-mode "'windowed'"
@@ -173,6 +184,19 @@ check "opens practice windows too" has "s['mosaic']['active'] and len(s['windows
 agent click "button:Skip the Mosaic Tour" >/dev/null
 check "leaving it closes them" has "not layer('$tour') and len(s['windows']) == 1"
 check "and restores the rest" as_before
+
+agent key super+question >/dev/null
+check "the whole tour again" shows 'button "Take the Tuna Tour"'
+agent click "button:Take the Tuna Tour" >/dev/null
+step 'Part 1 of 3: Desktop, step 1 of 4'
+agent click "button:Skip This Part" >/dev/null
+step 'Part 2 of 3: Scrolling'
+agent click "button:Skip This Part" >/dev/null
+step 'Part 3 of 3: Mosaic'
+check "skipping the Scrolling offer offers Mosaic" shows 'button "Start the Mosaic Tour"'
+agent click "button:End Tour" >/dev/null
+check "End Tour takes the offer away" has "not layer('$tour') and len(s['windows']) == 1"
+check "in the layout from before" is_set $wm layout-mode "'windowed'"
 
 agent run gsettings reset $wm mosaic-tour-offer >/dev/null
 set_key $wm layout-mode mosaic
@@ -194,6 +218,19 @@ hides 'Mosaic Tour' || fail "the search for scrolling tour lists the Mosaic Tour
 agent key Return >/dev/null
 step 'Step 1 of'
 check "the tour turned scrolling on" is_set $wm layout-mode "'scrolling'"
+check "with both practice windows" has "len(s['windows']) == 3 and s['active_workspace'] != $here"
+sleep 1
+agent key alt+F4 >/dev/null
+check "one is closed" has "len(s['windows']) == 2"
+agent key alt+F4 >/dev/null
+check "and the other" has "len(s['windows']) == 1"
+agent key super+Return >/dev/null
+step 'Step 2 of 12'
+check "step 2 has a second column to focus" has "len(s['windows']) == 3"
+sleep 1
+shows 'Step 2 of 12' || fail "the window the tour opened advanced the step"
+agent key super+Left >/dev/null
+step 'Step 3 of 12'
 agent click "button:Skip the Scrolling Tour" >/dev/null
 check "Skip puts the layout back" is_set $wm layout-mode "'windowed'"
 check "and the user's windows" as_before

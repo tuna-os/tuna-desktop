@@ -16,11 +16,13 @@ input wire in `crates/assisted` (`G-ASSIST-CONTROL-WIRE`); the `org.tunaos.Assis
 methods/signal and unlinked RemoteDesktop portal session (`G-ASSIST-CONTROL-SERVICE`,
 `G-ASSIST-CONTROL-CONSENT`); and the input path, by which the service sends a granted helper's keys
 and pointer to the compositor through `reis`, after the host's second consent. Its gate against the
-real portal and compositor, `G-ASSIST-CONTROL`, has not yet run in CI. Of step 4, the apps' control
+real portal and compositor, `G-ASSIST-CONTROL`, passed in CI (the `package-proofs` step of
+[run 52817352257](https://github.com/tuna-os/tuna-desktop/actions/runs/52817352257)). Of step 4, the apps' control
 UI, the host's side is built (4a: the second prompt, the control line and Stop control, gate
-`G-ASSIST-CONTROL-HOST-APP` against a stand-in service). Of the helper's side (4b), the service handoff
-for its input is built (4b-i, `OpenInput`, gate `G-ASSIST-CONTROL-HELPER-INPUT`); the **Request
-control** button and the viewer's input (4b-ii) are not. The decisions are in
+`G-ASSIST-CONTROL-HOST-APP` against a stand-in service). The helper's side (4b) is built: the service handoff
+for its input (4b-i, `OpenInput`, gate `G-ASSIST-CONTROL-HELPER-INPUT`) and the **Request
+control** button and the viewer's input (4b-ii, gate `G-ASSIST-CONTROL-VIEWER`, against a stand-in
+service). The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
@@ -319,15 +321,24 @@ requires.
    [run 52674836701](https://github.com/tuna-os/tuna-desktop/actions/runs/52674836701) on commit
    `14f33e91fa`. Step 3, the input path, is built: after the second consent the service sends the
    helper's input to libei/reis and keeps the pointer on the shared monitor. Its gate
-   (`G-ASSIST-CONTROL`: key and pointer delivery, none while view-only, release at every ending) has
-   not yet run in CI. Step 4a, the host app's second prompt, control line and **Stop control**, is
+   (`G-ASSIST-CONTROL`: key and pointer delivery, none while view-only, release at every ending)
+   passed in [run 52817352257](https://github.com/tuna-os/tuna-desktop/actions/runs/52817352257) on commit `262788d1b6`, in the
+   `package-proofs` step "Test packaged compositor with actual GNOME 51 portal consent" (the job and
+   the run failed for other reasons). It has one monitor, and a rotated monitor was not tried. Step 4a, the host app's second prompt, control line and **Stop control**, is
    built (`G-ASSIST-CONTROL-HOST-APP`, against a stand-in service). Step 4b-i, the service's
    `OpenInput` handoff for the helper's input, is built (`G-ASSIST-CONTROL-HELPER-INPUT`, on a private
    bus with stand-ins). Step 4b-ii, the helper's **Request control** button and viewer input
-   (`G-ASSIST-CONTROL-VIEWER`), is not built.
+   (`G-ASSIST-CONTROL-VIEWER`), is built, against a stand-in service: control has not been tested with
+   the apps against the real `tuna-assisted`, the host's keyboard layout interprets the codes, and
+   shortcuts the helper's own desktop grabs are not sent. Viewing has been: `G-ASSIST-APPS-JOINED`
+   runs both apps against the real service, from invitation to a shown picture and End from either
+   side, with a stand-in portal and identity service.
 4. **Internet use.** The relay setting, which has no default, and a two-VM
    run across NAT with measured connect time, and evidence in a
    dated directory.
+   [ADR 0037](../adr/0037-remote-assistance-internet-use.md) proposes the design and its delivery
+   steps. It is not accepted, and no internet use is built; its step 1, a test of the LAN path, has
+   its view-only part (`G-ASSIST-APPS-JOINED`).
 5. **Files and diagnostics, if asked for.** p2panda-blobs is the
    candidate here. This is the only slice that needs it.
 

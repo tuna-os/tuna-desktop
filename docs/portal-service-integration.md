@@ -27,7 +27,7 @@ GNOME settings daemons call.
   - `org.gnome.Shell.Screenshot` and the private `org.tuna.Screenshot`:
     `screenshot.rs`. `InteractiveScreenshot` and `PickColor` ask the
     running shell's private `org.tuna.Shell.ScreenshotUi`
-    (`shell-gtk/src/screenshot_request.rs`, which the GTK shell and Runa both
+    (`shell-common/src/screenshot_request.rs`, which the GTK shell and Runa both
     build; Runa's side is `serve_requests` in `runa/src/core.rs`).
   - `org.gnome.Mutter.IdleMonitor`: `idle_monitor.rs`.
   - `org.gnome.SessionManager`: `session_manager.rs`.
@@ -43,12 +43,15 @@ GNOME settings daemons call.
 - **Shared shell support library** (`crates/shell-host`) has the zbus edges
   `org.freedesktop.Notifications` (`intake.rs`) and Tuna's
   own portal backend `org.freedesktop.impl.portal.desktop.tuna`, which
-  serves `Lockdown` and `Access` (`lockdown.rs`). The GTK shell runs that
-  publisher from `shell-gtk/src/privacy_portal.rs`.
+  serves `Lockdown` and passes `Access` on to the GTK backend (`lockdown.rs`). The GTK shell runs that
+  publisher from `shell-gtk/src/privacy_portal.rs`. Runa serves `Lockdown`
+  (`runa/src/portal_lockdown.rs`) and its own `Access` dialog (`access.rs`)
+  under that name ([ADR 0034](adr/0034-shell-access-backend.md)).
 - **The portal routing** is packaged configuration:
   - `packaging/marlin/tuna-portals.conf` selects backends per interface:
-    `gnome;gtk;` by default, `tuna` for `Lockdown`, `gnome` for ScreenCast
-    and Screenshot, `gtk` for Access.
+    `gnome;gtk;` by default, `tuna` for `Lockdown` and `Access`, `gnome` for
+    ScreenCast and Screenshot, and GNOME's `oo7-portal;gnome-keyring;` for
+    Secret.
   - `share/xdg-desktop-portal/portals/tuna.portal` registers Tuna's own
     backend for the `Tuna` desktop.
 

@@ -70,6 +70,7 @@
 - runa:details_follow_each_upower_state
 - cargo:without_a_system_bus_the_brightness_row_shows_only_with_a_backlight
 - proof:V-RUNA-MENUS
+- proof:S-RUNA-CONTROLS
 
 **Evidence:**
 
@@ -80,9 +81,10 @@ GNOME's Wi-Fi menu lists, sorts and activates NetworkManager's networks, scannin
 GNOME's Bluetooth menu lists paired devices and connects them (`crates/shell-gtk/src/bt_menu.rs`);
 the shell is NetworkManager's secret agent, asking for Wi-Fi, 802.1X and external-UI VPN secrets, storing agent-owned user secrets through libsecret, and presenting each wired adapter in its own submenu (`docs/network-agent.md`);
 the volume slider's sound output menu (`services.rs`) enumerates PipeWire device routes and follows `pw-dump --monitor` recording/volume events before the next frame (stubbed route and event gates);
-as the Audio Devices Hider and Renamer extensions do, it leaves out the outputs `org.tuna.shell.audio-devices` hides (never the one in use) and shows renamed ones under their custom names (`crates/shell-gtk/src/audio_devices.rs`, G-QS-SOUND-HIDE-RENAME);
+as the Audio Devices Hider and Renamer extensions do, it leaves out the outputs `org.tuna.shell.audio-devices` hides (never the one in use) and shows renamed ones under their custom names (`crates/shell-common/src/audio_devices.rs`, G-QS-SOUND-HIDE-RENAME);
 the microphone slider has the same kind of menu, offered with more than one input, whose pick sets the default source (`services.rs`, `audio_state.rs`, G-QS-INPUT-MENU: fixture-backed, two microphones, one input hides the arrow, an unplugged microphone is never written).
 Still open on #1733: the stock Settings mixer (profiles, per-app volume, balance/fade/subwoofer, which is GNOME Settings driving pipewire-pulse, not re-implemented in the shell), alert selection, drag-end and hardware-key feedback sounds, the `input-feedback-sounds` consumer and the XWayland bell;
 GTK 4.22's accessible bounds of the popover's buttons and toggle menu items match where they are drawn (QS-BOUNDS, `docs/testing/accessible-bounds.md`);
-the Night Light tile toggles `night-light-enabled` (G-QS-NIGHT; the tint itself is P-DS-01) and the UPower battery indicator follows hotplug, charge state and the percentage setting, and quick settings lead with GNOME 51's battery pill (`PowerToggle`: icon and `Intl` percentage; the state and time left, in GNOME Settings' battery-row words, are the panel battery's tooltip and accessible name; a charge threshold reads "Not charging") (`crates/shell-gtk/src/battery.rs`, G-BATTERY)
+the Night Light tile toggles `night-light-enabled` (G-QS-NIGHT; the tint itself is P-DS-01) and the UPower battery indicator follows hotplug, charge state and the percentage setting, and quick settings lead with GNOME 51's battery pill (`PowerToggle`: icon and `Intl` percentage; the state and time left, in GNOME Settings' battery-row words, are the panel battery's tooltip and accessible name; a charge threshold reads "Not charging") (`crates/shell-common/src/battery.rs`, G-BATTERY)
 On the installed Marlin image: Runa's quick settings open by a click and by Super+S (V-RUNA-MENUS, `runa/vm/drive`).
+In a headless Runa session: Wi-Fi, the wired network, Bluetooth, the power mode and the brightness change in stand-ins for their services, and each button goes with its service (S-RUNA-CONTROLS, `runa/controls`).

@@ -93,6 +93,7 @@ pub fn may_offer(welcome_up: bool, session_class: Option<&str>) -> bool {
 /// `LayoutLeft` is what the last step asks for, and it ends the tour of that
 /// layout at any other.
 pub use tuna_shell_control::features::layout_event::LayoutEvent as Event;
+use tuna_shell_control::features::layout_window_moved::LayoutWindowMoved;
 pub use tuna_shell_control::features::mosaic_event::MosaicEvent;
 
 /// What the shell itself sees the user do in the desktop part. A menu counts
@@ -111,6 +112,15 @@ pub enum Reported {
     Desktop(DesktopEvent),
     Scrolling(Event),
     Mosaic(MosaicEvent),
+    /// The window the user moved to another workspace in scroll mode. It is
+    /// no step's event: [`Guide::handle`] judges whose window it was.
+    WindowMoved(u64),
+}
+
+impl From<LayoutWindowMoved> for Reported {
+    fn from(moved: LayoutWindowMoved) -> Self {
+        Self::WindowMoved(moved.window)
+    }
 }
 
 impl From<DesktopEvent> for Reported {
@@ -154,14 +164,15 @@ pub fn event(name: &str, body: &FeatureBody) -> Option<Reported> {
     match name {
         Event::NAME => decode::<Event>(body),
         MosaicEvent::NAME => decode::<MosaicEvent>(body),
+        LayoutWindowMoved::NAME => decode::<LayoutWindowMoved>(body),
         _ => None,
     }
 }
 
-/// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. The
-/// shortcuts overlay lists GNOME's, which differ: in scroll mode three
-/// fingers move the strip and switch workspaces up and down. "Up" is with
-/// natural scrolling, the touchpad's default, as it is in the overlay.
+/// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. They
+/// differ from GNOME's: in scroll mode three fingers move the strip and switch
+/// workspaces up and down. "Up" is with natural scrolling, the touchpad's
+/// default. The shortcuts overlay lists them too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Swipes {
     /// The fingers that slide the view sideways, if any do.
@@ -203,6 +214,19 @@ impl Swipes {
         }
     }
 
+    /// The fingers of each swipe the shortcuts overlay lists in scroll mode,
+    /// as the compositor takes them (`SwipeMapping::choose`).
+    pub fn listed(self) -> Listed {
+        Listed {
+            overview: gnome_fingers(self.workspace),
+            // Workspaces are stacked: only GNOME's mapping switches them
+            // sideways.
+            sideways: self.gnome_mapping.then(|| gnome_fingers(self.strip)),
+            view: self.strip,
+            vertical: self.workspace,
+        }
+    }
+
     /// The swipe that makes `event` happen, if one does. A swipe scroll mode
     /// does not take is GNOME's, except that scroll mode has no sideways
     /// workspace swipe: up opens the overview.
@@ -227,6 +251,18 @@ impl Swipes {
         let fingers = if fingers == 3 { "three" } else { "four" };
         Some(format!("swipe {way} with {fingers} fingers"))
     }
+}
+
+/// [`Swipes::listed`]: the fingers of each swipe, `None` where none does it.
+#[derive(Clone, Copy, Debug)]
+pub struct Listed {
+    pub overview: u32,
+    /// Switching workspaces sideways.
+    pub sideways: Option<u32>,
+    /// Sliding the view.
+    pub view: Option<u32>,
+    /// Switching workspaces up and down.
+    pub vertical: Option<u32>,
 }
 
 /// The fewest fingers whose swipe is GNOME's when scroll mode has `taken`.
@@ -320,8 +356,8 @@ const SCROLLING: [Step; 12] = [
     Step {
         ask: "Put two windows in one column",
         rows: &[
-            "Take the next column's top window into this column",
             "Move the window into or out of the column on the left",
+            "Take the next column's top window into this column",
         ],
         pointer: "drag one's title bar to the other's top or bottom edge",
         done: Reported::Scrolling(Event::WindowJoinedColumn),
@@ -502,13 +538,27 @@ impl Tour {
     /// bound to is left out. `None` once the tour is over.
     pub fn prompt(&self, entries: &[Entry], swipes: Swipes) -> Option<String> {
         let step = self.left.first()?;
+        // The two chords that join a column do not work from the same side.
+        let sides: &[&str] = if step.done == Event::WindowJoinedColumn.into() {
+            &[
+                " joins the column on the left",
+                " takes a window from the column on the right",
+            ]
+        } else {
+            &[]
+        };
         let chords: Vec<String> = step
             .rows
             .iter()
-            .filter_map(|row| chord(entries, row, self.layout))
+            .enumerate()
+            .filter_map(|(at, row)| {
+                let side = sides.get(at).copied().unwrap_or_default();
+                Some(chord(entries, row, self.layout)? + side)
+            })
             .collect();
+        let or = if sides.is_empty() { " or " } else { ", or " };
         let ways: Vec<String> = [
-            (!chords.is_empty()).then(|| chords.join(" or ")),
+            (!chords.is_empty()).then(|| fold_arrows(&chords).unwrap_or_else(|| chords.join(or))),
             swipes.hint(step.done),
             Some(step.pointer.to_owned()),
         ]
@@ -531,7 +581,8 @@ impl Tour {
                 .iter()
                 .filter_map(|row| chord(entries, row, self.layout))
                 .collect();
-            (!chords.is_empty()).then(|| chords.join(" or "))
+            (!chords.is_empty())
+                .then(|| fold_arrows(&chords).unwrap_or_else(|| chords.join(" or ")))
         };
         let mut way = String::new();
         if let Some(focus) = keys(&[
@@ -582,11 +633,19 @@ pub fn progress(
     let Some((part, parts)) = part else {
         return format!("Step {step} of {total}");
     };
+    format!(
+        "{}, step {step} of {total}",
+        part_name(layout, (part, parts))
+    )
+}
+
+/// Which of the whole tour's parts `layout`'s is, for its offer and its steps.
+pub fn part_name(layout: Layout, (part, parts): (usize, usize)) -> String {
     let name = match layout {
         Layout::Windowed => "Desktop",
         layout => layout.label(),
     };
-    format!("Part {part} of {parts}: {name}, step {step} of {total}")
+    format!("Part {part} of {parts}: {name}")
 }
 
 pub fn words(layout: Layout) -> Words {
@@ -616,6 +675,41 @@ pub fn words(layout: Layout) -> Words {
             own_windows: "This tour uses your own open windows.",
             practice_windows: "This tour opens two practice windows on an empty workspace.",
         },
+    }
+}
+
+/// A tour whose last step was done, for the card that says so. Runa shows it;
+/// the GTK shell, which gets fixes only, closes its card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Completion {
+    /// The layout of the last part.
+    layout: Layout,
+    /// Whether it was the whole tour.
+    whole: bool,
+    /// The layout that is on now.
+    now: Layout,
+    /// Whether the tour turned its layout on, and that was taken back.
+    restored: bool,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Completion {
+    /// The heading of its card.
+    pub fn title(&self) -> &'static str {
+        card_title(
+            self.layout,
+            self.whole.then_some((PARTS.len(), PARTS.len())),
+        )
+    }
+
+    /// What the card says.
+    pub fn message(&self) -> String {
+        let now = self.now.label();
+        if self.restored {
+            format!("Tour complete. Your previous layout was restored: {now} is on.")
+        } else {
+            format!("Tour complete. {now} is on.")
+        }
     }
 }
 
@@ -685,6 +779,13 @@ impl Desktop {
         let window = self.windows.iter().find(|window| window.id == id)?;
         Some(window.workspace)
     }
+}
+
+/// Where the user has to go before the move step can be done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Away {
+    /// The shortcuts' row towards a practice window's workspace; `None` on it.
+    row: Option<&'static str>,
 }
 
 /// What a [`Guide`] asks its owner to do.
@@ -831,6 +932,8 @@ pub struct Guide {
     last: Cell<Layout>,
     /// Whether the offer waits for its answer.
     offering: Cell<Option<Layout>>,
+    /// The finished tour, until its card is closed.
+    completed: Cell<Option<Completion>>,
     /// The whole tour's parts still to come after `offering`'s, when the
     /// offer is one of its parts; `None` for a layout's own offer.
     offered_parts: Cell<Option<&'static [Layout]>>,
@@ -852,6 +955,7 @@ impl Guide {
             locked: Cell::default(),
             last,
             offering: Cell::default(),
+            completed: Cell::default(),
             offered_parts: Cell::default(),
             host: RefCell::default(),
             desktop: RefCell::default(),
@@ -882,6 +986,61 @@ impl Guide {
         if apps && !was.apps {
             self.handle(DesktopEvent::AppsShown);
         }
+    }
+
+    /// The practice windows listed now, once they are ready.
+    fn listed_practice(&self) -> Vec<u64> {
+        let practice = self.practice.borrow();
+        let Some(practice) = practice
+            .as_ref()
+            .filter(|practice| matches!(practice.stage, Stage::Ready))
+        else {
+            return Vec::new();
+        };
+        let desktop = self.desktop.borrow();
+        let listed = practice.windows.iter().copied();
+        listed
+            .filter(|id| desktop.workspace_of(*id).is_some())
+            .collect()
+    }
+
+    /// Whether the current step is to move a window to another workspace.
+    fn asks_a_move(&self) -> bool {
+        self.running
+            .borrow()
+            .as_ref()
+            .is_some_and(|running| running.tour.waits_for(Event::WindowMovedToWorkspace.into()))
+    }
+
+    /// Set while the move step waits and the user would move a window of
+    /// their own: they are asked back to a practice window first.
+    pub fn away(&self) -> Option<Away> {
+        if !self.asks_a_move() {
+            return None;
+        }
+        let practice = self.listed_practice();
+        let desktop = self.desktop.borrow();
+        let target = desktop.workspace_of(*practice.first()?)?;
+        let here = |window: &DesktopWindow| {
+            practice.contains(&window.id)
+                && (window.everywhere || window.workspace == desktop.active)
+        };
+        let ready = match desktop.windows.iter().find(|window| window.focused) {
+            Some(focused) => practice.contains(&focused.id),
+            None => desktop.windows.iter().any(here),
+        };
+        if ready {
+            return None;
+        }
+        let at = |id: u32| desktop.workspaces.iter().position(|w| *w == id);
+        let row = (!desktop.windows.iter().any(here)).then(|| {
+            if at(target) < at(desktop.active) {
+                "Move to workspace on the left"
+            } else {
+                "Move to workspace on the right"
+            }
+        });
+        Some(Away { row })
     }
 
     /// Whether a window reported open can be the user's: always with no
@@ -1122,6 +1281,7 @@ impl Guide {
             return;
         }
         let tour = Tour::new(layout);
+        self.completed.set(None);
         self.offering.set(None);
         self.offered_parts.set(None);
         let before = self
@@ -1199,6 +1359,13 @@ impl Guide {
         Some((PARTS.len() - rest.len(), PARTS.len()))
     }
 
+    /// The whole tour's part on offer, from 1, and how many there are;
+    /// `None` for a layout's own offer.
+    pub fn offered_part(&self) -> Option<(usize, usize)> {
+        let rest = self.offered_parts.get()?;
+        Some((PARTS.len() - rest.len(), PARTS.len()))
+    }
+
     /// The layout of the tour under way.
     pub fn tour_layout(&self) -> Option<Layout> {
         Some(self.running.borrow().as_ref()?.tour.layout)
@@ -1253,6 +1420,19 @@ impl Guide {
         if preparing && !event.left(layout) {
             return false;
         }
+        // With practice windows listed, only the report that names one of
+        // them counts: the anonymous one may be of the user's own window.
+        let practice = self.listed_practice();
+        let event = match event {
+            Reported::WindowMoved(window) if practice.contains(&window) => {
+                Event::WindowMovedToWorkspace.into()
+            }
+            Reported::WindowMoved(_) => return false,
+            _ if event == Event::WindowMovedToWorkspace.into() && !practice.is_empty() => {
+                return false;
+            }
+            _ => event,
+        };
         let opening = matches!(
             event,
             Reported::Scrolling(Event::WindowOpened) | Reported::Mosaic(MosaicEvent::WindowOpened)
@@ -1273,23 +1453,72 @@ impl Guide {
         };
         if finished {
             self.finish(done);
+        } else if moved && event == Event::WindowOpened.into() {
+            self.ensure_second_column();
         }
         moved
+    }
+
+    /// Scrolling's next step focuses another column: with fewer than two
+    /// practice windows left open there may be none, so open one.
+    fn ensure_second_column(&self) {
+        let alone = self.practice.borrow().as_ref().is_some_and(|practice| {
+            let desktop = self.desktop.borrow();
+            let listed = desktop
+                .windows
+                .iter()
+                .filter(|window| practice.windows.contains(&window.id))
+                .count();
+            listed < PRACTICE_TITLES.len()
+        });
+        if alone {
+            self.ask(Request::OpenAnother);
+        }
     }
 
     /// The part is over: with its last step `done` the next whole-tour part
     /// is offered, and with its layout left before that the tour ends there.
     fn finish(&self, done: bool) {
         if done {
+            let ended = self.running.borrow().as_ref().and_then(|running| {
+                // With a part still to offer, the whole tour goes on.
+                let last = running.rest.is_none_or(<[Layout]>::is_empty);
+                last.then_some((running.tour.layout, running.rest, running.before))
+            });
             self.next_part();
+            if let Some((layout, rest, before)) = ended {
+                self.completed.set(Some(Completion {
+                    layout,
+                    whole: rest.is_some(),
+                    now: layout_mode::current(&self.settings),
+                    restored: before != layout,
+                }));
+            }
         } else {
             self.running.take();
             self.end_practice();
         }
     }
 
+    /// The tour that was finished, while its card is to be shown.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn completion(&self) -> Option<Completion> {
+        self.completed.get()
+    }
+
+    /// Close the card of the finished tour.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn dismiss(&self) {
+        self.completed.set(None);
+    }
+
     /// End the tour, and turn its layout off again if the tour turned it on.
+    /// From the offer of one of the whole tour's parts, that answers it.
     pub fn skip(&self) {
+        if let Some(layout) = self.offering.take() {
+            remember_answer(&self.settings, layout, Answer::Skip);
+        }
+        self.completed.set(None);
         let running = self.running.take();
         let now = layout_mode::current(&self.settings);
         let before = running
@@ -1298,7 +1527,6 @@ impl Guide {
         if let Some(before) = before {
             self.restore(before);
         }
-        self.offering.set(None);
         self.offered_parts.set(None);
         self.end_practice();
     }
@@ -1313,6 +1541,10 @@ impl Guide {
     pub fn layout_changed(&self, may_offer: bool) {
         let now = layout_mode::current(&self.settings);
         let was = self.last.replace(now);
+        // The card names the layout that is on.
+        if self.completed.get().is_some_and(|done| done.now != now) {
+            self.completed.set(None);
+        }
         if self.tour_layout().is_some_and(|layout| layout != now) {
             // At the last step the report alone does not end the part.
             let done = self
@@ -1338,6 +1570,7 @@ impl Guide {
             && self.offering.get().is_none()
             && take_offer(&self.settings, now)
         {
+            self.completed.set(None);
             self.offering.set(Some(now));
         }
     }
@@ -1347,13 +1580,18 @@ impl Guide {
         self.offering.get()
     }
 
-    /// The offer's Skip: remember it, and leave the layout on.
+    /// The offer's Skip, or Skip This Part: remember it, and leave the layout
+    /// on. In the whole tour, offer the part after, if there is one.
     pub fn decline(&self) {
         if let Some(layout) = self.offering.take() {
             remember_answer(&self.settings, layout, Answer::Skip);
         }
-        self.offered_parts.set(None);
-        self.end_practice();
+        if let Some([next, rest @ ..]) = self.offered_parts.take() {
+            self.offered_parts.set(Some(rest));
+            self.offering.set(Some(*next));
+        } else {
+            self.end_practice();
+        }
     }
 
     /// The session locked, which ends the tour as [`Self::skip`] does and
@@ -1383,10 +1621,37 @@ impl Guide {
             .is_some_and(|running| running.tour.points_at_workspace_pill())
     }
 
-    /// [`Tour::prompt`] of the tour under way.
+    /// [`Tour::prompt`] of the tour under way, or the way back to a
+    /// practice window while the user is [`Self::away`].
     pub fn prompt(&self, entries: &[Entry], swipes: Swipes) -> Option<String> {
+        if let Some(Away { row }) = self.away() {
+            let ways: Vec<String> = row
+                .and_then(|row| chord(entries, row, Layout::Scrolling))
+                .into_iter()
+                .chain(["click one in the overview".into()])
+                .collect();
+            let ways = if row.is_none() {
+                "click one".into()
+            } else {
+                ways.join("; or ")
+            };
+            return Some(format!("Go back to a practice window first: {ways}"));
+        }
         self.running.borrow().as_ref()?.tour.prompt(entries, swipes)
     }
+}
+
+/// Left, right, up and down chords that differ only in their arrow, as one
+/// phrase; `None` for any other chords.
+fn fold_arrows(chords: &[String]) -> Option<String> {
+    let [left, right, up, down] = chords else {
+        return None;
+    };
+    let keys = left.strip_suffix('←')?;
+    [(right, '→'), (up, '↑'), (down, '↓')]
+        .iter()
+        .all(|(chord, arrow)| chord.strip_suffix(*arrow) == Some(keys))
+        .then(|| format!("{keys}arrows"))
 }
 
 /// The first chord bound to the overlay's row `title` that works in `layout`,
@@ -2079,6 +2344,142 @@ mod tests {
         assert_eq!(guide.step(), Some((2, 12)), "once");
     }
 
+    /// A practising guide at step 10, "Move the window to another workspace".
+    fn at_the_move_step(fixture: &SettingsFixture) -> Guide {
+        let (guide, _) = practising(fixture, Layout::Windowed);
+        guide.observe(opened_desktop());
+        for step in &SCROLLING[..9] {
+            assert!(report(&guide, step.done), "{:?}", step.done);
+        }
+        assert_eq!(guide.step(), Some((10, 12)));
+        guide
+    }
+
+    /// `opened_desktop()` with the focused practice window moved on.
+    fn moved_desktop() -> Desktop {
+        let mut desktop = opened_desktop();
+        desktop.workspaces = vec![0, 1, 2];
+        desktop.active = 2;
+        desktop.windows[3].workspace = 2;
+        desktop
+    }
+
+    fn prompt(guide: &Guide) -> String {
+        guide.prompt(&entries(&defaults()), swipes()).unwrap()
+    }
+
+    #[test]
+    fn moving_the_users_window_does_not_complete_the_move_step() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = at_the_move_step(&fixture);
+        // The user's window brought to the practice workspace, and their
+        // workspace removed, which renumbers the practice one.
+        let mut brought = opened_desktop();
+        brought.active = 0;
+        brought.workspaces = vec![0];
+        for window in &mut brought.windows {
+            window.workspace = 0;
+        }
+        assert!(!guide.handle(Event::WindowMovedToWorkspace));
+        assert!(!guide.handle(window_moved(2)));
+        guide.observe(brought);
+        assert!(!guide.handle(Event::WindowMovedToWorkspace));
+        assert!(!guide.handle(window_moved(9)));
+        assert_eq!(guide.step(), Some((10, 12)));
+    }
+
+    /// The compositor's report of the move of window `id`, as it sends it.
+    fn window_moved(id: u64) -> Reported {
+        let body = features::encode(&LayoutWindowMoved { window: id }).unwrap();
+        event(LayoutWindowMoved::NAME, &body).unwrap()
+    }
+
+    #[test]
+    fn moving_a_practice_window_completes_the_move_step_in_either_order() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        for event_first in [true, false] {
+            let guide = at_the_move_step(&fixture);
+            if !event_first {
+                guide.observe(moved_desktop());
+                assert_eq!(guide.step(), Some((10, 12)), "not by the list");
+            }
+            assert!(!guide.handle(Event::WindowMovedToWorkspace));
+            assert!(guide.handle(window_moved(4)), "{event_first}");
+            guide.observe(moved_desktop());
+            assert_eq!(guide.step(), Some((11, 12)), "{event_first}");
+        }
+    }
+
+    #[test]
+    fn the_last_practice_window_left_completes_the_move_step() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = at_the_move_step(&fixture);
+        let mut lone = opened_desktop();
+        lone.windows.retain(|w| w.id != 3 && w.id != 9);
+        guide.observe(lone);
+        assert!(guide.handle(window_moved(4)));
+        assert_eq!(guide.step(), Some((11, 12)));
+    }
+
+    #[test]
+    fn a_moved_window_completes_no_other_step() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let (guide, _) = practising(&fixture, Layout::Windowed);
+        assert!(!guide.handle(window_moved(4)));
+        assert_eq!(guide.step(), Some((1, 12)));
+    }
+
+    #[test]
+    fn with_no_practice_window_left_any_move_completes_the_move_step() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = at_the_move_step(&fixture);
+        guide.observe(desktop());
+        assert!(!prompt(&guide).starts_with("Go back"));
+        assert!(guide.handle(Event::WindowMovedToWorkspace));
+    }
+
+    #[test]
+    fn the_move_step_asks_the_user_back_to_a_practice_window() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = at_the_move_step(&fixture);
+        let ask = prompt(&guide);
+        assert!(ask.starts_with("Move the window to another workspace"));
+        // On the user's workspace, to the left of the practice one.
+        let mut away = opened_desktop();
+        away.active = 0;
+        for window in &mut away.windows {
+            window.focused = window.id == 2;
+        }
+        guide.observe(away);
+        let back = keys(Some(prompt(&guide)));
+        let right = chord(
+            &entries(&defaults()),
+            "Move to workspace on the right",
+            Layout::Scrolling,
+        )
+        .unwrap();
+        assert_eq!(back, format!("Go back to a practice window first: {right}"));
+        // The user's window focused on the practice workspace.
+        let mut beside = opened_desktop();
+        for window in &mut beside.windows {
+            window.focused = window.id == 9;
+        }
+        guide.observe(beside);
+        assert_eq!(
+            prompt(&guide),
+            "Go back to a practice window first: click one"
+        );
+        guide.observe(opened_desktop());
+        assert_eq!(prompt(&guide), ask);
+        assert_eq!(guide.step(), Some((10, 12)));
+    }
+
     #[test]
     fn every_end_of_the_tour_closes_the_practice_windows_and_goes_back() {
         let _guard = crate::test_dispatch_guard();
@@ -2093,7 +2494,12 @@ mod tests {
         let (guide, asked) = practising(&fixture, Layout::Windowed);
         guide.observe(opened_desktop());
         for step in &SCROLLING {
-            assert!(report(&guide, step.done), "{:?}", step.done);
+            if step.done == Event::WindowMovedToWorkspace.into() {
+                assert!(guide.handle(window_moved(4)));
+                guide.observe(moved_desktop());
+            } else {
+                assert!(report(&guide, step.done), "{:?}", step.done);
+            }
         }
         assert_eq!(take(&asked), back, "finished");
 
@@ -2455,6 +2861,28 @@ mod tests {
     }
 
     #[test]
+    fn skipping_a_parts_offer_goes_on_to_the_next() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = unoffered(&fixture, Layout::Windowed);
+        guide.start(Layout::Windowed);
+        guide.next_part();
+        assert_eq!(guide.offering(), Some(Layout::Scrolling));
+        guide.decline();
+        assert_eq!(guide.offering(), Some(Layout::Mosaic));
+        assert_eq!(offer_value(&guide), "skip");
+        guide.start(Layout::Mosaic);
+        assert_eq!(guide.part(), Some((3, 3)));
+        // End Tour, from the offer of part 2.
+        guide.start(Layout::Windowed);
+        guide.next_part();
+        guide.skip();
+        assert_eq!(guide.offering(), None);
+        assert_eq!(guide.step(), None);
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Windowed);
+    }
+
+    #[test]
     fn leaving_a_layout_midway_ends_the_whole_tour() {
         let _guard = crate::test_dispatch_guard();
         let fixture = wm_fixture();
@@ -2704,8 +3132,7 @@ mod tests {
         assert!(prompts[2].contains("workspace of its own"));
         assert!(
             prompts[3].starts_with(
-                "Drag or swap a window to a new place: Super+Ctrl+Shift+← or \
-                 Super+Ctrl+Shift+→ or Super+Ctrl+Shift+↑ or Super+Ctrl+Shift+↓; \
+                "Drag or swap a window to a new place: Super+Ctrl+Shift+arrows; \
                  or drag its title bar"
             ),
             "{}",
@@ -2724,8 +3151,8 @@ mod tests {
         let prompt = tour.prompt(&entries(&defaults()), swipes()).unwrap();
         assert!(
             prompt.ends_with(
-                ". To swap by keyboard, focus a tiled window first: Super+Ctrl+← or \
-                 Super+Ctrl+→ or Super+Ctrl+↑ or Super+Ctrl+↓. If the window that did \
+                ". To swap by keyboard, focus a tiled window first: \
+                 Super+Ctrl+arrows. If the window that did \
                  not fit took you to another workspace, go back before that: Super+Page Up"
             ),
             "{prompt}"
@@ -2812,6 +3239,89 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_tour_says_so_and_which_layout_is_on() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let scrolling = SCROLLING.map(|step| step.done);
+        for (before, says) in [
+            (
+                Layout::Windowed,
+                "Tour complete. Your previous layout was restored: Windowed is on.",
+            ),
+            // The tour did not turn Scrolling on, so there is nothing to
+            // say it took back.
+            (Layout::Scrolling, "Tour complete. Scrolling is on."),
+        ] {
+            let guide = guide(&fixture, before);
+            guide.start(Layout::Scrolling);
+            for event in scrolling {
+                assert_eq!(guide.completion(), None);
+                assert!(report(&guide, event));
+            }
+            guide.layout_changed(true);
+            let done = guide.completion().expect("a finished tour");
+            assert_eq!(done.title(), "Scrolling Tour");
+            assert_eq!(done.message(), says);
+            guide.dismiss();
+            assert_eq!(guide.completion(), None);
+        }
+    }
+
+    #[test]
+    fn only_the_last_part_of_the_whole_tour_completes_it() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = guide(&fixture, Layout::Windowed);
+        guide.start(Layout::Windowed);
+        for event in DESKTOP_EVENTS {
+            assert!(report(&guide, event));
+        }
+        guide.start(Layout::Scrolling);
+        for step in &SCROLLING {
+            assert!(report(&guide, step.done));
+        }
+        assert_eq!(guide.offering(), Some(Layout::Mosaic));
+        assert_eq!(guide.completion(), None);
+        guide.start(Layout::Mosaic);
+        for event in MOSAIC_EVENTS {
+            assert!(report(&guide, event));
+        }
+        let done = guide.completion().expect("a finished tour");
+        assert_eq!(done.title(), WHOLE_TOUR);
+        // A later switch makes it untrue, and a new tour replaces it.
+        switch(&guide, Layout::Mosaic, false);
+        assert_eq!(guide.completion(), None);
+    }
+
+    #[test]
+    fn an_unfinished_tour_says_nothing_of_completing() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = guide(&fixture, Layout::Windowed);
+        let finish = || {
+            guide.start(Layout::Scrolling);
+            for step in &SCROLLING {
+                assert!(report(&guide, step.done));
+            }
+            assert!(guide.completion().is_some());
+        };
+        finish();
+        guide.start(Layout::Scrolling);
+        assert_eq!(guide.completion(), None, "a new tour");
+        guide.skip();
+        assert_eq!(guide.completion(), None, "skipped");
+        guide.start(Layout::Windowed);
+        guide.skip();
+        assert_eq!(guide.completion(), None, "ended");
+        guide.start(Layout::Scrolling);
+        switch(&guide, Layout::Mosaic, false);
+        assert_eq!(guide.completion(), None, "left early");
+        finish();
+        guide.set_locked(true);
+        assert_eq!(guide.completion(), None, "locked");
+    }
+
+    #[test]
     fn only_a_whole_mosaic_event_is_taken_from_a_feature() {
         let body = features::encode(&MosaicEvent::WindowDropped).unwrap();
         assert_eq!(
@@ -2837,6 +3347,42 @@ mod tests {
             "Take a window out of the column: Super+O"
         );
         assert_eq!(prompt(Event::OverviewOpened), "Open the overview: Super");
+    }
+
+    #[test]
+    fn the_join_step_says_which_key_works_where() {
+        let all = entries(&defaults());
+        assert_eq!(
+            keys(tour_at(Event::WindowJoinedColumn).prompt(&all, swipes())),
+            "Put two windows in one column: Super+Shift+[ joins the column on the left, \
+             or Super+I takes a window from the column on the right"
+        );
+    }
+
+    #[test]
+    fn step_two_opens_a_window_when_there_is_no_other_to_focus() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        // Both practice windows closed, then one opened; and both still there.
+        for closed in [true, false] {
+            let (guide, asked) = practising(&fixture, Layout::Windowed);
+            let mut there = practising_desktop();
+            if closed {
+                there.windows.retain(|w| ![3, 4].contains(&w.id));
+            }
+            let mut third = window(5, 1, true);
+            third.title = "Practice Window 3".into();
+            there.windows.push(third);
+            guide.observe(there);
+            assert!(guide.handle(Event::WindowOpened));
+            let expected: &[Request] = if closed { &[Request::OpenAnother] } else { &[] };
+            assert_eq!(take(&asked), expected, "closed: {closed}");
+            // The one the tour opens does not take the step.
+            assert!(!guide.handle(Event::WindowOpened));
+            assert_eq!(guide.step(), Some((2, 12)));
+            guide.skip();
+            take(&asked);
+        }
     }
 
     #[test]

@@ -662,11 +662,56 @@ fn the_dash_makes_room() {
     let (width, _) = dash.runtime.state.size();
     dash.runtime.update(|d, _| d.over = Some(Target::Dash(1)));
     dash.settle();
-    assert_eq!(dash.runtime.state.size().0, width + adw::shell::DASH_ITEM);
+    assert_eq!(dash.runtime.state.size().0, width + adw::shell::DASH_ICON);
     assert!(dash.runtime.find("dash-room").is_some());
     dash.runtime.update(|d, _| d.over = Some(Target::Unpin));
     dash.settle();
     assert!(dash.read().contains("Unpin"));
+}
+
+#[test]
+fn all_of_show_apps_unpins_while_the_dash_has_room_open() {
+    for extended in [None, Some(false), Some(true)] {
+        let mut s = session();
+        s.favorites = vec!["calc".into(), "editor".into()];
+        if let Some(extended) = extended {
+            let prefs = dock::Prefs {
+                extended,
+                ..dock::Prefs::default()
+            };
+            s.dock = Some(dock::View::alone(prefs, Spot::primary(s.screen)));
+        }
+        let mut dash = dash(s);
+        // A favourite is held, and the dash has made room for it.
+        let start = dash.at("dash-calc");
+        dash.drag("dash-editor", &[start]);
+        dash.settle();
+        let state = &dash.runtime.state;
+        let target = &state.drag.held.as_ref().unwrap().target;
+        assert!(matches!(target, Some(Target::Dash(_))));
+        let over = Some(Target::Dash(0));
+        dash.runtime.update(|d, tx| d.aim(over, tx));
+        dash.settle();
+        let state = &dash.runtime.state;
+        // Its surface gets as long as that, as the compositor would make it.
+        let size = state.size();
+        dash.runtime.set_viewport(size, 1.0);
+        dash.settle();
+        let state = &dash.runtime.state;
+        let held = state.drag.held.as_ref().unwrap();
+        let [x, y, width, height] = dash.drawn("show-apps").unwrap();
+        let [left, top, ..] = state.layout().at;
+        let target = |x: f32| {
+            let at = state.on().out([left + x, top + y + height / 2.0]);
+            crate::drag::dash_at(&state.session, held, at)
+        };
+        for i in 0..width as u32 {
+            let along = x + i as f32 + 0.5;
+            assert_eq!(target(along), Some(Target::Unpin), "{extended:?} at {i}");
+        }
+        // An item has 2 px at each side of what it draws.
+        assert_ne!(target(x - 3.0), Some(Target::Unpin), "{extended:?}");
+    }
 }
 
 #[test]

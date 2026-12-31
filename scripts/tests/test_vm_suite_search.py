@@ -101,7 +101,7 @@ class World:
         return (INI if "not-default-disabled" in self.quirks else FLATPAK_INI).format(app)
 
     def selected(self, app):
-        """The shell's rule (crates/shell-gtk/src/providers.rs select)."""
+        """The shell's rule (crates/shell-common/src/providers.rs select)."""
         if "only-before-opt-in" in self.quirks:
             return self.opted_in is None
         if "no-exports" in self.quirks:

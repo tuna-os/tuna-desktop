@@ -31,6 +31,7 @@
 - cargo:device_search_leaves_out_what_has_no_files_to_open
 - cargo:device_search_finds_nothing_unless_connected
 - cargo:a_chosen_device_opens_over_sftp_at_its_current_address
+- proof:S-RUNA-EXTENSIONS
 
 **Evidence:**
 

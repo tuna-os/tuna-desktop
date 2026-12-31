@@ -479,6 +479,10 @@ jobs:
       # transitions too (#1542).
       - name: Login screen animation inhibition on a display
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 scripts/tuna-prebuilt-test "$RUNNER_TEMP/test-build.json" tuna-greeter bin:tuna-greeter -- --exact a11y::tests::the_login_screen_turns_gtk_transitions_off_only_while_inhibited
+      # The point over the workspace dots is the Activities button, so
+      # Orca's mouse review can name it (#3898).
+      - name: Activities button hit test on a display
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 scripts/tuna-prebuilt-test "$RUNNER_TEMP/test-build.json" tuna-shell-gtk bin:tuna-shell-gtk -- --exact activities_button::tests::the_point_over_the_dots_is_the_activities_button
       # Every listed test just passed: the parity-ledger job resolves
       # the ledger's cargo:<name> references against this list.
       # Without -q, and failing on any build: listing right after the tests
@@ -1265,6 +1269,20 @@ jobs:
           name: journey-shots
           path: journey-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The journey frames a release's visual review compares (#1762).
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        timeout-minutes: 5
+        with:
+          name: visual-review-journey
+          path: |
+            journey-artifacts/assertions.txt
+            journey-artifacts/04-after-enter.png
+            journey-artifacts/shards/*/04-after-enter.png
+            journey-artifacts/04b-probe-window.png
+            journey-artifacts/shards/*/04b-probe-window.png
+          if-no-files-found: warn
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
 
       - uses: actions/upload-artifact@v7.0.2
@@ -1854,6 +1872,28 @@ jobs:
           cargo build --locked -p tuna-portal-accounts
           /usr/bin/python3 scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
             --artifacts "$RUNNER_TEMP/accounts-portal"
+      # The GTK shell passes the portals' permission questions on to the GTK
+      # backend (ADR 0034), asked through the real frontend with the shipped
+      # tuna.portal and tuna-portals.conf; the backend is a stand-in. It adds
+      # its assertions to the Accounts portal's.
+      - name: Portal permission questions routed to the Tuna backend
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+          TUNA_REQUIRE_PORTAL: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/accounts-portal"
+          verdict=fail
+          if cargo test --locked -p tuna-shell-host --test access_portal \
+            > "$RUNNER_TEMP/accounts-portal/access.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/accounts-portal/access.log"; then
+            verdict=pass
+          fi
+          cat "$RUNNER_TEMP/accounts-portal/access.log"
+          printf '%s\n' "G-ACCESS-GTK-ROUTED $verdict Under the GTK shell the camera question, asked through the real frontend with the shipped routing, reaches the GTK backend through the Tuna backend; Allow and Deny are saved and Escape saves nothing" >> "$RUNNER_TEMP/accounts-portal/assertions.txt"
+          printf '%s\n' "G-ACCESS-GTK-CALLERS $verdict The GTK shell passes on only the portals' questions and Close, only answers 0 and 1, and turns every other ending into an error" >> "$RUNNER_TEMP/accounts-portal/assertions.txt"
+          [ "$verdict" = pass ]
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -2297,131 +2337,14 @@ jobs:
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          mkdir -p "$RUNNER_TEMP/assist"
-          if cargo test --locked -p tuna-assisted --test contract -- --exact \
-            two_endpoints_pair_and_each_gets_the_others_identity_key \
-            a_wrong_code_does_not_pair_and_spends_an_attempt \
-            each_run_has_a_new_helper_endpoint_key_and_each_invitation_a_new_host_key \
-            message_one_sent_as_early_data_is_not_read \
-            an_oversized_message_is_refused_before_it_is_read \
-            connections_that_send_nothing_are_capped_and_time_out \
-            a_stalled_run_times_out \
-            the_third_concurrent_run_is_refused \
-            a_refused_connection_keeps_its_place_while_the_refusal_is_delivered \
-            a_helper_that_loses_gets_the_refusal > "$RUNNER_TEMP/assist/lan.log" 2>&1 \
-            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/assist/lan.log" \
-            && cargo test --locked -p tuna-assisted --test discovery -- --exact \
-            relay_urls_and_addresses_outside_the_local_subnets_are_dropped \
-            an_empty_or_boundless_subnet_admits_nothing \
-            the_hosts_and_their_addresses_are_capped \
-            a_host_with_no_local_address_is_not_listed \
-            the_label_comes_from_the_invitation_and_the_endpoint_key \
-            one_identifier_with_two_endpoint_keys_is_warned_about_and_not_chosen \
-            a_full_list_still_warns_about_a_second_endpoint_key \
-            a_discovery_event_lists_updates_and_removes_a_host \
-            malformed_or_over_long_user_data_is_not_listed \
-            a_copied_identifier_stays_warned_about_while_a_copy_is_announced \
-            a_host_heard_beyond_the_cap_still_counts_and_moves_up > "$RUNNER_TEMP/assist/discovery.log" 2>&1 \
-            && grep -q '^test result: ok. 11 passed' "$RUNNER_TEMP/assist/discovery.log" \
-            && cargo test --locked -p tuna-assisted --lib -- --exact \
-            mdns::tests::the_invitation_identifier_is_announced_as_hex_and_read_strictly \
-            mdns::tests::both_sides_use_our_service_name_and_only_the_host_advertises \
-            mdns::tests::an_announcement_holds_the_identifier_and_addresses_and_ends_when_dropped \
-            host::tests::announcing_stops_when_the_invitation_is_claimed \
-            host::tests::announcing_stops_when_the_attempts_are_spent \
-            host::tests::announcing_stops_when_the_invitation_expires \
-            host::tests::a_cancelled_invitation_is_never_announced \
-            host::tests::announcing_stops_when_the_host_is_dropped \
-            host::tests::a_claimed_invitation_is_unannounced_before_a_stalled_loser_is_given_up \
-            host::tests::announcing_stops_on_expiry_while_a_connection_lives_on > "$RUNNER_TEMP/assist/announce.log" 2>&1 \
-            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/assist/announce.log" \
-            && cargo test --locked -p tuna-assisted --lib -- --exact \
-            service::tests::a_helper_pairs_and_only_the_caller_is_told_who \
-            service::tests::an_unverified_matrix_id_is_not_reported \
-            service::tests::start_without_an_account_fails_and_announces_nothing \
-            service::tests::start_without_a_local_address_fails_and_announces_nothing \
-            service::tests::a_second_invitation_is_refused_while_one_waits \
-            service::tests::another_connection_cannot_cancel_or_read_the_invitation \
-            service::tests::a_caller_that_leaves_the_bus_ends_its_invitation \
-            service::tests::the_service_stopping_ends_the_invitation \
-            service::tests::a_signing_failure_claims_nothing \
-            service::tests::a_helper_pairs_with_the_host_the_person_chose \
-            service::tests::a_wrong_code_fails_after_exactly_one_run \
-            service::tests::an_unknown_id_or_a_malformed_code_starts_no_run \
-            service::tests::another_connection_cannot_browse_list_or_pair \
-            service::tests::a_caller_that_leaves_the_bus_ends_browsing \
-            service::tests::the_service_stopping_ends_browsing \
-            service::tests::a_contested_host_is_reported_as_contested \
-            service::tests::one_pairing_runs_at_a_time_and_stopping_ends_it \
-            service::tests::browsing_without_an_account_or_a_local_network_is_refused \
-            service::tests::a_caller_that_leaves_the_bus_ends_its_pairing \
-            service::tests::the_service_stopping_ends_its_pairing \
-            service::tests::stopping_while_the_host_signs_still_reports_the_pairing \
-            service::tests::stopping_after_the_claim_still_reports_the_pairing \
-            service::tests::the_service_stopping_waits_for_a_run_the_host_may_claim \
-            service::tests::cancelling_refuses_a_helper_in_a_run \
-            service::tests::a_caller_that_leaves_refuses_a_helper_in_a_run \
-            service::tests::the_service_stopping_refuses_a_helper_in_a_run \
-            service::tests::cancelling_after_a_claim_keeps_the_pairing \
-            service::tests::a_helper_listens_on_every_subnet_it_shares_with_the_host_and_nowhere_else \
-            service::tests::a_helper_pairs_when_one_of_two_shared_addresses_does_not_answer \
-            wire::tests::an_endpoint_on_subnets_listens_on_their_addresses_and_nowhere_else \
-            interfaces::tests::every_interface_gets_a_place_before_any_gets_a_second \
-            interfaces::tests::places_left_over_go_to_ipv4_first \
-            interfaces::tests::only_connected_broadcast_interfaces_that_are_no_tunnel_are_listened_on \
-            interfaces::tests::only_local_network_addresses_are_listened_on > "$RUNNER_TEMP/assist/service.log" 2>&1 \
-            && grep -q '^test result: ok. 34 passed' "$RUNNER_TEMP/assist/service.log"; then
-            cat "$RUNNER_TEMP"/assist/lan.log "$RUNNER_TEMP"/assist/discovery.log "$RUNNER_TEMP"/assist/announce.log "$RUNNER_TEMP"/assist/service.log
-            printf '%s\n' 'G-ASSIST-LAN-PAIR pass Over loopback with direct addresses, two endpoints pair and each gets the identity key of the other' >> "$RUNNER_TEMP/assist/assertions.txt"
-            printf '%s\n' 'G-ASSIST-LAN-WRONG-CODE pass A wrong code does not pair and spends an attempt, and five end the invitation' >> "$RUNNER_TEMP/assist/assertions.txt"
-            printf '%s\n' 'G-ASSIST-LAN-EARLY-DATA pass Message 1 sent as early data on a handshake that cannot complete is not read, and starts no run' >> "$RUNNER_TEMP/assist/assertions.txt"
-            printf '%s\n' 'G-ASSIST-LAN-LIMITS pass An over-long message is refused from its length, a stalled run times out, a third concurrent run and a fifth unstarted connection, silent or being refused, are refused, and a helper that loses gets the refusal' >> "$RUNNER_TEMP/assist/assertions.txt"
-            printf '%s\n' 'G-ASSIST-LAN-KEYS pass Each run has a new helper endpoint key, and each invitation a new host endpoint key' >> "$RUNNER_TEMP/assist/assertions.txt"
-            printf '%s\n' 'G-ASSIST-LAN-FILTER pass Relay URLs and addresses outside the local subnets are dropped, the host list is capped, and a second endpoint key for one invitation is warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
-            printf '%s\n' 'G-ASSIST-LAN-ANNOUNCE pass A host publishes its invitation identifier and addresses under our service name, and stops when the invitation stops waiting; no multicast is used' >> "$RUNNER_TEMP/assist/assertions.txt"
-            printf '%s\n' 'G-ASSIST-LAN-DISCOVERY pass Discovery events add, update and remove listed hosts, malformed identifiers are ignored, and a copied identifier stays warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
-            printf '%s\n' 'G-ASSIST-SERVICE pass On a private bus with a stand-in identity service and mDNS, org.tunaos.Assist1 invites, pairs over loopback and tells only its caller; it ends when the caller leaves, refusing a helper in a run unless the invitation is already claimed, and listens only on local-network addresses' >> "$RUNNER_TEMP/assist/assertions.txt"
-            printf '%s\n' 'G-ASSIST-SERVICE-HELPER pass On a private bus with a stand-in identity service and discovery, org.tunaos.Assist1 lists hosts, flags a contested one and pairs over loopback with the chosen host in one run per call; an unknown id, a malformed code and another connection start no run, browsing and pairing end with their caller, the host is sent the refusal, a pairing the host may have made is still reported, and the helper listens only on the local subnets it shares with the host' >> "$RUNNER_TEMP/assist/assertions.txt"
-          else
-            cat "$RUNNER_TEMP"/assist/*.log
-            exit 1
-          fi
+        run: scripts/tuna-assist-lan-proof
       # The session channel of ADR 0028 step 1 (#1825) and step 2's path check,
       # on loopback.
       - name: Verify the attended-help session channel
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          mkdir -p "$RUNNER_TEMP/assist"
-          if cargo test --locked -p tuna-assisted --lib -- --exact \
-            session::tests::the_shipped_timing_is_the_adrs \
-            session::tests::silence_ends_it_within_two_seconds_and_other_messages_do_not_put_it_off \
-            session::tests::an_unknown_over_long_or_wrong_direction_message_ends_it \
-            session::tests::more_than_twenty_messages_in_a_second_end_it \
-            session::tests::a_blocked_write_delays_neither_silence_nor_the_end \
-            session::tests::the_peers_end_message_ends_it \
-            session::tests::only_an_ip_address_on_a_local_subnet_is_local \
-            session::tests::a_path_outside_the_local_subnets_ends_it \
-            session::tests::a_path_on_a_local_subnet_keeps_it \
-            session::tests::a_migrated_path_is_not_seen_by_the_path_check > "$RUNNER_TEMP/assist/session.log" 2>&1 \
-            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/assist/session.log" \
-            && cargo test --locked -p tuna-assisted --test contract -- --exact \
-            both_sides_stay_connected_after_pairing_and_hear_each_other \
-            an_end_or_a_dropped_session_reaches_the_other_side \
-            the_lifetime_ends_it_and_the_other_side_learns_why \
-            a_side_that_hears_no_alive_says_so_to_the_other \
-            a_second_helper_is_refused_while_the_session_lasts \
-            a_helper_that_loses_a_session_gets_the_refusal \
-            message_one_sent_as_early_data_is_not_read_on_the_session_alpn > "$RUNNER_TEMP/assist/session-pairing.log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/assist/session-pairing.log"; then
-            cat "$RUNNER_TEMP"/assist/session.log "$RUNNER_TEMP"/assist/session-pairing.log
-            printf '%s\n' 'G-ASSIST-SESSION pass Over loopback, both sides stay connected after pairing on the session ALPN; each end reason reaches the other side; silence ends it within two seconds, as do the lifetime, an unknown, over-long or wrong-direction message and more than 20 messages in a second; a second helper is refused, a losing one gets the refusal and early data is not read; a session whose path has an address outside the local subnets ends, and one whose open path migrates there is not seen to' >> "$RUNNER_TEMP/assist/assertions.txt"
-          else
-            cat "$RUNNER_TEMP"/assist/session*.log
-            exit 1
-          fi
+        run: scripts/tuna-assist-session-proof
       # The frame stream of that session (#1825, ADR 0028 step 4a), on
       # loopback, fed with bytes: no screen is read or encoded.
       - name: Verify the attended-help frame stream
@@ -2458,37 +2381,7 @@ jobs:
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          mkdir -p "$RUNNER_TEMP/assist"
-          if cargo test --locked -p tuna-assisted --lib -- --exact \
-            session::tests::the_input_bounds_and_tables_are_the_adrs \
-            session::tests::an_input_message_is_encoded_within_sixteen_bytes_and_decodes_to_itself \
-            session::tests::control_messages_are_accepted_in_their_places \
-            session::tests::a_duplicate_or_wrong_direction_control_message_ends_it \
-            session::tests::the_helper_follows_the_hosts_answers_in_the_same_order \
-            session::tests::a_refusal_and_a_silent_wait_leave_the_view \
-            session::tests::no_input_stream_opens_without_a_grant_and_one_opened_after_the_end_ends_it \
-            session::tests::a_second_input_stream_in_one_grant_ends_the_session \
-            session::tests::a_second_input_stream_beside_the_first_ends_the_session \
-            session::tests::replacing_the_sink_releases_what_the_old_one_holds \
-            session::tests::a_malformed_or_over_long_input_message_ends_the_session \
-            session::tests::input_is_passed_and_a_code_outside_the_tables_is_dropped_and_counted \
-            session::tests::two_hundred_messages_a_second_are_delivered_and_the_excess_dropped \
-            session::tests::a_two_second_overrun_ends_control_and_not_the_view \
-            session::tests::no_more_than_sixty_four_keys_are_held \
-            session::tests::every_ending_of_control_releases_what_is_held \
-            session::tests::every_ending_of_the_session_releases_what_is_held \
-            session::tests::control_ending_resets_the_input_stream_and_discards_what_is_in_flight \
-            session::tests::a_helper_sends_input_to_a_host_over_the_session \
-            session::tests::more_than_twenty_messages_in_a_second_end_it \
-            input::tests::rate_limiter_prunes_the_one_second_window_and_resets_overrun > "$RUNNER_TEMP/assist/control-wire.log" 2>&1 \
-            && grep -q '^test result: ok. 21 passed' "$RUNNER_TEMP/assist/control-wire.log"; then
-            cat "$RUNNER_TEMP/assist/control-wire.log"
-            printf '%s\n' 'G-ASSIST-CONTROL-WIRE pass Over loopback, control-request and control-stop are accepted in their places and a duplicate, a wrong-direction or an unanswered message ends the session; the host takes no input stream before a grant, raises the limit by one at each, accepts one stream for each grant and ends the session for a second one, also beside the first after a grant, an end and a grant, and resets it at control-ended; an input stream opened while control is off ends the session; key, button, motion and scroll are at most 16 bytes, a code outside the tables (no power or media keys) is dropped and counted and a malformed message ends the session; 200 messages in a one-second sliding window are delivered and the excess dropped (with window pruning and the one-second overrun reset verified on Limiter::admit), a 2 second overrun ends control and not the view, and at most 64 keys are held; every ending of control or of the session releases what is held, to a sink, and so does replacing the sink; a refusal and a wait leave the view; the 20 a second cap on the control stream still ends the session. Nothing reaches a portal, libei or a compositor' >> "$RUNNER_TEMP/assist/assertions.txt"
-          else
-            cat "$RUNNER_TEMP"/assist/control-wire.log
-            exit 1
-          fi
+        run: scripts/tuna-assist-control-wire-proof
       # org.tunaos.Assist1 control consent, separate RemoteDesktop portal
       # session and input path (#1825, ADR 0030 steps 2a and 3), on a private
       # bus with a stand-in portal and EIS server: no app UI yet.
@@ -2496,36 +2389,7 @@ jobs:
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          mkdir -p "$RUNNER_TEMP/assist"
-          if cargo test --locked -p tuna-assisted --lib -- --exact \
-            portal::tests::remote_desktop_requires_reported_keyboard_and_pointer \
-            service::tests::control_state_machines_enforce_valid_transitions \
-            service::tests::control::only_the_session_owners_may_request_answer_and_stop_control \
-            service::tests::control::no_remote_desktop_portal_call_before_allow_and_only_devices_asked \
-            service::tests::control::control_request_before_viewing_is_refused_without_prompt_and_keeps_view \
-            service::tests::control::answer_control_false_refuses_and_keeps_view \
-            service::tests::control::control_answer_timeout_refuses_and_keeps_view \
-            service::tests::control::control_cooldown_refuses_without_prompt_until_it_passes \
-            service::tests::control::portal_refusal_on_control_sends_refused_and_keeps_view \
-            service::tests::control::stop_control_and_portal_close_end_only_remote_desktop_and_keep_view \
-            service::tests::control::control_overrun_ends_only_remote_desktop_and_keeps_view \
-            service::tests::control::every_full_session_ending_closes_both_portal_sessions \
-            service::tests::control::a_granted_helpers_input_reaches_eis_and_is_released_when_control_is_stopped \
-            service::tests::control::held_input_is_released_when_the_session_ends_or_the_portal_closes_control \
-            service::tests::control::the_pointer_moves_only_on_the_region_of_the_shared_monitor \
-            service::tests::control::control_is_refused_when_eis_cannot_be_had \
-            eis::tests::only_the_region_with_the_streams_position_and_size_is_the_shared_one \
-            eis::tests::the_layouts_origin_is_taken_off_the_streams_position \
-            eis::tests::fractions_map_into_the_region_and_stay_on_its_pixels \
-            eis::tests::the_table_passes_no_power_or_media_key > "$RUNNER_TEMP/assist/control-service.log" 2>&1 \
-            && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/assist/control-service.log"; then
-            cat "$RUNNER_TEMP/assist/control-service.log"
-            printf '%s\n' 'G-ASSIST-CONTROL-SERVICE pass On a private bus with a stand-in portal and loopback, only the session owners may call RequestControl, AnswerControl and StopControl; no RemoteDesktop portal call is made before AnswerControl(true) and only CreateSession, SelectDevices(types=3, persist_mode=0), Start and ConnectToEIS are called on a separate bus connection (no SelectSources, clipboard or Notify*); control requests before viewing, AnswerControl(false), the 60 s answer timeout, the 10 s post-answer cooldown and portal refusals all send control-refused while keeping the ScreenCast view; StopControl, helper control-stop, ControlOverrun and RemoteDesktop Session.Closed close only the RemoteDesktop session and send control-ended while keeping ScreenCast intact and allowing re-request after cooldown; full session endings close both portal sessions; with a stand-in EIS server, the admitted input of the granted helper reaches it, held keys and buttons are released, and absolute motion goes only into the region that has the position and size of the shared monitor, or nowhere. No app UI is wired' >> "$RUNNER_TEMP/assist/assertions.txt"
-          else
-            cat "$RUNNER_TEMP/assist/control-service.log"
-            exit 1
-          fi
+        run: scripts/tuna-assist-control-service-proof
       # The helper's input handoff (#1825, ADR 0030 step 4b-i): OpenInput,
       # between two services, with a stand-in EIS server on the host.
       - name: Verify the attended-help helper input handoff
@@ -2576,36 +2440,7 @@ jobs:
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          mkdir -p "$RUNNER_TEMP/assist"
-          if cargo test --locked -p tuna-assisted --lib -- --exact \
-            service::tests::only_the_caller_that_invited_may_answer_and_end_the_session \
-            service::tests::end_without_a_session_fails \
-            service::tests::a_refusal_ends_the_session_on_the_other_side \
-            service::tests::no_answer_ends_the_session_and_the_lookup_does_not_put_it_off \
-            service::tests::an_allowed_session_outlasts_the_answer_timeout \
-            service::tests::a_host_caller_that_leaves_the_bus_ends_its_session \
-            service::tests::the_service_stopping_ends_the_hosts_session \
-            service::tests::the_helpers_end_is_told_to_the_host \
-            service::tests::only_the_helper_that_paired_may_end_its_session \
-            service::tests::stopping_the_search_ends_the_helpers_session \
-            service::tests::a_helper_that_leaves_the_bus_ends_its_session \
-            service::tests::the_service_stopping_ends_the_helpers_session \
-            service::tests::the_hosts_end_is_told_to_the_helper \
-            service::tests::the_installed_service_has_the_adrs_answer_time_and_session_timing \
-            service::tests::both_sides_give_their_sessions_the_services_timing \
-            service::tests::the_hosts_session_ends_on_a_path_outside_the_subnets_it_is_bound_on \
-            service::tests::the_helpers_session_checks_the_subnets_it_is_bound_on \
-            service::tests::every_way_a_session_ends_has_its_documented_reason \
-            service::tests::the_peer_ending_it_does_not_wait_for_the_hosts_lookup \
-            service::tests::the_peer_ending_it_does_not_wait_for_the_helpers_lookup > "$RUNNER_TEMP/assist/service-session.log" 2>&1 \
-            && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/assist/service-session.log"; then
-            cat "$RUNNER_TEMP/assist/service-session.log"
-            printf '%s\n' 'G-ASSIST-SERVICE-SESSION pass On a private bus, org.tunaos.Assist1 holds the session of a pairing on both sides: only the caller that invited may allow or refuse, only a session owner may end it, and a refusal, no answer in time, caller loss, the service stopping and the peer ending it each end it on the other side and tell only the caller that remains why, without waiting for the Matrix ID lookup; both sides give their sessions the shipped 60 s answer time and timing and the subnets they are bound on, and a host session ends on a path outside them' >> "$RUNNER_TEMP/assist/assertions.txt"
-          else
-            cat "$RUNNER_TEMP/assist/service-session.log"
-            exit 1
-          fi
+        run: scripts/tuna-assist-service-session-proof
       # The helper's frames on a pipe (#1825, ADR 0028 step 6a), on a private
       # bus and loopback, fed with bytes: nothing is decoded or shown.
       - name: Verify the attended-help frame handoff
@@ -2664,44 +2499,7 @@ jobs:
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          mkdir -p "$RUNNER_TEMP/assist"
-          if cargo test --locked -p tuna-assist-app --lib -- --exact \
-            model::tests::a_verified_helper_is_shown_by_matrix_id_and_another_by_the_whole_key \
-            model::tests::a_matrix_id_that_could_read_as_another_is_shown_as_the_key_without_the_mark \
-            model::tests::no_prompt_is_shown_before_paired_is_reported \
-            model::tests::only_the_view_only_press_asks_for_allow \
-            model::tests::refuse_and_cancel_ask_for_their_methods \
-            model::tests::a_pairing_that_beat_cancel_is_refused_and_never_prompts \
-            model::tests::a_late_reply_or_signal_brings_no_prompt_or_session_back \
-            model::tests::each_failure_to_invite_is_said_in_plain_words \
-            model::tests::an_invitation_that_ends_says_why \
-            model::tests::every_session_end_reason_has_its_own_words \
-            model::tests::a_failed_allow_ends_the_session_and_a_lost_service_is_said \
-            model::tests::the_code_is_not_in_debug_output > "$RUNNER_TEMP/assist/app.log" 2>&1 \
-            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/assist/app.log" \
-            && cargo test --locked -p tuna-assist-app --test bus -- --exact \
-            nothing_calls_allow_without_the_press \
-            refuse_and_cancel_call_their_methods \
-            an_earlier_invitations_signals_bring_nothing_back \
-            another_connections_signals_are_ignored \
-            an_error_name_and_a_service_that_leaves_are_said \
-            a_bus_that_goes_away_leaves_no_button_that_does_nothing > "$RUNNER_TEMP/assist/app-bus.log" 2>&1 \
-            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/assist/app-bus.log" \
-            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
-              cargo test --locked -p tuna-assist-app --test window -- --exact \
-              window_widgets_on_a_real_display > "$RUNNER_TEMP/assist/app-window.log" 2>&1 \
-            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/app-window.log" \
-            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
-              cargo test --locked -p tuna-assist-app --test delay -- --exact \
-              view_only_cannot_be_pressed_until_a_second_after_the_prompt_is_drawn > "$RUNNER_TEMP/assist/app-delay.log" 2>&1 \
-            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/app-delay.log"; then
-            cat "$RUNNER_TEMP"/assist/app*.log
-            printf '%s\n' 'G-ASSIST-HOST-APP-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the host app calls Allow only on a press of View only and calls Refuse, End and Cancel on theirs, over one connection; signals of an earlier invitation or another connection bring no prompt; on an X display Enter and the initial focus are on Refuse, Escape refuses and closing the window presses nothing, and View only is insensitive until a second after the prompt is drawn. A Matrix ID that is not all printable ASCII is shown as the key with no mark, no hyphen is inserted where the ID, key or code wraps, and a lost bus leaves no Invite button. No real service, portal or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
-          else
-            cat "$RUNNER_TEMP"/assist/app*.log
-            exit 1
-          fi
+        run: scripts/tuna-assist-host-logic-proof
       # Control in the host's app (#1825, ADR 0030 step 4a): the second
       # prompt, the line and Stop control, against the same stand-in. The
       # G-ASSIST-CONTROL-HOST-APP journey is in gtk-shell.
@@ -2741,43 +2539,16 @@ jobs:
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          mkdir -p "$RUNNER_TEMP/assist"
-          if cargo test --locked -p tuna-assist-app --lib -- --exact \
-            model::tests::the_helper_opens_the_pipe_before_listing_and_never_picks_a_host \
-            model::tests::hosts_changed_updates_the_list_and_a_pair_uses_the_chosen_host_and_code \
-            model::tests::the_code_stays_out_of_debug_output_in_every_helper_type \
-            model::tests::a_pairing_gives_the_host_and_its_pipe_once_and_a_failed_one_keeps_both \
-            model::tests::a_session_that_ended_before_pair_returned_is_never_viewed \
-            model::tests::a_session_that_ends_while_viewed_stops_the_search_and_says_why \
-            model::tests::end_calls_end_and_then_stops_the_search \
-            model::tests::cancel_while_browsing_or_pairing_stops_the_search_and_drops_the_pipe \
-            model::tests::the_decoder_ending_or_the_service_leaving_ends_the_view \
-            model::tests::the_reason_of_a_session_that_ended_after_its_pipe_is_said \
-            model::tests::an_early_end_of_a_lost_search_does_not_end_the_next_one \
-            model::tests::each_failure_to_start_looking_is_said_and_a_failed_pipe_stops_the_search > "$RUNNER_TEMP/assist/viewer.log" 2>&1 \
-            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/assist/viewer.log" \
-            && cargo test --locked -p tuna-assist-app --test bus -- --exact \
-            the_helper_lists_hosts_from_one_connection_and_picks_none \
-            the_pipes_frames_are_decoded_shown_and_cleared_when_the_session_is_ended \
-            a_session_that_ended_before_pair_returned_is_never_shown \
-            a_session_that_ends_in_the_service_clears_the_picture \
-            a_frame_that_is_refused_clears_the_picture_and_says_so > "$RUNNER_TEMP/assist/viewer-bus.log" 2>&1 \
-            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/assist/viewer-bus.log" \
-            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
-              cargo test --locked -p tuna-assist-app --test window -- --exact \
-              window_widgets_on_a_real_display > "$RUNNER_TEMP/assist/viewer-window.log" 2>&1 \
-            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/viewer-window.log" \
-            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
-              cargo test --locked -p tuna-assist-app --test window -- --exact \
-              window_widgets_on_a_real_display > "$RUNNER_TEMP/assist/viewer-picture.log" 2>&1 \
-            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/viewer-picture.log"; then
-            cat "$RUNNER_TEMP"/assist/viewer*.log
-            printf '%s\n' 'G-ASSIST-VIEWER-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the helper app opens the frame pipe before it lists hosts and picks none, calls Pair only for the host and code the person chose, never views a session that ended before Pair returned, decodes the vp8enc frames of the pipe into pictures and clears the picture when the session ends or a frame is refused; the code stays out of Debug output; on an X display Connect is insensitive until a host is chosen and a code typed, a contested host has a warning, the picture is drawn in a gtk4::Picture and cleared with the screen. No real service or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
-          else
-            cat "$RUNNER_TEMP"/assist/viewer*.log
-            exit 1
-          fi
+        run: scripts/tuna-assist-viewer-logic-proof
+      # The helper's control in that app (#1825, ADR 0030 step 4b-ii): its
+      # state, what it writes to the input pipe, its client against a stand-in
+      # org.tunaos.Assist1 and its widgets under X11. The app's
+      # G-ASSIST-CONTROL-VIEWER journey is in gtk-shell.
+      - name: Verify the attended-help helper control's logic
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: scripts/tuna-assist-control-viewer-logic-proof
       # The same pairing by two built tuna-assisted binaries on an isolated
       # network with a packet capture (#1825, ADR 0023 step 3c-i). Root makes
       # the namespaces; on a runner pod, whose root has no NET_ADMIN, the proof
@@ -2808,6 +2579,26 @@ jobs:
             printf '%s\n' 'G-ASSIST-NET-HOSTILE-HELPER pass A helper that has not proved the code and offers canary addresses makes the built host probe those on its subnet and send nothing off it, over IPv4; a host with a default route, offered the same, does probe off it'
             printf '%s\n' 'G-ASSIST-NET-HOSTILE-HOST pass A host that offers canary addresses and never answers makes the built helper probe those on its subnet and send nothing off it, over IPv4; a helper with a default route, offered the same, does probe off it'
           } >> "$RUNNER_TEMP/assist/assertions.txt"
+      # The built tuna-assist-app, as host and as helper, against the built
+      # tuna-assisted on that network (#1825, ADR 0037 delivery step 1). The
+      # identity service, ScreenCast portal and screen saver are stand-ins,
+      # and the screen is a test picture on a private PipeWire daemon.
+      - name: Verify the attended-help apps against the real service
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          out="$RUNNER_TEMP/assist/apps"
+          mkdir -p "$out"
+          scripts/ci-apt-get install -y dbus-daemon iproute2
+          cargo build --locked -p tuna-assist-app -p tuna-assisted --bins --examples
+          # Xvfb as the runner's user: the script drops to that user where
+          # root lacks a capability, and must still read the X cookie.
+          xvfb-run -a sudo --preserve-env=DISPLAY,XAUTHORITY \
+            /usr/bin/python3 -I -B scripts/tuna-assist-apps-proof \
+            --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$out"
+          cat "$out/assertions.txt" >> "$RUNNER_TEMP/assist/assertions.txt"
       # The real tuna-identityd signs for the real tuna-assisted (#1825,
       # ADR 0023): both built, installed root-owned in /usr/bin, and run in a
       # network namespace of their own by a contract test. Root makes
@@ -2979,8 +2770,10 @@ jobs:
 
   # Runa's Alt+Tab with scroll mode's floating windows listed apart (#2012,
   # G-SCROLL-FLOAT-SWITCHER), its dock's window previews
-  # (G-RUNA-DOCK-PREVIEWS) and its extensions (G-RUNA-EXTENSION-SEARCH). Part
-  # of the desktop-proofs lane, and a job of its own as only it builds Runa.
+  # (G-RUNA-DOCK-PREVIEWS), its question over a hung window (G-RUNA-STUCK), the
+  # pointer on its window menu (G-RUNA-WINDOW-MENU) and its extensions
+  # (G-RUNA-EXTENSION-SEARCH).
+  # Part of the desktop-proofs lane, and a job of its own as only it builds Runa.
   runa-switcher:
     env:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -3040,6 +2833,33 @@ jobs:
           s=0
           SHOTS="$RUNNER_TEMP/runa-switcher" runa/extensions target/debug runa/target/debug/runa-tuna target/debug "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/extensions.log" 2>&1 || s=$?
           cat "$RUNNER_TEMP/runa-switcher/extensions.log"
+          exit "$s"
+      - name: The question over a hung window stays with it
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          mkdir -p "$RUNNER_TEMP/runa-switcher"
+          s=0
+          SHOTS="$RUNNER_TEMP/runa-switcher" runa/stuck target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/stuck.log" 2>&1 || s=$?
+          cat "$RUNNER_TEMP/runa-switcher/stuck.log"
+          exit "$s"
+      - name: The pointer works the window menu
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          mkdir -p "$RUNNER_TEMP/runa-switcher"
+          s=0
+          SHOTS="$RUNNER_TEMP/runa-switcher" runa/window-menu target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/window-menu.log" 2>&1 || s=$?
+          cat "$RUNNER_TEMP/runa-switcher/window-menu.log"
+          exit "$s"
+      - name: The screenshot keys save and copy
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          mkdir -p "$RUNNER_TEMP/runa-switcher"
+          s=0
+          runa/screenshot-copy target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/screenshot-copy.log" 2>&1 || s=$?
+          cat "$RUNNER_TEMP/runa-switcher/screenshot-copy.log"
           exit "$s"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -3552,9 +3372,10 @@ jobs:
           mkdir -p "$out"
           cargo build --locked -p tuna-assist-app
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a dbus-run-session -- env GDK_BACKEND=x11 GTK_A11Y=atspi GSETTINGS_BACKEND=memory /usr/bin/python3 -I scripts/tuna-assist-host-app-proof "$CARGO_TARGET_DIR/debug/tuna-assist-app" "$out"
-      # The helper's viewer (#1825, ADR 0028 step 6c): the built app, driven
-      # through AT-SPI against a stand-in org.tunaos.Assist1 that sends
-      # vp8enc frames over OpenFrames, not the real tuna-assisted.
+      # The helper's viewer (#1825, ADR 0028 step 6c) and its control (ADR 0030
+      # step 4b-ii): the built app, driven through AT-SPI and real X input
+      # against a stand-in org.tunaos.Assist1 that sends vp8enc frames over
+      # OpenFrames, not the real tuna-assisted.
       - name: Prove the attended-help viewer through accessibility
         if: matrix.shard == 1
         timeout-minutes: 10
@@ -3564,7 +3385,7 @@ jobs:
           out=gtk-shell-artifacts/assist-viewer
           mkdir -p "$out"
           cargo build --locked -p tuna-assist-app
-          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a dbus-run-session -- env GDK_BACKEND=x11 GTK_A11Y=atspi GSETTINGS_BACKEND=memory /usr/bin/python3 -I scripts/tuna-assist-viewer-proof "$CARGO_TARGET_DIR/debug/tuna-assist-app" "$out"
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s "-screen 0 1280x1024x24" dbus-run-session -- env GDK_BACKEND=x11 GTK_A11Y=atspi GSETTINGS_BACKEND=memory /usr/bin/python3 -I scripts/tuna-assist-viewer-proof "$CARGO_TARGET_DIR/debug/tuna-assist-app" "$out"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus
@@ -4421,6 +4242,37 @@ jobs:
           name: walkthrough
           path: walkthrough/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
+      # Only the frames a release's visual review compares (#1762): the
+      # gtk-shell artifact is too large to hand to a reviewer.
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        timeout-minutes: 5
+        with:
+          name: visual-review-gtk-shell
+          path: |
+            gtk-shell-artifacts/assertions.txt
+            gtk-shell-artifacts/03-quick-settings.png
+            gtk-shell-artifacts/shards/*/03-quick-settings.png
+            gtk-shell-artifacts/08-tile-preview.png
+            gtk-shell-artifacts/shards/*/08-tile-preview.png
+            gtk-shell-artifacts/08b-switcher.png
+            gtk-shell-artifacts/shards/*/08b-switcher.png
+            gtk-shell-artifacts/08d-window-switcher-all-workspaces.png
+            gtk-shell-artifacts/shards/*/08d-window-switcher-all-workspaces.png
+            gtk-shell-artifacts/09-overview-shell.png
+            gtk-shell-artifacts/shards/*/09-overview-shell.png
+            gtk-shell-artifacts/10-search.png
+            gtk-shell-artifacts/shards/*/10-search.png
+            gtk-shell-artifacts/12-banner.png
+            gtk-shell-artifacts/shards/*/12-banner.png
+            gtk-shell-artifacts/23b-lock-background.png
+            gtk-shell-artifacts/shards/*/23b-lock-background.png
+            gtk-shell-artifacts/24-unlock-prompt.png
+            gtk-shell-artifacts/shards/*/24-unlock-prompt.png
+            gtk-shell-artifacts/24f-workspace-popup.png
+            gtk-shell-artifacts/shards/*/24f-workspace-popup.png
+          if-no-files-found: warn
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Shard 1's binaries and the admitted GTK test executable, detached
       # from the evidence as the single job did.
       - uses: actions/download-artifact@v8.0.2
@@ -4510,7 +4362,8 @@ jobs:
     runs-on: *runner-26
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'orca-speech') }}
-    timeout-minutes: 60
+    # A cold build of the patched GTK 4 takes about 50 minutes, the rest 16.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -4582,9 +4435,88 @@ jobs:
           test "$ownership" = "orca: $app_script"
           dpkg-query -W -f='${Package} ${Version} ${Architecture} ${Status}\n' orca >> "$receipt"
           printf '%s\n' "$ownership" >> "$receipt"
+      # Orca's mouse review finds no GTK 4 window without the AT-SPI Contains
+      # fix of tunaos-packages 84a03bcc (#3898, G-ORCA-SPEECH-MOUSE-REVIEW).
+      # The key holds the pinned commit: change it here and in the build. The
+      # save is before the proofs, so a failed proof does not cost another
+      # build. A pull request's entry is readable by that pull request only;
+      # a merge group's would be read by nothing.
+      - name: Restore the patched GTK 4
+        id: patched-gtk
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/patched-gtk4
+          key: patched-gtk4-ubuntu-26.04-amd64-84a03bcc129e3909bc32f1aab30036bc4bc09eaa
+      - name: Build the pinned patched GTK 4
+        if: steps.patched-gtk.outputs.cache-hit != 'true'
+        timeout-minutes: 80
+        shell: bash
+        run: |
+          set -euo pipefail
+          factory_commit=84a03bcc129e3909bc32f1aab30036bc4bc09eaa
+          factory=$(mktemp -d "$RUNNER_TEMP/gtk4-factory.XXXXXX")
+          debs="$RUNNER_TEMP/patched-gtk4"
+          artifacts="$GITHUB_WORKSPACE/orca-speech-artifacts"
+          mkdir -p "$artifacts" "$debs"
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c core.askPass= clone --no-checkout \
+            https://github.com/tuna-os/tunaos-packages.git "$factory/source"
+          git -C "$factory/source" checkout --detach "$factory_commit"
+          test "$(git -C "$factory/source" rev-parse HEAD)" = "$factory_commit"
+          source_date_epoch=$(git -C "$factory/source" log -1 --format=%at -- packages/gtk4)
+          [[ "$source_date_epoch" =~ ^[0-9]+$ ]]
+          df -h "$RUNNER_TEMP"
+          (
+            cd "$factory/source"
+            env CELL_ID=tideforge-gtk4-ubuntu-amd64 ENGINE=tideforge TARGET=ubuntu \
+              ARCHITECTURE=amd64 FORMAT=deb RECIPE=packages/gtk4/package.yaml \
+              IMAGE=docker.io/library/ubuntu:26.04 OUT_DIR="$factory/output" \
+              SOURCE_DATE_EPOCH="$source_date_epoch" bash scripts/run-package-factory-cell.sh
+          ) 2>&1 | tee "$artifacts/native-gtk4-factory.log"
+          df -h "$RUNNER_TEMP"
+          cp "$factory/output/artifacts"/*.deb "$debs/"
+          (cd "$debs" && sha256sum -- *.deb > SHA256SUMS)
+          printf 'factory_commit=%s\nSOURCE_DATE_EPOCH=%s\n' \
+            "$factory_commit" "$source_date_epoch" > "$debs/factory.txt"
+          # The container wrote the build tree as root.
+          sudo rm -rf "$factory"
+      - name: Save the patched GTK 4
+        if: steps.patched-gtk.outputs.cache-hit != 'true' && github.event_name != 'merge_group'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}/patched-gtk4
+          key: patched-gtk4-ubuntu-26.04-amd64-84a03bcc129e3909bc32f1aab30036bc4bc09eaa
+      # Every GTK 4 package already installed, as they depend on one version.
+      - name: Install the patched GTK 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=4.22.4+ds-0ubuntu0.2+tuna1
+          debs="$RUNNER_TEMP/patched-gtk4"
+          artifacts="$GITHUB_WORKSPACE/orca-speech-artifacts"
+          mkdir -p "$artifacts"
+          receipt="$artifacts/native-gtk4-package.txt"
+          (cd "$debs" && sha256sum --strict -c SHA256SUMS)
+          cat "$debs/factory.txt" "$debs/SHA256SUMS" > "$receipt"
+          packages=() install=()
+          for deb in "$debs"/*.deb; do
+            package=$(dpkg-deb -f "$deb" Package)
+            status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
+            [ "$package" = libgtk-4-1 ] || [ "$status" = 'install ok installed' ] || continue
+            test "$(dpkg-deb -f "$deb" Version)" = "$version"
+            packages+=("$package")
+            install+=("$deb")
+          done
+          [[ " ${packages[*]} " = *' libgtk-4-1 '* ]]
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 \
+            -o Acquire::https::Timeout=20 install -y --no-install-recommends --allow-downgrades "${install[@]}"
+          for package in "${packages[@]}"; do
+            installed=$(dpkg-query -W -f='${Version}' "$package")
+            echo "$package $installed" | tee -a "$receipt"
+            test "$installed" = "$version"
+          done
       # orca --version initialises AT-SPI's X11 device and segfaults
       # without a display; the proof records it once Xvfb is up.
-      - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && dpkg-query -W orca speech-dispatcher
+      - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && dpkg-query -W orca speech-dispatcher libgtk-4-1
       - run: shellcheck -x scripts/tuna-orca-speech-proof
       - run: scripts/tuna-orca-speech-proof --artifacts orca-speech-artifacts
       # The login screen's Screen Reader (#1164, G-GREETER-ORCA): the
@@ -4837,7 +4769,7 @@ jobs:
     timeout-minutes: 75
     container: archlinux:latest # zizmor: ignore[unpinned-images] lane tests the current rolling Arch release on purpose
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire fontconfig adwaita-fonts xdg-dbus-proxy namcap vulkan-icd-loader vulkan-swrast
+      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire v4l-utils fontconfig adwaita-fonts xdg-dbus-proxy namcap vulkan-icd-loader vulkan-swrast
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -5729,10 +5661,12 @@ jobs:
           printf '%s\n' sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Install host smartcard NSS tools and libcacard
-        if: matrix.profile == 'smartcard-unlock'
+        if: matrix.profile == 'smartcard-unlock' || matrix.profile == 'smartcard-runa'
         run: scripts/ci-apt-get install -y --no-install-recommends libnss3-tools libcacard0 openssl
       - name: Build the smart-card unlock VM fixture on pinned marlin:tuna-testing
-        if: matrix.profile == 'smartcard-unlock'
+        if: matrix.profile == 'smartcard-unlock' || matrix.profile == 'smartcard-runa'
+        env:
+          MATRIX_PROFILE: ${{ matrix.profile }}
         run: |
           shopt -s nullglob
           packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
@@ -5742,9 +5676,14 @@ jobs:
             --build-arg TUNA_PKG=tuna.pkg.tar.zst \
             --build-arg "TUNA_PKG_SHA256=$(sha256sum tuna.pkg.tar.zst | cut -d' ' -f1)" \
             -t localhost/marlin-tuna-vm:ci .
-          sudo podman build -f packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor \
-            -t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci .
-          sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci
+          if [[ "$MATRIX_PROFILE" == smartcard-unlock ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor \
+              -t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci .
+            sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci
+          else
+            sudo podman build -f runa/vm/Containerfile.smartcard -t localhost/runa-smartcard-vm:ci .
+            sudo podman tag localhost/runa-smartcard-vm:ci localhost/marlin-tuna-vm:ci
+          fi
           printf '%s\n' sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
@@ -5997,6 +5936,9 @@ jobs:
       - name: Use Runa on the installed image
         if: matrix.profile == 'runa'
         run: /usr/bin/python3 runa/vm/drive /mnt/vm/disk.raw vm-lane-artifacts
+      - name: Unlock Runa with an emulated smart card and real sssd
+        if: matrix.profile == 'smartcard-runa'
+        run: /usr/bin/python3 runa/vm/drive --smartcard /mnt/vm/disk.raw vm-lane-artifacts
       - name: Observe the actual paired native switcher member
         if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         env:
@@ -6252,7 +6194,8 @@ jobs:
     # 42395487640: about 12 minutes to a logged-in session, then 86-173 s per
     # application; the largest leg (web: 7 applications and automatic
     # timezone) needs about 31 of its 60 minutes. The data domain's journeys
-    # are longer (run 51881180048), so Calendar has its own leg. A leg states
+    # are longer (run 51881180048), so Calendar has its own leg, and so does
+    # Document Scanner (run 52888136666). A leg states
     # nothing about the matrix: it uploads a receipt and native-core-apps
     # joins them.
     name: native-core-apps-${{ matrix.leg }}
@@ -6260,7 +6203,7 @@ jobs:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         # scripts/lib/core_apps_legs.py LEGS; the join fails on any difference.
-        leg: [basic, data, calendar, media, system, web]
+        leg: [basic, data, calendar, media, scanner, system, web]
     runs-on: ubuntu-26.04
     needs: [select-lanes, core-apps-image]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.core-apps-image.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}
@@ -6449,7 +6392,7 @@ jobs:
     # app-integration assertions it reads.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, runa-tests, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
+    needs: [select-lanes, check, runa, runa-tests, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -6458,7 +6401,7 @@ jobs:
       ${{ !cancelled()
       && needs.select-lanes.result == 'success'
       && needs.check.result == 'success'
-      && needs.runa-tests.result == 'success'
+      && needs.runa.result == 'success' && needs.runa-tests.result == 'success'
       && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
       && needs.clouddrive-mount.result == 'success'
       && needs.runa-switcher.result == 'success'
@@ -6484,6 +6427,15 @@ jobs:
         with:
           name: runa-test-list
           path: ledger-in
+      # The S-RUNA-* results of Runa's session checks (runa-gpu.yml).
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-session-report
+          path: ledger-in/runa-session
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-speech-report
+          path: ledger-in/runa-speech
       - uses: actions/download-artifact@v8.0.2
         with:
           name: journey-shots
@@ -6616,6 +6568,10 @@ jobs:
           path: ledger-in/marlin-vm-runa
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: marlin-vm-smartcard-runa
+          path: ledger-in/marlin-vm-smartcard-runa
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: native-explicit-sync
           path: ledger-in/native-explicit-sync
       - uses: actions/download-artifact@v8.0.2
@@ -6661,6 +6617,8 @@ jobs:
           fi
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
             --runa-tests ledger-in/runa-test-list.txt \
+            --assertions ledger-in/runa-session/assertions.txt \
+            --assertions ledger-in/runa-speech/assertions.txt \
             --assertions ledger-in/journey/assertions.txt \
             --assertions ledger-in/installed/controls/assertions.txt \
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
@@ -6779,6 +6737,7 @@ jobs:
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
             --assertions ledger-in/marlin-vm-smartcard/assertions.txt \
             --assertions ledger-in/marlin-vm-runa/assertions.txt \
+            --assertions ledger-in/marlin-vm-smartcard-runa/assertions.txt \
             --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \
@@ -6920,7 +6879,7 @@ jobs:
   # Also once per queued pull request, like coverage and visual-capture.
   runa:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && ((github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa')) || contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')) }}
     permissions:
       contents: read
     uses: $/.github/workflows/runa-gpu.yml

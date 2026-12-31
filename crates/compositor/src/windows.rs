@@ -7999,8 +7999,13 @@ impl WindowManager {
                     drawn(members.first()?)
                 };
                 let x = if columns.is_empty() {
-                    // The only column starts at the strip's start.
-                    area.loc.x.saturating_add(gap)
+                    // The only column is centered, or in the `edge` mode
+                    // starts at the strip's start.
+                    if self.center_focused_column == CenterFocusedColumn::Edge {
+                        area.loc.x.saturating_add(gap)
+                    } else {
+                        area.loc.x + (area.size.w - SIZE) / 2
+                    }
                 } else if slot == 0 {
                     edge(0)?.loc.x.saturating_sub(gap + SIZE)
                 } else if let Some(next) = edge(slot) {
@@ -8892,6 +8897,18 @@ impl WindowManager {
                     } else {
                         delta
                     };
+                    let key = self.strip_key_of(owner.id);
+                    let lone = self.center_focused_column != CenterFocusedColumn::Edge
+                        && self.strip_laid_out_columns(&key).len() == 1;
+                    let fit = self.strip_area(owner.work).size.w - 2 * self.strip_layout_gap();
+                    // Where the view was: only a column wider than it scrolls.
+                    let scrolled = (owner.offset as i32).clamp(0, (width_start - fit).max(0));
+                    let delta = if lone {
+                        let right = edges & EDGE_RIGHT != 0;
+                        lone_column_growth(delta, width_start, fit, scrolled, right)
+                    } else {
+                        delta
+                    };
                     let width = width_start.saturating_add(delta).clamp(
                         MIN_WINDOW_SIZE.0,
                         self.strip_view_area(owner.work)
@@ -8918,10 +8935,13 @@ impl WindowManager {
                                 ..current
                             },
                         );
-                        self.set_strip_offset(if edges & EDGE_LEFT != 0 {
-                            owner.offset + f64::from(width - width_start)
-                        } else {
+                        self.set_strip_offset(if edges & EDGE_LEFT == 0 {
                             owner.offset
+                        } else if lone {
+                            // Only the part wider than the view scrolls.
+                            f64::from((scrolled + width - width_start.max(fit)).max(0))
+                        } else {
+                            owner.offset + f64::from(width - width_start)
                         });
                         changed = true;
                     }
@@ -13642,6 +13662,20 @@ impl WindowManager {
         self.strip_view_of(id).offset as i32
     }
 
+    /// How far right of the strip's start a strip's only column is drawn,
+    /// to sit in the middle of the work area (PaperWM does the same). Zero
+    /// with more columns, with one too wide to have room around it, and in
+    /// the `edge` mode. The view offset stays zero: such a strip has
+    /// nothing to scroll.
+    fn strip_lone_shift(&self, columns: &[(u64, Vec<u64>)], work_w: i32) -> i32 {
+        let [(_, members)] = columns else { return 0 };
+        if self.center_focused_column == CenterFocusedColumn::Edge {
+            return 0;
+        }
+        let width = self.strip_column_pixels(members, work_w);
+        ((work_w - width) / 2 - self.strip_layout_gap()).max(0)
+    }
+
     /// Lay out the strip `key` in screen coordinates: columns with
     /// gaps between them and at the strip's ends (niri gaps-twice
     /// formula), the view offset applied; each column's windows stacked
@@ -13664,7 +13698,8 @@ impl WindowManager {
         } else {
             self.strip_offset_of(key) as i32
         };
-        let mut x = work.loc.x + self.strip_layout_gap() - offset;
+        let mut x = work.loc.x + self.strip_layout_gap() - offset
+            + self.strip_lone_shift(&columns, work.size.w);
         let mut out = Vec::with_capacity(columns.len());
         for (column, members) in columns {
             let width = self.strip_column_pixels(&members, work.size.w);
@@ -21185,6 +21220,32 @@ impl WindowManager {
             })
         })
     }
+}
+
+/// How much a strip's only column widens when a side edge is dragged `delta`
+/// pixels outward, so that the edge stays under the pointer. A column no wider
+/// than `fit` is centered and grows from both edges (niri does the same); a
+/// wider one starts at the strip's start, `scrolled` pixels off, and grows
+/// from one until it is narrow enough to be centered again.
+fn lone_column_growth(delta: i32, width: i32, fit: i32, scrolled: i32, right: bool) -> i32 {
+    if width <= fit {
+        return delta
+            .saturating_mul(2)
+            .min(delta.saturating_add((fit - width) / 2));
+    }
+    // How far past the gap the dragged edge would now be.
+    let past = if right {
+        width - scrolled - fit
+    } else {
+        scrolled
+    };
+    let over = delta.saturating_add(past);
+    let new = if over >= 0 {
+        width.saturating_add(delta).max(fit)
+    } else {
+        fit.saturating_add(over.saturating_mul(2))
+    };
+    new.saturating_sub(width)
 }
 
 /// The work area of a `w` x `h` primary output whose layer surfaces other

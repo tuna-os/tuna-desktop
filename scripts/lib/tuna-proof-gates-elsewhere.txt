@@ -20,6 +20,15 @@ scripts/tuna-accounts-flatpak-proof
 scripts/tuna-accounts-portal-proof
 scripts/tuna-agent-proof
 scripts/tuna-agent-screen-proof
+scripts/tuna-assist-apps-proof
+scripts/tuna-assist-control-service-proof
+scripts/tuna-assist-control-viewer-logic-proof
+scripts/tuna-assist-control-wire-proof
+scripts/tuna-assist-host-logic-proof
+scripts/tuna-assist-lan-proof
+scripts/tuna-assist-service-session-proof
+scripts/tuna-assist-session-proof
+scripts/tuna-assist-viewer-logic-proof
 scripts/tuna-blur-parity
 scripts/tuna-clouddrive-contract-proof
 scripts/tuna-clouddrive-flatpak-proof

@@ -9,6 +9,8 @@ license.workspace = true
 [dev-dependencies]
 tuna-compositor = { path = "../compositor" }
 tempfile = "3"
+# The GTK stand-in of tests/access_portal.rs waits for its `Close`.
+async-channel = "2"
 # Payloads of the named-feature tests.
 serde = { version = "1", features = ["derive"] }
 # The inline reply test talks to the notification edge without a bus daemon.
@@ -29,6 +31,8 @@ jiff.workspace = true
 xkbcommon.workspace = true
 zbus.workspace = true
 futures-lite = "2.6.1"
+# The pause between two `Close` calls on the GTK backend (lockdown.rs).
+async-io = "2"
 png = "0.18"
 # The parser that `GetWebUrl` uses, for the address of a link offer.
 url = "2.5"

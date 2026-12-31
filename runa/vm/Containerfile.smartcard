@@ -1,0 +1,12 @@
+# Runa on the smart-card fixture image (packaging/marlin/vm-lane/Containerfile.smartcard): for
+# `runa/vm/drive --smartcard` only, never shipped.
+ARG BASE_IMAGE=localhost/marlin-tuna-vm:ci
+FROM ${BASE_IMAGE}
+# The fixture may set the GTK shell for its own gates; without this the session starts its default.
+# The VM has no GPU that can do Vulkan. The package brings lavapipe, which draws Runa here.
+RUN rm -f /usr/lib/environment.d/90-tuna-vm-shell.conf \
+    && test -x /usr/bin/runa-tuna \
+    && ! grep -rq TUNA_SHELL_BIN /usr/lib/environment.d /etc/environment.d /usr/share/wayland-sessions \
+    && pacman -Q vulkan-swrast vulkan-icd-loader
+COPY --chmod=0755 runa/vm/guest /usr/libexec/runa-vm
+RUN ! ldd /usr/bin/runa-tuna | grep 'not found'

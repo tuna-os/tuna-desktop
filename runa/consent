@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# The consent question of the Accounts portal, in the shell's dialog, in a headless session.
+# The consent question of the portals, in the shell's dialog, in a headless session: the Accounts
+# portal's, and the camera's and screenshot's asked through the real portal frontend with the
+# shipped routing (ADR 0034).
 #
 # Usage: runa/consent BIN_DIR RUNA_BINARY [SHOTS_DIR]
 #
 # BIN_DIR has tuna-compositor and tuna-portal-accounts. The portal asks only a shell that is where
 # it looks for one and belongs to root, so this needs root or sudo, and a bus that reports
 # ProcessFD (dbus-daemon 1.15.8). The app that asks runs under bubblewrap with a .flatpak-info.
+# It needs xdg-desktop-portal and, for the dark and light check, python3-pil.
 # With SHOTS_DIR it keeps a picture of the dialog, light and dark.
 set -euo pipefail
 [ $# = 2 ] || [ $# = 3 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
@@ -32,7 +35,7 @@ ln -s "$dir/bin/tuna-shell-gtk" "$dir/attest/tuna-shell-gtk"
 name=runa-consent-$$
 agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
 trap 'agent stop >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
-fail() { echo "FAIL: $1" >&2; agent snapshot >&2; cat "$dir"/*.log >&2; exit 1; }
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; cat "$dir"/*.log "$dir"/*.txt >&2; exit 1; }
 check() {
     local what=$1 i; shift
     for i in $(seq 75); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
@@ -54,7 +57,9 @@ owned() { has true agent run gdbus call --session --dest org.freedesktop.DBus \
     --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner "$1"; }
 unowned() { has false agent run gdbus call --session --dest org.freedesktop.DBus \
     --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner "$1"; }
-check "the shell offers its dialog" owned org.tuna.Shell.Access
+tuna=org.freedesktop.impl.portal.desktop.tuna
+check "the shell offers its dialog under the Tuna backend's name" owned "$tuna"
+check "and under no other" unowned org.tuna.Shell.Access
 
 # Request.Close: only the portal may call it, so a stand-in is the portal before the real one starts.
 agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --ask "$dir/close.txt" \
@@ -77,6 +82,7 @@ agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --choices "$dir/ch
 check "malformed choices are an error" \
     grep -qx 'malformed: org.freedesktop.DBus.Error.Failed' "$dir/choices.txt"
 check "a question with choices shows" shows "A labelled question?"
+check "with the caller's icon on the card" shows "find location"
 check "with the caller's grant label" shows "Turn On"
 check "and deny label" shows "Not Now"
 seen
@@ -86,6 +92,7 @@ agent click "button:Turn On" >/dev/null
 check "the toggled choice comes back with Allow" \
     grep -qF "labelled: (0, {'choices': [('remember', 'true')]})" "$dir/choices.txt"
 check "a question without labels shows" shows "A plain question?"
+hides "find location" || fail "a question without an icon has none"
 check "with Grant Access" shows "Grant Access"
 check "and Deny Access" shows "Deny Access"
 agent key Escape >/dev/null
@@ -93,22 +100,35 @@ check "and Escape is no answer" \
     grep -qx 'plain: org.freedesktop.DBus.Error.Failed' "$dir/choices.txt"
 check "the second stand-in has left" unowned org.tunaos.portal.Accounts
 
+# Both portals may ask under the Tuna backend's name. The frontend is a stand-in, which takes
+# the name over if the session has activated the real one.
+for portal in org.tunaos.portal.Accounts org.freedesktop.portal.Desktop; do
+    agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --portal "$portal" \
+        "$dir/$portal.txt" >"$dir/$portal.log" 2>&1 &
+    check "$portal asks under the Tuna name" shows "A question of $portal?"
+    seen
+    agent click "button:Grant Access" >/dev/null
+    check "and gets the answer" grep -qF "answered: (0, {})" "$dir/$portal.txt"
+    check "the stand-in for $portal has left" unowned "$portal"
+done
+
 agent run "$dir/attest/tuna-portal-accounts" >"$dir/portal.log" 2>&1 &
 check "the portal is there" owned org.tunaos.portal.Accounts
 
+# The root of a sandbox.
+binds=()
+for entry in /*; do
+    case $entry in /proc | /dev | /lost+found) ;; *)
+        [ ! -d "$entry" ] || [ -L "$entry" ] || binds+=(--dev-bind "$entry" "$entry") ;;
+    esac
+done
+for entry in /bin /sbin /lib /lib64; do
+    [ ! -L "$entry" ] || binds+=(--symlink "$(readlink "$entry")" "$entry")
+done
 # ask APP: a sandboxed app asks for the identity; its outcome is in APP.log.
 ask() {
     : >"$dir/$1.log"
     printf '[Application]\nname=%s\n' "$1" >"$dir/$1.info"
-    local binds=() entry
-    for entry in /*; do
-        case $entry in /proc | /dev | /lost+found) ;; *)
-            [ ! -d "$entry" ] || [ -L "$entry" ] || binds+=(--dev-bind "$entry" "$entry") ;;
-        esac
-    done
-    for entry in /bin /sbin /lib /lib64; do
-        [ ! -L "$entry" ] || binds+=(--symlink "$(readlink "$entry")" "$entry")
-    done
     agent run bwrap --die-with-parent --tmpfs / "${binds[@]}" --proc /proc --dev-bind /dev /dev \
         --ro-bind "$dir/$1.info" /.flatpak-info \
         "$python" "$root/scripts/tuna-accounts-portal-proof" --client GetIdentity '[]' \
@@ -119,8 +139,8 @@ refused() { grep -q AccessDenied "$dir/$1.log"; }
 title='Allow Letters to access your account?'
 app=org.tunaos.letters
 
-# Anyone but the portal is turned away.
-direct=$(agent run gdbus call --session --dest org.tuna.Shell.Access \
+# Anyone but the portals is turned away.
+direct=$(agent run gdbus call --session --dest "$tuna" \
     --object-path /org/freedesktop/portal/desktop \
     --method org.freedesktop.impl.portal.Access.AccessDialog \
     /org/freedesktop/portal/desktop/request/x/1 a.b "" "Fake question" "" "" "{}" 2>&1 || true)
@@ -179,3 +199,112 @@ agent key Escape >/dev/null
 check "and Escape ends it" refused "$late"
 ! grep -q AccessDialog "$dir/stubs.txt" || fail "the GTK dialog was never asked"
 echo "ok: the GTK dialog was never asked"
+
+# Through the real portal frontend, with the shipped tuna.portal and tuna-portals.conf. The
+# Screenshot backend it needs is a stand-in that takes no picture.
+mkdir "$dir/portals"
+cp "$root/share/xdg-desktop-portal/portals/tuna.portal" "$root/packaging/marlin/tuna-portals.conf" \
+    "$dir/portals/"
+printf '[portal]\nDBusName=org.tuna.proof.Screenshot\nInterfaces=org.freedesktop.impl.portal.Screenshot;\n' \
+    >"$dir/portals/gnome.portal"
+agent run "$python" "$root/scripts/lib/tuna-consent-stubs.py" --screenshot-backend \
+    "$dir/screenshot-backend.txt" >"$dir/screenshot-backend.log" 2>&1 &
+check "the Screenshot stand-in is there" owned org.tuna.proof.Screenshot
+agent run env XDG_DESKTOP_PORTAL_DIR="$dir/portals" XDG_CURRENT_DESKTOP=Tuna \
+    /usr/libexec/xdg-desktop-portal --replace >"$dir/frontend.log" 2>&1 &
+check "the portal frontend is there" owned org.freedesktop.portal.Desktop
+
+instance=0
+# app NAME PORTAL: the sandboxed app org.example.NAME asks the frontend for PORTAL; what it
+# hears, and what is saved for it, is in NAME.txt.
+app() {
+    instance=$((instance + 1))
+    : >"$dir/$1.txt"
+    printf '[Application]\nname=org.example.%s\n[Instance]\ninstance-id=%s\n' "$1" "$instance" \
+        >"$dir/$1.info"
+    # As Flatpak does, bwrap tells the frontend which process the app is.
+    agent run sh -c "d=\$XDG_RUNTIME_DIR/.flatpak/\$1; shift; mkdir -p \"\$d\"
+        exec bwrap --info-fd 4 \"\$@\" 4>\"\$d/bwrapinfo.json\"" sh "$instance" \
+        --die-with-parent --tmpfs / "${binds[@]}" --proc /proc --dev-bind /dev /dev \
+        --ro-bind "$dir/$1.info" /.flatpak-info \
+        "$python" "$root/scripts/lib/tuna-consent-stubs.py" --app "$2" "$dir/$1.txt" \
+        >"$dir/$1.log" 2>&1 &
+}
+told() { grep -qx "$2" "$dir/$1.txt"; }
+camera() { echo "Allow org.example.$1 to Use the Camera?"; }
+
+app Granted camera
+check "the frontend's camera question shows in the shell" shows "$(camera Granted)"
+seen
+agent click "button:Grant Access" >/dev/null
+check "Allow reaches the app" told Granted 'response: 0'
+check "and is saved" told Granted 'saved: yes'
+
+app Refused camera
+check "the next app's question shows" shows "$(camera Refused)"
+seen
+agent click "button:Deny Access" >/dev/null
+check "Deny is saved" told Refused 'saved: no'
+
+app Escaped camera
+check "another question shows" shows "$(camera Escaped)"
+agent key Escape >/dev/null
+check "Escape saves nothing" told Escaped 'saved: none'
+
+app Closer camera
+check "a question the app will close shows" shows "$(camera Closer)"
+touch "$dir/Closer.txt.close"
+check "the app's Close takes it away" hides "$(camera Closer)"
+check "and saves nothing" told Closer 'saved: none'
+
+# The screenshot portal stops waiting after 25 s: the question has to be gone before that.
+shot() { echo "Allow org.example.$1 to Take Screenshots?"; }
+asked=$SECONDS
+app Unanswered screenshot
+check "a screenshot question shows" shows "$(shot Unanswered)"
+sleep 10
+app Waiting screenshot
+check "an unanswered question ends" told Unanswered 'saved: none'
+[ $((SECONDS - asked)) -lt 25 ] || fail "it is gone before the frontend stops waiting"
+echo "ok: it was gone before 25 s"
+check "and the next one shows" shows "$(shot Waiting)"
+agent key Escape >/dev/null
+check "and Escape saves nothing for it" told Waiting 'saved: none'
+
+# The card, in the middle of the screen, follows Dark Style.
+app Styled camera
+check "a question to look at shows" shows "$(camera Styled)"
+pictures=${shots:-$dir}
+for scheme in prefer-dark prefer-light; do
+    agent run gsettings set org.gnome.desktop.interface color-scheme "$scheme"
+    sleep 2
+    agent screenshot "$pictures/access-${scheme#prefer-}.png" >/dev/null
+done
+"$python" - "$pictures/access-dark.png" "$pictures/access-light.png" <<'EOF' ||
+import sys
+
+from PIL import Image, ImageStat
+
+
+def middle(path):
+    image = Image.open(path).convert("L")
+    x, y = image.width // 2, image.height // 2
+    return ImageStat.Stat(image.crop((x - 120, y - 80, x + 120, y + 80))).median[0]
+
+
+dark, light = map(middle, sys.argv[1:])
+print(f"the middle of the card: {dark} dark, {light} light")
+sys.exit(not (dark < 96 and light > 160))
+EOF
+    fail "the dialog is dark in Dark Style and light in the other"
+echo "ok: the dialog is dark in Dark Style and light in the other"
+agent key Escape >/dev/null
+check "and Escape ends it" told Styled 'saved: none'
+
+# Last: this session stays locked.
+app Locked camera
+check "a question before the lock shows" shows "$(camera Locked)"
+# Not by Super+L, which does nothing while a question is open (runa/prompts).
+agent run gdbus call --session --dest org.gnome.ScreenSaver \
+    --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.Lock >/dev/null
+check "a lock ends it and nothing is saved" told Locked 'saved: none'

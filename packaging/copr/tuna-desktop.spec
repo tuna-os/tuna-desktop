@@ -88,6 +88,8 @@ Requires:       gstreamer1-plugins-base
 Requires:       gstreamer1-plugins-good
 # Its video source, pipewiresrc.
 Requires:       pipewire-gstreamer
+# v4l2-ctl, for Settings' Webcam panel.
+Requires:       v4l-utils
 Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome
@@ -158,6 +160,10 @@ install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buil
 # Without it Runa has no Settings in the app grid or quick settings, unless
 # GNOME Settings is installed. runa/setup fetched it.
 install -Dpm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop %{buildroot}%{_datadir}/applications/org.tunaos.Settings.desktop
+# What polkit asks before Settings' Disk Encryption page changes anything.
+install -Dpm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.settings.disk.policy %{buildroot}%{_datadir}/polkit-1/actions/org.tunaos.settings.disk.policy
+# Sets cameras up again as they are connected, in Runa's session.
+install -Dpm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.Camera.desktop %{buildroot}%{_sysconfdir}/xdg/autostart/org.tunaos.Settings.Camera.desktop
 install -Dpm0644 share/applications/org.tuna.Extensions.desktop %{buildroot}%{_datadir}/applications/org.tuna.Extensions.desktop
 install -Dpm0644 share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg
 install -Dpm0644 share/applications/org.tuna.CloudDrive.desktop %{buildroot}%{_datadir}/applications/org.tuna.CloudDrive.desktop
@@ -230,6 +236,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-greeter.service
 %{_userunitdir}/tuna-initial-setup.service
 %{_datadir}/applications/org.tunaos.Settings.desktop
+%{_datadir}/polkit-1/actions/org.tunaos.settings.disk.policy
 %{_datadir}/applications/org.tuna.Extensions.desktop
 %{_datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg
 %{_datadir}/applications/org.tuna.CloudDrive.desktop
@@ -270,6 +277,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-smartcard
 # tuna-rename: keep-begin
 %config(noreplace) %{_sysconfdir}/pam.d/roost-lock
+%config(noreplace) %{_sysconfdir}/xdg/autostart/org.tunaos.Settings.Camera.desktop
 # tuna-rename: keep-end
 
 %changelog

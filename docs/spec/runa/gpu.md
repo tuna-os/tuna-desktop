@@ -17,9 +17,9 @@ longest pause of all in brackets):
 | GTK | 2 | 0.86 s | 188 MiB | 0.25 / 0.033 | 0.93 / 0.050 | 16 | 22 (600) ms | 19 (22) ms |
 | Runa | 2 | 1.47 s | 98 MiB | 0.40 / 0.045 | 0.87 / 0.049 | 7 | 155 (185) ms | 20 (76) ms |
 
-**Runa is not yet as smooth as the GTK shell.** Its bar still stands still for about 154 ms when the overview
-opens, in each of five measurements of that run
-([why](#the-bar-stood-still-while-the-overview-opened)). Closing is as smooth. Its shell takes 1.6 to 1.9 times
+**In this session in a window, Runa is not as smooth as the GTK shell.** Its bar still stands still for about 154 ms when the overview
+opens, in each of five measurements of that run. Most of that is probably because the session runs in a window: on a
+virtual display the two shells are about even ([more](#the-bar-stood-still-while-the-overview-opened)). Closing is as smooth. Its shell takes 1.6 to 1.9 times
 GTK's CPU time and about half its memory. The 600 ms is one press of ten after which GTK's bar drew at most one frame.
 
 ### Against GNOME Shell
@@ -155,12 +155,19 @@ The search field and the dash were first drawn 52 ms after the press instead of 
   [the run before](https://github.com/tuna-os/tuna-desktop/actions/runs/52664472793) had 199 frames in all where
   there are 259 now, and only 2 gaps of 50 to 250 ms, where there are 21 now. The share of late frames rose there as
   well, from 6.5 to 16.2 %.
-- **What is left** is four round trips to make two swapchains, those to set up the two surfaces, and the first frame
-  of each. In a session in a window the compositor waits for the X server in each frame, for 11 to 15 ms in the
-  run's trace, and answers nobody meanwhile. That would make a round trip last a refresh or more, and may be most of
-  the 154 ms. On a monitor of its own it doesn't wait like that, so the pause may be shorter there. Neither was
-  measured. Without the round trips the surfaces would have to outlive the closing of the overview. That is Rune's
-  decision: on Wayland it destroys a surface that is hidden.
+- **What is left probably comes mostly from the window that the session runs in.** Four times per opening Runa still waits for an answer
+  of the compositor. In a window the compositor waits for the X server in each frame, for 11 to 15 ms in the
+  GPU run's trace, and answers nobody meanwhile. On a display it doesn't:
+
+| Software rendering, medians per opening | Runa waits for the compositor | Runa's longest pause | GTK's |
+|---|---|---|---|
+| In a window, held to 60 Hz | 56 ms | 87 ms | 24 ms |
+| [On vkms, the kernel's virtual display](https://github.com/tuna-os/tuna-desktop/actions/runs/52801497168) | 1.9 ms | 36 ms | 33 ms |
+
+  On vkms both bars draw 9 frames of an opening and of a closing, one in every other refresh, as the CPU draws all of
+  it. A pause shorter than 33 ms would not show there. The longest of all were 97 ms for Runa and 149 ms for GTK.
+  **So the 154 ms of the real GPU are probably not what a person sees.** A real GPU with a display of its own was
+  not measured: the runner has none.
 - **Another lead for the CPU time:** Runa makes its hosts for eight monitors at the start, about 75, and Rune goes
   through all of them on every turn. With one monitor's, the same overviews took about 10 % less, in
   runs that differ by nearly as much among themselves. Not done.
@@ -221,7 +228,8 @@ things.
 compositor on vkms, a graphics card with a display that exists only in the kernel, so an ordinary
 runner can have one. It opens the overview and the quick settings, reads the pictures back from the
 card and fails if more than 2% of one is clearly unlike the GTK shell's, or if Runa redraws while
-nothing happens.
+nothing happens. It also prints how long each shell's top bar pauses as the overview opens, and how long the shell waits
+for the compositor. A dispatch from a branch runs only this one, on an ordinary runner.
 
 It can't test how Runa hands frames over on a GPU. Mesa's Vulkan driver for the CPU always gives
 windows to the compositor in ordinary memory (`sw_device` in its `lvp_wsi.c`), on vgem as well: that

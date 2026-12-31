@@ -583,6 +583,59 @@ To see what past reruns recovered, run the workflow with its `report` input
 `2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
 [Why ci-gate looked flaky](testing/ci-lanes.md#why-ci-gate-looked-flaky).
 
+### Measurement after the change
+
+The `ci` workflow of tuna-os/tuna-desktop in two tuna-os/ci rerun-audit
+reports ([#2112](https://github.com/tuna-os/tuna-desktop/issues/2112)):
+before is [run 50565464170](https://github.com/tuna-os/ci/actions/runs/50565464170)
+(7 days to 2026-12-20), after is
+[run 52460900393](https://github.com/tuna-os/ci/actions/runs/52460900393)
+(2026-12-29).
+
+**The after report is partial for tuna-desktop.** It says the slices for
+2026-12-23, 24, 25 and 26 hit the 1000-run API cap and were truncated. Its
+numbers are therefore only what it did see, shown as "at least", not totals.
+
+| `ci` workflow | Before | After |
+| --- | --- | --- |
+| Runs | 909 | partial: at least 2689 |
+| Reruns | 28 | partial: at least 24 |
+| Deterministic-red reruns | 12, 464.9 job-min | partial: at least 12, 464.0 job-min |
+| Flake-recovered reruns | 10, 204.1 job-min | partial: at least 9, 68.8 job-min |
+| Dispatch-retries | 2 (both failed), 1147.6 job-min | partial: at least 2 (both failed), 1457.7 job-min |
+| Rerun and dispatch-retry job-min/day | 259.5 | partial: at least 284.4 |
+
+Job-min/day is the sum of the three job-min figures above (1816.6 before,
+1990.5 after) divided by 7. It is not all of CI's job-min.
+
+The after report does not state its start or end. The division by 7 assumes
+the same length as the before window. It reaches back to 2026-12-22 or
+earlier: it lists run 51195802899, which is older than the
+[report of 2026-12-22](testing/ci-lanes.md#why-ci-gate-looked-flaky). So it
+includes time before `ci-gate` left the quarantine list
+([#2362](https://github.com/tuna-os/tuna-desktop/pull/2362), 2026-12-23), and
+may include time before the classifier merged
+([#2249](https://github.com/tuna-os/tuna-desktop/pull/2249), 2026-12-22 08:43
+UTC).
+
+- **Deterministic-red reruns near 0: not met.** The report lists at least 12.
+- **Lower job-min/day: not met.** The partial after figure is already higher
+  than the before figure. This depends on the assumed 7 days: a window longer
+  than 7.67 days would reverse it for the minutes seen.
+
+None of the 12 listed deterministic-red reruns was triggered by the automatic
+sweep (`github-actions[bot]`). All 12 came from other accounts:
+
+- `hanthor`, manual (9): 52441052559, 52432470660, 52429475071, 52410229471,
+  52380419912, 52380089530, 52102656085, 51600302454, 51195802899.
+- `hanthor-hive-agent[bot]`, which the report marks as automatic (3):
+  51610315662, 51603852238, 51599160209.
+
+The [report of 2026-12-28](https://github.com/tuna-os/ci/actions/runs/52408784355),
+a cross-check over a different window and truncated on the same four days,
+shows at least 16 deterministic-red reruns (309.8 job-min), 9 flake-recovered
+(96.2) and 4 dispatch-retries, all failed (2580.1).
+
 ## Measuring the push battery
 
 [`scripts/tuna-push-battery-report`](../scripts/tuna-push-battery-report)
