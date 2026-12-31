@@ -1,6 +1,7 @@
 //! What the surfaces draw: a plain copy of the session's state, and the
 //! commands and answers they send back. No GLib or socket in here.
 
+use crate::font::Rendering;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -504,6 +505,8 @@ pub struct Session {
     pub bare: crate::blur_state::Transparent,
     /// The fonts to look for, best first.
     pub fonts: String,
+    /// How text is rasterised, from the font settings.
+    pub text_rendering: Rendering,
     /// Another number once symbolic icons are to be drawn again, for there is another theme.
     pub icons: u64,
     /// The switches of the accessibility menu, and whether the top bar has its button.
