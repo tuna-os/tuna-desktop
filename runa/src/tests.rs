@@ -1075,6 +1075,46 @@ fn a_portals_question_shows_its_labels_and_choices() {
     assert_eq!(dialog.click("choice-1-1"), [pick(1, "b")]);
 }
 
+/// How light the card of a dialog is where it is opaque, and how many of its pixels are at the far
+/// end from that, which is its words: from 0 to 255.
+fn lightness(shown: Session) -> (u8, usize) {
+    let mut dialog = over_the_screen(dialogs::dialog, shown);
+    let card = dialog.runtime.capture_subtree_pixels("dialog").unwrap();
+    let mut all = card.with_rgba(|_, _, bytes| {
+        let opaque = bytes.as_chunks::<4>().0.iter().filter(|p| p[3] == 255);
+        let grey = |p: &[u8; 4]| ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2])) / 3) as u8;
+        opaque.map(grey).collect::<Vec<u8>>()
+    });
+    let all = all.as_mut().unwrap();
+    all.sort_unstable();
+    let median = all[all.len() / 2];
+    let against = all.iter().filter(|g| g.abs_diff(median) > 128).count();
+    (median, against)
+}
+
+#[test]
+fn a_portals_question_is_dark_in_dark_style_and_light_in_the_other() {
+    let question = |dark| {
+        let choices = vec![control("box", "Remember", &[], "false")];
+        let mut shown = portal_question(["", ""], 40, choices);
+        shown.toggles.dark = Some(dark);
+        lightness(shown)
+    };
+    let (dark, words) = question(true);
+    assert!(dark < 96 && words > 100, "{dark}, {words}");
+    let (light, words) = question(false);
+    assert!(light > 160 && words > 100, "{light}, {words}");
+}
+
+#[test]
+fn the_shells_own_dialogs_stay_dark_in_either_style() {
+    let mut shown = portal_question(["", ""], 40, Vec::new());
+    shown.asker = None;
+    shown.toggles.dark = Some(false);
+    let (ground, _) = lightness(shown);
+    assert!(ground < 96, "{ground}");
+}
+
 /// [`portal_question`] with an icon.
 fn with_icon(mut shown: Session, icon: &str) -> Session {
     shown.asker.as_mut().unwrap().icon = Some(icon.into());
