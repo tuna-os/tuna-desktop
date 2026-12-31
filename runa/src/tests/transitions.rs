@@ -184,6 +184,56 @@ fn the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture() {
     }
 }
 
+/// GNOME 51.2's `search-show-app-grid` and `search-clear-app-grid` (run 52004968303, 1280x800),
+/// every 50 ms: the app grid's opacity as a search starts over Show Apps and as it is cleared.
+/// The committed capture doesn't hold these two directions.
+///
+/// The results go the same two series the other way round. Runa's search surface draws them the
+/// same over Show Apps as over the window picker, so
+/// `search_results_fade_as_in_the_gnome_51_capture` holds them for both.
+#[test]
+fn the_app_grid_comes_back_from_a_search_as_in_the_gnome_51_capture() {
+    let out = [255.0, 163.0, 91.0, 40.0, 10.0, 0.0];
+    let back = [0.0, 91.0, 163.0, 214.0, 244.0, 255.0];
+    let top = f64::from(app_grid::top((1280.0, 800.0)));
+    let mut grid = moving_grid(false, GridWay::Search);
+    for (name, shows, theirs) in [
+        ("search-show-app-grid", false, out),
+        ("search-clear-app-grid", true, back),
+    ] {
+        // The grid went in the first direction: once it is at rest, it is brought back.
+        if shows {
+            grid.settle();
+            grid.runtime.update(|g: &mut Grid, tx| {
+                g.moves(true, GridWay::Search, tx.clock());
+                g.shown = true;
+                tx.animated();
+            });
+            grid.runtime.frame(0.0);
+        }
+        let mut at = 0.0;
+        for (i, theirs) in theirs.into_iter().enumerate() {
+            let t = i as f64 * 0.05;
+            go(&mut grid.runtime, at, t);
+            at = t;
+            let what = format!("{name} at {t} s");
+            let pages = part(&grid.runtime, "pages").expect("the grid");
+            near(
+                top + f64::from(pages.rect[1]),
+                &232.into(),
+                2.0,
+                &format!("{what}: y"),
+            );
+            near(
+                byte(Some(pages)),
+                &theirs.into(),
+                1.0,
+                &format!("{what}: opacity"),
+            );
+        }
+    }
+}
+
 #[test]
 fn search_results_fade_as_in_the_gnome_51_capture() {
     let mut search = search();
