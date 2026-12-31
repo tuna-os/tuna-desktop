@@ -316,7 +316,7 @@ def mount_line(point, kind=OWN):
     return f"40 22 0:40 / {point} rw,nosuid shared:2 master:1 - {kind} source rw\n"
 
 
-class PinTest(PluginTest):
+class MountedTest(PluginTest):
     """Real files; the mount table is a file of the test's own."""
 
     def setUp(self):
@@ -343,6 +343,8 @@ class PinTest(PluginTest):
         labels = self.labels(*(infos or [Info(self.path)]))
         return [label for label in labels if label in PIN_LABELS]
 
+
+class PinTest(MountedTest):
     def test_both_show_for_a_file_of_a_mounted_drive(self):
         self.assertEqual(self.labels(Info(self.path)), [*MENU, *PIN_LABELS])
         # The mount on top counts.
@@ -366,7 +368,7 @@ class PinTest(PluginTest):
         self.table.unlink()
         self.assertEqual(self.offered(), [])
 
-    def test_only_a_single_local_regular_file_below_the_root(self):
+    def test_only_a_local_regular_file_below_the_root(self):
         link = str(self.drive / "link")
         os.symlink(self.path, link)
         outside = self.dir / "a.txt"
@@ -377,7 +379,6 @@ class PinTest(PluginTest):
             "a symlink": [Info(link)],
             "missing": [Info(str(self.drive / "missing"))],
             "outside": [Info(str(outside))],
-            "several": [Info(self.path), Info(self.path)],
         }.items():
             with self.subTest(name):
                 self.assertEqual(self.offered(*infos), [])
@@ -450,6 +451,103 @@ class PinTest(PluginTest):
                 if item.label in PIN_LABELS:
                     item.action()
         self.assertNotIn("s3cret", log.getvalue())
+
+
+class SeveralPinTest(MountedTest):
+    """The same two items for a selection of several files."""
+
+    def setUp(self):
+        super().setUp()
+        self.paths = [self.path]
+        for name in ("docs/b-s3cret.txt", "c-s3cret.txt"):
+            Path(self.drive / name).write_text("x")
+            self.paths.append(str(self.drive / name))
+
+    def infos(self, *more):
+        return [Info(path) for path in (*self.paths, *more)]
+
+    def click_all(self, label):
+        self.bus.calls.clear()
+        [item] = [i for i in P.menu_for(self.infos(), self.cloud) if i.label == label]
+        item.action()
+
+    def test_several_files_of_mounted_drives_have_only_the_two_items(self):
+        self.assertEqual(self.labels(*self.infos()), PIN_LABELS)
+        other = self.dir / "Other"
+        other.mkdir()
+        (other / "a.txt").write_text("x")
+        self.mount(mount_line(self.escaped), mount_line(str(other)))
+        self.start(str(self.drive), str(other))
+        self.assertEqual(self.offered(*self.infos(str(other / "a.txt"))), PIN_LABELS)
+
+    def test_a_mixed_selection_has_neither(self):
+        outside = self.dir / "a.txt"
+        outside.write_text("x")
+        link = str(self.drive / "link")
+        os.symlink(self.path, link)
+        unmounted = self.dir / "Other"
+        unmounted.mkdir()
+        (unmounted / "a.txt").write_text("x")
+        self.start(str(self.drive), str(unmounted))
+        for name, info in {
+            "outside": Info(str(outside)),
+            "a symlink": Info(link),
+            "missing": Info(str(self.drive / "missing")),
+            "a folder": Info(str(self.drive / "docs"), directory=True),
+            "a drive that is not mounted": Info(str(unmounted / "a.txt")),
+            "not local": Info(self.path, scheme="dav"),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.labels(*self.infos(), info), [])
+                self.assertEqual(self.labels(info, *self.infos()), [])
+
+    def test_building_the_menu_for_several_calls_nothing(self):
+        self.bus.calls.clear()
+        self.gio.reset_mock()
+        self.assertEqual(self.offered(*self.infos()), PIN_LABELS)
+        self.assertEqual((self.bus.calls, self.gio.mock_calls), ([], []))
+
+    def test_each_file_has_its_own_call_one_after_another(self):
+        for label, method in zip(PIN_LABELS, ("Pin", "FreeUpSpace")):
+            with self.subTest(label):
+                self.click_all(label)
+                for number, path in enumerate(self.paths, 1):
+                    self.assertEqual(len(self.bus.calls), number)
+                    call = self.bus.calls[-1]
+                    self.assertEqual((call.method, call.params), (method, (path,)))
+                    self.assertEqual(call.flags, self.gio.DBusCallFlags.NO_AUTO_START)
+                    self.assertGreaterEqual(call.timeout, 10 * 60_000)
+                    call.done(self.bus, ())
+                self.assertEqual(len(self.bus.calls), len(self.paths))
+
+    def test_failures_of_some_files_are_one_fixed_notification_at_the_end(self):
+        for label in PIN_LABELS:
+            for name in (ERROR + "UnsyncedChanges", "org.freedesktop.DBus.Error.NoReply"):
+                with self.subTest(label=label, name=name):
+                    self.click_all(label)
+                    for result in (RemoteError(name), RemoteError(ERROR + "Offline"), ()):
+                        self.assertEqual(self.bus.named("Notify"), [])
+                        self.bus.calls[-1].done(self.bus, result)
+                    [sent] = self.bus.named("Notify")
+                    summary, body = sent.params[3], sent.params[4]
+                    self.assertIn("some of the selected files", body.lower())
+                    self.assertIn("may not have been", body)
+                    self.assertNotRegex(summary + body, "s3cret|raw text|://|Error|My Drive")
+                    self.assertNotRegex(body, "[<>&]")
+
+    def test_a_call_that_cannot_be_made_does_not_stop_the_others(self):
+        for label in PIN_LABELS:
+            with self.subTest(label):
+                called, told = [], []
+
+                def call(_method, params, *_args):
+                    called.append(params[0])
+                    raise RuntimeError(params[0])
+
+                with mock.patch.object(self.cloud, "call", call), \
+                        mock.patch.object(P, "notify", lambda *args: told.append(args)):
+                    self.click_all(label)
+                self.assertEqual((called, len(told)), (self.paths, 1))
 
 
 def remote(uri=REMOTE, directory=False):

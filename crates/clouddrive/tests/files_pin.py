@@ -1,10 +1,12 @@
 """Runs the Files plugin's Pin and Free Up Space on the bus of tests/contract.rs.
 
-Usage: files_pin.py PLUGIN ITEM
+Usage: files_pin.py PLUGIN ITEM OTHER
 
 Keeps ITEM, a local file of a drive that is not synced yet, on this device and
 then frees its space, then does the latter again with an edit that is not
-synced. Prints JSON: the labels, the state and whether the file is on disk
+synced. Then keeps ITEM and OTHER, a synced file of the drive, as one
+selection, and frees the space of both, of which the edited ITEM is refused.
+Prints JSON: the labels, the state and whether the file is on disk
 after each step, and the notifications. Only the mount check is a stand-in, as
 the test's drive is not mounted, and so is the notification. PyGObject is
 required.
@@ -19,7 +21,7 @@ from gi.repository import Gio, GLib
 
 
 def main():
-    plugin_path, path = sys.argv[1:]
+    plugin_path, path, other = sys.argv[1:]
     plugin = load_plugin(plugin_path)
     plugin.is_mounted_drive = lambda _root: True
     told = []
@@ -27,7 +29,7 @@ def main():
     plugin.CLOUD.watch()
     wait_until(lambda: plugin.CLOUD.roots)
 
-    def state():
+    def state(path=path):
         reply = plugin.CLOUD.connection.call_sync(
             plugin.NAME, plugin.PATH, plugin.INTERFACE, "GetState",
             GLib.Variant("(s)", (path,)), None, Gio.DBusCallFlags.NO_AUTO_START, 10_000, None)
@@ -48,7 +50,21 @@ def main():
         file.write("edited")
     entries["Free Up Space"].action()
     wait_until(lambda: told)
-    seen["told"] = told
+    seen["told"] = list(told)
+
+    # Both at once: the edit is synced by keeping it, then edited again.
+    told.clear()
+    several = {entry.label: entry for entry in plugin.items_for([path, other])}
+    seen["several"] = list(several)
+    several["Always Keep on This Device"].action()
+    wait_until(lambda: state(path) == state(other) == "synced" or told)
+    seen["both_kept"] = [state(path), state(other)]
+    with open(path, "w", encoding="utf-8") as file:
+        file.write("edited")
+    several["Free Up Space"].action()
+    wait_until(lambda: told)
+    seen["both_freed"] = [os.path.exists(path), state(other), os.path.exists(other)]
+    seen["told_several"] = told
     print(json.dumps(seen))
 
 
