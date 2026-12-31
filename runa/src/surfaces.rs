@@ -1117,9 +1117,9 @@ pub fn run() {
             bar.update(move |_, tx| tx.set_font_families(fonts, adw::FONTS.1));
         }
         if text_rendering.replace(Some(s.text_rendering)) != Some(s.text_rendering) {
-            let rendering = s.text_rendering;
-            // For all surfaces (patches/rune-text-rendering.patch).
-            bar.update(move |_, _| rendering.apply());
+            // For all surfaces (patches/rune-text-rendering.patch). Not in an update of the bar's:
+            // a surface that drew before it would keep the old words until something else changed.
+            s.text_rendering.apply();
         }
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;

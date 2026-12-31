@@ -473,6 +473,21 @@ class TransportButtonControls(unittest.TestCase):
             self.assertEqual(caught.exception.last_observation, d.tree({}))
             self.assertEqual((d.pressed, d.tabs), ([], 0))
 
+    def test_an_alerts_close_is_told_from_the_windows(self):
+        def node(role, name, *path):
+            return {"role": role, "name": name, "path": list(path), "showing": True, "sensitive": True}
+        window = [node("frame", "Document Scanner", 0), node("button", "Close", 0, 1)]
+        alert = [node("alert", "Failed to scan", 0, 2), node("button", "Close", 0, 2, 0)]
+        d = mock.Mock()
+        d.tree.return_value = {"nodes": window + alert}
+        core_apps_media._alert_button(d, {}, "Close")
+        d.press_observed.assert_called_once_with({}, d.tree.return_value, alert[1])
+        d.press_observed.reset_mock()
+        d.tree.return_value = {"nodes": window}
+        with self.assertRaises(RuntimeError):
+            core_apps_media._alert_button(d, {}, "Close")
+        d.press_observed.assert_not_called()
+
     def test_only_showtimes_default_consumer_reveals(self):
         for name, tabs in (("org.gnome.Showtime", 2), ("org.gnome.Decibels", 0)):
             d = self.Player(1)

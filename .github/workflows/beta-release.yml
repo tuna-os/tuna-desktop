@@ -13,8 +13,12 @@ name: beta release
 #   build:   scripts/tuna-release from that exact commit with the tag set
 #            locally, scripts/check-release-package and
 #            scripts/check-deb-clean-install on ubuntu:26.04, on a hosted runner.
+#   screens: runa/parity's pictures of Runa at that commit.
+#   page:    scripts/tuna-changelog writes the release page from them and from
+#            every merged pull request (docs/release.md "The release page").
+#            No pictures, no release.
 #   publish: only then is the tag created (gh release create --target), as a
-#            prerelease with the .deb and the notes. A failed build leaves no
+#            prerelease with the .deb and the page. A failed build leaves no
 #            tag behind.
 #
 # No visual review yet: the plan says needs-review and the workflow keeps
@@ -108,7 +112,7 @@ jobs:
           \`beta-release.yml\` found $CHANGES user-facing change(s) since the last beta, green at \`$SHA\`:
           ci run [$CI_RUN]($url/actions/runs/$CI_RUN) (ci-gate) and nested stress run [$STRESS_RUN]($url/actions/runs/$STRESS_RUN).
 
-          The one missing gate is the visual review. Copy \`docs/reviews/TEMPLATE.md\` to \`docs/reviews/$TAG.md\`, compare the \`gtk-shell\` and \`journey-shots\` frames of ci run $CI_RUN with the GNOME 51 baseline bundle, and merge it with no TBD left. The frames to review are also in the small \`visual-review-gtk-shell\` and \`visual-review-journey\` artifacts of that ci run. The next run whose candidate commit contains it cuts $TAG ([docs/release.md](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/release.md#automatic-betas)). Optional: curated notes in \`docs/releases/$TAG.md\`; otherwise the notes are generated.
+          The one missing gate is the visual review. Copy \`docs/reviews/TEMPLATE.md\` to \`docs/reviews/$TAG.md\`, compare the \`gtk-shell\` and \`journey-shots\` frames of ci run $CI_RUN with the GNOME 51 baseline bundle, and merge it with no TBD left. The frames to review are also in the small \`visual-review-gtk-shell\` and \`visual-review-journey\` artifacts of that ci run. The next run whose candidate commit contains it cuts $TAG ([docs/release.md](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/release.md#automatic-betas)). Optional: highlights for the release page in \`docs/releases/$TAG.md\`; its pictures and list of changes are generated.
           EOF
           )"
           num="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \
@@ -172,37 +176,116 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  publish:
-    needs: [plan, build]
-    if: needs.plan.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  screens:
+    needs: plan
+    if: needs.plan.outputs.action == 'release'
     permissions:
-      contents: write # create the tag and the prerelease
+      contents: read
+    uses: $/.github/workflows/runa.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+
+  # Reads pictures from pull requests, so it has no permission to write.
+  page:
+    needs: [plan, build, screens]
+    # The screens' job also fails over a pixel limit, with every picture taken.
+    if: ${{ !cancelled() && needs.plan.outputs.action == 'release' && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.plan.outputs.tag }}
       SHA: ${{ needs.plan.outputs.sha }}
       PREV: ${{ needs.plan.outputs.prev }}
     steps:
+      # main's generator and highlights: they may be newer than the release's commit.
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: main
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends python3-pil
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-parity
+          path: ${{ runner.temp }}/screens
+      - name: Write the release page
+        run: |
+          set -euo pipefail
+          page="$RUNNER_TEMP/page"
+          mkdir -p "$page" "$RUNNER_TEMP/before"
+          before=()
+          # beta.4 and older have none.
+          assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$PREV" --jq '.assets[].name')"
+          if grep -qx runa-screens.zip <<<"$assets"; then
+            gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --pattern runa-screens.zip --dir "$RUNNER_TEMP"
+            unzip -q "$RUNNER_TEMP/runa-screens.zip" -d "$RUNNER_TEMP/before"
+            before=(--previous-frames "$RUNNER_TEMP/before")
+          fi
+          scripts/tuna-changelog --repo "$GITHUB_REPOSITORY" --tag "$TAG" --sha "$SHA" --prev "$PREV" \
+            --frames "$RUNNER_TEMP/screens" "${before[@]}" --out "$page" | tee -a "$GITHUB_STEP_SUMMARY"
+          # What the next release compares its screens with.
+          (cd "$RUNNER_TEMP/screens/runa" && zip -q "$page/runa-screens.zip" ./*.png)
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-page
+          path: ${{ runner.temp }}/page
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [plan, build, page]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.build.result == 'success' && needs.page.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the tag and the prerelease, push the page's pictures
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.sha }}
+    steps:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: beta-release-deb
           path: dist
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-page
+          path: page
+      # The page links to them, so they have to be there first. They have a branch
+      # of their own because GitHub shows a release's assets as downloads.
+      - name: Push the page's pictures to release-media
+        run: |
+          set -euo pipefail
+          remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          gh auth setup-git
+          if [ -n "$(git ls-remote --heads "$remote" release-media)" ]; then
+            git clone -q --depth 1 --branch release-media "$remote" media
+          else
+            git init -q -b release-media media
+            git -C media remote add origin "$remote"
+          fi
+          rm -rf "media/$TAG"
+          cp -r page/media "media/$TAG"
+          git -C media add -A
+          if ! git -C media diff --cached --quiet; then
+            git -C media -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -q -m "Pictures of the $TAG release page"
+            git -C media push -q origin release-media
+          fi
       - name: Create the prerelease
         run: |
           set -euo pipefail
           # main must not have moved away from the plan's commit history.
           gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...main" --jq .status | grep -Eqx 'ahead|identical'
-          scripts/tuna-beta-plan notes --tag "$TAG" --sha "$SHA" --prev "$PREV" > notes.md
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --prerelease \
-            --title "Tuna Desktop ${TAG#v}" --notes-file notes.md dist/*.deb
+            --title "Tuna Desktop ${TAG#v}" --notes-file page/notes.md \
+            dist/*.deb page/CHANGELOG.md page/runa-screens.zip
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '"- released: \(.url)"' >> "$GITHUB_STEP_SUMMARY"
           # The review issue for this tag is done.
           title="Release $TAG: visual review needed"

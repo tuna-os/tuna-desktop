@@ -717,8 +717,9 @@ impl Gradient {
 pub struct FocusRing {
     /// Logical pixels outside what it surrounds; 0 draws none.
     pub width: i32,
-    /// While the window it marks has the keyboard.
-    pub active: [f32; 3],
+    /// While the window it marks has the keyboard; `None` follows the
+    /// accent ([`Self::with_accent`]).
+    pub active: Option<[f32; 3]>,
     /// While something else, such as a shell menu or another window, has
     /// the keyboard.
     pub inactive: [f32; 3],
@@ -734,18 +735,18 @@ pub struct FocusRing {
 
 impl Default for FocusRing {
     fn default() -> Self {
-        Self::plain(4, [0x7f, 0xc8, 0xff])
+        Self::plain(4, None)
     }
 }
 
 impl FocusRing {
     /// Plain colours, of which niri's ring and border share all but the
     /// active one.
-    fn plain(width: i32, active: [u8; 3]) -> Self {
+    fn plain(width: i32, active: Option<[u8; 3]>) -> Self {
         let rgb = |channels: [u8; 3]| channels.map(|channel| f32::from(channel) / 255.0);
         Self {
             width,
-            active: rgb(active),
+            active: active.map(rgb),
             inactive: rgb([0x50, 0x50, 0x50]),
             urgent: rgb([0x9b, 0x00, 0x00]),
             active_gradient: None,
@@ -756,7 +757,7 @@ impl FocusRing {
 
     /// niri's `border`, which is off by default.
     pub fn border_default() -> Self {
-        Self::plain(0, [0xff, 0xc8, 0x7f])
+        Self::plain(0, Some([0xff, 0xc8, 0x7f]))
     }
 
     /// The `focus-ring-*` keys' values; a colour that is not `#rrggbb`
@@ -771,7 +772,7 @@ impl FocusRing {
         use crate::wallpaper::parse_color;
         Self {
             width: width.clamp(0, 1024),
-            active: parse_color(active).unwrap_or(self.active),
+            active: parse_color(active).or(self.active),
             inactive: parse_color(inactive).unwrap_or(self.inactive),
             urgent: parse_color(urgent).unwrap_or(self.urgent),
             ..self
@@ -789,9 +790,19 @@ impl FocusRing {
         }
     }
 
-    /// The colour to draw where [`Self::gradient`] has none.
+    /// `self` with `accent` as the active colour, unless it has its own.
+    pub fn with_accent(self, accent: [f32; 3]) -> Self {
+        Self {
+            active: self.active.or(Some(accent)),
+            ..self
+        }
+    }
+
+    /// The colour to draw where [`Self::gradient`] has none. An active
+    /// colour still following the accent is GNOME's default blue.
     pub fn color(&self, active: bool, urgent: bool) -> [f32; 3] {
-        Self::pick(active, urgent, [self.urgent, self.active, self.inactive])
+        let own = self.active.unwrap_or(crate::wallpaper::DEFAULT_ACCENT);
+        Self::pick(active, urgent, [self.urgent, own, self.inactive])
     }
 
     /// The gradient to draw instead of [`Self::color`], if one is set.
@@ -1783,6 +1794,10 @@ pub struct WindowManager {
     /// client draws them square (`org.tuna.shell.wm round-corner-app-ids`,
     /// #3511).
     round_corner_app_ids: HashSet<String>,
+    /// Every app's windows are clipped too (`round-all-corners`, #3991).
+    round_all_corners: bool,
+    /// [`Self::round_corner_generation`].
+    round_corner_generation: u32,
 }
 
 /// The apps `round-corner-app-ids` lists until the setting is read: Zen
@@ -2461,6 +2476,8 @@ impl WindowManager {
                 .iter()
                 .map(|id| (*id).to_owned())
                 .collect(),
+            round_all_corners: false,
+            round_corner_generation: 0,
         }
     }
 
@@ -2471,24 +2488,46 @@ impl WindowManager {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.round_corner_app_ids = ids
+        let ids: HashSet<String> = ids
             .into_iter()
             .map(|id| id.as_ref().to_owned())
             .filter(|id| !id.is_empty())
             .collect();
+        if ids != self.round_corner_app_ids {
+            self.round_corner_app_ids = ids;
+            self.round_corner_generation = self.round_corner_generation.wrapping_add(1);
+        }
+    }
+
+    /// Round every app's windows, listed or not
+    /// (`org.tuna.shell.wm round-all-corners`, #3991).
+    pub fn set_round_all_corners(&mut self, on: bool) {
+        if on != self.round_all_corners {
+            self.round_all_corners = on;
+            self.round_corner_generation = self.round_corner_generation.wrapping_add(1);
+        }
+    }
+
+    /// Changes when the settings that pick the rounded windows do. No
+    /// client damages its corners then, so the frame signature carries it.
+    pub fn round_corner_generation(&self) -> u32 {
+        self.round_corner_generation
     }
 
     /// The radius, in logical pixels, window `id` is clipped to at its
     /// corners: libadwaita's for a floating or strip window of a listed app
-    /// ([`Self::set_round_corner_app_ids`]), else 0.
+    /// ([`Self::set_round_corner_app_ids`]), or of any normal window or
+    /// dialog with [`Self::set_round_all_corners`], else 0.
     pub fn round_corner_radius(&self, id: u64) -> i32 {
         let listed = self
             .model
             .window(id)
             .and_then(|entry| entry.app_id.as_deref())
             .is_some_and(|app| self.round_corner_app_ids.contains(app));
+        // X11 docks, splashes, menus and the like are not app windows.
+        let rounded = listed || (self.round_all_corners && self.lifecycle_kind(id).is_some());
         match self.windows.get(&id) {
-            Some(window) if listed => rounded_radius(window.layout, window.windowed_fullscreen),
+            Some(window) if rounded => rounded_radius(window.layout, window.windowed_fullscreen),
             _ => 0,
         }
     }
@@ -14780,10 +14819,10 @@ impl WindowManager {
     }
 
     /// The ring's colour now, drawn unless [`Self::focus_ring_gradient`]
-    /// replaces it.
-    pub fn focus_ring_color(&self, state: &State) -> Option<[f32; 3]> {
+    /// replaces it. `accent` is GNOME's accent colour.
+    pub fn focus_ring_color(&self, state: &State, accent: [f32; 3]) -> Option<[f32; 3]> {
         let (active, urgent) = self.focus_ring_state(state)?;
-        Some(self.focus_ring.color(active, urgent))
+        Some(self.focus_ring.with_accent(accent).color(active, urgent))
     }
 
     /// The ring's gradient now, if one is set for its state.
