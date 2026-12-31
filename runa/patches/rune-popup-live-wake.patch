@@ -1,0 +1,136 @@
+A popup menu is told when something it started in the background is ready, as a window is. Subpixel
+text's pipeline compiles at its first use; without this an open menu kept its grayscale text until it
+was opened again.
+
+diff --git a/crates/rune-shell/src/popup/gpu_surface.rs b/crates/rune-shell/src/popup/gpu_surface.rs
+index ad7127c..9234dea 100644
+--- a/crates/rune-shell/src/popup/gpu_surface.rs
++++ b/crates/rune-shell/src/popup/gpu_surface.rs
+@@ -312,6 +312,9 @@ impl PopupGpuSurface {
+             return Err(PopupFallbackReason::SurfaceCreationFailed);
+         };
+         prepare_gpu_resources(renderer, &self.gpu, rt, size, false);
++        // A pipeline compiled in the background, such as subpixel text's, asks for a frame when it
++        // is ready.
++        renderer.set_frame_wake(rt.live_wake());
+         renderer.next_instances(rt.paint_count(), None, &rt.instances);
+         let mut encoder = create_frame_encoder(&self.gpu);
+         let target = self.alpha.as_ref().map_or(&view, |a| &a.view);
+diff --git a/crates/rune-shell/src/popup/host/content.rs b/crates/rune-shell/src/popup/host/content.rs
+index 8ed550a..6a78c1f 100644
+--- a/crates/rune-shell/src/popup/host/content.rs
++++ b/crates/rune-shell/src/popup/host/content.rs
+@@ -45,6 +45,7 @@ use super::{PendingFrameWait, PopupHost, PresentOutcome};
+     dirty: ContentDirty,
+     motion: PopupMotionState,
+     autofocus_applied: bool,
++    live_connected: bool,
+ }
+ 
+ impl PopupContent {
+@@ -103,6 +104,7 @@ impl PopupContent {
+             dirty: ContentDirty::NeedsRebuild,
+             motion: PopupMotionState::Idle,
+             autofocus_applied: false,
++            live_connected: false,
+         }
+     }
+ 
+@@ -149,6 +151,23 @@ impl PopupContent {
+         true
+     }
+ 
++    /// Calls `wake` when something on another thread asks for this popup's next frame.
++    #[doc(hidden)] pub fn connect_live_wake(&mut self, wake: &crate::Waker) {
++        if !self.live_connected {
++            self.inner.core_mut().set_live_waker(wake.clone());
++            self.live_connected = true;
++        }
++    }
++
++    /// Whether that was asked since the last call, which leaves the popup dirty.
++    #[doc(hidden)] pub fn receive_live_wake(&mut self) -> bool {
++        let woken = self.inner.core_mut().take_live_wake();
++        if woken {
++            self.mark_dirty();
++        }
++        woken
++    }
++
+     #[doc(hidden)] pub fn mark_dirty(&mut self) {
+         if self.inner.should_invalidate_on_redraw() {
+             self.inner.invalidate();
+diff --git a/crates/rune-shell/src/popup/host/effects.rs b/crates/rune-shell/src/popup/host/effects.rs
+index d1455b6..0ffa438 100644
+--- a/crates/rune-shell/src/popup/host/effects.rs
++++ b/crates/rune-shell/src/popup/host/effects.rs
+@@ -207,6 +207,9 @@ impl PopupHost {
+             )));
+         }
+         if let Some(content) = entry.content.as_deref_mut() {
++            if let Some(wake) = &self.live_wake {
++                content.connect_live_wake(wake);
++            }
+             content.prepare(surface_rect, scale_factor, dark, srgb, now);
+         }
+         true
+@@ -266,6 +269,15 @@ impl PopupHost {
+         self.present_surface(id, None, rect, scale_factor, now)
+     }
+ 
++    /// Gives a frame to each mapped popup that was asked for one from another thread.
++    #[doc(hidden)] pub fn receive_live_wakes(&mut self) {
++        for entry in self.entries.values_mut().filter(|e| e.state.is_mapped()) {
++            if entry.content.as_deref_mut().is_some_and(PopupContent::receive_live_wake) {
++                entry.frame_wait.on_new_work();
++            }
++        }
++    }
++
+     #[doc(hidden)] pub fn flush_dirty_popups(&mut self, skip: &[PopupId], now: Instant) {
+         // Recover automatically if a noisy `FrameReady` event was evicted from a full mailbox
+         // while the backend's `wl_surface.frame` callback already completed.
+diff --git a/crates/rune-shell/src/popup/host.rs b/crates/rune-shell/src/popup/host.rs
+index c20a085..3342de5 100644
+--- a/crates/rune-shell/src/popup/host.rs
++++ b/crates/rune-shell/src/popup/host.rs
+@@ -188,6 +188,8 @@ pub struct PopupHost {
+     pending_parent_focus_restore: bool,
+     /// Wakes the parent for an assistive client; `None` leaves popups off the bus.
+     a11y_wake: Option<crate::Waker>,
++    /// Polls the parent when a popup asks for a frame from another thread.
++    live_wake: Option<crate::Waker>,
+     /// The overlay the popups open from, which is not the active window while one is open.
+     a11y_parent: Option<std::sync::Arc<crate::overlay::handle::SharedCore>>,
+     backend: HostBackend,
+@@ -272,6 +274,7 @@ impl PopupHost {
+             clock: PopupClock::System,
+             pending_parent_focus_restore: false,
+             a11y_wake: None,
++            live_wake: None,
+             a11y_parent: None,
+             backend,
+             _not_send_sync: PhantomData,
+@@ -321,6 +324,14 @@ impl PopupHost {
+         let overlay = parent.clone();
+         self.a11y_wake = Some(std::sync::Arc::new(move || overlay.update(|_, _| {})));
+         self.a11y_parent = Some(std::sync::Arc::clone(&parent.shared.core));
++        let overlay = parent.clone();
++        // Only a poll, which draws the popup: an update would draw the overlay again too.
++        self.live_wake = Some(std::sync::Arc::new(move || {
++            overlay.update_if(|_, tx| {
++                tx.wake_after(std::time::Duration::ZERO);
++                false
++            });
++        }));
+         self.last_observed_wire_serial = None;
+         #[cfg(all(
+             unix,
+@@ -722,6 +733,7 @@ impl PopupHost {
+         let now = self.clock.now();
+         let deferred = self.drain_backend_events(now);
+         self.receive_a11y();
++        self.receive_live_wakes();
+         self.flush_dirty_popups(&deferred, now);
+         self.sync_a11y();
+         if !self.has_retryable_frames() {
