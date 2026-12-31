@@ -22,6 +22,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use zbus::object_server::{DispatchResult, Interface, SignalEmitter};
+
 use crate::settings::{
     refresh_privacy, write_disable_camera, write_disable_microphone, write_disable_sound_output,
     PrivacyPolicy, SettingsBackend,
@@ -73,34 +75,312 @@ impl std::fmt::Debug for Staged {
 /// Standard access-dialog interface (`org.freedesktop.impl.portal.Access`).
 pub const ACCESS_IFACE: &str = "org.freedesktop.impl.portal.Access";
 
-/// The `Access` object, served beside [`Lockdown`] at the same
-/// path: `xdg-desktop-portal` only exports its Camera (and Device)
-/// portals when an Access backend is configured, so a backend that
-/// publishes Lockdown alone would leave Camera unexported. This
-/// implementation answers every permission question fail-closed
-/// (cancelled): the portal records the denial and the app is
-/// refused without ever prompting. A prompting UI belongs to the
-/// desktop backend (GTK/GNOME) in production; this edge only keeps
-/// minimal sessions safe.
-#[derive(Debug)]
-struct Access;
+/// The GTK backend, which draws the permission question of this shell.
+const GTK_ACCESS_NAME: &str = "org.freedesktop.impl.portal.desktop.gtk";
+const REQUEST_IFACE: &str = "org.freedesktop.impl.portal.Request";
+/// Whose questions are passed on: the portal frontend's and the Accounts portal's.
+const CALLERS: [&str; 2] = [
+    "org.freedesktop.portal.Desktop",
+    "org.tunaos.portal.Accounts",
+];
 
-#[zbus::interface(name = "org.freedesktop.impl.portal.Access")]
+/// How often a `Close` is passed on, 50 ms apart, while its call stays open.
+const CLOSE_TRIES: u32 = 100;
+
+/// A call that is open: who made it and at which handle.
+type CallKey = (String, String);
+
+#[derive(Debug, Default)]
+struct Call {
+    closed: bool,
+    /// Its caller may ask and the GTK backend has the question: a `Close` goes there.
+    asked: bool,
+}
+
+type Calls = Arc<Mutex<HashMap<CallKey, Call>>>;
+
+fn open_calls(calls: &Calls) -> std::sync::MutexGuard<'_, HashMap<CallKey, Call>> {
+    calls
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn sender(header: &zbus::message::Header<'_>) -> String {
+    header.sender().map(ToString::to_string).unwrap_or_default()
+}
+
+fn no_answer(why: impl std::fmt::Display) -> zbus::fdo::Error {
+    zbus::fdo::Error::Failed(format!("the question ended without an answer: {why}"))
+}
+
+/// Whether `sender` owns one of [`CALLERS`].
+async fn may_ask(conn: &zbus::Connection, sender: &str) -> bool {
+    let Ok(bus) = zbus::fdo::DBusProxy::new(conn).await else {
+        return false;
+    };
+    for name in CALLERS {
+        let Ok(name) = zbus::names::BusName::try_from(name) else {
+            continue;
+        };
+        if bus
+            .get_name_owner(name)
+            .await
+            .is_ok_and(|owner| owner.as_str() == sender)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The arguments of `AccessDialog`: handle, app id, parent window, title, subtitle, body and
+/// options.
+type Question = (
+    zbus::OwnedObjectPath,
+    String,
+    String,
+    String,
+    String,
+    String,
+    HashMap<String, zbus::OwnedVariant>,
+);
+type Answer = (u32, HashMap<String, zbus::OwnedVariant>);
+
+/// Ask the GTK backend the question of an open call. zbus puts no time limit on the call: it
+/// stays open as long as the dialog.
+async fn pass_on(
+    conn: &zbus::Connection,
+    calls: &Calls,
+    key: &CallKey,
+    question: &Question,
+) -> zbus::fdo::Result<Answer> {
+    if !may_ask(conn, &key.0).await {
+        return Err(zbus::fdo::Error::AccessDenied(
+            "only the portals may ask".into(),
+        ));
+    }
+    {
+        let mut calls = open_calls(calls);
+        // GTK sees every question as the shell's own: a second one at a handle would let its
+        // caller close the first.
+        if calls
+            .iter()
+            .any(|((_, handle), call)| *handle == key.1 && call.asked)
+        {
+            return Err(no_answer("this handle is open already"));
+        }
+        match calls.get_mut(key) {
+            Some(call) if !call.closed => call.asked = true,
+            _ => return Err(no_answer("closed")),
+        }
+    }
+    let reply: Answer = conn
+        .call_method(
+            Some(GTK_ACCESS_NAME),
+            LOCKDOWN_PATH,
+            Some(ACCESS_IFACE),
+            "AccessDialog",
+            question,
+        )
+        .await
+        .and_then(|reply| reply.body().deserialize())
+        .map_err(no_answer)?;
+    let closed = open_calls(calls).get(key).is_none_or(|call| call.closed);
+    match reply {
+        (0 | 1, _) if !closed => Ok(reply),
+        (response, _) => Err(no_answer(format_args!("response {response}"))),
+    }
+}
+
+/// The `Access` object, served beside [`Lockdown`] at the same path
+/// (ADR 0034). The GTK shell has no dialog of its own: a question of
+/// the portals is passed on to the GTK backend. Only its answers 0 and
+/// 1 come back as answers. Everything else is a D-Bus error, so that no
+/// refusal is saved that nobody made.
+///
+/// Written out by hand, not with `#[zbus::interface]`: a call has to be on record before zbus
+/// reads the next message, else a `Close` sent right after it is lost.
+#[derive(Debug, Default)]
+struct Access {
+    calls: Calls,
+}
+
 impl Access {
-    /// Answer a deny/grant permission question fail-closed: 1
-    /// (cancelled) with no results, so the requester is refused.
-    #[allow(clippy::too_many_arguments)]
-    fn access_dialog(
+    /// Record the call, and leave the rest to a task of its own, which answers it.
+    fn arrived(
         &self,
-        _handle: zbus::OwnedObjectPath,
-        _app_id: String,
-        _parent_window: String,
-        _title: String,
-        _subtitle: String,
-        _body: String,
-        _options: HashMap<String, zbus::OwnedVariant>,
-    ) -> (u32, HashMap<String, zbus::OwnedVariant>) {
-        (1, HashMap::new())
+        conn: &zbus::Connection,
+        msg: &zbus::Message,
+    ) -> Result<(), zbus::BoxDBusError> {
+        let question: Question = msg
+            .body()
+            .deserialize()
+            .map_err(|e| zbus::fdo::Error::InvalidArgs(e.to_string()))?;
+        let key = (sender(&msg.header()), question.0.to_string());
+        match open_calls(&self.calls).entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(_) => {
+                return Err(Box::new(no_answer("this handle is open already")));
+            }
+            std::collections::hash_map::Entry::Vacant(free) => {
+                free.insert(Call::default());
+            }
+        }
+        let record = key.clone();
+        let (calls, task_conn, msg) = (self.calls.clone(), conn.clone(), msg.clone());
+        // A thread for each open question, which lasts as long as its dialog.
+        let spawned = std::thread::Builder::new()
+            .name("access-dialog".into())
+            .spawn(move || {
+                zbus::block_on(async move {
+                    let reply = pass_on(&task_conn, &calls, &key, &question).await;
+                    open_calls(&calls).remove(&key);
+                    let header = msg.header();
+                    let sent = match reply {
+                        Ok(answer) => task_conn.reply(&header, &answer).await,
+                        Err(e) => task_conn.reply_dbus_error(&header, e).await.map(drop),
+                    };
+                    if let Err(e) = sent {
+                        eprintln!("tuna-shell-host: AccessDialog reply failed: {e}");
+                    }
+                });
+            });
+        if let Err(e) = spawned {
+            open_calls(&self.calls).remove(&record);
+            return Err(Box::new(no_answer(e)));
+        }
+        Ok(())
+    }
+}
+
+#[zbus::export::async_trait::async_trait]
+impl Interface for Access {
+    fn name() -> zbus::names::InterfaceName<'static> {
+        zbus::names::InterfaceName::from_static_str_unchecked(ACCESS_IFACE)
+    }
+
+    /// The call future only records, so it runs in order with the other messages.
+    fn spawn_tasks_for_methods(&self) -> bool {
+        false
+    }
+
+    async fn get(
+        &self,
+        _property: &str,
+        _server: &zbus::ObjectServer,
+        _conn: &zbus::Connection,
+        _header: Option<&zbus::message::Header<'_>>,
+        _emitter: &SignalEmitter<'_>,
+    ) -> Option<Result<zbus::OwnedVariant, zbus::BoxDBusError>> {
+        None
+    }
+
+    async fn get_all(
+        &self,
+        _server: &zbus::ObjectServer,
+        _conn: &zbus::Connection,
+        _header: Option<&zbus::message::Header<'_>>,
+        _emitter: &SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<HashMap<String, zbus::OwnedVariant>> {
+        Ok(HashMap::new())
+    }
+
+    async fn set_mut(
+        &mut self,
+        _property: &str,
+        _value: &zbus::Variant<'_>,
+        _server: &zbus::ObjectServer,
+        _conn: &zbus::Connection,
+        _header: Option<&zbus::message::Header<'_>>,
+        _emitter: &SignalEmitter<'_>,
+    ) -> Option<Result<(), zbus::BoxDBusError>> {
+        None
+    }
+
+    fn call<'call>(
+        &'call self,
+        _server: &'call zbus::ObjectServer,
+        conn: &'call zbus::Connection,
+        msg: &'call zbus::Message,
+        name: zbus::names::MemberName<'call>,
+    ) -> DispatchResult<'call> {
+        if name.as_str() != "AccessDialog" {
+            return DispatchResult::NotFound;
+        }
+        DispatchResult::Async(Box::pin(async move { self.arrived(conn, msg) }))
+    }
+
+    fn call_mut<'call>(
+        &'call mut self,
+        _server: &'call zbus::ObjectServer,
+        _conn: &'call zbus::Connection,
+        _msg: &'call zbus::Message,
+        _name: zbus::names::MemberName<'call>,
+    ) -> DispatchResult<'call> {
+        DispatchResult::NotFound
+    }
+
+    fn introspect_to_writer(&self, writer: &mut dyn std::fmt::Write, level: usize) {
+        let args = ["o", "s", "s", "s", "s", "s", "a{sv}"].map(|t| (t, "in"));
+        let pad = " ".repeat(level);
+        let _ = writeln!(writer, r#"{pad}<interface name="{ACCESS_IFACE}">"#);
+        let _ = writeln!(writer, r#"{pad}  <method name="AccessDialog">"#);
+        for (kind, direction) in args.into_iter().chain([("u", "out"), ("a{sv}", "out")]) {
+            let _ = writeln!(
+                writer,
+                r#"{pad}    <arg type="{kind}" direction="{direction}"/>"#
+            );
+        }
+        let _ = writeln!(writer, "{pad}  </method>\n{pad}</interface>");
+    }
+}
+
+/// `org.freedesktop.impl.portal.Request`, at every path: an object made for each call would not
+/// be there yet for a `Close` sent right after it.
+struct Request {
+    calls: Calls,
+}
+
+#[zbus::interface(name = "org.freedesktop.impl.portal.Request")]
+impl Request {
+    /// Close the caller's own question, in the GTK backend too if it has it.
+    async fn close(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<()> {
+        let handle = header.path().map(ToString::to_string).unwrap_or_default();
+        let key = (sender(&header), handle);
+        let refused =
+            || zbus::fdo::Error::AccessDenied("only the caller may close its request".into());
+        if !may_ask(conn, &key.0).await {
+            return Err(refused());
+        }
+        {
+            let mut calls = open_calls(&self.calls);
+            let call = calls.get_mut(&key).ok_or_else(refused)?;
+            call.closed = true;
+            if !call.asked {
+                return Ok(());
+            }
+        }
+        // GTK has no such object until it has taken the question, so this asks again for as
+        // long as the call is open: else its dialog would stay.
+        for _ in 0..CLOSE_TRIES {
+            let closed = conn
+                .call_method(
+                    Some(GTK_ACCESS_NAME),
+                    key.1.as_str(),
+                    Some(REQUEST_IFACE),
+                    "Close",
+                    &(),
+                )
+                .await;
+            if closed.is_ok() || !open_calls(&self.calls).contains_key(&key) {
+                break;
+            }
+            async_io::Timer::after(std::time::Duration::from_millis(50)).await;
+        }
+        Ok(())
     }
 }
 
@@ -248,10 +528,20 @@ impl LockdownBus {
             pending: self.pending.clone(),
             staged: self.staged.clone(),
         };
+        let access = Access::default();
+        let request = Request {
+            calls: access.calls.clone(),
+        };
         let builder = builder
             .serve_at(LOCKDOWN_PATH, lockdown)
-            .serve_at(LOCKDOWN_PATH, Access);
-        let conn = match zbus::block_on(builder.build()) {
+            .serve_at(LOCKDOWN_PATH, access);
+        // Before the name is taken, so before anybody can ask.
+        let built = zbus::block_on(async {
+            let conn = builder.build().await?;
+            conn.object_server().at_fallback("/", request).await?;
+            Ok::<_, zbus::Error>(conn)
+        });
+        let conn = match built {
             Ok(conn) => conn,
             Err(e) => {
                 eprintln!("tuna-shell-host: lockdown connect failed: {e}");
@@ -610,35 +900,6 @@ mod tests {
                 introspect.contains("name=\"AccessDialog\""),
                 "introspection publishes AccessDialog"
             );
-
-            // The access dialog answers fail-closed, promptly.
-            let access = zbus::block_on(zbus::Proxy::new(
-                &client,
-                LOCKDOWN_NAME,
-                LOCKDOWN_PATH,
-                ACCESS_IFACE,
-            ))
-            .expect("access proxy");
-            let options = std::collections::HashMap::<String, zbus::OwnedVariant>::new();
-            let (response, results): (u32, std::collections::HashMap<String, zbus::OwnedVariant>) =
-                zbus::block_on(access.call::<&str, _, (
-                    u32,
-                    std::collections::HashMap<String, zbus::OwnedVariant>,
-                )>(
-                    "AccessDialog",
-                    &(
-                        zbus::ObjectPath::from_str_unchecked("/org/test/request"),
-                        "com.example.app",
-                        "",
-                        "Title",
-                        "Subtitle",
-                        "Body",
-                        options,
-                    ),
-                ))
-                .expect("stub AccessDialog reaches the backend");
-            assert_eq!(response, 1, "access dialog denies fail-closed");
-            assert!(results.is_empty());
 
             // Settings flip -> poll -> portal-visible change signal.
             let mut changed = subscribe_changed(&client);

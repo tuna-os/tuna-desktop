@@ -41,6 +41,7 @@ ASSIST_UNIT = 'usr/lib/systemd/user/tuna-assisted.service'
 ASSIST_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Assist1.service'
 ASSIST_ENTRY = 'usr/share/applications/org.tunaos.AssistApp.desktop'
 SETTINGS_ENTRY = 'usr/share/applications/org.tunaos.Settings.desktop'
+SETTINGS_POLICY = 'usr/share/polkit-1/actions/org.tunaos.settings.disk.policy'
 SETTINGS_TEXT = '[Desktop Entry]\nType=Application\nName=Settings\nExec=tuna-settings\nIcon=org.gnome.Settings\nCategories=Settings;\n'
 # runa/setup, which fetches that entry, without the network.
 RUNA_SETUP_STUB = f'''#!/bin/sh
@@ -49,6 +50,7 @@ data=runa/.deps/rune-adwaita/apps/tuna-settings/data
 mkdir -p "$data"
 cat >"$data/org.tunaos.Settings.desktop" <<'EOF'
 {SETTINGS_TEXT}EOF
+echo '<policyconfig/>' >"$data/org.tunaos.settings.disk.policy"
 '''
 EXTENSIONS_ICON = 'usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg'
 CLOUDDRIVE_UNIT = 'usr/lib/systemd/user/tuna-clouddrive.service'
@@ -193,6 +195,7 @@ int main(int argc, char **argv) {
                            (ASSIST_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Assist1.service').read_text()),
                            (ASSIST_ENTRY, (ROOT / 'share/applications/org.tunaos.AssistApp.desktop').read_text()),
                            (SETTINGS_ENTRY, SETTINGS_TEXT),
+                           (SETTINGS_POLICY, '<policyconfig/>\n'),
                            (EXTENSIONS_ICON, (ROOT / 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg').read_text()),
                            (CLOUDDRIVE_UNIT, (ROOT / 'share/systemd/user/tuna-clouddrive.service').read_text()),
                            (CLOUDDRIVE_ENTRY, (ROOT / 'share/applications/org.tuna.CloudDrive.desktop').read_text()),

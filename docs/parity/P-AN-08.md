@@ -40,6 +40,7 @@
 - cargo:grid_animation::gtk_zoom_tests::actual_gtk_page_tick_trace_records_real_clock_and_thread_scheduler
 - cargo:grid_animation::tests::scheduler_samples_require_all_fields_and_never_invent_zero
 - cargo:runtime::rendered_event_tests::frame_done_reaches_the_client_without_another_dispatch
+- proof:S-RUNA-MOTION
 
 **Evidence:**
 
@@ -63,3 +64,4 @@ Not matched in activation, for want of what ShellApp tracks: a running app's exp
 GNOME's STARTING state (a click on a launched app with no window yet does nothing) is not tracked, so it launches again;
 a failed launch keeps the overview open where GNOME hides it and notifies.
 Paired GNOME 51 clips are missing ([#500](https://github.com/tuna-os/tuna-desktop/issues/500))
+In a headless Runa session: the app grid and a folder that open and close, and a launched app's icon, are seen part of the way, eight times slower (S-RUNA-MOTION, `runa/motion`).

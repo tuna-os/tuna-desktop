@@ -358,6 +358,7 @@
 - cargo:floating_layer_leaves_scratch_overlay_windows_in_sight
 - cargo:a_hidden_floating_window_that_becomes_a_scratch_overlay_is_shown
 - runa:the_floating_layer_keys_are_unbound_by_default_and_follow_a_rebinding
+- proof:S-RUNA-SCROLLING
 
 **Evidence:**
 

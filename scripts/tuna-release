@@ -100,6 +100,9 @@ done
 # GNOME Settings is installed. runa/setup fetched it.
 install -Dm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop \
     "$STAGE/usr/share/applications/org.tunaos.Settings.desktop"
+# What polkit asks before Settings' Disk Encryption page changes anything.
+install -Dm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.settings.disk.policy \
+    "$STAGE/usr/share/polkit-1/actions/org.tunaos.settings.disk.policy"
 # The Extensions window (docs/extensions.md), for every shell.
 install -m0755 target/release/tuna-extensions "$STAGE/usr/bin/tuna-extensions"
 install -Dm0644 share/applications/org.tuna.Extensions.desktop \

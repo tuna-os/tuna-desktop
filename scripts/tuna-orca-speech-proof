@@ -72,6 +72,9 @@
 #                         takes Orca with it; the next one starts Orca from
 #                         the saved screen-reader-enabled, with no key
 #                         pressed, and it reads learn mode and the top bar
+#   G-ORCA-SPEECH-OUTSIDE-OFF a session that starts with the key already true
+#                         starts Orca; `gsettings set` to false from another
+#                         process, no key pressed, stops it within 30 s
 #   G-ORCA-SPEECH-DIALOG   Alt+F2 reads Run a Command and its entry, Escape
 #                         returns to the window; Log Out… from quick
 #                         settings' power menu reads the dialog's title and
@@ -90,8 +93,9 @@
 #                         and after, speak neither. Orca is restarted to
 #                         switch it on and reloaded to switch it off
 #   G-ORCA-SPEECH-MOUSE-REVIEW the same, only when both targets were spoken.
-#                         Mouse review speech over GTK 4 windows is not
-#                         proven and does not work now: GTK's AT-SPI Contains
+#                         It needs the patched GTK 4 that CI installs
+#                         (#3898). With a stock one mouse review is silent
+#                         over GTK 4 windows: GTK's AT-SPI Contains
 #                         compares the point with the widget's origin instead
 #                         of its size (gtk/a11y/gtkatspicomponent.c, 4.22.5
 #                         and main), and Orca picks the window with it (#3641)
@@ -135,7 +139,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,97p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,100p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -1019,7 +1023,7 @@ pass G-ORCA-SPEECH-DIALOG-SECRET "gnome-keyring's unlock prompt: 'Password', 'pa
 
 # ---- G-ORCA-SPEECH-MOUSE-REVIEW: Orca's mouse review reads both an
 # ordinary client window and the separate tuna-shell-gtk top bar through
-# PointerLocator. GTK's Contains keeps it silent now (see the header), which
+# PointerLocator. A stock GTK's Contains keeps it silent (see the header), which
 # only G-ORCA-MOUSE-REVIEW-DELIVERY accepts.
 cstate ".focused_app_id == \"org.tuna.ProbeGamma\" and .focused_rect != null
     and .screen_reader_state == \"active\" and .screen_reader_pid == $READER_PID" \
@@ -1185,6 +1189,25 @@ if kill -0 "$READER_PID" 2>/dev/null; then
     fail G-ORCA-SPEECH-TOGGLE "Orca (pid $READER_PID) outlived Super+Alt+S"
 fi
 pass G-ORCA-SPEECH-TOGGLE "Super+Alt+S started Orca (pid $FIRST_READER_PID, KeyboardMonitor owned): 'Screen reader on.'; pressed again it set screen-reader-enabled off and Orca (pid $READER_PID) exited"
+
+# ---- G-ORCA-SPEECH-OUTSIDE-OFF: a reader started at login from the stored
+# key stops when something else turns the key off (#3918).
+kill -TERM "$COMPOSITOR_PID"
+gone "$COMPOSITOR_PID" || fail G-ORCA-SPEECH-OUTSIDE-OFF "the compositor outlived SIGTERM"
+wait "$COMPOSITOR_PID" || fail G-ORCA-SPEECH-OUTSIDE-OFF "the compositor exited with status $? on SIGTERM"
+COMPOSITOR_PID=""
+gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true
+start_session G-ORCA-SPEECH-OUTSIDE-OFF
+new_reader G-ORCA-SPEECH-OUTSIDE-OFF "$READER_PID"
+# Plain gsettings: nothing here may help the shell see the write.
+gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
+# 20 s here and 10 s in gone: 30 s in all.
+cstate '.screen_reader_state == "disabled" and .screen_reader_pid == null' "Orca stopped" 20 ||
+    fail G-ORCA-SPEECH-OUTSIDE-OFF "Orca (pid $READER_PID) kept running with screen-reader-enabled false: $(jq -c \
+        '[.screen_reader_state, .screen_reader_pid]' "$CSTATE" 2>&1 || true)"
+gone "$READER_PID" ||
+    fail G-ORCA-SPEECH-OUTSIDE-OFF "Orca (pid $READER_PID) outlived screen-reader-enabled"
+pass G-ORCA-SPEECH-OUTSIDE-OFF "a session started with screen-reader-enabled true ran Orca (pid $READER_PID); gsettings set false from outside stopped it"
 
 snapshot_state "$CSTATE" "$ARTIFACTS/final-state.json"
 grep -qi panicked "$LOG" && fail G-ORCA-SPEECH-NOPANIC "panic in nested log"

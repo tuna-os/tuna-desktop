@@ -647,6 +647,8 @@ class Selection(unittest.TestCase):
         self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.suite-search", size=0))
         # ... and in its smartcard-unlock leg.
         self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor", size=0))
+        for path in ("runa/vm/Containerfile.smartcard", "runa/vm/drive"):
+            self.assertIn("marlin-vm", pr(path), path)
         self.assertEqual(pr("scripts/lib/vm_desktop_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_wm_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),
@@ -846,7 +848,7 @@ class Selection(unittest.TestCase):
         def legs(event):
             return [leg["artifact"] for leg in m.vm_matrix(event)["include"]]
         primary = ["marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "marlin-vm-smartcard",
-                   "native-colour", "native-explicit-sync", "marlin-vm-runa"]
+                   "native-colour", "native-explicit-sync", "marlin-vm-runa", "marlin-vm-smartcard-runa"]
         # The primary lifecycle leg carries the V-ORCA-* gates the ledger
         # cites, so a pull request running parity-ledger adds no leg; the
         # references stay off pull requests.
@@ -2306,7 +2308,8 @@ class WorkflowSync(unittest.TestCase):
         legs = {leg["artifact"] for leg in [*m.VM_PRIMARY, *m.VM_REFERENCES]}
         read = {name for name in downloads if name in legs}
         self.assertEqual(read, {"marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "marlin-vm-smartcard",
-                                "native-colour", "native-explicit-sync", "marlin-vm-runa"})
+                                "native-colour", "native-explicit-sync", "marlin-vm-runa",
+                                "marlin-vm-smartcard-runa"})
         # The colour leg's proof writes its assertions under its own profile;
         # the integration leg's boots each have their own directory.
         nested = {"native-colour": "colour/native-colour-capture/",
@@ -3234,6 +3237,7 @@ class ScheduleGate(unittest.TestCase):
         # each job's own needs.
         consumers = {
             "check": {"grid-cancel-comparison", "parity-ledger"},
+            "runa": {"parity-ledger"},
             "runa-tests": {"parity-ledger"},
             "arch-package": {"package-proofs", "marlin-image", "marlin-vm", "core-apps-image", "core-apps-leg"},
             "gdm51-native-package": {"marlin-vm", "core-apps-image", "core-apps-leg"},

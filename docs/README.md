@@ -380,16 +380,20 @@ format. Architecture decisions are recorded there, not in other documents.
   code changes.
 - [0034](adr/0034-shell-access-backend.md) — the shell as the
   `impl.portal.Access` backend for all permissions, so the question follows
-  Dark Style. Accepted, ruled on the maintainer's behalf; nothing is
-  implemented yet (#3589).
+  Dark Style. Accepted, ruled on the maintainer's behalf, and implemented
+  (#3589).
 - [0031](adr/0031-kms-overlay-planes.md) — KMS overlay planes for
   non-fullscreen clients extend the `GbmBufferedSurface` path, not
   `DrmCompositor`. Accepted for the first slice; the commit is not built.
 - [0030](adr/0030-remote-assistance-control.md) — remote help control: a
   second consent, then keys and pointer through the RemoteDesktop portal.
-  Accepted on the maintainer's behalf, not an independent audit; steps 1 to 3
-  (the messages, the control consent and the input path) are built, the input
-  path's gate has not yet run in CI, and the apps' control UI is not built.
+  Accepted on the maintainer's behalf, not an independent audit; steps 1 to 4
+  (the messages, the control consent, the input path and both apps' control
+  UI) are built, and the input path's gate has passed in CI. The apps have not
+  run against the real `tuna-assisted`.
+- [0037](adr/0037-remote-assistance-internet-use.md) — remote help over the
+  internet: plain iroh, a pasted invitation and a relay the person sets.
+  Proposed; nothing is built.
 - [0035](adr/0035-agent-screens.md) — agent screens, an opt-in headless
   desktop for coding agents with sandboxed apps and a viewer in the Agents
   app. Accepted for the design; only the [sandbox](agent-screens.md) is built,

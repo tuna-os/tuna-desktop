@@ -637,7 +637,8 @@
         it does in niri: sideways it scrolls the strip of columns, with
         momentum, settling on a column edge and focusing the furthest
         column in view; up and down it switches workspaces. Four-finger
-        swipes keep GNOME's gestures, so up opens the Activities overview.
+        swipes up and down keep GNOME's gestures, so up opens the
+        Activities overview. Sideways ones move nothing.
         strip-swipe-fingers and workspace-swipe-fingers change the number
         of fingers for each direction. "gnome" keeps GNOME's three-finger gestures in the scrolling
         layout too. The floating layout always uses GNOME's gestures.
@@ -650,8 +651,8 @@
         How many fingers a sideways touchpad swipe needs to scroll the
         strip in the scrolling layout: "three" or "four". "disabled"
         never scrolls it. A sideways swipe with any other number of
-        fingers keeps GNOME's gesture and switches workspaces. Up and
-        down swipes do not change. Used only while touchpad-swipe is
+        fingers moves nothing, since workspaces are stacked vertically. Up
+        and down swipes do not change. Used only while touchpad-swipe is
         "niri".
       </description>
     </key>
@@ -1794,6 +1795,16 @@
         it on too.
       </description>
     </key>
+    <key name="transparent" type="b">
+      <default>false</default>
+      <summary>Transparent dock</summary>
+      <description>
+        While the shell blur covers the dock and the overview's dash, draw
+        them with no tint, as clear glass: they blur the live scene whatever
+        static-blur says. High contrast keeps them opaque. Nothing changes
+        while the blur is off. Only the Runa shell follows it.
+      </description>
+    </key>
     <key name="dock-position" enum="org.tuna.shell.dock.position">
       <default>'BOTTOM'</default>
       <summary>Dock position</summary>
@@ -2517,6 +2528,16 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.panel" path="/org/tuna/shell/panel/">
+    <key name="transparent" type="b">
+      <default>false</default>
+      <summary>Transparent top bar</summary>
+      <description>
+        While the shell blur covers the top bar, draw it with no tint, as
+        clear glass: it blurs the live scene whatever static-blur says and
+        stays so next to windows. High contrast keeps it opaque. Nothing
+        changes while the blur is off. Only the Runa shell follows it.
+      </description>
+    </key>
     <key name="battery-gauge" type="b">
       <default>false</default>
       <summary>Battery gauge in the top bar and quick settings</summary>

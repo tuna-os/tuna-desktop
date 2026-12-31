@@ -18,6 +18,7 @@
 - runa:the_bar_tracks_the_charge_and_never_vanishes_early
 - runa:the_schema_ships_the_key_off
 - runa:high_contrast_uses_system_colours_only
+- proof:S-RUNA-AIDS
 
 **Evidence:**
 
@@ -26,3 +27,4 @@
 thresholds 20, 10 and 5 % (the mockup gives examples only);
 the gauge is an image named with the battery summary.
 Nested proof against the UPower stub (`scripts/tuna-battery-gauge-proof`)
+In a headless Runa session: the gauge shows the charge, green while charging, yellow when low and red when nearly empty (S-RUNA-AIDS, `runa/aids`).

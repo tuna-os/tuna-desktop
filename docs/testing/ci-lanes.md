@@ -192,7 +192,7 @@ on the pull request unless the table says otherwise:
 | `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API, `crates/ipp` and the shell lifecycle registry |
 | `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
 | `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
-| `runa` | `runa-gpu.yml` | `runa/`, `crates/`, `Cargo.lock`; merge group only, and its `gpu` job is by hand only |
+| `runa` | `runa-gpu.yml` | `runa/`, `crates/`, `Cargo.lock`; merge group, and with `parity-ledger` on `main`; its `gpu` job is by hand only |
 
 The exact paths are in `scripts/ci-select-workflows`, which `select-lanes`
 runs on the pull request's or merge group's diff. Editing that script
@@ -238,8 +238,9 @@ so look at the group's `proof-lanes` or dispatch `visual-capture.yml`.
 
 `runa` runs in the merge group for the same reason: it was about 47% of the
 runner minutes of pull request `ci` runs in a sample from 27 to 29 December
-2026. It has no push trigger on `main` either, so look at the group's
-`proof-lanes` or dispatch `runa-gpu.yml`.
+2026. On `main` it runs wherever `parity-ledger` does (a full push battery, the
+nightly and a dispatch), which cites its session checks as `S-RUNA-*`
+(`runa/checked` records them) and waits for them.
 
 ### Runa's unit tests in the merge group
 
@@ -1245,11 +1246,13 @@ the marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),
 `marlin-vm-autotz` (V-AUTOTZ, and V-NIGHT-LIGHT-GEOCLUE: the packaged GeoClue
-daemon's fix reaching Night Light's coordinates), `native-colour` (the P-DS-03 native colour
+daemon's fix reaching Night Light's coordinates), `marlin-vm-smartcard`
+(V-LOCK-SMARTCARD-UNLOCK), `native-colour` (the P-DS-03 native colour
 capture gates), `native-explicit-sync` (V-SYNCOBJ on the second
-virtio-bound compositor) and `marlin-vm-runa` (`runa/vm/drive`, the V-RUNA-*
-gates on the package's default shell; the other legs drive the deprecated GTK
-shell). A pull request that runs `parity-ledger` adds no VM leg
+virtio-bound compositor), `marlin-vm-runa` (`runa/vm/drive`, the V-RUNA-*
+gates) and `marlin-vm-smartcard-runa` (`runa/vm/drive --smartcard`,
+V-RUNA-LOCK-SMARTCARD-UNLOCK). The two Runa legs drive the package's default
+shell, the other marlin-vm legs the deprecated GTK shell. A pull request that runs `parity-ledger` adds no VM leg
 (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
 workflow's `hotplug` H-* results are a separate workflow and not a ledger
 input. Reproduce it after running the [nested proofs](nested-proofs.md#nested-proofs):

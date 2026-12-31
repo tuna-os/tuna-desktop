@@ -1868,6 +1868,28 @@ jobs:
           cargo build --locked -p tuna-portal-accounts
           /usr/bin/python3 scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
             --artifacts "$RUNNER_TEMP/accounts-portal"
+      # The GTK shell passes the portals' permission questions on to the GTK
+      # backend (ADR 0034), asked through the real frontend with the shipped
+      # tuna.portal and tuna-portals.conf; the backend is a stand-in. It adds
+      # its assertions to the Accounts portal's.
+      - name: Portal permission questions routed to the Tuna backend
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+          TUNA_REQUIRE_PORTAL: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/accounts-portal"
+          verdict=fail
+          if cargo test --locked -p tuna-shell-host --test access_portal \
+            > "$RUNNER_TEMP/accounts-portal/access.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/accounts-portal/access.log"; then
+            verdict=pass
+          fi
+          cat "$RUNNER_TEMP/accounts-portal/access.log"
+          printf '%s\n' "G-ACCESS-GTK-ROUTED $verdict Under the GTK shell the camera question, asked through the real frontend with the shipped routing, reaches the GTK backend through the Tuna backend; Allow and Deny are saved and Escape saves nothing" >> "$RUNNER_TEMP/accounts-portal/assertions.txt"
+          printf '%s\n' "G-ACCESS-GTK-CALLERS $verdict The GTK shell passes on only the portals' questions and Close, only answers 0 and 1, and turns every other ending into an error" >> "$RUNNER_TEMP/accounts-portal/assertions.txt"
+          [ "$verdict" = pass ]
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -4295,7 +4317,8 @@ jobs:
     runs-on: *runner-26
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'orca-speech') }}
-    timeout-minutes: 60
+    # A cold build of the patched GTK 4 takes about 50 minutes, the rest 16.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -4367,9 +4390,88 @@ jobs:
           test "$ownership" = "orca: $app_script"
           dpkg-query -W -f='${Package} ${Version} ${Architecture} ${Status}\n' orca >> "$receipt"
           printf '%s\n' "$ownership" >> "$receipt"
+      # Orca's mouse review finds no GTK 4 window without the AT-SPI Contains
+      # fix of tunaos-packages 84a03bcc (#3898, G-ORCA-SPEECH-MOUSE-REVIEW).
+      # The key holds the pinned commit: change it here and in the build. The
+      # save is before the proofs, so a failed proof does not cost another
+      # build. A pull request's entry is readable by that pull request only;
+      # a merge group's would be read by nothing.
+      - name: Restore the patched GTK 4
+        id: patched-gtk
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/patched-gtk4
+          key: patched-gtk4-ubuntu-26.04-amd64-84a03bcc129e3909bc32f1aab30036bc4bc09eaa
+      - name: Build the pinned patched GTK 4
+        if: steps.patched-gtk.outputs.cache-hit != 'true'
+        timeout-minutes: 80
+        shell: bash
+        run: |
+          set -euo pipefail
+          factory_commit=84a03bcc129e3909bc32f1aab30036bc4bc09eaa
+          factory=$(mktemp -d "$RUNNER_TEMP/gtk4-factory.XXXXXX")
+          debs="$RUNNER_TEMP/patched-gtk4"
+          artifacts="$GITHUB_WORKSPACE/orca-speech-artifacts"
+          mkdir -p "$artifacts" "$debs"
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c core.askPass= clone --no-checkout \
+            https://github.com/tuna-os/tunaos-packages.git "$factory/source"
+          git -C "$factory/source" checkout --detach "$factory_commit"
+          test "$(git -C "$factory/source" rev-parse HEAD)" = "$factory_commit"
+          source_date_epoch=$(git -C "$factory/source" log -1 --format=%at -- packages/gtk4)
+          [[ "$source_date_epoch" =~ ^[0-9]+$ ]]
+          df -h "$RUNNER_TEMP"
+          (
+            cd "$factory/source"
+            env CELL_ID=tideforge-gtk4-ubuntu-amd64 ENGINE=tideforge TARGET=ubuntu \
+              ARCHITECTURE=amd64 FORMAT=deb RECIPE=packages/gtk4/package.yaml \
+              IMAGE=docker.io/library/ubuntu:26.04 OUT_DIR="$factory/output" \
+              SOURCE_DATE_EPOCH="$source_date_epoch" bash scripts/run-package-factory-cell.sh
+          ) 2>&1 | tee "$artifacts/native-gtk4-factory.log"
+          df -h "$RUNNER_TEMP"
+          cp "$factory/output/artifacts"/*.deb "$debs/"
+          (cd "$debs" && sha256sum -- *.deb > SHA256SUMS)
+          printf 'factory_commit=%s\nSOURCE_DATE_EPOCH=%s\n' \
+            "$factory_commit" "$source_date_epoch" > "$debs/factory.txt"
+          # The container wrote the build tree as root.
+          sudo rm -rf "$factory"
+      - name: Save the patched GTK 4
+        if: steps.patched-gtk.outputs.cache-hit != 'true' && github.event_name != 'merge_group'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}/patched-gtk4
+          key: patched-gtk4-ubuntu-26.04-amd64-84a03bcc129e3909bc32f1aab30036bc4bc09eaa
+      # Every GTK 4 package already installed, as they depend on one version.
+      - name: Install the patched GTK 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=4.22.4+ds-0ubuntu0.2+tuna1
+          debs="$RUNNER_TEMP/patched-gtk4"
+          artifacts="$GITHUB_WORKSPACE/orca-speech-artifacts"
+          mkdir -p "$artifacts"
+          receipt="$artifacts/native-gtk4-package.txt"
+          (cd "$debs" && sha256sum --strict -c SHA256SUMS)
+          cat "$debs/factory.txt" "$debs/SHA256SUMS" > "$receipt"
+          packages=() install=()
+          for deb in "$debs"/*.deb; do
+            package=$(dpkg-deb -f "$deb" Package)
+            status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
+            [ "$package" = libgtk-4-1 ] || [ "$status" = 'install ok installed' ] || continue
+            test "$(dpkg-deb -f "$deb" Version)" = "$version"
+            packages+=("$package")
+            install+=("$deb")
+          done
+          [[ " ${packages[*]} " = *' libgtk-4-1 '* ]]
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 \
+            -o Acquire::https::Timeout=20 install -y --no-install-recommends --allow-downgrades "${install[@]}"
+          for package in "${packages[@]}"; do
+            installed=$(dpkg-query -W -f='${Version}' "$package")
+            echo "$package $installed" | tee -a "$receipt"
+            test "$installed" = "$version"
+          done
       # orca --version initialises AT-SPI's X11 device and segfaults
       # without a display; the proof records it once Xvfb is up.
-      - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && dpkg-query -W orca speech-dispatcher
+      - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && dpkg-query -W orca speech-dispatcher libgtk-4-1
       - run: shellcheck -x scripts/tuna-orca-speech-proof
       - run: scripts/tuna-orca-speech-proof --artifacts orca-speech-artifacts
       # The login screen's Screen Reader (#1164, G-GREETER-ORCA): the
@@ -5514,10 +5616,12 @@ jobs:
           printf '%s\n' sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Install host smartcard NSS tools and libcacard
-        if: matrix.profile == 'smartcard-unlock'
+        if: matrix.profile == 'smartcard-unlock' || matrix.profile == 'smartcard-runa'
         run: scripts/ci-apt-get install -y --no-install-recommends libnss3-tools libcacard0 openssl
       - name: Build the smart-card unlock VM fixture on pinned marlin:tuna-testing
-        if: matrix.profile == 'smartcard-unlock'
+        if: matrix.profile == 'smartcard-unlock' || matrix.profile == 'smartcard-runa'
+        env:
+          MATRIX_PROFILE: ${{ matrix.profile }}
         run: |
           shopt -s nullglob
           packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
@@ -5527,9 +5631,14 @@ jobs:
             --build-arg TUNA_PKG=tuna.pkg.tar.zst \
             --build-arg "TUNA_PKG_SHA256=$(sha256sum tuna.pkg.tar.zst | cut -d' ' -f1)" \
             -t localhost/marlin-tuna-vm:ci .
-          sudo podman build -f packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor \
-            -t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci .
-          sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci
+          if [[ "$MATRIX_PROFILE" == smartcard-unlock ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor \
+              -t localhost/marlin-tuna-vm-smartcard-hw-cursor:ci .
+            sudo podman tag localhost/marlin-tuna-vm-smartcard-hw-cursor:ci localhost/marlin-tuna-vm:ci
+          else
+            sudo podman build -f runa/vm/Containerfile.smartcard -t localhost/runa-smartcard-vm:ci .
+            sudo podman tag localhost/runa-smartcard-vm:ci localhost/marlin-tuna-vm:ci
+          fi
           printf '%s\n' sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
@@ -5782,6 +5891,9 @@ jobs:
       - name: Use Runa on the installed image
         if: matrix.profile == 'runa'
         run: /usr/bin/python3 runa/vm/drive /mnt/vm/disk.raw vm-lane-artifacts
+      - name: Unlock Runa with an emulated smart card and real sssd
+        if: matrix.profile == 'smartcard-runa'
+        run: /usr/bin/python3 runa/vm/drive --smartcard /mnt/vm/disk.raw vm-lane-artifacts
       - name: Observe the actual paired native switcher member
         if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         env:
@@ -6234,7 +6346,7 @@ jobs:
     # app-integration assertions it reads.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, runa-tests, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
+    needs: [select-lanes, check, runa, runa-tests, journey, desktop-proofs, clouddrive-mount, runa-switcher, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -6243,7 +6355,7 @@ jobs:
       ${{ !cancelled()
       && needs.select-lanes.result == 'success'
       && needs.check.result == 'success'
-      && needs.runa-tests.result == 'success'
+      && needs.runa.result == 'success' && needs.runa-tests.result == 'success'
       && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
       && needs.clouddrive-mount.result == 'success'
       && needs.runa-switcher.result == 'success'
@@ -6269,6 +6381,15 @@ jobs:
         with:
           name: runa-test-list
           path: ledger-in
+      # The S-RUNA-* results of Runa's session checks (runa-gpu.yml).
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-session-report
+          path: ledger-in/runa-session
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-speech-report
+          path: ledger-in/runa-speech
       - uses: actions/download-artifact@v8.0.2
         with:
           name: journey-shots
@@ -6401,6 +6522,10 @@ jobs:
           path: ledger-in/marlin-vm-runa
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: marlin-vm-smartcard-runa
+          path: ledger-in/marlin-vm-smartcard-runa
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: native-explicit-sync
           path: ledger-in/native-explicit-sync
       - uses: actions/download-artifact@v8.0.2
@@ -6446,6 +6571,8 @@ jobs:
           fi
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
             --runa-tests ledger-in/runa-test-list.txt \
+            --assertions ledger-in/runa-session/assertions.txt \
+            --assertions ledger-in/runa-speech/assertions.txt \
             --assertions ledger-in/journey/assertions.txt \
             --assertions ledger-in/installed/controls/assertions.txt \
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
@@ -6564,6 +6691,7 @@ jobs:
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
             --assertions ledger-in/marlin-vm-smartcard/assertions.txt \
             --assertions ledger-in/marlin-vm-runa/assertions.txt \
+            --assertions ledger-in/marlin-vm-smartcard-runa/assertions.txt \
             --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \
@@ -6705,7 +6833,7 @@ jobs:
   # Also once per queued pull request, like coverage and visual-capture.
   runa:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && ((github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa')) || contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')) }}
     permissions:
       contents: read
     uses: $/.github/workflows/runa-gpu.yml

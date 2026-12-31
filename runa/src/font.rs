@@ -157,4 +157,27 @@ mod tests {
             format!("Inter, {}", adw::FONTS.0)
         );
     }
+
+    /// Tuna Settings and other apps take the font through rune-adwaita (patches/adwaita-*.patch):
+    /// they have to draw in the families that the shell does.
+    #[test]
+    fn apps_look_for_the_families_that_the_shell_does() {
+        for description in [
+            "",
+            "11",
+            "Inter 11",
+            "Inter 0",
+            "Inter 22px",
+            "Inter 11pt",
+            "DejaVu Sans Bold Italic 22",
+            "Inter Semi-Bold 11",
+            "Inter SemiBold",
+            "Noto Sans, Bold 11",
+            "Archivo Black, 11",
+            "Inter, Cantarell 11",
+        ] {
+            let shell = Font::read(description).families();
+            assert_eq!(adw::font_families(description), shell, "{description:?}");
+        }
+    }
 }

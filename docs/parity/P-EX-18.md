@@ -18,6 +18,7 @@
 - cargo:notify::group_tests::a_gtk_reply_button_takes_a_reply_and_is_left_out_while_locked
 - cargo:notify::group_tests::a_reply_is_offered_for_inline_reply_and_never_while_locked
 - cargo:notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle
+- proof:S-RUNA-NOTICES
 
 **Evidence:**
 
