@@ -680,6 +680,7 @@ class BackgroundDesktop:
 
     def __init__(self, quirk=None):
         self.quirk, self.settings, self.workspace, self.sets = quirk, dict(self.ORIGINAL), 0, []
+        self.reds = 0
 
     def run(self, action, *args, timeout=30):
         if action == "gates-appearance":
@@ -711,6 +712,9 @@ class BackgroundDesktop:
             value = self.settings[key]
             return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
         first, second, shading = rgb("primary-color"), rgb("secondary-color"), self.settings["color-shading-type"]
+        if self.quirk == "crossfade" and first == RED and self.settings["picture-options"] == "none":
+            self.reds += 1
+            first = (217, 2, 6) if self.reds == 1 else first
         if self.quirk == "stuck-primary" and first == YELLOW:
             first = RED
         if self.settings["picture-options"] != "none":
@@ -758,6 +762,11 @@ class BackgroundColorsGate(unittest.TestCase):
         self.assertEqual(desktop.settings, desktop.ORIGINAL)
         self.assertEqual(desktop.workspace, 0)
         self.assertNotIn("accent-color", [key for key, _ in desktop.sets])
+
+    def test_a_first_frame_late_in_the_crossfade_is_not_the_solid_colour(self):
+        """Run 52944432753: the finished red was taken for a changed one."""
+        _, ok, detail = self.run_gate("crossfade")
+        self.assertTrue(ok, detail)
 
     def test_each_fault_fails_and_the_originals_still_come_back(self):
         for quirk, message in (("over-picture", "opaque picture"), ("secondary-in-solid", "secondary-color changed"),

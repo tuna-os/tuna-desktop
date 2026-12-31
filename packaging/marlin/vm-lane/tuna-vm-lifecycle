@@ -4721,7 +4721,17 @@ def greeter_processes(uids):
                 found.append(process)
         return found
     shells = [p for uid in uids for p in find(uid, "gnome-shell")]
-    compositors = [p for uid in uids for p in find(uid, COMPOSITOR_COMM) if "--greeter" in p["argv"][1:]]
+
+    def find_compositors():
+        return [p for uid in uids for p in find(uid, COMPOSITOR_COMM) if "--greeter" in p["argv"][1:]]
+    compositors = find_compositors()
+    # Between fork and exec a child of the compositor still has its name and
+    # arguments. One that stays is a second compositor and is reported.
+    deadline = time.monotonic() + 2
+    while ({p["ppid"] for p in compositors} & {p["pid"] for p in compositors}
+           and time.monotonic() < deadline):
+        time.sleep(0.05)
+        compositors = find_compositors()
     clients = [p for uid in uids for p in find(uid, GREETER)]
     kind = GREETER if compositors else ("gnome-shell" if shells else None)
     ui = clients if kind == GREETER else shells
