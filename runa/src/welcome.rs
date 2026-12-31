@@ -71,7 +71,7 @@ pub struct Greeter {
 
 impl Greeter {
     /// Calls `ready` later if there is, or may still be, something to show.
-    /// GNOME Initial Setup goes first, with `close_overview` to show it.
+    /// A setup assistant goes first, with `close_overview` to show it.
     pub fn start(
         settings: &gio::Settings,
         tour: bool,
