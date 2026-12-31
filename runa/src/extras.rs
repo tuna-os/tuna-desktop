@@ -15,7 +15,7 @@ use tuna_shell_host::apps;
 use crate::caffeine::{self, DbusInhibitor};
 use crate::cloud_drives::CloudDrives;
 use crate::cloud_state::{self, Review, Service};
-use crate::extensions::watch::PathWatch;
+use crate::extensions::watch::{Interest, PathWatch};
 use crate::indicators::{Place, Status};
 use crate::kbd_backlight::{self, KeyboardState};
 use crate::layout_guide::Answer;
@@ -314,7 +314,7 @@ impl Extras {
         });
         let follow = |path| {
             let extras = Rc::downgrade(self);
-            PathWatch::file(path, move || {
+            PathWatch::new(path, Interest::File, move || {
                 if let Some(extras) = extras.upgrade() {
                     extras.check_in(updates::AFTER_CHANGE);
                 }

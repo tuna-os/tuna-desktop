@@ -49,7 +49,7 @@ use crate::displays::{self, Sources};
 use crate::dock::{self, Dock, Overlap, Plan};
 use crate::dock_previews;
 use crate::ext::Extensions;
-use crate::extensions::watch::PathWatch;
+use crate::extensions::watch::{Interest, PathWatch};
 use crate::extras::Extras;
 use crate::guard::Vital;
 use crate::idle_lock;
@@ -4763,7 +4763,7 @@ fn watch_apps(core: &Shared) {
         .into_iter()
         .map(|dir| {
             let (load, later) = (load.clone(), later.clone());
-            PathWatch::directory(dir, move || {
+            PathWatch::new(dir, Interest::Directory, move || {
                 if later.replace(true) {
                     return;
                 }

@@ -15,7 +15,7 @@ use tuna_extension::image::Image;
 use super::host::SHELL;
 
 #[derive(Clone, Copy)]
-pub(super) enum Interest {
+pub enum Interest {
     Manifests,
     Directory,
     File,
@@ -123,18 +123,8 @@ pub struct PathWatch {
 }
 
 impl PathWatch {
-    pub fn file(path: PathBuf, changed: impl Fn() + 'static) -> Self {
-        Self::new(path, Interest::File, changed)
-    }
-
-    /// Anything in the directory.
-    // Runa builds this file too, and watches the apps with it.
-    #[allow(dead_code)]
-    pub fn directory(path: PathBuf, changed: impl Fn() + 'static) -> Self {
-        Self::new(path, Interest::Directory, changed)
-    }
-
-    fn new(path: PathBuf, interest: Interest, changed: impl Fn() + 'static) -> Self {
+    /// [`Interest::Directory`] hears of anything in `path`.
+    pub fn new(path: PathBuf, interest: Interest, changed: impl Fn() + 'static) -> Self {
         let slot: Rc<RefCell<Option<Watch>>> = Rc::default();
         let weak = Rc::downgrade(&slot);
         let changed = Rc::new(changed);
@@ -249,7 +239,8 @@ mod tests {
             .with_thread_default(|| {
                 let events = Rc::new(Cell::new(0));
                 let sink = events.clone();
-                let _follow = PathWatch::file(file.clone(), move || sink.set(sink.get() + 1));
+                let changed = move || sink.set(sink.get() + 1);
+                let _watch = PathWatch::new(file.clone(), Interest::File, changed);
                 fs::create_dir(root.path().join("run")).unwrap();
                 wait_for(&context, &events);
                 fs::create_dir(file.parent().unwrap()).unwrap();

@@ -10,7 +10,7 @@ use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
 
-use crate::extensions::watch::PathWatch;
+use crate::extensions::watch::{Interest, PathWatch};
 use crate::updates::*;
 
 /// The indicator: the top-bar icon, the Quick Settings tile and the
@@ -65,7 +65,7 @@ impl Updates {
             .into_iter()
             .map(|path| {
                 let weak = Rc::downgrade(&me);
-                PathWatch::file(path, move || {
+                PathWatch::new(path, Interest::File, move || {
                     if let Some(me) = weak.upgrade() {
                         me.schedule(AFTER_CHANGE);
                     }
