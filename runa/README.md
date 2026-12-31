@@ -100,6 +100,7 @@ runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer with only the software driver, and one without Vulkan
 runa/nix "$(nix build --no-link --print-out-paths .#nested)/bin/tuna-nested"  # the Nix package's session
 runa/monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says       # unplugs monitors, under sway
+runa/restore target/debug runa/target/debug/runa-tuna     # Tuna Settings comes back after a logout
 runa/previews target/debug runa/target/debug/runa-tuna    # an app's windows beside its icon in the dock
 runa/docks runa/target/debug/runa-tuna runa/target/debug/examples/lock-says          # a dock on every monitor or a chosen one, under sway
 runa/lock-monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says  # locks several
@@ -107,7 +108,7 @@ runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
 runa/card target/release runa/target/release/runa-tuna    # on a virtual card (CI: loads a kernel module)
 ```
 
-`prompts` also needs `cargo build -p tuna-compositor --example shortcut-inhibit-client`, and
+`prompts` and `restore` also need `cargo build -p tuna-compositor --example shortcut-inhibit-client`, and
 `monitors`, `docks` and `lock-monitors` `cargo build --example lock-says` in `runa`.
 
 `parity` runs both shells side by side, takes the same screenshots of each and compares them. It
