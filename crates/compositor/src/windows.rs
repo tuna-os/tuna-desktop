@@ -6279,9 +6279,10 @@ impl WindowManager {
 
     /// Put a window back as its session remembers it (Mutter's
     /// `meta_wayland_xdg_session_state_restore_window`): its workspace
-    /// first, then its floating rectangle (moved onto an output when
-    /// none shows it any more), then its state. Minimized is not
-    /// restored: Mutter 51's parser never reads it back.
+    /// first, then its floating rectangle (on its saved output while that
+    /// is connected, else moved wholly onto one:
+    /// [`crate::xdg_session::constrain_restored`]), then its state.
+    /// Minimized is not restored: Mutter 51's parser never reads it back.
     fn apply_session_restore(&mut self, state: &mut State, id: u64, saved: &ToplevelState) {
         if self.is_launcher(id) {
             return;

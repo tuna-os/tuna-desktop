@@ -6,8 +6,9 @@ Usage: scripts/tuna-session-restore-outputs-proof --out DIR
 The vkms instance and uinput seat of scripts/tuna-hotplug-stress drive
 `tuna-compositor --backend drm` with the xdg-session-management client of
 scripts/tuna-session-restore-proof. Connectors A (left, primary) and B each
-hold one of the client's two windows: `home` is dragged towards A's right
-edge and `away` is sent to B with Super+Shift+Right. SIGTERM ends the
+hold one of the client's two windows: `away` is dragged to B and `home`
+towards A's right edge (the stub shell grabs no keys, so no chord moves a
+window to another monitor). SIGTERM ends the
 compositor, which writes the store. Each case then starts a new compositor
 from that same store, with its own monitors.xml, and reconnects the client
 with its session id. In every case both windows must also take a pointer
@@ -181,6 +182,17 @@ def run(out):
             raise RuntimeError(f"compositor exited with {code} on SIGTERM")
         client.wait(timeout=10)
 
+    def drag(number, left, top):
+        """Press on the window and carry its top left corner to (left, top):
+        the client starts a move, as a header-bar drag does."""
+        x, y = window(number)["rect"][:2]
+        point(x + 20, y + 20)
+        send("press")
+        time.sleep(0.2)
+        point(left + 20, top + 20)
+        time.sleep(0.2)
+        send("release")
+
     def click(number):
         """Click a part of the window that the other one does not cover."""
         rect = window(number)["rect"]
@@ -246,17 +258,12 @@ def run(out):
 
         away = wait_for("a focused window", lambda: window(state().get("focused")))["id"]
         home = next(w["id"] for w in windows() if w["id"] != away)
-        send("chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_RIGHT")
+        # `away` is on top: drag it first, which uncovers `home`.
+        drag(away, mode_width + 100, 60)
         wait_for(f"window {away} on {b}", lambda: contains(outputs()[b]["rect"], centre(window(away)["rect"])))
         # Drag `home` until its centre is on A now and on B once A is scaled.
-        x, y, w, _h = window(home)["rect"]
-        wanted = (scaled_width + mode_width) // 2 - w // 2
-        point(x + 20, y + 20)
-        send("press")
-        time.sleep(0.2)
-        point(wanted + 20, y + 140)
-        time.sleep(0.2)
-        send("release")
+        _x, y, w, _h = window(home)["rect"]
+        drag(home, (scaled_width + mode_width) // 2 - w // 2, y + 120)
         wait_for(f"window {home} dragged to the right of {a}",
                  lambda: scaled_width <= centre(window(home)["rect"])[0] < mode_width)
         time.sleep(1)

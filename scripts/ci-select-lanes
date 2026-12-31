@@ -445,6 +445,9 @@ CODE_OWNED = [
     # (marlin-vm's integration leg, #588). protocol-probe is also
     # D-TOPLEVEL-DRAG-MONITOR's on vkms (hotplug).
     ("crates/compositor/examples/protocol-probe.rs", ["marlin-vm", "hotplug"]),
+    # G-SESSION-RESTORE-OUTPUTS-*'s client on vkms; the nested
+    # tuna-session-restore-proof (gtk-shell) uses it too.
+    ("crates/compositor/examples/tuna-session-restore-client.rs", ["hotplug"]),
     ("crates/compositor/examples/shortcut-inhibit-client.rs", ["marlin-vm"]),
 ]
 
