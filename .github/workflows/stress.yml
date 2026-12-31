@@ -114,7 +114,7 @@ jobs:
       # First, on outputs no storm has touched (#4017; ci.yml's hotplug job
       # is where the parity ledger reads it).
       - name: Restore a session's windows on two outputs
-        run: scripts/tuna-session-restore-outputs-proof --out hotplug-artifacts/session-restore
+        run: scripts/tuna-session-restore-outputs-proof --out hotplug-restore-artifacts
       - name: Plug and unplug outputs under a hardware session; gate outputs, windows, clients, input and growth
         if: ${{ !cancelled() }}
         env:

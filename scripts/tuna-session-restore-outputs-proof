@@ -82,7 +82,7 @@ def run(out):
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(out / "data"),
                XDG_STATE_HOME=str(out / "state-home"), GSETTINGS_BACKEND="keyfile", LIBSEAT_BACKEND="seatd",
-               TUNA_XWAYLAND="0", TUNA_COMPOSITOR_STATE=str(state_path))
+               TUNA_XWAYLAND="0", TUNA_COMPOSITOR_STATE=str(state_path), TUNA_POINTER_TRACE="1")
     vkms = stress.Vkms()
     system_seatd = subprocess.run(["systemctl", "is-active", "--quiet", "seatd"]).returncode == 0
     processes, logs, receipt, passed = [], [], {}, []
@@ -114,10 +114,14 @@ def run(out):
                 return value
             if time.monotonic() > deadline:
                 now = state()
-                seen = {key: now.get(key) for key in ("pointer_position", "focused", "session_mode")}
+                seen = {key: now.get(key) for key in ("pointer_position", "focused", "session_mode", "overview_open")}
                 seen["windows"] = [(w["id"], w["title"], w["rect"]) for w in windows()]
                 seen["outputs"] = {name: o["rect"] for name, o in outputs().items()}
                 seen["client"] = {p.stem: read(p).get("events", [])[-20:] for p in out.glob("client-*.json")}
+                # Where each press landed is in the compositor's pointer trace.
+                for log in sorted(out.glob("compositor-*.log")):
+                    trace = [line for line in log.read_text().splitlines() if "pointer trace" in line]
+                    print(f"== {log.name}", *log.read_text().splitlines()[:40], *trace[-20:], sep="\n", file=sys.stderr)
                 raise RuntimeError(f"timed out after {timeout}s: {what}; {json.dumps(seen)}")
             time.sleep(0.1)
 
