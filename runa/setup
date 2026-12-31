@@ -6,7 +6,7 @@
 # Then it gets the patches in patches/: a copy that does not go to the Wayland data device says why,
 # every surface can be told how to rasterise text,
 # and a surface can change its layer-shell namespace. rune-adwaita gets patches/adwaita-*.patch:
-# its apps draw in the user's font.
+# its apps draw in the user's font, and the wallpaper grid fits its columns beside the sidebar.
 #
 # Usage: runa/setup [RUNE RUNE_ADWAITA]
 #

@@ -56,6 +56,7 @@
 - proof:G-WALLPAPER-URI
 - cargo:escaped_wallpaper_selects_real_pixels_without_double_decoding
 - proof:S-RUNA-LOOKS
+- proof:S-RUNA-SETTINGS
 
 **Evidence:**
 
@@ -69,4 +70,5 @@ font-name/monospace/document were set by gsettings because GNOME Settings 51 has
 Owner decision 2026-11-20 ([#594](https://github.com/tuna-os/tuna-desktop/issues/594#issuecomment-7044260751)): passes for v1 on the fixture-backed brightness proofs (G-KEY-BRIGHTNESS, G-MONITOR-BRIGHTNESS-KEYS) plus this 2026-10-30 Corral qualification;
 Tuna Settings draws in `font-name`'s family as the shell does (#3920, through `runa/patches/adwaita-font-name.patch`): `runa/settings`, run by `runa-gpu.yml`, sees the words of its open window change with the key and change back on reset, a font that isn't installed look like none, and a window started with the key already set use it
 Runa's own words follow `font-hinting`, `font-antialiasing` and `font-rgba-order` (through `runa/patches/rune-text-rendering.patch`): `runa/settings` sees subpixel smoothing colour the edges of the words in quick settings and no hinting draw them differently, both while the menu is open. Its apps don't follow these keys yet
+The Background grid of Tuna Settings makes its columns from the width beside the sidebar (#3940, through `runa/patches/adwaita-pane-width.patch`): `runa/settings` sees three columns in the window as it opens and two in one tiled to half the screen.
 In a headless Runa session: the font, the icon theme, the accent colour and the background's colours change while Runa runs (S-RUNA-LOOKS, `runa/looks`).

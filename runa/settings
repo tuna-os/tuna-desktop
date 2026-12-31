@@ -27,6 +27,35 @@ api = 1
 search-prefix = "nt "
 capabilities = ["add-search-provider"]
 END
+# Wallpapers to fill a row of the Background grid.
+mkdir -p "$bins/share/gnome-background-properties"
+{
+    echo '<wallpapers>'
+    for i in 1 2 3 4; do
+        : >"$bins/proof-$i.jpg"
+        echo "<wallpaper><name>Proof $i</name><filename>$bins/proof-$i.jpg</filename></wallpaper>"
+    done
+    echo '</wallpapers>'
+} >"$bins/share/gnome-background-properties/proof.xml"
+cat >"$bins/columns.py" <<'END'
+# Succeeds if the proof wallpapers stand in as many columns as the argument says.
+import sys
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+
+across = set()
+todo = [Atspi.get_desktop(0)]
+while todo:
+    node = todo.pop()
+    if node is None:
+        continue
+    if node.get_role_name() == "radio button" and (node.get_name() or "").startswith("Proof "):
+        across.add(node.get_extents(Atspi.CoordType.WINDOW).x)
+    todo += [node.get_child_at_index(i) for i in range(node.get_child_count())]
+print(f"{len(across)} columns at {sorted(across)}")
+sys.exit(len(across) != int(sys.argv[1]))
+END
 cat >"$bins/tuna-shell-gtk" <<END
 #!/bin/sh
 # As on a real desktop; the test session's own kind can't tell one program of another's changes.
@@ -148,6 +177,13 @@ agent click menu:System >/dev/null
 agent click button:Settings >/dev/null
 check "the button brings Settings back to the front" shows 'focused: org.tunaos.Settings'
 check "and still there is only one" one
+
+# The Background grid makes its columns from the room beside the sidebar (#3940): the window as
+# it opens, 980 wide, has room for three, and tiled to half the screen, 640, for two.
+ask appearance
+check "a wide window has three columns of wallpapers" agent run "$python" "$bins/columns.py" 3
+agent key super+Left >/dev/null
+check "a narrower one with its sidebar has two" agent run "$python" "$bins/columns.py" 2
 
 grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"
