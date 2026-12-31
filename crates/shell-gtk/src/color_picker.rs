@@ -433,7 +433,8 @@ mod tests {
 
     /// Two pixels wide, as the compositor writes them: gamma 2.2 and its
     /// primaries noted in the file must not change the values.
-    const TAGGED_PNG: &[u8] = include_bytes!("../tests/fixtures/color-picker-tagged.png");
+    const TAGGED_PNG: &[u8] =
+        include_bytes!("../../shell-common/tests/fixtures/color-picker-tagged.png");
 
     #[test]
     fn the_color_is_the_pictures_untouched_pixel() {

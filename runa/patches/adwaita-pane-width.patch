@@ -1,22 +1,8 @@
-diff --git a/crates/rune-adwaita/src/app.rs b/crates/rune-adwaita/src/app.rs
---- a/crates/rune-adwaita/src/app.rs
-+++ b/crates/rune-adwaita/src/app.rs
-@@ -348,6 +348,11 @@
-         self.width
-     }
- 
-+    /// How wide the pane a page is in is: the window without its sidebar.
-+    pub fn pane_width(&self) -> f32 {
-+        self.pane
-+    }
-+
-     /// Turns an app handler into one Rune can call.
-     pub fn press(
-         &self,
 diff --git a/apps/tuna-settings/src/wallpaper.rs b/apps/tuna-settings/src/wallpaper.rs
+index b903e53..34b413f 100644
 --- a/apps/tuna-settings/src/wallpaper.rs
 +++ b/apps/tuna-settings/src/wallpaper.rs
-@@ -395,7 +395,7 @@
+@@ -395,7 +395,7 @@ impl Row<Tuna> for Gallery {
          const GAP: f32 = 12.0;
          const CELL: f32 = SIZE.0 + 6.0;
          let s = b.style;
@@ -25,7 +11,7 @@ diff --git a/apps/tuna-settings/src/wallpaper.rs b/apps/tuna-settings/src/wallpa
          let fits = ((room - GAP) / (CELL + GAP)).floor().clamp(1.0, 8.0) as usize;
          let (mut own, mut installed) = (Vec::new(), Vec::new());
          for (i, item) in self.items.into_iter().enumerate() {
-@@ -500,4 +500,35 @@
+@@ -500,4 +500,35 @@ mod tests {
          assert_eq!(own(&kept).len(), 2);
          std::fs::remove_dir_all(dir).expect("cleaned up");
      }
@@ -61,3 +47,19 @@ diff --git a/apps/tuna-settings/src/wallpaper.rs b/apps/tuna-settings/src/wallpa
 +        }
 +    }
  }
+diff --git a/crates/rune-adwaita/src/app.rs b/crates/rune-adwaita/src/app.rs
+index d6d95bc..0c15bd6 100644
+--- a/crates/rune-adwaita/src/app.rs
++++ b/crates/rune-adwaita/src/app.rs
+@@ -329,6 +329,11 @@ impl<A: App> Build<'_, A> {
+         self.width
+     }
+ 
++    /// How wide the pane a page is in is: the window without its sidebar.
++    pub fn pane_width(&self) -> f32 {
++        self.pane
++    }
++
+     /// Turns a handler of pinches, and of Ctrl with the wheel, into one Rune can call with
+     /// [`rune::El::on_magnify`].
+     pub fn magnify(

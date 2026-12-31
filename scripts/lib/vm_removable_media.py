@@ -1,7 +1,7 @@
 """V-REMOVABLE-MEDIA on the marlin-vm app-integration boot (#361, P-ST-09).
 
 The shell carries GNOME Shell 51's automount and autorun components
-(crates/shell-gtk/src/removable_media.rs). QEMU hotplugs a real USB storage
+(crates/shell-common/src/removable_media.rs). QEMU hotplugs a real USB storage
 device, a FAT stick with one text file, four times:
 
 - ask: `automount` on, `autorun-never` off. The shell mounts the stick and

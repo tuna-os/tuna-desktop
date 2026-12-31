@@ -87,7 +87,7 @@ v1 must never grant:
   the input path of the overview; they stay in-process and synchronous.
 
 Out-of-process search providers already exist for apps
-(`org.gnome.Shell.SearchProvider2`, `crates/shell-gtk/src/providers.rs`).
+(`org.gnome.Shell.SearchProvider2`, `crates/shell-common/src/providers.rs`).
 A Tuna extension can answer searches that start with its own prefix, with
 `add-search-provider` ([extensions](extensions.md#answering-searches)). No
 port uses it yet.
@@ -173,7 +173,7 @@ shows it:
 
 The StatusNotifier watcher runs either way, so items registered while
 the tray is hidden appear as soon as it is turned on
-(`crates/shell-gtk/src/tray_switch.rs`, proof G-TRAY-OFF).
+(`crates/shell-common/src/tray_switch.rs`, proof G-TRAY-OFF).
 
 ### Fuzzy Application Search (built-in)
 

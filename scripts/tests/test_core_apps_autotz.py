@@ -1174,6 +1174,25 @@ class NativeConsumerAcquisition(unittest.TestCase):
         self.assertFalse(self.consume(published, "other")["qualified"])
         self.assertFalse(self.consume({"member_sha256": members}, "image")["qualified"])
 
+class StandaloneObserverImports(unittest.TestCase):
+    """The monitor and geocode stub run autotz.py as their own processes."""
+
+    def test_installed_copy_finds_native_session_without_the_dispatcher(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for source, installed in ((GUEST_SOURCE, "tuna-core-apps/autotz.py"),
+                                      (GUEST_SOURCE.parents[1] / "tuna-native-session/native_session.py",
+                                       "tuna-native-session/native_session.py")):
+                (root / installed).parent.mkdir(exist_ok=True)
+                (root / installed).write_bytes(source.read_bytes())
+            script = root / "tuna-core-apps/autotz.py"
+            probe = ("import runpy, sys; module = runpy.run_path(sys.argv[1]); "
+                     "print(module['_digest'](__import__('pathlib').Path(sys.argv[1])))")
+            result = subprocess.run([sys.executable, "-I", "-c", probe, str(script)],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), hashlib.sha256(script.read_bytes()).hexdigest())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -105,7 +105,7 @@ and also while no shell runs (`runa/locks`).
 ## The time a parent allows
 
 With malcontent's limits for a child's account the session locks when the time is up
-(`crates/shell-gtk/src/malcontent.rs` and `wellbeing.rs`, the GTK shell's files). The compositor is
+(`crates/shell-common/src/malcontent.rs` and `wellbeing.rs`, the GTK shell's files). The compositor is
 told, and unlocks for nobody until it hears that the limit has ended. Losing malcontent, or the shell,
 doesn't end it. A shell that has just started tells the compositor nothing before it knows better.
 

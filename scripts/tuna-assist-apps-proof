@@ -232,6 +232,14 @@ def picture(work, artifacts):
     remote = home / "pipewire-0"
     start("pipewire")
     viewer.until(remote.exists, "PipeWire's socket")
+    # Without its Bluetooth monitor WirePlumber asks for no logind, which a
+    # runner may not have: it exits there, and nothing links the picture to
+    # the app that reads it.
+    quiet = home / "config" / "wireplumber" / "bluetooth.lua.d"
+    quiet.mkdir(parents=True)
+    (quiet / "51-tuna-private-proof.lua").write_text(
+        "bluez_monitor.enabled = false\nbluez_midi_monitor.enabled = false\n")
+    environment["XDG_CONFIG_HOME"] = str(home / "config")
     start("wireplumber")
     start("gst-launch-1.0", "videotestsrc", "is-live=true", "pattern=ball", "!",
           f"video/x-raw,format=BGRx,width={SIZE[0]},height={SIZE[1]},framerate=15/1", "!",

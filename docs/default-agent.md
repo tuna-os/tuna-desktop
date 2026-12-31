@@ -96,7 +96,7 @@ A CLI's terminal is the first of:
 3. `ptyxis`, `kgx`, `gnome-terminal`, `ghostty`, `foot`.
 
 The agent starts in your home directory. The shell does the lookups off its
-main loop (`crates/shell-gtk/src/default_agent.rs`).
+main loop (`crates/shell-common/src/default_agent.rs`).
 
 ## Crash to agent
 

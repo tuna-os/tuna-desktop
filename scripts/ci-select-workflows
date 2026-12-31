@@ -63,7 +63,7 @@ WORKFLOWS = {
         "crates/shell-control-schema/**",
         "crates/extension/**",
         "crates/ipp/**",
-        "crates/shell-gtk/src/extensions/registry.rs",
+        "crates/shell-common/src/extensions/registry.rs",
         ".github/workflows/fuzz.yml",
     ],
     "bench": [

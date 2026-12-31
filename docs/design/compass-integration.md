@@ -176,7 +176,7 @@ toplevel whose verified app id is in the new key
 ## Search
 
 Today Tuna's overview search runs app results plus GNOME's remote search
-providers (`crates/shell-gtk/src/providers.rs`). It follows GNOME 51's
+providers (`crates/shell-common/src/providers.rs`). It follows GNOME 51's
 discovery, `org.gnome.desktop.search-providers` settings, a 5 s deadline,
 and cancellation. #1646 tracks the search-overlay redesign (off by
 default).
