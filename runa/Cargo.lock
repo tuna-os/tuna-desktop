@@ -2140,9 +2140,9 @@ name = "rune-adwaita"
 version = "0.1.0"
 dependencies = [
  "gio 0.21.5",
- "roxmltree",
  "rune",
  "rune-blueprint",
+ "rune-desktop",
  "rune-headless",
  "rune-kit-core",
 ]
@@ -2203,6 +2203,14 @@ dependencies = [
 [[package]]
 name = "rune-deflate"
 version = "0.1.0"
+
+[[package]]
+name = "rune-desktop"
+version = "0.1.0"
+dependencies = [
+ "roxmltree",
+ "rune",
+]
 
 [[package]]
 name = "rune-devtools"
