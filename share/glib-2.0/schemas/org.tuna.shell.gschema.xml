@@ -253,10 +253,11 @@
       </description>
     </key>
     <key name="focus-ring-active-color" type="s">
-      <default>'#7fc8ff'</default>
+      <default>''</default>
       <summary>Focus ring colour while the column has the keyboard</summary>
       <description>
-        As "#rrggbb". Any other value acts as the default.
+        As "#rrggbb". Empty, the default, or any other value follows GNOME's
+        accent color (org.gnome.desktop.interface accent-color).
       </description>
     </key>
     <key name="focus-ring-inactive-color" type="s">

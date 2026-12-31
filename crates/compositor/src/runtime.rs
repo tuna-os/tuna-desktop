@@ -4528,7 +4528,7 @@ impl Runtime {
                 "width": self.manager.focus_ring().width,
                 "color": self
                     .manager
-                    .focus_ring_color(&self.state)
+                    .focus_ring_color(&self.state, self.wallpaper.accent())
                     .map(rgb_json),
             },
             // The gradient drawn instead of that colour, if one is set.
@@ -14286,7 +14286,7 @@ fn focus_ring_elements(
             crate::windows::FocusIndicator::Ring => {
                 let look = if mark.focused {
                     manager
-                        .focus_ring_color(state)
+                        .focus_ring_color(state, accent)
                         .map(|color| (color, manager.focus_ring_gradient(state)))
                 } else {
                     Some(manager.unfocused_ring_look(mark.window))
@@ -14902,7 +14902,7 @@ mod focus_ring_tests {
             assert_eq!(ring, FocusRing::default());
             let drawn = draw(ring, true, false);
             assert_eq!(drawn.len(), 4);
-            let [r, g, b] = ring.active;
+            let [r, g, b] = ring.color(true, false);
             assert!(drawn
                 .iter()
                 .all(|solid| solid.color() == Color32F::new(r, g, b, 1.0)));
@@ -15076,10 +15076,7 @@ mod focus_ring_tests {
     #[test]
     fn focus_ring_keys_fall_back_to_niris_defaults() {
         let default = FocusRing::default();
-        assert_eq!(
-            FocusRing::from_keys(4, "#7fc8ff", "#505050", "#9b0000"),
-            default
-        );
+        assert_eq!(FocusRing::from_keys(4, "", "#505050", "#9b0000"), default);
         assert_eq!(FocusRing::from_keys(4, "blue", "", "#12"), default);
         assert_eq!(FocusRing::from_keys(-3, "", "", "").width, 0);
     }

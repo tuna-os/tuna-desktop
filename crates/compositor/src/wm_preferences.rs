@@ -2491,7 +2491,7 @@ mod tests {
                 .map(crate::windows::FocusRing::from),
             Some(crate::windows::FocusRing {
                 width: 8,
-                active: [1.0, 0.0, 0.0],
+                active: Some([1.0, 0.0, 0.0]),
                 inactive: [0.0, 1.0, 0.0],
                 urgent: [0.0, 0.0, 1.0],
                 active_gradient: gradient([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 180),
@@ -2504,7 +2504,7 @@ mod tests {
             last.border.as_ref().map(RawFocusRing::border),
             Some(crate::windows::FocusRing {
                 width: 6,
-                active: [0.0, 1.0, 1.0],
+                active: Some([0.0, 1.0, 1.0]),
                 inactive: [1.0, 0.0, 1.0],
                 urgent: [1.0, 1.0, 0.0],
                 active_gradient: gradient([0.0, 1.0, 1.0], [0.0; 3], 180),
@@ -2582,9 +2582,10 @@ mod tests {
         let (_, after) = rest
             .split_once("<key name=\"center-focused-column\"")
             .unwrap();
+        let active = "<key name=\"focus-ring-active-color\" type=\"s\">\n      <default>";
         let older = format!("{before}<key name=\"center-focused-column\"{after}").replace(
-            "<default>'#7fc8ff'</default>",
-            "<default>'#ff0000'</default>",
+            &format!("{active}''</default>"),
+            &format!("{active}'#ff0000'</default>"),
         );
         assert!(!older.contains("-gradient\""));
         std::fs::write(dir.path().join("ship.gschema.xml"), older).unwrap();
@@ -2600,7 +2601,7 @@ mod tests {
         assert_eq!(
             crate::windows::FocusRing::from(&ring),
             crate::windows::FocusRing {
-                active: [1.0, 0.0, 0.0],
+                active: Some([1.0, 0.0, 0.0]),
                 ..crate::windows::FocusRing::default()
             }
         );
