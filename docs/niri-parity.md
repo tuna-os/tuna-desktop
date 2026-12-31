@@ -28,7 +28,8 @@ the window's 15px corners).
 
 The ring takes niri's `focus-ring` options from the same schema, live:
 `focus-ring-width` (4 logical pixels; 0 draws none) and, as `#rrggbb`,
-`focus-ring-active-color` (`#7fc8ff`), `focus-ring-inactive-color`
+`focus-ring-active-color` (empty, the default: GNOME's accent colour, where
+niri has a fixed `#7fc8ff`), `focus-ring-inactive-color`
 (`#505050`, while a shell menu holds the keyboard) and
 `focus-ring-urgent-color` (`#9b0000`, while the focused window asks for
 attention). As in niri, the ring marks only the focused column, so other

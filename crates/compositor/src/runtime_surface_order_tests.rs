@@ -1391,6 +1391,46 @@ fn strip_border_is_drawn_inside_the_focus_indicator() {
     }
 }
 
+/// #3994: the ring takes the accent, live, unless its key names a colour
+/// or a gradient.
+#[test]
+fn focus_ring_follows_the_accent_unless_overridden() {
+    use crate::windows::{FocusIndicator, FocusRing};
+    let mut s = Session::new();
+    s.comp.state.set_output_size(1280, 800);
+    s.manager.set_motion_allowed(false);
+    let _window = s.window();
+    s.manager.set_scroll(&mut s.comp.state, true);
+    s.manager.set_focus_indicator(FocusIndicator::Ring);
+    s.manager.step_strip_view(0.0);
+    let view = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    let drawn = |s: &Session, accent| {
+        let elements =
+            focus_ring_elements(&s.manager, &s.comp.state, view, accent, &HashSet::new());
+        assert!(!elements.is_empty());
+        elements[0].color()
+    };
+    let (blue, orange) = ([0.0, 0.0, 1.0], [1.0, 0.5, 0.0]);
+    // As the schema ships it: no colour of its own.
+    s.manager
+        .set_focus_ring(FocusRing::from_keys(4, "", "#505050", "#9b0000"));
+    assert_eq!(drawn(&s, blue), Color32F::new(0.0, 0.0, 1.0, 1.0));
+    assert_eq!(drawn(&s, orange), Color32F::new(1.0, 0.5, 0.0, 1.0));
+    let red = FocusRing::from_keys(4, "#ff0000", "#505050", "#9b0000");
+    s.manager.set_focus_ring(red);
+    assert_eq!(drawn(&s, blue), Color32F::new(1.0, 0.0, 0.0, 1.0));
+    s.manager
+        .set_focus_ring(FocusRing::from_keys(4, "", "", "").with_gradients(
+            "#00ff00 #00ff00",
+            "",
+            "",
+        ));
+    assert_eq!(drawn(&s, blue), Color32F::new(0.0, 1.0, 0.0, 1.0));
+}
+
 /// #2025: the open and close keys drive the drawn effects, in scroll mode
 /// only and from the next effect on; `off` runs none and copies nothing.
 #[cfg(feature = "drm")]

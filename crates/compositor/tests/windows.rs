@@ -91,6 +91,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 const PUMP_ROUNDS: usize = 200;
+/// An accent no `focus-ring-*` colour default has.
+const ACCENT: [f32; 3] = [0.2, 0.4, 0.8];
 /// Button code for BTN_LEFT, sent in the pointer-button test.
 const BTN_LEFT: u32 = 0x110;
 
@@ -7479,13 +7481,13 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
     };
     assert_eq!(angle(&f), None);
     assert_eq!(
-        f.manager.focus_ring_color(&f.comp.state),
-        Some(FocusRing::default().active)
+        f.manager.focus_ring_color(&f.comp.state, ACCENT),
+        Some(ACCENT)
     );
     f.manager.set_focus_ring(ring);
     assert_eq!(f.manager.focus_ring().width, 8);
     assert_eq!(
-        f.manager.focus_ring_color(&f.comp.state),
+        f.manager.focus_ring_color(&f.comp.state, ACCENT),
         Some([1.0, 0.0, 0.0])
     );
     assert_eq!(angle(&f), Some(180));
@@ -7498,7 +7500,7 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(f.manager.model().focused(), Some(f.id_a));
     assert_eq!(
-        f.manager.focus_ring_color(&f.comp.state),
+        f.manager.focus_ring_color(&f.comp.state, ACCENT),
         Some([0.0, 1.0, 0.0])
     );
     assert_eq!(angle(&f), Some(90));
@@ -7513,7 +7515,7 @@ fn focus_ring_color_follows_the_settings_and_the_keyboard() {
     );
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(
-        f.manager.focus_ring_color(&f.comp.state),
+        f.manager.focus_ring_color(&f.comp.state, ACCENT),
         Some([1.0, 0.0, 0.0])
     );
 }
@@ -31350,14 +31352,14 @@ fn a_press_on_another_output_keeps_the_focus_mark_on_the_focused_window() {
     let c = f.id_c;
     assert!(f.manager.focus(&mut f.comp.state, Some(c)));
     f.manager.reconcile(&mut f.comp.state);
-    let ring = f.manager.focus_ring_color(&f.comp.state);
+    let ring = f.manager.focus_ring_color(&f.comp.state, ACCENT);
     let border = f.manager.strip_border_look(&f.comp.state, c);
     assert!(ring.is_some());
 
     let marked = |f: &ThreeFixture| {
         assert_eq!(f.manager.model().focused(), Some(c));
         assert_eq!(f.manager.strip_selected(), Some(c));
-        assert_eq!(f.manager.focus_ring_color(&f.comp.state), ring);
+        assert_eq!(f.manager.focus_ring_color(&f.comp.state, ACCENT), ring);
         assert_eq!(f.manager.strip_border_look(&f.comp.state, c), border);
     };
     click_at(&mut f, SECONDARY_EMPTY, 100);
