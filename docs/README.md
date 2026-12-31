@@ -389,11 +389,11 @@ format. Architecture decisions are recorded there, not in other documents.
   second consent, then keys and pointer through the RemoteDesktop portal.
   Accepted on the maintainer's behalf, not an independent audit; steps 1 to 4
   (the messages, the control consent, the input path and both apps' control
-  UI) are built, and the input path's gate has passed in CI. The apps have not
-  run against the real `tuna-assisted`.
+  UI) are built, and the input path's gate has passed in CI. Control has not
+  been tested with the apps against the real `tuna-assisted`.
 - [0037](adr/0037-remote-assistance-internet-use.md) — remote help over the
   internet: plain iroh, a pasted invitation and a relay the person sets.
-  Proposed; nothing is built.
+  Proposed; no internet use is built.
 - [0035](adr/0035-agent-screens.md) — agent screens, an opt-in headless
   desktop for coding agents with sandboxed apps and a viewer in the Agents
   app. Accepted for the design; only the [sandbox](agent-screens.md) is built,

@@ -328,14 +328,17 @@ requires.
    built (`G-ASSIST-CONTROL-HOST-APP`, against a stand-in service). Step 4b-i, the service's
    `OpenInput` handoff for the helper's input, is built (`G-ASSIST-CONTROL-HELPER-INPUT`, on a private
    bus with stand-ins). Step 4b-ii, the helper's **Request control** button and viewer input
-   (`G-ASSIST-CONTROL-VIEWER`), is built, against a stand-in service: the app has not run against the
-   real `tuna-assisted`, the host's keyboard layout interprets the codes, and shortcuts the helper's
-   own desktop grabs are not sent.
+   (`G-ASSIST-CONTROL-VIEWER`), is built, against a stand-in service: control has not been tested with
+   the apps against the real `tuna-assisted`, the host's keyboard layout interprets the codes, and
+   shortcuts the helper's own desktop grabs are not sent. Viewing has been: `G-ASSIST-APPS-JOINED`
+   runs both apps against the real service, from invitation to a shown picture and End from either
+   side, with a stand-in portal and identity service.
 4. **Internet use.** The relay setting, which has no default, and a two-VM
    run across NAT with measured connect time, and evidence in a
    dated directory.
    [ADR 0037](../adr/0037-remote-assistance-internet-use.md) proposes the design and its delivery
-   steps. It is not accepted, and nothing of it is built.
+   steps. It is not accepted, and no internet use is built; its step 1, a test of the LAN path, has
+   its view-only part (`G-ASSIST-APPS-JOINED`).
 5. **Files and diagnostics, if asked for.** p2panda-blobs is the
    candidate here. This is the only slice that needs it.
 

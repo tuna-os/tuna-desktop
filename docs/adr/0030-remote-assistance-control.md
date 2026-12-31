@@ -661,7 +661,8 @@ Tests: state, encoding, private-bus and X11 widget tests (`G-ASSIST-CONTROL-VIEW
 
 Limits:
 
-- Every test uses a stand-in service. The app has not run against the real `tuna-assisted`.
+- Every test of this step uses a stand-in service. Control has not been tested with the app against
+  the real `tuna-assisted`; `G-ASSIST-APPS-JOINED` runs only viewing that way.
 - The codes are those of the helper's keys, which the host's keyboard layout interprets.
 - Shortcuts that the helper's own desktop grabs never reach the app, so they are not sent.
 
