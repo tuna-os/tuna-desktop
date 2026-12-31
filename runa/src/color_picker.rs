@@ -24,7 +24,8 @@ impl ColorPicker {
     }
 }
 
-const ICON: &[u8] = include_bytes!("../../crates/shell-common/icons/scalable/actions/color-pick.svg");
+const ICON: &[u8] =
+    include_bytes!("../../crates/shell-common/icons/scalable/actions/color-pick.svg");
 /// The coloured disc of the icon: its middle and its radius, in parts of the icon's width.
 const DISC: (f32, f32, f32) = (0.5007, 0.4396, 0.3408);
 
@@ -155,7 +156,8 @@ mod tests {
     fn the_color_is_the_pictures_untouched_pixel() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tagged.png");
-        let png = include_bytes!("../../crates/shell-common/tests/fixtures/color-picker-tagged.png");
+        let png =
+            include_bytes!("../../crates/shell-common/tests/fixtures/color-picker-tagged.png");
         std::fs::write(&path, png).unwrap();
         let picture = Picture::take(&path).unwrap();
         let at = |x| color_at(&picture, (x, 0.5), (2.0, 1.0)).unwrap();
