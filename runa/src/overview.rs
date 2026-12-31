@@ -711,10 +711,10 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
             all.push(shell::dash_separator(look));
         }
         let picture = shell::app_icon(place.icon.as_ref().or(s.no_icon.as_ref()), look.icon);
-        let uri = place.uri.clone();
+        let open = place.open.clone();
         let key = format!("place-{i}");
         let item = shell::dash_item(look, &key, &place.name, picture, (Mark::Dot, 0), false)
-            .on_press(move |d: &mut Dash| d.cmds.send(Cmd::Dock(dock::Do::Open(uri.clone()))));
+            .on_press(move |d: &mut Dash| d.cmds.send(Cmd::Dock(open.clone())));
         all.push(dash::named(item, &place.name, Some(count + i)));
     }
     if l.show_apps {
@@ -790,6 +790,13 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         .on_hover_change(|d: &mut Dash, on, _| {
             let output = d.on().output;
             d.cmds.send(Cmd::Dock(dock::Do::Over(output, on)));
+        })
+        // To a window that was clicked, say. A menu of an app gives it back.
+        .on_window_focus(|d: &mut Dash, on, _| {
+            let has = d.session.dock.as_ref().is_some_and(|d| d.keys);
+            if !on && has && d.session.launcher.anchor().is_none() {
+                d.cmds.send(Cmd::Dock(dock::Do::Leave));
+            }
         })
         .child(bar);
     if dock.prefs.scroll == Scroll::SwitchWorkspace {

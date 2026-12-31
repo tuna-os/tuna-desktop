@@ -1060,6 +1060,9 @@ OWNED = [
     ("scripts/tuna-agent-screen-proof", ["desktop-proofs"]),
     # G-RUNA-DOCK-PREVIEWS, run by the same job.
     ("runa/previews", ["desktop-proofs"]),
+    # G-RUNA-EXTENSION-SEARCH, run by the same job, and what it sources.
+    ("runa/extensions", ["desktop-proofs"]),
+    ("runa/data/extension-tree.sh", ["desktop-proofs"]),
     # G-RUNA-STUCK, run by the same job.
     ("runa/stuck", ["desktop-proofs"]),
     # G-RUNA-WINDOW-MENU, run by the same job.

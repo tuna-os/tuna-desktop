@@ -318,19 +318,14 @@ impl RemoteSession {
     fn send(&self, input: Input) -> fdo::Result<()> {
         queue_input(&self.grant, &self.to_loop, input)
     }
-    /// Clipboard calls: the owner, unlocked and unrevoked (as mutter's
-    /// `check_permission`), on an enabled clipboard.
-    fn clipboard_admitted(&self, header: &zbus::message::Header<'_>) -> fdo::Result<()> {
-        self.admitted(header, false)?;
-        if !self.grant.clipboard.enabled() {
-            return Err(fdo::Error::Failed("Clipboard not enabled".into()));
+    fn clipboard(&self) -> super::remote_clipboard::Access<'_> {
+        super::remote_clipboard::Access {
+            session_id: self.grant.id,
+            owner: &self.grant.owner,
+            stopped: &self.grant.stopped,
+            shared: &self.grant.clipboard,
+            to_loop: &self.to_loop,
         }
-        Ok(())
-    }
-    fn clipboard_request(&self, request: super::remote_clipboard::Request) -> fdo::Result<()> {
-        self.to_loop
-            .send(ToLoop::RemoteClipboard(request))
-            .map_err(|_| fdo::Error::Failed("compositor gone".into()))
     }
     fn absolute(&self, stream_path: &str, x: f64, y: f64) -> fdo::Result<Input> {
         finite_pair(x, y)?;
@@ -850,8 +845,6 @@ impl RemoteSession {
         mime_type: &str,
         serial: u32,
     ) -> zbus::Result<()>;
-    /// mutter's `meta_clipboard_session_enable`: optionally take the
-    /// selection at once, otherwise hear about the current owner.
     async fn enable_clipboard(
         &self,
         options: HashMap<String, OwnedVariant>,
@@ -859,60 +852,34 @@ impl RemoteSession {
         #[zbus(signal_emitter)] ctxt: SignalEmitter<'_>,
     ) -> fdo::Result<()> {
         self.admitted(&header, false)?;
-        let mime_types = super::remote_clipboard::mime_types(&options)?;
-        if !self.grant.clipboard.enable() {
-            return Err(fdo::Error::Failed("Already enabled".into()));
-        }
-        // Signals go to the session's owner only, as mutter emits them.
-        let destination = zbus::names::BusName::try_from(self.grant.owner.clone())
-            .map_err(|e| fdo::Error::Failed(e.to_string()))?;
-        let request = super::remote_clipboard::Request::Enable {
-            session_id: self.grant.id,
-            stopped: self.grant.stopped.clone(),
-            shared: self.grant.clipboard.clone(),
-            signal: ctxt.to_owned().set_destination(destination),
-            mime_types,
-        };
-        if self.to_loop.send(ToLoop::RemoteClipboard(request)).is_err() {
-            self.grant.clipboard.disable();
-            return Err(fdo::Error::Failed("compositor gone".into()));
-        }
-        Ok(())
+        self.clipboard().enable(
+            &options,
+            &ctxt,
+            super::remote_clipboard::Interface::RemoteDesktop,
+        )
     }
     async fn disable_clipboard(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
         self.admitted(&header, false)?;
-        if !self.grant.clipboard.disable() {
-            return Err(fdo::Error::Failed("Was not enabled".into()));
-        }
-        self.clipboard_request(super::remote_clipboard::Request::Disable {
-            session_id: self.grant.id,
-        })
+        self.clipboard().disable()
     }
     async fn set_selection(
         &self,
         options: HashMap<String, OwnedVariant>,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        self.clipboard_admitted(&header)?;
-        let mime_types = super::remote_clipboard::mime_types(&options)
-            .map_err(|e| fdo::Error::InvalidArgs(format!("Invalid format list: {e}")))?;
-        self.clipboard_request(super::remote_clipboard::Request::SetSelection {
-            session_id: self.grant.id,
-            mime_types,
-        })
+        self.admitted(&header, false)?;
+        self.clipboard().set_selection(&options)
     }
-    /// A pipe for the data a local client asked for with `serial`.
     async fn selection_write(
         &self,
         serial: u32,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<zbus::OwnedFd> {
-        self.clipboard_admitted(&header)?;
-        super::remote_clipboard::selection_write(&self.grant.clipboard, &self.grant.stopped, serial)
-            .map(Into::into)
+        self.admitted(&header, false)?;
+        self.clipboard().write(serial)
     }
     async fn selection_write_done(
         &self,
@@ -920,37 +887,16 @@ impl RemoteSession {
         _success: bool,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        self.clipboard_admitted(&header)
+        self.admitted(&header, false)?;
+        self.clipboard().write_done()
     }
-    /// A pipe carrying the local selection in `mime_type`.
     async fn selection_read(
         &self,
         mime_type: String,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<zbus::OwnedFd> {
-        self.clipboard_admitted(&header)?;
-        super::remote_clipboard::valid_mime_type(&mime_type)?;
-        let shared = &self.grant.clipboard;
-        let (local, source) = super::remote_clipboard::begin_read(shared)?.split();
-        let (reply, answer) = std::sync::mpsc::channel();
-        let request = super::remote_clipboard::Request::Read {
-            session_id: self.grant.id,
-            mime_type,
-            fd: local,
-            reply,
-        };
-        let accepted = if self.to_loop.send(ToLoop::RemoteClipboard(request)).is_err() {
-            Err(fdo::Error::Failed("compositor gone".into()))
-        } else {
-            answer
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .unwrap_or_else(|_| Err(fdo::Error::Failed("selection unavailable".into())))
-        };
-        if let Err(error) = accepted {
-            super::remote_clipboard::abort_read(shared);
-            return Err(error);
-        }
-        super::remote_clipboard::finish_read(shared, &self.grant.stopped, source).map(Into::into)
+        self.admitted(&header, false)?;
+        self.clipboard().read(mime_type)
     }
 }
 #[cfg(test)]

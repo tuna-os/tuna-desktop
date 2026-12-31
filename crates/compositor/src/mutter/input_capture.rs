@@ -589,6 +589,8 @@ pub(crate) struct EisLink {
 pub(crate) struct SessionSignals {
     pub emitter: SignalEmitter<'static>,
     pub queue: SignalQueue,
+    /// Where a closing session gives its clipboard back.
+    pub to_loop: calloop::channel::Sender<ToLoop>,
 }
 
 /// One session as the D-Bus thread, the loop and its EIS worker share it.
@@ -599,6 +601,9 @@ pub(crate) struct CaptureShared {
     state: Mutex<SessionState>,
     signals: Option<SessionSignals>,
     eis: Mutex<Option<EisLink>>,
+    /// Closed: the clipboard's transfers stop.
+    stopped: Arc<AtomicBool>,
+    clipboard: Arc<super::remote_clipboard::Shared>,
 }
 
 impl CaptureShared {
@@ -614,6 +619,39 @@ impl CaptureShared {
             state: Mutex::new(SessionState::new(zones)),
             signals,
             eis: Mutex::new(None),
+            stopped: Default::default(),
+            clipboard: Default::default(),
+        }
+    }
+
+    /// mutter's `check_permission` (the session's peer), unrevoked and
+    /// unlocked.
+    fn admitted(
+        &self,
+        authority: &crate::capture_security::Authority,
+        header: &zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
+        if !crate::capture_security::owns_session(
+            &self.owner,
+            header.sender().map(|s| s.as_str()),
+            self.is_closed(),
+        ) {
+            return Err(crate::capture_security::denied("Permission denied"));
+        }
+        authority.unlocked()
+    }
+
+    /// The clipboard goes with the session: its transfers stop at once and
+    /// the loop clears a selection the session owned.
+    fn close_clipboard(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.clipboard.disable();
+        if let Some(signals) = &self.signals {
+            let _ = signals.to_loop.send(ToLoop::RemoteClipboard(
+                super::remote_clipboard::Request::Disable {
+                    session_id: self.id,
+                },
+            ));
         }
     }
 
@@ -805,6 +843,7 @@ impl CaptureShared {
                     self.emit(|e| async move { CaptureSession::zones_changed(&e).await });
                 }
                 Effect::Closed => {
+                    self.close_clipboard();
                     self.eis_send(EisCommand::Close);
                     self.emit(|e| async move { CaptureSession::closed(&e).await });
                 }
@@ -820,6 +859,7 @@ pub(crate) struct InputCapture {
     pub outputs: Outputs,
     pub to_loop: calloop::channel::Sender<ToLoop>,
     pub signals: SignalQueue,
+    /// Shared with RemoteDesktop: the clipboard knows sessions by id.
     pub next_id: Arc<AtomicU64>,
     /// Wakes the revocation scan for the new session.
     pub scan: Arc<super::ScanWake>,
@@ -863,8 +903,19 @@ impl InputCapture {
             Some(SessionSignals {
                 emitter,
                 queue: self.signals.clone(),
+                to_loop: self.to_loop.clone(),
             }),
         ));
+        server
+            .at(
+                &path,
+                CaptureClipboard {
+                    shared: shared.clone(),
+                    authority: self.authority.clone(),
+                    to_loop: self.to_loop.clone(),
+                },
+            )
+            .await?;
         server
             .at(
                 &path,
@@ -901,17 +952,101 @@ pub(crate) struct CaptureSession {
 }
 
 impl CaptureSession {
-    /// mutter's `check_permission` (the session's peer), unrevoked and
-    /// unlocked.
     fn admitted(&self, header: &zbus::message::Header<'_>) -> fdo::Result<()> {
-        if !crate::capture_security::owns_session(
-            &self.shared.owner,
-            header.sender().map(|s| s.as_str()),
-            self.shared.is_closed(),
-        ) {
-            return Err(crate::capture_security::denied("Permission denied"));
+        self.shared.admitted(&self.authority, header)
+    }
+}
+
+/// Take a session's objects off the bus.
+pub(crate) async fn remove_session(server: &ObjectServer, id: u64) {
+    let path = session_path(id);
+    let _ = server.remove::<CaptureClipboard, _>(path.as_str()).await;
+    let _ = server.remove::<CaptureSession, _>(path.as_str()).await;
+}
+
+/// The session's clipboard, on the session's own path (mutter's
+/// `meta_clipboard_session_new` in `meta-input-capture-session.c`): what is
+/// copied on one computer can be pasted on the other.
+pub(crate) struct CaptureClipboard {
+    pub shared: Arc<CaptureShared>,
+    pub authority: crate::capture_security::Authority,
+    pub to_loop: calloop::channel::Sender<ToLoop>,
+}
+
+impl CaptureClipboard {
+    fn clipboard(&self) -> super::remote_clipboard::Access<'_> {
+        super::remote_clipboard::Access {
+            session_id: self.shared.id,
+            owner: &self.shared.owner,
+            stopped: &self.shared.stopped,
+            shared: &self.shared.clipboard,
+            to_loop: &self.to_loop,
         }
-        self.authority.unlocked()
+    }
+}
+
+#[interface(name = "org.gnome.Mutter.Clipboard")]
+impl CaptureClipboard {
+    #[zbus(signal)]
+    pub async fn selection_owner_changed(
+        emitter: &SignalEmitter<'_>,
+        options: HashMap<String, OwnedVariant>,
+    ) -> zbus::Result<()>;
+    #[zbus(signal)]
+    pub async fn selection_transfer(
+        emitter: &SignalEmitter<'_>,
+        mime_type: &str,
+        serial: u32,
+    ) -> zbus::Result<()>;
+    async fn enable(
+        &self,
+        options: HashMap<String, OwnedVariant>,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(signal_emitter)] ctxt: SignalEmitter<'_>,
+    ) -> fdo::Result<()> {
+        self.shared.admitted(&self.authority, &header)?;
+        self.clipboard().enable(
+            &options,
+            &ctxt,
+            super::remote_clipboard::Interface::Clipboard,
+        )
+    }
+    async fn disable(&self, #[zbus(header)] header: zbus::message::Header<'_>) -> fdo::Result<()> {
+        self.shared.admitted(&self.authority, &header)?;
+        self.clipboard().disable()
+    }
+    async fn set_selection(
+        &self,
+        options: HashMap<String, OwnedVariant>,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
+        self.shared.admitted(&self.authority, &header)?;
+        self.clipboard().set_selection(&options)
+    }
+    async fn selection_write(
+        &self,
+        serial: u32,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<zbus::OwnedFd> {
+        self.shared.admitted(&self.authority, &header)?;
+        self.clipboard().write(serial)
+    }
+    async fn selection_write_done(
+        &self,
+        _serial: u32,
+        _success: bool,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
+        self.shared.admitted(&self.authority, &header)?;
+        self.clipboard().write_done()
+    }
+    async fn selection_read(
+        &self,
+        mime_type: String,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<zbus::OwnedFd> {
+        self.shared.admitted(&self.authority, &header)?;
+        self.clipboard().read(mime_type)
     }
 }
 
@@ -981,13 +1116,9 @@ impl CaptureSession {
         self.to_loop
             .send(ToLoop::RemoteKeymap { reply })
             .map_err(|_| fdo::Error::Failed("compositor gone".into()))?;
-        let keymap = answer
+        let (keymap, _) = answer
             .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| fdo::Error::Failed("keyboard unavailable".into()))?
-            .0
-            .lock()
-            .map_err(|_| fdo::Error::Failed("keyboard unavailable".into()))?
-            .to_string();
+            .map_err(|_| fdo::Error::Failed("keyboard unavailable".into()))?;
         self.admitted(&header)?;
         let (server, client) = UnixStream::pair()
             .map_err(|e| fdo::Error::Failed(format!("Failed to create socket: {e}")))?;
@@ -1030,9 +1161,7 @@ impl CaptureSession {
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.remove(&self.shared.id);
         }
-        let _ = server
-            .remove::<CaptureSession, _>(session_path(self.shared.id).as_str())
-            .await;
+        remove_session(server, self.shared.id).await;
         Ok(())
     }
 

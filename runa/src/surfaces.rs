@@ -1073,7 +1073,7 @@ pub fn run() {
     // Which part of the overview gets the keyboard as soon as it is there.
     let asked_for = Cell::new(0);
     let going = Cell::new(None::<Place>);
-    let on_banner = Cell::new(false);
+    let (on_banner, on_dock) = (Cell::new(false), Cell::new((false, 0)));
     let focused = Cell::new(0);
     let swiped = Cell::new(Swipe::default());
     let pulling = Cell::new(None::<(f32, Option<f32>)>);
@@ -1278,6 +1278,18 @@ pub fn run() {
         let over = open || brought;
         dash.set(&s, docks.first(), over);
         further(&others, &s, docks.get(1..).unwrap_or_default(), over);
+        let has = s.dock.as_ref().map_or((false, 0), |d| (d.keys, d.left));
+        let keys = !docks.is_empty() && has.0;
+        if on_dock.replace((keys, has.1)) != (keys, has.1) {
+            let dash = &dash.dash.handle;
+            if keys {
+                dash.request_keys();
+                dash.update(|d, tx| d.enter(tx));
+            } else if !open {
+                dash.release_keys();
+                dash.update(|_, tx| tx.blur());
+            }
+        }
         let there = match going.get() {
             Some(Place::Dash) => true,
             Some(Place::Grid) => s.app_grid && !s.searching,
