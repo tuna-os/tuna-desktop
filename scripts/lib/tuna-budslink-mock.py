@@ -5,9 +5,13 @@ One connected, supported pair of earbuds (docs/extension-ports.md):
 org.bluez' GetManagedObjects, and BudsLink's DeviceManager and Device.
 
 Usage: tuna-budslink-mock.py
+
+On SIGUSR1 the earbuds' battery falls, and the change is signalled as the
+app signals it: the port reads again only when told to.
 """
 
 import json
+import signal
 
 from gi.repository import Gio, GLib
 
@@ -89,6 +93,16 @@ def main():
 
     for name in ("org.bluez", "io.github.maniacx.BudsLink"):
         Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, acquired, None)
+    def fall():
+        state = json.loads(PROPERTIES["State"])
+        state["computedBatteryLevel"] = 70
+        PROPERTIES["State"] = json.dumps(state)
+        changed = {"State": GLib.Variant("s", PROPERTIES["State"])}
+        bus.emit_signal(None, DEVICE, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                        GLib.Variant("(sa{sv}as)", (device.name, changed, [])))
+        return GLib.SOURCE_REMOVE
+
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, fall)
     GLib.MainLoop().run()
 
 
