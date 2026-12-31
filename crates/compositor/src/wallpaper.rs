@@ -772,9 +772,12 @@ fn retire_finished<B: Clone>(
     now: std::time::Duration,
     slowdown: f64,
 ) -> bool {
-    shown.iter_mut().fold(false, |running, slot| {
-        fading_at(slot, now, slowdown).is_some() || running
-    })
+    // Every slot, not `any`: asking also retires a finished crossfade.
+    let mut running = false;
+    for slot in shown {
+        running |= fading_at(slot, now, slowdown).is_some();
+    }
+    running
 }
 
 /// Crossfade observations for the proofs: swaps seen, frames drawn
