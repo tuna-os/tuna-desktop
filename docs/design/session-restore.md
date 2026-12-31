@@ -77,6 +77,28 @@ with the patched GTK's demo app: four windows in two strip columns over
 two workspaces come back after logout and login with their text, and after
 a kill on the next launch.
 
+### Apps with no support of their own
+
+`org.tuna.desktop.session restore-windows` (#3570, `window_memory.rs`) is a
+second switch, also off by default, for the apps that save nothing, which is
+most of them. Every few seconds, and once more as the session ends, the
+compositor writes the open windows to `$XDG_STATE_HOME/tuna/windows.json`:
+app, title, output, workspace, rectangle, state, strip place and order. At
+login it starts those apps and, for a minute, puts each window that opens
+where the saved one of the same title was, else the app's first.
+
+- **With `app-restore`.** Both can be on. An app that registers to be
+  restored is started once, by the relaunch store, and one with a window
+  session places its own windows; this list then leaves it alone.
+- **With autostart.** An app that has an active autostart entry is not started
+  again. Its windows are still put back when it opens them.
+- **Limits.** What a window showed is lost. Several windows of an app return
+  only if the app opens them. An app whose ID has no desktop file is not
+  started. The list holds window titles, unlike the window-session store.
+
+Proven nested (`scripts/tuna-session-restore-proof`, G-WINDOW-MEMORY*) in both
+floating and scroll mode; an installed logout and reboot are not.
+
 Not proven: a Flatpak app, real hardware and more than one output, the
 installed image, and any shipped GNOME app (none calls the save API).
 Tuna's own apps do not save state yet. An app keeps only what it

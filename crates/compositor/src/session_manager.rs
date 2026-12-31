@@ -2268,14 +2268,15 @@ fn relaunch(instances: Vec<(String, String)>, wayland_display: String) {
 }
 
 /// Start the apps whose windows the last session remembered
-/// ([`crate::window_memory`]), but those the relaunch store starts itself.
+/// ([`crate::window_memory`]), but those the relaunch store or autostart
+/// starts itself.
 pub(crate) fn reopen_windows(wayland_display: &str) {
     let store = crate::app_restore::default_store_path()
         .map(|path| crate::app_restore::AppStore::load(&path))
         .unwrap_or_default();
     let apps: Vec<_> = crate::window_memory::saved_apps()
         .into_iter()
-        .filter(|app| !store.relaunches(app))
+        .filter(|app| !store.relaunches(app) && !crate::window_memory::autostarted(app))
         .map(|app| (app, "windows".to_owned()))
         .collect();
     if !apps.is_empty() {

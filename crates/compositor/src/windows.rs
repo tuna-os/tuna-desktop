@@ -5968,9 +5968,24 @@ impl WindowManager {
     /// Bring the saved list of windows up to date, when it is time to.
     pub(crate) fn keep_windows(&mut self, outputs: &[crate::OutputEntry]) {
         let now = std::time::Instant::now();
-        if !self.memory.as_mut().is_some_and(|memory| memory.due(now)) {
-            return;
+        if self.memory.as_mut().is_some_and(|memory| memory.due(now)) {
+            self.write_windows(outputs);
         }
+    }
+
+    /// The session ends with these windows open.
+    pub(crate) fn keep_last_windows(&mut self, outputs: &[crate::OutputEntry]) {
+        let now = std::time::Instant::now();
+        if self
+            .memory
+            .as_mut()
+            .is_some_and(|memory| memory.finish(now))
+        {
+            self.write_windows(outputs);
+        }
+    }
+
+    fn write_windows(&mut self, outputs: &[crate::OutputEntry]) {
         let windows: Vec<_> = self
             .stacking
             .iter()
@@ -6990,6 +7005,9 @@ impl WindowManager {
     /// remaining columns close ranks behind it.
     fn unmap(&mut self, state: &mut State, id: u64) {
         self.opening.remove(&id);
+        if crate::window_memory::ending() {
+            self.keep_last_windows(&state.outputs);
+        }
         // Its window session keeps the window's last state (Mutter
         // records it when the window is unmanaged).
         if let Some(surface) = self

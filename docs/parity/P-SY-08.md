@@ -13,6 +13,11 @@
 - proof:G-SESSION-RESTORE-OPTIN
 - proof:G-SESSION-RESTORE-ORDER
 - proof:G-SESSION-RESTORE-CRASH
+- proof:G-WINDOW-MEMORY
+- proof:G-WINDOW-MEMORY-STRIP
+- proof:G-WINDOW-MEMORY-AUTOSTART
+- cargo:an_app_that_autostart_opens_is_not_opened_again
+- cargo:a_new_window_takes_its_title_first_then_the_apps_first_and_only_at_login
 - proof:G-SESSION-RESTORE-GTK
 - proof:G-SESSION-RESTORE-GTK-EXIT
 - proof:G-SESSION-RESTORE-GTK-PRISTINE
