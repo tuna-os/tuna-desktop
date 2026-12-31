@@ -169,4 +169,66 @@ cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "ctrl+c overlay unma
     fail G-SCREENSHOT-KEYS-BINDINGS "Ctrl+C did not close the UI"
 pass G-SCREENSHOT-KEYS-BINDINGS "Ctrl+C captures the selection; Shift+C, Ctrl+S and Ctrl+Shift arrows have no binding"
 
+screenshot_direct_copy_proof
+}
+
+# G-SCREENSHOT-DIRECT-COPY: real Shift+Print and Alt+Print save a PNG and
+# offer the same bytes as image/png, as GNOME 51's _storeScreenshot does.
+screenshot_direct_copy_proof() {
+# Only a focused window may read the clipboard: this one takes the PNG and closes.
+cat >"$ARTIFACTS/shot-paste.py" <<'PY'
+import sys, gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gio, GLib, Gtk
+loop = GLib.MainLoop()
+def read(clipboard, result):
+    stream, _ = clipboard.read_finish(result)
+    out = Gio.MemoryOutputStream.new_resizable()
+    out.splice_async(stream, Gio.OutputStreamSpliceFlags.CLOSE_TARGET, GLib.PRIORITY_DEFAULT, None, done)
+def done(out, result):
+    out.splice_finish(result)
+    open(sys.argv[1], "wb").write(out.steal_as_bytes().get_data())
+    loop.quit()
+def focused(window, _):
+    if window.is_active():
+        window.get_clipboard().read_async(["image/png"], GLib.PRIORITY_DEFAULT, None, read)
+window = Gtk.Window()
+window.connect("notify::is-active", focused)
+window.present()
+loop.run()
+PY
+WAYLAND_DISPLAY="$SOCKET_NAME" GDK_BACKEND=wayland "$PY" "$ROOT/scripts/lib/tuna-test-window.py" ShotAlpha \
+    >"$ARTIFACTS/shot-direct-window.log" 2>&1 &
+direct_window=$!
+cstate '.focused != null and .focused == ([.windows[] | select(.app_id == "tuna-test-shotalpha") | .id][0])' "screenshot test window focused" ||
+    fail G-SCREENSHOT-DIRECT-COPY "the test window did not take focus"
+for direct_chord in shift+Print alt+Print; do
+    sleep 1.1 # GNOME filenames have one-second resolution.
+    marker="$ARTIFACTS/shot-direct-${direct_chord%+*}.marker"
+    pasted="$ARTIFACTS/shot-direct-${direct_chord%+*}.png"
+    touch "$marker"
+    xdotool key --clearmodifiers "$direct_chord"
+    end=$(($(date +%s) + 20))
+    newest=""
+    copied=0
+    while [ "$(date +%s)" -le "$end" ]; do
+        newest="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' -newer "$marker" 2>/dev/null | head -1)"
+        if [ -n "$newest" ]; then
+            rm -f "$pasted"
+            if WAYLAND_DISPLAY="$SOCKET_NAME" GDK_BACKEND=wayland timeout 5 "$PY" "$ARTIFACTS/shot-paste.py" "$pasted" \
+                >>"$ARTIFACTS/shot-direct-paste.log" 2>&1 && cmp -s "$pasted" "$newest"; then
+                copied=1
+                break
+            fi
+        fi
+        sleep 0.3
+    done
+    [ -n "$newest" ] || fail G-SCREENSHOT-DIRECT-COPY "$direct_chord saved no file"
+    [ "$copied" = 1 ] || fail G-SCREENSHOT-DIRECT-COPY "$direct_chord did not put the saved PNG on the clipboard"
+done
+kill "$direct_window" 2>/dev/null || true
+wait "$direct_window" 2>/dev/null || true
+cstate 'all(.windows[]; .app_id != "tuna-test-shotalpha")' "screenshot test window closed" ||
+    fail G-SCREENSHOT-DIRECT-COPY "the test window did not close"
+pass G-SCREENSHOT-DIRECT-COPY "Shift+Print and Alt+Print each save a PNG, and a focused window reads the same bytes back as image/png"
 }
