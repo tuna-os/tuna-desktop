@@ -35,7 +35,14 @@ jobs:
           cp "$(find pkg -name 'tuna-desktop-[0-9]*.pkg.tar.zst' -o -name 'tuna-[0-9]*.pkg.tar.zst' | head -1)" tuna.pkg.tar.zst
       - name: Build the image and its fixture
         run: |
-          sudo podman build -f packaging/marlin/Containerfile --build-arg BASE_IMAGE=ghcr.io/tuna-os/marlin:tuna --build-arg TUNA_PKG=tuna.pkg.tar.zst -t localhost/marlin-main:ci .
+          deps=$(tar -xOf tuna.pkg.tar.zst .PKGINFO | sed -n 's/^depend = \([^<>=]*\).*/\1/p' | tr '\n' ' ')
+          cat > tmp.Containerfile <<'CF'
+          FROM ghcr.io/tuna-os/marlin:tuna
+          ARG DEPS
+          COPY tuna.pkg.tar.zst packaging/marlin/vm-lane/tuna-vm-published-pacman /tmp/
+          RUN bash /tmp/tuna-vm-published-pacman $DEPS vulkan-swrast && pacman -U --noconfirm /tmp/tuna.pkg.tar.zst && pacman -Q tuna-desktop && test -x /usr/bin/runa-tuna
+          CF
+          sudo podman build -f tmp.Containerfile --build-arg "DEPS=$deps" -t localhost/marlin-main:ci .
           sudo podman build -f packaging/marlin/vm-lane/Containerfile.published --build-arg BASE_IMAGE=localhost/marlin-main:ci -t localhost/fixtures:ci .
       - name: Install to disk
         run: |
