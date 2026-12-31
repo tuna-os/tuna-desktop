@@ -376,7 +376,8 @@
         "always" centers it in the work area where the strip's ends allow.
         "on-overflow" centers it only when the column and its gaps are
         wider than the work area. "edge" keeps it at the nearer edge of
-        the work area, a gap in, where the strip's ends allow. Gesture
+        the work area, a gap in, where the strip's ends allow. A strip's
+        only column is centered in every mode but "edge". Gesture
         snapping uses the same mode.
         Super+Shift+C cycles the value, and the top panel shows it while
         the scrolling layout is on.

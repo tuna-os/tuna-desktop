@@ -99,6 +99,7 @@ pub(crate) fn test_dispatch_guard() -> TestDispatchGuard {
 #[cfg(test)]
 mod a11y_text_tests;
 mod accessibility;
+mod activities_button;
 mod anim_clock;
 #[path = "../../shell-common/src/app_favorites.rs"]
 mod app_favorites;
@@ -3789,14 +3790,7 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_
                 let Ok(conn) = conn else {
                     return;
                 };
-                let (method, args) = if window {
-                    (
-                        "ScreenshotWindow",
-                        (true, false, true, target.as_str()).to_variant(),
-                    )
-                } else {
-                    ("Screenshot", (false, true, target.as_str()).to_variant())
-                };
+                let (method, args) = screenshot_request::direct_call(window, &target);
                 conn.call(
                     Some("org.gnome.Shell.Screenshot"),
                     "/org/gnome/Shell/Screenshot",
@@ -4072,10 +4066,7 @@ fn build(app: &adw::Application) {
     // Activities control (ACTIVITIES_WIDTH_PX); sending a toggle here
     // as well would cancel it out.
     // GNOME's ActivitiesButton: role toggle button, named Activities.
-    let activities = gtk::Button::builder()
-        .child(&pills)
-        .accessible_role(gtk::AccessibleRole::ToggleButton)
-        .build();
+    let activities = activities_button::new(&pills);
     activities.add_css_class("panel-button");
     activities.update_property(&[gtk::accessible::Property::Label("Activities")]);
     activities.update_state(&[gtk::accessible::State::Pressed(
@@ -7402,6 +7393,17 @@ fn build(app: &adw::Application) {
         let app = app.clone();
         let shell = shell.clone();
         glib::idle_add_local_once(move || {
+            let window_shell = shell.clone();
+            let setup_window = move || {
+                window_shell
+                    .borrow()
+                    .control
+                    .as_ref()
+                    .is_some_and(|control| {
+                        let windows = control.model().windows().iter();
+                        welcome_rules::setup_window(windows.map(|w| w.app_id.as_deref()))
+                    })
+            };
             let setup_shell = shell.clone();
             let close_for_setup = move || {
                 let mut shell = setup_shell.borrow_mut();
@@ -7425,6 +7427,7 @@ fn build(app: &adw::Application) {
                 settings(SHELL_SCHEMA).as_ref(),
                 shell_dbus::SHELL_VERSION,
                 hide_overview,
+                setup_window,
                 close_for_setup,
                 whole_tour,
             );

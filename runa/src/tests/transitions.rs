@@ -16,6 +16,7 @@ use crate::dash_name;
 use crate::dock::{Prefs, View};
 use crate::drag::Target;
 use crate::grid::{self as app_grid, Grid};
+use crate::overview::{self, Dash, Search};
 use crate::panel::{self, Panel};
 use crate::spot::Spot;
 
@@ -166,6 +167,83 @@ fn a_held_app_grid_swipe_and_release_draw_as_in_the_gnome_51_capture() {
         let left = (1.0_f64 - t / 0.4).powi(3);
         let theirs = below - (below - held) * left;
         check(&grid.runtime, theirs, &format!("released, at {t} s"));
+    }
+}
+
+/// Each thing a surface draws: its key, its rectangle and its opacity.
+fn drawn<T>(runtime: &Runtime<T>) -> Vec<(Option<String>, [f32; 4], f32)> {
+    let all = runtime.elements().into_iter();
+    all.map(|e| (e.key, e.rect, e.opacity)).collect()
+}
+
+/// The search entry and the dash through the same swipe as
+/// `a_held_app_grid_swipe_and_release_draw_as_in_the_gnome_51_capture`, in the GNOME 51.2 capture
+/// of them (run 52968978065, 1280x800). At states 1.2 and 1.4 and once back at 1 GNOME's
+/// `search_entry` is [455, 44, 370, 37] and its `dash` [0, 688, 1280, 112], both at opacity 255:
+/// neither moves or fades. The capture sampled no frames of the release: on the way, both are held
+/// to staying put, as gnome-shell 51.0's `vfunc_allocate` places them in every state.
+///
+/// GNOME's dash actor is as wide as the monitor and Runa's surface as wide as its items, so only
+/// its top is compared as it is, and the rest as no movement from the window picker. Runa's entry
+/// is 40 px high to GNOME's 37, with or without a swipe: its height isn't compared.
+#[test]
+fn the_entry_and_dash_stay_put_through_an_app_grid_swipe_as_in_the_gnome_51_capture() {
+    let mut s = session();
+    s.screen = (1280.0, 800.0);
+    let mut search = super::search_in(s.clone());
+    let mut dash = dash(s.clone());
+    let picker = (drawn(&search.runtime), drawn(&dash.runtime));
+
+    // The entry: the search surface is centred under the top bar.
+    let left = (1280.0 - overview::search_size(&s).0) / 2.0;
+    let entry = picker.0.iter().find(|e| e.1[2] == 370.0);
+    let &(_, [x, y, width, _], opacity) = entry.expect("the entry");
+    let (x, y) = (left + x, panel::panel_height() + y);
+    for (ours, theirs) in [(x, 455.0), (y, 44.0), (width, 370.0)] {
+        near(ours.into(), &theirs.into(), 1.0, "the entry");
+    }
+    assert_eq!((opacity * 255.0).floor(), 255.0);
+    let layout = crate::dash::layout(&s, false);
+    let top = layout.at[1] + layout.bar[1];
+    near(top.into(), &688.into(), 1.0, "the dash's top");
+    for key in ["dash-calc", "show-apps"] {
+        near(byte(part(&dash.runtime, key)), &255.into(), 0.0, key);
+    }
+
+    // Held at 1.2 and 1.4, then let go back to the window picker over 400 ms.
+    let held = [(1.2, None, 0.0), (1.4, None, 0.0)];
+    let released = [0.0, 0.1, 0.2, 0.3, 0.4].map(|t| (1.0, Some(0.4), t));
+    let mut at = 0.0;
+    for (state, settle, t) in held.into_iter().chain(released) {
+        // The release's first frame starts its clock; the others go on from it.
+        if settle.is_none() || t == 0.0 {
+            s.swipe.overview = Some((state, settle));
+            let next = Arc::new(s.clone());
+            search.runtime.update(|v: &mut Search, tx| {
+                v.set(next.clone());
+                // What the fingers hold is drawn at once.
+                match settle {
+                    Some(_) => tx.animated(),
+                    None => tx.instant(),
+                }
+            });
+            dash.runtime.update(|d: &mut Dash, tx| {
+                d.session = next;
+                match settle {
+                    Some(_) => tx.animated(),
+                    None => tx.instant(),
+                }
+            });
+            search.runtime.frame(0.0);
+            dash.runtime.frame(0.0);
+        }
+        go(&mut search.runtime, at, t);
+        go(&mut dash.runtime, at, t);
+        at = t;
+        let what = format!("state {state}, {t} s");
+        assert_eq!(drawn(&search.runtime), picker.0, "the search, {what}");
+        assert_eq!(drawn(&dash.runtime), picker.1, "the dash, {what}");
+        assert_eq!(crate::dash::layout(&s, false), layout, "{what}");
     }
 }
 
@@ -753,6 +831,50 @@ fn the_panel_black_fades_as_gnome_51s_source_says() {
             let ours = byte(part(&bar.runtime, "black"));
             near(
                 ours,
+                &theirs.into(),
+                2.0,
+                &format!("overview {overview} at {t} s"),
+            );
+        }
+        bar.settle();
+    }
+}
+
+/// GNOME's `.panel-button` takes 150 ms (the `panel_button` mixin in `_drawing.scss`, gnome-shell
+/// 51.0, which `_panel.scss` includes over the panel's own 250 ms) of the same ease-in-out-quad.
+/// The values come from that source, not from a capture.
+#[test]
+fn the_panel_buttons_pill_fades_as_gnome_51s_source_says() {
+    let make = |session, cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = session;
+        panel
+    };
+    // The tests' session starts in the overview, where Activities is open.
+    let mut desktop = session();
+    desktop.overview = false;
+    let mut bar = Surface::new(make, panel::view, (1280.0, 32.0), desktop);
+    // Every button's pill has the key `open`: Activities' is the first one after its button.
+    let pill = |runtime: &Runtime<Panel>| {
+        let all = runtime.elements().into_iter();
+        let mut after = all.skip_while(|e| e.key.as_deref() != Some("activities"));
+        byte(after.find(|e| e.key.as_deref() == Some("open")))
+    };
+    let times = [0.0, 0.05, 0.075, 0.1, 0.15];
+    let opening = [0.0, 56.7, 127.5, 198.3, 255.0];
+    for overview in [true, false] {
+        bar.runtime.update(|p: &mut Panel, tx| {
+            Arc::make_mut(&mut p.session).overview = overview;
+            tx.animated();
+        });
+        bar.runtime.frame(0.0);
+        let mut at = 0.0;
+        for (t, open) in times.into_iter().zip(opening) {
+            go(&mut bar.runtime, at, t);
+            at = t;
+            let theirs: f64 = if overview { open } else { 255.0 - open };
+            near(
+                pill(&bar.runtime),
                 &theirs.into(),
                 2.0,
                 &format!("overview {overview} at {t} s"),

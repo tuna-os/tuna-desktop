@@ -6,7 +6,8 @@
 //! welcome-dialog-last-shown-version` predates `40.beta`, the key is set to
 //! the shell's version and the dialog opens. A live medium is left alone:
 //! the installer is what belongs on screen there. So is a session that is not
-//! a person's own, and the dialog waits for GNOME Initial Setup to exit.
+//! a person's own, and the dialog waits for GNOME Initial Setup or Tuna
+//! Setup to exit.
 //!
 //! GNOME offers only its tour, and nothing without `org.gnome.Tour.desktop`.
 //! Tuna offers its own hands-on tour in place of GNOME's (`layout_tour`),
@@ -49,12 +50,13 @@ struct Actions {
 /// `main.js` `_handleShowWelcomeScreen`: on a due session, record the
 /// shell's version and open the dialog with what there is to offer.
 /// `hide_overview` is an offer button's `Main.overview.hide()`.
-/// `close_for_setup` is [`after_initial_setup`]'s.
+/// `setup_window` and `close_for_setup` are [`after_initial_setup`]'s.
 pub fn handle_startup(
     app: &gtk::Application,
     settings: Option<&gio::Settings>,
     shell_version: &str,
     hide_overview: Rc<dyn Fn()>,
+    setup_window: impl FnMut() -> bool + 'static,
     close_for_setup: impl FnMut() -> bool + 'static,
     tour: Option<Tour>,
 ) {
@@ -73,7 +75,7 @@ pub fn handle_startup(
     if wanted(settings) {
         let (settings, version) = (settings.clone(), shell_version.to_owned());
         glib::spawn_future_local(async move {
-            after_initial_setup(close_for_setup).await;
+            after_initial_setup(setup_window, close_for_setup).await;
             // Open first, as GNOME does: the key is written whether or not
             // the dialog could open.
             if !session_offers(dialog.actions.tour.is_some()).is_empty() {

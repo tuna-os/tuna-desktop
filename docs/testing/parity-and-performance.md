@@ -232,7 +232,14 @@ release target/duration;
 `a_held_app_grid_swipe_and_release_match_the_gnome_51_capture`
 (`crates/shell-gtk/src/grid_slide.rs`) checks `app_display` visibility, y
 offset and full opacity (`255`) at both holds and on release.
-`scripts/tuna-overview-transitions-reference` distils it and rejects a failed or
+The script also records the search entry and dash at each hold and at the
+settled picker, and the distiller requires them. Run 52968978065 (GNOME 51.2,
+image `b257748b7c0dc6269c33ab2d287d6c606dd2e22e92c6478c0ea25ec60c83eff3`,
+artifact `gnome51-overview-transitions`, not committed) captured them:
+`the_entry_and_dash_stay_put_through_an_app_grid_swipe_as_in_the_gnome_51_capture`
+(`runa/src/tests/transitions.rs`) holds Runa's to them at both holds and on
+release. The GTK shell's are not compared.
+`scripts/tuna-overview-transitions-reference` distils the capture and rejects a failed or
 incomplete capture, a direction that never moved and a preview that is missing,
 comes or goes, or never moves. The
 `gnome-reference-capture` workflow runs both with mode `overview-transitions`
