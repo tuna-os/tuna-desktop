@@ -191,6 +191,7 @@ class Run(unittest.TestCase):
                     run_picker_teardown=lambda lane: ['x11 caller-exit: unmeasured'],
                     run_capture_lock=lambda lane: ['lock-revokes: failed'],
                     run_capture_cast_pixels=lambda lane: ['frame: failed'],
+                    run_capture_cast_monitor=lambda lane: ['frame: monitor failed'],
                     run_capture_screenshot=lambda lane: ['escape: failed'],
                     run_capture_screenshot_multi=lambda lane: ['right: failed'],
                     run_capture_screenshot_pointer=lambda lane: ['pointer: failed'],
@@ -214,10 +215,11 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-27], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-26], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-25], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-24], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-28], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-27], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-26], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-25], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-24], ('V-CAPTURE-CAST-MONITOR', False, 'frame: monitor failed'))
         self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
         self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
         self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
@@ -3559,7 +3561,7 @@ class Pick(unittest.TestCase):
         self.assertEqual(app.PICK_TITLES['ordinary'], 'Tuna VM scale wayland')
         self.assertIn('title=f"Tuna VM scale {role}"', (lane / 'tuna-vm-app-integration').read_text())
 
-    def ask_portal(self, answers, stop_during=None):
+    def ask_portal(self, answers, stop_during=None, monitor=False):
         """Run the guest's ScreenCast caller against a stub portal: its calls,
         and the last state it published. SIGTERM arrives once the request
         `stop_during` is made, or once the caller has its answer."""
@@ -3606,7 +3608,11 @@ class Pick(unittest.TestCase):
                 mock.patch('signal.signal', side_effect=lambda _number, handler: handlers.update(term=handler)):
             probe['RUNTIME'] = Path(runtime)
             path = probe['screencast_path']('0' * 16)
-            probe['screencast_worker']('0' * 16)
+            if monitor:
+                probe['load_gstreamer'] = lambda: None
+                probe['screencast_worker']('0' * 16, consume=True, monitor=True)
+            else:
+                probe['screencast_worker']('0' * 16)
             return calls, json.loads(path.read_text())
 
     def test_the_caller_asks_for_one_window_and_closes_its_session(self):
@@ -3921,6 +3927,144 @@ class CaptureCastPixels(unittest.TestCase):
         self.assertEqual(evidence['frame']['window_size'], [360, 240])
         self.assertEqual(evidence['frame']['picture_size'], [360, 240])
         self.assertEqual(evidence['cleanup'], [])
+
+
+class MonitorGuest(CaptureGuest):
+    """CaptureGuest whose share dialog offers one monitor, already selected as
+    screencastwidget.c's auto_select_singular_monitor does (unless the fault
+    'unselected'), and whose granted stream shows the shot window."""
+    SIZE, RECT = (1280, 800), [200, 150, 360, 240]
+
+    def __init__(self, clock, fault=None):
+        super().__init__(clock, fault)
+        self.shot, self.selected, self.pressed = False, False, []
+
+    def scene(self):
+        value = super().scene()
+        if self.shot:
+            value['windows'].append({'id': 5, 'app_id': 'shot', 'rect': self.RECT, 'parent_window_id': None})
+        return value
+
+    def nodes(self):
+        if not self.asking:
+            return []
+        return [{'role': 'button', 'name': name, 'depth': 4, 'focused': self.focus == name}
+                for name in ('Cancel', 'Share')] + [
+                    {'role': 'toggle button', 'name': 'Virtual-1', 'depth': 6, 'checked': self.selected,
+                     'focused': self.focus == 'monitor'}]
+
+    def keys(self, *codes):
+        if not (self.asking and self.asking in self.clients):
+            return super().keys(*codes)
+        code, = codes
+        assert self.dialog_focused, code
+        self.pressed.append((self.focus, code))
+        if code == 'tab':
+            stops = ['Cancel', *(['Share'] if self.selected else []), 'monitor']
+            self.focus = stops[(stops.index(self.focus) + 1) % len(stops)] if self.focus in stops else stops[0]
+        elif code == 'spc':
+            assert self.focus == 'monitor', self.focus
+            self.selected = not self.selected
+        else:
+            assert (code, self.focus) == ('ret', 'Share'), (code, self.focus)
+            stream = [44, {'source_type': 2 if self.fault == 'window source' else 1, 'size': list(self.SIZE)}]
+            self.clients[self.asking].update(response=0, streams=[stream] * (2 if self.fault == 'two_streams' else 1))
+            self.asking = None
+
+    def click(self, x, y):
+        if self.asking:
+            super().click(x, y)
+
+    def picture(self):
+        width, height = (640, 400) if self.fault == 'wrong size' else self.SIZE
+        pixels = bytearray(width * height * 3)
+        x, y, w, h = self.RECT
+        if self.fault == 'moved':
+            x += 400
+        left, right = app.SHOT_HALVES
+        if self.fault == 'swapped':
+            left, right = right, left
+        for row in range(y, min(y + h, height)):
+            for colour, start in ((left, x), (right, x + w // 2)):
+                end = min(start + w // 2, width)
+                pixels[(row * width + start) * 3:(row * width + end) * 3] = bytes(colour) * max(end - start, 0)
+        return {'size': [width, height], 'rgb': base64.b64encode(zlib.compress(bytes(pixels))).decode()}
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screencast-monitor':
+            super().run('app-screencast-consume', *args)
+            self.selected = self.fault != 'unselected'
+            return {}
+        if action == 'app-screencast-frame':
+            assert self.asking is None
+            return self.picture()
+        if action == 'app-shot-window-start':
+            assert args[0] == 'target', args
+            self.shot = True
+            return {'window': {'id': 5, 'rect': self.RECT}}
+        if action == 'app-shot-window-stop':
+            self.shot = False
+            return {}
+        if action == 'app-display':
+            return {'monitors': [{'connector': 'Virtual-1', 'current': list(self.SIZE)}],
+                    'logical': [logical(0, 0, ['Virtual-1'], True)]}
+        return super().run(action, *args, timeout=timeout)
+
+
+class CaptureCastMonitor(unittest.TestCase):
+    """V-CAPTURE-CAST-MONITOR: a whole-monitor cast through the share dialog."""
+    def play(self, fault=None):
+        clock = Clock()
+        guest = MonitorGuest(clock, fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_cast_monitor()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-cast-monitor.json').read_text())
+            kept = (Path(out) / 'app-integration/capture-cast-monitor-frame.ppm').exists()
+        # Whatever failed, nothing is left for the next gate.
+        self.assertEqual((guest.clients, guest.asking, guest.locked, guest.shot), ({}, None, False, False))
+        return failures, evidence, guest, kept
+
+    def test_the_shared_monitor_shows_the_window_and_the_lock_ends_it(self):
+        for fault in (None, 'unselected'):
+            with self.subTest(fault):
+                failures, evidence, guest, kept = self.play(fault)
+                self.assertEqual(failures, [])
+                self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                                 [('frame', 'passed'), ('lock-revokes', 'passed')])
+                self.assertTrue(kept)
+                self.assertEqual(evidence['frame']['output'], [1280, 800])
+                self.assertEqual(evidence['lock-revokes']['reopen']['opened'], False)
+                # An already chosen monitor is not pressed again, which would deselect it.
+                self.assertEqual(('monitor', 'spc') in guest.pressed, fault == 'unselected')
+
+    def test_each_broken_contract_fails_its_case(self):
+        for fault, case, message in (
+                ('window source', 'frame', 'source_type 2'),
+                ('two_streams', 'frame', '2 streams'),
+                ('no frame', 'frame', 'no frame'),
+                ('wrong size', 'frame', 'the frame is [640, 400]'),
+                ('moved', 'frame', 'the picture has (0, 0, 0)'),
+                ('swapped', 'frame', 'the window has (255, 0, 255)'),
+                ('no Closed', 'lock-revokes', 'no Closed'),
+                ('node survives', 'lock-revokes', 'still exists'),
+                ('frames while locked', 'lock-revokes', 'frames arrived'),
+                ('node returns', 'lock-revokes', 'node 44'),
+                ('frames after unlock', 'lock-revokes', 'frames arrived after the unlock'),
+                ('old handle opens', 'lock-revokes', 'still opens a PipeWire remote')):
+            with self.subTest(fault):
+                failures, evidence, _, _ = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                self.assertIn(f'{case}: failed', '; '.join(failures))
+
+    def test_the_caller_asks_for_a_monitor(self):
+        calls, state = Pick.ask_portal(self, {'CreateSession': (0, {'session_handle': '/session'}),
+                                              'SelectSources': (2, {})}, monitor=True)
+        self.assertEqual(calls[1][2][1]['types'], 1)
+        self.assertTrue(state['consume'])
 
 
 class CaptureLock(unittest.TestCase):

@@ -140,6 +140,7 @@
 - proof:V-CAPTURE-SCREENCAST
 - proof:V-CAPTURE-PICK-COLOR
 - proof:V-CAPTURE-CAST-PIXELS
+- proof:V-CAPTURE-CAST-MONITOR
 - proof:V-REMOTE-LOCK
 - cargo:a_stream_announces_its_node_serial_then_the_deprecated_node_id
 - proof:G-INTROSPECT-SIZE
@@ -170,6 +171,7 @@ ScreenCast stream/close signals and Introspect change signals leave the event lo
 on the source-built Marlin image only, V-SERVICE-BOUNDARY checks that an untrusted app is refused capture, remote input and typed portal bootstrap, unlocked, locked and while holding any forged provider name it acquired (#776);
 on the source-built Marlin image only, V-CAPTURE-SCREENSHOT checks an ordinary app's interactive Screenshot request through the installed portal with real keys: Escape returns nothing, Screen mode and Return return a PNG of the output's size, a dragged area returns the screen's pixels there and Window mode returns a clicked unfocused window at its own size, a lock closes the open UI and a locked session shows none;
 on the source-built Marlin image only, V-CAPTURE-SCREENSHOT-MULTI checks Window mode's per-monitor selectors across a 100% primary and a hotplugged 125% second output with real Right/Left arrows and Return capturing the second output's window at its 125%-scaled pixel size, which passed in CI run 52892124078 (commit `55009a31a`; the run failed as a whole on other jobs);
+on the source-built Marlin image only, V-CAPTURE-CAST-MONITOR checks that a monitor shared through the installed GNOME portal gives a frame of the output's mode size showing a window in place, and that a lock ends it for good; it has not yet passed on a VM;
 on the source-built Marlin image only, V-CAPTURE-SCREENSHOT-POINTER checks Selection mode's Show Pointer toggle (`P` on then back off) over a two-colour window with the pointer in its left half before the UI opens, which passed in CI run 52892124078 (commit `55009a31a`; the run failed as a whole on other jobs);
 on the source-built Marlin image only, V-CAPTURE-SCREENCAST checks the Record Screen UI's `V` toggle and a real dragged Selection recording through org.gnome.Shell.Screencast into VP8/WebM, stopped by the red panel indicator, whose decoded frame count, scaled area size and two window halves must be right, which passed in CI run 52892124078 (commit `55009a31a`; the run failed as a whole on other jobs);
 the source-built Marlin image lane also has V-CAPTURE-PICK-COLOR for an ordinary app's PickColor request (a real click returns the screen's color there, Escape and a lock return none, a locked session shows no picker, no picture is left behind), which passed in CI run 51920681093 (commit `e5d08ba8f`; the run failed as a whole on other gates);
