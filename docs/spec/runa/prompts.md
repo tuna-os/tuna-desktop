@@ -145,7 +145,9 @@ There is only a stand-in for the service.
 Runa serves the standard `org.freedesktop.impl.portal.Access` under the Tuna backend's name,
 `org.freedesktop.impl.portal.desktop.tuna`, where `tuna-portals.conf` routes `Access` and where the
 Accounts portal asks ([ADR 0034](../../adr/0034-shell-access-backend.md)). So the camera, location,
-screenshot, wallpaper and background questions show in the shell, in Dark Style when it is on.
+screenshot, wallpaper and background questions show in the shell, in Dark Style when it is on and on
+a light card when it is off. It is the one part of the shell that follows the style: the other
+dialogs stay dark.
 
 `runa/src/portal_lockdown.rs` takes the Tuna name, on the connection that the compositor names as the
 shell's, and serves `org.freedesktop.impl.portal.Lockdown` there too: the camera, microphone and
