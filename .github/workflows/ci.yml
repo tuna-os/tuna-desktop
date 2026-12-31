@@ -737,6 +737,7 @@ jobs:
       # The Scrolling tour gate says which step was lost (#2980).
       - run: python3 scripts/lib/tour-overlay-proof-tests.py
       - run: python3 scripts/lib/tuna-beta-plan-tests.py
+      - run: python3 scripts/lib/tuna-changelog-tests.py
       - run: python3 scripts/lib/ci-select-workflows-tests.py
       - run: python3 scripts/lib/tuna-aur-recipe-tests.py
       - run: python3 scripts/lib/tuna-copr-srpm-tests.py

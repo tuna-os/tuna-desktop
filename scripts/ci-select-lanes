@@ -1342,6 +1342,10 @@ NO_LANE = [
     # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
     # check job runs its tests (#2112).
     "scripts/tuna-ci-rerun",
+    # The release's plan and its page (beta-release.yml): the check job runs
+    # their tests.
+    "scripts/tuna-beta-plan",
+    "scripts/tuna-changelog",
     # The read-only push battery report (push-battery-report.yml): the check
     # job runs its tests (#3672).
     "scripts/tuna-push-battery-report",

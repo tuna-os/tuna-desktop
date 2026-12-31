@@ -16,6 +16,18 @@ on:
         required: false
         type: boolean
         default: false
+  # beta-release.yml: Runa's screens at the commit it releases.
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to take the screens of
+        required: true
+        type: string
+      screens_only:
+        description: Leave out the idle wakeup count
+        required: false
+        type: boolean
+        default: true
   # The idle wakeup count, nightly. The parity comparison stays on pushes and dispatches.
   schedule:
     - cron: '17 5 * * *'
@@ -39,7 +51,8 @@ concurrency:
 
 jobs:
   runa:
-    if: github.event_name != 'schedule'
+    # Called, the event is the caller's, which can be a schedule too.
+    if: github.event_name != 'schedule' || inputs.screens_only
     # 26.04 packages the Adwaita Sans font, which 24.04 does not.
     runs-on: ubuntu-26.04
     timeout-minutes: 120
@@ -193,7 +206,7 @@ jobs:
   # proof. The compositor is held to its budget; the shell's rate is recorded,
   # as Runa has no budget for it yet.
   idle-wakeups:
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && !inputs.screens_only
     # 26.04 has the kernel and the packages drm-smoke uses for vkms.
     runs-on: ubuntu-26.04
     timeout-minutes: 60
