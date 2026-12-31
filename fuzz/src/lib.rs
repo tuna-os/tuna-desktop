@@ -5,12 +5,12 @@ pub mod extension_sequences;
 /// The shell's lifecycle registry, compiled from its real source. The file is
 /// toolkit-free, so the fuzz target exercises the same state machine the
 /// shell runs rather than a copy.
-#[path = "../../crates/shell-gtk/src/extensions/registry.rs"]
+#[path = "../../crates/shell-common/src/extensions/registry.rs"]
 pub mod extension_registry;
 
 /// The crash-recovery files the registry reads back, also toolkit-free;
 /// `registry.rs` names it as `super::crash_guard`.
-#[path = "../../crates/shell-gtk/src/extensions/crash_guard.rs"]
+#[path = "../../crates/shell-common/src/extensions/crash_guard.rs"]
 pub mod crash_guard;
 
 /// Successful decodes must remain representable as a valid protocol frame.

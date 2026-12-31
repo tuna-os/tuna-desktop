@@ -1,11 +1,11 @@
-//! Bundle GNOME Shell's own icons (icons/README.md) as a GResource, as
+//! Bundle GNOME Shell's own icons (../shell-common/icons/README.md) as a GResource, as
 //! GNOME Shell does, so the shell finds them whatever the system theme.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
 fn main() {
-    let root = Path::new("icons");
+    let root = Path::new("../shell-common/icons");
     let mut files = Vec::new();
     for context in ["actions", "status"] {
         let dir = root.join("scalable").join(context);

@@ -38,6 +38,6 @@
 
 **Evidence:**
 
-`crates/agent` (registry, terminal resolution, argv), `crates/shell-gtk/src/default_agent.rs` (the shortcut), `crates/crash-agent` (`tuna-crash-agent`, `share/systemd/user/tuna-crash-agent.service`, wanted by `tuna-session.target`).
+`crates/agent` (registry, terminal resolution, argv), `crates/shell-common/src/default_agent.rs` (the shortcut), `crates/crash-agent` (`tuna-crash-agent`, `share/systemd/user/tuna-crash-agent.service`, wanted by `tuna-session.target`).
 [default-agent.md](../default-agent.md)
 Runa Tuna runs the same shortcut file, checked in a session by `runa/scrolling`.

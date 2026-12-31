@@ -2766,7 +2766,8 @@ jobs:
 
   # Runa's Alt+Tab with scroll mode's floating windows listed apart (#2012,
   # G-SCROLL-FLOAT-SWITCHER), its dock's window previews
-  # (G-RUNA-DOCK-PREVIEWS) and its question over a hung window (G-RUNA-STUCK).
+  # (G-RUNA-DOCK-PREVIEWS), its question over a hung window (G-RUNA-STUCK) and
+  # the pointer on its window menu (G-RUNA-WINDOW-MENU).
   # Part of the desktop-proofs lane, and a job of its own as only it builds Runa.
   runa-switcher:
     env:
@@ -2826,6 +2827,15 @@ jobs:
           s=0
           SHOTS="$RUNNER_TEMP/runa-switcher" runa/stuck target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/stuck.log" 2>&1 || s=$?
           cat "$RUNNER_TEMP/runa-switcher/stuck.log"
+          exit "$s"
+      - name: The pointer works the window menu
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          mkdir -p "$RUNNER_TEMP/runa-switcher"
+          s=0
+          SHOTS="$RUNNER_TEMP/runa-switcher" runa/window-menu target/debug runa/target/debug/runa-tuna "$RUNNER_TEMP/runa-switcher/assertions.txt" > "$RUNNER_TEMP/runa-switcher/window-menu.log" 2>&1 || s=$?
+          cat "$RUNNER_TEMP/runa-switcher/window-menu.log"
           exit "$s"
       - name: The screenshot keys save and copy
         if: ${{ !cancelled() }}
@@ -6169,7 +6179,8 @@ jobs:
     # 42395487640: about 12 minutes to a logged-in session, then 86-173 s per
     # application; the largest leg (web: 7 applications and automatic
     # timezone) needs about 31 of its 60 minutes. The data domain's journeys
-    # are longer (run 51881180048), so Calendar has its own leg. A leg states
+    # are longer (run 51881180048), so Calendar has its own leg, and so does
+    # Document Scanner (run 52888136666). A leg states
     # nothing about the matrix: it uploads a receipt and native-core-apps
     # joins them.
     name: native-core-apps-${{ matrix.leg }}
@@ -6177,7 +6188,7 @@ jobs:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         # scripts/lib/core_apps_legs.py LEGS; the join fails on any difference.
-        leg: [basic, data, calendar, media, system, web]
+        leg: [basic, data, calendar, media, scanner, system, web]
     runs-on: ubuntu-26.04
     needs: [select-lanes, core-apps-image]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.core-apps-image.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}

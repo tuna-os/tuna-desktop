@@ -70,7 +70,7 @@
 
 **Evidence:**
 
-In the installed session the volume and mic-mute keys are gnome-settings-daemon 51's own: gsd-media-keys (started by `tuna-session.target`) grabs them through `org.gnome.Shell` and applies `volume-step`, the `allow-volume-above-100-percent` ceiling, its feedback sound and the OSD through `ShowOSD`, while the shell binds none of the media-keys schema's keys (`crates/shell-gtk/src/keybindings.rs`);
+In the installed session the volume and mic-mute keys are gnome-settings-daemon 51's own: gsd-media-keys (started by `tuna-session.target`) grabs them through `org.gnome.Shell` and applies `volume-step`, the `allow-volume-above-100-percent` ceiling, its feedback sound and the OSD through `ShowOSD`, while the shell binds none of the media-keys schema's keys (`crates/shell-common/src/keybindings.rs`);
 G-GSD-MIC-MUTE and G-GSD-VOLUME-ONCE run the distribution gsd-media-keys against the nested shell (mic-mute with its OSD; one key press, one step).
 Without gsd-media-keys (the nested preview) the shell's native keys follow `allow-volume-above-100-percent` live up to GNOME's +11 dB ceiling like the slider, and disabling it clamps an already amplified level (`crates/shell-gtk/src/media_keys.rs`, `services.rs`);
 G-MEDIA-AMPLIFICATION proves it in the nested shell and V-AUDIO-AMPLIFICATION on the real HDA/PipeWire sink of the Marlin image (CI run 38878636595 and the published image, nightly 38844351544);

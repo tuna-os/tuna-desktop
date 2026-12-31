@@ -1062,6 +1062,7 @@ pub fn run() {
     let osd_monitor = RefCell::new(None);
     let menu_monitor = RefCell::new(None);
     let fonts = RefCell::new(adw::FONTS.0.to_owned());
+    let text_rendering = Cell::new(None);
     let said = RefCell::new(None);
     let toured = RefCell::new(None);
     let practised = RefCell::new(Vec::new());
@@ -1113,6 +1114,11 @@ pub fn run() {
             let fonts = s.fonts.clone();
             // For all surfaces.
             bar.update(move |_, tx| tx.set_font_families(fonts, adw::FONTS.1));
+        }
+        if text_rendering.replace(Some(s.text_rendering)) != Some(s.text_rendering) {
+            let rendering = s.text_rendering;
+            // For all surfaces (patches/rune-text-rendering.patch).
+            bar.update(move |_, _| rendering.apply());
         }
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;

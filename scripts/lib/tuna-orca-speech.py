@@ -146,7 +146,7 @@ def one_of(log, mark, timeout, names):
 
 
 def clock_text(when, clock_format, weekday, day):
-    """logic::clock_text (crates/shell-gtk/src/logic.rs) without seconds, its spaces plain."""
+    """logic::clock_text (crates/shell-common/src/logic.rs) without seconds, its spaces plain."""
     twelve = clock_format.strip("'") == "12h"
     parts = (["%a"] if weekday == "true" else []) + (["%b %-d"] if day == "true" else [])
     parts.append("%-I:%M %p" if twelve else "%H:%M")

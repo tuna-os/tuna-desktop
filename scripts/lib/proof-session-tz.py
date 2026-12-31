@@ -2,7 +2,7 @@
 """Print the fixed-offset zone a nested proof session runs in.
 
 GNOME's screen-time day, and the shell's wellbeing tracker
-(crates/shell-gtk/src/wellbeing.rs DAY_START_HOUR), starts at 03:00 local
+(crates/shell-common/src/wellbeing.rs DAY_START_HOUR), starts at 03:00 local
 time. A proof that crosses it resets the day's usage mid-gate. The zone
 chosen here puts the proof's start at TARGET_HOUR local time, twelve hours
 from either boundary, with the minutes unchanged.

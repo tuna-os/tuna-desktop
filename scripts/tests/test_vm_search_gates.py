@@ -589,7 +589,7 @@ class Fixture(unittest.TestCase):
         self.assertGreater(sum("vmcompose" in name.lower() for name in APPS.values()), search.APP_TILES)
 
     def test_the_limits_are_the_shells(self):
-        providers = (ROOT / "crates/shell-gtk/src/providers.rs").read_text()
+        providers = (ROOT / "crates/shell-common/src/providers.rs").read_text()
         self.assertIn(f"MAX_ROWS: usize = {search.PROVIDER_ROWS};", providers)
         self.assertIn(f"CALL_TIMEOUT_MS: i32 = {search.CALL_TIMEOUT_S * 1000};", providers)
         self.assertIn(f"MAX_RESULTS: usize = {search.APP_TILES};",
