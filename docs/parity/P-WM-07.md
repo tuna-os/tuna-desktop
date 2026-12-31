@@ -237,6 +237,9 @@
 - runa:strip_menu::tests::the_focus_mode_menu_offers_its_own_values
 - runa:the_map_fades_as_the_motion_policy_has_it
 - runa:the_map_has_nothing_in_it_until_it_is_shown
+- runa:the_workspace_popup_is_upright
+- runa:the_upright_popup_is_at_the_side_of_the_monitor
+- runa:the_workspace_popups_surface_grows_with_the_text
 - runa:shared::strip_position::tests::every_position_has_its_own_icon_and_tooltip
 - cargo:take_mode_drops_taken_windows_as_columns
 - cargo:take_mode_drops_in_place_and_clears_on_mode_change
@@ -399,3 +402,4 @@ the Marlin image built from source in CI run 38878636595 drives the strip with r
 main marlin-vm run 43698158084 (`30e46799e`, package `1.0.0beta.3-1`) passed V-STRIP-INSTALLED's 14 installed frames, adding a real Super+] consume, a GTK grip height resize inside the shared column and a Super+] expel, and V-STRIP-EDGE-STATIONARY;
 V-STRIP-COLUMN-CHORDS, inside the same installed strip run, walks focus with Super+Up/Down in the shared column and drives Super+Shift+[ expel, Super+I take, Super+O send and Super+Shift+] consume, each endpoint three stable compositor snapshots, which no cited run has passed yet, so the installed proof does not yet cover Super+Up/Down inside a column or Super+[ / Super+, / Super+., and the row stays nested;
 Runa Tuna shows the minimap, the name, its mark, the picture and the position bar by the same rules, checked in a session by `runa/scrolling`; Runa's minimap also fades in and out over 150 ms (`strip::MAP_FADE`), kept under Reduced Motion, instant with animations off and scaled by the slow-down factor, which the GTK shell's does not (#3540; `the_map_fades_as_the_motion_policy_has_it` and `the_map_has_nothing_in_it_until_it_is_shown` in `runa/src/strip.rs`; in a session, `runa/motion`'s `map` part requires pictures of the map part of the way, coming and going)
+Runa's workspace popup, a column in scroll mode, stands in the middle of the monitor's right edge (left in a right-to-left locale), and at the bottom centre in the other layouts (#3992; `the_upright_popup_is_at_the_side_of_the_monitor` in `runa/src/strip.rs`; `runa/scrolling` checks where the popup is in a session, windowed and scrolling).

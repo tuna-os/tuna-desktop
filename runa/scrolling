@@ -5,8 +5,9 @@
 # Usage: runa/scrolling GTK_BIN_DIR RUNA_BINARY
 #
 # The workspace's name, colour, picture and folder; the position in the top bar and its wheel; the
-# map while Super is held; the rows of the list of shortcuts; the offer of the tour, its steps and its
-# end; and an agent that opens in a terminal, or can't. Takes about a minute.
+# map while Super is held; where the workspace popup is; the rows of the list of shortcuts; the offer
+# of the tour, its steps and its end; and an agent that opens in a terminal, or can't. Takes about a
+# minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -56,6 +57,11 @@ s = json.load(open(sys.argv[1]))
 layer = lambda name: any(l["namespace"] == name for l in s["layers"])
 sys.exit(not eval(sys.argv[2]))' "$state" "$1"
 }
+# popup EXPRESSION: of the workspace popup at x, y, w, h on a monitor W wide and H high.
+popup() {
+    has "any((lambda x, y, w, h, W, H: $1)(*l['rect'], *s['outputs'][0]['rect'][2:])
+        for l in s['layers'] if l['namespace'] == 'tuna-workspace-popup')"
+}
 # red LEFT WIDTH: whether there is a red spot in that part of the bar.
 red() {
     agent screenshot "$dir/shot.png" >/dev/null || return
@@ -97,6 +103,10 @@ set_key org.gnome.desktop.wm.preferences workspace-names "['Mail', 'Code']"
 sleep 1
 hides '"Mail"' || fail "the other layouts don't name the workspace"
 echo "ok: the other layouts don't name the workspace"
+agent key super+Page_Down >/dev/null
+check "their workspace popup is at the bottom centre" popup 'abs(x + w / 2 - W / 2) <= 1 and y + h == H - 59'
+agent key super+Page_Up >/dev/null
+check "and goes" has "not layer('tuna-workspace-popup')"
 
 set_key $wm layout-mode scrolling
 check "turning scrolling on offers its tour" shows 'button "Start the Scrolling Tour"'
@@ -124,6 +134,7 @@ agent type tuna-where >/dev/null
 agent key Return >/dev/null
 check "programs start in its folder" grep -qx "$dir/folder" "$dir/where"
 agent key super+Page_Down >/dev/null
+check "the popup is in the middle of the right edge" popup 'x + w == W and abs(y + h / 2 - H / 2) <= 1'
 check "the next workspace has its own name" shows '"Code"'
 check "and the desktop's picture" wallpaper_is "$desktop"
 agent key super+Page_Up >/dev/null
