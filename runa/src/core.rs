@@ -49,6 +49,7 @@ use crate::displays::{self, Sources};
 use crate::dock::{self, Dock, Overlap, Plan};
 use crate::dock_previews;
 use crate::ext::Extensions;
+use crate::extensions::watch::{Interest, PathWatch};
 use crate::extras::Extras;
 use crate::guard::Vital;
 use crate::idle_lock;
@@ -4759,13 +4760,10 @@ fn watch_apps(core: &Shared) {
     // `AppInfoMonitor` says it once, and then waits for GIO's own list to be read again.
     let later = Rc::new(Cell::new(false));
     let monitors: Vec<_> = apps::default_app_dirs()
-        .iter()
-        .filter_map(|dir| {
-            let dir = gio::File::for_path(dir);
-            let flags = gio::FileMonitorFlags::WATCH_MOVES;
-            let monitor = dir.monitor_directory(flags, gio::Cancellable::NONE).ok()?;
+        .into_iter()
+        .map(|dir| {
             let (load, later) = (load.clone(), later.clone());
-            monitor.connect_changed(move |_, _, _, _| {
+            PathWatch::new(dir, Interest::Directory, move || {
                 if later.replace(true) {
                     return;
                 }
@@ -4775,8 +4773,7 @@ fn watch_apps(core: &Shared) {
                     later.set(false);
                     load();
                 });
-            });
-            Some(monitor)
+            })
         })
         .collect();
     let core = core.clone();
