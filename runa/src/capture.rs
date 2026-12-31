@@ -353,15 +353,6 @@ fn saved(file: PathBuf) -> Taken {
     }
 }
 
-/// The method and arguments of a direct screenshot. No flash is asked for: GNOME shows no effect
-/// for these keys, and a white screen is harsh on the eyes (#3964).
-fn shot_call(window: bool, into: String) -> (&'static str, Variant) {
-    match window {
-        true => ("ScreenshotWindow", (true, false, false, into).to_variant()),
-        false => ("Screenshot", (false, false, into).to_variant()),
-    }
-}
-
 /// A picture of the whole screen or the focused window, with nothing to choose. The compositor
 /// saves it, unless saving is forbidden: then it goes through a private file that is gone at once.
 pub async fn shoot(bus: gio::DBusConnection, window: bool) -> Option<Taken> {
@@ -371,7 +362,7 @@ pub async fn shoot(bus: gio::DBusConnection, window: bool) -> Option<Taken> {
     });
     let into = scratch.as_deref().unwrap_or(Path::new(""));
     let into = into.to_string_lossy().into_owned();
-    let (method, args) = shot_call(window, into);
+    let (method, args) = crate::screenshot_request::direct_call(window, &into);
     let reply = ask(&bus, NAME, method, args).await;
     let done = reply.and_then(|r| r.get::<(bool, String)>());
     let done = done.filter(|(done, _)| *done);
@@ -443,18 +434,6 @@ pub mod tests {
         assert_eq!(taken.file.as_ref(), Some(&path));
         let image = taken.image.expect("nothing to copy");
         assert_eq!(image.png(), std::fs::read(&path).unwrap());
-    }
-
-    #[test]
-    fn a_direct_screenshot_asks_for_no_flash() {
-        let (method, args) = shot_call(false, String::new());
-        assert_eq!(method, "Screenshot");
-        let (_, flash, _) = args.get::<(bool, bool, String)>().unwrap();
-        assert!(!flash);
-        let (method, args) = shot_call(true, String::new());
-        assert_eq!(method, "ScreenshotWindow");
-        let (_, _, flash, _) = args.get::<(bool, bool, bool, String)>().unwrap();
-        assert!(!flash);
     }
 
     #[test]

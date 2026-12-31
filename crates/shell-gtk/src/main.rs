@@ -3772,9 +3772,6 @@ fn open_settings_panel(panel: &str) {
 /// runtime file that is read back and removed at once, never into
 /// Pictures.
 ///
-/// No flash is asked for: GNOME shows no effect for these keys, and a
-/// white screen is harsh on the eyes (#3964).
-///
 /// `done` is told the saved file. It is told of none, or dropped, when
 /// there is none.
 fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_request::Done) {
@@ -3792,14 +3789,7 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_
                 let Ok(conn) = conn else {
                     return;
                 };
-                let (method, args) = if window {
-                    (
-                        "ScreenshotWindow",
-                        (true, false, false, target.as_str()).to_variant(),
-                    )
-                } else {
-                    ("Screenshot", (false, false, target.as_str()).to_variant())
-                };
+                let (method, args) = screenshot_request::direct_call(window, &target);
                 conn.call(
                     Some("org.gnome.Shell.Screenshot"),
                     "/org/gnome/Shell/Screenshot",
