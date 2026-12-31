@@ -403,6 +403,7 @@ CODE_OWNED = [
     # App relaunch (#1634): its store, the session manager serving it and
     # the switch's schema run G-APP-RESTORE* there too.
     ("crates/compositor/src/app_restore.rs", ["session-restore-gtk"]),
+    ("crates/compositor/src/window_memory.rs", ["session-restore-gtk"]),
     ("crates/compositor/src/session_manager.rs", ["session-restore-gtk"]),
     ("crates/compositor/src/session_manager/save_restore_portal.rs", ["session-restore-gtk"]),
     ("share/glib-2.0/schemas/*", ["session-restore-gtk"]),

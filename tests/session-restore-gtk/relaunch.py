@@ -12,8 +12,8 @@ with a desktop file. Each logout is gnome-session's forced
 the hardware session's does (TUNA_SESSION_KIND=hardware); each login is a
 new compositor on the same home.
 
-  G-APP-RESTORE-OFF      with org.tuna.desktop.session app-restore at its
-                         default (false) RestoreSupported is false and the
+  G-APP-RESTORE-OFF      with org.tuna.desktop.session app-restore off (it
+                         is on by default) RestoreSupported is false and the
                          app's RegisterRestore is UnknownMethod, as on
                          GNOME 51
   G-APP-RESTORE          with it on, RestoreSupported is true; the app,
@@ -221,7 +221,8 @@ try:
     env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
     spawn(["Xvfb", ":99", "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp", "-noreset"], "xvfb")
     wait(lambda: subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0, "Xvfb")
-    check(run(["gsettings", "get", "org.tuna.desktop.session", "app-restore"]) == "false", "the switch is off by default")
+    check(run(["gsettings", "get", "org.tuna.desktop.session", "app-restore"]) == "true", "the switch is on by default")
+    run(["gsettings", "set", "org.tuna.desktop.session", "app-restore", "false"])
 
     # --- Off: GNOME 51's answers.
     core, xwin = start_compositor("compositor-off")
@@ -238,7 +239,7 @@ try:
     core.wait(timeout=15)
 
     # --- On: launched, moved, logged out, relaunched.
-    run(["gsettings", "set", "org.tuna.desktop.session", "app-restore", "true"])
+    run(["gsettings", "reset", "org.tuna.desktop.session", "app-restore"])
     core, xwin = start_compositor("compositor-1")
     check(restore_supported(), "RestoreSupported is false with the switch on")
     launch("app-1")

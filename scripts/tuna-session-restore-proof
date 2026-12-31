@@ -401,7 +401,7 @@ try:
         shutil.copy(xml, schemas)
     subprocess.run(["glib-compile-schemas", str(schemas)], check=True, stderr=subprocess.DEVNULL)
     env.update(GSETTINGS_SCHEMA_DIR=str(schemas), TUNA_SESSION_KIND="hardware")
-    run(["gsettings", "set", "org.tuna.desktop.session", "restore-windows", "true"])
+    assert run(["gsettings", "get", "org.tuna.desktop.session", "restore-windows"]) == "true", "off by default"
     keeping = {"TUNA_RESTORE_WINDOWS": "1"}
     starter = art / "start-app"
     starter.write_text(f"#!/bin/sh\necho start >>'{starts}'\n"

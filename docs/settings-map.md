@@ -194,7 +194,7 @@ directory metadata alone does not prove membership is unchanged.
 
 ## GNOME Settings Daemon plugins
 
-`org.tuna.desktop.session restore-windows` (off by default, read at login)
+`org.tuna.desktop.session restore-windows` (on by default, read at login)
 also brings back the windows of apps with no session support: the compositor
 remembers what is open, starts those apps again and places their windows
 (`window_memory.rs`). Tuna's own; GNOME has no counterpart.
@@ -214,13 +214,13 @@ plugins and the shell's power menu use (`InhibitedActions`, `SessionIsActive`,
 `Shutdown`, `Reboot` and `Logout`, which open the shell's
 `org.gnome.SessionManager.EndSessionDialog` and carry its confirmation out);
 idle inhibitors also hold off Tuna's idle lock.
-Its `RestoreSupported` is false, as gnome-session 51 reports it, so GNOME
-Settings hides "Reopen Windows After Login"; window restoration is the client
-opt-in of `xdg_session_manager_v1` (P-SY-08). Tuna's
-`org.tuna.desktop.session app-restore` (off by default, read at login) turns
-on app relaunch: `RestoreSupported` becomes true, so the row shows, bound to
-`org.gnome.desktop.session save-restore`, and gnome-session 51's private
-`RegisterRestore` family is served (#1634).
+Window restoration is the client opt-in of `xdg_session_manager_v1` (P-SY-08).
+Tuna's `org.tuna.desktop.session app-restore` (on by default, read at login)
+is app relaunch: `RestoreSupported` is true, so GNOME Settings shows "Reopen
+Windows After Login", bound to `org.gnome.desktop.session save-restore`, and
+gnome-session 51's private `RegisterRestore` family is served (#1634). With it
+off `RestoreSupported` is false, as gnome-session 51 reports it, and the row is
+hidden.
 Proof V-GSD-PLUGINS checks every started plugin's process, user, unit and bus name.
 
 | Plugin (bus name `org.gnome.SettingsDaemon.*`) | GNOME 51 target | Tuna session |
