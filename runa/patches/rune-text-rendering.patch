@@ -36,19 +36,19 @@ index 00000000..18b33490
 +
 +type Rendering = (FontSmoothing, Option<SubpixelOrder>);
 +
-+rune_core::tls::thread_local! {
-+    static CHOSEN: std::cell::Cell<Option<Rendering>> = const { std::cell::Cell::new(None) };
-+}
++static CHOSEN: std::sync::Mutex<Option<Rendering>> = std::sync::Mutex::new(None);
 +
-+/// Rasterise in `mode` in every runtime on this thread, and in those made later, from their next
-+/// frame. `order` is for the subpixel modes; None leaves the detected one.
++/// Rasterise in `mode` in every runtime, and in those made later, from their next frame. Call it
++/// on any thread; it wakes none of them. `order` is for the subpixel modes; None leaves the
++/// detected one.
 +pub fn choose(mode: FontSmoothing, order: Option<SubpixelOrder>) {
-+    CHOSEN.with(|chosen| chosen.set(Some((mode, order))));
++    *CHOSEN.lock().unwrap() = Some((mode, order));
 +}
 +
 +impl RuntimeCore {
 +    pub(crate) fn follow_text_rendering(&mut self) {
-+        if let Some((mode, order)) = CHOSEN.with(std::cell::Cell::get) {
++        let chosen = *CHOSEN.lock().unwrap();
++        if let Some((mode, order)) = chosen {
 +            // Both cost nothing when this runtime already draws so.
 +            if let Some(order) = order {
 +                self.set_subpixel_order(order);

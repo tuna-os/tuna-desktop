@@ -59,7 +59,7 @@ impl Rendering {
         Self { smoothing, order }
     }
 
-    /// For every surface of this thread, from its next frame.
+    /// For every surface, from its next frame. Wakes none: update them after it.
     pub fn apply(self) {
         rune::runtime::text_rendering::choose(self.smoothing, self.order);
     }

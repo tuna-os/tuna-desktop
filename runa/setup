@@ -5,6 +5,7 @@
 # optional ones it gets the one that keeps the bar moving while the overview opens (docs/spec/runa/gpu.md).
 # Then it gets the patches in patches/: a copy that does not go to the Wayland data device says why,
 # every surface can be told how to rasterise text,
+# an open popup menu is drawn again when subpixel text is ready for it,
 # and a surface can change its layer-shell namespace. rune-adwaita gets patches/adwaita-*.patch,
 # when there are any: changes it doesn't have yet.
 #

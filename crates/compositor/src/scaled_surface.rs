@@ -22,6 +22,7 @@
 
 use std::{collections::HashMap, time::Duration, time::Instant};
 
+use crate::overview_card::ClipArea;
 use smithay::{
     backend::renderer::{
         element::{
@@ -70,8 +71,8 @@ impl Placement {
     }
 }
 
-/// The corners a window's surface is clipped to although its client drew
-/// them square (#3511): the radius in logical pixels and the clip programs
+/// The corners a window's surface is clipped to where its client drew
+/// them squarer (#3511): the radius in logical pixels and the clip programs
 /// that draw it, as [`crate::overview_card`] clips a card.
 #[derive(Debug, Clone)]
 pub struct Corner {
@@ -96,6 +97,9 @@ pub struct ScaledSurface {
     brightness: f32,
     /// The corners the scene's draw clips round.
     corner: Option<Corner>,
+    /// The window frame those are the corners of, from the tree's buffer
+    /// origin.
+    frame: Rectangle<i32, Logical>,
 }
 
 impl ScaledSurface {
@@ -108,16 +112,114 @@ impl ScaledSurface {
             clip: None,
             brightness: 1.0,
             corner: None,
+            frame: Rectangle::default(),
         }
     }
 
-    /// Draw this surface with its corners clipped round (see [`Corner`]).
-    /// The radius follows the placement's scale, so a window that opens,
-    /// minimizes or restores keeps its corners in proportion.
-    pub fn round(&mut self, mut corner: Corner) {
+    /// Clip what this surface has at the corners of its window's `frame`
+    /// (see [`Corner`]), `frame` being relative to the tree's buffer
+    /// origin. A surface clear of all four is left alone. The radius
+    /// follows the placement's scale, so a window that opens, minimizes or
+    /// restores keeps its corners in proportion.
+    pub fn round(&mut self, mut corner: Corner, frame: Rectangle<i32, Logical>) {
         let scale = self.placement.scale;
         corner.radius *= scale.x.min(scale.y) as f32;
-        self.corner = (corner.radius > 0.0).then_some(corner);
+        self.frame = frame;
+        let output = self.placement.output_scale;
+        let quad = self.quad(output);
+        // A solid colour is drawn without a texture shader.
+        let touches = matches!(self.element.texture(), WaylandSurfaceTexture::Texture(_))
+            && crate::overview_card::corner_squares(
+                self.frame_quad(output),
+                corner.radius * output.x as f32,
+            )
+            .into_iter()
+            .any(|square| square.overlaps(quad));
+        self.corner = (touches && corner.radius > 0.0).then_some(corner);
+    }
+
+    /// The pixels of the window frame [`Self::round`] was given.
+    fn frame_quad(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        let frame = self.frame.to_f64();
+        let start: Point<i32, Physical> = frame.loc.to_physical(scale).to_i32_round();
+        let end: Point<i32, Physical> = (frame.loc + frame.size.to_point())
+            .to_physical(scale)
+            .to_i32_round();
+        let loc = self.placement.anchor + start;
+        covered(Rectangle::new(
+            self.place(loc.to_f64()),
+            Size::<i32, Physical>::from((end.x - start.x, end.y - start.y))
+                .to_f64()
+                .upscale(self.placement.scale),
+        ))
+    }
+
+    /// The corner squares, relative to what is drawn, whose clip samples
+    /// any of `damage` (the inner element's).
+    fn corners_sampling(
+        &self,
+        scale: Scale<f64>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Vec<Rectangle<i32, Physical>> {
+        let Some(corner) = &self.corner else {
+            return Vec::new();
+        };
+        let geometry = self.geometry(scale);
+        let area = Rectangle::from_size(geometry.size);
+        let reach = crate::overview_card::CORNER_SAMPLE_REACH;
+        crate::overview_card::corner_squares(self.frame_quad(scale), corner.radius * scale.x as f32)
+            .into_iter()
+            .filter(|square| {
+                let sampled = Rectangle::<i32, Physical>::new(
+                    square.loc - Point::from((reach, reach)),
+                    (square.size.w + 2 * reach, square.size.h + 2 * reach).into(),
+                )
+                .to_f64();
+                damage
+                    .iter()
+                    .any(|&rect| self.carry(scale, rect).overlaps(sampled))
+            })
+            .filter_map(|mut square| {
+                square.loc -= geometry.loc;
+                square.intersection(area)
+            })
+            .collect()
+    }
+
+    /// Where the frame lies for the clip shader, which works on the
+    /// buffer's texture coordinates: turned as the buffer is, and offset
+    /// by what a viewport crops.
+    pub fn clip_area(&self, scale: Scale<f64>) -> Option<ClipArea> {
+        let WaylandSurfaceTexture::Texture(texture) = self.element.texture() else {
+            return None;
+        };
+        let quad = self.quad(scale);
+        let mut part = self.frame_quad(scale);
+        part.loc -= quad.loc;
+        let transform = self.element.transform();
+        let area = Size::<f64, Logical>::from((f64::from(quad.size.w), f64::from(quad.size.h)));
+        let part = Rectangle::<f64, Logical>::new(
+            (f64::from(part.loc.x), f64::from(part.loc.y)).into(),
+            (f64::from(part.size.w), f64::from(part.size.h)).into(),
+        )
+        .to_buffer(1.0, transform, &area);
+        let turned = transform.transform_size(area);
+        let (src, tex) = (self.element.src(), texture.size());
+        if src.size.w <= 0.0 || src.size.h <= 0.0 {
+            return None;
+        }
+        let (kx, ky) = (turned.w / src.size.w, turned.h / src.size.h);
+        let mut space = [f64::from(tex.w) * kx, f64::from(tex.h) * ky];
+        let mut origin = [part.loc.x + src.loc.x * kx, part.loc.y + src.loc.y * ky];
+        if texture.is_y_inverted() {
+            origin[1] -= space[1];
+            space[1] = -space[1];
+        }
+        Some(ClipArea {
+            space: space.map(|v| v as f32),
+            origin: origin.map(|v| v as f32),
+            size: [part.size.w as f32, part.size.h as f32],
+        })
     }
 
     /// The corners the scene's draw clips round, if any.
@@ -396,8 +498,14 @@ impl Element for ScaledSurface {
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
         let damage = self.element.damage_since(scale, commit);
+        // A clipped corner is filled from texels around it, so a repaint
+        // of any of those repaints the corner.
+        let corners = self.corners_sampling(scale, &damage);
         if self.unscaled() {
-            return damage;
+            if corners.is_empty() {
+                return damage;
+            }
+            return damage.into_iter().chain(corners).collect();
         }
         let geometry = self.geometry(scale);
         let area = Rectangle::from_size(geometry.size);
@@ -415,6 +523,7 @@ impl Element for ScaledSurface {
                 )
                 .intersection(area)
             })
+            .chain(corners)
             .collect()
     }
 
@@ -437,23 +546,23 @@ impl Element for ScaledSurface {
         let Some(corner) = &self.corner else {
             return regions;
         };
-        // The clipped corners show what is behind them.
-        // The cross is the whole quad's, placed where the clip leaves it:
-        // an edge the clip cut is not a corner.
-        let (quad, geometry) = (self.quad(scale), self.geometry(scale));
-        let cross = crate::overview_card::opaque_cross(
-            quad.size.w,
-            quad.size.h,
+        // The clipped corners show what is behind them. They are the
+        // frame's, placed where the clip leaves it: an edge the clip cut is
+        // not a corner.
+        let off = self.geometry(scale).loc;
+        let squares: Vec<_> = crate::overview_card::corner_squares(
+            self.frame_quad(scale),
             corner.radius * scale.x as f32,
-        );
-        let off = quad.loc - geometry.loc;
+        )
+        .into_iter()
+        .map(|mut square| {
+            square.loc -= off;
+            square
+        })
+        .collect();
         regions
             .into_iter()
-            .flat_map(|rect| {
-                cross
-                    .iter()
-                    .filter_map(move |c| rect.intersection(Rectangle::new(c.loc + off, c.size)))
-            })
+            .flat_map(|rect| rect.subtract_rects(squares.iter().copied()))
             .collect()
     }
 

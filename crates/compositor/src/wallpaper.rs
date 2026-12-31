@@ -797,6 +797,9 @@ impl std::fmt::Debug for CardCache {
     }
 }
 
+/// GNOME's default accent colour, blue (`#3584e4`).
+pub(crate) const DEFAULT_ACCENT: [f32; 3] = [53.0 / 255.0, 132.0 / 255.0, 228.0 / 255.0];
+
 /// Parse `#rrggbb` (GNOME's `primary-color` format) into 0..1 floats.
 pub fn parse_color(text: &str) -> Option<[f32; 3]> {
     let hex = text.trim().strip_prefix('#')?;
@@ -1529,8 +1532,7 @@ impl Wallpaper {
     /// GNOME's accent color as last published (the shell resolves
     /// `accent-color` to RGB), else GNOME's default blue.
     pub fn accent(&self) -> [f32; 3] {
-        self.accent
-            .unwrap_or([53.0 / 255.0, 132.0 / 255.0, 228.0 / 255.0])
+        self.accent.unwrap_or(DEFAULT_ACCENT)
     }
 
     /// GNOME's `primary-color` as last published, for the clear under

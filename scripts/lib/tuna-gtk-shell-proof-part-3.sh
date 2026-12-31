@@ -2324,7 +2324,7 @@ fi
 
 # niri's scrollable tiling (Super+Shift+T): the windows become a strip of
 # columns with 16px gaps on every side, the view follows the focused
-# column (whole on screen), niri's focus ring (4px of #7fc8ff) marks it,
+# column (whole on screen), niri's focus ring (4px of the accent) marks it,
 # Super+R steps its width and Super+Left moves focus along the strip.
 strip_whole() {
     cstate '((.strip_view - .strip_offset) | fabs) < 0.1' "scroll view settled" 5 || return 1
@@ -2369,11 +2369,24 @@ $ring_px
 PIXEL
 { [ "${ring_r:-0}" -ge 200 ] && [ "${ring_g:-255}" -le 60 ] && [ "${ring_b:-255}" -le 60 ]; } ||
     fail G-SCROLL-FOCUS-RING "the 8px red ring does not show 6px left of the column (pixel $ring_px)"
+# By default the ring is in the accent (#3994), pinned to blue above; an
+# explicit colour holds through an accent change.
+if gsettings range org.gnome.desktop.interface accent-color >/dev/null 2>&1; then
+    tuna_gsettings_set org.gnome.desktop.interface accent-color red
+    sleep 1
+    cstate '.focus_ring == {"width": 8, "color": [255, 0, 0]}' "ring override" ||
+        fail G-SCROLL-FOCUS-RING "the accent replaced focus-ring-active-color: $(jq -c .focus_ring "$CSTATE")"
+    tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
+    tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
+    cstate '.focus_ring == {"width": 4, "color": [230, 45, 66]}' "accent ring" ||
+        fail G-SCROLL-FOCUS-RING "the ring did not take the red accent: $(jq -c .focus_ring "$CSTATE")"
+    tuna_gsettings_set org.gnome.desktop.interface accent-color blue
+fi
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
-cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]}' "default ring" ||
-    fail G-SCROLL-FOCUS-RING "niri's default ring did not come back: $(jq -c .focus_ring "$CSTATE")"
-pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live"
+cstate '.focus_ring == {"width": 4, "color": [53, 132, 228]}' "default ring" ||
+    fail G-SCROLL-FOCUS-RING "the accent ring did not come back: $(jq -c .focus_ring "$CSTATE")"
+pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live, which otherwise follows the accent"
 # niri's gradient (#2027): without an angle it runs down the ring, red
 # beside the column's top and blue beside its bottom.
 tuna_gsettings_set org.tuna.shell.strip focus-ring-width 8
@@ -2397,8 +2410,8 @@ echo "tuna-gtk-shell-proof: ring gradient top $gradient_top bottom $gradient_bot
     fail G-SCROLL-FOCUS-RING-GRADIENT "the ring is not blue beside the column's bottom (pixel $gradient_bottom)"
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-gradient
-cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]} and .focus_ring_gradient == null' "default ring" ||
-    fail G-SCROLL-FOCUS-RING-GRADIENT "niri's default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
+cstate '.focus_ring == {"width": 4, "color": [53, 132, 228]} and .focus_ring_gradient == null' "default ring" ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
 pass G-SCROLL-FOCUS-RING-GRADIENT "focus-ring-active-gradient runs down the ring live"
 # niri's border (#2027): 8px of red just outside the focused window, which
 # gives them up at its top and bottom; the gap stays outside them.

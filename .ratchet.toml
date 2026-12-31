@@ -31,7 +31,7 @@ budget = 195
 description = ".unwrap() in non-test Rust"
 pattern = '\.unwrap\(\)'
 include = ["**/*.rs"]
-budget = 116
+budget = 115
 
 [metrics.allow]
 description = "#[allow(...)] / #![allow(...)] in non-test Rust"
