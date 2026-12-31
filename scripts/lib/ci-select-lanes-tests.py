@@ -64,7 +64,7 @@ class Selection(unittest.TestCase):
                 self.assertEqual(pr(path), ["desktop-proofs"])
         # Its client is also the one of the gtk-shell restore proof.
         self.assertEqual(pr("crates/compositor/examples/tuna-session-restore-client.rs"),
-                         ["desktop-proofs", "gtk-shell"])
+                         ["hotplug", "desktop-proofs", "gtk-shell"])
 
     def test_the_animation_policys_files_run_their_drm_gate(self):
         # D-ANIMATIONS-SOFTWARE (#1542), whatever the rotation picked.

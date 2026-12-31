@@ -448,9 +448,6 @@ CODE_OWNED = [
     # (marlin-vm's integration leg, #588). protocol-probe is also
     # D-TOPLEVEL-DRAG-MONITOR's on vkms (hotplug).
     ("crates/compositor/examples/protocol-probe.rs", ["marlin-vm", "hotplug"]),
-    # G-SESSION-RESTORE-OUTPUTS-*'s client on vkms; the nested
-    # tuna-session-restore-proof (gtk-shell) uses it too.
-    ("crates/compositor/examples/tuna-session-restore-client.rs", ["desktop-proofs", "gtk-shell", "hotplug"]),
     ("crates/compositor/examples/shortcut-inhibit-client.rs", ["marlin-vm"]),
 ]
 
@@ -1079,9 +1076,12 @@ OWNED = [
     ("runa/window-menu", ["desktop-proofs"]),
     # G-RUNA-SCREENSHOT-COPY, run by the same job.
     ("runa/screenshot-copy", ["desktop-proofs"]),
-    # G-RESTORE-LOGIN-TIME (#4019), run by the same job; its client too.
+    # G-RESTORE-LOGIN-TIME (#4019), run by the same job.
     ("scripts/tuna-restore-login-time-proof", ["desktop-proofs"]),
     ("scripts/lib/restore_login_time.py", ["desktop-proofs"]),
+    # The nested tuna-session-restore-proof (gtk-shell) and
+    # G-SESSION-RESTORE-OUTPUTS-* on vkms (hotplug) use the client too.
+    ("crates/compositor/examples/tuna-session-restore-client.rs", ["desktop-proofs", "gtk-shell", "hotplug"]),
     # The agent-driven session, its proof and the MCP server it drives live.
     ("scripts/tuna-agent*", ["desktop-proofs"]),
     # readout.py also reads the login screen's entry (G-GREETER-ENTRY-DOTS).
