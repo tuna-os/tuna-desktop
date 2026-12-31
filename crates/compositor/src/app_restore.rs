@@ -143,7 +143,7 @@ pub struct AppStore {
     pub apps: BTreeMap<String, AppRecord>,
 }
 
-fn valid_app_id(app_id: &str) -> bool {
+pub(crate) fn valid_app_id(app_id: &str) -> bool {
     !app_id.is_empty()
         && app_id.len() <= 255
         && !app_id.starts_with('.')

@@ -100,6 +100,65 @@ fn apps_of(windows: &[Remembered]) -> Vec<String> {
     apps
 }
 
+/// The XDG configuration directories, most important first.
+fn config_dirs() -> Vec<PathBuf> {
+    let absolute = |dir: &PathBuf| dir.is_absolute();
+    let home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(absolute)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    let system = std::env::var("XDG_CONFIG_DIRS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/etc/xdg".to_owned());
+    home.into_iter()
+        .chain(system.split(':').map(PathBuf::from).filter(absolute))
+        .collect()
+}
+
+/// Whether XDG autostart starts `app_id` in this session, so that the list
+/// must not start it too.
+pub(crate) fn autostarted(app_id: &str) -> bool {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    autostarted_in(&config_dirs(), &desktop, app_id)
+}
+
+/// The entry `autostart/<app_id>.desktop` of the first directory that has
+/// one decides, as in systemd's autostart generator, which runs it.
+fn autostarted_in(dirs: &[PathBuf], desktop: &str, app_id: &str) -> bool {
+    if !crate::app_restore::valid_app_id(app_id) {
+        return false;
+    }
+    let name = format!("{app_id}.desktop");
+    let Some(text) = dirs
+        .iter()
+        .find_map(|dir| std::fs::read_to_string(dir.join("autostart").join(&name)).ok())
+    else {
+        return false;
+    };
+    let entry: Vec<(&str, &str)> = text
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .collect();
+    let value = |key: &str| entry.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    let set = |key| value(key) == Some("true");
+    let names_us = |list: &str| {
+        list.split(';')
+            .any(|name| !name.is_empty() && desktop.split(':').any(|d| d == name))
+    };
+    !(set("Hidden")
+        || set("X-systemd-skip")
+        || set("X-GNOME-HiddenUnderSystemd")
+        || value("X-GNOME-Autostart-Phase").is_some()
+        || value("OnlyShowIn").is_some_and(|list| !names_us(list))
+        || value("NotShowIn").is_some_and(names_us))
+}
+
 fn path() -> Option<PathBuf> {
     crate::app_restore::default_store_path().map(|p| p.with_file_name("windows.json"))
 }
@@ -259,6 +318,40 @@ mod tests {
         assert_eq!(parse(&to_json(&windows)), windows);
         assert_eq!(apps_of(&windows), ["a", "b"]);
         assert!(parse("junk").is_empty());
+    }
+
+    #[test]
+    fn an_app_that_autostart_starts_here_is_left_to_it() {
+        let user = tempfile::tempdir().unwrap();
+        let system = tempfile::tempdir().unwrap();
+        let dirs = [user.path().to_owned(), system.path().to_owned()];
+        let entry = |dir: &Path, keys: &str| {
+            std::fs::create_dir_all(dir.join("autostart")).unwrap();
+            let text =
+                format!("[Desktop Entry]\nExec=a\n{keys}\n[Desktop Action x]\nHidden=true\n");
+            std::fs::write(dir.join("autostart/org.a.App.desktop"), text).unwrap();
+        };
+        let starts = || autostarted_in(&dirs, "Tuna:GNOME", "org.a.App");
+        assert!(!starts(), "no entry");
+        entry(system.path(), "");
+        assert!(starts());
+        for keys in ["OnlyShowIn=GNOME;", "NotShowIn=KDE;"] {
+            entry(user.path(), keys);
+            assert!(starts(), "{keys}");
+        }
+        // The user's entry overrides the system's.
+        for keys in [
+            "Hidden=true",
+            "OnlyShowIn=KDE;",
+            "NotShowIn=GNOME;",
+            "X-systemd-skip=true",
+            "X-GNOME-HiddenUnderSystemd=true",
+            "X-GNOME-Autostart-Phase=Panel",
+        ] {
+            entry(user.path(), keys);
+            assert!(!starts(), "{keys}");
+        }
+        assert!(!autostarted_in(&dirs, "Tuna:GNOME", "../org.a.App"));
     }
 
     #[test]

@@ -82,6 +82,39 @@ Tuna's own apps do not save state yet. An app keeps only what it
 implements `GtkRestorable` for; other GTK apps are relaunched with their
 windows at most.
 
+## Apps without session support: `restore-windows`
+
+Tuna's own, for the apps neither mechanism above reaches (#4012). The
+compositor keeps a list of the open windows (app ID, title, place, state,
+stacking order, and in scroll mode strip column, tile order and width) in
+`$XDG_STATE_HOME/tuna/windows.json`, `0600`, at most 64 windows. It is
+brought up to date every 5 s and frozen once the end of the session is
+asked for. Unlike the session store it holds window titles, to tell an
+app's windows apart. At the next login each listed app is started through
+`<app-id>.desktop`, and its new windows are placed as the list says.
+Contents are the app's business: several windows of one app return only if
+the app reopens them, and an app without a desktop file is not started.
+
+| Switch (`org.tuna.desktop.session`, off by default) | What comes back |
+|---|---|
+| `restore-windows` | the listed apps and their window places |
+| `app-restore` | apps that register to be restored, with what they saved themselves |
+
+Both also need `org.gnome.desktop.session save-restore` (true by default),
+and both are read at login. They can be on together:
+
+- An app the relaunch store (`app-restore`) starts is started by it alone,
+  not again from the list.
+- A window restored from an xdg session is left to that session, and the
+  list's entry for its app is dropped.
+- An app with an XDG autostart entry that runs in this session
+  (`autostart/<app-id>.desktop`, not `Hidden` or excluded by `OnlyShowIn`
+  or `NotShowIn`) is left to autostart, and its windows are still placed.
+  An autostart entry under another file name is not recognised.
+
+Proven nested (`scripts/tuna-session-restore-proof`, G-WINDOW-MEMORY*). Not
+proven: logout and reboot of the installed image.
+
 ## Where upstream is
 
 ### The Wayland protocol

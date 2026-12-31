@@ -51,6 +51,10 @@
 - cargo:a_column_comes_back_with_its_windows_order_width_and_tabs
 - cargo:a_place_in_the_strip_survives_the_file_and_bad_ones_are_dropped
 - cargo:the_portal_registers_into_the_same_store_and_close2_tells_quits_from_crashes
+- proof:G-WINDOW-MEMORY
+- proof:G-WINDOW-MEMORY-STRIP
+- proof:G-WINDOW-MEMORY-AUTOSTART
+- cargo:an_app_that_autostart_starts_here_is_left_to_it
 
 **Evidence:**
 
@@ -85,4 +89,5 @@ and it belongs to hardware qualification (docs/design/session-restore.md and [#1
 a stock GTK 4.26 app is to be checked once GTK ships the API again;
 no GNOME 51 app can opt in,
 so the real-app proof uses the pinned GTK 4.23.2 build.
+Tuna's own `restore-windows` (#4012), for apps with no session support: G-WINDOW-MEMORY* (`scripts/tuna-session-restore-proof`, gtk-shell job) starts the app again at the next nested login, places its window, brings back strip column order, widths and tile order, and leaves an autostarted app to autostart (played by the proof); no installed logout or reboot of it has been run.
 Beyond GNOME 51 (docs/design/session-restore.md, full session restore): scroll mode puts a window back into its strip column, and the compositor serves the SaveRestore portal backend. G-RESTORE-* (`scripts/tuna-session-restore-full-proof`, session-restore-gtk job) builds GTK 4.24.1 and xdg-desktop-portal 1.22.1 with `patches/`, and restores a real app with its windows, columns and text after logout and login, and after a kill; no Flatpak app, installed image or multi-output hardware is covered.
