@@ -85,7 +85,7 @@ bound to its app ID, and a second Flatpak can open neither that session
 nor the state file. The gate makes a runtime of its own, so that CI does not
 wait for Flathub; `scripts/tuna-session-restore-full-proof --gnome-runtime`
 does the same on Flathub's GNOME 51 runtime, and passed on 2026-12-31
-([run](https://github.com/tuna-os/tuna-desktop/actions/runs/53038541835)). [How Flatpak apps get the GTK](#how-flatpak-apps-get-the-gtk)
+([run](https://github.com/tuna-os/tuna-desktop/actions/runs/53046325728)). [How Flatpak apps get the GTK](#how-flatpak-apps-get-the-gtk)
 is settled below.
 
 ### Apps with no support of their own
