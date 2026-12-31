@@ -6765,6 +6765,9 @@ class SettingsAppsGuest:
         self.ui_override = {}
         self.restores = []
         self.portal_asked = []
+        self.pids = {'store': 500, 'settings': 9001}
+        self.opens = 0
+        self.store_restarts = 0
 
     def scene(self):
         windows = ([{'id': self.SETTINGS_ID, 'app_id': 'org.gnome.Settings', 'rect': list(self.WINDOW)}]
@@ -6889,11 +6892,31 @@ class SettingsAppsGuest:
                 granted = False
             return {'event': 'background', 'sandboxed': self.broken != 'host caller',
                     'response': 0 if granted else 1, 'background': granted}
+        if action == 'app-settings-apps-identity':
+            return {name: {'pid': pid, 'start_ticks': pid * 10} for name, pid in self.pids.items()}
+        if action == 'app-settings-apps-restart-store':
+            assert self.open_panel is None, 'Settings must be closed before the store restarts'
+            self.store_restarts += 1
+            if self.broken != 'store not restarted':
+                self.pids['store'] += 1
+            if self.broken == 'background value lost':
+                self.store['background'] = None
+            if self.broken == 'notifications value lost':
+                self.store['notifications'] = None
+            return {'restarted': 'xdg-permission-store.service'}
         if action == 'wm-settings':
             if args[0] == 'open':
                 assert args[2:] == ('applications',), args
                 self.open_panel = args[2]
-                return {'pid': 9001}
+                self.opens += 1
+                if self.opens > 1:
+                    self.page, self.list_polls, self.ui_override = False, 0, {}
+                    if self.broken != 'settings not restarted':
+                        self.pids['settings'] += 1
+                    for key in ('background', 'notifications'):
+                        if self.broken == f'{key} switch stale':
+                            self.ui_override[key] = True
+                return {'pid': self.pids['settings']}
             if args[0] == 'tree':
                 self.tree_calls += 1
                 if self.tree_calls == 1:
@@ -7017,6 +7040,55 @@ class SettingsApps(unittest.TestCase):
                     failures, _, guest = self.drive(broken=broken, scrolled=False, initial_store=initial)
                     self.assertIn(snippet, '; '.join(failures))
                     self.assertEqual(guest.store, initial)
+
+    def test_settings_apps_switches_persist_across_settings_and_store_restarts(self):
+        failures, evidence, guest = self.drive(scrolled=False)
+        self.assertEqual(failures, [])
+        self.assertEqual((guest.opens, guest.store_restarts), (2, 1))
+        record = evidence['persistence']
+        for when in ('before', 'after'):
+            self.assertEqual(record[when]['store']['background'], ['no'])
+            self.assertEqual(record[when]['store']['notifications'], ['no'])
+        for name in ('store', 'settings'):
+            self.assertNotEqual(record['before']['processes'][name], record['after']['processes'][name])
+        self.assertEqual(record['switches_after'], {'background': False, 'notifications': False})
+        self.assertIn('settings-apps-restarted.png', guest.frames)
+        self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_settings_apps_persistence_fails_and_restores(self):
+        for broken, snippet in (
+                ('background value lost', "lost the background value"),
+                ('notifications value lost', "lost the notifications value"),
+                ('background switch stale', "'Run in Background' switch shows the old state"),
+                ('notifications switch stale', "'Notifications' switch shows the old state"),
+                ('store not restarted', 'store is the same process'),
+                ('settings not restarted', 'settings is the same process'),
+        ):
+            for initial in ({'background': None, 'notifications': None},
+                            {'background': ['custom'], 'notifications': ['ask']}):
+                with self.subTest(broken=broken, initial=initial):
+                    failures, _, guest = self.drive(broken=broken, scrolled=False, initial_store=initial)
+                    self.assertIn(snippet, '; '.join(failures))
+                    self.assertEqual(guest.store, initial)
+
+    def test_guest_settings_apps_identity_and_store_restart(self):
+        probe = CaptureLock.probe(self)
+        calls = []
+
+        def as_user(*command, **options):
+            calls.append(command)
+            return mock.Mock(stdout='{"store": 41}\n')
+
+        with mock.patch.dict(probe, {'as_user': as_user, 'ime_pids': lambda match: [52],
+                                     'process_identity': lambda pid: {'pid': pid}}):
+            self.assertEqual(probe['settings_apps_identity'](),
+                             {'store': {'pid': 41}, 'settings': {'pid': 52}})
+            probe['settings_apps_restart_store']()
+        self.assertEqual(calls[0][-1], 'user-settings-apps-owner')
+        self.assertEqual(calls[1], ('systemctl', '--user', 'restart', 'xdg-permission-store.service'))
+        with mock.patch.dict(probe, {'as_user': lambda *a, **k: mock.Mock(stdout='{"store": null}'),
+                                     'ime_pids': lambda match: []}):
+            self.assertEqual(probe['settings_apps_identity'](), {'store': None, 'settings': None})
 
     def test_guest_background_request_runs_inside_the_apps_sandbox(self):
         probe = CaptureLock.probe(self)

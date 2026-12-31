@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Deliberate (#3057): the dialog opens without gnome-tour, and its Take Tour starts Tuna's own hands-on tour (P-WM-27) and never gnome-tour, returns as an ordinary window after the tour, and stays off a live medium. It offers only the tour: online accounts and AI agent setup are GNOME Initial Setup's pages, and the welcome chooses no agent. The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented). Not shown in a session that is not a person's own (GNOME Initial Setup's), and held back, unrecorded, until a first login's Initial Setup has exited, with the startup overview closed once Setup is on screen (#3585). Tuna Setup (`org.tunaos.Setup`) is held back for and uncovered the same way while it owns its bus name (#3983); it has no unit to wait for, so one that takes its name after the shell's first look is not waited for.
+**Owner:** Deliberate (#3057): the dialog opens without gnome-tour, and its Take Tour starts Tuna's own hands-on tour (P-WM-27) and never gnome-tour, returns as an ordinary window after the tour, and stays off a live medium. It offers only the tour: online accounts and AI agent setup are GNOME Initial Setup's pages, and the welcome chooses no agent. The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented). Not shown in a session that is not a person's own (GNOME Initial Setup's), and held back, unrecorded, until a first login's Initial Setup has exited, with the startup overview closed once Setup is on screen (#3585). Tuna Setup is held back for and uncovered the same way (#3983). It takes no bus name, so it is on screen when the compositor has a window with its app id `org.tunaos.Setup`. An image that runs it from the first-login unit (`gnome-initial-setup-first-login.service`) is waited for before that window maps.
 
 **Tests:**
 
@@ -28,7 +28,9 @@
 - runa:a_queued_or_running_first_login_setup_is_pending
 - runa:systemds_reply_says_whether_setup_is_pending
 - runa:only_setup_on_screen_closes_the_overview
-- runa:either_setup_assistant_is_on_screen_while_it_owns_its_name
+- runa:initial_setup_is_on_screen_while_it_owns_its_name
+- runa:tuna_setup_is_on_screen_while_it_has_a_window
+- runa:only_tuna_setups_window_is_a_setup_window
 - proof:S-RUNA-WELCOME
 
 **Evidence:**
@@ -38,4 +40,4 @@ The nested proof restarts the shell under the supervisor for each case against s
 The fresh session starts in the overview, as a login does: the dialog holds the keyboard over it and Escape is its Skip (#2530).
 G-WELCOME-LARGE-TEXT starts the shell at text scale 1.0 and again at 1.25 (Large Text) and compares the accessible heights of the title, description and buttons (#3590).
 V-WELCOME-DIALOG repeats the keyboard on the installed image's first login (#3584): Tab, Up and Down, then Return, or Escape on the app-integration boot.
-Runa Tuna offers the same from the same rules (`crates/shell-common/src/welcome_offers.rs`), checked in a session by `runa/welcome`, which also holds it back while a stand-in owns GNOME Initial Setup's or Tuna Setup's bus name, with the overview closed (#3585, #3983).
+Runa Tuna offers the same from the same rules (`crates/shell-common/src/welcome_offers.rs`), checked in a session by `runa/welcome`, which also holds it back while a stand-in owns GNOME Initial Setup's bus name, or has a window with Tuna Setup's app id, with the overview closed (#3585, #3983).
