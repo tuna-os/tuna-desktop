@@ -2700,6 +2700,21 @@ def settings_apps_background():
     return json.loads(lines[-1])
 
 
+def settings_apps_identity():
+    """The process that owns the PermissionStore's name and the one Settings
+    process (None: not running)."""
+    store = json.loads(as_user(sys.executable, __file__, "user-settings-apps-owner").stdout)["store"]
+    settings = ime_pids(lambda proc: pathlib.Path(os.readlink(proc / "exe")).name == "gnome-control-center")
+    return {"store": None if store is None else process_identity(store),
+            "settings": process_identity(settings[0]) if len(settings) == 1 else None}
+
+
+def settings_apps_restart_store():
+    unit = "xdg-permission-store.service"
+    as_user("systemctl", "--user", "restart", unit, timeout=50)
+    return {"restarted": unit}
+
+
 # ---- V-CLOUDDRIVE-MOUNT ----------------------------------------------------
 
 CLOUDDRIVE_SERVICE = "tuna-clouddrive.service"
@@ -3757,6 +3772,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "user-consent-forget":
         print(json.dumps(user_consent_permissions(sys.argv[2])))
         return
+    if len(sys.argv) == 2 and sys.argv[1] == "user-settings-apps-owner":
+        print(json.dumps(user_owners({"store": "org.freedesktop.impl.portal.PermissionStore"})))
+        return
     if len(sys.argv) in (3, 5) and sys.argv[1] == "user-settings-apps-store":
         print(json.dumps(user_settings_apps_store(*sys.argv[2:])))
         return
@@ -3888,6 +3906,10 @@ def main():
         result = consent_permissions("user-consent-permissions")
     elif action == "app-settings-apps-store":
         result = settings_apps_store(*sys.argv[2:])
+    elif action == "app-settings-apps-identity":
+        result = settings_apps_identity()
+    elif action == "app-settings-apps-restart-store":
+        result = settings_apps_restart_store()
     elif action == "app-settings-apps-background":
         result = settings_apps_background()
     elif action.startswith("app-client-"):
