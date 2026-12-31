@@ -279,7 +279,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(set(self.jobs["page"]["permissions"].values()), {"read"})
 
     def test_the_screens_are_the_releases_own(self):
-        self.assertEqual(self.jobs["screens"]["uses"], "./.github/workflows/runa.yml")
+        self.assertEqual(self.jobs["screens"]["uses"], "$/.github/workflows/runa.yml")
         self.assertEqual(self.jobs["screens"]["with"]["ref"], "${{ needs.plan.outputs.sha }}")
         # On beta-release.yml's schedule, github.event_name in runa.yml is "schedule".
         self.assertIn("inputs.screens_only", self.runa["runa"]["if"])

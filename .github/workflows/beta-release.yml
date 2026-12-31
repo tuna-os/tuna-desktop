@@ -181,7 +181,7 @@ jobs:
     if: needs.plan.outputs.action == 'release'
     permissions:
       contents: read
-    uses: ./.github/workflows/runa.yml
+    uses: $/.github/workflows/runa.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
 
