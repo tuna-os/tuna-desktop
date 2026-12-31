@@ -184,8 +184,7 @@ fn drawn<T>(runtime: &Runtime<T>) -> Vec<(Option<String>, [f32; 4], f32)> {
 /// to staying put, as gnome-shell 51.0's `vfunc_allocate` places them in every state.
 ///
 /// GNOME's dash actor is as wide as the monitor and Runa's surface as wide as its items, so only
-/// its top is compared as it is, and the rest as no movement from the window picker. Runa's entry
-/// is 40 px high to GNOME's 37, with or without a swipe: its height isn't compared.
+/// its top is compared as it is, and the rest as no movement from the window picker.
 #[test]
 fn the_entry_and_dash_stay_put_through_an_app_grid_swipe_as_in_the_gnome_51_capture() {
     let mut s = session();
@@ -197,9 +196,9 @@ fn the_entry_and_dash_stay_put_through_an_app_grid_swipe_as_in_the_gnome_51_capt
     // The entry: the search surface is centred under the top bar.
     let left = (1280.0 - overview::search_size(&s).0) / 2.0;
     let entry = picker.0.iter().find(|e| e.1[2] == 370.0);
-    let &(_, [x, y, width, _], opacity) = entry.expect("the entry");
+    let &(_, [x, y, width, height], opacity) = entry.expect("the entry");
     let (x, y) = (left + x, panel::panel_height() + y);
-    for (ours, theirs) in [(x, 455.0), (y, 44.0), (width, 370.0)] {
+    for (ours, theirs) in [(x, 455.0), (y, 44.0), (width, 370.0), (height, 37.0)] {
         near(ours.into(), &theirs.into(), 1.0, "the entry");
     }
     assert_eq!((opacity * 255.0).floor(), 255.0);
@@ -244,6 +243,38 @@ fn the_entry_and_dash_stay_put_through_an_app_grid_swipe_as_in_the_gnome_51_capt
         assert_eq!(drawn(&search.runtime), picker.0, "the search, {what}");
         assert_eq!(drawn(&dash.runtime), picker.1, "the dash, {what}");
         assert_eq!(crate::dash::layout(&s, false), layout, "{what}");
+    }
+}
+
+/// GNOME's entry of the capture above is 37 px high. What a search finds under it starts 70 px
+/// down the surface, and large text makes the entry taller rather than being cut off.
+#[test]
+fn the_search_entry_is_as_high_as_gnome_s_typed_and_grows_with_the_text() {
+    let height = |search: &Surface<Search>| {
+        let all = search.runtime.elements();
+        let entry = all.iter().find(|e| e.rect[2] == 370.0);
+        entry.expect("the entry").rect[3]
+    };
+    let typed = || {
+        let mut search = super::search();
+        search.press(Key::Text("c".into()));
+        search.settle();
+        search
+    };
+    let search = typed();
+    near(height(&search).into(), &37.into(), 1.0, "typed in");
+    let found = search.drawn("app-calc").expect("what was found");
+    near(found[1].into(), &70.into(), 1.0, "what was found");
+
+    adw::shell::set_look(adw::shell::Look {
+        text_scale: 2.0,
+        ..Default::default()
+    });
+    let large = (height(&super::search()), height(&typed()));
+    let line = adw::shell::body().line_height;
+    adw::shell::set_look(Default::default());
+    for ours in [large.0, large.1] {
+        assert!(ours > 38.0 && ours >= line, "{ours} for a line of {line}");
     }
 }
 

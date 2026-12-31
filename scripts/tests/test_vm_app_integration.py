@@ -1865,6 +1865,24 @@ class PickerTeardown(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'session user'):
             probe['picker_provider']()
 
+    def test_the_guest_says_why_a_caller_exited_on_its_own(self):
+        """Run 52911900527 said only "No such file or directory: '/proc/28268'"."""
+        probe = ProtocolClients.guest_probe(self)
+        key, victim = 'cd' * 8, self.victim()
+        victim.kill()
+        victim.wait()
+        with tempfile.TemporaryDirectory() as runtime:
+            path = Path(runtime, f'tuna-vm-picker-x11-{key}.json')
+            path.touch(0o600)
+            path.write_text(json.dumps({'pid': victim.pid}))
+            probe['RUNTIME'] = Path(runtime)
+            for said, reported in ((None, 'wrote nothing'), ('Error flushing display: Broken pipe\n', 'Broken pipe')):
+                if said:
+                    path.with_suffix('.log').write_text(said)
+                for action in ('state', 'stop'):
+                    with self.assertRaisesRegex(RuntimeError, f'x11 picker client .* exited on its own: .*{reported}'):
+                        probe['picker'](action, 'x11', key)
+
     def test_the_guest_kills_a_caller_by_its_own_state_file(self):
         probe = ProtocolClients.guest_probe(self)
         key, victim = 'ab' * 8, self.victim()

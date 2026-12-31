@@ -805,7 +805,8 @@ class Failures(unittest.TestCase):
         when the pointer moves there with mouse review on."""
         start = self.PROOF.index("# ---- G-ORCA-SPEECH-MOUSE-REVIEW")
         block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
-        gamma_lines = ["Gamma", "frame", "Gamma button", "button."] if gamma is None else gamma
+        # Orca 50.3 reads the button's label, without a role (run 52975965579).
+        gamma_lines = ["Gamma", "Gamma", "Gamma button"] if gamma is None else gamma
         act_lines = ["Top Bar", "frame", "Activities", "toggle button not pressed."] if activities is None else activities
         panel = [0, 0, 1280, 32] if panel_rect is None else panel_rect
         cstate_doc = json.dumps({
@@ -930,7 +931,7 @@ class Failures(unittest.TestCase):
         status, err, assertions, actions = self.mouse_review(panel_rect=[100, 20, 1280, 32])
         self.assertEqual((status, assertions.splitlines()), (
             0,
-            ["G-ORCA-SPEECH-MOUSE-REVIEW pass mouse review read Gamma ('Gamma button', 'button.') "
+            ["G-ORCA-SPEECH-MOUSE-REVIEW pass mouse review read Gamma's button ('Gamma button') "
              "and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator, "
              "and the same moves with mouse review off spoke neither",
              "G-ORCA-MOUSE-REVIEW-DELIVERY pass mouse review's two moves: Activities on tuna-shell-gtk's "
@@ -999,8 +1000,9 @@ class Failures(unittest.TestCase):
 
     def test_the_mouse_review_gate_requires_each_spoken_line(self):
         for kwargs, missing in (
-                ({"gamma": ["Gamma button"]}, "'button.'"),
-                ({"gamma": ["button."]}, "'Gamma button'"),
+                # The window title alone does not read the button under the pointer.
+                ({"gamma": ["Gamma"]}, "'Gamma button'"),
+                ({"gamma": ["Gamma", "Gamma", "button."]}, "'Gamma button'"),
                 ({"activities": ["Activities"]}, "'toggle button not pressed.'"),
                 ({"activities": ["toggle button not pressed."]}, "'Activities'")):
             with self.subTest(kwargs):

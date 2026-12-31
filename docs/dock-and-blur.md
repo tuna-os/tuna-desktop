@@ -88,8 +88,19 @@ switch is off.
 | `running-indicator-style` | `DEFAULT` and `DOT`: GNOME's one dot; `DOTS`, `SQUARES`, `DASHES`: one mark per window up to four; `SEGMENTED`: a bar split per window; `SOLID`: one bar. `CILIORA`, `METRO` and `BINARY` draw as `DOTS`. Marks sit on the dock's screen-edge side |
 | `show-trash` | Trash after the apps (full or empty icon, live); it opens `trash:///` in the file manager |
 | `show-mounts`, `show-mounts-network` | Mounted volumes the user can unmount or eject, live; network ones only with `show-mounts-network`. They open in the file manager |
-| `show-mounts-only-mounted` | Read; volumes that are not mounted are never shown yet |
+| `show-mounts-only-mounted` | Runa: off, volumes that can be mounted show too, network ones only with `show-mounts-network`; a click mounts one, asking for its passphrase where it has one, and opens it (`runa/notices`). The GTK shell reads it and never shows them |
 | `disable-overview-on-startup` | Honoured by the compositor at login: with the dock on (either way above), the session starts on the desktop instead of GNOME's startup overview (`crates/compositor/src/dock_startup.rs`) |
+
+### With the keyboard
+
+Runa: Ctrl+Alt+Tab (GNOME's `switch-panels`) lists the dock after the
+windows and the top bar, as Dash to Dock does, so Ctrl+Alt+Shift+Tab goes
+straight to it. A hidden dock comes and stays while it has the keyboard.
+Tab and the arrows along it go from one icon to the next, Tab around the
+end; Enter or Space presses one. Escape, a click on a window or another
+window coming to the front gives the keyboard back. With several docks it
+is the primary monitor's, or the first. Super+D stays GNOME's: it shows
+the desktop. The GTK shell lists no dock. `runa/accessible` tries it.
 
 ### Window previews
 

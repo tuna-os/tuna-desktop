@@ -3,7 +3,6 @@
 
 Usage:
   scripts/tuna-beta-plan [--repo OWNER/NAME] [--min-days N]
-  scripts/tuna-beta-plan notes --tag TAG --sha SHA --prev PREV [--repo OWNER/NAME]
 
 The plan reads git (a full clone with tags) and the GitHub API (gh). It prints
 key=value lines (also to $GITHUB_OUTPUT) and a Markdown summary (also to
@@ -28,10 +27,7 @@ $GITHUB_STEP_SUMMARY). docs/release.md "Automatic betas" is the contract:
   5. Cadence: with --min-days N, nothing new within N days of the last
      release (the schedule uses 7; a manual dispatch uses 0).
 
-`notes` writes the release notes: docs/releases/<tag>.md at SHA when it
-exists, otherwise generated notes (the merged pull requests since PREV from
-GitHub's generator, and every parity-ledger row that is not exactly `pass`
-as a known limitation, as ADR 0008 requires).
+scripts/tuna-changelog writes the release page.
 """
 
 from __future__ import annotations
@@ -43,10 +39,6 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-import parity_ledger  # noqa: E402
 
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(beta|rc)\.(\d+))?$")
 USER_FACING = re.compile(r"^(crates/|share/|packaging/|third-party/|Cargo\.toml$|Cargo\.lock$|scripts/tuna-release$)")
@@ -217,54 +209,11 @@ def plan(repo: str, min_days: int, now: dt.datetime) -> tuple[dict[str, str], li
     return done("nothing", "no main commit since the last tag has a green ci-gate and a green nested-stress run")
 
 
-def ledger_limitations(sha: str) -> list[str]:
-    rows, errors = parity_ledger.load_commit(sha)
-    if errors or not rows:
-        raise SystemExit(f"tuna-beta-plan: no readable parity ledger at {sha}: {'; '.join(errors) or 'no rows'}")
-    return [f"- {row['id']} ({row['status']}): {row['behavior']}" for row in rows if row["status"] != "pass"]
-
-
-def notes(repo: str, tag: str, sha: str, prev: str) -> str:
-    curated = subprocess.run(["git", "show", f"{sha}:docs/releases/{tag}.md"], capture_output=True, text=True)
-    if curated.returncode == 0:
-        return curated.stdout
-    version = tag.removeprefix("v")
-    deb, arch = version.replace("-", "~", 1), version.replace("-", "", 1)
-    generated = gh_json("api", f"repos/{repo}/releases/generate-notes", "-f", f"tag_name={tag}",
-                        "-f", f"target_commitish={sha}", "-f", f"previous_tag_name={prev}")["body"]
-    limits = ledger_limitations(sha)
-    return "\n".join([
-        f"# Tuna Desktop {version}", "",
-        f"An automatic prerelease of Tuna Desktop from green `main` at `{sha[:12]}`. Package versions: "
-        f"Debian `{deb}`, Arch `{arch}`; `--version` reports `{version}`. This is a beta. It does not claim "
-        f"the [v1 gates](https://github.com/{repo}/blob/{tag}/docs/v1.md) or the "
-        f"[roadmap release gates](https://github.com/{repo}/blob/{tag}/docs/roadmap.md#global-decision-gates). "
-        f"The [visual review](https://github.com/{repo}/blob/{tag}/docs/reviews/{tag}.md) compares the CI proof "
-        f"frames with the GNOME 51 baseline.", "",
-        "## Changes", "", re.sub(r"^## What's Changed\s*", "", generated.strip()), "",
-        "## Known limitations", "",
-        f"Every [parity-ledger](https://github.com/{repo}/blob/{tag}/docs/parity-ledger.md) row that is not "
-        f"exactly `pass` ({len(limits)} rows):", "", *limits, "",
-        "## Supported configurations", "",
-        "- TunaOS Marlin (Arch, x86_64), through the TunaOS package factory.",
-        "- Ubuntu 26.04 amd64: the attached `.deb`, checked by `scripts/check-release-package` and a clean "
-        "`ubuntu:26.04` install (`scripts/check-deb-clean-install`).", ""])
-
-
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("command", nargs="?", default="plan", choices=["plan", "notes"])
     p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "tuna-os/tuna-desktop"))
     p.add_argument("--min-days", type=int, default=0)
-    p.add_argument("--tag")
-    p.add_argument("--sha")
-    p.add_argument("--prev")
     a = p.parse_args()
-    if a.command == "notes":
-        if not (a.tag and a.sha and a.prev):
-            p.error("notes needs --tag, --sha and --prev")
-        sys.stdout.write(notes(a.repo, a.tag, a.sha, a.prev))
-        return 0
     values, summary = plan(a.repo, a.min_days, dt.datetime.now(dt.timezone.utc))
     emit(values, summary)
     return 1 if values["action"] == "stop" else 0

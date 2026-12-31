@@ -4,7 +4,9 @@
 //! SelectionOwnerChanged/SelectionTransfer signals), re-emitted on the
 //! session by `meta-remote-desktop-session.c` (`on_clipboard_owner_changed`
 //! wraps `mime-types` in a one-field tuple, which `grd-session.c` reads as
-//! `(as)`).
+//! `(as)`). InputCapture sessions have the same clipboard as an interface
+//! of its own, `org.gnome.Mutter.Clipboard` ([`Interface`]); both go through
+//! [`Access`] once the session has admitted its caller.
 //!
 //! The Wayland side is smithay's data device: a remote selection is a
 //! compositor-provided selection whose user data is
@@ -164,22 +166,36 @@ pub(crate) fn valid_mime_type(name: &str) -> fdo::Result<&str> {
     Ok(name)
 }
 
-/// SelectionOwnerChanged's options: `mime-types` as `(as)` and
+/// The D-Bus interface a session's clipboard is served on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interface {
+    /// `org.gnome.Mutter.RemoteDesktop.Session`.
+    RemoteDesktop,
+    /// `org.gnome.Mutter.Clipboard`, on InputCapture sessions.
+    Clipboard,
+}
+
+/// SelectionOwnerChanged's options: `mime-types` (`(as)` on a
+/// RemoteDesktop session, `as` on the Clipboard interface) and
 /// `session-is-owner`, or nothing when the selection has no owner.
 pub(crate) fn owner_changed_options(
     owner: Option<(&[String], bool)>,
+    interface: Interface,
 ) -> HashMap<String, OwnedVariant> {
     let mut options = HashMap::new();
     let Some((mime_types, is_owner)) = owner else {
         return options;
     };
-    if let Ok(tuple) = StructureBuilder::new()
-        .add_field(mime_types.to_vec())
-        .build()
-    {
-        if let Ok(value) = OwnedVariant::try_from(Variant::Structure(tuple)) {
-            options.insert("mime-types".into(), value);
-        }
+    let value = match interface {
+        Interface::RemoteDesktop => StructureBuilder::new()
+            .add_field(mime_types.to_vec())
+            .build()
+            .ok()
+            .map(Variant::Structure),
+        Interface::Clipboard => Some(Variant::from(mime_types.to_vec())),
+    };
+    if let Some(Ok(value)) = value.map(OwnedVariant::try_from) {
+        options.insert("mime-types".into(), value);
     }
     options.insert("session-is-owner".into(), OwnedVariant::from(is_owner));
     options
@@ -412,6 +428,113 @@ pub(crate) fn abort_read(shared: &Shared) {
     shared.reading.store(false, Ordering::SeqCst);
 }
 
+/// One session's clipboard calls, after the session admitted the caller
+/// (its owner, unlocked and unrevoked: mutter's `check_permission`).
+pub(crate) struct Access<'a> {
+    pub session_id: u64,
+    pub owner: &'a str,
+    pub stopped: &'a Arc<AtomicBool>,
+    pub shared: &'a Arc<Shared>,
+    pub to_loop: &'a calloop::channel::Sender<super::ToLoop>,
+}
+
+impl Access<'_> {
+    fn send(&self, request: Request) -> fdo::Result<()> {
+        self.to_loop
+            .send(super::ToLoop::RemoteClipboard(request))
+            .map_err(|_| fdo::Error::Failed("compositor gone".into()))
+    }
+
+    fn enabled(&self) -> fdo::Result<()> {
+        if !self.shared.enabled() {
+            return Err(fdo::Error::Failed("Clipboard not enabled".into()));
+        }
+        Ok(())
+    }
+
+    /// mutter's `meta_clipboard_session_enable`: optionally take the
+    /// selection at once, otherwise hear about the current owner.
+    pub(crate) fn enable(
+        &self,
+        options: &HashMap<String, OwnedVariant>,
+        signal: &SignalEmitter<'_>,
+        interface: Interface,
+    ) -> fdo::Result<()> {
+        let mime_types = mime_types(options)?;
+        // Signals go to the session's owner only, as mutter emits them.
+        let destination = zbus::names::BusName::try_from(self.owner.to_owned())
+            .map_err(|e| fdo::Error::Failed(e.to_string()))?;
+        if !self.shared.enable() {
+            return Err(fdo::Error::Failed("Already enabled".into()));
+        }
+        self.send(Request::Enable {
+            session_id: self.session_id,
+            stopped: self.stopped.clone(),
+            shared: self.shared.clone(),
+            signal: signal.to_owned().set_destination(destination),
+            interface,
+            mime_types,
+        })
+        .inspect_err(|_| {
+            self.shared.disable();
+        })
+    }
+
+    pub(crate) fn disable(&self) -> fdo::Result<()> {
+        if !self.shared.disable() {
+            return Err(fdo::Error::Failed("Was not enabled".into()));
+        }
+        self.send(Request::Disable {
+            session_id: self.session_id,
+        })
+    }
+
+    pub(crate) fn set_selection(&self, options: &HashMap<String, OwnedVariant>) -> fdo::Result<()> {
+        self.enabled()?;
+        let mime_types = mime_types(options)
+            .map_err(|e| fdo::Error::InvalidArgs(format!("Invalid format list: {e}")))?;
+        self.send(Request::SetSelection {
+            session_id: self.session_id,
+            mime_types,
+        })
+    }
+
+    /// A pipe for the data a local client asked for with `serial`.
+    pub(crate) fn write(&self, serial: u32) -> fdo::Result<zbus::OwnedFd> {
+        self.enabled()?;
+        selection_write(self.shared, self.stopped, serial).map(Into::into)
+    }
+
+    pub(crate) fn write_done(&self) -> fdo::Result<()> {
+        self.enabled()
+    }
+
+    /// A pipe carrying the local selection in `mime_type`.
+    pub(crate) fn read(&self, mime_type: String) -> fdo::Result<zbus::OwnedFd> {
+        self.enabled()?;
+        valid_mime_type(&mime_type)?;
+        let (local, source) = begin_read(self.shared)?.split();
+        let (reply, answer) = std::sync::mpsc::channel();
+        let accepted = self
+            .send(Request::Read {
+                session_id: self.session_id,
+                mime_type,
+                fd: local,
+                reply,
+            })
+            .and_then(|()| {
+                answer
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap_or_else(|_| Err(fdo::Error::Failed("selection unavailable".into())))
+            });
+        if let Err(error) = accepted {
+            abort_read(self.shared);
+            return Err(error);
+        }
+        finish_read(self.shared, self.stopped, source).map(Into::into)
+    }
+}
+
 /// Requests from the session's D-Bus methods to the compositor loop.
 pub enum Request {
     Enable {
@@ -419,6 +542,7 @@ pub enum Request {
         stopped: Arc<AtomicBool>,
         shared: Arc<Shared>,
         signal: SignalEmitter<'static>,
+        interface: Interface,
         mime_types: Option<Vec<String>>,
     },
     Disable {
@@ -447,6 +571,7 @@ struct Grant {
     stopped: Arc<AtomicBool>,
     shared: Arc<Shared>,
     signal: SignalEmitter<'static>,
+    interface: Interface,
 }
 
 /// The loop's view: which sessions have the clipboard enabled and who
@@ -464,23 +589,36 @@ impl Registry {
             .filter(|g| g.shared.enabled() && !g.stopped.load(Ordering::SeqCst))
     }
 
-    fn options_for(&self, session_id: u64) -> HashMap<String, OwnedVariant> {
-        owner_changed_options(match &self.owner {
+    fn options_for(&self, session_id: u64, interface: Interface) -> HashMap<String, OwnedVariant> {
+        let owner = match &self.owner {
             None => None,
-            Some(Owner::Client(types)) => Some((types, false)),
-            Some(Owner::Remote(owner, types)) => Some((types, *owner == session_id)),
-        })
+            Some(Owner::Client(types)) => Some((types.as_slice(), false)),
+            Some(Owner::Remote(owner, types)) => Some((types.as_slice(), *owner == session_id)),
+        };
+        owner_changed_options(owner, interface)
     }
 
     fn notify(&self, session_id: u64) {
         if let Some(grant) = self.live(session_id) {
-            let options = self.options_for(session_id);
-            let _ = zbus::block_on(
-                super::remote_desktop::RemoteSession::selection_owner_changed(
-                    &grant.signal,
-                    options,
-                ),
-            );
+            let options = self.options_for(session_id, grant.interface);
+            let _ = zbus::block_on(async {
+                match grant.interface {
+                    Interface::RemoteDesktop => {
+                        super::remote_desktop::RemoteSession::selection_owner_changed(
+                            &grant.signal,
+                            options,
+                        )
+                        .await
+                    }
+                    Interface::Clipboard => {
+                        super::input_capture::CaptureClipboard::selection_owner_changed(
+                            &grant.signal,
+                            options,
+                        )
+                        .await
+                    }
+                }
+            });
         }
     }
 
@@ -512,11 +650,26 @@ impl Registry {
             return;
         };
         if let Some(serial) = grant.shared.request(fd, Instant::now()) {
-            let _ = zbus::block_on(super::remote_desktop::RemoteSession::selection_transfer(
-                &grant.signal,
-                mime_type,
-                serial,
-            ));
+            let _ = zbus::block_on(async {
+                match grant.interface {
+                    Interface::RemoteDesktop => {
+                        super::remote_desktop::RemoteSession::selection_transfer(
+                            &grant.signal,
+                            mime_type,
+                            serial,
+                        )
+                        .await
+                    }
+                    Interface::Clipboard => {
+                        super::input_capture::CaptureClipboard::selection_transfer(
+                            &grant.signal,
+                            mime_type,
+                            serial,
+                        )
+                        .await
+                    }
+                }
+            });
         }
     }
 
@@ -528,6 +681,7 @@ impl Registry {
                 stopped,
                 shared,
                 signal,
+                interface,
                 mime_types,
             } => {
                 // Stop raced ahead of this request: nothing to register.
@@ -541,6 +695,7 @@ impl Registry {
                         stopped,
                         shared,
                         signal,
+                        interface,
                     },
                 );
                 match mime_types {
@@ -819,11 +974,15 @@ mod tests {
     #[test]
     fn owner_changed_wraps_mime_types_in_a_tuple_like_mutter() {
         let types = vec!["text/plain".to_owned()];
-        let options = owner_changed_options(Some((&types, true)));
+        let options = owner_changed_options(Some((&types, true)), Interface::RemoteDesktop);
         let value = options.get("mime-types").unwrap();
         assert_eq!(value.value_signature().to_string(), "(as)");
         assert!(bool::try_from(options.get("session-is-owner").unwrap()).unwrap());
-        assert!(owner_changed_options(None).is_empty());
+        assert!(owner_changed_options(None, Interface::RemoteDesktop).is_empty());
+        // The Clipboard interface has them plain.
+        let options = owner_changed_options(Some((&types, true)), Interface::Clipboard);
+        let value = options.get("mime-types").unwrap();
+        assert_eq!(value.value_signature().to_string(), "as");
     }
 
     #[test]
