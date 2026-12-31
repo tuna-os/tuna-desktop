@@ -841,6 +841,8 @@ window.tuna-overview-grid {
   /* GNOME's .search-entry: a 24em pill, 9px padding, #404045. */
   min-height: 19px;
   padding: 9px;
+  /* The results stay 52px below the entry's top. */
+  margin-bottom: 3px;
   border-radius: 999px;
   background-color: #404045;
   color: rgba(250, 250, 251, 0.7);
@@ -880,7 +882,13 @@ window.tuna-overview-grid {
 
 .tuna-overview-search entry.search image {
   min-width: 16px;
-  margin-right: 6px;
+  /* The gaps are the text's margins: GtkSearchEntry adds an icon's to its
+     height too, which made the entry 40px high. GNOME 51's is 37px. */
+  margin: 0;
+}
+
+.tuna-overview-search entry.search > text {
+  margin: 0 6px;
 }
 
 .overview-dash {

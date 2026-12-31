@@ -381,6 +381,56 @@ pub fn keep_last_toplevel(window: &impl IsA<gtk::Window>) {
     });
 }
 
+/// Keep hidden toplevels out of the place AT-SPI clients give a visible one.
+///
+/// GTK's AT-SPI cache (`GetItems`, `gtkatspicache.c`) lists a hidden
+/// toplevel whose AT context is realized, which a focus or focusable change
+/// in it is enough for. Its index in the application counts the visible
+/// toplevels before it, so it is the index of the next visible one, too.
+/// A client keeps whichever of the two the reply names last, and that
+/// order is a hash table's: Orca, started while such a window exists,
+/// could hold it (unnamed, 0x0) instead of the top bar for its whole run,
+/// and mouse review then found no window there (#3898). With the panel last
+/// (`keep_last_toplevel`) every hidden toplevel precedes a visible one.
+///
+/// While hidden, a toplevel therefore names an accessible parent that is
+/// in no window and in no tree. A client files it there, and GTK gives
+/// the parent itself index -1, which clients do not file at all.
+pub fn park_hidden_toplevels() {
+    let limbo: gtk::Widget = gtk::Box::new(gtk::Orientation::Horizontal, 0).upcast();
+    let place = move |window: &gtk::Window| {
+        let parent = (!window.is_visible()).then_some(&limbo);
+        window.set_accessible_parent(parent, None::<&gtk::Widget>);
+    };
+    // Once per window: `keep_last_toplevel` re-appends the panel, which
+    // the list reports as an added item again.
+    let parked: RefCell<Vec<glib::WeakRef<gtk::Window>>> = RefCell::new(Vec::new());
+    let park = move |window: gtk::Window| {
+        {
+            let mut parked = parked.borrow_mut();
+            parked.retain(|w| w.upgrade().is_some());
+            if parked.iter().any(|w| w.upgrade().as_ref() == Some(&window)) {
+                return;
+            }
+            parked.push(window.downgrade());
+        }
+        place(&window);
+        window.connect_visible_notify(place.clone());
+    };
+    let windows = gtk::Window::toplevels();
+    let park_added = move |windows: &gio::ListModel, position: u32, added: u32| {
+        for i in position..position + added {
+            if let Some(window) = windows.item(i).and_downcast::<gtk::Window>() {
+                park(window);
+            }
+        }
+    };
+    park_added(&windows, 0, windows.n_items());
+    windows.connect_items_changed(move |windows, position, _, added| {
+        park_added(windows, position, added);
+    });
+}
+
 /// Move `item` to the end of `store` if it is in it and not last already.
 fn move_last(store: &gio::ListStore, item: &glib::Object) {
     let count = store.n_items();
@@ -447,6 +497,125 @@ mod tests {
         store.remove(2);
         move_last(&store, panel.upcast_ref());
         assert_eq!(names(&store), ["a", "b"]);
+    }
+    /// Every object of this process in GTK's AT-SPI cache reply: its path,
+    /// parent path, index in the parent and name.
+    fn cached_items(bus: &gio::DBusConnection) -> Vec<(String, String, i32, String)> {
+        // The process answers the call itself, so it cannot block on it.
+        let call = |name: &str, path: &str, interface: &str, method: &str| {
+            glib::MainContext::default()
+                .block_on(bus.call_future(
+                    Some(name),
+                    path,
+                    interface,
+                    method,
+                    None,
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    5000,
+                ))
+                .unwrap()
+                .child_value(0)
+        };
+        let applications = call(
+            "org.a11y.atspi.Registry",
+            "/org/a11y/atspi/accessible/root",
+            "org.a11y.atspi.Accessible",
+            "GetChildren",
+        );
+        assert_eq!(applications.n_children(), 1, "{applications:?}");
+        let application = applications.child_value(0).child_value(0);
+        let items = call(
+            application.str().unwrap(),
+            "/org/a11y/atspi/cache",
+            "org.a11y.atspi.Cache",
+            "GetItems",
+        );
+        let path = |item: &glib::Variant, field| {
+            let reference = item.child_value(field).child_value(1);
+            reference.str().unwrap().to_owned()
+        };
+        items
+            .iter()
+            .map(|item| {
+                let index = item.child_value(3).get().unwrap();
+                let name = item.child_value(6).str().unwrap().to_owned();
+                (path(&item, 0), path(&item, 2), index, name)
+            })
+            .collect()
+    }
+    /// The last part of `live_menu_and_focus_settings`: it needs the same
+    /// buses, and pins a panel for the rest of the process.
+    fn hidden_toplevels_take_no_visible_ones_place(drain: impl Fn(f64)) {
+        const ROOT: &str = "/org/a11y/atspi/accessible/root";
+        // A button whose focusable state changes realizes its AT context,
+        // and through it the window's, hidden or not.
+        let window = || {
+            let button = gtk::Button::with_label("inside");
+            let window = gtk::Window::new();
+            window.set_child(Some(&button));
+            (window, button)
+        };
+        let touch = |button: &gtk::Button| {
+            button.set_focusable(false);
+            button.set_focusable(true);
+        };
+        let (before, before_button) = window();
+        park_hidden_toplevels();
+        let panel = gtk::Window::builder().title("Top Bar").build();
+        keep_last_toplevel(&panel);
+        panel.present();
+        let (never, never_button) = window();
+        let (closed, closed_button) = window();
+        closed.present();
+        drain(0.3);
+        closed.set_visible(false);
+        for button in [&before_button, &never_button, &closed_button] {
+            touch(button);
+        }
+        drain(0.3);
+
+        let address = std::env::var("AT_SPI_BUS_ADDRESS").unwrap();
+        let bus = gio::DBusConnection::for_address_sync(
+            &address,
+            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+            None,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+        // The first reply realizes the hidden windows, the next lists them.
+        cached_items(&bus);
+        let items = cached_items(&bus);
+        let hidden = items
+            .iter()
+            .filter(|(path, _, _, name)| {
+                name.is_empty() && items.iter().any(|(_, parent, _, _)| parent == path)
+            })
+            .count();
+        assert!(hidden >= 3, "the hidden windows are not listed: {items:?}");
+        let at_root: Vec<_> = items
+            .iter()
+            .filter(|(_, parent, index, _)| parent == ROOT && *index >= 0)
+            .map(|(_, _, index, name)| (*index, name.as_str()))
+            .collect();
+        assert_eq!(at_root, [(0, "Top Bar")], "{items:?}");
+
+        // A window that is shown again is the application's child again.
+        closed.set_title(Some("Shown again"));
+        closed.present();
+        drain(0.3);
+        let items = cached_items(&bus);
+        let mut at_root: Vec<_> = items
+            .iter()
+            .filter(|(_, parent, index, _)| parent == ROOT && *index >= 0)
+            .map(|(_, _, index, name)| (*index, name.as_str()))
+            .collect();
+        at_root.sort();
+        assert_eq!(at_root, [(0, "Shown again"), (1, "Top Bar")], "{items:?}");
+        for window in [before, never, closed, panel] {
+            window.destroy();
+        }
     }
     #[test]
     #[ignore = "requires private graphical/session/accessibility buses and focus schema fixture"]
@@ -605,8 +774,9 @@ mod tests {
         drain(3.3);
         assert!(!window.gets_focus_visible());
         window.destroy();
+        hidden_toplevels_take_no_visible_ones_place(drain);
         if let Ok(path) = std::env::var("TUNA_A11Y_RECEIPT") {
-            std::fs::write(path, "PASS actual GTK: ten menu rows; requested/feature visibility; Large Text reset/1.25; focus 1s/forever/default/mouse-clear\n").unwrap();
+            std::fs::write(path, "PASS actual GTK: ten menu rows; requested/feature visibility; Large Text reset/1.25; focus 1s/forever/default/mouse-clear; hidden toplevels\n").unwrap();
         }
     }
 }
