@@ -931,6 +931,9 @@ gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-CRASH
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-OPTIN
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-ORDER
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-STATE
+gtk-shell	session-restore/assertions.txt	G-WINDOW-MEMORY
+gtk-shell	session-restore/assertions.txt	G-WINDOW-MEMORY-AUTOSTART
+gtk-shell	session-restore/assertions.txt	G-WINDOW-MEMORY-STRIP
 gtk-shell	shake/assertions.txt	G-SHAKE-DRAG
 gtk-shell	shake/assertions.txt	G-SHAKE-GROW
 gtk-shell	shake/assertions.txt	G-SHAKE-OFF

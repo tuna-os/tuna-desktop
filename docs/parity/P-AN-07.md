@@ -123,6 +123,7 @@
 - cargo:dash_motion::tests::icons_match_the_gnome_51_frames
 - cargo:dash_motion::tests::an_icon_box_ends_at_nothing_and_at_rest_is_whole
 - cargo:dash_motion::tests::labels_match_the_gnome_51_capture
+- cargo:a_new_preview_scales_in_beside_a_changing_strip
 - cargo:the_window_drag_matches_the_gnome_51_capture
 - cargo:the_window_drag_revert_matches_the_gnome_51_capture
 - cargo:the_window_drag_revert_hover_matches_the_gnome_51_capture
@@ -292,7 +293,10 @@ another animation started meanwhile (a window, a workspace switch) runs beside i
 a leaving or faded-out thumbnail takes no click, drop or drag hover, and a window dragged over a changing strip still spreads it.
 Right-to-left mirrors the row;
 a column (scroll mode, which GNOME does not have) uses the same two steps and stays centered.
-Not compared: pixels, the strip's own rectangle (the compositor draws no strip), the miniature windows, the workspace cards and window previews (which keep their 200 ms ease), the strip appearing or going (200 ms), a change that also switches the active workspace (the strip keeps its two steps, the rest takes 250 ms) and adding and removing at once.
+Not compared: pixels, the strip's own rectangle (the compositor draws no strip), the miniature windows, the workspace cards and existing window previews (which keep their 200 ms ease), the strip appearing or going (200 ms), a change that also switches the active workspace (the strip keeps its two steps, the rest takes 250 ms) and adding and removing at once.
+A window that arrives in the open overview while the strip changes scales in as GNOME does, 250 ms ease-out-cubic (`a_new_preview_scales_in_beside_a_changing_strip`, slow-down included);
+one that arrives as the strip first appears still uses the 200 ms morph.
+This curve rests on the `dash-add` capture (run 51888072513) and GNOME's source (`workspace.js` `_doAddWindow`): no capture sampled a thumbnail change together with an arrival, and pixels are not compared.
 
 The window drag and its dash fade are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-drag`, run 51813661867, image `0027cb1d8eafe6f93e72f28034f61eec7a627641ba7a89c31f34cb485ae9a3b8`), at 0 to 300 ms as a preview starts to be dragged and as it is dropped on nothing.
 `the_window_drag_matches_the_gnome_51_capture` holds the compositor's shrink and snap-back (250 ms ease-out-quad, no delay), from GNOME's resting rectangle and pointer, to the captured rectangle within 0.15 px and the opacity within one byte level.
@@ -393,7 +397,7 @@ The search entry and dash during the held swipe are compared with GNOME's captur
 `runa:the_entry_and_dash_stay_put_through_an_app_grid_swipe_as_in_the_gnome_51_capture` holds Runa to that on what the headless runtime draws: the entry's x, y and width and the dash's top within 1 px at rest, opacity 255, and nothing on either surface moving or fading at the two holds or at 0 to 400 ms of the release. The capture sampled no frames of the release, so those come from the source. The same test holds the entry's height to GNOME's 37 px within 1 px, and `runa:the_search_entry_is_as_high_as_gnome_s_typed_and_grows_with_the_text` holds it there once text is typed, with the app results no higher than before, and taller under large text. Runa's dash surface is only as wide as its items, so its width is not compared. No difference was found in how either behaves during the swipe.
 The GTK shell's `follow_swipe` leaves the entry and dash of an open overview alone, but a test of that needs a display, so no GTK comparison is claimed.
 `runa/motion` also checks both part of the way in a slowed-down session. Runa's pixels are not compared, nor are frames the capture did not sample.
-Runa's panel is held to GNOME's source curve, not to captured frames or pixels: `the_panel_black_fades_as_gnome_51s_source_says` checks the black's opacity at 0 to 250 ms, both ways, against 250 ms of ease-in-out-quad (`_panel.scss`, `st-theme-node-transition.c`) within two byte levels, and `runa/patches/adwaita-panel-ease.patch` gives `rune-adwaita`'s panel fades that curve (its bezier is within 0.9 byte levels).
+Runa's panel is held to GNOME's source curve, not to captured frames or pixels: `the_panel_black_fades_as_gnome_51s_source_says` checks the black's opacity at 0 to 250 ms, both ways, against 250 ms of ease-in-out-quad (`_panel.scss`, `st-theme-node-transition.c`) within two byte levels, and `rune-adwaita`'s panel fades have that curve (its bezier is within 0.9 byte levels).
 The panel button's open pill takes the same curve over 150 ms, the `transition-duration` of GNOME's `panel_button` mixin (`_drawing.scss`, gnome-shell 51.0), while the black, glass and folder shade keep 250 ms: `runa:the_panel_buttons_pill_fades_as_gnome_51s_source_says` checks the Activities pill's opacity at 0, 50, 75, 100 and 150 ms, as it opens and closes, within two byte levels. These values come from GNOME's source, not from a capture. The pill under the pointer still lights up with `rune-adwaita`'s spring.
 In Runa's dash the icon also grows and shrinks as in GNOME's frames, to a point and a frame, and a dragged app's room isn't painted (`an_icon_in_the_dash_grows_later_than_its_item_and_shrinks_sooner` in rune-adwaita).
 

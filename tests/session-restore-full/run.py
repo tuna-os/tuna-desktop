@@ -19,6 +19,9 @@ arranges its four windows.
                       down to text typed just before the logout
   G-RESTORE-CRASH     killed, it is not relaunched at the next login, and
                       its next launch recovers the windows and their text
+  G-RESTORE-SLOW-SAVE an app too busy to save when the logout asks it to is
+                      waited for, and what was typed last is kept
+                      (not run with --flatpak)
 
 With --flatpak the app is a Flatpak that bundles the patched GTK, on a
 runtime with no patches, and the gates are G-RESTORE-FLATPAK-PORTAL,
@@ -60,7 +63,7 @@ out = args.out
 # of /tmp and /var, which the sandbox replaces.
 home = args.home or (Path("/home/tuna-restore") if args.flatpak else out / "home")
 prefix_gates = "G-RESTORE-FLATPAK" if args.flatpak else "G-RESTORE"
-GATES = ["PORTAL", "LOGOUT", "CRASH"] + (["ISOLATION"] if args.flatpak else [])
+GATES = ["PORTAL", "LOGOUT", "CRASH", "ISOLATION" if args.flatpak else "SLOW-SAVE"]
 INTRUDER = "org.tuna.SessionRestoreIntruder"
 RUNTIME = "org.tuna.SessionRestore.Platform"
 shutil.rmtree(home, ignore_errors=True)
@@ -318,6 +321,24 @@ def logout(core, daemon):
     end_processes(daemon)
 
 
+def slow_logout(core, daemon):
+    """Log out without a dialog while the app hangs for longer than the
+    session waits for anything but a save. Returns the texts it saved."""
+    pids = client_pids()
+    for pid in pids:
+        os.kill(pid, signal.SIGSTOP)
+    before = saved_texts()
+    spawn(["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager", "--object-path",
+           "/org/gnome/SessionManager", "--method", "org.gnome.SessionManager.Logout", "1"], "slow-logout")
+    time.sleep(2.5)
+    check(core.poll() is None, "the session ended without waiting for the app to save")
+    for pid in pids:
+        os.kill(pid, signal.SIGCONT)
+    check(core.wait(timeout=30) == 0, "the compositor did not end the session cleanly")
+    end_processes(daemon)
+    return before, saved_texts()
+
+
 def key(*keys):
     for k in keys:
         run(["xdotool", "key", "--clearmodifiers", k])
@@ -469,6 +490,23 @@ try:
     texts = saved_texts()
     check({k: v[0] for k, v in texts.items()} == typed, f"recovered windows hold {texts}")
     results["CRASH"] = "killed, it was not relaunched and its next launch recovered its windows and text"
+
+    if not args.flatpak:
+        # --- A slow save: the new window is only in the save the logout asks for.
+        core, daemon = login(5)
+        wait(lambda: len(windows()) == 4, "relaunched after the recovery", 30)
+        time.sleep(3)
+        key("ctrl+n")
+        wait(lambda: len(windows()) == 5, "a fifth window")
+        time.sleep(1)
+        fill("echo")
+        type_text(" and the end")
+        typed["echo"] = "notes of echo and the end"
+        before, texts = slow_logout(core, daemon)
+        receipt["steps"].append({"slow_save": {"before": before, "after": texts}})
+        check(before.get("echo", ("",))[0] != typed["echo"], "an autosave came first, so this shows nothing")
+        check({k: v[0] for k, v in texts.items()} == typed, f"the slow save holds {texts}")
+        results["SLOW-SAVE"] = "hung for 2.5 s as the logout asked it to save, it was waited for and lost nothing"
     success = True
 except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
     receipt["failure"] = str(error)
