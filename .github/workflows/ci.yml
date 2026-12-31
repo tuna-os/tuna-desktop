@@ -2567,7 +2567,10 @@ jobs:
           mkdir -p "$out"
           scripts/ci-apt-get install -y dbus-daemon iproute2
           cargo build --locked -p tuna-assist-app -p tuna-assisted --bins --examples
-          sudo xvfb-run -a /usr/bin/python3 -I -B scripts/tuna-assist-apps-proof \
+          # Xvfb as the runner's user: the script drops to that user where
+          # root lacks a capability, and must still read the X cookie.
+          xvfb-run -a sudo --preserve-env=DISPLAY,XAUTHORITY \
+            /usr/bin/python3 -I -B scripts/tuna-assist-apps-proof \
             --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$out"
           cat "$out/assertions.txt" >> "$RUNNER_TEMP/assist/assertions.txt"
       # The real tuna-identityd signs for the real tuna-assisted (#1825,

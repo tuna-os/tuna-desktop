@@ -20,8 +20,11 @@ gst-launch-1.0 with pipewiresink, at-spi2-core and PyGObject, and these built
 first:
 
     cargo build -p tuna-assist-app -p tuna-assisted --bins --examples
-    sudo xvfb-run -a scripts/tuna-assist-apps-proof \\
-      --bin-dir target/debug --artifacts out
+    xvfb-run -a sudo --preserve-env=DISPLAY,XAUTHORITY \\
+      scripts/tuna-assist-apps-proof --bin-dir target/debug --artifacts out
+
+xvfb-run goes first, so that the X cookie is the caller's: where sudo lacks a
+capability the script drops back to that user, who must be able to read it.
 """
 
 import argparse
@@ -32,7 +35,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 

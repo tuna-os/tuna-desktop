@@ -1,6 +1,6 @@
 # ADR 0037: Remote assistance over the internet
 
-- Status: Proposed. Nothing is built, and nothing here is accepted
+- Status: Proposed. No internet use is built, and nothing here is accepted
 - Date: 2026-12-30
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),

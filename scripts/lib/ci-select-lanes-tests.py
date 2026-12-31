@@ -1107,6 +1107,15 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn("desktop-proofs", pr(path, run=run))
 
+    def test_the_joined_attended_help_proof_runs_desktop_proofs(self):
+        # #1825: G-ASSIST-APPS-JOINED runs in desktop-proofs, and loads the
+        # viewer proof.
+        for path in ("scripts/tuna-assist-apps-proof",
+                     "scripts/tuna-assist-viewer-proof"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("desktop-proofs", pr(path, run=run))
+
     def test_the_nextcloud_share_probe_runs_only_desktop_proofs(self):
         # #3176: G-CLOUDDRIVE-NEXTCLOUD-SHARES runs in desktop-proofs.
         for run in range(len(m.ROTATION)):
