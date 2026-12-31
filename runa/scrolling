@@ -5,8 +5,8 @@
 # Usage: runa/scrolling GTK_BIN_DIR RUNA_BINARY
 #
 # The workspace's name, colour, picture and folder; the position in the top bar and its wheel; the
-# map while Super is held; the rows of the list of shortcuts; the offer of the tour, its steps and its end; and an agent that opens in
-# a terminal, or can't. Takes about a minute.
+# map while Super is held; the rows of the list of shortcuts; the offer of the tour, its steps and its
+# end; and an agent that opens in a terminal, or can't. Takes about a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -145,16 +145,30 @@ check "and says where the view is" shows 'image "Strip minimap: Column 3 of 4'
 press keyup super
 check "then it goes" has "not layer('$map')"
 
-agent key super+question >/dev/null
+# A row further down than the card shows is not told of, so each one is searched for.
+search() {
+    agent key super+question >/dev/null
+    check "the list of shortcuts opens" shows 'Search shortcuts'
+    agent type "$1" >/dev/null
+}
+close() {
+    agent key Escape >/dev/null
+    check "the list goes" has "not layer('tuna-shortcuts')"
+}
+# Whether the row TITLE is there and does not say WHAT.
+never_says() { local row; row=$(listed "$1") && [[ $row != *"$2"* ]]; }
+search 'focus column left'
 check "the shortcuts have the column's key" says 'Focus the column on the left' 'Super+←'
-listed 'View split on left' >/dev/null && fail "nor is that key said to split the view"
-echo "ok: nor is that key said to split the view"
-[[ $(listed 'Move to workspace on the left') != *sideways* ]] || fail "and no sideways swipe changes workspace"
-echo "ok: and no sideways swipe changes workspace"
-agent type 'workspace above' >/dev/null
+close
+search 'view split'
+check "nor is that key said to split the view" shows 'No Results Found'
+close
+search 'workspace left'
+check "and no sideways swipe changes workspace" never_says 'Move to workspace on the left' sideways
+close
+search 'workspace above'
 check "three fingers up or down do" says 'Move to workspace above' 'Three-finger swipe up or down'
-agent key Escape >/dev/null
-check "the list goes" has "not layer('tuna-shortcuts')"
+close
 
 agent click menu:System >/dev/null
 agent click "Window Layout Menu" >/dev/null

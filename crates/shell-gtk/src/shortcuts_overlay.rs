@@ -15,8 +15,8 @@
 //! the same way. The compositor's fixed chords (Super+Shift+T, Mosaic),
 //! its Super+wheel binds and the touch gestures are listed beside them.
 //! In scroll mode the list describes that layout: a chord a strip key takes
-//! is not listed as GNOME's, and the swipes are the ones the strip settings
-//! give.
+//! is not listed on another row, one the switcher takes first is not listed
+//! on the strip's, and the swipes are the ones the strip settings give.
 //!
 //! The layout follows ChromeOS's shortcut viewer, drawn natively with
 //! libadwaita: categories in a sidebar on the left, a search over the
@@ -750,7 +750,8 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
             out.push(entry);
         }
     };
-    // In scroll mode the strip's keys win over GNOME's.
+    // In scroll mode the strip's keys win over the shell's grabs, but the
+    // switcher's chords and the layout toggle win over the strip's.
     let strip_takes = |accel: &str| sources.scroll.is_some() && takes(&sources.strip, accel);
     if let Some(key) = sources.overlay_key.as_deref().filter(|k| !k.is_empty()) {
         let mut entry = Entry::new(Category::Overview, "Show the overview");
@@ -775,9 +776,6 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         add(entry);
     }
     for (accel, kind) in &sources.switcher {
-        if strip_takes(accel) {
-            continue;
-        }
         let (title, popular) = describe_switcher(*kind);
         let mut entry = Entry::new(Category::Windows, title);
         entry.accels.push(accel.clone());
@@ -785,6 +783,10 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         add(entry);
     }
     for (title, accel, scroll) in SCROLL_CHORDS {
+        // The shell grabs the scroll-only ones.
+        if scroll && strip_takes(accel) {
+            continue;
+        }
         let mut entry = Entry::new(Category::Tiling, title);
         entry.accels.push(accel.to_owned());
         entry.scroll_mode = scroll;
@@ -792,7 +794,9 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
     }
     let swipes = sources.scroll.map(Swipes::listed);
     for (key, summary, accels) in &sources.strip {
-        let accels = accels.iter().filter(|a| !a.is_empty());
+        let accels = accels.iter().filter(|a| {
+            !a.is_empty() && !(sources.scroll.is_some() && taken_first(&sources.switcher, a))
+        });
         let mut entry = Entry::new(Category::Tiling, summary);
         entry.accels.extend(accels.cloned());
         entry.scroll_mode = true;
@@ -851,7 +855,7 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
         add(entry);
     }
     for (name, binding, command) in &sources.custom {
-        if binding.is_empty() {
+        if binding.is_empty() || strip_takes(binding) {
             continue;
         }
         let title = if name.trim().is_empty() {
@@ -867,7 +871,24 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
     out
 }
 
-/// Whether a key of the strip takes `accel` from GNOME. A column of one
+/// Whether the compositor takes `accel` before it tries the strip's keys: as
+/// a switcher chord, Shift reversing a forward one, or as the layout toggle,
+/// whatever else is held with Super+Shift.
+fn taken_first(switcher: &[(String, SwitcherKeyKind)], accel: &str) -> bool {
+    // GDK has no name for mutter's key above Tab.
+    let parse = |a: &str| crate::shell_dbus::parse_accelerator(&a.replace("Above_Tab", "grave"));
+    let Some((keysym, mods)) = parse(accel) else {
+        return false;
+    };
+    let toggle = MOD_LOGO | MOD_SHIFT;
+    parse("t").is_some_and(|(t, _)| t == keysym && mods & toggle == toggle)
+        || switcher
+            .iter()
+            .filter_map(|(a, _)| parse(a))
+            .any(|(k, m)| k == keysym && (m == mods || m | MOD_SHIFT == mods))
+}
+
+/// Whether a key of the strip takes `accel` from the shell's grabs. A column of one
 /// window leaves the Up and Down arrows with Super their GNOME meaning when
 /// only the keys that focus or move a window in the column hold them
 /// (`strip_leaves_arrow` in the compositor).
@@ -1798,6 +1819,87 @@ pub(crate) mod tests {
         });
         let on = entries(&layout_sources(taken, Some(&[])));
         assert_eq!(row(&on, "Maximize window"), None);
+    }
+
+    #[test]
+    fn in_scroll_mode_the_switcher_and_the_toggle_keep_their_chords() {
+        let _guard = crate::test_dispatch_guard();
+        // The compositor tries the switcher's chords, their Shift reverses
+        // among them, and Super+Shift+T before the strip's keys.
+        let strip = strip_keys(|settings| {
+            for (key, accel) in [
+                ("center-column", "<Super>Tab"),
+                ("cycle-column-width", "<Control><Super>Tab"),
+                ("expand-column-to-available-width", "<Super>grave"),
+                ("toggle-fullscreen", "<Super><Shift>t"),
+            ] {
+                settings.set_strv(key, [accel]).unwrap();
+            }
+        });
+        let mut sources = layout_sources(strip, Some(&[]));
+        sources.switcher = vec![
+            ("<Super>Tab".into(), SwitcherKeyKind::Applications),
+            ("<Control><Super>Tab".into(), SwitcherKeyKind::Windows),
+            ("<Super>Above_Tab".into(), SwitcherKeyKind::Group),
+        ];
+        let all = entries(&sources);
+        let accels = |title: &str| row(&all, title).map_or_else(Vec::new, |e| e.accels.clone());
+        assert_eq!(accels("Switch applications"), ["<Super>Tab"]);
+        assert_eq!(accels("Switch windows"), ["<Control><Super>Tab"]);
+        assert_eq!(
+            accels("Switch windows of an application"),
+            ["<Super>Above_Tab"]
+        );
+        assert_eq!(
+            accels("Switch between floating and scroll mode"),
+            ["<Super><Shift>t"]
+        );
+        for (key, summary, _) in &sources.strip {
+            if [
+                "center-column",
+                "cycle-column-width",
+                "expand-column-to-available-width",
+                "toggle-fullscreen",
+            ]
+            .contains(&key.as_str())
+            {
+                assert_eq!(row(&all, summary), None, "{key}");
+            }
+        }
+        // Shift on a forward chord steps the switcher backward.
+        let shifted = strip_keys(|settings| {
+            settings
+                .set_strv("center-column", ["<Super><Shift>Tab"])
+                .unwrap();
+        });
+        sources.strip = shifted;
+        let all = entries(&sources);
+        assert_eq!(row(&all, "Center the column"), None);
+    }
+
+    #[test]
+    fn in_scroll_mode_the_shells_own_rows_lose_a_chord_the_strip_takes() {
+        let _guard = crate::test_dispatch_guard();
+        let strip = strip_keys(|settings| {
+            settings
+                .set_strv("center-column", ["<Super>Return"])
+                .unwrap();
+            settings
+                .set_strv("cycle-column-width", ["<Super>F9"])
+                .unwrap();
+        });
+        let custom = vec![("Mine".into(), "<Super>F9".into(), "true".into())];
+        let titles = ["Open a new window of the app", "Mine"];
+        let mut sources = layout_sources(strip, None);
+        sources.custom = custom.clone();
+        let off = entries(&sources);
+        assert!(titles.iter().all(|t| row(&off, t).is_some()));
+
+        sources.scroll = layout_sources(Vec::new(), Some(&[])).scroll;
+        let on = entries(&sources);
+        for title in titles {
+            assert_eq!(row(&on, title), None, "{title}");
+        }
     }
 
     #[test]
