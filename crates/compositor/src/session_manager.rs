@@ -59,17 +59,15 @@
 //! `RegisterClient` refuses long ids and more than
 //! [`MAX_CLIENTS_PER_SENDER`] clients per caller, a refusal's reason is cut
 //! to [`MAX_TEXT_BYTES`], and an answer goes with its client.
-//! `RestoreSupported` is false, as gnome-session 51 sets it ("For
-//! GNOME 50, we've disabled the save/restore feature",
-//! `_gsm_manager_set_active_session`): GNOME Settings then hides its
-//! "Reopen Windows After Login" switch, and window restoration is what
-//! clients opt into through `xdg_session_manager_v1`
-//! ([`crate::xdg_session`]). Tuna's off-by-default switch
-//! `org.tuna.desktop.session app-restore` turns on app relaunch
-//! ([`crate::app_restore`], #1634): `RestoreSupported` is then true and
-//! gnome-session 51's private `RegisterRestore`, `UnregisterRestore` and
-//! `DeletedInstanceIds` are served; while it is off they answer
-//! `UnknownMethod`, as before. The `org.gnome.SessionManager.Client`
+//! App relaunch ([`crate::app_restore`], #1634) is on by default, through
+//! `org.tuna.desktop.session app-restore`: `RestoreSupported` is true, so
+//! GNOME Settings shows "Reopen Windows After Login", and gnome-session
+//! 51's private `RegisterRestore`, `UnregisterRestore` and
+//! `DeletedInstanceIds` are served. While it is off `RestoreSupported` is
+//! false, as gnome-session 51 sets it ("For GNOME 50, we've disabled the
+//! save/restore feature", `_gsm_manager_set_active_session`), those methods
+//! answer `UnknownMethod`, and window restoration is only what clients opt
+//! into through `xdg_session_manager_v1` ([`crate::xdg_session`]). The `org.gnome.SessionManager.Client`
 //! interface gnome-session 51 no longer exports stays for older callers.
 //! `CanShutdown` answers as gnome-session 51 does: false under
 //! `disable-log-out`, otherwise whether logind can stop the machine.
@@ -2276,11 +2274,22 @@ pub(crate) fn reopen_windows(wayland_display: &str) {
         .unwrap_or_default();
     let apps: Vec<_> = crate::window_memory::saved_apps()
         .into_iter()
-        .filter(|app| !store.relaunches(app) && !crate::window_memory::autostarted(app))
+        .filter(|app| {
+            !store.relaunches(app)
+                && crate::window_memory::openable(app)
+                && !crate::window_memory::autostarted(app)
+        })
         .map(|app| (app, "windows".to_owned()))
         .collect();
-    if !apps.is_empty() {
+    if apps.is_empty() {
+        return;
+    }
+    if crate::window_memory::may_open() {
         relaunch(apps, wayland_display.to_owned());
+    } else {
+        eprintln!(
+            "tuna-compositor: windows: the last session ended as its apps were reopened; not reopening them"
+        );
     }
 }
 

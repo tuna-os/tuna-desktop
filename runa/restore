@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Checks that Tuna Settings comes back after a logout as it was, with app-restore on.
+
+Usage: runa/restore BIN_DIR RUNA_BINARY
+
+tuna-settings has to be beside RUNA_BINARY, as Cargo puts it, and shortcut-inhibit-client in
+BIN_DIR/examples: another window, so that the first workspace isn't empty. Each login is a new
+session bus and a new compositor, nested on Xvfb, with the same home. Needs Xvfb, xdotool, gdbus and
+dbus-daemon. Takes about half a minute.
+
+  With the switch off, nothing is kept.
+  After a logout it is started again, on the same page, workspace and place.
+  Killed, it isn't started at the next login, but is back in the same way when someone starts it.
+  Closed as usual, it starts fresh.
+"""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+if len(sys.argv) != 3:
+    sys.exit("Usage: runa/restore BIN_DIR RUNA_BINARY")
+ROOT = Path(__file__).resolve().parent.parent
+BINS, BESIDE = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve().parent
+SETTINGS = BESIDE / "tuna-settings"
+APP, SOCKET = "org.tunaos.Settings", "tuna-runa-restore"
+DISPLAY = os.environ.get("RESTORE_DISPLAY", ":97")
+
+home = Path(tempfile.mkdtemp(prefix="runa-restore-"))
+runtime, data, states = home / "runtime", home / "data", home / "state"
+state = home / "compositor.json"
+runtime.mkdir(mode=0o700)
+for folder in (data / "applications", states, home / "config", home / "schemas"):
+    folder.mkdir(parents=True)
+for folder in (Path("/usr/share/glib-2.0/schemas"), ROOT / "share/glib-2.0/schemas"):
+    for schema in folder.glob("*.xml"):
+        shutil.copy(schema, home / "schemas")
+subprocess.run(["glib-compile-schemas", str(home / "schemas")], check=True, stderr=subprocess.DEVNULL)
+
+entry = BESIDE / f"{APP}.desktop"
+if not entry.exists():
+    entry = ROOT / "runa/.deps/rune-adwaita/apps/tuna-settings/data" / entry.name
+lines = [f"Exec={SETTINGS}" if line.startswith("Exec=") else line
+         for line in entry.read_text().splitlines() if not line.startswith("TryExec=")]
+(data / "applications" / entry.name).write_text("\n".join(lines) + "\n")
+shell = home / "shell"
+shell.write_text("#!/bin/sh\nexec sleep 2147483647\n")
+shell.chmod(0o755)
+
+env = {k: v for k, v in os.environ.items()
+       if k not in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS")}
+env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / "config"),
+           XDG_DATA_HOME=str(data), XDG_STATE_HOME=str(states), GSETTINGS_BACKEND="keyfile",
+           GSETTINGS_SCHEMA_DIR=str(home / "schemas"), XDG_CURRENT_DESKTOP="Tuna",
+           LIBGL_ALWAYS_SOFTWARE="1", TUNA_XWAYLAND="0", TUNA_COMPOSITOR_STATE=str(state),
+           TUNA_SESSION_KIND="hardware", DISPLAY=DISPLAY)
+children = []
+
+
+def spawn(name, *argv, **extra):
+    with (home / f"{name}.log").open("wb") as log:
+        child = subprocess.Popen(argv, env=env | extra, stdout=log, stderr=subprocess.STDOUT,
+                                 start_new_session=True)
+    children.append(child)
+    return child
+
+
+def kill(child):
+    if child.poll() is None:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+
+
+def run(*argv):
+    return subprocess.check_output(argv, env=env, text=True, stderr=subprocess.STDOUT, timeout=20).strip()
+
+
+def check(good, message):
+    if not good:
+        raise AssertionError(message)
+
+
+def wait(test, what, seconds=30):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            if found := test():
+                return found
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass
+        time.sleep(0.1)
+    raise AssertionError(f"timed out: {what}")
+
+
+def windows(app=True):
+    found = json.loads(state.read_text())["windows"]
+    return [w for w in found if (w.get("app_id") == APP) == app]
+
+
+def place():
+    """Where the window is, once it stays there."""
+    last = None
+
+    def stays():
+        nonlocal last
+        now = [(w["rect"], w.get("workspace")) for w in windows()]
+        same, last = now == last and len(now) == 1, now
+        time.sleep(0.7)
+        return same and now[0]
+
+    return wait(stays, "a window that stays")
+
+
+def running():
+    found = []
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if (process / "cmdline").read_bytes().split(b"\0")[0] == str(SETTINGS).encode():
+                found.append(int(process.name))
+        except OSError:
+            pass
+    return found
+
+
+def end_app():
+    for pid in running():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def start_app(name, *args):
+    return spawn(name, str(SETTINGS), *args, WAYLAND_DISPLAY=SOCKET)
+
+
+def key(*names):
+    for name in names:
+        run("xdotool", "key", "--clearmodifiers", name)
+        time.sleep(0.5)
+
+
+def page():
+    """The page that is kept."""
+    files = list(states.glob(f"{APP}@*.state"))
+    check(len(files) < 2, f"several states: {files}")
+    # rune-state, the window's id, an empty line, the pane, the page.
+    return files[0].read_text().split("\n\n", 1)[1].splitlines()[1] if files else None
+
+
+def login(number):
+    address = runtime / f"bus-{number}"
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    bus = spawn(f"bus-{number}", "dbus-daemon", "--session", "--nofork", f"--address=unix:path={address}")
+    wait(address.exists, "a session bus")
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={address}"
+    state.unlink(missing_ok=True)
+    name = f"compositor-{number}"
+    core = spawn(name, str(BINS / "tuna-compositor"), "--backend", "winit", "--width", "1280",
+                 "--height", "800", "--socket", SOCKET, "--shell-bin", str(shell))
+    wait(lambda: json.loads(state.read_text())["rendered_frames"], "the compositor")
+    wait(lambda: "serving org.gnome.SessionManager" in (home / f"{name}.log").read_text(errors="replace"),
+         "the session manager")
+    window = wait(lambda: run("xdotool", "search", "--pid", str(core.pid), "--name", "Smithay"), "its window")
+    run("xdotool", "windowfocus", "--sync", window.splitlines()[0])
+    spawn(f"other-{number}", str(BINS / "examples/shortcut-inhibit-client"), "org.x.Other", str(home / "never"),
+          WAYLAND_DISPLAY=SOCKET)
+    wait(lambda: windows(app=False), "the other window")
+    return core, bus
+
+
+def logout(core, bus):
+    run("gdbus", "call", "--session", "--dest", "org.gnome.SessionManager", "--object-path",
+        "/org/gnome/SessionManager", "--method", "org.gnome.SessionManager.Logout", "2")
+    check(core.wait(timeout=30) == 0, "the session didn't end cleanly")
+    end_app()
+    kill(bus)
+
+
+failed = None
+try:
+    spawn("xvfb", "Xvfb", DISPLAY, "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-noreset")
+    wait(lambda: run("xdotool", "getdisplaygeometry"), "Xvfb")
+    run("gsettings", "set", "org.tuna.shell.wm", "layout-mode", "scrolling")
+
+    run("gsettings", "set", "org.tuna.desktop.session", "app-restore", "false")
+    session = login(0)
+    start_app("off")
+    place()
+    logout(*session)
+    check(page() is None, "something was kept with the switch off")
+    print("ok: nothing is kept with app-restore off")
+
+    run("gsettings", "set", "org.tuna.desktop.session", "app-restore", "true")
+    session = login(1)
+    start_app("first")
+    first = place()
+    # As quick settings do: the window that is there turns to the page.
+    start_app("again", "night-light")
+    wait(lambda: page() == "night-light", "the page is kept")
+    key("super+ctrl+Page_Down", "super+r")
+    before = place()
+    check(before[0][2] != first[0][2] and before[1] != first[1], f"not moved: {first}, {before}")
+    logout(*session)
+
+    session = login(2)
+    wait(windows, "started again at login")
+    after = place()
+    check(after == before, f"was at {before}, is at {after}")
+    time.sleep(2)
+    check(page() == "night-light", f"on the page {page()}")
+    print(f"ok: after a logout it is back on Night Light, at {after[0]} on workspace {after[1] + 1}")
+
+    end_app()
+    wait(lambda: not windows(), "it is gone")
+    logout(*session)
+    session = login(3)
+    time.sleep(5)
+    check(not running(), "started at login after a crash")
+    start_app("recovered")
+    wait(windows, "a window")
+    after = place()
+    check(after == before, f"after a crash: was at {before}, is at {after}")
+    wait(lambda: page() == "night-light", "the page after a crash")
+    print("ok: after a crash it is back when it is started, and not before")
+
+    key("super+Page_Down", "ctrl+q")
+    wait(lambda: not running(), "it closes")
+    start_app("fresh")
+    wait(windows, "a window")
+    wait(lambda: page() != "night-light", "a fresh start")
+    print("ok: closed as usual, it starts fresh")
+    logout(*session)
+except (AssertionError, OSError, subprocess.SubprocessError) as error:
+    failed = f"{error} {getattr(error, 'output', None) or ''}"
+finally:
+    end_app()
+    for child in reversed(children):
+        kill(child)
+if failed:
+    for log in sorted(home.glob("*.log")):
+        print(f"--- {log.name}\n{log.read_text(errors='replace')[-1500:]}")
+shutil.rmtree(home, ignore_errors=True)
+if failed:
+    sys.exit(f"runa/restore: {failed}")

@@ -42,7 +42,7 @@ user runs), **proposed** (an open merge request, draft or discussion),
   public API will be a new **SaveRestore portal**
   ([xdg-desktop-portal#1818](https://github.com/flatpak/xdg-desktop-portal/pull/1818),
   draft).
-- **Tuna Desktop matches GNOME 51 today.** The compositor implements
+- **Tuna Desktop matched GNOME 51 when this was written.** The compositor implements
   `xdg_session_manager_v1` v1 (#840), and `org.gnome.SessionManager`
   reports `RestoreSupported` false. The ledger row
   [P-SY-08](../parity/P-SY-08.md) is **pass** for GNOME 51 parity. A
@@ -54,7 +54,8 @@ user runs), **proposed** (an open merge request, draft or discussion),
   next (slice 4, about 1.5 weeks), using gnome-session 51's private API so
   GTK's existing code works unchanged. Add the portal backend once
   xdg-desktop-portal merges the interface (slice 5). Turn relaunch on by
-  default only when GNOME does, unless the owner decides to lead.
+  default only when GNOME does, unless the owner decides to lead. The
+  owner did on 2026-12-31 ([decision 1](#decisions)).
 
 ## Full session restore (2026-12-29)
 
@@ -70,7 +71,7 @@ decision 6 below. Nothing is submitted to GNOME or Flatpak.
 | Backend | the compositor serves `org.freedesktop.impl.portal.SaveRestore` over the same relaunch store (`tuna-session.portal`) |
 | Saving | at logout, restart and power off the compositor sends `SaveHint` as the end is asked for and again once it is confirmed, then waits at most 3 s in all for the answers; a forced logout does not wait. It does the same as the system goes to sleep, or restarts or powers off without asking the session (`systemctl reboot`), holding logind back under its own delay inhibitor, so the lock screen does not wait for it; such a restart also seals the store, so the apps it stops come back |
 | Scroll mode | a window's session keeps its strip column, tile order, width, height share, tabbing and full screen |
-| Switch | unchanged: `org.tuna.desktop.session app-restore`, off by default, in Tuna Settings (hanthor/rune-adwaita) |
+| Switch | unchanged: `org.tuna.desktop.session app-restore`, on by default since 2026-12-31, in Tuna Settings (hanthor/rune-adwaita) and in GNOME Settings as "Reopen Windows After Login" |
 
 Proven nested (`scripts/tuna-session-restore-full-proof`, G-RESTORE-*)
 with the patched GTK's demo app: four windows in two strip columns over
@@ -80,13 +81,18 @@ a kill on the next launch.
 ### Apps with no support of their own
 
 `org.tuna.desktop.session restore-windows` (#3570, `window_memory.rs`) is a
-second switch, also off by default, for the apps that save nothing, which is
+second switch, also on by default, for the apps that save nothing, which is
 most of them. Every few seconds, and once more as the session ends, the
 compositor writes the open windows to `$XDG_STATE_HOME/tuna/windows.json`:
 app, title, output, workspace, rectangle, state, strip place and order. At
 login it starts those apps and, for a minute, puts each window that opens
 where the saved one of the same title was, else the app's first.
 
+- **A login that goes wrong.** `windows.opening` stands beside the list from
+  the moment the apps are started until they have been up for a minute or
+  the session ends in order. A login that finds it, because an app took the
+  session down, starts none of them; the next one tries again. Apps whose
+  desktop file is hidden from menus are never started.
 - **With `app-restore`.** Both can be on. An app that registers to be
   restored is started once, by the relaunch store, and one with a window
   session places its own windows; this list then leaves it alone.
@@ -101,8 +107,13 @@ floating and scroll mode; an installed logout and reboot are not.
 
 Not proven: a Flatpak app, real hardware and more than one output, the
 installed image, and any shipped GNOME app (none calls the save API).
-An app keeps only what it implements `GtkRestorable` for; other GTK apps
-are relaunched with their windows at most. Of Tuna's own apps, only
+Tuna Settings, drawn with Rune, comes back too: on the page that was
+open, in its place, after logout and on the next launch after a kill
+(`runa/restore`, nested, through the session manager's `RegisterRestore`
+and not yet through the patched portal). Its half is in
+hanthor/rune-adwaita, whose README says how another Rune app opts in.
+A GTK app keeps only what it implements `GtkRestorable` for; other GTK
+apps are relaunched with their windows at most. Of Tuna's GTK apps, only
 Extensions saves state: its open page, beside its window
 (G-RESTORE-EXTENSIONS). It finds the API at run time (`crates/restorable`),
 so the same binary runs on stock GTK and saves nothing there. GTK registers
@@ -433,7 +444,7 @@ synced, then renamed over the old one, in a `0700` directory
   names, rectangles, state and output names, and nothing from the app's
   own state file.
 
-### Layer 2: the session manager (app relaunch, off by default)
+### Layer 2: the session manager (app relaunch)
 
 Implement gnome-session 51's private API in
 `crates/compositor/src/session_manager.rs`, so GTK's code, which already
@@ -474,7 +485,7 @@ calls it, works without changes:
 - Store: `$XDG_STATE_HOME/tuna/app-sessions.json`, `0600`, written
   atomically, bounded (64 apps, 16 instances each).
 - `RestoreSupported` becomes true only when the owner's switch is on.
-  Default off, for GNOME 51 parity.
+  On by default ([decision 1](#decisions)).
 
 **Settings and UI.** Most of this comes free:
 
@@ -486,7 +497,7 @@ calls it, works without changes:
   51's dialog has no restore checkbox.
 - The Tuna switch is a key, not an environment variable, so it can be set
   per user and flipped in a VM journey:
-  `org.tuna.desktop.session app-restore`, default false
+  `org.tuna.desktop.session app-restore`, default true
   ([decision 2](#decisions)).
 
 ### Layer 3: the SaveRestore portal backend (after upstream)
@@ -598,7 +609,7 @@ the compositor writes at reboot.
 | 1 | Nested proof with a real GTK app (GTK 4.23.2 `gtk4-demo`), plus GNOME 51 negative control | none | 2 to 3 days (mostly the cached GTK build) | #1631 |
 | 2 | Installed logout and reboot journey on Marlin; fix write ordering if the journey shows app scopes stop first | none | 3 to 4 days | #1632 |
 | 3 | Hardening: sandbox-owner binding of sessions, truncated-store recovery test, matching-rule tests | none | 1 to 2 days | #1633 |
-| 4 | App relaunch: `RegisterRestore` family, sealed store, relaunch at login, `save-restore`, the off-by-default switch | 3 | 6 to 8 days | #1634 |
+| 4 | App relaunch: `RegisterRestore` family, sealed store, relaunch at login, `save-restore`, the switch | 3 | 6 to 8 days | #1634 |
 | 5 | SaveRestore portal backend, with the portal and GTK patches carried (see [Full session restore](#full-session-restore-2026-12-29)) | 4 | 3 to 5 days | #1635 |
 
 Tracking: #338 (P-SY-08). Slices 1 to 3 move P-SY-08 from partial to pass
@@ -638,8 +649,8 @@ item (#4017), not a slice.
   bug shows Qt's per-screen geometry can be wrong. Treat Qt reports as Qt
   bugs unless the store shows the compositor saved the wrong rectangle.
 - **The parity optics.** Turning on relaunch before GNOME does makes Tuna
-  differ from GNOME 51 in a user-visible way. The switch stays off by
-  default unless the owner decides otherwise.
+  differ from GNOME 51 in a user-visible way. The owner accepted that on
+  2026-12-31; P-SY-08 records it as a deviation.
 
 ## Decisions
 
@@ -655,12 +666,15 @@ asked, the choice and why.
    parity rule is that the default matches GNOME 51. A user, or Ohio's
    dconf, can turn it on. Revisit the default when gnome-session turns
    `RestoreSupported` on.
+   **Changed by the owner on 2026-12-31 (#4019): both switches,
+   `app-restore` and `restore-windows`, are on by default.** Turning off
+   "Reopen Windows After Login" turns both off.
 2. **The switch is `org.tuna.desktop.session app-restore`, a boolean,
-   default false**, in Tuna's own schema file
+   default true since 2026-12-31**, in Tuna's own schema file
    (`share/glib-2.0/schemas/org.tuna.shell.gschema.xml`, which already
    holds every Tuna-only key and is packaged everywhere). Reusing GNOME's
    `org.gnome.desktop.session save-restore` alone was rejected: its
-   default is true, so it would turn relaunch on for everyone. With the
+   default is true, so it would have turned relaunch on for everyone. With the
    switch on, `save-restore` keeps GNOME's meaning: GNOME Settings 51 shows
    "Reopen Windows After Login", bound to it, and a confirmed logout with
    it false discards the saved apps. The switch is read when the session
