@@ -1,10 +1,12 @@
 # P-SY-08
 
-**Behavior:** Session save and restore (opt-in window restoration across logout and reboot)
+**Behavior:** Session save and restore (window restoration across logout and reboot; Tuna also reopens the apps, which GNOME 51 does not)
 
-**Status:** pass
+**Status:** deviation
 
-**Owner:** Store is JSON at `$XDG_DATA_HOME/tuna/` rather than Mutter's `session.gvdb`; also kept: output name and place, and the floating rectangle under maximized/tiled/fullscreen; at most 256 sessions (least recently used go) of 256 toplevels; `remove_toplevel` forgets unheld names; `already_added`, `invalid_reason` and `rename` honoured (Mutter 51 does not); a rectangle no output shows moves onto one; sessions are bound to their Flatpak sandbox (#1633, owner-accepted deviation): a session created inside a `wp_security_context_v1` context is stored with its sandbox engine and app id and opens again only for a client of the same engine and app id, an unsandboxed session only for an unsandboxed client, and any other id is treated as unknown (a new session, no error, no `replaced`), where Mutter 51 lets any client holding an id take the session over; a Flatpak app that changes engine or app id loses its layout; sessions stored by an earlier build have no `sandbox` key and load as `Host`, so a Flatpak app's old session is refused to that app once (a one-time layout loss) and stays claimable by any unsandboxed client until it is replaced; app relaunch (#1634) is built but off by default, as gnome-session 51 ships it hidden: with Tuna's `org.tuna.desktop.session app-restore` on, the compositor's `org.gnome.SessionManager` reports `RestoreSupported` true and serves gnome-session 51's private `RegisterRestore`, `UnregisterRestore` and `DeletedInstanceIds` (store `$XDG_STATE_HOME/tuna/app-sessions.json`, sealed when the end of the session is asked for, discarded when `save-restore` is false), and relaunches the apps open at logout through `gio launch` of their desktop files; unlike gnome-session, XDG autostart still runs when apps are relaunched (G-APP-RESTORE*, docs/design/session-restore.md decisions); pass is for GNOME 51 parity, with multi-output hardware restore (#4017) and a stock GTK 4.26 app as later, unproven scope — owner #338, #1633
+**Owner:** Deliberate difference: Tuna reopens apps and their windows after a login by default (`org.tuna.desktop.session app-restore` and `restore-windows`, #4019), where GNOME 51 has app save and restore switched off; turning off "Reopen Windows After Login" (`save-restore`) turns both off. Store is JSON at `$XDG_DATA_HOME/tuna/` rather than Mutter's `session.gvdb`; also kept: output name and place, and the floating rectangle under maximized/tiled/fullscreen; at most 256 sessions (least recently used go) of 256 toplevels; `remove_toplevel` forgets unheld names; `already_added`, `invalid_reason` and `rename` honoured (Mutter 51 does not); a rectangle no output shows moves onto one; sessions are bound to their Flatpak sandbox (#1633, owner-accepted deviation): a session created inside a `wp_security_context_v1` context is stored with its sandbox engine and app id and opens again only for a client of the same engine and app id, an unsandboxed session only for an unsandboxed client, and any other id is treated as unknown (a new session, no error, no `replaced`), where Mutter 51 lets any client holding an id take the session over; a Flatpak app that changes engine or app id loses its layout; sessions stored by an earlier build have no `sandbox` key and load as `Host`, so a Flatpak app's old session is refused to that app once (a one-time layout loss) and stays claimable by any unsandboxed client until it is replaced; app relaunch (#1634): with Tuna's `org.tuna.desktop.session app-restore` on, the compositor's `org.gnome.SessionManager` reports `RestoreSupported` true and serves gnome-session 51's private `RegisterRestore`, `UnregisterRestore` and `DeletedInstanceIds` (store `$XDG_STATE_HOME/tuna/app-sessions.json`, sealed when the end of the session is asked for, discarded when `save-restore` is false; an app that takes the session down as it is reopened is not reopened at the next login), and relaunches the apps open at logout through `gio launch` of their desktop files; unlike gnome-session, XDG autostart still runs when apps are relaunched (G-APP-RESTORE*, docs/design/session-restore.md decisions); multi-output hardware restore (#4017), reopening on an installed image and a stock GTK 4.26 app are later, unproven scope. Owner: #338, #1633
+
+**Approved:** James, 2026-12-31
 
 **Tests:**
 
@@ -17,6 +19,8 @@
 - proof:G-WINDOW-MEMORY-STRIP
 - proof:G-WINDOW-MEMORY-AUTOSTART
 - cargo:an_app_that_autostart_opens_is_not_opened_again
+- cargo:apps_that_took_the_session_down_are_not_opened_at_the_next_login
+- cargo:prompts_and_other_hidden_entries_are_not_opened
 - cargo:a_new_window_takes_its_title_first_then_the_apps_first_and_only_at_login
 - proof:G-SESSION-RESTORE-GTK
 - proof:G-SESSION-RESTORE-GTK-EXIT
@@ -66,11 +70,11 @@
 
 GNOME 51 restores windows only for clients that opt in through Mutter 51's `xdg_session_manager_v1` v1;
 gnome-session 51 has its app save/restore switched off (`RestoreSupported` false), so GNOME Settings hides "Reopen Windows After Login" and `save-restore` changes nothing.
-The compositor now does the same (`crates/compositor/src/xdg_session.rs`, `docs/protocols.md`): the global is advertised at v1, a session's toplevels record workspace, floating and maximized/tiled/fullscreen rectangles, minimized and output when their window closes while the session is live and at compositor exit, as Mutter records them (`on_window_unmanaging`; a destroyed or disconnected session detaches its toplevels first, `xdg_session_destructor`);
+The compositor serves the same protocol (`crates/compositor/src/xdg_session.rs`, `docs/protocols.md`): the global is advertised at v1, a session's toplevels record workspace, floating and maximized/tiled/fullscreen rectangles, minimized and output when their window closes while the session is live and at compositor exit, as Mutter records them (`on_window_unmanaging`; a destroyed or disconnected session detaches its toplevels first, `xdg_session_destructor`);
 like Mutter, minimized is written but never restored;
 the store (`$XDG_DATA_HOME/tuna/window-sessions.json`, Mutter's keys and state numbers) is written 3 s after a change and synchronously at exit;
 `restore_toplevel` before the first commit puts the window back with `restored` ahead of its first configure;
-`org.gnome.SessionManager` reports `RestoreSupported` false.
+`org.gnome.SessionManager` reports `RestoreSupported` false only with `app-restore` off (G-APP-RESTORE-OFF).
 G-SESSION-RESTORE (`scripts/tuna-session-restore-proof`, gtk-shell job) moves and resizes a session window with real pointer drags, sends it to workspace 2 and maximizes another with real keys, SIGTERMs the nested compositor, starts it again and checks the reconnecting client gets both back;
 the same client without a session is placed as usual.
 G-SESSION-RESTORE-GTK* (`scripts/tuna-session-restore-gtk-proof`, session-restore-gtk job, #1631) does the same with a real GTK app: no GNOME 51 app can opt in (GTK 4.24 has no public `support-save`; GTK 4.23.3 deferred it to GTK 4.26), so the gate builds GTK 4.23.2, pinned by tag commit and tarball SHA-256, in a Fedora 45 container;
@@ -92,7 +96,7 @@ A second run on main the same day, [run 51561302989](https://github.com/tuna-os/
 History: [run 51517969749](https://github.com/tuna-os/tuna-desktop/actions/runs/51517969749) (2026-12-24), on the same image, failed only `sr-reboot-power-menu`, on `shutdown ordering measured` (order `unknown`), because the journal of that build cannot show the order and the journey did not yet compare the stores.
 Later scope, not proven by this row:
 multi-output restore on real hardware has not been measured,
-and it belongs to hardware qualification (docs/design/session-restore.md and [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049));
+and it belongs to hardware qualification (docs/design/session-restore.md and [#4017](https://github.com/tuna-os/tuna-desktop/issues/4017));
 a stock GTK 4.26 app is to be checked once GTK ships the API again;
 no GNOME 51 app can opt in,
 so the real-app proof uses the pinned GTK 4.23.2 build.
