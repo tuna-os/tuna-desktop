@@ -875,7 +875,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     });
     // Over the wallpaper in the overview, black otherwise, as in GNOME.
     direction::read(bar)
-        .child(shell::panel_black(!s.overview))
+        .child(shell::panel_black(!s.overview && !s.bare.panel))
         .child(shell::panel_dim(s.overview && s.launcher.folder.is_some()))
         .child(shell::panel_side().children(left))
         .child(row().items_center().children(center))

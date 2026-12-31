@@ -28287,6 +28287,118 @@ fn layout_events_leave_out_workspaces_renumbered_by_compaction() {
     assert_eq!(events, []);
 }
 
+/// Look, and check which windows were named as moved: `moved`, along with
+/// `WindowMovedToWorkspace` or neither.
+#[track_caller]
+fn check_moved(o: &mut Observed, moved: &[u64]) {
+    let events = o.tick();
+    assert_eq!(o.events.take_moved(), moved);
+    assert_eq!(
+        events.contains(&LayoutEvent::WindowMovedToWorkspace),
+        !moved.is_empty()
+    );
+}
+
+/// `ids` on `workspaces`, in turn, without looking at what that reports.
+#[track_caller]
+fn arrange(o: &mut Observed, workspaces: [u32; 3], active: u32) {
+    for (id, workspace) in [o.f.id_a, o.f.id_b, o.f.id_c].into_iter().zip(workspaces) {
+        if workspace != 0 {
+            assert!(o
+                .f
+                .manager
+                .move_to_workspace(&mut o.f.comp.state, id, workspace));
+        }
+    }
+    assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, active));
+    o.tick();
+    o.tick();
+}
+
+#[test]
+fn layout_events_name_the_window_moved_to_another_workspace() {
+    for fixed in [None, Some(4)] {
+        // Alpha, beta and gamma each on a workspace of its own.
+        let mut o = Observed::new();
+        o.f.manager.model_mut().set_fixed_workspace_count(fixed);
+        o.tick();
+        arrange(&mut o, [0, 1, 2], 2);
+        let (a, c) = (o.f.id_a, o.f.id_c);
+        // Left and right again, onto a user's workspace.
+        for (id, workspace) in [(c, 1), (c, 2), (a, 1)] {
+            assert!(o
+                .f
+                .manager
+                .move_to_workspace(&mut o.f.comp.state, id, workspace));
+            check_moved(&mut o, &[id]);
+            check_moved(&mut o, &[]);
+        }
+        // Onto an empty one, to the right and to the left.
+        assert!(o.f.manager.move_to_workspace(&mut o.f.comp.state, c, 3));
+        check_moved(&mut o, &[c]);
+        check_moved(&mut o, &[]);
+        let at = o.f.manager.model().window(c).unwrap().workspace;
+        assert!(o
+            .f
+            .manager
+            .move_to_workspace(&mut o.f.comp.state, c, at - 1));
+        check_moved(&mut o, &[c]);
+        check_moved(&mut o, &[]);
+    }
+}
+
+/// The cases of #3924: only the window the user moved is named, not one a
+/// removed or inserted workspace renumbers.
+#[test]
+fn layout_events_name_no_window_a_workspace_renumbers() {
+    // Beta moved onto alpha's workspace, and its emptied one removed, which
+    // renumbers gamma's.
+    let mut o = Observed::new();
+    arrange(&mut o, [0, 1, 2], 1);
+    let (a, b, c) = (o.f.id_a, o.f.id_b, o.f.id_c);
+    assert!(o.f.manager.move_to_workspace(&mut o.f.comp.state, b, 0));
+    check_moved(&mut o, &[b]);
+    assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 0));
+    // The emptied workspace goes after its grace.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    check_moved(&mut o, &[]);
+    assert_eq!(o.f.manager.model().window(c).unwrap().workspace, 1);
+
+    // Alpha's only window closes, renumbering the others.
+    let client = &o.f.client_a;
+    client.toplevel.as_ref().unwrap().destroy();
+    client.xdg_surface.as_ref().unwrap().destroy();
+    client.surface.as_ref().unwrap().destroy();
+    sync_three(&mut o.f);
+    assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 1));
+    check_moved(&mut o, &[]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    check_moved(&mut o, &[]);
+    assert!(o.f.manager.model().window(a).is_none());
+
+    // A move and the removal it causes in one look: only the mover.
+    let mut o = Observed::new();
+    arrange(&mut o, [0, 1, 1], 1);
+    // Past the grace of the workspace left last, so it can go at once.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    check_moved(&mut o, &[]);
+    let (a, b) = (o.f.id_a, o.f.id_b);
+    assert!(o.f.manager.move_to_workspace(&mut o.f.comp.state, a, 1));
+    check_moved(&mut o, &[a]);
+    assert_eq!(o.f.manager.model().window(b).unwrap().workspace, 0);
+
+    // A workspace inserted before gamma's.
+    let mut o = Observed::new();
+    arrange(&mut o, [0, 1, 2], 0);
+    let (a, c) = (o.f.id_a, o.f.id_c);
+    assert!(o
+        .f
+        .manager
+        .insert_workspace_and_move(&mut o.f.comp.state, a, 2));
+    check_moved(&mut o, &[a]);
+    assert!(o.f.manager.model().window(c).unwrap().workspace > 0);
+}
+
 #[test]
 fn layout_events_report_the_overview_and_leaving_scroll_mode() {
     let mut o = Observed::new();

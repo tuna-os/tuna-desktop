@@ -142,6 +142,7 @@
 - runa:a_held_app_grid_swipe_and_release_draw_as_in_the_gnome_51_capture
 - runa:search_results_fade_as_in_the_gnome_51_capture
 - runa:the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture
+- runa:the_app_grid_comes_back_from_a_search_as_in_the_gnome_51_capture
 - runa:the_icon_goes_with_a_preview_that_is_off_its_slot
 - runa:a_held_preview_keeps_the_surface_over_the_previews
 - proof:S-RUNA-MOTION
@@ -375,6 +376,7 @@ Runa Tuna's app grid slide and search fades are compared with GNOME 51.2's captu
 - `the_app_grid_slides_as_in_the_gnome_51_capture`: `app-grid-show` and `app-grid-hide`, the grid's place within 2 px and 0.004 of the travel, opacity 255. One difference was found and fixed: the pinned `rune-adwaita` bezier for ease-out-sine drew the grid up to 4 px behind (y 469.3 for GNOME's 466.1 at 100 ms), so `runa/src/grid.rs` gives the slide its own;
 - `search_results_fade_as_in_the_gnome_51_capture`: `search-show` and `search-clear`, the results' opacity within one byte level;
 - `the_app_grid_makes_way_for_a_search_as_in_the_gnome_51_capture`: `search-show`'s `app_display` opacity within one byte level. GNOME's was taken from the window picker, where its grid is below the screen; Runa's is faded from the app grid.
+- `the_app_grid_comes_back_from_a_search_as_in_the_gnome_51_capture`: `search-show-app-grid` and `search-clear-app-grid` (run 52004968303, values written into the test), the app grid fading out for a search and back in as it is cleared, opacity within one byte level and place within 2 px of y 232 at 0 to 250 ms. The results' two series over Show Apps are not repeated: Runa's search surface draws them the same as over the window picker, where `search_results_fade_as_in_the_gnome_51_capture` holds them. No difference was found.
 
 The same file also compares, on what the headless runtime draws:
 

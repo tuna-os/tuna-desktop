@@ -35,6 +35,7 @@
 - cargo:a_transparent_bar_stays_blurred_next_to_windows
 - cargo:a_transparent_part_blurs_the_live_scene
 - runa:a_transparent_part_has_no_tint_over_its_blur
+- runa:a_transparent_part_with_no_blur_is_bare
 - cargo:high_contrast_or_no_support_keeps_the_shell_opaque
 - proof:G-BLUR-PIPELINE
 - proof:G-BLUR-OVERVIEW
@@ -187,4 +188,4 @@ The Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its pa
 The window switcher's list is blurred with `blur-switchers`, like the other switcher lists; the app icons' surface over its window images stays unpainted (`cargo:the_switcher_rule_blurs_the_window_list_but_not_its_icons`; G-SHELL-BLUR-SWITCHER). Blur my Shell has no separate switcher vignette to draw.
 
 Runa Tuna sends the same settings through the same file, with the refraction, the lock screen's effects and the overview's windows, and has the overview's component styles; `runa/defaults` checks the lock screen's effects and the overview's windows in a session and `runa/looks` a light dash. Nothing in a session checks the refraction there. `runa/wallpaper` checks the blur of the bar, of the dash in the overview and of the window switcher with its own switch on and off, and that the popup with the size of a window that is resized shows and is blurred.
-In a headless Runa session: the bar, the overview's dash and Alt+Tab are blurred, and no blur stays behind (S-RUNA-WALLPAPER, `runa/wallpaper`). There too, a maximized window makes the bar opaque; `org.tuna.shell.panel transparent` keeps it blurred, live, and `org.tuna.shell.dock transparent` makes the dock's blur live.
+In a headless Runa session: the bar, the overview's dash and Alt+Tab are blurred, and no blur stays behind (S-RUNA-WALLPAPER, `runa/wallpaper`). There too, a maximized window makes the bar opaque; `org.tuna.shell.panel transparent` keeps it blurred, live, and `org.tuna.shell.dock transparent` makes the dock's blur live. With the shell blur off, each key leaves its part with no background and no blur.

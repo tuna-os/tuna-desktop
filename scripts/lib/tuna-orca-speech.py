@@ -204,8 +204,57 @@ def week_later(log, mark, later, today):
     return 0
 
 
-# Orca 50.3's debug lines that say what mouse review did with the pointer.
-MOUSE_DEBUG = re.compile(r"MOUSE REVIEW|POINTER-MOVED|contains point|Descendant of")
+# Orca 50.3's debug lines that say what mouse review did with the pointer,
+# and probe_contains's.
+MOUSE_DEBUG = re.compile(r"MOUSE REVIEW|POINTER-MOVED|contains point|Descendant of|CONTAINS PROBE")
+# A Contains answer: Orca's own line, or probe_contains's.
+CONTAINS_ANSWER = re.compile(r"contains point|CONTAINS PROBE")
+
+
+def probe_contains(component, atspi, log):
+    """Wrap Orca's AXComponent.object_contains_point so that every answer is
+    also logged with the application and window it came from: Orca's own line
+    gives neither, and an unnamed frame cannot be told apart (#3898). The
+    answer is returned unchanged; what cannot be read is logged as such."""
+    original = component.object_contains_point
+    accessible = atspi.Accessible
+
+    def field(get):
+        try:
+            return get()
+        except Exception as error:  # never break the reader that is under test
+            return f"<{type(error).__name__}>"
+
+    def described(node):
+        return f"{field(lambda: accessible.get_role_name(node))} {field(lambda: accessible.get_name(node))!r}"
+
+    def window_of(node):
+        for _ in range(100):
+            parent = accessible.get_parent(node)
+            if parent is None or accessible.get_role(parent) == atspi.Role.APPLICATION:
+                break
+            node = parent
+        return described(node)
+
+    def extents(node):
+        rect = atspi.Component.get_extents(node, atspi.CoordType.WINDOW)
+        return f"{rect.x},{rect.y} {rect.width}x{rect.height}"
+
+    def contains(obj, x, y):
+        result = original(obj, x, y)
+        app = field(lambda: accessible.get_application(obj))
+        log(f"CONTAINS PROBE: point {x}, {y}: {result}; "
+            f"application {field(lambda: accessible.get_name(app))!r} "
+            f"pid {field(lambda: accessible.get_process_id(obj))}, "
+            f"toolkit {field(lambda: accessible.get_toolkit_name(app))} "
+            f"{field(lambda: accessible.get_toolkit_version(app))}, "
+            f"{field(lambda: accessible.get_child_count(app))} children; "
+            f"object {described(obj)}, window {field(lambda: window_of(obj))}, "
+            f"extents {field(lambda: extents(obj))}, "
+            f"bus {field(lambda: obj.app.bus_name)} path {field(lambda: obj.path)}")
+        return result
+
+    component.object_contains_point = staticmethod(contains)
 
 
 def mouse_record(state, tree, debug, skip, x, y, out):
@@ -259,7 +308,10 @@ def mouse_record(state, tree, debug, skip, x, y, out):
             bx, by, width, height = node["bounds"]
             if bx <= int(x) - left <= bx + width and by <= int(y) - top <= by + height:
                 under.append(f"{node['role']} {node['bounds']}")
-    said = " | ".join(line[:200] for line in record["orca_debug"][-8:])
+    # The last lines, and every Contains answer whole.
+    said = " | ".join(line if CONTAINS_ANSWER.search(line) else line[:200]
+                      for index, line in enumerate(record["orca_debug"])
+                      if CONTAINS_ANSWER.search(line) or index >= len(record["orca_debug"]) - 8)
     print(f"Pointer sent to {x},{y}: the compositor has it at {record['pointer_position']} over "
           f"{record['pointer_focus']}, session {record['session_mode']}, tuna-panel {record['panel_rect']}; "
           f"Activities {record['activities'][0]['bounds'] if activities else 'absent'}, "

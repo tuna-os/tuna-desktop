@@ -739,7 +739,11 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
             .map(|e| e.frame_motion(Anim::INSTANT))
             .collect();
     }
-    let bar = direction::read(shell::dash(look).children(all));
+    let mut bar = shell::dash(look);
+    if s.bare.dock {
+        bar = bar.fill(Color::BLACK.alpha(0.0));
+    }
+    let bar = direction::read(bar.children(all));
     let mut bar = shell::dash_dimmed(bar, s.dragging);
     let long = if look.vertical() { height } else { width };
     if l.length > long {

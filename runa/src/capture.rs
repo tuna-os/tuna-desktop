@@ -340,6 +340,19 @@ fn save(image: &ClipboardImage) -> Option<PathBuf> {
     Some(path)
 }
 
+/// What there is to say about a file that the compositor saved. As in GNOME, the picture goes to the
+/// clipboard too.
+fn saved(file: PathBuf) -> Taken {
+    let bytes = std::fs::metadata(&file)
+        .ok()
+        .filter(|about| about.is_file() && about.len() <= BIGGEST_FILE)
+        .and_then(|_| std::fs::read(&file).ok());
+    Taken {
+        image: bytes.and_then(ClipboardImage::from_png),
+        file: Some(file),
+    }
+}
+
 /// A picture of the whole screen or the focused window, with nothing to choose. The compositor
 /// saves it, unless saving is forbidden: then it goes through a private file that is gone at once.
 pub async fn shoot(bus: gio::DBusConnection, window: bool) -> Option<Taken> {
@@ -358,10 +371,7 @@ pub async fn shoot(bus: gio::DBusConnection, window: bool) -> Option<Taken> {
     let done = done.filter(|(done, _)| *done);
     let Some(scratch) = scratch else {
         let (_, file) = done?;
-        return Some(Taken {
-            image: None,
-            file: Some(file.into()),
-        });
+        return gio::spawn_blocking(move || saved(file.into())).await.ok();
     };
     let read = move || Picture::take(&scratch).map(|p| (*p.image).clone());
     let image = gio::spawn_blocking(read).await.ok()?;
@@ -416,6 +426,17 @@ pub mod tests {
         assert_eq!(cut(area(1.0, 0.0, 1.0, 1.0)), ((2, 2), vec![2, 3, 6, 7]));
         // An area that reaches past the edge ends there.
         assert_eq!(cut(area(1.5, 0.5, 9.0, 9.0)), ((1, 1), vec![7]));
+    }
+
+    #[test]
+    fn a_saved_screenshot_is_also_for_the_clipboard_and_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        std::fs::write(&path, picture().image.png()).unwrap();
+        let taken = saved(path.clone());
+        assert_eq!(taken.file.as_ref(), Some(&path));
+        let image = taken.image.expect("nothing to copy");
+        assert_eq!(image.png(), std::fs::read(&path).unwrap());
     }
 
     #[test]

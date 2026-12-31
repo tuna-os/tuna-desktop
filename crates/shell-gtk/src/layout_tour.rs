@@ -93,6 +93,7 @@ pub fn may_offer(welcome_up: bool, session_class: Option<&str>) -> bool {
 /// `LayoutLeft` is what the last step asks for, and it ends the tour of that
 /// layout at any other.
 pub use tuna_shell_control::features::layout_event::LayoutEvent as Event;
+use tuna_shell_control::features::layout_window_moved::LayoutWindowMoved;
 pub use tuna_shell_control::features::mosaic_event::MosaicEvent;
 
 /// What the shell itself sees the user do in the desktop part. A menu counts
@@ -111,6 +112,15 @@ pub enum Reported {
     Desktop(DesktopEvent),
     Scrolling(Event),
     Mosaic(MosaicEvent),
+    /// The window the user moved to another workspace in scroll mode. It is
+    /// no step's event: [`Guide::handle`] judges whose window it was.
+    WindowMoved(u64),
+}
+
+impl From<LayoutWindowMoved> for Reported {
+    fn from(moved: LayoutWindowMoved) -> Self {
+        Self::WindowMoved(moved.window)
+    }
 }
 
 impl From<DesktopEvent> for Reported {
@@ -154,6 +164,7 @@ pub fn event(name: &str, body: &FeatureBody) -> Option<Reported> {
     match name {
         Event::NAME => decode::<Event>(body),
         MosaicEvent::NAME => decode::<MosaicEvent>(body),
+        LayoutWindowMoved::NAME => decode::<LayoutWindowMoved>(body),
         _ => None,
     }
 }
@@ -770,28 +781,6 @@ impl Desktop {
     }
 }
 
-/// Whether a practice window went to another workspace between two lists.
-/// The compositor's report names no window, and a removed workspace renumbers
-/// those after it: two practice windows parting or meeting is a move, and so
-/// is one changing its number while no other window does.
-fn practice_moved(was: &Desktop, is: &Desktop, practice: &[u64]) -> bool {
-    // Each window listed both times: its id, and its workspace then and now.
-    let (ours, others): (Vec<_>, Vec<_>) = is
-        .windows
-        .iter()
-        .filter(|window| !window.everywhere)
-        .filter_map(|window| {
-            let then = was.workspace_of(window.id)?;
-            Some((window.id, then, window.workspace))
-        })
-        .partition(|(id, ..)| practice.contains(id));
-    let split = ours
-        .iter()
-        .any(|a| ours.iter().any(|b| (a.1 == b.1) != (a.2 == b.2)));
-    let renumbered = |&(_, then, now): &(u64, u32, u32)| then != now;
-    split || (ours.iter().any(renumbered) && !others.iter().any(renumbered))
-}
-
 /// Where the user has to go before the move step can be done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Away {
@@ -988,7 +977,6 @@ impl Guide {
     pub fn observe(&self, desktop: Desktop) {
         let (overview, apps) = (desktop.overview, desktop.apps);
         let was = self.desktop.replace(desktop);
-        self.take_practice_move(&was);
         self.advance_practice();
         self.go_back();
         self.take_held_opening();
@@ -1022,19 +1010,6 @@ impl Guide {
             .borrow()
             .as_ref()
             .is_some_and(|running| running.tour.waits_for(Event::WindowMovedToWorkspace.into()))
-    }
-
-    /// With practice windows listed, the list tells the move step is done:
-    /// the report alone may be of the user's own window.
-    fn take_practice_move(&self, was: &Desktop) {
-        if !self.asks_a_move()
-            || !practice_moved(was, &self.desktop.borrow(), &self.listed_practice())
-        {
-            return;
-        }
-        if let Some(running) = self.running.borrow_mut().as_mut() {
-            running.tour.handle(Event::WindowMovedToWorkspace);
-        }
     }
 
     /// Set while the move step waits and the user would move a window of
@@ -1445,10 +1420,19 @@ impl Guide {
         if preparing && !event.left(layout) {
             return false;
         }
-        // The list tells, not this report: see [`Self::take_practice_move`].
-        if event == Event::WindowMovedToWorkspace.into() && !self.listed_practice().is_empty() {
-            return false;
-        }
+        // With practice windows listed, only the report that names one of
+        // them counts: the anonymous one may be of the user's own window.
+        let practice = self.listed_practice();
+        let event = match event {
+            Reported::WindowMoved(window) if practice.contains(&window) => {
+                Event::WindowMovedToWorkspace.into()
+            }
+            Reported::WindowMoved(_) => return false,
+            _ if event == Event::WindowMovedToWorkspace.into() && !practice.is_empty() => {
+                return false;
+            }
+            _ => event,
+        };
         let opening = matches!(
             event,
             Reported::Scrolling(Event::WindowOpened) | Reported::Mosaic(MosaicEvent::WindowOpened)
@@ -2398,9 +2382,17 @@ mod tests {
             window.workspace = 0;
         }
         assert!(!guide.handle(Event::WindowMovedToWorkspace));
+        assert!(!guide.handle(window_moved(2)));
         guide.observe(brought);
         assert!(!guide.handle(Event::WindowMovedToWorkspace));
+        assert!(!guide.handle(window_moved(9)));
         assert_eq!(guide.step(), Some((10, 12)));
+    }
+
+    /// The compositor's report of the move of window `id`, as it sends it.
+    fn window_moved(id: u64) -> Reported {
+        let body = features::encode(&LayoutWindowMoved { window: id }).unwrap();
+        event(LayoutWindowMoved::NAME, &body).unwrap()
     }
 
     #[test]
@@ -2409,13 +2401,13 @@ mod tests {
         let fixture = wm_fixture();
         for event_first in [true, false] {
             let guide = at_the_move_step(&fixture);
-            if event_first {
-                guide.handle(Event::WindowMovedToWorkspace);
+            if !event_first {
                 guide.observe(moved_desktop());
-            } else {
-                guide.observe(moved_desktop());
-                guide.handle(Event::WindowMovedToWorkspace);
+                assert_eq!(guide.step(), Some((10, 12)), "not by the list");
             }
+            assert!(!guide.handle(Event::WindowMovedToWorkspace));
+            assert!(guide.handle(window_moved(4)), "{event_first}");
+            guide.observe(moved_desktop());
             assert_eq!(guide.step(), Some((11, 12)), "{event_first}");
         }
     }
@@ -2425,14 +2417,20 @@ mod tests {
         let _guard = crate::test_dispatch_guard();
         let fixture = wm_fixture();
         let guide = at_the_move_step(&fixture);
-        let lone = |mut desktop: Desktop| {
-            desktop.windows.retain(|w| w.id != 3 && w.id != 9);
-            desktop
-        };
-        guide.observe(lone(opened_desktop()));
-        assert_eq!(guide.step(), Some((10, 12)));
-        guide.observe(lone(moved_desktop()));
+        let mut lone = opened_desktop();
+        lone.windows.retain(|w| w.id != 3 && w.id != 9);
+        guide.observe(lone);
+        assert!(guide.handle(window_moved(4)));
         assert_eq!(guide.step(), Some((11, 12)));
+    }
+
+    #[test]
+    fn a_moved_window_completes_no_other_step() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let (guide, _) = practising(&fixture, Layout::Windowed);
+        assert!(!guide.handle(window_moved(4)));
+        assert_eq!(guide.step(), Some((1, 12)));
     }
 
     #[test]
@@ -2497,6 +2495,7 @@ mod tests {
         guide.observe(opened_desktop());
         for step in &SCROLLING {
             if step.done == Event::WindowMovedToWorkspace.into() {
+                assert!(guide.handle(window_moved(4)));
                 guide.observe(moved_desktop());
             } else {
                 assert!(report(&guide, step.done), "{:?}", step.done);
