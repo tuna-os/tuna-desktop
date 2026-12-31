@@ -78,9 +78,12 @@ a kill on the next launch.
 
 Not proven: a Flatpak app, real hardware and more than one output, the
 installed image, and any shipped GNOME app (none calls the save API).
-Tuna's own apps do not save state yet. An app keeps only what it
-implements `GtkRestorable` for; other GTK apps are relaunched with their
-windows at most.
+An app keeps only what it implements `GtkRestorable` for; other GTK apps
+are relaunched with their windows at most. Of Tuna's own apps, only
+Extensions saves state: its open page, beside its window
+(G-RESTORE-EXTENSIONS). It finds the API at run time (`crates/restorable`),
+so the same binary runs on stock GTK and saves nothing there. The transfer
+and remote help apps do not use it yet (#4014).
 
 ## Where upstream is
 

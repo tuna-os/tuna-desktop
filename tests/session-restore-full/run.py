@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """Full session restore, inside the session-restore-full container.
 
-Usage: run.py --out DIR --compositor PATH --prefix PREFIX --share DIR --portals-conf FILE
+Usage: run.py --out DIR --compositor PATH --extensions PATH --prefix PREFIX --share DIR
+              --portals-conf FILE
 
 Each login is a new private session bus and a new tuna-compositor, nested
 on Xvfb in the scrolling layout, on the same home: state survives only on
@@ -19,6 +20,9 @@ arranges its four windows.
                       down to text typed just before the logout
   G-RESTORE-CRASH     killed, it is not relaunched at the next login, and
                       its next launch recovers the windows and their text
+  G-RESTORE-EXTENSIONS
+                      tuna-extensions, run on the patched GTK, is relaunched
+                      after logout and login at the same size on the same page
 """
 import argparse
 import json
@@ -35,10 +39,12 @@ from gi.repository import GLib
 WIDTH, HEIGHT = 1280, 800
 SOCKET = "tuna-restore-full"
 APP = "org.gtk.SessionRestoreExample"
+EXTENSIONS_APP = "org.tuna.Extensions"
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--compositor", type=Path, required=True)
+parser.add_argument("--extensions", type=Path, required=True)
 parser.add_argument("--prefix", type=Path, required=True)
 parser.add_argument("--share", type=Path, required=True)
 parser.add_argument("--portals-conf", type=Path, required=True)
@@ -93,6 +99,11 @@ demo = args.prefix / "bin/session-restore-demo"
 (data / "applications" / f"{APP}.desktop").write_text(
     f"[Desktop Entry]\nType=Application\nName=Session Restore Demo\nExec={demo}\nTerminal=false\n")
 
+# The same binary that runs on stock GTK, loading the patched one.
+extensions = f"/usr/bin/env LD_LIBRARY_PATH={args.prefix}/lib64 {args.extensions}"
+(data / "applications" / f"{EXTENSIONS_APP}.desktop").write_text(
+    f"[Desktop Entry]\nType=Application\nName=Extensions\nExec={extensions}\nTerminal=false\n")
+
 children, logs = [], []
 receipt = {"steps": []}
 results = {}
@@ -137,8 +148,30 @@ def log_of(name):
     return (out / f"{name}.log").read_text(errors="replace")
 
 
-def windows():
-    return [w for w in read(state)["windows"] if w.get("app_id") == APP]
+def windows(app=APP):
+    return [w for w in read(state)["windows"] if w.get("app_id") == app]
+
+
+def extensions_size():
+    """Width, height and workspace of the one Extensions window, once still."""
+    previous = []
+
+    def same():
+        time.sleep(0.8)
+        found = [[*w["rect"][2:], w.get("workspace")] for w in windows(EXTENSIONS_APP)]
+        previous.append(found)
+        return len(previous) > 1 and len(found) == 1 and previous[-2] == found and found[0]
+
+    return wait(same, "a settled Extensions window")
+
+
+def saved_page():
+    files = list(state_home.glob(f"{EXTENSIONS_APP}@*.state"))
+    check(len(files) == 1, f"one Extensions state file: {files}")
+    raw = GLib.Bytes.new(files[0].read_bytes())
+    doc = GLib.Variant.new_from_bytes(GLib.VariantType("(a{sv}a{sv}a(a{sv}a{sv}))"), raw, False).unpack()
+    check(len(doc[2]) == 1, f"one saved Extensions window: {doc}")
+    return doc[2][0][1].get("page")
 
 
 def layout():
@@ -196,9 +229,22 @@ def login(number):
     return core, daemon
 
 
+def extensions_pids():
+    pids = []
+    for proc in Path("/proc").iterdir():
+        if proc.name.isdigit():
+            try:
+                cmdline = (proc / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if cmdline and cmdline[0] == str(args.extensions).encode():
+                pids.append(int(proc.name))
+    return pids
+
+
 def end_processes(daemon):
     """Logind ends what is left of a session: its bus and all on it."""
-    for pid in client_pids():
+    for pid in client_pids() + extensions_pids():
         os.kill(pid, signal.SIGKILL)
     daemon.terminate()
     daemon.wait(timeout=10)
@@ -344,6 +390,34 @@ try:
     texts = saved_texts()
     check({k: v[0] for k, v in texts.items()} == typed, f"recovered windows hold {texts}")
     results["G-RESTORE-CRASH"] = "killed, it was not relaunched and its next launch recovered its windows and text"
+
+    # --- Tuna's Extensions window: its size and open page.
+    core, daemon = login(5)
+    wait(lambda: len(windows()) == 4, "the demo is back before Extensions starts", 30)
+    time.sleep(2)
+    desktop = str(data / "applications" / f"{EXTENSIONS_APP}.desktop")
+    spawn(["gio", "launch", desktop], "extensions-1", {"WAYLAND_DISPLAY": SOCKET})
+    first = extensions_size()
+    # The new window has the focus: cycle its column to another width.
+    key("super+r")
+    sized = extensions_size()
+    check(sized != first, f"the Extensions window kept its size: {sized}")
+    # A second launch hands its page to the running window.
+    spawn([*extensions.split(), "--extension", "builtin:dock"], "extensions-2", {"WAYLAND_DISPLAY": SOCKET})
+    time.sleep(3)
+    logout(core, daemon)
+    check(saved_page() == "builtin:dock", f"the logout saved the page {saved_page()!r}")
+
+    core, daemon = login(6)
+    wait(lambda: f"relaunching {EXTENSIONS_APP}" in log_of("compositor-6"), "Extensions is relaunched", 15)
+    back = extensions_size()
+    receipt["steps"].append({"extensions": {"saved": sized, "restored": back}})
+    check(back == sized, f"Extensions came back as {back}, not {sized}")
+    time.sleep(2)
+    # Saving again writes the page now open.
+    logout(core, daemon)
+    check(saved_page() == "builtin:dock", f"the restored window is on {saved_page()!r}")
+    results["G-RESTORE-EXTENSIONS"] = "relaunched at login with its window at the same size, on the Dock's page"
     success = True
 except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
     receipt["failure"] = str(error)
@@ -355,7 +429,7 @@ except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired
     except (OSError, ValueError, KeyError):
         pass
 finally:
-    for pid in client_pids():
+    for pid in client_pids() + extensions_pids():
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -372,6 +446,6 @@ finally:
     receipt["passed"] = success
     (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     with (out / "assertions.txt").open("w") as fh:
-        for gate in ("G-RESTORE-PORTAL", "G-RESTORE-LOGOUT", "G-RESTORE-CRASH"):
+        for gate in ("G-RESTORE-PORTAL", "G-RESTORE-LOGOUT", "G-RESTORE-CRASH", "G-RESTORE-EXTENSIONS"):
             fh.write(f"{gate} {'pass' if gate in results else 'fail'} {results.get(gate, 'not reached')}\n")
 sys.exit(0 if success else 1)
