@@ -1731,11 +1731,13 @@ impl WindowManager {
     ) -> Rect {
         let full = Self::mosaic_full_area(state, rect);
         let (mut left, mut right) = (false, false);
+        // A dialog of a minimized window is out of sight with it.
+        let hidden = self.hidden_by_minimize();
         for (id, window) in &self.windows {
             let WindowLayout::Tiled(side) = window.layout else {
                 continue;
             };
-            if self.mosaic_shows(*id, workspace, output, outputs) {
+            if !hidden.contains(id) && self.mosaic_shows(*id, workspace, output, outputs) {
                 match side {
                     TileSide::Left | TileSide::TopLeft | TileSide::BottomLeft => left = true,
                     TileSide::Right | TileSide::TopRight | TileSide::BottomRight => right = true,

@@ -31,6 +31,7 @@
 - cargo:mosaic_leaves_the_dialog_of_a_tiled_dialog_in_place
 - cargo:mosaic_carries_the_dialog_under_a_tiled_dialogs_restore_rectangle
 - cargo:mosaic_float_keeps_a_carried_wide_dialog_on_screen
+- cargo:mosaic_gives_back_the_half_of_a_tiled_dialog_hidden_with_its_parent
 - proof:G-MOSAIC-OVERFLOW
 - proof:G-MOSAIC-DRAG
 - proof:G-MOSAIC-RELAYOUT

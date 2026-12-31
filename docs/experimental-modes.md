@@ -383,9 +383,10 @@ A window tiled to the left or right half takes that part of the work area:
 the other windows are laid out in the other half, with the transient in
 front, the stash slots, the drop preview, floated-window placement and the
 `new-workspace` fit check (#3895). A quarter tile takes its whole half.
-Untiling, minimizing or closing the tiled window gives the area back. With
-both halves taken the others use the whole work area, and may lie under the
-tiled windows. A window wider than the free half (a transient that cannot
+Untiling, minimizing or closing the tiled window gives the area back, and so
+does minimizing the parent of a tiled dialog, which hides it. With both
+halves taken the others use the whole work area, and may lie under the tiled
+windows. A window wider than the free half (a transient that cannot
 shrink that far, or a floated window at its own size) stays inside the work
 area and reaches under the tile. So does a dialog that follows its parent
 to or from that half. A dialog that is itself tiled, maximized or fullscreen

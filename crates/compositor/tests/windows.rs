@@ -32900,6 +32900,36 @@ fn mosaic_carries_the_dialog_under_a_tiled_dialogs_restore_rectangle() {
     assert_eq!(offset(&f), before);
 }
 
+/// Mosaic (#3895): a tiled dialog hidden with a minimized parent, or a
+/// grandparent, gives its half back, and takes it again once shown.
+#[test]
+fn mosaic_gives_back_the_half_of_a_tiled_dialog_hidden_with_its_parent() {
+    let full = serde_json::json!([0, 32, 1280, 768]);
+    let halves = [
+        (TileSide::Left, serde_json::json!([640, 32, 640, 768])),
+        (TileSide::Right, serde_json::json!([0, 32, 640, 768])),
+    ];
+    for (side, beside) in halves {
+        for grandchild in [false, true] {
+            let (mut f, dialog, nested, _keep_alive) = mosaic_nested_dialogs();
+            let tiled = if grandchild { nested } else { dialog };
+            assert!(f.manager.set_tiled(&mut f.comp.state, tiled, side));
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(mosaic_area(&f), beside, "{side:?} {grandchild}");
+
+            assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+            f.manager.reconcile(&mut f.comp.state);
+            assert!(f.manager.hidden_windows().contains(&tiled));
+            assert_eq!(mosaic_area(&f), full, "{side:?} {grandchild}");
+
+            assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+            f.manager.reconcile(&mut f.comp.state);
+            assert!(!f.manager.hidden_windows().contains(&tiled));
+            assert_eq!(mosaic_area(&f), beside, "{side:?} {grandchild}");
+        }
+    }
+}
+
 /// Mosaic (#3895): floating a window moves it into the free half; its wide
 /// dialog, carried along, stays inside the work area.
 #[test]
