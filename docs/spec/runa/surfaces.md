@@ -121,7 +121,7 @@ keyboard; a real touch screen was never tried.
 
 ## Recording
 
-The GTK shell's recorder (`crates/shell-gtk/src/screencast_recorder.rs`), so the same files, gate on
+The GTK shell's recorder (`crates/shell-common/src/screencast_recorder.rs`), so the same files, gate on
 `disable-save-to-disk` and refusals. `runa/recording` checks what follows in a session.
 
 - The red button with the time comes first: `runa/src/recording.rs` starts the recorder when the
@@ -131,7 +131,7 @@ The GTK shell's recorder (`crates/shell-gtk/src/screencast_recorder.rs`), so the
 - The button, the shortcut that opens the tool for a recording, and the lock end it, each with a
   whole file. The compositor cuts every recording off at the lock by itself as well.
 - Show Webcam (`B`) and Record Microphone (`M`) open the sources card above the panel; its pickers
-  share the GTK shell's `pactl` parser (`crates/shell-gtk/src/screencast_sources/devices.rs`) and
+  share the GTK shell's `pactl` parser (`crates/shell-common/src/screencast_sources/devices.rs`) and
   read and write `org.tuna.shell.screenshot` keys `webcam-device` and `microphone-device`.
 - While Show Webcam is on, a camera is attached and `org.gnome.desktop.privacy disable-camera` is
   off, the round `tuna-webcam` bubble sits on the recorded area's monitor (draggable within it) and
@@ -149,7 +149,7 @@ recording.
 ## Counts on icons
 
 `com.canonical.Unity.LauncherEntry` of the apps on the session bus, read as the GTK shell's dock does
-(`crates/shell-gtk/src/launcher_entries.rs`): a count, a progress and whether it is urgent, until
+(`crates/shell-common/src/launcher_entries.rs`): a count, a progress and whether it is urgent, until
 the app leaves the bus.
 
 ## Dock
@@ -174,7 +174,7 @@ monitors, windows and pushes: Tuna's has only one monitor in a window.
 
 ## Blur
 
-`org.tuna.shell.blur` with the rules of the GTK shell (`crates/shell-gtk/src/blur_state.rs`,
+`org.tuna.shell.blur` with the rules of the GTK shell (`crates/shell-common/src/blur_state.rs`,
 `runa/src/blur.rs`). The compositor blurs what is behind the parts of a surface that ask for it over
 `ext-background-effect-v1`; Runa only makes them translucent (`adw::shell::Glass`). So the bar, the
 dash and dock, quick settings, menus, banners, dialogs, the switcher, the on-screen display and
@@ -206,7 +206,7 @@ An app that isn't in `org.tuna.shell.launcher clipboard-history-allowed-clients`
 The toggle shows while `org.tuna.CloudDrive` has a drive and has told its status
 ([ADR 0020](../../adr/0020-cloud-drive-service.md)). A click pauses or resumes, and the menu also opens
 each drive. Runa tells of files that were kept twice and of errors. All of that but the looks is one
-file for both shells (`crates/shell-gtk/src/cloud_state.rs`). Unlike in the GTK shell, pausing from
+file for both shells (`crates/shell-common/src/cloud_state.rs`). Unlike in the GTK shell, pausing from
 the menu closes it, as every row does.
 
 Files that the service holds back are told of, and Review, there or in the menu, asks whether to upload
@@ -366,7 +366,7 @@ that is to be written down.
 ## Quick settings
 
 `org.tuna.shell.quick-settings` has the user's own toggles, with the rules of the GTK shell
-(`crates/shell-gtk/src/quick_layout.rs`, `docs/settings-map.md`). With `editable`, `layout` is their
+(`crates/shell-common/src/quick_layout.rs`, `docs/settings-map.md`). With `editable`, `layout` is their
 order, `hidden` is what isn't shown. A toggle is picked up by holding it for 0.4 s or dragging it
 8 points (`runa/src/tile_drag.rs`); the others move aside, and letting go saves the order. While one
 is dragged, and while any is hidden, a Hidden tray shows under the toggles: letting go on it hides the toggle, and dragging
@@ -554,7 +554,7 @@ any more, and stays muted if it was.
 ## Services for other programs
 
 Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
-(`crates/shell-gtk/src/shell_callers.rs`), and so is the service (`shell_dbus.rs`).
+(`crates/shell-common/src/shell_callers.rs`), and so is the service (`shell_dbus.rs`).
 
 | Service | Runa |
 |---|---|
@@ -581,7 +581,7 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 [Tuna's extensions](../../extensions.md) are programs of their own that Runa starts and draws for.
 Everything that decides what one may do is the same code in both shells: `crates/extension` reads
 the manifests, checks each message and puts the program in its sandbox, and
-`crates/shell-gtk/src/extensions/host.rs` has the settings, the user's consent, restarts, safe mode
+`crates/shell-common/src/extensions/host.rs` has the settings, the user's consent, restarts, safe mode
 and `org.tuna.Shell.Extensions`. `host.rs` knows no toolkit. It tells a `View` what to draw, which is
 `runa/src/ext.rs` here, and only what the broker let through gets there.
 

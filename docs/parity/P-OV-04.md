@@ -38,7 +38,7 @@
 
 **Evidence:**
 
-app search plus GNOME Shell D-Bus search providers with their settings keys (`crates/shell-gtk/src/providers.rs`);
+app search plus GNOME Shell D-Bus search providers with their settings keys (`crates/shell-common/src/providers.rs`);
 app results as GNOME's 145px tiles with the top hit highlighted under the focused entry, recorded against GNOME 51 in `docs/gnome-parity.md`: overview search 0.3% off.
 on the installed Marlin image the J-SEARCH-COMPOSE-* gates type queries through QMP against fixture SearchProvider2 services and check source order, caps, deduplication, a hanging and a failed provider, activation routing and cancellation (`scripts/lib/vm_search_gates.py`).
 The FlatPark builds of Letters, Tables and Decks have their own report-only leg, `marlin-vm-suite-search` (`scripts/lib/vm_suite_search.py`, #1756); its first run, [51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699), started no provider because the journey lacked the opt-in that Flatpak's `DefaultDisabled` requires (a Flatpak-installed provider stays off in the overview until it is switched on in Settings > Search, or an image ships a default for `enabled`).

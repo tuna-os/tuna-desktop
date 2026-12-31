@@ -21,7 +21,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(os.environ.get('WB_MAPPING_PIN_ROOT', Path(__file__).resolve().parents[2]))
-WELLBEING = ROOT / 'crates' / 'shell-gtk' / 'src' / 'wellbeing.rs'
+WELLBEING = ROOT / 'crates' / 'shell-common' / 'src' / 'wellbeing.rs'
 
 GNOME_URL = ('https://github.com/GNOME/gnome-shell/blob/'
              '2177bdf9624b2d285de7c1d34274073d3769d6b8/js/misc/breakManager.js')

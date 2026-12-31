@@ -35,7 +35,7 @@ for name in ['scalar','retain','process','principal','available','signal_receipt
     node=next(node for node in parsed.body if isinstance(node,ast.FunctionDef) and node.name==name)
     exec(compile(ast.Module(body=[node],type_ignores=[]),'<actual-bounded-proof-io>','exec'),namespace)
 scalar=namespace['scalar'];retain=namespace['retain']
-XML=re.search(r'const XML: &str = r#"(.*?)"#;', (ROOT/'crates/shell-gtk/src/brightness_service.rs').read_text(),re.S).group(1)
+XML=re.search(r'const XML: &str = r#"(.*?)"#;', (ROOT/'crates/shell-common/src/brightness_service.rs').read_text(),re.S).group(1)
 
 class Contract(unittest.TestCase):
     def test_current_service_schema_matches_gnome51_wire(self):schema(XML)
