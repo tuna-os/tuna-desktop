@@ -68,6 +68,7 @@ decision 6 below. Nothing is submitted to GNOME or Flatpak.
 | GTK | `patches/gtk-session-restore/`: GTK 4.24.1 with Vovk's `avovk/async-state-saving` (`GtkRestorable`, `GtkStateNode`, builder `<state>`, his authorship kept), plus GtkApplication and GtkApplicationWindow saving and restoring through it, asynchronously, and registration with the portal, falling back to gnome-session's methods |
 | Portal | `patches/xdg-desktop-portal-save-restore/`: xdg-desktop-portal 1.22.1 with `org.freedesktop.portal.SaveRestore` from #1818, fixed and tested |
 | Backend | the compositor serves `org.freedesktop.impl.portal.SaveRestore` over the same relaunch store (`tuna-session.portal`) |
+| Saving | at logout, restart and power off the compositor sends `SaveHint` as the end is asked for and again once it is confirmed, then waits at most 3 s in all for the answers; a forced logout does not wait. It does the same as the system goes to sleep, or restarts or powers off without asking the session (`systemctl reboot`), holding logind back under its own delay inhibitor, so the lock screen does not wait for it; such a restart also seals the store, so the apps it stops come back |
 | Scroll mode | a window's session keeps its strip column, tile order, width, height share, tabbing and full screen |
 | Switch | unchanged: `org.tuna.desktop.session app-restore`, off by default, in Tuna Settings (hanthor/rune-adwaita) |
 
