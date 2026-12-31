@@ -779,6 +779,125 @@ fn a_restored_session_wins_over_a_window_rules_output() {
     }
 }
 
+/// Windows of a second output go back to it wherever it stands at the next
+/// login, and stay reachable without it (#4017).
+#[test]
+fn windows_follow_their_output_when_monitors_are_rearranged_or_gone() {
+    type Outputs<'a> = &'a [(&'a str, (i32, i32), (i32, i32))];
+    fn start(store: &Path, outputs: Outputs<'_>, primary: &str) -> Session {
+        let mut run = Session::start(store);
+        for (name, loc, (w, h)) in outputs {
+            if *name != "tuna-0" {
+                run.comp.state.add_output(name, None, *w, *h);
+            }
+            run.comp.state.set_output_location(name, *loc);
+        }
+        assert!(run.comp.state.set_primary(primary) || primary == "tuna-0");
+        run
+    }
+    let names = ["left", "float", "max"];
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let beside: Outputs = &[
+        ("tuna-0", (0, 0), (WIDTH, HEIGHT)),
+        ("second", (WIDTH, 0), (1024, 768)),
+    ];
+    let mut run = start(&store, beside, "tuna-0");
+    let mut peer = run.connect();
+    let session = peer.get_session(xdg_session_manager_v1::Reason::Launch, None);
+    let qh = peer.qh();
+    let mut keep = Vec::new();
+    for name in names {
+        let (surface, toplevel) = peer.toplevel(name);
+        keep.push(session.add_toplevel(&toplevel, name.to_owned(), &qh, name.to_owned()));
+        surface.commit();
+        keep_alive(surface, toplevel);
+    }
+    run.pump(&mut [&mut peer]);
+    let id = peer.app.created.clone().unwrap();
+    for (name, x, y) in [("left", 100, 100), ("float", 1400, 150), ("max", 1500, 200)] {
+        let window = run.id(name);
+        let [from_x, from_y, _, _] = run.rect(window);
+        assert!(run.manager.move_window(window, x - from_x, y - from_y));
+        assert!(run.manager.resize_window(window, 500, 400));
+    }
+    let max = run.id("max");
+    assert!(run.manager.set_maximized(&mut run.comp.state, max, true));
+    run.pump(&mut [&mut peer]);
+    assert_eq!(run.rect(run.id("float")), [1400, 150, 500, 400]);
+    let [x, _, w, _] = run.rect(max);
+    assert_eq!((x, w), (WIDTH, 1024), "maximized on the second output");
+    assert_eq!(run.exit(), 3);
+    let saved = std::fs::read(&store).unwrap();
+
+    // Where the outputs stand at the next login, the primary one, and then
+    // where `left` and `float` are and the output `max` covers.
+    type Case<'a> = (&'a str, Outputs<'a>, &'a str, [[i32; 2]; 2], [i32; 2]);
+    let cases: [Case; 5] = [
+        (
+            "unchanged",
+            beside,
+            "tuna-0",
+            [[100, 100], [1400, 150]],
+            [WIDTH, 1024],
+        ),
+        (
+            "the second one is on the left now",
+            &[
+                ("tuna-0", (1024, 0), (WIDTH, HEIGHT)),
+                ("second", (0, 0), (1024, 768)),
+            ],
+            "tuna-0",
+            [[1124, 100], [120, 150]],
+            [0, 1024],
+        ),
+        (
+            "the second one is primary now",
+            beside,
+            "second",
+            [[100, 100], [1400, 150]],
+            [WIDTH, 1024],
+        ),
+        (
+            "the second one has another scale",
+            &[
+                ("tuna-0", (0, 0), (WIDTH, HEIGHT)),
+                ("second", (WIDTH, 0), (683, 512)),
+            ],
+            "tuna-0",
+            [[100, 100], [1400, 150]],
+            [WIDTH, 683],
+        ),
+        (
+            "the second one is gone",
+            &[("tuna-0", (0, 0), (WIDTH, HEIGHT))],
+            "tuna-0",
+            [[100, 100], [WIDTH - 500, 150]],
+            [0, WIDTH],
+        ),
+    ];
+    for (what, outputs, primary, [left, float], covered) in cases {
+        std::fs::write(&store, &saved).unwrap();
+        let mut run = start(&store, outputs, primary);
+        let mut peer = run.connect();
+        let session = peer.get_session(xdg_session_manager_v1::Reason::SessionRestore, Some(&id));
+        let qh = peer.qh();
+        let mut keep = Vec::new();
+        for name in names {
+            let (surface, toplevel) = peer.toplevel(name);
+            keep.push(session.restore_toplevel(&toplevel, name.into(), &qh, name.into()));
+            surface.commit();
+            keep_alive(surface, toplevel);
+        }
+        run.pump(&mut [&mut peer]);
+        let at = |name: &str| run.rect(run.id(name));
+        assert_eq!(at("left"), [left[0], left[1], 500, 400], "{what}");
+        assert_eq!(at("float"), [float[0], float[1], 500, 400], "{what}");
+        let [x, _, w, _] = at("max");
+        assert_eq!([x, w], covered, "{what}");
+    }
+}
+
 #[test]
 fn windows_record_their_state_when_they_close_not_when_their_session_goes() {
     let dir = tempfile::tempdir().unwrap();

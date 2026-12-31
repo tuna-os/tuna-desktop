@@ -43,6 +43,19 @@ mkdir -p "$ARTIFACTS" "$CACHE"
 ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
 CACHE="$(cd "$CACHE" && pwd)"
 rm -f "$ARTIFACTS/assertions.txt" "$ARTIFACTS/receipt.json"
+# The module apps bundle is the GTK that is proven here.
+python3 - "$ROOT" <<'EOF'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+module = root / "packaging/flatpak/gtk-session-restore.json"
+archive, patches = json.loads(module.read_text())["sources"]
+listed = [(module.parent / path).resolve() for path in patches["paths"]]
+if listed != sorted((root / "patches/gtk-session-restore").resolve().glob("*.patch")):
+    sys.exit(f"{module} does not list the patches of patches/gtk-session-restore in order")
+recipe = (root / "tests/session-restore-full/build.sh").read_text()
+if archive["url"] not in recipe or archive["sha256"] not in recipe:
+    sys.exit(f"{module} and tests/session-restore-full/build.sh pin different GTK releases")
+EOF
 read -ra podman <<<"${PODMAN:-podman}"
 IMAGE=localhost/tuna-session-restore-full
 PREFIX=/opt/tuna-session-restore

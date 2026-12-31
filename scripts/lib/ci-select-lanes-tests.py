@@ -612,6 +612,7 @@ class Selection(unittest.TestCase):
                      "tests/session-restore-gtk/session-client.c"):
             self.assertEqual(pr(path), ["session-restore-gtk", "arch-package"], path)
         for path in ("scripts/tuna-session-restore-full-proof", "tests/session-restore-full/run.py",
+                     "packaging/flatpak/gtk-session-restore.json",
                      "patches/gtk-session-restore/0002-Introduce-GtkRestorable.patch",
                      "patches/xdg-desktop-portal-save-restore/0002-Introduce-save-restore-portal.patch"):
             self.assertEqual(pr(path), ["session-restore-gtk", "arch-package"], path)
