@@ -4865,7 +4865,7 @@ mod readiness_tests {
         use std::os::fd::AsRawFd;
 
         // A sibling test's fork would keep the closed socket's interest alive.
-        if crate::control_readiness::isolated(
+        if crate::control_readiness::tests::isolated(
             "control::readiness_tests::partial_buffer_and_unread_kernel_bytes_rewake_without_a_new_write",
         ) {
             return;
