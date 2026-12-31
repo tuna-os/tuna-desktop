@@ -134,7 +134,7 @@
 - cargo:overview_preview_opacities_are_dropped_on_reconnect
 - cargo:overview_window_drag_follows_window_attention_and_round_trips
 - cargo:overview_window_drag_reaches_the_shell_without_moving_the_revision
-- cargo:panel_fade::tests::panel_fades_between_black_and_transparent_over_250_ms_out_quad
+- cargo:panel_fade::tests::panel_fades_between_black_and_transparent_over_250_ms_in_out_quad
 - cargo:panel_fade::tests::mid_fade_reversal_starts_from_drawn_color
 - cargo:panel_fade::tests::shaded_overview_fades_premultiplied
 - cargo:panel_fade::tests::reduced_motion_keeps_the_fade_off_lands_at_once_and_slowdown_scales
