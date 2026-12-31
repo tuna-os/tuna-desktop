@@ -13,6 +13,9 @@ use tuna_output::NativeOutputInfo;
 const MAX_DEVICES: usize = 64;
 const MAX_SCALAR_BYTES: u64 = 64;
 
+/// The owned connector is still connected, but scanout is disabled.
+pub const CONNECTOR_DISABLED: &str = "owned connector connected but disabled";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub name: String,
@@ -76,6 +79,7 @@ pub fn owner_current(owner: &NativeOutputInfo) -> Result<(), String> {
     }
     // sysfs text attributes are short regular files; unlike scalar, enabled and
     // status use fixed string domains. No node/card-name-only matching.
+    let mut disabled = false;
     for (name, expected) in [("status", "connected"), ("enabled", "enabled")] {
         let mut file = OpenOptions::new()
             .read(true)
@@ -95,8 +99,13 @@ pub fn owner_current(owner: &NativeOutputInfo) -> Result<(), String> {
         if !after.is_file()
             || (before.dev(), before.ino()) != (after.dev(), after.ino())
             || raw.len() > 16
-            || std::str::from_utf8(&raw).map_err(|e| e.to_string())?.trim() != expected
         {
+            return Err("invalid connector status identity or length".into());
+        }
+        let value = std::str::from_utf8(&raw).map_err(|e| e.to_string())?.trim();
+        if name == "enabled" && value == "disabled" {
+            disabled = true;
+        } else if value != expected {
             return Err("owned connector inactive".into());
         }
     }
@@ -104,7 +113,11 @@ pub fn owner_current(owner: &NativeOutputInfo) -> Result<(), String> {
     if (meta.dev(), meta.ino()) != (after.dev(), after.ino()) {
         return Err("owned connector changed during admission".into());
     }
-    Ok(())
+    if disabled {
+        Err(CONNECTOR_DISABLED.into())
+    } else {
+        Ok(())
+    }
 }
 
 /// The lowest backlight value the brightness controls reach
@@ -545,6 +558,16 @@ mod tests {
         assert_eq!(device.name, "z-selected");
         assert_eq!(device.owner.as_ref(), Some(&selected));
         assert_eq!(readback(device).unwrap(), 505);
+        std::fs::write(selected_path.join("enabled"), "disabled").unwrap();
+        assert_eq!(readback(device).unwrap_err(), CONNECTOR_DISABLED);
+        assert_eq!(
+            inventory(&root, std::slice::from_ref(&selected)).unwrap_err(),
+            CONNECTOR_DISABLED
+        );
+        std::fs::write(selected_path.join("status"), "disconnected").unwrap();
+        assert_ne!(readback(device).unwrap_err(), CONNECTOR_DISABLED);
+        std::fs::write(selected_path.join("status"), "connected").unwrap();
+        std::fs::write(selected_path.join("enabled"), "enabled").unwrap();
         std::fs::write(selected_path.join("connector_id"), "40").unwrap();
         assert!(owner_current(&selected).is_err());
         assert!(readback(device).is_err());
