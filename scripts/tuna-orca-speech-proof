@@ -1107,9 +1107,12 @@ mouse_hear() {
         "$((mouse_x - mouse_left))" "$((mouse_y - mouse_top))" "$mouse_margin"; then
         mouse_outcome="blocked by GTK Contains"
     else
+        # First, while the shell is as the reader found it.
+        mouse_children="$(timeout 30 "$PY" "$LIB" children "$shell_pid" \
+            "$ARTIFACTS/mouse-review-children.json" 2>&1 | tail -1 || true)"
         mouse_why="$("$PY" "$LIB" mouse-record "$CSTATE" "$ARTIFACTS/a11y-mouse-review.json" \
             "$MOUSE_DEBUG" "$mouse_skip" "$mouse_x" "$mouse_y" "$ARTIFACTS/mouse-review-failure.json" 2>&1 || true)"
-        fail G-ORCA-SPEECH-MOUSE-REVIEW "$(tr '\n' ' ' <"$ARTIFACTS/said.err") $mouse_why"
+        fail G-ORCA-SPEECH-MOUSE-REVIEW "$(tr '\n' ' ' <"$ARTIFACTS/said.err") $mouse_why; $mouse_children"
     fi
     sleep 1
 }

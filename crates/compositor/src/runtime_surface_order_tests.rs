@@ -3146,3 +3146,88 @@ mod session_strip {
         }
     }
 }
+
+/// Scroll mode keeps the windows in column order, so a column's menu that
+/// reaches over the next one is drawn above it, submenus too (#3963).
+#[cfg(feature = "drm")]
+#[test]
+fn a_strip_columns_popups_draw_above_the_neighbouring_columns() {
+    let Some(mut renderer) = headless_renderer() else {
+        // G-SCROLL-POPUP-ABOVE must not pass on a skip.
+        assert_ne!(
+            std::env::var("TUNA_REQUIRE_STRIP_POPUP").as_deref(),
+            Ok("1"),
+            "no surfaceless EGL"
+        );
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    s.manager.set_scroll(&mut s.comp.state, true);
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let mut columns = Vec::new();
+    for _ in 0..2 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        surface.commit();
+        let before = s.app.globals.configures;
+        s.pump(|s| s.app.globals.configures > before);
+        s.app.draw(&surface, 600, 400);
+        s.roundtrip();
+        columns.push((surface, xdg, toplevel));
+    }
+    // A menu at the column's right edge, and its submenu further right.
+    let mut popup = |parent: &XdgSurface, at: i32| {
+        let positioner = base.create_positioner(&s.app.qh, ());
+        positioner.set_size(200, 100);
+        positioner.set_anchor_rect(at, 10, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let role = xdg.get_popup(Some(parent), &positioner, &s.app.qh, ());
+        s.app.globals.popup_configured = false;
+        surface.commit();
+        s.pump(|s| s.app.globals.popup_configured);
+        s.app.draw(&surface, 200, 100);
+        s.roundtrip();
+        (surface, xdg, role)
+    };
+    let menu = popup(&columns[0].1, 590);
+    let submenu = popup(&menu.1, 190);
+
+    let scene = scene_elements(
+        &mut renderer,
+        &s.manager,
+        &mut Default::default(),
+        &Default::default(),
+        &s.comp.state,
+        View {
+            offset: (0, 0),
+            scale: 1.0,
+        },
+        true,
+        None,
+        None,
+        None,
+        Ghosts::Omitted,
+        &HashSet::new(),
+    );
+    // Topmost first.
+    let drawn = |surface: &WlSurface| {
+        let id = s.app.id(&s.comp, surface);
+        let at = scene.elements.iter().position(|e| *e.id() == id).unwrap();
+        (at, scene.elements[at].geometry(1.0.into()))
+    };
+    let (right_at, right) = drawn(&columns[1].0);
+    for surface in [&menu.0, &submenu.0] {
+        let (at, rect) = drawn(surface);
+        assert!(rect.overlaps(right), "{rect:?} misses {right:?}");
+        assert!(
+            at < right_at,
+            "popup at {at}, under the column at {right_at}"
+        );
+    }
+}

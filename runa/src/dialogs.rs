@@ -33,6 +33,65 @@ const STACKED: f32 = 55.0;
 /// The room of the screen that is left for the buttons and the padding.
 const AROUND: f32 = 140.0;
 
+/// The card of a portal's question and what is written on it, when Dark Style is off: the colours
+/// of libadwaita's dialogs. The rest of the shell stays dark.
+const PAPER: u32 = 0xfafafb;
+const PAPER_INK: u32 = 0x222226;
+/// The keyboard's ring on that card: the shell's pale one doesn't show on it.
+const PAPER_RING: u32 = 0x1c71d8;
+
+/// Which colours a card is drawn in.
+#[derive(Clone, Copy)]
+struct Ink {
+    light: bool,
+}
+
+impl Ink {
+    const DARK: Self = Self { light: false };
+
+    /// What is written on the card, `amount` of it over what is below.
+    fn over(self, amount: f32) -> Color {
+        match self.light {
+            true => Color::srgb(PAPER_INK).alpha(amount),
+            false => shell::tint(amount),
+        }
+    }
+}
+
+/// [`shell::modal_text`] in the card's colours.
+fn paragraph(ink: Ink, content: &str, style: TextStyle) -> El {
+    let words = text(content.to_owned()).font(style).color(ink.over(1.0));
+    col()
+        .w_full()
+        .px(6.0)
+        .mt(18.0)
+        .child(words.align(Align::Center).w_full().wrap())
+}
+
+/// [`shell::modal_button`] on a light card, whose own words are white.
+fn paper_button(ink: Ink, key: &str, label: &str) -> El {
+    let words = shell::line(label, shell::bold()).color(ink.over(1.0));
+    let button = row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .h((shell::bold().line_height + 14.0).max(43.0))
+        .px(12.0)
+        .items_center()
+        .justify_center()
+        .radius(9.0)
+        .fill(ink.over(shell::pick(0.08, 0.16)))
+        .hover_fill(ink.over(shell::pick(0.12, 0.2)))
+        .focus_fill(Color::srgb(0x3584e4).alpha(0.15))
+        .focus_ring(2.0, -2.0, Color::srgb(PAPER_RING))
+        .child(words.a11y_hidden());
+    match shell::look().high_contrast {
+        true => button.border(1.0, ink.over(0.5)),
+        false => button,
+    }
+}
+
 /// About how wide a label is, in letters of common width.
 fn letters(label: &str) -> f32 {
     let wide = |c| matches!(c, 'M' | 'W' | 'm' | 'w' | '@' | '%') || c >= '\u{1100}';
@@ -44,7 +103,7 @@ fn letters(label: &str) -> f32 {
 
 /// A check box or an option of a portal's question: a mark, and a label that wraps, which
 /// [`shell::modal_check`]'s doesn't. [`shell::modal_radio`] has a second line, empty here.
-fn control(key: &str, role: &'static str, label: &str, on: bool) -> El {
+fn control(ink: Ink, key: &str, role: &'static str, label: &str, on: bool) -> El {
     let check = role == "checkbox";
     let radius = if check { 6.0 } else { 10.0 };
     let dot = || match check {
@@ -60,10 +119,10 @@ fn control(key: &str, role: &'static str, label: &str, on: bool) -> El {
         .children(on.then(dot));
     let mark = match on {
         true => mark.fill(Color::srgb(0x3584e4)),
-        false => mark.border(2.0, shell::tint(shell::pick(0.15, 0.5))),
+        false => mark.border(2.0, ink.over(shell::pick(0.15, 0.5))),
     };
     let words = text(label.to_owned()).font(shell::body()).wrap_anywhere();
-    row()
+    let row = row()
         .key(key.to_owned())
         .role(role)
         .label(label.to_owned())
@@ -75,9 +134,19 @@ fn control(key: &str, role: &'static str, label: &str, on: bool) -> El {
         .gap(4.0)
         .items_center()
         .radius(12.0)
-        .hover_fill(shell::tint(0.07))
+        .hover_fill(ink.over(0.07))
         .child(mark)
-        .child(words.color(Color::WHITE).grow(1.0).min_w(0.0).a11y_hidden())
+        .child(
+            words
+                .color(ink.over(1.0))
+                .grow(1.0)
+                .min_w(0.0)
+                .a11y_hidden(),
+        );
+    match ink.light {
+        true => row.focus_ring(2.0, -2.0, Color::srgb(PAPER_RING)),
+        false => row,
+    }
 }
 
 /// A surface that can answer.
@@ -227,22 +296,29 @@ fn files(files: &Files) -> El {
     shell::scrolling(list, "files-list", 0.0)
 }
 
+/// Light for a portal's question while Dark Style is known to be off.
+fn ink(s: &Session, about: Option<&Asker>) -> Ink {
+    match about {
+        Some(_) => Ink {
+            light: s.toggles.dark == Some(false),
+        },
+        None => Ink::DARK,
+    }
+}
+
 /// The app a question is about: its icon, name and id.
 fn asker(s: &Session, asker: &Asker) -> El {
+    let ink = ink(s, Some(asker));
     let app = asker.app.as_deref().and_then(|id| s.app(id));
     let icon = match s.icon(app) {
         Some(icon) => el().size(PICTURE, PICTURE).pixels(icon),
-        None => symbolic(
-            "application-x-executable-symbolic",
-            PICTURE,
-            shell::tint(1.0),
-        ),
+        None => symbolic("application-x-executable-symbolic", PICTURE, ink.over(1.0)),
     };
-    let name = app.map(|a| shell::line(a.name.clone(), shell::bold()));
+    let name = app.map(|a| shell::line(a.name.clone(), shell::bold()).color(ink.over(1.0)));
     // All of it, however long: it is what an app can't choose as it likes.
     let id = text(asker.id.clone())
         .font(shell::small(400.0))
-        .color(shell::tint(0.7))
+        .color(ink.over(0.7))
         .align(Align::Center)
         .w_full()
         .wrap_anywhere();
@@ -260,7 +336,7 @@ fn asker(s: &Session, asker: &Asker) -> El {
 const ICON: f32 = 32.0;
 
 /// The icon a portal names for its question, if the theme has it.
-fn question_icon(asker: &Asker) -> Option<El> {
+fn question_icon(ink: Ink, asker: &Asker) -> Option<El> {
     let name = asker.icon.as_deref()?;
     adw::icon::lookup(name)?;
     let said = name.trim_end_matches("-symbolic").replace('-', " ");
@@ -268,21 +344,21 @@ fn question_icon(asker: &Asker) -> Option<El> {
         .key("question-icon")
         .role("img")
         .label(said)
-        .child(symbolic(name, ICON, shell::tint(1.0)));
+        .child(symbolic(name, ICON, ink.over(1.0)));
     Some(col().w_full().mb(12.0).items_center().child(picture))
 }
 
 /// The label over a group of options: [`shell::modal_text`], but a long word wraps too.
-fn caption(label: &str) -> El {
+fn caption(ink: Ink, label: &str) -> El {
     let words = text(label.to_owned())
         .font(shell::body())
-        .color(Color::WHITE);
+        .color(ink.over(1.0));
     let words = words.align(Align::Center).w_full().wrap_anywhere();
     col().w_full().px(6.0).mt(18.0).child(words)
 }
 
 /// The choices of a portal's question: check boxes, and rows to pick one of.
-fn choices(asker: &Asker) -> impl Iterator<Item = El> + '_ {
+fn choices(ink: Ink, asker: &Asker) -> impl Iterator<Item = El> + '_ {
     let number = asker.number;
     asker.choices.iter().enumerate().map(move |(i, choice)| {
         let pick = move |value: String| {
@@ -290,22 +366,43 @@ fn choices(asker: &Asker) -> impl Iterator<Item = El> + '_ {
         };
         if choice.options.is_empty() {
             let on = choice.value == "true";
-            let check = control(&format!("choice-{i}"), "checkbox", &choice.label, on)
+            let check = control(ink, &format!("choice-{i}"), "checkbox", &choice.label, on)
                 .focus_ring_always()
                 .on_press(pick((!on).to_string()));
             return col().w_full().mt(18.0).child(check);
         }
         let rows = choice.options.iter().enumerate().map(|(n, (id, label))| {
             let key = format!("choice-{i}-{n}");
-            control(&key, "radio", label, *id == choice.value)
+            control(ink, &key, "radio", label, *id == choice.value)
                 .focus_ring_always()
                 .on_press(pick(id.clone()))
         });
         col()
             .w_full()
-            .child(caption(&choice.label))
-            .child(shell::modal_radios(&choice.label, rows).mt(8.0))
+            .child(caption(ink, &choice.label))
+            .child(radios(ink, &choice.label, rows))
     })
+}
+
+/// [`shell::modal_radios`], whose fill and lines are for a dark card.
+fn radios(ink: Ink, label: &str, rows: impl Iterator<Item = El>) -> El {
+    if !ink.light {
+        return shell::modal_radios(label, rows).mt(8.0);
+    }
+    let mut list = col()
+        .role("radiogroup")
+        .label(label.to_owned())
+        .w_full()
+        .mt(8.0)
+        .radius(12.0)
+        .fill(ink.over(0.05));
+    for (i, row) in rows.enumerate() {
+        if i > 0 {
+            list = list.child(el().w_full().h(1.0).fill(ink.over(0.15)));
+        }
+        list = list.child(row);
+    }
+    list
 }
 
 /// The card of a dialog, with more under its text and before its buttons.
@@ -318,7 +415,9 @@ fn card<S: Answers>(
     // The portal's question, when this dialog is it.
     about: Option<&Asker>,
 ) -> El {
-    let text = |body: &str| shell::modal_text(body, shell::body());
+    // Only a portal's question follows the style.
+    let ink = ink(s, about);
+    let text = |body: &str| paragraph(ink, body, shell::body());
     let texts: Vec<El> = match (s.delete_data, &s.files) {
         (Some(_), _) => vec![text(&dialog.body).mt(12.0)],
         (None, Some(_)) => dialog.body.split("\n\n").map(text).collect(),
@@ -331,9 +430,12 @@ fn card<S: Answers>(
         letters(supplied(i).unwrap_or(label)) > SIDE_BY_SIDE
     };
     let stacked = about.is_some() && dialog.buttons.iter().enumerate().any(long);
-    let title = shell::modal_title(&dialog.title);
+    let title = shell::modal_title(&dialog.title).color(ink.over(1.0));
     let mut card =
         direction::read(shell::modal_card(&dialog.title, width)).description(dialog.body.clone());
+    if ink.light {
+        card = card.fill(Color::srgb(PAPER));
+    }
     card = match about {
         // What a portal says is as long as it likes: it scrolls, the buttons stay in sight.
         Some(about) => {
@@ -342,13 +444,13 @@ fn card<S: Answers>(
             let room = (MIDDLE - taken) * scale;
             let room = room.min(s.screen.1 - AROUND * scale - taken);
             let middle = col().w_full().min_h(0.0).max_h(room);
-            let middle = middle.children(question_icon(about));
+            let middle = middle.children(question_icon(ink, about));
             let middle = middle.child(title.wrap_anywhere());
             let middle = middle.children(texts).children(under);
             // A key for each question: the next one starts at its top.
             let asked = col().key(format!("asked-{}", about.number)).w_full();
-            card.max_h(s.screen.1)
-                .child(asked.child(shell::scrolling(middle, "question", 0.0)))
+            let middle = shell::scrolling_in(middle, "question", 0.0, ink.over(1.0));
+            card.max_h(s.screen.1).child(asked.child(middle))
         }
         None => card.child(title).children(texts).children(under),
     };
@@ -385,6 +487,7 @@ fn card<S: Answers>(
             Cmd::CloudAnswer(_, true) if s.files.as_ref().is_some_and(|f| f.destructive) => {
                 shell::modal_destructive(&key, label)
             }
+            _ if ink.light => paper_button(ink, &key, label),
             _ => shell::modal_button(&key, label),
         };
         button
@@ -449,7 +552,8 @@ pub fn asking(p: &Popup, dialog: Option<&Dialog>, own: bool, cx: &mut Cx<Popup>)
         (None, Some(more)) => (ending(more), WIDTH),
         (None, None) => {
             let who = about.map(|a| asker(&p.session, a));
-            let choices = about.into_iter().flat_map(choices);
+            let ink = ink(&p.session, about);
+            let choices = about.into_iter().flat_map(|a| choices(ink, a));
             (
                 (who.into_iter().chain(choices).collect(), Vec::new()),
                 WIDTH,
