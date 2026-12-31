@@ -6,7 +6,8 @@
 //! welcome-dialog-last-shown-version` predates `40.beta`, the key is set to
 //! the shell's version and the dialog opens. A live medium is left alone:
 //! the installer is what belongs on screen there. So is a session that is not
-//! a person's own, and the dialog waits for GNOME Initial Setup to exit.
+//! a person's own, and the dialog waits for GNOME Initial Setup or Tuna
+//! Setup to exit.
 //!
 //! GNOME offers only its tour, and nothing without `org.gnome.Tour.desktop`.
 //! Tuna offers its own hands-on tour in place of GNOME's (`layout_tour`),
