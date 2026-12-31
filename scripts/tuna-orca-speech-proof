@@ -1134,6 +1134,18 @@ cat >"$mouse_customizations" <<PY
 from orca import debug
 debug.debugFile = open("$MOUSE_DEBUG", "a", encoding="utf-8", buffering=1)
 debug.debugLevel = debug.LEVEL_INFO
+# Orca's Contains lines name neither application nor window: log both (#3898).
+try:
+    import importlib.util
+    from gi.repository import Atspi
+    from orca.ax_component import AXComponent
+    spec = importlib.util.spec_from_file_location("tuna_orca_speech", "$LIB")
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    probe.probe_contains(AXComponent, Atspi,
+                         lambda line: debug.print_message(debug.LEVEL_INFO, line, True))
+except Exception as error:  # Orca's own debug lines must still be logged
+    print(f"CONTAINS PROBE: not installed: {error!r}", file=debug.debugFile)
 PY
 step mouse-reader-on super+alt+s
 new_reader G-ORCA-SPEECH-MOUSE-REVIEW "$old_reader"
