@@ -5,7 +5,6 @@ use std::sync::Arc;
 use adw::icon::symbolic;
 use adw::shell;
 use rune::*;
-use rune_kit_core::{ScrollBar, ScrollBarStyle};
 
 use crate::direction;
 use crate::end_session::BOOT_OPTIONS;
@@ -38,6 +37,8 @@ const AROUND: f32 = 140.0;
 /// of libadwaita's dialogs. The rest of the shell stays dark.
 const PAPER: u32 = 0xfafafb;
 const PAPER_INK: u32 = 0x222226;
+/// The keyboard's ring on that card: the shell's pale one doesn't show on it.
+const PAPER_RING: u32 = 0x1c71d8;
 
 /// Which colours a card is drawn in.
 #[derive(Clone, Copy)]
@@ -83,7 +84,7 @@ fn paper_button(ink: Ink, key: &str, label: &str) -> El {
         .fill(ink.over(shell::pick(0.08, 0.16)))
         .hover_fill(ink.over(shell::pick(0.12, 0.2)))
         .focus_fill(Color::srgb(0x3584e4).alpha(0.15))
-        .focus_ring(2.0, -2.0, Color::srgb(0x1c71d8))
+        .focus_ring(2.0, -2.0, Color::srgb(PAPER_RING))
         .child(words.a11y_hidden());
     match shell::look().high_contrast {
         true => button.border(1.0, ink.over(0.5)),
@@ -121,7 +122,7 @@ fn control(ink: Ink, key: &str, role: &'static str, label: &str, on: bool) -> El
         false => mark.border(2.0, ink.over(shell::pick(0.15, 0.5))),
     };
     let words = text(label.to_owned()).font(shell::body()).wrap_anywhere();
-    row()
+    let row = row()
         .key(key.to_owned())
         .role(role)
         .label(label.to_owned())
@@ -141,7 +142,11 @@ fn control(ink: Ink, key: &str, role: &'static str, label: &str, on: bool) -> El
                 .grow(1.0)
                 .min_w(0.0)
                 .a11y_hidden(),
-        )
+        );
+    match ink.light {
+        true => row.focus_ring(2.0, -2.0, Color::srgb(PAPER_RING)),
+        false => row,
+    }
 }
 
 /// A surface that can answer.
@@ -444,13 +449,7 @@ fn card<S: Answers>(
             let middle = middle.children(texts).children(under);
             // A key for each question: the next one starts at its top.
             let asked = col().key(format!("asked-{}", about.number)).w_full();
-            let mut middle = shell::scrolling(middle, "question", 0.0);
-            // The bar the user asked to keep in sight is white, too.
-            if ink.light && shell::look().scroll_bars {
-                let bar = ScrollBarStyle::native(ink.over(0.2), ink.over(0.4));
-                let bar = bar.thumb_press(ink.over(0.6)).inside().always_visible();
-                middle = middle.scroll_bar_styled(bar);
-            }
+            let middle = shell::scrolling_in(middle, "question", 0.0, ink.over(1.0));
             card.max_h(s.screen.1).child(asked.child(middle))
         }
         None => card.child(title).children(texts).children(under),

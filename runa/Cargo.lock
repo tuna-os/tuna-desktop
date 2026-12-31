@@ -2048,7 +2048,6 @@ dependencies = [
  "roxmltree",
  "rune",
  "rune-adwaita",
- "rune-kit-core",
  "rustix",
  "serde",
  "serde_json",

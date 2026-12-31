@@ -1115,6 +1115,89 @@ fn the_shells_own_dialogs_stay_dark_in_either_style() {
     assert!(ground < 96, "{ground}");
 }
 
+/// How much a point of a dialog's card, `at` from the screen's corner, stands out against the
+/// card, from 1 to 21 (WCAG's contrast ratio).
+fn contrast_on_the_card(dialog: &mut Surface<Popup>, at: [f32; 2]) -> f32 {
+    let card = dialog.drawn("dialog").unwrap();
+    let pixels = dialog.runtime.capture_subtree_pixels("dialog").unwrap();
+    let light = |p: &[u8]| {
+        let linear = |c: u8| {
+            let c = f32::from(c) / 255.0;
+            match c <= 0.04045 {
+                true => c / 12.92,
+                false => ((c + 0.055) / 1.055).powf(2.4),
+            }
+        };
+        0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2])
+    };
+    let both = pixels.with_rgba(|width, _, bytes| {
+        let pixel =
+            |x: f32, y: f32| light(&bytes[4 * (y as usize * width as usize + x as usize)..]);
+        // The card's own colour is in its padding.
+        [
+            pixel(at[0] - card[0], at[1] - card[1]),
+            pixel(8.0, card[3] / 2.0),
+        ]
+    });
+    let [mut high, mut low] = both.unwrap();
+    if low > high {
+        std::mem::swap(&mut high, &mut low);
+    }
+    (high + 0.05) / (low + 0.05)
+}
+
+#[test]
+fn a_lasting_bar_shows_on_a_portals_question_in_either_style() {
+    for (dark, high_contrast) in [(true, false), (false, false), (false, true)] {
+        shell::set_look(Look {
+            scroll_bars: true,
+            high_contrast,
+            ..Look::default()
+        });
+        let mut shown = portal_question(["", ""], 2000, Vec::new());
+        shown.toggles.dark = Some(dark);
+        let mut dialog = over_the_screen(dialogs::dialog, shown);
+        let thumb = dialog.drawn("thumb").expect("a bar");
+        let middle = [thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] / 2.0];
+        let seen = contrast_on_the_card(&mut dialog, middle);
+        shell::set_look(Look::default());
+        assert!(
+            seen > 1.3,
+            "dark {dark}, high contrast {high_contrast}: {seen}"
+        );
+        // As thick as the shell's other bars.
+        assert_eq!(thumb[2], 8.0, "{thumb:?}");
+    }
+}
+
+#[test]
+fn the_keyboards_ring_shows_on_the_light_card() {
+    let options = [("f", "Front"), ("b", "Back")];
+    for key in ["choice-0", "choice-1-1", "answer-0"] {
+        let choices = vec![
+            control("box", "Remember", &[], "false"),
+            control("cam", "Camera", &options, "f"),
+        ];
+        let mut shown = portal_question(["", ""], 40, choices);
+        shown.toggles.dark = Some(false);
+        let mut dialog = over_the_screen(dialogs::dialog, shown);
+        let focused = |d: &Surface<Popup>| {
+            let mut all = d.runtime.elements().into_iter();
+            all.any(|e| e.focused && e.key.is_some_and(|k| k.ends_with(key)))
+        };
+        for _ in 0..8 {
+            if !focused(&dialog) {
+                dialog.press(Key::Tab);
+            }
+        }
+        assert!(focused(&dialog), "Tab gets to {key}");
+        let it = dialog.drawn(key).unwrap();
+        // The ring is just inside the left edge.
+        let seen = contrast_on_the_card(&mut dialog, [it[0] + 1.0, it[1] + it[3] / 2.0]);
+        assert!(seen >= 3.0, "{key}: {seen}");
+    }
+}
+
 /// [`portal_question`] with an icon.
 fn with_icon(mut shown: Session, icon: &str) -> Session {
     shown.asker.as_mut().unwrap().icon = Some(icon.into());
