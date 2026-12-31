@@ -1215,6 +1215,7 @@ fn refresh(core: &Shared) {
         let saving = c.services.as_ref().is_some_and(|s| s.power_saver());
         blur.power_saver(saving);
         c.session.glass = blur.glass(c.session.overview);
+        c.session.bare = blur.bare();
         c.control.iter_mut().for_each(|c| blur.send(c));
     }
     if c.session.locked {

@@ -305,44 +305,10 @@ pub struct ScreenshotUi {
 
 /// Put a finished recording on the clipboard as a file, so that it pastes
 /// into a chat or a folder. A recording that left nothing is not copied.
-///
-/// Wayland takes a selection only from a client that has just had input, and
-/// a recording stopped by its shortcut gave the shell none. An unseen window
-/// takes the keyboard for the moment it takes to set the clipboard.
 fn copy_recording(app: &gtk::Application, path: &std::path::Path) {
     if !std::fs::metadata(path).is_ok_and(|file| file.len() > 0) {
         return;
     }
-    let window = gtk::Window::builder()
-        .application(app)
-        .default_width(1)
-        .default_height(1)
-        .opacity(0.0)
-        .build();
-    window.init_layer_shell();
-    window.set_layer(Layer::Overlay);
-    window.set_keyboard_mode(KeyboardMode::Exclusive);
-    let path = path.to_owned();
-    window.connect_is_active_notify(move |window| {
-        if window.is_active() {
-            set_clipboard_file(&path);
-            window.destroy();
-        }
-    });
-    window.present();
-    // Never hold the keyboard, were focus not to come.
-    let window = window.downgrade();
-    glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
-        if let Some(window) = window.upgrade() {
-            window.destroy();
-        }
-    });
-}
-
-fn set_clipboard_file(path: &std::path::Path) {
-    let Some(display) = gdk::Display::default() else {
-        return;
-    };
     let file = gtk::gio::File::for_path(path);
     let files = gdk::FileList::from_array(std::slice::from_ref(&file));
     let gnome = format!("copy\n{}", file.uri());
@@ -353,9 +319,77 @@ fn set_clipboard_file(path: &std::path::Path) {
             &glib::Bytes::from_owned(gnome.into_bytes()),
         ),
     ]);
-    if let Err(e) = display.clipboard().set_content(Some(&content)) {
-        eprintln!("tuna-shell-gtk: the recording was not copied: {e}");
+    set_clipboard_focused(Some(app), content, |_| {});
+}
+
+/// The bytes of the screenshot saved at `path`, which stays where it is.
+fn saved_png(path: &std::path::Path) -> std::io::Result<glib::Bytes> {
+    std::fs::read(path).map(glib::Bytes::from_owned)
+}
+
+/// Offer the saved screenshot's own bytes as `image/png` on the clipboard,
+/// as GNOME 51 does for every capture. `then` hears whether it was copied.
+pub fn copy_saved_png(path: &std::path::Path, then: impl FnOnce(bool) + 'static) {
+    match saved_png(path) {
+        Ok(bytes) => {
+            let content = gdk::ContentProvider::for_bytes("image/png", &bytes);
+            set_clipboard_focused(None, content, then);
+        }
+        Err(e) => {
+            eprintln!("tuna-shell-gtk: the screenshot was not copied: {e}");
+            then(false);
+        }
     }
+}
+
+/// Set the clipboard to `content` and tell `then` whether that worked.
+///
+/// Wayland takes a selection only from a client that has just had input, and
+/// a shortcut the compositor handles (a screenshot key, stopping a recording)
+/// gives the shell none. An unseen window takes the keyboard for the moment
+/// it takes to set the clipboard.
+fn set_clipboard_focused(
+    app: Option<&gtk::Application>,
+    content: gdk::ContentProvider,
+    then: impl FnOnce(bool) + 'static,
+) {
+    let window = gtk::Window::builder()
+        .default_width(1)
+        .default_height(1)
+        .opacity(0.0)
+        .build();
+    window.set_application(app);
+    window.init_layer_shell();
+    window.set_layer(Layer::Overlay);
+    window.set_keyboard_mode(KeyboardMode::Exclusive);
+    let then = Rc::new(Cell::new(Some(then)));
+    let focused = then.clone();
+    window.connect_is_active_notify(move |window| {
+        if !window.is_active() {
+            return;
+        }
+        let Some(then) = focused.take() else {
+            return;
+        };
+        let set = window.clipboard().set_content(Some(&content));
+        if let Err(e) = &set {
+            eprintln!("tuna-shell-gtk: the clipboard was not set: {e}");
+        }
+        window.destroy();
+        then(set.is_ok());
+    });
+    window.present();
+    // Never hold the keyboard, were focus not to come.
+    let window = window.downgrade();
+    glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+        if let Some(then) = then.take() {
+            eprintln!("tuna-shell-gtk: the clipboard was not set: no keyboard focus");
+            if let Some(window) = window.upgrade() {
+                window.destroy();
+            }
+            then(false);
+        }
+    });
 }
 
 fn icon_label_button(icon: &str, label: &str) -> gtk::ToggleButton {
@@ -1882,6 +1916,18 @@ pub(crate) fn bounds_preview(app: &gtk::Application) -> (gtk::Window, Rc<Screens
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_saved_picture_is_offered_byte_for_byte_and_stays() {
+        let path = std::env::temp_dir().join(format!("tuna-saved-png-{}.png", std::process::id()));
+        std::fs::write(&path, b"\x89PNG saved bytes").unwrap();
+        let bytes = super::saved_png(&path);
+        let kept = std::fs::read(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(&bytes.unwrap()[..], b"\x89PNG saved bytes");
+        assert_eq!(kept.unwrap(), b"\x89PNG saved bytes");
+        assert!(super::saved_png(&path).is_err());
+    }
+
     use super::*;
 
     #[test]

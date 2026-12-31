@@ -84,6 +84,20 @@ impl Blur {
         self.glass.get()
     }
 
+    /// The parts to draw with nothing behind them now; ask after [`Self::glass`].
+    pub fn bare(&self) -> Transparent {
+        let high_contrast = self.state.a11y.as_ref().is_some_and(|a11y| {
+            a11y.settings_schema()
+                .is_some_and(|s| s.has_key("high-contrast"))
+                && a11y.boolean("high-contrast")
+        });
+        bare(
+            &self.state.shown.get(),
+            self.state.transparent.get(),
+            high_contrast,
+        )
+    }
+
     /// A window has come to the top bar, or left it.
     pub fn near(&self, near: bool) {
         self.state.set_window_near_panel(near);
@@ -139,6 +153,15 @@ impl Blur {
         tell(&mut told.lock, to, state.lock_blur(), |blur| {
             control.set_lock_blur(blur).is_ok()
         });
+    }
+}
+
+/// Which parts to draw with neither background nor tint: those whose key says they are
+/// transparent and that no blur covers. High contrast keeps them opaque.
+fn bare(blurred: &Blurred, transparent: Transparent, high_contrast: bool) -> Transparent {
+    Transparent {
+        panel: transparent.panel && !high_contrast && !blurred.panel,
+        dock: transparent.dock && !high_contrast && !blurred.dash,
     }
 }
 
@@ -311,6 +334,40 @@ mod tests {
         assert_eq!(dock.panel_tint, usual.panel_tint);
         // Without a blur there is nothing to see through to.
         assert_eq!(of(&Blurred::default(), look(true, true)).dash, None);
+    }
+
+    #[test]
+    fn a_transparent_part_with_no_blur_is_bare() {
+        let both = Transparent {
+            panel: true,
+            dock: true,
+        };
+        let off = Blurred::default();
+        assert_eq!(bare(&off, both, false), both);
+        // A key that is off leaves its part as it was.
+        assert_eq!(
+            bare(&off, Transparent::default(), false),
+            Transparent::default()
+        );
+        // Over a blur it is clear glass instead.
+        assert_eq!(bare(&all(), both, false), Transparent::default());
+        assert_eq!(bare(&off, both, true), Transparent::default());
+        // One part's own blur switch is off.
+        let prefs = Prefs {
+            enabled: true,
+            dash: false,
+            transparent: both,
+            ..Prefs::default()
+        };
+        let now = Conditions {
+            supported: true,
+            ..Conditions::default()
+        };
+        let dock = Transparent {
+            panel: false,
+            dock: true,
+        };
+        assert_eq!(bare(&blurred(prefs, now), both, false), dock);
     }
 
     #[test]

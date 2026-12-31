@@ -6374,7 +6374,7 @@ cstate '(.overview_open | not) and .overview_progress == 0 and .overview_motion.
 pass G-OVERVIEW-EASING "opening follows EASE_OUT_SINE and closing EASE_OUT_QUAD over 250 ms, sampled mid-transition, and the card clip radius is 30 x progress, scaled with the card"
 
 # GNOME 51's top panel fades between #000000 and transparent over 250 ms
-# ease-out-quad as the overview opens and closes (_panel.scss:11-18).
+# ease-in-out-quad as the overview opens and closes (_panel.scss:11-18).
 # The fade runs on the frozen proof clock (TUNA_ANIMATION_CLOCK); Reduced
 # Motion keeps it and animations off lands it at once (#499).
 motion_policy Full

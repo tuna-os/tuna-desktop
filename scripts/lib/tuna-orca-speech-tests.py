@@ -94,6 +94,106 @@ class MouseBlocked(unittest.TestCase):
         self.assertEqual(self.blocked(move, skip=len(move)), 1)
 
 
+class FakeAtspi:
+    """The Atspi calls probe_contains makes, over FakeNode trees."""
+
+    class Role:
+        APPLICATION = "application"
+
+    class CoordType:
+        WINDOW = "window"
+
+    class Accessible:
+        get_application = staticmethod(lambda node: node.app_node)
+        get_parent = staticmethod(lambda node: node.parent)
+        get_role = staticmethod(lambda node: node.role)
+        get_role_name = staticmethod(lambda node: node.role)
+        get_name = staticmethod(lambda node: node.name)
+        get_process_id = staticmethod(lambda node: node.app_node.pid)
+        get_child_count = staticmethod(lambda node: node.children)
+        get_toolkit_name = staticmethod(lambda node: "GTK")
+        get_toolkit_version = staticmethod(lambda node: "4.22.4")
+
+    class Component:
+        get_extents = staticmethod(lambda node, coords: node.extents)
+
+
+class FakeNode:
+    def __init__(self, role, name, parent=None, **extra):
+        self.role, self.name, self.parent = role, name, parent
+        self.app_node = parent.app_node if parent else self
+        self.__dict__.update(extra)
+
+
+def fake_window():
+    app = FakeNode("application", "tuna-shell-gtk", pid=82428, children=1)
+    return FakeNode("frame", "", app, path="/org/a11y/atspi/accessible/7",
+                    app=mock.Mock(bus_name=":1.42"),
+                    extents=mock.Mock(x=0, y=0, width=1280, height=32))
+
+
+class ContainsProbe(unittest.TestCase):
+    def probe(self, obj, result=False):
+        class Component:
+            object_contains_point = staticmethod(lambda obj, x, y: result)
+
+        lines = []
+        m.probe_contains(Component, FakeAtspi, lines.append)
+        self.assertIs(Component.object_contains_point(obj, 36, 16), result)
+        return lines
+
+    def test_each_answer_names_its_application_and_window(self):
+        window = fake_window()
+        button = FakeNode("button", "Activities", window, path="/b", app=window.app,
+                          extents=window.extents)
+        for obj, role in ((window, "frame"), (button, "button")):
+            (line,) = self.probe(obj)
+            for part in ("CONTAINS PROBE: point 36, 16: False", "application 'tuna-shell-gtk'",
+                         "pid 82428", "toolkit GTK 4.22.4", "1 children", f"object {role}",
+                         "window frame ''", "extents 0,0 1280x32", "bus :1.42"):
+                self.assertIn(part, line)
+
+    def test_what_cannot_be_read_does_not_change_the_answer(self):
+        (line,) = self.probe(object(), result=True)
+        self.assertIn("point 36, 16: True", line)
+        self.assertIn("<AttributeError>", line)
+
+    def test_a_silent_move_records_every_answer_in_full(self):
+        answers = [f"14:34:30.3 - CONTAINS PROBE: point 36, 16: False; {n} {'x' * 300} end{n}"
+                   for n in range(10)]
+        with tempfile.TemporaryDirectory() as tmp:
+            debug, out = Path(tmp) / "debug.log", Path(tmp) / "failure.json"
+            debug.write_text("\n".join(answers) + "\n", encoding="utf-8")
+            said = io.StringIO()
+            with redirect_stdout(said):
+                m.mouse_record("none", "none", str(debug), "0", "36", "16", str(out))
+            self.assertEqual(json.loads(out.read_text())["orca_debug"], answers)
+        for n in range(10):
+            self.assertIn(f"end{n}", said.getvalue())
+
+    def test_the_restarted_orca_logs_through_the_probe(self):
+        proof = (ROOT / "scripts/tuna-orca-speech-proof").read_text(encoding="utf-8")
+        body = re.search(r'cat >"\$mouse_customizations" <<PY\n(.*?)\nPY\n', proof, re.S)[1]
+        lines = []
+
+        class Component:
+            object_contains_point = staticmethod(lambda obj, x, y: False)
+
+        debug = mock.Mock(print_message=lambda level, line, timestamp: lines.append(line))
+        modules = {"orca": mock.Mock(debug=debug),
+                   "orca.ax_component": mock.Mock(AXComponent=Component),
+                   "gi": mock.Mock(), "gi.repository": mock.Mock(Atspi=FakeAtspi)}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, modules), \
+                mock.patch.object(sys, "dont_write_bytecode", True):
+            body = body.replace("$MOUSE_DEBUG", f"{tmp}/debug.log").replace(
+                "$LIB", str(ROOT / "scripts/lib/tuna-orca-speech.py"))
+            scope = {}
+            exec(body, scope)
+            scope["debug"].debugFile.close()
+        Component.object_contains_point(fake_window(), 36, 16)
+        self.assertIn("application 'tuna-shell-gtk'", "".join(lines))
+
+
 class Sections(unittest.TestCase):
     def test_a_step_is_the_lines_after_its_last_mark_up_to_the_next(self):
         self.assertEqual(m.section(LOG, "panel-next"), ["Date and Time", "menu."])

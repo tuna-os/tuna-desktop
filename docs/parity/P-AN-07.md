@@ -160,7 +160,7 @@ picker/app-grid morph, workspace scroll, thumbnail growth, hover, drag and searc
 Nested proof samples open/close easing and Show Apps;
 unit tests cover the remaining curves.
 The top panel (`crates/shell-gtk/src/panel_fade.rs`, `_panel.scss:11-18`) fades between `#000000`, `transparent` in the overview and `#070708` under a folder shade over 250 ms ease-in-out-quad (an St CSS transition: gnome-shell 51.0 `src/st/st-theme-node-transition.c` sets `CLUTTER_EASE_IN_OUT_QUAD`) on `crate::anim_clock`, reversing smoothly mid-flight, keeping the fade under Reduced Motion, snapping when animations are off and scaling with the slow-down factor;
-G-PANEL-TRANSITION samples 0/62/125/250 ms pixels and traces on the frozen proof clock (open, close, reversal, Reduced Motion and animations off).
+G-PANEL-TRANSITION checks 0/125/250 ms pixels, and traces (with one at 62 ms of opening), on the frozen proof clock (open, close, reversal, Reduced Motion and animations off).
 The dash follows gnome-shell 51 dash.js (`crates/shell-gtk/src/dash_motion.rs`, `overview.rs`): items persist across redisplays;
 an app joining zooms and fades in and one leaving zooms and fades out over `DASH_ANIMATION_TIME` 200 ms ease-out-quad with its size following its scale (`DashItemContainer.show`/`animateOutAndDestroy`, :154-185, :82-98), not on the overview's initial fill (:784-798);
 the hovered item's label (GNOME's `dash-label` pill, 8 px above it) fades in over 150 ms after `DASH_ITEM_HOVER_TIMEOUT` 300 ms (at once while labels are showing) and out over 100 ms, hidden on click and when the overview hides (:100-141, :483-571);
