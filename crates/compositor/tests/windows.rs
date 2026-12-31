@@ -33242,8 +33242,8 @@ fn strip_lone_centered_column_resizes_under_the_pointer_from_either_edge() {
     }
 }
 
-#[test]
-fn strip_lone_column_wider_than_the_view_resizes_one_edge() {
+/// A strip holding only client A's column, 616px of the 1280px view.
+fn lone_column_fixture() -> ThreeFixture {
     let mut f = three_windows();
     f.manager.set_strip_preferences(
         &mut f.comp.state,
@@ -33255,30 +33255,98 @@ fn strip_lone_column_wider_than_the_view_resizes_one_edge() {
         assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 1));
     }
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
-    // Widen past the view, 50px of pointer at a time.
-    let pos = start_strip_resize(&mut f, false);
+    f
+}
+
+/// Start a client resize of the lone column by its left or right edge, with
+/// the pointer on `x`.
+fn start_lone_resize(f: &mut ThreeFixture, left: bool, x: f64, time: u32) {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let pos = Point::<f64, Logical>::from((x, 100.0));
+    f.manager.pointer_motion(&mut f.comp.state, pos, time);
     f.manager
-        .pointer_motion(&mut f.comp.state, (pos.x + 400.0, pos.y).into(), 30);
-    f.manager
-        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 31);
-    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 1416);
-    let to_start = -f.manager.strip_offset();
-    f.manager.scroll_strip_view(&mut f.comp.state, to_start);
-    let pos = Point::<f64, Logical>::from((18.0, 100.0));
-    f.manager.pointer_motion(&mut f.comp.state, pos, 40);
-    f.manager
-        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 41);
-    sync_three(&mut f);
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, time + 1);
+    sync_three(f);
     let serial = f.client_a.pointer_press_serial.expect("press serial");
     f.client_a.toplevel.as_ref().unwrap().resize(
         f.client_a.seat.as_ref().unwrap(),
         serial,
-        wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge::Left,
+        if left {
+            ResizeEdge::Left
+        } else {
+            ResizeEdge::Right
+        },
     );
-    sync_three(&mut f);
+    sync_three(f);
     f.manager.reconcile(&mut f.comp.state);
     assert!(f.manager.grab_active());
+}
+
+/// Drag to `x` and give the column's left edge and width.
+fn drag_lone_resize(f: &mut ThreeFixture, x: f64, time: u32) -> (i32, i32) {
     f.manager
-        .pointer_motion(&mut f.comp.state, (pos.x - 50.0, pos.y).into(), 42);
-    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 1466);
+        .pointer_motion(&mut f.comp.state, (x, 100.0).into(), time);
+    let geometry = f.manager.geometry(f.id_a).unwrap();
+    (geometry.loc.x, geometry.size.w)
+}
+
+#[test]
+fn strip_lone_column_resized_past_the_view_keeps_the_edge_under_the_pointer() {
+    // The right edge, pressed 2px inside at x=946, dragged 400px out.
+    let mut f = lone_column_fixture();
+    start_lone_resize(&mut f, false, 946.0, 30);
+    let (x, w) = drag_lone_resize(&mut f, 1346.0, 40);
+    assert_eq!((x + w, w), (1348, 1332));
+    // And back within the view in the same drag.
+    assert_eq!(drag_lone_resize(&mut f, 996.0, 41), (282, 716));
+
+    // The left edge, pressed at x=334, dragged the same distance out: the
+    // column scrolls by what is wider than the view.
+    let mut f = lone_column_fixture();
+    start_lone_resize(&mut f, true, 334.0, 30);
+    assert_eq!(drag_lone_resize(&mut f, -66.0, 40), (-68, 1332));
+}
+
+#[test]
+fn strip_lone_column_wider_than_the_view_shrinks_under_the_pointer() {
+    // Widened to 1332px: its left edge is at the gap and its right edge
+    // 84px past it, at x=1348.
+    let widened = || {
+        let mut f = lone_column_fixture();
+        start_lone_resize(&mut f, false, 946.0, 30);
+        drag_lone_resize(&mut f, 1346.0, 32);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 33);
+        let to_start = -f.manager.strip_offset();
+        f.manager.scroll_strip_view(&mut f.comp.state, to_start);
+        let geometry = f.manager.geometry(f.id_a).unwrap();
+        assert_eq!((geometry.loc.x, geometry.size.w), (16, 1332));
+        sync_three(&mut f);
+        f
+    };
+    // The left edge follows the pointer as soon as the column is centered.
+    for by in [100, 300] {
+        let mut f = widened();
+        start_lone_resize(&mut f, true, 18.0, 40);
+        let (x, w) = drag_lone_resize(&mut f, f64::from(18 + by), 50);
+        assert_eq!((x, x + w), (16 + by, 1280 - 16 - by));
+    }
+    // Outward from there, one edge: it scrolls along with the pointer.
+    let mut f = widened();
+    start_lone_resize(&mut f, true, 18.0, 40);
+    assert_eq!(drag_lone_resize(&mut f, -32.0, 50), (-34, 1382));
+
+    // The right edge, from the strip's far end where it is on screen.
+    let mut f = widened();
+    f.manager.scroll_strip_view(&mut f.comp.state, 1000.0);
+    let geometry = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!(geometry.loc.x + geometry.size.w, 1264);
+    // The test client's buffer stays 616px wide, so press within that; the
+    // edge moves by as much as the pointer does.
+    // Long enough after the last release not to be a double click.
+    start_lone_resize(&mut f, false, 500.0, 2000);
+    for by in [100, 300] {
+        let (x, w) = drag_lone_resize(&mut f, f64::from(500 - by), 2010 + by as u32);
+        assert_eq!(x + w, 1264 - by);
+    }
 }

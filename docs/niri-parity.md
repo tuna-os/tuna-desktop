@@ -459,7 +459,8 @@ to put the focused column at an edge.
 
 As in PaperWM, a strip's only column sits in the middle of the work area in
 every focus mode but `"edge"` (niri does this only with
-`always-center-single-column`), and resizing it moves both its edges.
+`always-center-single-column`). While it fits the view, resizing it moves
+both its edges; wider than that, one.
 
 Remaining differences: with two or more columns, centering stops at the
 strip's ends; the `edge` focus mode leaves a lone window at the strip's start

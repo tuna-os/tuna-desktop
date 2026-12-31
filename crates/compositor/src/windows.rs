@@ -8897,15 +8897,15 @@ impl WindowManager {
                     } else {
                         delta
                     };
-                    // A centered column grows from both edges, so twice as
-                    // fast to keep the dragged one under the pointer (niri).
                     let key = self.strip_key_of(owner.id);
-                    let centered = self.center_focused_column != CenterFocusedColumn::Edge
-                        && self.strip_laid_out_columns(&key).len() == 1
-                        && width_start.saturating_add(2 * self.strip_layout_gap())
-                            <= self.strip_area(owner.work).size.w;
-                    let delta = if centered {
-                        delta.saturating_mul(2)
+                    let lone = self.center_focused_column != CenterFocusedColumn::Edge
+                        && self.strip_laid_out_columns(&key).len() == 1;
+                    let fit = self.strip_area(owner.work).size.w - 2 * self.strip_layout_gap();
+                    // Where the view was: only a column wider than it scrolls.
+                    let scrolled = (owner.offset as i32).clamp(0, (width_start - fit).max(0));
+                    let delta = if lone {
+                        let right = edges & EDGE_RIGHT != 0;
+                        lone_column_growth(delta, width_start, fit, scrolled, right)
                     } else {
                         delta
                     };
@@ -8935,10 +8935,13 @@ impl WindowManager {
                                 ..current
                             },
                         );
-                        self.set_strip_offset(if edges & EDGE_LEFT != 0 && !centered {
-                            owner.offset + f64::from(width - width_start)
-                        } else {
+                        self.set_strip_offset(if edges & EDGE_LEFT == 0 {
                             owner.offset
+                        } else if lone {
+                            // Only the part wider than the view scrolls.
+                            f64::from((scrolled + width - width_start.max(fit)).max(0))
+                        } else {
+                            owner.offset + f64::from(width - width_start)
                         });
                         changed = true;
                     }
@@ -21208,6 +21211,32 @@ impl WindowManager {
             })
         })
     }
+}
+
+/// How much a strip's only column widens when a side edge is dragged `delta`
+/// pixels outward, so that the edge stays under the pointer. A column no wider
+/// than `fit` is centered and grows from both edges (niri does the same); a
+/// wider one starts at the strip's start, `scrolled` pixels off, and grows
+/// from one until it is narrow enough to be centered again.
+fn lone_column_growth(delta: i32, width: i32, fit: i32, scrolled: i32, right: bool) -> i32 {
+    if width <= fit {
+        return delta
+            .saturating_mul(2)
+            .min(delta.saturating_add((fit - width) / 2));
+    }
+    // How far past the gap the dragged edge would now be.
+    let past = if right {
+        width - scrolled - fit
+    } else {
+        scrolled
+    };
+    let over = delta.saturating_add(past);
+    let new = if over >= 0 {
+        width.saturating_add(delta).max(fit)
+    } else {
+        fit.saturating_add(over.saturating_mul(2))
+    };
+    new.saturating_sub(width)
 }
 
 /// The work area of a `w` x `h` primary output whose layer surfaces other

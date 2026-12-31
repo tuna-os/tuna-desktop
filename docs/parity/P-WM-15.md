@@ -63,7 +63,8 @@
 - cargo:strip_lone_column_opens_centered_and_returns_to_center
 - cargo:strip_lone_column_stays_centered_through_scrolls_and_swipes
 - cargo:strip_lone_centered_column_resizes_under_the_pointer_from_either_edge
-- cargo:strip_lone_column_wider_than_the_view_resizes_one_edge
+- cargo:strip_lone_column_resized_past_the_view_keeps_the_edge_under_the_pointer
+- cargo:strip_lone_column_wider_than_the_view_shrinks_under_the_pointer
 - proof:G-SCROLL-FOCUS-EDGE
 - cargo:edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge
 - cargo:edge_snap_focuses_the_column_it_aligned
