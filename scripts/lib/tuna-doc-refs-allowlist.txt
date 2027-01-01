@@ -6,3 +6,6 @@ docs/reviews/vX.Y.Z.md | release-runbook placeholder for the next release's visu
 docs/reviews/vX.Y.Z-beta.N.md | release-runbook placeholder for the next beta's visual review
 scripts/install.sh | Corral's installer in the Corral repository, not this one
 docs/shots | named as the destination that no longer exists (docs/visual-capture-refresh.md)
+brain/codebase/deploy-gotchas.md | example note name in the brain skill
+brain/plans/NN-slug-name/overview.md | example plan name in the plan skill
+brain/plans/NN-plan-name.md | example plan name in the plan skill
