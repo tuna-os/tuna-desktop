@@ -3,14 +3,21 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::path::Path;
 
+use crate::sandbox;
 use gio::prelude::*;
 use glib::variant::ToVariant;
 use serde_json::{json, Value as Json};
-use tuna_transfer_list::{App, Installed, Key, Setting, Source, Value, Why, Xkb, KEYS};
+use tuna_transfer_list::{
+    App, Extension, Installed, Key, On, Setting, Source, Value, Why, Xkb, EQUIVALENTS, KEYS,
+};
 
-/// Where xkeyboard-config keeps its registry.
-const XKB_RULES: &str = "/usr/share/X11/xkb/rules";
+/// This app's own Flatpak.
+const OWN_ID: &str = "org.tunaos.TransferApp";
+
+/// Where xkeyboard-config keeps its registry, below `/usr`.
+const XKB_RULES: &str = "share/X11/xkb/rules";
 
 /// The Flatpak installation a remote belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +47,9 @@ pub struct Flatpaks {
 
 impl Flatpaks {
     pub async fn read() -> Self {
+        if sandbox::sandboxed() {
+            return Self::read_folders();
+        }
         let mut found = Self {
             system: remotes(Scope::System).await,
             user: remotes(Scope::User).await,
@@ -59,6 +69,24 @@ impl Flatpaks {
                 Ok(app) if found.has(&app) => {}
                 Ok(app) => found.apps.push(app),
                 Err(_) => found.left_out += 1,
+            }
+        }
+        found
+    }
+
+    /// The installed apps, from the installations' own folders. Nothing is
+    /// installed from a sandbox, so the remotes are not listed.
+    fn read_folders() -> Self {
+        let mut found = Self::default();
+        let user = glib::home_dir().join(".local/share/flatpak");
+        for root in [Path::new("/var/lib/flatpak"), user.as_path()] {
+            let (apps, left_out) = sandbox::apps(root);
+            found.left_out += left_out;
+            for app in apps {
+                // The person installed this one only to make the list.
+                if app.id() != OWN_ID && !found.has(&app) {
+                    found.apps.push(app);
+                }
             }
         }
         found
@@ -169,11 +197,15 @@ async fn run_install(app: &App, scope: Scope) -> Result<(), String> {
 pub async fn installed() -> Installed {
     let mut xkb = Xkb::default();
     for file in ["evdev.xml", "evdev.extras.xml"] {
-        if let Ok(xml) = std::fs::read_to_string(format!("{XKB_RULES}/{file}")) {
+        if let Ok(xml) = std::fs::read_to_string(sandbox::host_usr(XKB_RULES).join(file)) {
             xkb.add(&xml);
         }
     }
-    let ibus = lines(&["ibus", "list-engine", "--name-only"]).await;
+    let ibus = if sandbox::sandboxed() {
+        sandbox::ibus_engines(&sandbox::host_usr("share/ibus/component"))
+    } else {
+        lines(&["ibus", "list-engine", "--name-only"]).await
+    };
     Installed {
         xkb,
         ibus: ibus
@@ -185,9 +217,13 @@ pub async fn installed() -> Installed {
 
 /// `key` in GSettings, if this computer has its schema.
 fn find(key: &Key) -> Option<(gio::Settings, gio::SettingsSchemaKey)> {
-    let schema = gio::SettingsSchemaSource::default()?.lookup(key.schema, true)?;
-    schema.has_key(key.name).then(|| {
-        let found = schema.key(key.name);
+    find_in(key.schema, key.name)
+}
+
+fn find_in(schema: &str, key: &str) -> Option<(gio::Settings, gio::SettingsSchemaKey)> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup(schema, true)?;
+    schema.has_key(key).then(|| {
+        let found = schema.key(key);
         (
             gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None),
             found,
@@ -195,13 +231,134 @@ fn find(key: &Key) -> Option<(gio::Settings, gio::SettingsSchemaKey)> {
     })
 }
 
+/// The strings of `key`, if this computer has it.
+fn texts(schema: &str, key: &str) -> Vec<String> {
+    let Some((settings, found)) = find_in(schema, key) else {
+        return Vec::new();
+    };
+    match found.value_type().as_str() {
+        "as" => settings.strv(key).iter().map(ToString::to_string).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the person turned this switch of Tuna's on.
+fn switched_on(schema: &str, key: &str) -> bool {
+    find_in(schema, key)
+        .and_then(|(settings, _)| settings.user_value(key))
+        .and_then(|value| value.get::<bool>())
+        == Some(true)
+}
+
+/// The extensions that are on: GNOME's own list, and on a Tuna computer the
+/// features and extensions of Tuna's that stand for them.
+pub fn extensions() -> Vec<Extension> {
+    let off = texts("org.gnome.shell", "disabled-extensions");
+    let all_off = find_in("org.gnome.shell", "disable-user-extensions")
+        .is_some_and(|(settings, _)| settings.boolean("disable-user-extensions"));
+    let mut names = if all_off {
+        Vec::new()
+    } else {
+        texts("org.gnome.shell", "enabled-extensions")
+    };
+    names.retain(|name| !off.contains(name));
+    let ports = texts("org.tuna.shell.extensions", "enabled-extensions");
+    for equivalent in &EQUIVALENTS {
+        let on = match equivalent.on {
+            On::Switch(schema, key) => switched_on(schema, key),
+            On::Port(id) => ports.iter().any(|port| port == id),
+            On::Already => false,
+        };
+        if on
+            && !names
+                .iter()
+                .any(|name| equivalent.uuids.contains(&name.as_str()))
+        {
+            names.push(equivalent.uuids[0].to_owned());
+        }
+    }
+    let mut found: Vec<Extension> = Vec::new();
+    for name in names {
+        match Extension::new(&name) {
+            Ok(extension) if !found.contains(&extension) => found.push(extension),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// A GNOME extension's own settings. Its schema is in its own directory,
+/// the person's copy before the system's.
+fn extension_settings(uuid: &str, schema: &str) -> Option<gio::Settings> {
+    // A sandbox has its own data folder: the person's extensions are in the real one.
+    let user = if sandbox::sandboxed() {
+        glib::home_dir().join(".local/share")
+    } else {
+        glib::user_data_dir()
+    };
+    let dirs = [user, sandbox::host_usr("share")]
+        .into_iter()
+        .chain(glib::system_data_dirs());
+    let parent = gio::SettingsSchemaSource::default();
+    for dir in dirs {
+        let dir = dir
+            .join("gnome-shell/extensions")
+            .join(uuid)
+            .join("schemas");
+        let Ok(source) = gio::SettingsSchemaSource::from_directory(&dir, parent.as_ref(), false)
+        else {
+            continue;
+        };
+        if let Some(found) = source.lookup(schema, false) {
+            return Some(gio::Settings::new_full(
+                &found,
+                None::<&gio::SettingsBackend>,
+                None,
+            ));
+        }
+    }
+    // Some distributions install the schema with the system's.
+    let found = parent?.lookup(schema, true)?;
+    Some(gio::Settings::new_full(
+        &found,
+        None::<&gio::SettingsBackend>,
+        None,
+    ))
+}
+
+/// The value the person set for `key`, where this computer keeps it.
+fn user_value(key: &Key, on: &[Extension]) -> Option<glib::Variant> {
+    let Some((uuid, schema)) = key.gnome else {
+        return find(key)?.0.user_value(key.name);
+    };
+    // An extension that is off has nothing to carry.
+    let equivalent = Extension::new(uuid).ok()?.equivalent()?;
+    let uuid = on
+        .iter()
+        .find(|found| equivalent.uuids.contains(&found.uuid()))?
+        .uuid();
+    if let Some(settings) = extension_settings(uuid, schema) {
+        if settings
+            .settings_schema()
+            .is_some_and(|s| s.has_key(key.name))
+        {
+            return settings.user_value(key.name);
+        }
+    }
+    find(key)?.0.user_value(key.name)
+}
+
 /// The settings the person changed on this computer, and the titles of those
 /// that can't be carried.
-pub fn settings(installed: &Installed) -> (Vec<Setting>, Vec<(&'static str, Why)>) {
+pub fn settings(
+    installed: &Installed,
+    on: &[Extension],
+) -> (Vec<Setting>, Vec<(&'static str, Why)>) {
     let (mut settings, mut left_out) = (Vec::new(), Vec::new());
     for key in &KEYS {
-        let value = find(key).and_then(|(settings, _)| settings.user_value(key.name));
-        let Some(value) = value else { continue };
+        let Some(value) = user_value(key, on) else {
+            continue;
+        };
         match json_of(&value)
             .ok_or(Why::Malformed)
             .and_then(|value| Setting::new(key, &value, installed))
@@ -264,6 +421,51 @@ pub fn apply(setting: &Setting) -> Result<(), String> {
     settings
         .set_value(key.name, &value)
         .map_err(|_| "it could not be changed".to_owned())?;
+    gio::Settings::sync();
+    Ok(())
+}
+
+/// Whether this computer has Tuna's extension `id`, as the system installs it.
+fn has_port(id: &str) -> bool {
+    glib::system_data_dirs()
+        .iter()
+        .any(|dir| dir.join(format!("tuna/extensions/{id}.toml")).is_file())
+}
+
+/// Turns on Tuna's equivalent of an extension. Only what [`EQUIVALENTS`] names
+/// is written, never anything from the list.
+pub fn turn_on(on: On) -> Result<(), String> {
+    let missing = || "this computer doesn't have it".to_owned();
+    let managed = || "your administrator manages this setting".to_owned();
+    let failed = |_| "it could not be changed".to_owned();
+    match on {
+        On::Switch(schema, key) => {
+            let (settings, found) = find_in(schema, key).ok_or_else(missing)?;
+            if found.value_type().as_str() != "b" {
+                return Err(missing());
+            }
+            if !settings.is_writable(key) {
+                return Err(managed());
+            }
+            settings.set_boolean(key, true).map_err(failed)?;
+        }
+        On::Port(id) => {
+            if !has_port(id) {
+                return Err(missing());
+            }
+            let key = "enabled-extensions";
+            let (settings, _) = find_in("org.tuna.shell.extensions", key).ok_or_else(missing)?;
+            if !settings.is_writable(key) {
+                return Err(managed());
+            }
+            let mut ports: Vec<String> = texts("org.tuna.shell.extensions", key);
+            if !ports.iter().any(|port| port == id) {
+                ports.push(id.to_owned());
+                settings.set_strv(key, ports).map_err(failed)?;
+            }
+        }
+        On::Already => {}
+    }
     gio::Settings::sync();
     Ok(())
 }

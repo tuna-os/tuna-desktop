@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 out=${1:?usage: tuna-transfer-list-proof OUT}
 mkdir -p "$out"
 if cargo test --locked -p tuna-transfer-list > "$out/list.log" 2>&1 \
-  && grep -q '^test result: ok. 15 passed' "$out/list.log"; then
+  && grep -q '^test result: ok. 20 passed' "$out/list.log"; then
   cat "$out/list.log"
   printf '%s\n' 'G-TRANSFER-LIST pass A transfer list is read back as it was written, and an unknown version, oversized input, a key outside the allow-list, a keyboard layout named as a path, a remote that is a URL or a .flatpakref, an app ID that is an option, a server with credentials, a query or no https, and an address with control or direction characters are each refused without their text being shown' >> "$out/assertions.txt"
 else

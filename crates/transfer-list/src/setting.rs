@@ -10,6 +10,8 @@ use crate::{short, Installed, Why};
 
 /// The most input sources or keyboard options in one value.
 const MAX_ENTRIES: usize = 32;
+/// The most pinned apps.
+const MAX_PINNED: usize = 100;
 
 enum Rule {
     OneOf(&'static [&'static str]),
@@ -19,6 +21,7 @@ enum Rule {
     Sources,
     XkbOptions,
     ButtonLayout,
+    DesktopIds,
 }
 
 /// A GSettings key that can be carried.
@@ -28,6 +31,8 @@ pub struct Key {
     /// What the person sees.
     pub title: &'static str,
     rule: Rule,
+    /// Where GNOME keeps it, when an extension does: `(uuid, schema)`.
+    pub gnome: Option<(&'static str, &'static str)>,
 }
 
 const fn key(schema: &'static str, name: &'static str, title: &'static str, rule: Rule) -> Key {
@@ -36,7 +41,58 @@ const fn key(schema: &'static str, name: &'static str, title: &'static str, rule
         name,
         title,
         rule,
+        gnome: None,
     }
+}
+
+/// A key an extension's equivalent has, under the same name.
+const fn extension_key(
+    uuid: &'static str,
+    source: &'static str,
+    schema: &'static str,
+    name: &'static str,
+    title: &'static str,
+    rule: Rule,
+) -> Key {
+    Key {
+        schema,
+        name,
+        title,
+        rule,
+        gnome: Some((uuid, source)),
+    }
+}
+
+const fn dock(name: &'static str, title: &'static str, rule: Rule) -> Key {
+    extension_key(
+        "dash-to-dock@micxgx.gmail.com",
+        "org.gnome.shell.extensions.dash-to-dock",
+        "org.tuna.shell.dock",
+        name,
+        title,
+        rule,
+    )
+}
+
+const fn caffeine(name: &'static str, title: &'static str, rule: Rule) -> Key {
+    extension_key(
+        "caffeine@patapon.info",
+        "org.gnome.shell.extensions.caffeine",
+        "org.tuna.shell.caffeine",
+        name,
+        title,
+        rule,
+    )
+}
+
+const fn blur(
+    source: &'static str,
+    schema: &'static str,
+    name: &'static str,
+    title: &'static str,
+    rule: Rule,
+) -> Key {
+    extension_key("blur-my-shell@aunetx", source, schema, name, title, rule)
 }
 
 const INTERFACE: &str = "org.gnome.desktop.interface";
@@ -45,7 +101,7 @@ const TOUCHPAD: &str = "org.gnome.desktop.peripherals.touchpad";
 const WM: &str = "org.gnome.desktop.wm.preferences";
 
 /// Every key that can be carried.
-pub static KEYS: [Key; 10] = [
+pub static KEYS: [Key; 42] = [
     key(
         INTERFACE,
         "color-scheme",
@@ -98,6 +154,147 @@ pub static KEYS: [Key; 10] = [
     ),
     key(TOUCHPAD, "tap-to-click", "Tap to click", Rule::Switch),
     key(WM, "button-layout", "Title bar buttons", Rule::ButtonLayout),
+    key(
+        WM,
+        "num-workspaces",
+        "Number of workspaces",
+        Rule::Whole(1, 36),
+    ),
+    key(
+        "org.gnome.mutter",
+        "dynamic-workspaces",
+        "Add workspaces as needed",
+        Rule::Switch,
+    ),
+    key(
+        "org.gnome.shell",
+        "favorite-apps",
+        "Pinned apps",
+        Rule::DesktopIds,
+    ),
+    key(
+        INTERFACE,
+        "show-battery-percentage",
+        "Battery percentage",
+        Rule::Switch,
+    ),
+    key(INTERFACE, "enable-hot-corners", "Hot corner", Rule::Switch),
+    key(
+        INTERFACE,
+        "clock-show-weekday",
+        "Weekday in the clock",
+        Rule::Switch,
+    ),
+    key(
+        INTERFACE,
+        "clock-show-seconds",
+        "Seconds in the clock",
+        Rule::Switch,
+    ),
+    key(
+        "org.gnome.settings-daemon.plugins.color",
+        "night-light-enabled",
+        "Night Light",
+        Rule::Switch,
+    ),
+    dock(
+        "dock-position",
+        "Dock position",
+        Rule::OneOf(&["TOP", "RIGHT", "BOTTOM", "LEFT"]),
+    ),
+    dock("dock-fixed", "Dock always shown", Rule::Switch),
+    dock("autohide", "Dock hides itself", Rule::Switch),
+    dock("intellihide", "Dock dodges windows", Rule::Switch),
+    dock(
+        "intellihide-mode",
+        "Which windows the dock dodges",
+        Rule::OneOf(&[
+            "ALL_WINDOWS",
+            "FOCUS_APPLICATION_WINDOWS",
+            "MAXIMIZED_WINDOWS",
+            "ALWAYS_ON_TOP",
+        ]),
+    ),
+    dock("extend-height", "Dock as a panel", Rule::Switch),
+    dock("dash-max-icon-size", "Dock icon size", Rule::Whole(16, 128)),
+    dock("show-trash", "Trash in the dock", Rule::Switch),
+    dock("show-mounts", "Drives in the dock", Rule::Switch),
+    dock("show-running", "Running apps in the dock", Rule::Switch),
+    dock("show-favorites", "Pinned apps in the dock", Rule::Switch),
+    dock(
+        "show-show-apps-button",
+        "Show Apps button in the dock",
+        Rule::Switch,
+    ),
+    dock("show-apps-at-top", "Show Apps button first", Rule::Switch),
+    dock("multi-monitor", "Dock on every screen", Rule::Switch),
+    dock(
+        "click-action",
+        "Clicking a dock icon",
+        Rule::OneOf(&[
+            "skip",
+            "minimize",
+            "launch",
+            "cycle-windows",
+            "minimize-or-overview",
+            "previews",
+            "minimize-or-previews",
+            "focus-or-previews",
+            "focus-or-appspread",
+            "focus-minimize-or-previews",
+            "focus-minimize-or-appspread",
+            "quit",
+        ]),
+    ),
+    dock(
+        "scroll-action",
+        "Scrolling on a dock icon",
+        Rule::OneOf(&["do-nothing", "cycle-windows", "switch-workspace"]),
+    ),
+    caffeine(
+        "restore-state",
+        "Caffeine stays on after logging out",
+        Rule::Switch,
+    ),
+    caffeine(
+        "show-indicator",
+        "Caffeine's top bar icon",
+        Rule::OneOf(&["only-active", "always", "never"]),
+    ),
+    caffeine(
+        "show-notifications",
+        "Caffeine's notifications",
+        Rule::Switch,
+    ),
+    caffeine("show-timer", "Caffeine's time left", Rule::Switch),
+    blur(
+        "org.gnome.shell.extensions.blur-my-shell",
+        "org.tuna.shell.blur-my-shell",
+        "sigma",
+        "Blur strength",
+        Rule::Whole(0, 200),
+    ),
+    blur(
+        "org.gnome.shell.extensions.blur-my-shell",
+        "org.tuna.shell.blur-my-shell",
+        "brightness",
+        "Blur brightness",
+        Rule::Real(0.0, 1.0),
+    ),
+    blur(
+        "org.gnome.shell.extensions.blur-my-shell.panel",
+        "org.tuna.shell.blur-my-shell.panel",
+        "blur",
+        "Blurred top bar",
+        Rule::Switch,
+    ),
+    blur(
+        "org.gnome.shell.extensions.blur-my-shell.dash-to-dock",
+        "org.tuna.shell.blur-my-shell.dash-to-dock",
+        "blur",
+        "Blurred dock",
+        Rule::Switch,
+    ),
 ];
 
 /// An input source, `(type, name)` in GSettings.
@@ -212,6 +409,21 @@ impl Setting {
                 }
                 Value::Texts(options)
             }
+            Rule::DesktopIds => {
+                let mut ids = Vec::new();
+                let pinned = value.as_array().ok_or(Why::Malformed)?;
+                if pinned.len() > MAX_PINNED {
+                    return Err(Why::TooLong);
+                }
+                for id in pinned {
+                    let id = id.as_str().ok_or(Why::Malformed)?;
+                    if !is_desktop_id(id) {
+                        return Err(Why::Value);
+                    }
+                    ids.push(id.to_owned());
+                }
+                Value::Texts(ids)
+            }
             Rule::ButtonLayout => {
                 let text = short(value.as_str().ok_or(Why::Malformed)?)?;
                 if !is_button_layout(text) {
@@ -265,6 +477,15 @@ fn sources(value: &Json, installed: &Installed) -> Result<Vec<Source>, Why> {
             }
         })
         .collect()
+}
+
+/// A launcher's file name, as `org.example.App.desktop`: never a path.
+fn is_desktop_id(id: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._-+".contains(c);
+    short(id).is_ok()
+        && id.strip_suffix(".desktop").is_some_and(|name| {
+            !name.is_empty() && !name.starts_with(['.', '-']) && name.chars().all(plain)
+        })
 }
 
 /// GNOME's buttons, separated by `,`, with at most one `:` between the sides.

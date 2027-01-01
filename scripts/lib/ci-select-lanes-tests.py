@@ -637,6 +637,9 @@ class Selection(unittest.TestCase):
         self.assertTrue({"hotplug", "gtk-shell"} <= set(client), client)
         self.assertEqual(pr("scripts/tuna-session-restore-outputs-proof"), ["hotplug"])
         self.assertEqual(pr("scripts/tuna-orca-speech-proof"), ["orca-speech"])
+        # PR 4039 broke the lock screen's speech and its checks never ran it.
+        for run in (0, 4):
+            self.assertIn("orca-speech", pr("crates/shell-gtk/src/accessibility.rs", run=run))
         self.assertEqual(pr("scripts/lib/tuna-orca-speech.py"), ["orca-speech"])
         # The VM lane's host-side gate modules, their guest probes and V-TRAY's fixture.
         for path in ("scripts/lib/vm_app_integration.py", "scripts/lib/vm_desktop_gates.py",
@@ -1291,8 +1294,16 @@ class Selection(unittest.TestCase):
                 self.assertIn('journey', entry)
                 self.assertIn('arch-package', entry)
 
-    def test_the_transfer_list_runs_the_lane_that_proves_it(self):
-        # #3569: G-TRANSFER-LIST and G-TRANSFER-APP. No package has them yet.
+    def test_the_transfer_app_runs_the_lanes_that_prove_and_package_it(self):
+        # #3569: G-TRANSFER-LIST and G-TRANSFER-APP, and the packages install it.
+        for path in ("crates/transfer-list/src/format.rs", "crates/transfer-app/src/ui.rs",
+                     "share/applications/org.tunaos.TransferApp.desktop",
+                     "share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run)
+                    self.assertIn('journey', lanes)
+                    self.assertIn('arch-package', lanes)
         for path in ("crates/transfer-list/src/format.rs", "crates/transfer-app/src/ui.rs",
                      "crates/transfer-app/tests/window.rs", "scripts/tuna-transfer-list-proof"):
             for run in range(len(m.ROTATION)):
