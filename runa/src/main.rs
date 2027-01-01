@@ -153,6 +153,7 @@ mod app_filter;
 mod app_icons;
 mod app_menu;
 mod attention;
+mod audio_filter;
 mod auth;
 mod background;
 mod banner;
@@ -314,6 +315,7 @@ mod lock_notifications {
     }
 }
 mod messages;
+mod mic_tuning;
 mod mobile;
 mod monitors;
 mod motion;
@@ -353,6 +355,7 @@ mod sharing;
 mod sheet;
 mod shield;
 mod shortcuts;
+mod speaker_tuning;
 mod speech_search;
 mod spot;
 mod strip;

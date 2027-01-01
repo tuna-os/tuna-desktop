@@ -49,6 +49,7 @@ scripts/tuna-restore-login-time-proof
 scripts/tuna-prompt-entries-proof
 scripts/tuna-scroll-parity-proof
 scripts/tuna-scroll-settings-proof
+scripts/tuna-session-restore-outputs-proof
 scripts/tuna-share-confirm-proof
 scripts/tuna-share-prompt-drm-proof
 scripts/tuna-toplevel-drag-proof

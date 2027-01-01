@@ -23,14 +23,18 @@ swipe tracker, not a touchpad). It is kept as its BEGIN, UPDATE and END events,
 the two held frames (state and the tracker's progress, which must agree and
 increase above 1, the card, which must shrink, and the search entry and dash,
 which no other direction records), the release (to state 1 over
-a duration) and the settled window picker with search hidden. A swipe that
-misses any of that is rejected.
+a duration) and the settled window picker with search hidden. The release keeps
+the transitions GNOME ran for it, at least one of them with a duration, and, as
+a direction does, one list per value at each sample time, in which the state
+falls from the last held progress to 1 without rising. A swipe that misses any
+of that is rejected.
 
 --publish also prints the reference as one compact JSON line, the last line of
 stdout, prefixed OVERVIEW-TRANSITIONS-REFERENCE, and appends it to the step
 summary. In GitHub Actions it adds a notice for the identity and one for each
-direction; a direction too long for one notice continues in further ones, whose
-texts join to its JSON. A rejected capture still fails, after its raw
+direction, and one for the swipe, which comes before the directions as GitHub
+keeps only ten notices of a step; one too long for a notice continues in further
+ones, whose texts join to its JSON. A rejected capture still fails, after its raw
 measurements are printed on a line prefixed OVERVIEW-TRANSITIONS-RAW, and emits
 no notice.
 """
@@ -66,6 +70,7 @@ SWIPE = "app-grid-swipe-return"
 SWIPE_FINGERS = 3
 SWIPE_DELTAS = [-8, -12, -24, -24, -30, -30]
 SWIPE_TIMES = [0, 100, 200, 300, 400, 500, 600, 616]
+RELEASE_TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400]
 # The search entry and dash are measured, and required, during the swipe only.
 SWIPE_ACTORS = (*ACTORS, "search_entry", "dash")
 SWIPE_REQUIRED = ("card", "app_display", "search_results", "search_entry", "dash")
@@ -170,28 +175,32 @@ def preview_columns(records):
             for i, first in enumerate(records[0])]
 
 
-def columns(records):
+def columns(records, actors_of=ACTORS):
     """One list per value instead of one record per sample, to fit a notice."""
     result = {"state": [r["state"] for r in records]}
-    for name in ACTORS:
+    for name in actors_of:
         actors = [r[name] for r in records]
         fields = next((a for a in actors if a is not None), None)
         result[name] = fields and {f: [a and a[f] for a in actors] for f in fields}
     return result
 
 
+def distil_transitions(where, transitions):
+    if not isinstance(transitions, list) or not transitions:
+        fail(f"{where}: GNOME ran no transition")
+    where = f"{where}: transition"
+    return [{k: text(where, t, k) for k in ("target", "property", "mode")}
+            | {k: number(where, t, k) for k in ("duration_ms", "delay_ms", "since_ms")}
+            for t in transitions]
+
+
 def distil_direction(direction, directory):
     name = direction["name"]
     times, required, state, searching = DIRECTIONS[name]
-    if not direction["transitions"]:
-        fail(f"{name}: GNOME ran no transition")
-    transitions = []
-    for t in direction["transitions"]:
-        where = f"{name}: transition"
-        transitions.append({k: text(where, t, k) for k in ("target", "property", "mode")}
-                           | {k: number(where, t, k) for k in ("duration_ms", "delay_ms", "since_ms")})
+    transitions = distil_transitions(name, direction["transitions"])
+    for t in transitions:
         if not t["duration_ms"] > 0:
-            fail(f"{where} of {t['property']} has no duration")
+            fail(f"{name}: transition of {t['property']} has no duration")
 
     sampled = [s.get("t_ms") for s in direction["samples"]]
     if sampled != times:
@@ -220,6 +229,26 @@ def distil_direction(direction, directory):
             fail(f"{name}: preview {preview['id']} never moves")
     settled["previews"] = distil_previews(f"{name} settled", direction["settled"], ids)
     return result | {"windows": windows, "previews": previews}
+
+
+def distil_release(release, held_progress, directory):
+    """The release's transitions and, per value, its samples."""
+    where = f"{SWIPE}: release"
+    samples = release.get("samples")
+    sampled = [s.get("t_ms") for s in samples] if isinstance(samples, list) else None
+    if sampled != RELEASE_TIMES:
+        fail(f"{where}: samples at {sampled}, expected {RELEASE_TIMES}")
+    transitions = distil_transitions(where, release.get("transitions"))
+    if not any(t["duration_ms"] > 0 for t in transitions):
+        fail(f"{where}: no transition has a duration")
+    records = [distil_record(f"{where} at {s['t_ms']} ms", s, SWIPE_REQUIRED, directory, SWIPE_ACTORS)
+               for s in samples]
+    states = [r["state"] for r in records]
+    if not math.isclose(states[0], held_progress, abs_tol=1e-6):
+        fail(f"{where}: state starts at {states[0]}, not at the held progress {held_progress}")
+    if any(b > a for a, b in zip(states, states[1:])) or not math.isclose(states[-1], 1, abs_tol=1e-6):
+        fail(f"{where}: state does not fall to 1: {states}")
+    return {"transitions": transitions, "t_ms": RELEASE_TIMES, **columns(records, SWIPE_ACTORS)}
 
 
 def distil_swipe(swipe, directory):
@@ -280,7 +309,8 @@ def distil_swipe(swipe, directory):
         "natural_scroll": swipe["natural_scroll"],
         "events": [{"phase": e["phase"], "t_ms": e["t_ms"], "dy": e["dy"]} for e in events],
         "held": frames,
-        "release": {"duration_ms": duration, "end_progress": end},
+        "release": {"duration_ms": duration, "end_progress": end}
+        | distil_release(release, progress[-1], directory),
         "settled": settled,
     }
 
@@ -339,8 +369,9 @@ def messages(value):
 def publish(reference):
     if os.environ.get("GITHUB_ACTIONS") == "true":
         identity = {k: v for k, v in reference.items() if k not in ("directions", "app_grid_swipe")}
-        for title, value in ((TITLE, identity), *((f"{TITLE}: {d['name']}", d) for d in reference["directions"]),
-                             (SWIPE_TITLE, reference["app_grid_swipe"])):
+        # GitHub keeps ten notices of a step, so the swipe goes before the directions.
+        for title, value in ((TITLE, identity), (SWIPE_TITLE, reference["app_grid_swipe"]),
+                             *((f"{TITLE}: {d['name']}", d) for d in reference["directions"])):
             parts = messages(value)
             for i, part in enumerate(parts, 1):
                 suffix = f" ({i} of {len(parts)})" if len(parts) > 1 else ""

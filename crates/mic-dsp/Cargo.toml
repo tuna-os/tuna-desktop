@@ -1,0 +1,17 @@
+[package]
+name = "tuna-mic-dsp"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Microphone noise suppression for Tuna Desktop, as a LADSPA plugin PipeWire's filter-chain loads"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# RNNoise, for CPUs that can't run DPDFNet; without its command line tool.
+nnnoiseless = { version = "0.5.2", default-features = false }
+realfft = "3.5"
+
+[build-dependencies]
+cc = "1"

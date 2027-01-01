@@ -44,7 +44,7 @@ BOTS = ('renovate[bot]', 'dependabot[bot]', 'hanthor-hive-agent[bot]', 'tuna-ree
 
 def contains(haystack, needle):
     # GitHub compares strings case-insensitively; only arrays are searched here.
-    return needle.lower() in [item.lower() for item in haystack]
+    return needle.lower() in [item.lower() for item in haystack or []]
 
 
 def evaluate(expression, ci_runners, event_name, head_repo, draft=False, labels=(), author='hanthor',
@@ -158,6 +158,19 @@ class RunsOnExpression(unittest.TestCase):
                 self.assertEqual(
                     evaluate(expression, 'hosted', 'pull_request', REPO, draft, labels, author),
                     hosted)
+
+    def test_gtk_shell_opt_in_takes_only_labelled_pull_requests(self):
+        expression = gtk_shell_runs_on()
+        for event, head, labels, label in (
+                ('pull_request', REPO, ('self-hosted',), 'tuna-ci-24.04'),
+                ('pull_request', REPO, (), 'ubuntu-24.04'),
+                ('pull_request', FORK, ('self-hosted',), 'ubuntu-24.04'),
+                ('push', None, (), 'ubuntu-24.04'),
+                ('schedule', None, (), 'ubuntu-24.04'),
+                ('workflow_dispatch', None, (), 'ubuntu-24.04'),
+                ('merge_group', None, (), 'ubuntu-24.04')):
+            with self.subTest(event=event, head=head, labels=labels):
+                self.assertEqual(evaluate(expression, 'opt-in', event, head, labels=labels), label)
 
     def test_light_jobs_use_the_pool_unless_forked_or_rolled_back(self):
         # select-lanes and the gates run for seconds; in the hosted queue

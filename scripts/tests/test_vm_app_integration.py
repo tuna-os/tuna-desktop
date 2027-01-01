@@ -1885,6 +1885,20 @@ class PickerTeardown(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, f'x11 picker client .* exited on its own: .*{reported}'):
                         probe['picker'](action, 'x11', key)
 
+    def test_the_guest_says_where_a_caller_crashed(self):
+        """Run 53078668696 said only "Segmentation fault (core dumped)"."""
+        probe = ProtocolClients.guest_probe(self)
+        record = ('           PID: 41 (python3)\n        Signal: 11 (SEGV)\n'
+                  '                Stack trace of thread 41:\n                #0  0x01 gdk_x (libgtk-4.so.1 + 0x1)\n')
+        answers = [mock.Mock(returncode=1, stdout='', stderr='No coredumps found.'),
+                   mock.Mock(returncode=0, stdout=record, stderr='')]
+        with mock.patch('subprocess.run', side_effect=answers) as run, mock.patch('time.sleep'):
+            trace = probe['crash_trace'](41)
+        self.assertIn('Stack trace of thread 41: | #0  0x01 gdk_x (libgtk-4.so.1 + 0x1)', trace)
+        self.assertEqual(run.call_args.args[0][-1], '41')
+        with mock.patch('subprocess.run', side_effect=FileNotFoundError('coredumpctl')):
+            self.assertIn('no crash record', probe['crash_trace'](41))
+
     def test_the_guest_kills_a_caller_by_its_own_state_file(self):
         probe = ProtocolClients.guest_probe(self)
         key, victim = 'ab' * 8, self.victim()

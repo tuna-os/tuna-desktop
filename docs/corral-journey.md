@@ -135,6 +135,18 @@ the compositor recorded the open windows at its exit, before the client left.
 the journal always wins; `store_before_reboot` and `store_after_reboot` keep both
 stores. If neither shows it, the order is `unknown`, which fails the step.
 
+The steps above run with `org.tuna.desktop.session restore-windows` off, so
+that only the protocol brings windows back. Four last steps turn it on (#4012):
+`sr-memory-enable` installs the same client, without a session, as the app
+`org.tuna.WindowMemoryJourney` with a desktop file in the user's
+`~/.local/share/applications`, and logs in again; `sr-memory-arrange` starts it
+through that file, moves one window and maximizes the other;
+`sr-memory-logout` and `sr-memory-reboot` log out from the power menu, and then,
+after a new layout and more than the 5 s save interval, reboot from it. After
+each login the journey starts nothing: the app must be back by itself, as one
+process with two windows, at the same rectangles and states. The job summary
+lists what each login found. No run has passed these four steps yet.
+
 Each restore step needs what the steps before it produced: the arranged
 windows, the logout, the reboot. When an earlier step failed before producing
 it, the later step is `not-exercised` and its reason names that step. The run
