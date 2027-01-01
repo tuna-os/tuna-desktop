@@ -23,7 +23,8 @@ Pictures come from three places:
     this release's picture of that screen, so the page never shows an older one.
   - Screens that are new or look different since the last release, with the old
     one beside it.
-  - Pictures in the descriptions of the merged pull requests.
+  - Pictures of the test session in the descriptions of the merged pull
+    requests. Others are skipped and named: they may show private details.
 
 docs/release.md "The release page" is the contract.
 """
@@ -59,6 +60,14 @@ MAX_PICTURE_BYTES = 10_000_000
 PICTURE_HOSTS = {"gist.githubusercontent.com", "raw.githubusercontent.com",
                  "user-images.githubusercontent.com", "private-user-images.githubusercontent.com"}
 WIDTH = 1280
+# The test sessions' plain wallpaper (#023c88, scripts/tuna-parity-capture), and
+# the same under the screenshot tool's shade. A picture with less of it than
+# this share may be of someone's own desktop, so it stays off the page. On
+# beta.5's 15 pictures, those with the wallpaper had 1.7% or more; a laptop's
+# with its Wi-Fi name, a chart and a strip of cut-outs had none.
+TEST_WALLPAPER = ((2, 60, 136), (1, 31, 69))
+WALLPAPER_NOISE = 4
+WALLPAPER_SHARE = 0.01
 
 # What a user can notice. The harness scripts straight under runa/ don't ship.
 SHIPPED = re.compile(r"^(crates/|share/|packaging/|third-party/|runa/(src|data|patches|extensions|settings|examples)/"
@@ -309,8 +318,20 @@ def picture(address: str, alt: str, width: int | None = None) -> str:
     return f'<img src="{address}" alt="{html.escape(alt)}"{size}>'
 
 
+def of_test_session(data: bytes) -> bool:
+    """Whether the picture shows the test sessions' wallpaper."""
+    from PIL import Image
+    with Image.open(io.BytesIO(data)) as image:
+        image = image.convert("RGB")
+        colors = image.getcolors(image.width * image.height)
+    found = sum(count for count, color in colors
+                if any(max(abs(a - b) for a, b in zip(color, wallpaper)) <= WALLPAPER_NOISE
+                       for wallpaper in TEST_WALLPAPER))
+    return found >= WALLPAPER_SHARE * image.width * image.height
+
+
 def pull_pictures(unit: dict) -> list[str]:
-    """The addresses of the pictures in a description that show the change best."""
+    """The addresses of the pictures in a description, those that show the change best first."""
     found = re.findall(r"!\[([^\]]*)\]\(([^)\s]+)\)", unit["body"])
     found += [(alt, src) for src, alt in re.findall(r'<img[^>]*?src="([^"]+)"(?:[^>]*?alt="([^"]*)")?', unit["body"])]
     allowed = []
@@ -319,7 +340,7 @@ def pull_pictures(unit: dict) -> list[str]:
         attachment = parts.hostname == "github.com" and parts.path.startswith("/user-attachments/assets/")
         if parts.scheme == "https" and (parts.hostname in PICTURE_HOSTS or attachment):
             allowed.append((not re.search(r"before.?after|compar", f"{alt} {address}", re.I), address))
-    return list(dict.fromkeys(address for _, address in sorted(allowed, key=lambda row: row[0])))[:PICTURES_PER_PULL]
+    return list(dict.fromkeys(address for _, address in sorted(allowed, key=lambda row: row[0])))
 
 
 def download(address: str) -> bytes:
@@ -338,8 +359,14 @@ def pull_section(units: list[dict], media: Media, repo: str, get=download) -> li
             continue
         shown = []
         for index, address in enumerate(pull_pictures(unit) if count < MAX_PULL_PICTURES else []):
+            if len(shown) == PICTURES_PER_PULL:
+                break
             try:
-                shown.append(media.add(f"pr-{unit['number']}-{index + 1}", get(address)))
+                data = get(address)
+                if of_test_session(data):
+                    shown.append(media.add(f"pr-{unit['number']}-{index + 1}", data))
+                else:
+                    warn(f"#{unit['number']}: skipped {address}: not of the test session, so it may show private details")
             except (urllib.error.URLError, OSError, ValueError) as error:
                 warn(f"#{unit['number']}: no picture from {address}: {error}")
         count += len(shown)
