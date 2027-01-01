@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# What an extension's manifest may say about Settings and Setup is checked by the shell and read by
+# the two apps, with the same file in this repository and in rune-adwaita. Fails when the revision
+# of rune-adwaita that Cargo.toml names has another one. After runa/setup.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+theirs=runa/.deps/rune-adwaita/apps/tuna-overlay/src/overlay.rs
+[ -e "$theirs" ] || { echo "overlay-in-step: no $theirs: run runa/setup first" >&2; exit 2; }
+diff -u crates/extension/src/overlay.rs "$theirs" || {
+    echo "overlay-in-step: change both, then the revision in runa/Cargo.toml" >&2
+    exit 1
+}

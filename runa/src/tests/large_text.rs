@@ -1,0 +1,458 @@
+//! Runa's dialogs on a 1920x1080 screen at a text scale of 1 and of 1.5: the text grows, the card
+//! stays on the screen, and all of every label and button is in it.
+
+use rune::ElementInfo;
+
+use super::*;
+use crate::session::{Files, RunCommand};
+use crate::shared::welcome_offers::Offer;
+use crate::welcome::{self, Welcome};
+
+const SCREEN: (f32, f32) = (1920.0, 1080.0);
+const LARGE: f32 = 1.5;
+/// Where two sizes or edges are the same.
+const HAIR: f32 = 0.5;
+
+fn inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
+    inner[0] >= outer[0] - HAIR
+        && inner[1] >= outer[1] - HAIR
+        && inner[0] + inner[2] <= outer[0] + outer[2] + HAIR
+        && inner[1] + inner[3] <= outer[1] + outer[3] + HAIR
+}
+
+fn key_of(e: &ElementInfo) -> Option<&str> {
+    e.key.as_deref().and_then(|k| k.rsplit('/').next())
+}
+
+/// Whether something scrolls it up and down.
+fn scrolled(all: &[ElementInfo], e: &ElementInfo) -> bool {
+    let mut parent = e.parent;
+    while let Some(at) = parent {
+        if all[at].scroll_axes[1] {
+            return true;
+        }
+        parent = all[at].parent;
+    }
+    false
+}
+
+/// What is written, and how large.
+fn words(all: &[ElementInfo]) -> Vec<(String, f32, bool)> {
+    all.iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| {
+            let text = e.text.clone().or_else(|| {
+                // A field says nothing of what is in it.
+                e.text_style.as_ref().and(e.key.clone())
+            })?;
+            Some((text, e.text_style.as_ref()?.size, scrolled(all, e)))
+        })
+        .collect()
+}
+
+/// Checks one dialog as it is drawn, with the buttons that answer it.
+fn check(what: &str, all: &[ElementInfo], answers: &[&str]) {
+    let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+    let card = all.iter().find(|e| key_of(e) == Some("dialog"));
+    let card = card.unwrap_or_else(|| panic!("{what}: no card")).rect;
+    assert!(inside(card, screen), "{what}: the card is {card:?}");
+    for e in all.iter().filter(|e| !e.exiting && e.text.is_some()) {
+        assert!(!e.text_cut, "{what}: cut: {e:?}");
+        let [x, y, w, h] = e.rect;
+        if let Some([long, high]) = e.text_size {
+            let [left, top, right, bottom] = e.inset;
+            assert!(long <= w - left - right + HAIR, "{what}: too wide: {e:?}");
+            assert!(high <= h - top - bottom + HAIR, "{what}: too high: {e:?}");
+        }
+        if scrolled(all, e) {
+            // It may go on above and below.
+            assert!(
+                x >= card[0] - HAIR && x + w <= card[0] + card[2] + HAIR,
+                "{what}: beside the card {card:?}: {e:?}"
+            );
+        } else {
+            assert!(
+                inside([x, y, w, h], card),
+                "{what}: outside {card:?}: {e:?}"
+            );
+            assert!(inside(e.rect, e.visible), "{what}: clipped: {e:?}");
+        }
+    }
+    // Buttons, check boxes, options and fields. Those that don't scroll are all in sight.
+    for e in all.iter().filter(|e| !e.exiting && e.focusable) {
+        if !scrolled(all, e) {
+            assert!(
+                inside(e.rect, card),
+                "{what}: outside the card {card:?}: {e:?}"
+            );
+            assert!(inside(e.rect, e.visible), "{what}: clipped: {e:?}");
+        }
+    }
+    for answer in answers {
+        let button = all.iter().find(|e| key_of(e) == Some(answer));
+        let button = button.unwrap_or_else(|| panic!("{what}: there is no {answer:?}"));
+        assert!(!scrolled(all, button), "{what}: {answer} scrolls");
+        assert!(inside(button.rect, card), "{what}: {button:?}");
+        assert!(inside(button.rect, button.visible), "{what}: {button:?}");
+    }
+}
+
+/// [`check`]s what `draw` draws at both scales, and that all of its text grows.
+fn grows(what: &str, answers: &[&str], draw: impl Fn() -> Vec<ElementInfo>) {
+    let [usual, large] = [1.0, LARGE].map(|text_scale| {
+        shell::set_look(Look {
+            text_scale,
+            ..Look::default()
+        });
+        let all = draw();
+        shell::set_look(Look::default());
+        check(&format!("{what} at {text_scale}"), &all, answers);
+        words(&all)
+    });
+    assert!(!usual.is_empty(), "{what}: no words");
+    for (text, size, scrolled) in &usual {
+        let grown = large.iter().filter(|(t, ..)| t == text);
+        let mut grown = grown.map(|(_, size, _)| *size).peekable();
+        // A long list builds only what is in sight.
+        assert!(*scrolled || grown.peek().is_some(), "{what}: {text:?} went");
+        assert!(grown.all(|g| g > *size), "{what}: {text:?} stays at {size}");
+    }
+}
+
+fn on_screen(s: Session) -> Session {
+    Session {
+        screen: SCREEN,
+        ..s
+    }
+}
+
+fn popped(view: fn(&Popup, &mut Cx<Popup>) -> El, alt: bool, s: Session) -> Vec<ElementInfo> {
+    let make = |session, cmds| Popup {
+        session,
+        cmds,
+        shown: true,
+        alt,
+    };
+    let dialog = Surface::new(make, view, SCREEN, on_screen(s));
+    dialog.runtime.elements()
+}
+
+/// A dialog of the session, with two buttons unless said otherwise.
+fn asked(title: &str, body: &str, buttons: [&'static str; 2]) -> Dialog {
+    Dialog {
+        title: title.into(),
+        body: body.into(),
+        busy: Vec::new(),
+        buttons: buttons.map(|b| (b, Cmd::EndSession(None))).into(),
+        default: 0,
+        cancel: Cmd::EndSession(None),
+    }
+}
+
+const TWO: [&str; 2] = ["answer-0", "answer-1"];
+
+fn modal(what: &str, answers: &[&str], s: impl Fn() -> Session) {
+    grows(what, answers, || popped(dialogs::dialog, false, s()));
+}
+
+#[test]
+fn the_end_session_dialog_fits_with_large_text() {
+    let busy = |i: usize| BusyApp {
+        app: ["editor", "calc"][i % 2].into(),
+        reason: "Saving your unsaved changes".into(),
+    };
+    let names = [
+        "Ada Lovelace",
+        "Grace Brewster Hopper",
+        "Katherine Johnson",
+        "Margaret Hamilton",
+    ];
+    let session = |boot_menu| {
+        let mut dialog = asked(
+            "Restart & Install Updates",
+            "The system will restart and install updates automatically in 60 seconds",
+            ["Cancel", "Restart & Install"],
+        );
+        dialog.buttons[1].1 = Cmd::EndSession(Some(PowerAction::Restart));
+        dialog.busy = (0..6).map(busy).collect();
+        Session {
+            dialog: Some(dialog),
+            ending: Some(Ending {
+                install: Some(true),
+                low_battery: true,
+                boot_menu,
+                people: names.map(|n| (n.into(), Icon::Missing)).into(),
+            }),
+            ..session()
+        }
+    };
+    modal("end session", &TWO, || session(false));
+    grows(
+        "end session with the boot menu",
+        &["answer-0", "boot-options"],
+        || popped(dialogs::dialog, true, session(true)),
+    );
+}
+
+#[test]
+fn the_questions_about_files_and_apps_fit_with_large_text() {
+    let held = |destructive| {
+        let (dialog, files) = crate::cloud_drives::tests::question();
+        let name = |i| format!("Documents/Quarterly reports/2026/Summary of quarter {i}.odt");
+        Session {
+            dialog: Some(dialog),
+            files: Some(Files {
+                names: Same::new((0..40).map(name).collect()),
+                destructive,
+                ..files
+            }),
+            ..session()
+        }
+    };
+    modal("held files", &TWO, || held(false));
+    modal("held files to throw away", &TWO, || held(true));
+    for delete in [false, true] {
+        modal("uninstall", &TWO, || {
+            let mut dialog = asked(
+                "Uninstall GNU Image Manipulation Program?",
+                "GNU Image Manipulation Program will be removed from this computer",
+                ["Cancel", "Uninstall"],
+            );
+            dialog.buttons[1].1 = Cmd::Remove(removal::Answer::Uninstall);
+            Session {
+                dialog: Some(dialog),
+                delete_data: Some(delete),
+                ..session()
+            }
+        });
+    }
+}
+
+#[test]
+fn the_shells_questions_fit_with_large_text() {
+    modal("display change", &TWO, || Session {
+        dialog: Some(asked(
+            "Keep these display settings?",
+            "Settings changes will revert in 20 seconds",
+            ["Revert Settings", "Keep Changes"],
+        )),
+        ..session()
+    });
+    modal("permission", &TWO, || Session {
+        dialog: Some(asked(
+            "Allow Text Editor to see your clipboard?",
+            "It can read what you copy in any other app until you take this back in Settings",
+            ["Deny", "Allow"],
+        )),
+        ..session()
+    });
+    for on in [false, true] {
+        for aid in [KeyboardAid::StickyKeys, KeyboardAid::SlowKeys] {
+            grows("keyboard aid", &TWO, || {
+                let s = Session {
+                    aid: Some(keyboard_aids::dialog((aid, on))),
+                    ..session()
+                };
+                popped(keyboard_aids::view, false, s)
+            });
+        }
+    }
+}
+
+#[test]
+fn a_portals_question_fits_with_large_text() {
+    let choices = || {
+        let cameras = [("front", "Front camera"), ("back", "Rear camera")];
+        vec![
+            control(
+                "remember",
+                "Remember this decision for this app",
+                &[],
+                "true",
+            ),
+            control("camera", "Camera", &cameras, "front"),
+        ]
+    };
+    for labels in [["", ""], ["Don't Share Anything", "Share the Whole Screen"]] {
+        modal("portal question", &TWO, || {
+            let mut s = portal_question(labels, 300, choices());
+            let asker = s.asker.as_mut().expect("an asker");
+            asker.id = "org.example.averylongorganisation.ScreenRecorder.Development".into();
+            s
+        });
+    }
+}
+
+#[test]
+fn the_stuck_window_warning_fits_with_large_text() {
+    grows("stuck window", &TWO, || {
+        let dialog = asked(
+            "“GNU Image Manipulation Program” Is Not Responding",
+            "You may choose to wait a short while for it to continue or force the app to quit entirely",
+            ["Force Quit", "Wait"],
+        );
+        let s = Session {
+            stuck: vec![Stuck {
+                window: 1,
+                dialog,
+                at: [0.0, 0.0, SCREEN.0, SCREEN.1],
+                monitor: None,
+            }],
+            ..session()
+        };
+        let make = |session, cmds| Warning {
+            session,
+            cmds,
+            shown: true,
+            window: 1,
+        };
+        let warning = Surface::new(make, dialogs::stuck, SCREEN, on_screen(s));
+        warning.runtime.elements()
+    });
+}
+
+#[test]
+fn run_a_command_fits_with_large_text() {
+    for error in [
+        None,
+        Some("Failed to execute child process “gnome-terminal-with-a-long-name” (No such file)"),
+    ] {
+        grows("run a command", &["command"], || {
+            let s = Session {
+                run: Some(RunCommand {
+                    error: error.map(str::to_owned),
+                    history: Vec::new(),
+                    completion: None,
+                }),
+                ..session()
+            };
+            let make = |session, cmds| {
+                let mut run = Run::new(cmds);
+                run.set(session);
+                run.shown = true;
+                run
+            };
+            let run = Surface::new(make, dialogs::run, SCREEN, on_screen(s));
+            run.runtime.elements()
+        });
+    }
+}
+
+fn prompted(what: &str, answers: &[&str], prompt: impl Fn() -> Prompt) {
+    grows(what, answers, || {
+        let make = |session, cmds| {
+            let mut ui = PromptUi::new(cmds);
+            ui.set(session);
+            ui.shown = true;
+            ui
+        };
+        let s = on_screen(asks(prompt()));
+        Surface::new(make, prompt::view, SCREEN, s)
+            .runtime
+            .elements()
+    });
+}
+
+fn field(label: &str, needs: Needs) -> PromptField {
+    PromptField {
+        label: label.into(),
+        needs,
+        ..Default::default()
+    }
+}
+
+const OK: [&str; 2] = ["cancel", "ok"];
+
+#[test]
+fn password_dialogs_fit_with_large_text() {
+    prompted("polkit", &OK, || Prompt {
+        body: "Authentication is required to install software from a source that is not \
+               trusted on this computer"
+            .into(),
+        user: Some(("Grace Brewster Hopper".into(), true)),
+        error: Some("Sorry, that didn’t work. Please try again.".into()),
+        info: Some("Swipe your finger across the fingerprint reader".into()),
+        ..authentication(3)
+    });
+    prompted("keyring", &OK, || Prompt {
+        title: "Choose a password for the new keyring".into(),
+        body: "An application wants to create a new keyring called “Passwords and Keys”. \
+               Choose the password you want to use for it."
+            .into(),
+        user: None,
+        fields: vec![
+            field("Password", Needs::Nothing),
+            field("Confirm Password", Needs::Nothing),
+        ],
+        check: Some((
+            "Automatically unlock this keyring whenever I’m logged in".into(),
+            false,
+        )),
+        ok: "Continue".into(),
+        ..authentication(3)
+    });
+    prompted("Wi-Fi", &OK, || Prompt {
+        title: "Authentication Required".into(),
+        body: "Passwords or encryption keys are required to access the wireless network \
+               “The Neighbourhood Library Public Network”."
+            .into(),
+        user: None,
+        ok: "Connect".into(),
+        ..authentication(3)
+    });
+    prompted("mount password", &OK, || Prompt {
+        title: "Unlock Volume".into(),
+        body: "Enter a passphrase to unlock the volume “Holiday photographs backup” \
+               (500 GB encrypted)"
+            .into(),
+        user: None,
+        options: ["Hidden Volume", "Windows System Volume", "Uses Keyfiles"]
+            .map(str::to_owned)
+            .into(),
+        instead: Some(("Use Disks instead".into(), Some("Open Disks".into()))),
+        fields: vec![
+            field("PIM Number", Needs::Pim),
+            field("Password", Needs::Nothing),
+        ],
+        check: Some(("Remember the password until you log out".into(), false)),
+        ok: "Unlock".into(),
+        ..authentication(3)
+    });
+}
+
+#[test]
+fn the_busy_volume_question_fits_with_large_text() {
+    prompted("busy volume", &["choice-1", "choice-0"], || Prompt {
+        title: "Volume is busy".into(),
+        body: "One or more applications are keeping the volume busy.".into(),
+        user: None,
+        fields: vec![],
+        choosing: true,
+        choices: vec![(1, "Cancel".into()), (0, "Unmount Anyway".into())],
+        apps: vec![
+            ("org.example.Files".into(), "Files".into()),
+            (
+                "org.example.Gimp".into(),
+                "GNU Image Manipulation Program".into(),
+            ),
+        ],
+        ..authentication(3)
+    });
+}
+
+#[test]
+fn the_welcome_dialog_fits_with_large_text() {
+    grows("welcome", &["tour", "skip"], || {
+        let s = Session {
+            welcome: Some(Welcome {
+                id: 3,
+                title: "Welcome to Tuna OS Marlin".into(),
+                logo: None,
+                offers: vec![Offer::Tour],
+                modal: true,
+            }),
+            ..session()
+        };
+        popped(welcome::view, false, s)
+    });
+}

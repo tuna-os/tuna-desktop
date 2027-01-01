@@ -153,6 +153,16 @@ Exact implementation source `88aa154950603ca5d60efc0d678b5a349c557fcc` was compi
 
 The manifest records host GTK **4.14.5**, private display/session/accessibility bus identities and mode 0700 runtime. `owned-accessibility.json` confirms retained pidfds and verified exit for the private registry and bus daemon; the runtime directory was removed. The newer native GTK property branch is source-reviewed and compiled but was not exercised on this host (V-A11Y-FOCUS now covers it on the installed image). The remaining qualification scope above applies; this is a partial P-A11Y-05 receipt.
 
+## Runa's dialogs at large text (#351)
+
+`runa/src/tests/large_text.rs`, part of Runa's `cargo test`, draws Runa's dialogs on a 1920x1080 screen with long content at text scales 1 and 1.5, and sets the look back to the default after each. These are headless widget tests, not captures of a running session.
+
+Checked: end-session (busy applications, other users, updates and low battery, with and without the boot menu), held files, uninstall (with the choice about app data), display change, permission, keyboard aid, a portal's question (with choices, and with buttons side by side and stacked), the stuck-window warning, Run a Command (with and without an error), the polkit, keyring, Wi-Fi password, mount password and busy-volume prompts, and the welcome dialog.
+
+For each, the text grows, the card stays on the screen, and every label is inside the card and neither cut nor wider or higher than its box. Content of a scrolled list or scrolled middle may go on above and below; the answer buttons are outside it and in sight.
+
+Not checked: VPN prompts, the screen-sharing, audio device and Matrix setup dialogs, the layout tour's cards, the welcome window once set aside, the lock screen's question and end-session dialog, and scrollbars at large text. An app name or busy reason too long for its one-line list row is cut, at either text size.
+
 ## Focus indication and the accessibility menu in the running shell (#351)
 
 The GTK shell journey (`scripts/tuna-gtk-shell-proof`, or only these gates with `--a11y-focus-only`) checks both with real keys sent through the nested window (XTEST into the compositor's keyboard), not by setting widget state. `scripts/lib/tuna-focus-ring-timeline.py` presses the key, then reads the panel strip from the X server every 40 ms and records when each control's focus indication appears and clears. The before, half-second, first-lit and first-expired frames are kept as evidence.

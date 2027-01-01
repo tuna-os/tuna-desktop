@@ -431,6 +431,36 @@ topic reveals:
 Evidence: unit tests in `crates/extension/src/system_status.rs` and
 `crates/extension/src/broker/tests.rs`, and proof `G-SYSTEM-STATUS`.
 
+### Extensions in Settings and Setup
+
+Extension API v1 `extend-settings` and `extend-setup` let a manifest add to
+Tuna Settings and Tuna Setup, and change them. The risks are a page that
+passes for the system's, a setting that is hidden from the user, and code in
+a program that changes the system:
+
+- **Only data.** The apps read the manifest and draw it with their own
+  widgets. No code of the extension is loaded, and none of its text is read
+  as markup.
+- **Bounded.** Pages, groups, rows, choices and words have limits, text is
+  plain and of limited length, icons are themed names, and links are
+  `https:`, `http:`, `help:` or `appstream:`. Unknown keys make the manifest
+  invalid (`crates/extension/src/overlay.rs`).
+- **The system's own may change, others may only add.** Hiding, renaming and
+  everything in Setup need a manifest from a directory that root owns and
+  only root can write to. What the user's own adds says which extension
+  added it.
+- **The way back stays.** Settings' Apps and Extensions pages can't be
+  hidden, nor can the steps of Setup that make the account.
+- **`run` starts a program as the user**, when the user presses the row, with
+  fixed words and no shell. It gives an extension nothing that its own
+  program couldn't do, except for one in a `[sandbox]`: a user's own
+  sandboxed extension can't use it.
+- **A `key` row writes any GSettings key** the manifest names, when the user
+  changes the row. The row's title is the extension's word for what it does.
+- **Granted and revocable.** As for the other capabilities. The apps check
+  `enabled-extensions`, `disable-user-extensions` and `revoked-capabilities`
+  themselves, each time they draw.
+
 ### Extension search
 
 Extension API v1 `add-search-provider` lets an extension answer overview

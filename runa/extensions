@@ -326,6 +326,42 @@ check "one that is removed is forgotten" unknown Later
 check "and off the bar" hides "Peer Later"
 enable "[]"
 
+# A page in Settings, from a manifest with no program
+settings=$(realpath "$(dirname "$(realpath "$2")")/tuna-settings")
+cat >"$manifests/org.tuna.extensions.Page.toml" <<'EXT'
+id = "org.tuna.extensions.Page"
+name = "Page"
+api = 1
+capabilities = ["extend-settings"]
+[[settings-page]]
+id = "sample-page"
+title = "Sample Page"
+[[settings-page.group]]
+[[settings-page.group.row]]
+title = "Animations"
+schema = "org.gnome.desktop.interface"
+key = "enable-animations"
+[[settings-page.group.row]]
+title = "Not Installed"
+schema = "org.example.missing"
+key = "nothing"
+EXT
+page() { agent run env XDG_DATA_DIRS="$dir/tree/share:/usr/local/share:/usr/share" "$settings" --ids sample-page; }
+page_has() { local all; all=$(page) && [[ $all == *"$1"* ]]; }
+page_lacks() { local all; all=$(page) && [[ $all == *"(Sample Page)"* && $all != *"$1"* ]]; }
+check "an extension can be no more than a manifest" field org.tuna.extensions.Page state off
+check "off, it adds nothing to Settings" page_lacks "(Animations)"
+enable "['org.tuna.extensions.Page']"
+check "the shell has nothing to start for it" field org.tuna.extensions.Page state running
+check "on, its row is in Settings" page_has "(Animations)"
+check "without the one for a setting that isn't installed" page_lacks "(Not Installed)"
+revoke() { agent run gsettings set org.tuna.shell.extensions revoked-capabilities "$1" >/dev/null; }
+revoke "{'org.tuna.extensions.Page': ['extend-settings']}"
+check "the permission can be taken away" page_lacks "(Animations)"
+revoke "@a{sas} {}"
+check "and given back" page_has "(Animations)"
+enable "[]"
+
 # What an extension may not
 : >"$dir/peers"
 peer Good good '"add-indicator"'
@@ -401,5 +437,6 @@ problems=$(grep -v SIGKILL <<<"$problems" || true)
 echo "ok: nothing panicked"
 
 if [ $# = 4 ]; then
+    printf '%s\n' "G-EXTENSION-SETTINGS pass In a Runa session an extension that is only a manifest shows as running with nothing started for it, and its page in Tuna Settings has its row while it is on and holds its permission, and not the row for a setting that isn't installed" >>"$4"
     printf '%s\n' "G-RUNA-EXTENSION-SEARCH pass In Runa an extension is sent nothing for an overview search without its declared prefix and only the words after it otherwise, its row shows under its name, reports back when chosen and goes when it is switched off, and the Tailscale port finds a device only with its prefix and opens that device's address in the file manager" >>"$4"
 fi

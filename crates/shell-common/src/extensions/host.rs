@@ -1425,7 +1425,8 @@ impl Core {
                 let revoked = registry.revoked(&m.id);
                 let remote = self.remote_for(&m.id);
                 let running = remote.is_some() && e.state == State::Running;
-                let granted: Vec<&str> = if running {
+                let granted: Vec<&str> = if running || (!m.has_program() && e.state == State::Running)
+                {
                     let granted = m.capabilities.difference(&revoked);
                     granted.map(|c| c.as_str()).collect()
                 } else {

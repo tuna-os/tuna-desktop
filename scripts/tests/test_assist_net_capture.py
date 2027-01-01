@@ -260,6 +260,89 @@ class Probes(unittest.TestCase):
         self.assertEqual(violations, [])
 
 
+NAT_RELAY = ipaddress.IPv4Address("198.51.100.10")
+NAT_HOST = ipaddress.IPv4Address("198.51.100.2")
+NAT_HELPER = ipaddress.IPv4Address("198.51.100.3")
+NAT_GATEWAY = ipaddress.IPv4Address("198.51.100.1")
+PRIVATE = ipaddress.IPv4Address("192.168.20.2")
+RESOLVER = ipaddress.IPv4Address("9.9.9.9")
+HELLO = b"\x16\x03\x01\x00\x10hello"
+
+
+def tcp(source, target, ports, payload=b""):
+    header = struct.pack("!HHIIBBHHH", *ports, 1, 1, 5 << 4, 0x18, 1000, 0, 0)
+    return ipv4(source, target, 6, header + payload)
+
+
+def natted(direct):
+    packets = [(1.0, arp(NAT_HOST, NAT_RELAY))]
+    for port, nat in ((40000, NAT_HOST), (40001, NAT_HELPER)):
+        packets += [
+            (1.0, tcp(nat, NAT_RELAY, (port, 443))),
+            (1.0, tcp(nat, NAT_RELAY, (port, 443), HELLO)),
+            (1.0, tcp(NAT_RELAY, nat, (443, port), b"\x17\x03\x03 reply")),
+            (1.0, udp(nat, NAT_RELAY, (port, 7842), b"\xc0 initial")),
+        ]
+    # A probe of the address the peer named as its own.
+    packets.append((2.0, udp(NAT_HOST, PRIVATE, (40000, 40001), b"\x40 probe")))
+    if direct:
+        for _ in range(capture.DIRECT_DATAGRAMS):
+            packets.append((3.0, udp(NAT_HOST, NAT_HELPER, (40000, 40001), b"\x40 data")))
+            packets.append((3.0, udp(NAT_HELPER, NAT_HOST, (40001, 40000), b"\x40 data")))
+    return packets
+
+
+def nat_config(direct):
+    return capture.NatConfig(NAT_RELAY, 443, 7842, NAT_GATEWAY, (NAT_HOST, NAT_HELPER),
+                             (PRIVATE,), direct, b"tuna-session-alpn")
+
+
+class Nat(unittest.TestCase):
+    def refused(self, rule, *extra, direct=False, packets=None):
+        packets = natted(direct) if packets is None else packets
+        violations = capture.analyze_nat(packets + list(extra), nat_config(direct))
+        self.assertTrue(violations, "the capture passed")
+        self.assertEqual({v.split(":")[0] for v in violations}, {rule}, violations)
+
+    def test_both_cases_pass(self):
+        for direct in (False, True):
+            self.assertEqual(capture.analyze_nat(natted(direct), nat_config(direct)), [])
+
+    def test_no_other_server(self):
+        self.refused("other-server", (4.0, udp(NAT_HOST, RESOLVER, (40000, 443))))
+        self.refused("other-server", (4.0, tcp(NAT_HOST, RESOLVER, (40000, 443))))
+        self.refused("other-server", (4.0, udp(NAT_HOST, NAT_RELAY, (40000, 3478))))
+        self.refused("other-server", (4.0, arp(NAT_HOST, RESOLVER)))
+        self.refused("other-server", (4.0, udp(RESOLVER, NAT_HOST, (1, 2))))
+
+    def test_no_unicast_dns(self):
+        self.refused("dns", (4.0, udp(NAT_HOST, RESOLVER, (40000, 53))))
+        self.refused("dns", (4.0, udp(NAT_HELPER, NAT_GATEWAY, (40000, 53))))
+
+    def test_no_plain_http_to_the_relay(self):
+        self.refused("plain-http", (4.0, tcp(NAT_HOST, NAT_RELAY, (40002, 80))))
+        self.refused("plain-http", (4.0, tcp(NAT_HOST, NAT_RELAY, (40002, 443),
+                                             b"GET /generate_204 HTTP/1.1")))
+        # A flow that does not open with a TLS handshake.
+        self.refused("plain-http", (4.0, tcp(NAT_HOST, NAT_RELAY, (40002, 443), b"hello")))
+
+    def test_the_relay_case_has_nothing_between_the_nats(self):
+        self.refused("peer-udp", (4.0, udp(NAT_HOST, NAT_HELPER, (40000, 40001), b"\x40")))
+
+    def test_no_handshake_or_alpn_on_the_direct_path(self):
+        self.refused("handshake", (4.0, udp(NAT_HELPER, NAT_HOST, (40001, 40000), b"\xc0 x")),
+                     direct=True)
+        self.refused("alpn", (4.0, udp(NAT_HELPER, NAT_HOST, (40001, 40000),
+                                       b"\x40 tuna-session-alpn")), direct=True)
+
+    def test_what_a_negative_check_needs_must_have_been_seen(self):
+        for direct in (False, True):
+            packets = [p for p in natted(direct) if p[1][26:30] != NAT_HELPER.packed]
+            self.refused("missing-control", direct=direct, packets=packets)
+        # A direct case in which nothing went between the NATs.
+        self.refused("missing-control", direct=True, packets=natted(False))
+
+
 class Privileges(unittest.TestCase):
     # CapEff of root on a machine, and in a container with SYS_ADMIN added to
     # the default set, as on the tuna-ci runner pods: no NET_ADMIN.

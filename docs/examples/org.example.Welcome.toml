@@ -1,0 +1,94 @@
+# A page in Settings, a row on its Power page and a step in Initial Setup.
+# See docs/extensions.md, "Settings and Setup". To look at it:
+#   tuna-settings example-support --try docs/examples/org.example.Welcome.toml
+#   tuna-setup --existing-user --page example-looks --try docs/examples/org.example.Welcome.toml
+api = 1
+id = "org.example.Welcome"
+name = "Example Welcome"
+description = "Adds a page to Settings and a step to Initial Setup"
+capabilities = ["extend-settings", "extend-setup"]
+
+[[settings-page]]
+id = "example-support"
+title = "Help & Support"
+description = "From the people who made this system."
+icon = "help-browser-symbolic"
+after = "power"
+
+[[settings-page.group]]
+title = "Get Help"
+
+[[settings-page.group.row]]
+title = "Community Forum"
+subtitle = "Ask a question, or answer one"
+icon = "system-users-symbolic"
+uri = "https://example.org/forum"
+
+[[settings-page.group.row]]
+title = "Extensions"
+subtitle = "Turn this page off there"
+open = "extensions"
+
+[[settings-page.group]]
+title = "Reading"
+
+[[settings-page.group.row]]
+title = "Text Size"
+schema = "org.gnome.desktop.interface"
+key = "text-scaling-factor"
+widget = "slider"
+min = 0.75
+max = 2
+step = 0.25
+
+[[settings-page.group.row]]
+title = "Animations"
+schema = "org.gnome.desktop.interface"
+key = "enable-animations"
+
+[[settings-page.group.row]]
+title = "Style"
+schema = "org.gnome.desktop.interface"
+key = "color-scheme"
+choices = [
+  { value = "default", label = "Light" },
+  { value = "prefer-dark", label = "Dark" },
+]
+
+[[settings-change]]
+page = "power"
+title = "Power & Battery"
+
+[[settings-change.row]]
+title = "Show Battery Percentage"
+schema = "org.gnome.desktop.interface"
+key = "show-battery-percentage"
+after = "blank"
+
+[[setup-page]]
+id = "example-looks"
+title = "Make It Yours"
+description = "You can change these later in Settings."
+icon = "preferences-desktop-appearance-symbolic"
+after = "privacy"
+
+[[setup-page.group]]
+title = "Appearance"
+
+[[setup-page.group.row]]
+title = "Style"
+schema = "org.gnome.desktop.interface"
+key = "color-scheme"
+choices = [
+  { value = "default", label = "Light" },
+  { value = "prefer-dark", label = "Dark" },
+]
+
+[[setup-page.group.row]]
+title = "Animations"
+schema = "org.gnome.desktop.interface"
+key = "enable-animations"
+
+[[setup-change]]
+page = "privacy"
+description = "This system sends nothing unless you ask it to."
