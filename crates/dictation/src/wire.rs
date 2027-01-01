@@ -69,6 +69,7 @@ fn action(key: &str, label: &str, tooltip: &str, visible: bool) -> Property {
 pub fn mode_property(state: State) -> Property {
     let (label, symbol) = match state {
         State::Idle => ("Dictation: ready", "dic"),
+        State::Starting(_) => ("Dictation: starting", "…"),
         State::Recording(_) => ("Dictation: listening", "●"),
         State::Transcribing(_) => ("Dictation: transcribing", "…"),
     };
@@ -83,6 +84,7 @@ pub fn mode_property(state: State) -> Property {
 pub fn properties(state: State) -> Vec<Property> {
     let (toggle, sensitive) = match state {
         State::Idle => ("Start dictation (F9)", true),
+        State::Starting(_) => ("Cancel dictation (F9)", true),
         State::Recording(_) => ("Stop dictation (F9)", true),
         State::Transcribing(_) => ("Transcribing…", false),
     };

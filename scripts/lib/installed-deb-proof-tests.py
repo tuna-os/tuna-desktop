@@ -323,12 +323,6 @@ class PackagePolicy(unittest.TestCase):
         for name in ('dpdfnet2_48khz_hr.f32', 'dpdfnet2_48khz_hr.f32.LICENSE'):
             plugin.with_name(name).write_text(name)
             plugin.with_name(name).chmod(0o644)
-        # Dictation's speech model: stand-ins, the checker only asks that they ship.
-        models = self.stage / 'usr/share/tuna-dictation/models'
-        models.mkdir(parents=True)
-        for name in ('en-es-it-pt.tzf', 'silero_vad.onnx', 'NOTICE'):
-            (models / name).write_text(name)
-            (models / name).chmod(0o644)
         # Use the real shipped private theme and its integrity manifest rather
         # than bypassing asset admission in these controlled package fixtures.
         copy_shipped_icons(self.stage / 'usr/share/tuna-desktop/icons')
@@ -426,10 +420,7 @@ esac''')
     def test_missing_or_invalid_dictation_payload_rejected(self):
         # The package must carry everything the dictation input method needs.
         for shipped in ('usr/libexec/tuna-dictation-engine', 'usr/share/ibus/component/tuna-dictation.xml',
-                        'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml',
-                        'usr/share/tuna-dictation/models/en-es-it-pt.tzf',
-                        'usr/share/tuna-dictation/models/silero_vad.onnx',
-                        'usr/share/tuna-dictation/models/NOTICE'):
+                        'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'):
             with self.subTest(missing=shipped):
                 path = self.stage / shipped
                 original, mode = path.read_bytes(), path.stat().st_mode
@@ -788,8 +779,8 @@ printf '<policyconfig/>\\n' >"$data/org.tunaos.settings.disk.policy"
             checker = root / 'scripts/tuna-cursor-assets-check'
             checker.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / 'scripts/tuna-cursor-assets-check', checker)
-            # The models are downloaded by the real scripts; no network here.
-            for name in ('tuna-dictation-model', 'tuna-mic-model'):
+            # The model is downloaded by the real script; no network here.
+            for name in ('tuna-mic-model',):
                 stub = root / 'scripts' / name
                 stub.write_text('#!/bin/sh\ninstall -d -m0755 "$(dirname "$1")" "$1"\n')
                 stub.chmod(0o755)

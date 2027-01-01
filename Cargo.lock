@@ -7400,12 +7400,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tinyasr"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "535bb570b41437c9e33f180bcd2a36182c0c6a312b115cfb6cdaa7f48ab85a22"
-
-[[package]]
 name = "tinystr"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7876,14 +7870,8 @@ name = "tuna-dictation"
 version = "0.1.0"
 dependencies = [
  "gio",
- "rustix 1.1.7",
- "rustls",
  "serde_json",
- "tempfile",
- "tinyasr",
  "tuna-ibus",
- "ureq",
- "url",
 ]
 
 [[package]]

@@ -76,9 +76,6 @@ for path in \
     usr/libexec/tuna-audio/libtuna_mic_dsp.so \
     usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32 \
     usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32.LICENSE \
-    usr/share/tuna-dictation/models/en-es-it-pt.tzf \
-    usr/share/tuna-dictation/models/silero_vad.onnx \
-    usr/share/tuna-dictation/models/NOTICE \
     usr/libexec/tuna-geoclue-agent-policy \
     usr/share/nautilus-python/extensions/tuna-tailscale.py \
     usr/share/nautilus-python/extensions/tuna-clouddrive.py \

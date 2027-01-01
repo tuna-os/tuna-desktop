@@ -70,7 +70,7 @@ and plans under `.spektacular/` are historical records, not current state
 - [suspend-resume-hardware.md](suspend-resume-hardware.md) — the real-hardware
   suspend/resume and locked-on-resume check for the daily-driver beta.
 - [dictation.md](dictation.md) — the opt-in "Dictation (Tuna)" input
-  source: speech to text with the built-in recogniser or a local server.
+  source: speech to text with Hex.
 - [speaker-compression.md](speaker-compression.md) — louder built-in laptop
   speakers without clipping: which speakers, what it does, how it runs.
 - [keymap.md](keymap.md) — every keyboard chord in the session.

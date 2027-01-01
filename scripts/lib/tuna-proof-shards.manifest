@@ -572,14 +572,15 @@ gtk-shell	dialog-bounds/assertions.txt	DIALOG-BOUNDS
 gtk-shell	ibus-candidate-rows/assertions.txt	IBUS-CANDIDATE-ROWS
 gtk-shell	menu-bounds/assertions.txt	MENU-BOUNDS
 gtk-shell	greeter-bounds/assertions.txt	GREETER-BOUNDS
-gtk-shell	dictation/assertions.txt	G-DICTATION-BUILTIN
 gtk-shell	dictation/assertions.txt	G-DICTATION-CANCEL
 gtk-shell	dictation/assertions.txt	G-DICTATION-COMMIT
 gtk-shell	dictation/assertions.txt	G-DICTATION-GLOBAL
 gtk-shell	dictation/assertions.txt	G-DICTATION-KEYS
 gtk-shell	dictation/assertions.txt	G-DICTATION-LISTED
+gtk-shell	dictation/assertions.txt	G-DICTATION-PREPARE
 gtk-shell	dictation/assertions.txt	G-DICTATION-PROPERTIES
-gtk-shell	dictation/assertions.txt	G-DICTATION-REMOTE
+gtk-shell	dictation/assertions.txt	G-DICTATION-RETRY
+gtk-shell	dictation/assertions.txt	G-DICTATION-SETUP
 gtk-shell	dnd-overview/assertions.txt	G-DND-ACTIVITIES
 gtk-shell	dnd-overview/assertions.txt	G-DND-ACTIVITIES-CLOSE
 gtk-shell	dnd-overview/assertions.txt	G-DND-CANCEL-RETURNS

@@ -11,6 +11,8 @@
 pub enum State {
     #[default]
     Idle,
+    /// Hex is being asked to record.
+    Starting(u64),
     Recording(u64),
     Transcribing(u64),
 }
@@ -28,20 +30,22 @@ pub enum Event {
     Disable,
     /// The recording hit its length limit.
     Limit(u64),
-    /// The recorder could not start or failed.
+    /// Hex is recording.
+    Started(u64),
+    /// Hex could not record.
     RecorderFailed(u64, String),
-    /// The server's answer, or why there is none.
+    /// Hex's text, or why there is none.
     Transcribed(u64, Result<String, String>),
 }
 
 /// What the engine must do, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Check the endpoint and start recording session `n`.
+    /// Ask Hex to record session `n`.
     StartRecording(u64),
-    /// Stop the recorder and send what it captured.
+    /// Stop the recording and ask for its text.
     Transcribe(u64),
-    /// Stop the recorder and throw the audio away.
+    /// Stop the recording and throw the audio away.
     DiscardRecording(u64),
     Preedit(Preedit),
     HidePreedit,
@@ -54,6 +58,7 @@ pub enum Action {
 /// The preedit shown while dictation is busy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preedit {
+    Starting,
     Listening,
     Transcribing,
 }
@@ -61,6 +66,7 @@ pub enum Preedit {
 impl Preedit {
     pub fn text(self) -> &'static str {
         match self {
+            Preedit::Starting => "Starting…",
             Preedit::Listening => "Listening…",
             Preedit::Transcribing => "Transcribing…",
         }
@@ -83,6 +89,7 @@ impl Machine {
     pub fn preedit(&self) -> Option<Preedit> {
         match self.state {
             State::Idle => None,
+            State::Starting(_) => Some(Preedit::Starting),
             State::Recording(_) => Some(Preedit::Listening),
             State::Transcribing(_) => Some(Preedit::Transcribing),
         }
@@ -94,12 +101,28 @@ impl Machine {
             (State::Idle, Event::Toggle) => {
                 self.sessions += 1;
                 let session = self.sessions;
-                self.state = State::Recording(session);
+                self.state = State::Starting(session);
                 vec![
                     StartRecording(session),
-                    Preedit(self::Preedit::Listening),
+                    Preedit(self::Preedit::Starting),
                     Properties,
                 ]
+            }
+            (State::Starting(session), Event::Started(n)) if n == session => {
+                self.state = State::Recording(session);
+                vec![Preedit(self::Preedit::Listening), Properties]
+            }
+            // Pressed again before anything could be said.
+            (
+                State::Starting(session),
+                Event::Toggle | Event::Cancel | Event::FocusOut | Event::Disable,
+            ) => {
+                self.state = State::Idle;
+                vec![DiscardRecording(session), HidePreedit, Properties]
+            }
+            (State::Starting(session), Event::RecorderFailed(n, error)) if n == session => {
+                self.state = State::Idle;
+                vec![HidePreedit, Error(error), Properties]
             }
             (State::Recording(session), Event::Toggle) => self.stop(session),
             (State::Recording(session), Event::Limit(n)) if n == session => self.stop(session),
@@ -116,10 +139,10 @@ impl Machine {
                     Properties,
                 ]
             }
-            // The request runs to completion; its answer is dropped.
-            (State::Transcribing(_), Event::Cancel | Event::FocusOut | Event::Disable) => {
+            // Its answer is dropped, and the wait for it ends.
+            (State::Transcribing(session), Event::Cancel | Event::FocusOut | Event::Disable) => {
                 self.state = State::Idle;
-                vec![HidePreedit, Properties]
+                vec![DiscardRecording(session), HidePreedit, Properties]
             }
             (State::Transcribing(session), Event::Transcribed(n, result)) if n == session => {
                 self.state = State::Idle;
@@ -132,7 +155,7 @@ impl Machine {
                 actions.push(Properties);
                 actions
             }
-            // A second toggle while the server works is ignored; Escape
+            // A second toggle while Hex works is ignored; Escape
             // cancels. Stale session results and idle cancels do nothing.
             _ => vec![],
         }
@@ -153,6 +176,15 @@ mod tests {
     use super::Action::*;
     use super::*;
 
+    /// F9, and Hex saying it records.
+    fn record(m: &mut Machine) {
+        m.handle(Event::Toggle);
+        let State::Starting(session) = m.state() else {
+            panic!("{:?}", m.state());
+        };
+        m.handle(Event::Started(session));
+    }
+
     #[test]
     fn toggle_records_then_transcribes_then_commits() {
         let mut m = Machine::default();
@@ -160,11 +192,15 @@ mod tests {
             m.handle(Event::Toggle),
             [
                 StartRecording(1),
-                Preedit(super::Preedit::Listening),
+                Preedit(super::Preedit::Starting),
                 Properties
             ]
         );
-        assert_eq!(m.state(), State::Recording(1));
+        assert_eq!(m.state(), State::Starting(1));
+        assert_eq!(
+            m.handle(Event::Started(1)),
+            [Preedit(super::Preedit::Listening), Properties]
+        );
         assert_eq!(m.preedit().map(super::Preedit::text), Some("Listening…"));
         assert_eq!(
             m.handle(Event::Toggle),
@@ -187,7 +223,7 @@ mod tests {
     #[test]
     fn failures_end_in_idle_with_an_error_and_no_commit() {
         let mut m = Machine::default();
-        m.handle(Event::Toggle);
+        record(&mut m);
         m.handle(Event::Toggle);
         assert_eq!(
             m.handle(Event::Transcribed(1, Err("server down".into()))),
@@ -197,13 +233,8 @@ mod tests {
 
         m.handle(Event::Toggle);
         assert_eq!(
-            m.handle(Event::RecorderFailed(2, "no pw-record".into())),
-            [
-                DiscardRecording(2),
-                HidePreedit,
-                Error("no pw-record".into()),
-                Properties
-            ]
+            m.handle(Event::RecorderFailed(2, "no Hex".into())),
+            [HidePreedit, Error("no Hex".into()), Properties]
         );
         assert_eq!(m.state(), State::Idle);
     }
@@ -211,7 +242,7 @@ mod tests {
     #[test]
     fn silence_commits_nothing() {
         let mut m = Machine::default();
-        m.handle(Event::Toggle);
+        record(&mut m);
         m.handle(Event::Toggle);
         assert_eq!(
             m.handle(Event::Transcribed(1, Ok(String::new()))),
@@ -223,7 +254,7 @@ mod tests {
     fn focus_out_escape_and_disable_cancel_a_recording() {
         for cancel in [Event::Cancel, Event::FocusOut, Event::Disable] {
             let mut m = Machine::default();
-            m.handle(Event::Toggle);
+            record(&mut m);
             assert_eq!(
                 m.handle(cancel.clone()),
                 [DiscardRecording(1), HidePreedit, Properties],
@@ -237,9 +268,12 @@ mod tests {
     fn a_cancelled_transcription_never_commits() {
         for cancel in [Event::Cancel, Event::FocusOut, Event::Disable] {
             let mut m = Machine::default();
+            record(&mut m);
             m.handle(Event::Toggle);
-            m.handle(Event::Toggle);
-            assert_eq!(m.handle(cancel.clone()), [HidePreedit, Properties]);
+            assert_eq!(
+                m.handle(cancel.clone()),
+                [DiscardRecording(1), HidePreedit, Properties]
+            );
             // The answer arrives later, maybe while another field has focus.
             assert_eq!(m.handle(Event::Transcribed(1, Ok("late".into()))), []);
             assert_eq!(m.state(), State::Idle);
@@ -249,10 +283,10 @@ mod tests {
     #[test]
     fn a_stale_answer_does_not_end_a_newer_session() {
         let mut m = Machine::default();
-        m.handle(Event::Toggle);
+        record(&mut m);
         m.handle(Event::Toggle);
         m.handle(Event::Cancel);
-        m.handle(Event::Toggle);
+        record(&mut m);
         assert_eq!(m.state(), State::Recording(2));
         assert_eq!(m.handle(Event::Transcribed(1, Ok("old".into()))), []);
         assert_eq!(m.handle(Event::RecorderFailed(1, "old".into())), []);
@@ -269,7 +303,7 @@ mod tests {
     #[test]
     fn the_length_limit_stops_and_transcribes() {
         let mut m = Machine::default();
-        m.handle(Event::Toggle);
+        record(&mut m);
         assert_eq!(
             m.handle(Event::Limit(1)),
             [
@@ -292,9 +326,21 @@ mod tests {
         ] {
             assert_eq!(m.handle(event), []);
         }
-        m.handle(Event::Toggle);
+        record(&mut m);
         m.handle(Event::Toggle);
         assert_eq!(m.handle(Event::Toggle), []);
         assert_eq!(m.state(), State::Transcribing(1));
+    }
+
+    #[test]
+    fn pressing_again_before_hex_records_cancels() {
+        let mut m = Machine::default();
+        m.handle(Event::Toggle);
+        assert_eq!(
+            m.handle(Event::Toggle),
+            [DiscardRecording(1), HidePreedit, Properties]
+        );
+        assert_eq!(m.handle(Event::Started(1)), []);
+        assert_eq!(m.state(), State::Idle);
     }
 }

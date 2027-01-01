@@ -3908,10 +3908,11 @@ jobs:
       - run: scripts/tuna-ibus-owner-proof gtk-shell-artifacts/ibus-owner
         if: matrix.shard == 3
       # Dictation input method (#1915): the tuna-dictation IBus engine on a
-      # private ibus-daemon with a stub pw-record and a stub transcription
-      # server on 127.0.0.1; F9 records and commits the server's text,
-      # focus-out cancels, a non-loopback endpoint is refused before
-      # recording (G-DICTATION-*). Independent of the shell proofs.
+      # private ibus-daemon with a stand-in `hex`; F9 records and commits
+      # what it answers, focus-out cancels, a missing speech model is
+      # downloaded, also by `--prepare` and again after a failure, and the
+      # dictate key works from another input source (G-DICTATION-*).
+      # Independent of the shell proofs.
       - if: ${{ matrix.shard == 1 && !cancelled() }}
         run: scripts/tuna-dictation-proof gtk-shell-artifacts/dictation
       # Screen magnifier (#349): real GSettings writes, magnified pixels
