@@ -599,9 +599,26 @@ impl NativeReader for GioReader {
         }
     }
     fn write_output(&mut self, path: &str, output: &[String]) -> Result<(), ReadError> {
-        self.settings(Kind::Tablet, path)
-            .set_strv("output", output)
-            .map_err(|error| ReadError(error.to_string()))
+        fn set(settings: &gio::Settings, output: &[String]) -> Result<(), ReadError> {
+            settings
+                .set_strv("output", output)
+                .map_err(|error| ReadError(error.to_string()))
+        }
+        if self.backend.is_some() {
+            return set(&self.settings(Kind::Tablet, path), output);
+        }
+        // Between the default backend's reloads (#3337). A `Settings` stays
+        // on its thread: the write opens its own, and this one's watch
+        // hears of it as of any other change.
+        let (path, output) = (path.to_owned(), output.to_vec());
+        let (done, written) = std::sync::mpsc::channel();
+        crate::settings_backend::run(move || {
+            let settings = gio::Settings::with_path(TABLET_SCHEMA, &path);
+            let _ = done.send(set(&settings, &output));
+        });
+        written
+            .recv()
+            .unwrap_or_else(|_| Err(ReadError("the write panicked".into())))
     }
     fn read(&mut self, wanted: &BTreeSet<(Kind, String)>) -> Result<Snapshot, ReadError> {
         // Paths no longer wanted retire with their watches.
@@ -728,6 +745,7 @@ impl Drop for GioReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_backend::testing::{gsettings, in_keyfile_child, reload_mid_write};
 
     const HARNESS_LIMIT: Duration = Duration::from_secs(10);
     const TABLET_PATH: &str = "/org/gnome/desktop/peripherals/tablets/056a:0357/";
@@ -810,6 +828,44 @@ mod tests {
 
     fn wanted(paths: &[(Kind, &str)]) -> BTreeSet<(Kind, String)> {
         paths.iter().map(|(k, p)| (*k, (*p).to_owned())).collect()
+    }
+
+    /// The press of switch-monitor that a reload lost left the tablet on
+    /// the monitor before it (H-TABLET-CYCLE, run 53047209988).
+    #[test]
+    fn a_switch_monitor_write_survives_a_keyfile_reload_in_the_middle_of_it() {
+        let name = "tablet_settings::tests::\
+                    a_switch_monitor_write_survives_a_keyfile_reload_in_the_middle_of_it";
+        let gnome = SCHEMAS.replace("</schemalist>", "");
+        let touch = TOUCHSCREEN_SCHEMAS.split_once("<schemalist>").unwrap().1;
+        if !in_keyfile_child(name, &format!("{gnome}{touch}")) {
+            return;
+        }
+        crate::settings_backend::start();
+        let (wake, mut loop_) = wake_loop();
+        let reader = Reader::new(&wake);
+        reader.want(wanted(&[(Kind::Tablet, TABLET_PATH)]), Instant::now());
+        completed(&reader, &mut loop_, Instant::now());
+        reader.shared.context.invoke(|| {
+            reload_mid_write(
+                gio::Settings::with_path(TABLET_SCHEMA, TABLET_PATH),
+                "output",
+            );
+        });
+        let output = ["GSM", "LG ULTRAFINE", "DP-1"];
+        reader.set_output(TABLET_PATH.to_owned(), output.map(String::from));
+        let (done, written) = std::sync::mpsc::channel();
+        reader
+            .shared
+            .context
+            .invoke_with_priority(glib::Priority::LOW, move || {
+                let _ = done.send(());
+            });
+        written.recv_timeout(HARNESS_LIMIT).unwrap();
+        assert_eq!(
+            gsettings(&["get", &format!("{TABLET_SCHEMA}:{TABLET_PATH}"), "output"]),
+            "['GSM', 'LG ULTRAFINE', 'DP-1']"
+        );
     }
 
     #[test]

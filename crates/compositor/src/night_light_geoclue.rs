@@ -508,7 +508,7 @@ mod tests {
         let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
-                reload_mid_write(COLOR_SCHEMA, KEY_LAST_COORDINATES);
+                reload_mid_write(gio::Settings::new(COLOR_SCHEMA), KEY_LAST_COORDINATES);
                 save_fix((52.37, 4.89));
             })
             .unwrap();

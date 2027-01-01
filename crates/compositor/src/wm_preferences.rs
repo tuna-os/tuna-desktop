@@ -3277,7 +3277,7 @@ mod tests {
         completed(&reader, &mut loop_, Instant::now());
         let (ready, watching) = mpsc::channel();
         reader.write(move |_| {
-            reload_mid_write(LAYOUT_SCHEMA, KEY_LAYOUT_MODE);
+            reload_mid_write(gio::Settings::new(LAYOUT_SCHEMA), KEY_LAYOUT_MODE);
             let _ = ready.send(());
         });
         watching.recv_timeout(HARNESS_LIMIT).unwrap();
@@ -3311,7 +3311,7 @@ mod tests {
         let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
-                reload_mid_write(LAYOUT_SCHEMA, KEY_LAYOUT_MODE);
+                reload_mid_write(gio::Settings::new(LAYOUT_SCHEMA), KEY_LAYOUT_MODE);
                 // As the worker does at login, on this thread and context.
                 drop(GioReader::new(Weak::new()).unwrap());
             })
