@@ -346,8 +346,9 @@ title = "Not Installed"
 schema = "org.example.missing"
 key = "nothing"
 EXT
-page_has() { agent run env XDG_DATA_DIRS="$dir/tree/share:/usr/local/share:/usr/share" "$settings" --ids sample-page | grep -qF "$1"; }
-page_lacks() { page_has "(Sample Page)" && ! page_has "$1"; }
+page() { agent run env XDG_DATA_DIRS="$dir/tree/share:/usr/local/share:/usr/share" "$settings" --ids sample-page; }
+page_has() { local all; all=$(page) && [[ $all == *"$1"* ]]; }
+page_lacks() { local all; all=$(page) && [[ $all == *"(Sample Page)"* && $all != *"$1"* ]]; }
 check "an extension can be no more than a manifest" field org.tuna.extensions.Page state off
 check "off, it adds nothing to Settings" page_lacks "(Animations)"
 enable "['org.tuna.extensions.Page']"
