@@ -99,6 +99,12 @@ class Selection(unittest.TestCase):
         self.assertIn("fuzz", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select(["crates/ipp/src/lib.rs"]))
 
+    def test_the_dictation_stand_in_runs_runa(self):
+        # runa/dictation records and recognises with it (#4067).
+        stand_in = "scripts/lib/tuna-dictation-hex"
+        self.assertEqual(m.select([stand_in]), ["ratchet", "runa"])
+        self.assertIn(stand_in, triggers(load("runa-gpu.yml"))["push"]["paths"])
+
     def test_a_rust_release_runs_the_workflows_that_build_with_it(self):
         self.assertEqual(m.select(["rust-toolchain.toml"]), ["ratchet", "coverage", "visual-capture", "stress", "runa"])
 
