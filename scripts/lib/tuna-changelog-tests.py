@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -263,6 +264,32 @@ class Limitations(unittest.TestCase):
             self.limitations({"docs/parity-ledger.md": "# Parity ledger\n"})
 
 
+class MergedBack(unittest.TestCase):
+    def test_a_release_branch_merged_back_is_not_listed_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-C", tmp, *a],
+                                            check=True, capture_output=True, text=True)
+            commit = lambda text: git("commit", "-q", "--allow-empty", "-m", text)
+            git("init", "-q", "-b", "main")
+            commit("start")
+            git("switch", "-q", "-c", "release")
+            commit("fix: in the release (#1)")
+            git("tag", "v1")
+            git("switch", "-q", "main")
+            commit("feat: on main (#2)")
+            git("merge", "-q", "--no-ff", "-m", "Merge pull request #3 from o/release", "release")
+            git("switch", "-q", "-c", "topic")
+            commit("topic")
+            git("switch", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "Merge pull request #4 from o/topic", "topic")
+            here = os.getcwd()
+            try:
+                os.chdir(tmp)
+                self.assertEqual([u["number"] for u in changelog.merged("v1", "main")], [2, 4])
+            finally:
+                os.chdir(here)
+
+
 class Workflow(unittest.TestCase):
     """beta-release.yml publishes only with a page, and only what the page's job made."""
 
@@ -274,6 +301,11 @@ class Workflow(unittest.TestCase):
         self.assertIn("page", self.jobs["publish"]["needs"])
         self.assertIn("needs.page.result == 'success'", self.jobs["publish"]["if"])
         self.assertIn("needs.build.result == 'success'", self.jobs["publish"]["if"])
+
+    def test_the_tag_goes_on_the_branch_that_was_planned(self):
+        self.assertEqual(self.jobs["publish"]["env"]["BRANCH"], "${{ needs.plan.outputs.branch }}")
+        create = self.jobs["publish"]["steps"][-1]["run"]
+        self.assertLess(create.index("compare/$SHA...$BRANCH"), create.index("gh release create"))
 
     def test_the_job_that_reads_pull_requests_cannot_write(self):
         self.assertEqual(set(self.jobs["page"]["permissions"].values()), {"read"})

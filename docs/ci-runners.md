@@ -425,6 +425,24 @@ regression they catch shows on the pull request and on the push battery
 after the merge. To make them block merges again, require `proof-lanes` in
 the ruleset next to `ci-gate`.
 
+### Release branches
+
+The two rulesets above cover `main` only. Pull requests into `release/**`
+([docs/release.md](release.md#release-branches)) report the same `ci-gate` and
+`zizmor`, but nothing requires them until a repository ruleset does. It must
+target the branches `release/**` and have:
+
+- **Require a pull request before merging**, with no required approvals;
+- **Require status checks to pass**: `ci-gate` and `zizmor`, both from GitHub
+  Actions, with *Require branches to be up to date before merging* on (there is
+  no merge queue to test the merged result) and *Do not require status checks
+  on creation* on (or cutting a branch may be refused);
+- **Block force pushes**.
+
+No merge group runs for these branches, so a fix there skips `coverage` and
+`visual-capture` until it is merged back. Neither is required on `main` either.
+Runa's tests, which hold a merge group, run in the branch's full run instead.
+
 ## What a merge group runs
 
 The merge queue requires `ci-gate` on each merge group (ruleset 28229332).
