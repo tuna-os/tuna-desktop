@@ -118,8 +118,26 @@ fn the_app_grid_slides_as_in_the_gnome_51_capture() {
     }
 }
 
+/// The release in GNOME 51.2's `app-grid-swipe-return`, sampled by the capture from main after
+/// #4053 (run 53102721115, 1280x800, image
+/// 71201c39af68fb8658efe5d9ed0f2105fe280a529285ade7b156c49a06d1b546, artifact
+/// `gnome51-overview-transitions`, not committed): ms since the fingers let go, and the y of
+/// `app_display`. Its opacity is 255 at each, the entry is [455, 44, 370, 37] and the dash
+/// [0, 688, 1280, 112], both at 255.
+const RELEASED: [(u32, f64); 9] = [
+    (0, 572.8008),
+    (50, 647.793),
+    (100, 704.1484),
+    (150, 744.5312),
+    (200, 771.6016),
+    (250, 788.0195),
+    (300, 796.4492),
+    (350, 799.5547),
+    (400, 800.0),
+];
+
 /// GNOME 51.2's `app-grid-swipe-return` (run 52026252748, 1280x800): its `app_display` at the two
-/// holds, and back below the screen 400 ms after the fingers let go.
+/// holds, and at each sampled time of the release ([`RELEASED`]).
 #[test]
 fn a_held_app_grid_swipe_and_release_draw_as_in_the_gnome_51_capture() {
     let mut s = session();
@@ -157,15 +175,11 @@ fn a_held_app_grid_swipe_and_release_draw_as_in_the_gnome_51_capture() {
         tx.animated();
     });
     grid.runtime.frame(0.0);
-    // The capture sampled no frames of the release: the places on the way are not GNOME's frames
-    // but its ease-out-cubic over the 400 ms it took.
-    let held = 572.8008;
     let mut at = 0.0;
-    for t in [0.0, 0.1, 0.2, 0.3, 0.4] {
+    for (ms, theirs) in RELEASED {
+        let t = f64::from(ms) / 1000.0;
         go(&mut grid.runtime, at, t);
         at = t;
-        let left = (1.0_f64 - t / 0.4).powi(3);
-        let theirs = below - (below - held) * left;
         check(&grid.runtime, theirs, &format!("released, at {t} s"));
     }
 }
@@ -180,8 +194,7 @@ fn drawn<T>(runtime: &Runtime<T>) -> Vec<(Option<String>, [f32; 4], f32)> {
 /// `a_held_app_grid_swipe_and_release_draw_as_in_the_gnome_51_capture`, in the GNOME 51.2 capture
 /// of them (run 52968978065, 1280x800). At states 1.2 and 1.4 and once back at 1 GNOME's
 /// `search_entry` is [455, 44, 370, 37] and its `dash` [0, 688, 1280, 112], both at opacity 255:
-/// neither moves or fades. The capture sampled no frames of the release: on the way, both are held
-/// to staying put, as gnome-shell 51.0's `vfunc_allocate` places them in every state.
+/// neither moves or fades. The same holds at each sampled time of the release ([`RELEASED`]).
 ///
 /// GNOME's dash actor is as wide as the monitor and Runa's surface as wide as its items, so only
 /// its top is compared as it is, and the rest as no movement from the window picker.
@@ -211,7 +224,7 @@ fn the_entry_and_dash_stay_put_through_an_app_grid_swipe_as_in_the_gnome_51_capt
 
     // Held at 1.2 and 1.4, then let go back to the window picker over 400 ms.
     let held = [(1.2, None, 0.0), (1.4, None, 0.0)];
-    let released = [0.0, 0.1, 0.2, 0.3, 0.4].map(|t| (1.0, Some(0.4), t));
+    let released = RELEASED.map(|(ms, _)| (1.0, Some(0.4), f64::from(ms) / 1000.0));
     let mut at = 0.0;
     for (state, settle, t) in held.into_iter().chain(released) {
         // The release's first frame starts its clock; the others go on from it.
