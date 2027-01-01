@@ -108,7 +108,7 @@ impl Drop for Harness {
     }
 }
 
-const ALL: [Capability; 9] = Capability::ALL;
+const ALL: [Capability; 11] = Capability::ALL;
 
 #[test]
 fn sample_runs_reacts_and_exits_on_shutdown() {

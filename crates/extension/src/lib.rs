@@ -31,6 +31,7 @@ pub mod journal;
 pub mod limits;
 pub mod link;
 pub mod manifest;
+pub mod overlay;
 pub mod protocol;
 pub mod sandbox;
 pub mod scope;

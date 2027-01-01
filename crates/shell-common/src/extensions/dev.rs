@@ -152,6 +152,7 @@ fn installed(path: PathBuf) -> io::Result<Installed> {
             settings: None,
             sandbox: None,
             screenshots: Vec::new(),
+            overlay: Default::default(),
         }
     };
     Ok(Installed {

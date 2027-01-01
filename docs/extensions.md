@@ -58,7 +58,8 @@ process = "tailscale"
 
 Unknown keys and unknown capability names make the manifest invalid, so
 a typo can never silently grant something. A system manifest needs an
-absolute `exec`. A user manifest may name a binary relative to its own
+absolute `exec`. An extension whose only capabilities are `extend-settings`
+and `extend-setup` needs none: see [Settings and Setup](#settings-and-setup). A user manifest may name a binary relative to its own
 directory. `gnome-uuid` lists the GNOME Shell extensions this one
 replaces, for [settings migration](#settings-and-the-extensions-window).
 `icon` (optional) is the themed icon name shown beside the extension's
@@ -84,6 +85,8 @@ the Extensions window marks it and asks before turning the extension on.
 | `decorate-shell` | Add a tone and a badge to an allowlisted shell-owned control (see [Decorating shell controls](#decorating-shell-controls)) |
 | `read-system-status` | Subscribe to read-only facts about the system: a pending restart and the uptime (see [System status](#system-status)) |
 | `add-search-provider` | Sensitive. Answer overview searches that start with the manifest's `search-prefix`, and see what is typed after it (see [Answering searches](#answering-searches)) |
+| `extend-settings` | Add pages and options to Tuna Settings; for an extension of the system, also rename and hide (see [Settings and Setup](#settings-and-setup)) |
+| `extend-setup` | Add pages and options to Initial Setup and change its pages. Only for an extension of the system |
 
 A request for a capability the manifest never declared is a protocol
 violation and closes the connection. A request for a declared capability
@@ -604,6 +607,89 @@ ownership), `crates/extension/src/broker.rs` (validation),
 `crates/shell-gtk/src/extensions/mod.rs` and `runa/src/ext_view.rs`
 (rendering).
 
+### Settings and Setup
+
+An extension can add to Tuna Settings and Tuna Setup (Initial Setup) and
+change what they show. It says so in four tables of its manifest. The apps
+draw them with their own widgets, and no code of the extension runs there.
+An extension that does nothing else is one file, with no `exec`:
+
+```toml
+id = "org.example.Welcome"
+name = "Example Welcome"
+api = 1
+capabilities = ["extend-settings", "extend-setup"]
+
+[[settings-page]]
+id = "example-support"
+title = "Help & Support"
+icon = "help-browser-symbolic"
+after = "power"
+
+[[settings-page.group]]
+title = "Get Help"
+
+[[settings-page.group.row]]
+title = "Community Forum"
+uri = "https://example.org/forum"
+
+[[settings-change]]
+page = "power"
+
+[[settings-change.row]]
+title = "Show Battery Percentage"
+schema = "org.gnome.desktop.interface"
+key = "show-battery-percentage"
+after = "blank"
+```
+
+[`docs/examples/org.example.Welcome.toml`](examples/org.example.Welcome.toml)
+is a longer one.
+
+| Table | What it does | Keys |
+|---|---|---|
+| `[[settings-page]]` | A page Settings doesn't have | `id`, `title`, `description`, `icon`; `after`, the page of the sidebar it follows, or `parent`, the page it is inside; `group` |
+| `[[settings-change]]` | A change to a page Settings has | `page`; `title`, `icon`, `hide`, `hide-rows`; `group` and `row`, each with `before` or `after` a row. A group without a place goes to the end |
+| `[[setup-page]]` | A step Setup doesn't have | `id`, `title`, `description`, `icon`; `after`, the step it follows (the last before the end without it); `when`: `first-login` (the default), `new-computer` or `both`; `group` |
+| `[[setup-change]]` | A change to a step Setup has | `page`; `title`, `description`, `icon`, `hide`; `group`, added at the end |
+
+A `group` has a `title`, a `description` and rows. A `row` has a `title`, a
+`subtitle`, an `icon` and at most one of these:
+
+| Row key | What the row does |
+|---|---|
+| `key` | Shows and changes a GSettings key of `schema` (the `[settings]` schema without it) at `path`. The key's type picks the widget; `widget` (`switch`, `combo`, `spin`, `slider`, `entry`), `choices`, `min`, `max` and `step` narrow it, as in [settings pages](#settings-pages-in-the-manifest) |
+| `run` | Starts a program: a list of words, run as the user and without a shell |
+| `uri` | Opens an `https:`, `http:`, `help:` or `appstream:` link |
+| `open` | Opens a page of Settings. Not in Setup |
+
+A row for a key or a program that isn't installed is left out, so one
+manifest can serve several images.
+
+**To write one.** `tuna-settings --ids` lists the pages and
+`tuna-settings --ids PAGE` the rows of one, by the ids a manifest names.
+`tuna-settings PAGE --try FILE` and
+`tuna-setup --existing-user --page ID --try FILE` show a manifest before it is
+installed. An id that is gone in a later version is skipped: a row or group
+then goes to the end of the page. Setup's `intro`, `timezone` and `done` steps
+take no groups.
+
+**What may do what.** The extension has to be on, and the user can revoke
+either capability.
+
+| | Extension of the system | The user's own |
+|---|---|---|
+| Add pages, groups and rows to Settings | yes | yes, marked "Added by the extension …"; no `run` with a `[sandbox]` |
+| Rename or hide in Settings | yes, except that Apps and Extensions can't be hidden | no |
+| Add to or change Setup | yes, except that the account, password and last steps can't be hidden | no |
+
+Setup writes the settings of a page at Next. Those of a `new-computer` step
+are the setup session's own, not the new account's.
+
+A programless extension shows as Running while it is on. The shell starts
+nothing for it. To show what only a program knows, such as a live status,
+open the extension's own window with `run`.
+
 ### System status
 
 An extension that reacts to the system's state subscribes to a topic
@@ -913,6 +999,13 @@ Each page lists only keys the port reads.
   none under fixture roots), the broker tests (grant, unknown topic) and
   proof `G-SYSTEM-STATUS` (a fixture marker appears in a nested session and
   the sample extension receives `restart-pending` with `since`).
+- Settings and Setup: `crates/extension/src/overlay.rs` (every rule above),
+  the app tests in rune-adwaita (`apps/tuna-overlay`, and `overlays` in
+  `apps/tuna-settings` and `apps/tuna-setup`), and proof
+  `G-EXTENSION-SETTINGS` (`runa/extensions`): a manifest installed in a
+  session adds its row to Tuna Settings only while it is on and holds its
+  permission, and the shell starts nothing for it. `runa/overlay-in-step`
+  compares the two copies of `overlay.rs`.
 - Search: the broker tests (which text is sent, the grant, stale answers,
   bounds), the headless host test (rows drawn, chosen and removed, with
   and without the standalone broker) and proofs `G-EXTENSION-SEARCH` and

@@ -296,6 +296,11 @@ impl Registry {
         };
         self.next_generation += 1;
         e.generation = self.next_generation;
+        // Settings and Setup read the manifest: on is all it has to be.
+        if !e.installed.manifest.has_program() {
+            e.state = State::Running;
+            return Vec::new();
+        }
         e.state = State::Starting;
         vec![Action::Launch {
             id: id.to_owned(),
@@ -433,12 +438,15 @@ impl Registry {
     }
 
     /// The extensions the extension broker has: enabled, and not held back
-    /// after a shell crash. A failed one stays listed, because the broker
+    /// after a shell crash, with a program to run. A failed one stays listed, because the broker
     /// keeps it off and would start one that is added again. One under
     /// development is never the broker's: the shell runs it.
     pub fn brokered_entries(&self) -> impl Iterator<Item = (&String, &Entry)> {
         self.entries.iter().filter(|(_, e)| {
-            self.selected(e) && !e.developing && !matches!(e.state, State::Quarantined(_))
+            self.selected(e)
+                && !e.developing
+                && e.installed.manifest.has_program()
+                && !matches!(e.state, State::Quarantined(_))
         })
     }
 
@@ -658,6 +666,31 @@ mod tests {
             generation
         }));
         assert_eq!(r.entry("org.t.Tailscale").unwrap().state, State::Off);
+    }
+
+    #[test]
+    fn one_without_a_program_is_on_and_starts_nothing() {
+        let id = "org.t.Page";
+        let text = format!(
+            "id = \"{id}\"\nname = \"Page\"\napi = 1\ncapabilities = [\"extend-settings\"]\n\
+             [[settings-page]]\nid = \"page\"\ntitle = \"Page\"\n"
+        );
+        let path = PathBuf::from(format!("/x/{id}.toml"));
+        let page = || {
+            found(vec![Installed {
+                manifest: Manifest::parse(&text, &path, true).unwrap(),
+                path: path.clone(),
+                origin: Origin::System,
+            }])
+        };
+        let mut r = Registry::default();
+        r.reconcile(page(), Settings::default());
+        assert_eq!(r.entry(id).unwrap().state, State::Off);
+        assert_eq!(launched(&r.reconcile(page(), enabled(&[id]))), None);
+        assert_eq!(r.entry(id).unwrap().state, State::Running);
+        assert_eq!(r.brokered_entries().count(), 0);
+        r.reconcile(page(), Settings::default());
+        assert_eq!(r.entry(id).unwrap().state, State::Off);
     }
 
     /// The owner's requirement: the Tailscale extension hides the

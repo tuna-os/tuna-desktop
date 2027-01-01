@@ -63,6 +63,18 @@
 //! caption = "Tailscale in Quick Settings"
 //! ```
 //!
+//! What an extension adds to and changes in Tuna Settings and Tuna Setup
+//! is in tables of its own ([`crate::overlay`]). One that does nothing
+//! else has no `exec`:
+//!
+//! ```toml
+//! capabilities = ["extend-settings"]
+//!
+//! [[settings-page]]
+//! id = "look"
+//! title = "Look"
+//! ```
+//!
 //! The shell reads the manifest, never the binary, to decide what to
 //! launch and what to grant. Unknown keys are refused, so a typo in a
 //! capability or a key never silently grants or drops anything.
@@ -74,11 +86,12 @@ use serde::Deserialize;
 
 use crate::capability::Capability;
 use crate::limits::{valid_icon_name, valid_search_prefix, MAX_SEARCH_PREFIX};
+use crate::overlay::{Overlay, Rules, SettingsChange, SettingsPage, SetupChange, SetupPage};
 use crate::tray::SupersedeRule;
 use crate::API_VERSION;
 
 /// Largest manifest file read.
-pub const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
+pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// Most tray rules one manifest may carry.
 pub const MAX_TRAY_RULES: usize = 8;
 /// Most screenshots one manifest may carry.
@@ -93,7 +106,8 @@ struct Raw {
     name: String,
     #[serde(default)]
     description: String,
-    exec: String,
+    #[serde(default)]
+    exec: Option<String>,
     api: u32,
     #[serde(default)]
     capabilities: Vec<String>,
@@ -115,16 +129,25 @@ struct Raw {
     sandbox: Option<SandboxSpec>,
     #[serde(default)]
     screenshot: Vec<Screenshot>,
+    #[serde(default)]
+    settings_page: Vec<SettingsPage>,
+    #[serde(default)]
+    settings_change: Vec<SettingsChange>,
+    #[serde(default)]
+    setup_page: Vec<SetupPage>,
+    #[serde(default)]
+    setup_change: Vec<SetupChange>,
 }
 
 /// A validated manifest.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
     /// Reverse-DNS id; the file is `<id>.toml`.
     pub id: String,
     pub name: String,
     pub description: String,
-    /// Absolute path of the binary.
+    /// Absolute path of the binary. Empty when there is none
+    /// ([`Manifest::has_program`]).
     pub exec: PathBuf,
     pub api: u32,
     /// Declared capabilities: the most it can ever be granted.
@@ -148,7 +171,12 @@ pub struct Manifest {
     pub sandbox: Option<SandboxSpec>,
     /// Pictures for a listing, the primary one first; paths are resolved.
     pub screenshots: Vec<Screenshot>,
+    /// What it adds to and changes in Tuna Settings and Tuna Setup.
+    pub overlay: Overlay,
 }
+
+// A validated manifest's numbers are never NaN, so equality is total.
+impl Eq for Manifest {}
 
 /// Most entries one `[sandbox]` list may carry.
 pub const MAX_SANDBOX_ENTRIES: usize = 32;
@@ -473,11 +501,18 @@ impl Manifest {
         if raw.description.len() > 512 {
             return Err("description is longer than 512 bytes".into());
         }
-        let exec = resolve_exec(&raw.exec, path, system)?;
         let mut capabilities = BTreeSet::new();
         for name in &raw.capabilities {
             capabilities.insert(name.parse::<Capability>()?);
         }
+        let exec = match &raw.exec {
+            Some(exec) => resolve_exec(exec, path, system)?,
+            // Nothing to run: the manifest is the whole extension.
+            None if !capabilities.is_empty() && capabilities.iter().all(|c| c.declarative()) => {
+                PathBuf::new()
+            }
+            None => return Err("exec is missing".into()),
+        };
         if raw.supersedes_tray_item.len() > MAX_TRAY_RULES {
             return Err(format!(
                 "more than {MAX_TRAY_RULES} supersedes-tray-item rules"
@@ -514,6 +549,25 @@ impl Manifest {
         if let Some(sandbox) = &raw.sandbox {
             sandbox.validate()?;
         }
+        let overlay = Overlay {
+            settings_pages: raw.settings_page,
+            settings_changes: raw.settings_change,
+            setup_pages: raw.setup_page,
+            setup_changes: raw.setup_change,
+        };
+        for (capability, used) in [
+            (Capability::ExtendSettings, overlay.for_settings()),
+            (Capability::ExtendSetup, overlay.for_setup()),
+        ] {
+            if used && !capabilities.contains(&capability) {
+                return Err(format!("its pages and changes need `{capability}`"));
+            }
+        }
+        overlay.validate(Rules {
+            system,
+            sandboxed: raw.sandbox.is_some(),
+            schema: raw.settings.as_ref().map(|s| s.schema.as_str()),
+        })?;
         let screenshots = resolve_screenshots(raw.screenshot, path)?;
         Ok(Self {
             id: raw.id,
@@ -531,7 +585,14 @@ impl Manifest {
             settings: raw.settings,
             sandbox: raw.sandbox,
             screenshots,
+            overlay,
         })
+    }
+
+    /// Whether there is a program to run. One that only extends Settings
+    /// and Setup needs none.
+    pub fn has_program(&self) -> bool {
+        !self.exec.as_os_str().is_empty()
     }
 
     /// What granting `cap` allows this extension, for the permission list:
@@ -701,6 +762,44 @@ process = "tailscale"
             .contains("capture"));
         let bad = format!("{GOOD}\nsandbox = false\n");
         assert!(Manifest::parse(&bad, &path(), true).is_err());
+    }
+
+    #[test]
+    fn overlays_need_their_capability_and_no_program() {
+        let with = |caps: &str, rest: &str, system| {
+            let text =
+                format!("id = \"org.t.A\"\nname = \"A\"\napi = 1\ncapabilities = [{caps}]\n{rest}");
+            Manifest::parse(&text, Path::new("/t/org.t.A.toml"), system)
+        };
+        let page = "[[settings-page]]\nid = \"look\"\ntitle = \"Look\"\n";
+        let m = with("\"extend-settings\"", page, false).unwrap();
+        assert!(!m.has_program());
+        assert_eq!(m.overlay.settings_pages[0].id, "look");
+        assert!(with("", page, true).is_err());
+        assert!(with("\"extend-setup\"", page, true)
+            .unwrap_err()
+            .contains("extend-settings"));
+        // Anything drawn by the shell needs a program to send it.
+        assert!(with("\"extend-settings\", \"add-indicator\"", page, true)
+            .unwrap_err()
+            .contains("exec"));
+        let setup = "[[setup-page]]\nid = \"look\"\ntitle = \"Look\"\n";
+        assert!(with("\"extend-setup\"", setup, true).is_ok());
+        assert!(with("\"extend-setup\"", setup, false).is_err());
+        let exec = "exec = \"/bin/a\"\n";
+        assert!(with("\"extend-settings\"", &format!("{exec}{page}"), true)
+            .unwrap()
+            .has_program());
+    }
+
+    #[test]
+    fn the_example_for_settings_and_setup_is_valid() {
+        let text = include_str!("../../../docs/examples/org.example.Welcome.toml");
+        let path = Path::new("/t/org.example.Welcome.toml");
+        let m = Manifest::parse(text, path, true).unwrap();
+        assert!(m.overlay.for_settings() && m.overlay.for_setup() && !m.has_program());
+        // It renames a page and changes Setup, which a person's own may not.
+        assert!(Manifest::parse(text, path, false).is_err());
     }
 
     #[test]
