@@ -15,7 +15,7 @@
 #
 # Move the commit when Ohio's extensions gain something the proofs should see.
 set -euo pipefail
-commit=309429922afb3117b38f8a87b89d711af06ac218
+commit=045dd1e67e630b8c6e8d3ae60a2a36aadfad7c95
 root=$(cd "$(dirname "$0")/.." && pwd)
 source=$root/target/ohio-extensions
 
