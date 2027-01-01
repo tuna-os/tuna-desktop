@@ -559,6 +559,20 @@ there and a rebuild of each app. Drop the module when the app moves to a
 runtime with GTK 4.26. The module builds no introspection data, so an app in
 Python or JavaScript has to turn that on.
 
+Neither of them uses the module so far (#4016):
+
+- **Letters, Tables and Decks** bring their own documents back on the plain
+  GNOME runtime
+  ([gtk-office-suite#3607](https://github.com/tuna-os/gtk-office-suite/pull/3607)).
+  Each keeps a record of its open documents and the place in each.
+  `restore-windows` starts the app again, and the app reads the record.
+  Unsaved work comes back from the app's autosave copy, never over the file.
+  The app only learns of a logout through GTK's existing session inhibit
+  portal. Not proven on an installed Ohio yet.
+- **Compass** needs nothing. It is not a GTK app, it starts at login by
+  itself, its settings and history are in its database, and it holds no
+  unsaved documents.
+
 Look again if GTK 4.26 ships without the API.
 
 ### What GTK and apps get for free
