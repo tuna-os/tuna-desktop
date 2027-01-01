@@ -63,6 +63,8 @@
 - cargo:an_https_relay_is_taken_with_or_without_a_token
 - cargo:every_other_relay_url_is_refused
 - cargo:the_access_token_is_not_in_relay_debug_output_or_errors
+- cargo:reading_a_relay_setting_logs_no_secret
+- cargo:an_access_token_that_could_not_be_sent_is_refused
 - proof:G-ASSIST-INSTALL
 - proof:G-ASSIST-INSTALLED-SIGN
 - proof:G-IDENTITY-ASSIST-SIGN

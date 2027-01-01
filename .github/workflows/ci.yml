@@ -2368,10 +2368,12 @@ jobs:
             an_unset_relay_means_lan_only \
             an_https_relay_is_taken_with_or_without_a_token \
             every_other_relay_url_is_refused \
-            the_access_token_is_not_in_relay_debug_output_or_errors > "$RUNNER_TEMP/assist/internet.log" 2>&1 \
-            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/internet.log"; then
+            the_access_token_is_not_in_relay_debug_output_or_errors \
+            reading_a_relay_setting_logs_no_secret \
+            an_access_token_that_could_not_be_sent_is_refused > "$RUNNER_TEMP/assist/internet.log" 2>&1 \
+            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/assist/internet.log"; then
             cat "$RUNNER_TEMP/assist/internet.log"
-            printf '%s\n' 'G-ASSIST-INTERNET-TICKET pass The internet invitation text round-trips and every tried malformed text is refused; the relay setting is unset by default, which means LAN only, and takes only an https URL with a host and no credentials; neither the code nor the access token appears in debug output or errors. Nothing opens a connection: internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-INTERNET-TICKET pass The internet invitation text round-trips and every tried malformed text is refused; the relay setting is unset by default, which means LAN only, and takes only an https URL with a host and no credentials; neither the code nor the access token appears in debug output or errors; reading a relay URL logs no secret of it; a token that could not be sent in a header is refused. Nothing opens a connection: internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP/assist/internet.log"
             exit 1

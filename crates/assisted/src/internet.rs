@@ -10,6 +10,7 @@ use std::str::FromStr;
 
 use iroh::{EndpointId, RelayUrl};
 use tuna_assist::InvitationCode;
+use url::Url;
 use zeroize::Zeroizing;
 
 /// Crockford base32, as the code uses.
@@ -188,7 +189,8 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// The relay's URL.
+    /// The relay's URL. Its path or query may hold a secret: never log it,
+    /// and do not print it with `Debug` or `Display`.
     pub fn url(&self) -> &RelayUrl {
         &self.url
     }
@@ -211,9 +213,12 @@ impl fmt::Debug for Relay {
 
 impl RelaySetting {
     /// Reads the two settings as text. An empty one is unset, and surrounding
-    /// whitespace is dropped. Only `https` is taken, with no exception.
+    /// whitespace is dropped. Only `https` is taken, with no exception. The
+    /// token must be visible ASCII throughout.
     pub fn from_text(url: &str, token: &str) -> Result<Self, InvalidRelay> {
-        use InvalidRelay::{Credentials, Malformed, MissingHost, NotHttps, TokenWithoutRelay};
+        use InvalidRelay::{
+            Credentials, Malformed, MissingHost, NotHttps, Token, TokenWithoutRelay,
+        };
 
         let (url, token) = (url.trim(), token.trim());
         if url.is_empty() {
@@ -233,14 +238,30 @@ impl RelaySetting {
         }
         let authority = rest.strip_prefix("//").ok_or(MissingHost)?;
         let authority = authority.split(['/', '\\', '?', '#']).next().unwrap_or("");
-        // `:port` alone names no host; `:password@host` is credentials.
-        if authority.is_empty() || (authority.starts_with(':') && !authority.contains('@')) {
-            return Err(MissingHost);
-        }
-        let url: RelayUrl = url.parse().map_err(|_| Malformed)?;
-        if !url.username().is_empty() || url.password().is_some() {
+        // Any `@`, even with no name before it: the parser drops an empty one.
+        if authority.contains('@') {
             return Err(Credentials);
         }
+        // `:port` alone names no host.
+        if authority.is_empty() || authority.starts_with(':') {
+            return Err(MissingHost);
+        }
+        let mut url: Url = url.parse().map_err(|_| Malformed)?;
+        if url.port() == Some(0) {
+            return Err(Malformed);
+        }
+        // iroh adds a missing trailing slash itself, and logs the whole URL
+        // when it does, path and query included. Added here, it has nothing
+        // to log.
+        if !url.path().ends_with('/') {
+            let path = format!("{}/", url.path());
+            url.set_path(&path);
+        }
+        // It goes out in an HTTP header.
+        if !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(Token);
+        }
+        let url = RelayUrl::from(url);
         let token = (!token.is_empty()).then(|| Zeroizing::new(token.to_owned()));
         Ok(Self::Relay(Relay { url, token }))
     }
@@ -272,6 +293,8 @@ pub enum InvalidRelay {
     Credentials,
     /// A token and no relay URL.
     TokenWithoutRelay,
+    /// A token that cannot be sent: not visible ASCII throughout.
+    Token,
 }
 
 impl fmt::Display for InvalidRelay {
@@ -282,6 +305,7 @@ impl fmt::Display for InvalidRelay {
             Self::MissingHost => "the relay URL names no host",
             Self::Credentials => "the relay URL must not hold a user name or password",
             Self::TokenWithoutRelay => "there is an access token but no relay URL",
+            Self::Token => "the access token holds a space or a character it cannot have",
         })
     }
 }

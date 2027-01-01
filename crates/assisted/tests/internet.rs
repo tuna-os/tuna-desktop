@@ -1,7 +1,10 @@
 //! The internet invitation text and the relay setting (ADR 0037, delivery
 //! step 2). Library code: nothing here opens a connection.
 
-use iroh::{EndpointId, SecretKey};
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+use iroh::{EndpointId, RelayUrl, SecretKey};
 use tuna_assist::InvitationCode;
 use tuna_assisted::{
     InternetInvitation, InvalidInvitation, InvalidRelay, RelaySetting, INVITATION_TEXT_LEN,
@@ -168,6 +171,9 @@ fn every_other_relay_url_is_refused() {
         ("https://user@relay.example.com", Credentials),
         ("https://user:pass@relay.example.com", Credentials),
         ("https://:pass@relay.example.com", Credentials),
+        ("https://@relay.example.com", Credentials),
+        ("https://:@relay.example.com", Credentials),
+        ("https://relay.example.com:0", Malformed),
     ] {
         assert_eq!(RelaySetting::from_text(url, "").err(), Some(why), "{url}");
     }
@@ -194,4 +200,75 @@ fn the_access_token_is_not_in_relay_debug_output_or_errors() {
         let said = format!("{error} {error:?}");
         assert!(!said.contains("s3cret"), "{said}");
     }
+}
+
+/// What `tracing` is told, as text.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn reading_a_relay_setting_logs_no_secret() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        // No path ends in a slash: iroh logs such a URL whole when it adds one.
+        for url in [
+            "https://u:s3cret@relay.example.com/prefix",
+            "https://relay.example.com/prefix?token=s3cret",
+            "https://relay.example.com/s3cret",
+            "https://relay.example.com/prefix#s3cret",
+        ] {
+            let _ = RelaySetting::from_text(url, "s3cret");
+        }
+        // So that an empty log cannot pass: iroh's own parser is heard.
+        let _: RelayUrl = "https://control.example/heard".parse().unwrap();
+    });
+    let said = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(said.contains("control.example"), "nothing captured: {said}");
+    assert!(!said.contains("s3cret"), "{said}");
+
+    // The slash is still added, as iroh would.
+    let setting = RelaySetting::from_text("https://relay.example.com/prefix?a=b", "").unwrap();
+    assert_eq!(
+        setting.relay().unwrap().url().as_str(),
+        "https://relay.example.com/prefix/?a=b"
+    );
+}
+
+#[test]
+fn an_access_token_that_could_not_be_sent_is_refused() {
+    for token in [
+        "abc\ndef",
+        "abc\r\ndef",
+        "abc def",
+        "abc\tdef",
+        "abc\0def",
+        "abc\u{7f}def",
+        "abc\u{e9}def",
+        "abc\u{200b}def",
+    ] {
+        let error = RelaySetting::from_text("https://relay.example.com", token)
+            .expect_err(&token.escape_debug().to_string());
+        assert_eq!(error, InvalidRelay::Token, "{token:?}");
+        let said = format!("{error} {error:?}");
+        assert!(!said.contains("abc") && !said.contains("def"), "{said}");
+    }
+    let all: String = ('!'..='~').collect();
+    let setting = RelaySetting::from_text("https://relay.example.com", &all).unwrap();
+    assert_eq!(setting.relay().unwrap().token(), Some(all.as_str()));
 }

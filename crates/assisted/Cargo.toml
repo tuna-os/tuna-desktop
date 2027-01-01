@@ -32,6 +32,8 @@ tuna-assist = { path = "../assist" }
 # change the runtime of every crate in the workspace.
 zbus.workspace = true
 serde = "1"
+# A relay URL is parsed with it before iroh sees it, which logs some URLs.
+url = "2.5"
 # The interfaces to listen on. iroh already links it.
 netdev = "0.48"
 zeroize = "1"
@@ -40,3 +42,6 @@ zeroize = "1"
 # The stand-in EIS server of the control tests.
 calloop.workspace = true
 reis = { version = "=0.7.1", features = ["calloop"] }
+# To see what reading a relay setting logs.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
