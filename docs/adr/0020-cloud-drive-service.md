@@ -2559,9 +2559,9 @@ gate cited by [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
    token to the download address, hostile names, `429`, an expired token. A
    changed local file is kept in both cases of read-only above, and nothing is
    written to the server. No account uses it yet. **Done, against a mock only**
-   (`crates/clouddrive/src/onedrive.rs`, `tests/onedrive.rs`,
-   `tests/support/graph.rs`): it has not been tried against a real Microsoft
-   account, and OneDrive does not work for users. A `429` or `503` is
+   (`crates/clouddrive/src/onedrive.rs`, `crates/clouddrive/tests/onedrive.rs`,
+   `crates/clouddrive/tests/support/graph.rs`): it has not been tried against
+   a real Microsoft account, and OneDrive does not work for users. A `429` or `503` is
    `EngineError::Offline` and a `401` is an `Other` that says to sign in
    again, as the trait has no separate error for either.
 2. **OneDrive accounts** (`onedrive_account_follows_files_switch`,

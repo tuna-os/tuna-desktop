@@ -78,7 +78,7 @@ impl fmt::Debug for OneDrive {
 
 #[derive(Deserialize)]
 struct Page {
-    #[serde(default)]
+    /// Required: an answer without it is malformed, not an empty folder.
     value: Vec<Item>,
     #[serde(rename = "@odata.nextLink")]
     next: Option<String>,

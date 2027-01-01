@@ -124,6 +124,28 @@ fn onedrive_refuses_what_is_too_much_or_goes_elsewhere() {
     server.answer(move |_| Some(respond("200 OK", "", &huge)));
     assert!(matches!(engine.list(""), Err(EngineError::Other(_))));
 
+    // A collection without `value` is malformed, not an empty folder, also as
+    // a later page.
+    let next = format!("{}/me/drive/root/children?page=2", server.url());
+    for body in [
+        r#"{}"#.to_owned(),
+        r#"{"value":null}"#.to_owned(),
+        format!(r#"{{"@odata.nextLink":"{next}"}}"#),
+    ] {
+        server.answer(move |_| Some(respond("200 OK", "", &body)));
+        assert!(matches!(engine.list(""), Err(EngineError::Other(_))));
+    }
+    let second_page = format!(r#"{{"value":[],"@odata.nextLink":"{next}"}}"#);
+    server.answer(move |seen| {
+        let body = if seen.target.contains("page=2") {
+            r#"{"name":"not a collection"}"#
+        } else {
+            &second_page
+        };
+        Some(respond("200 OK", "", body))
+    });
+    assert!(matches!(engine.list(""), Err(EngineError::Other(_))));
+
     // A link to another server, which the token must not reach.
     let elsewhere =
         r#"{"value":[],"@odata.nextLink":"http://127.0.0.1:9/v1.0/me/drive/root/children"}"#;
