@@ -839,18 +839,20 @@ jobs:
       - run: /usr/bin/python3 scripts/tests/test_stock_slideshow_proof.py
       # The slowest suites, longest first, on all cores: one after another they
       # took 9 of this job's 13 min, and every merge waits for this job.
+      # The four slowest tests (the VM harness and media ones; one alone
+      # takes six minutes) are left out of a pull request into main and run
+      # in its merge group, where the required ci-gate waits for check-scripts.
       - name: Run the slow script tests side by side
+        env:
+          QUEUE_TESTS: ${{ github.event_name != 'pull_request' || github.base_ref != 'main' }}
         run: |
-          scripts/ci-side-by-side <<'TESTS'
-          python3 scripts/lib/vm-boot-tests.py
-          python3 scripts/lib/maintained-media-tests.py
-          python3 scripts/lib/menu-close-pixels-tests.py
+          {
+          cat <<'TESTS'
           python3 scripts/tests/test_sh_syntax.py
           python3 scripts/tests/test_proof_shard_helpers.py
           python3 scripts/tests/test_vm_native_await.py
           python3 scripts/tests/test_vm_lock_fprint.py
           python3 scripts/tests/test_vm_retention.py
-          python3 scripts/tests/test_vm_app_integration.py
           python3 scripts/tests/test_overview_recording.py
           python3 scripts/lib/tuna-walkthrough-freshness-tests.py
           python3 scripts/tests/test_reaper.py
@@ -866,6 +868,15 @@ jobs:
           python3 scripts/tests/test_wb_shell_contract.py
           python3 scripts/tests/test_state_snapshot.py
           TESTS
+          if [ "$QUEUE_TESTS" = true ]; then
+            cat <<'TESTS'
+          python3 scripts/lib/maintained-media-tests.py
+          python3 scripts/lib/menu-close-pixels-tests.py
+          python3 scripts/lib/vm-boot-tests.py
+          python3 scripts/tests/test_vm_app_integration.py
+          TESTS
+          fi
+          } | scripts/ci-side-by-side
       - name: Test polkit helper stub protocol
         run: python3 scripts/tests/test_tuna_polkit_helper_stub.py
 
@@ -4319,7 +4330,10 @@ jobs:
     # Beside check, like journey: it builds its own binaries from the
     # group's head and reads nothing check produces.
     needs: [select-lanes]
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell-smoke') }}
+    # Not on a pull request into main: its merge group runs this, and the
+    # required ci-gate waits for it there. Every other pull request keeps
+    # it, since release/** branches have no queue.
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && (github.event_name != 'pull_request' || github.base_ref != 'main') && contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell-smoke') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -6969,8 +6983,9 @@ jobs:
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
     # 28229332): the lane selection, check's three jobs, Ratchet (a pull
-    # request that does not select Ratchet skips it) and, in a merge group
-    # that touches what Runa is built from, runa-tests. Nothing else, so
+    # request that does not select Ratchet skips it) and, in a merge group,
+    # gtk-shell-smoke when selected and, if it touches what Runa is built
+    # from, runa-tests. Nothing else, so
     # a pull request merges as soon as they are green, without waiting on the proof
     # lanes in the hosted queue. The proof lanes
     # report through ci-gate's job above as "proof-lanes". Skipped, under
@@ -6979,11 +6994,11 @@ jobs:
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'ci-gate' || 'pr-gate' }}
     timeout-minutes: 5
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-    needs: [select-lanes, check, check-scripts, check-lint, ratchet, runa-tests]
+    needs: [select-lanes, check, check-scripts, check-lint, gtk-shell-smoke, ratchet, runa-tests]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and (.ratchet.result == "success" or (env.GITHUB_EVENT_NAME == "pull_request" and .ratchet.result == "skipped")) and (.["runa-tests"].result == "success" or (.["runa-tests"].result == "skipped" and (env.GITHUB_EVENT_NAME == "pull_request" or (.["select-lanes"].outputs.workflows // "[]" | fromjson | index("runa")) == null)))' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and (.ratchet.result == "success" or (env.GITHUB_EVENT_NAME == "pull_request" and .ratchet.result == "skipped")) and (.["runa-tests"].result == "success" or (.["runa-tests"].result == "skipped" and (env.GITHUB_EVENT_NAME == "pull_request" or (.["select-lanes"].outputs.workflows // "[]" | fromjson | index("runa")) == null))) and (env.GITHUB_EVENT_NAME == "pull_request" or .["gtk-shell-smoke"].result == "success" or (.["gtk-shell-smoke"].result == "skipped" and (.["select-lanes"].outputs.lanes // "[]" | fromjson | index("gtk-shell-smoke")) == null))' <<<"$RESULTS" >/dev/null

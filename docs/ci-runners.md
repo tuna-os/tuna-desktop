@@ -320,6 +320,14 @@ it can affect:
   `parity-ledger`), and any other code picks `gtk-shell` and
   `desktop-proofs` plus a rotating slice. Shared CI inputs still pick every
   lane, `gtk-shell-smoke` included.
+- A pull request into `main` leaves two things to its merge group:
+  `gtk-shell-smoke`, and the four slowest tests in `check-scripts`
+  (`maintained-media-tests`, `menu-close-pixels-tests`, `vm-boot-tests` and
+  `test_vm_app_integration`). The required `ci-gate` waits for both there, so
+  a failure removes the pull request from the queue instead of showing on it.
+  A pull request into any other branch runs both, because `release/**` has no
+  queue; so does push, schedule or dispatch for the script tests. In 60 pull
+  request runs on 31 Dec 2026 these were about 600 of 1,940 runner-minutes.
 - A newer push supersedes the older run (`concurrency` with
   `cancel-in-progress`, except for `main`). The superseded run queues no
   `ci-gate` ([below](#queue-supersession-and-closed-pull-requests)).
@@ -399,9 +407,10 @@ download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 
 Ruleset 28229332 requires `ci-gate`. On a pull request or merge group, the
 check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes`,
-`check`, `ratchet` and `runa-tests`, and all must succeed (a pull request that
-does not select Ratchet skips it, and `runa-tests` runs only in a merge group
-that touches Runa). It runs on `&runner-light`, and so does Ratchet.
+`check`'s three jobs, `gtk-shell-smoke`, `ratchet` and `runa-tests`, and all
+must succeed (a pull request that does not select Ratchet skips it,
+`gtk-shell-smoke` is required only in a merge group that selects it, and
+`runa-tests` runs only in a merge group that touches Runa). It runs on `&runner-light`, and so does Ratchet.
 The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
 those events. On push, schedule and dispatch it reports as `ci-gate`,
 where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
@@ -432,8 +441,7 @@ A group runs a fixed fast battery, not every lane: `select-lanes`,
 `gtk-shell-smoke`, and `check` (GitHub-hosted). The smoke
 runs on GitHub-hosted `ubuntu-24.04`, not the self-hosted pool: pull request
 runs kept every self-hosted slot busy, and a group's `check` waited over 40
-minutes for one (27 Nov 2026). It reports through `proof-lanes`, not the
-required `ci-gate`. The
+minutes for one (27 Nov 2026). The
 smoke is one nested GTK session, `scripts/tuna-gtk-shell-proof
 --smoke-only`: the session starts, the bar maps (`G-PANEL`, `A11Y-PANEL`),
 three app windows map (`G-WINDOWS`), the overview opens and picks one
@@ -441,6 +449,8 @@ three app windows map (`G-WINDOWS`), the overview opens and picks one
 and quick settings and unlocks through PAM (`G-LOCK-WITH-MENU-OPEN`),
 then `G-SHELL-STABLE`. It restores the `gtk-shell` job's cargo cache and
 uses its apt steps (YAML anchors), so it builds only the workspace crates.
+The required `ci-gate` waits for it: it takes about 5 minutes beside the
+14 of `check`, so it adds no time to a group.
 
 A group also calls `coverage`, `visual-capture` and `runa`, on GitHub-hosted
 runners, when its diff selects them
@@ -1651,8 +1661,8 @@ on every push. The repository variable `CI_PROOF_LANES_AT` moves them:
 | Value | Pull request (ready) | Merge group | Push to `main` |
 |---|---|---|---|
 | unset or `pull_request` | `check` + selected proof lanes | `check` + `gtk-shell-smoke` | every lane |
-| `merge_group` | `check` + `gtk-shell-smoke` | `check` + the lanes the group's diff against `main` selects | every lane |
-| `main` | `check` + `gtk-shell-smoke` | `check` + `gtk-shell-smoke` | every lane |
+| `merge_group` | `check` | `check` + the lanes the group's diff against `main` selects | every lane |
+| `main` | `check` | `check` + `gtk-shell-smoke` | every lane |
 
 A push to `main` runs every lane at most once in 3 hours; the nightly covers the
 rest. The repository variable `CI_PUSH_BATTERY_WINDOW_HOURS` changes that
@@ -1661,6 +1671,10 @@ push. Unset, or any other value, means 3. Delete the variable to return to the
 default; no workflow change is needed.
 
 Drafts and lower pull requests in a stack run `check` alone in both modes.
+
+The two pull request cells for `merge_group` and `main` are for pull requests
+into `main`. Into a branch with no merge queue (`release/**`) they also run
+`gtk-shell-smoke`.
 
 Why: in the week to 2026-12-09, 176 pull request branches started 708 `ci`
 runs (four per branch). A sample of 40 averaged 117 runner-minutes; half
