@@ -4,11 +4,16 @@
 use rune::{ElementInfo, Env, Runtime, TextStyle, col, text};
 
 use super::*;
+use crate::audio_selection_service::Device;
+use crate::device_dialog;
+use crate::layout_guide::{self, Card};
+use crate::layout_mode::Layout;
+use crate::matrix_setup::{self, Account, Screen};
 use crate::session::{Files, RunCommand};
 use crate::shared::welcome_offers::Offer;
 use crate::welcome::{self, Welcome};
 
-const SCREEN: (f32, f32) = (1920.0, 1080.0);
+pub(crate) const SCREEN: (f32, f32) = (1920.0, 1080.0);
 const LARGE: f32 = 1.5;
 /// Where two sizes or edges are the same.
 const HAIR: f32 = 0.5;
@@ -87,10 +92,29 @@ fn label_fits(what: &str, label: &str, all: &[ElementInfo], field: &ElementInfo)
 /// Checks one dialog as it is drawn, with the buttons that answer it.
 fn check(what: &str, all: &[ElementInfo], answers: &[&str]) {
     let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
-    let card = all.iter().find(|e| key_of(e) == Some("dialog"));
+    check_card(what, all, "dialog", screen, |_| true, answers);
+}
+
+/// Whether it is the element with this key, or in it.
+pub(crate) fn within(all: &[ElementInfo], e: &ElementInfo, key: &str) -> bool {
+    let up = |e: &&ElementInfo| e.parent.map(|at| &all[at]);
+    std::iter::successors(Some(e), up).any(|e| key_of(e) == Some(key))
+}
+
+/// [`check`], of a card with any key that has to stay in `bounds`, and of what `ours` says is its.
+pub(crate) fn check_card(
+    what: &str,
+    all: &[ElementInfo],
+    card: &str,
+    bounds: [f32; 4],
+    ours: impl Fn(&ElementInfo) -> bool,
+    answers: &[&str],
+) {
+    let card = all.iter().find(|e| key_of(e) == Some(card));
     let card = card.unwrap_or_else(|| panic!("{what}: no card")).rect;
-    assert!(inside(card, screen), "{what}: the card is {card:?}");
-    for e in all.iter().filter(|e| !e.exiting && e.text.is_some()) {
+    assert!(inside(card, bounds), "{what}: the card is {card:?}");
+    let ours = |e: &&ElementInfo| !e.exiting && ours(e);
+    for e in all.iter().filter(ours).filter(|e| e.text.is_some()) {
         assert!(!e.text_cut, "{what}: cut: {e:?}");
         let [x, y, w, h] = e.rect;
         if let Some([long, high]) = e.text_size {
@@ -113,15 +137,15 @@ fn check(what: &str, all: &[ElementInfo], answers: &[&str]) {
         }
     }
     // What is typed in a field is all in its entry.
-    let fields = |e: &&ElementInfo| !e.exiting && e.role == "textbox";
-    for e in all.iter().filter(fields) {
+    let fields = |e: &&ElementInfo| e.role == "textbox";
+    for e in all.iter().filter(ours).filter(fields) {
         assert!(
             inside(e.rect, room(all, e)),
             "{what}: cut by its entry: {e:?}"
         );
     }
     // Buttons, check boxes, options and fields. Those that don't scroll are all in sight.
-    for e in all.iter().filter(|e| !e.exiting && e.focusable) {
+    for e in all.iter().filter(ours).filter(|e| e.focusable) {
         if !scrolled(all, e) {
             assert!(
                 inside(e.rect, card),
@@ -141,14 +165,25 @@ fn check(what: &str, all: &[ElementInfo], answers: &[&str]) {
 
 /// [`check`]s what `draw` draws at both scales, and that all of its text grows.
 fn grows(what: &str, answers: &[&str], draw: impl Fn() -> Vec<ElementInfo>) {
+    let check = |what: &str, all: &[ElementInfo]| check(what, all, answers);
+    grows_checked(what, check, draw);
+}
+
+/// [`grows`], with another check.
+pub(crate) fn grows_checked(
+    what: &str,
+    check: impl Fn(&str, &[ElementInfo]),
+    draw: impl Fn() -> Vec<ElementInfo>,
+) {
     let [usual, large] = [1.0, LARGE].map(|text_scale| {
         shell::set_look(Look {
             text_scale,
             ..Look::default()
         });
         let all = draw();
+        // Under the same look, which the sizes of some surfaces follow.
+        check(&format!("{what} at {text_scale}"), &all);
         shell::set_look(Look::default());
-        check(&format!("{what} at {text_scale}"), &all, answers);
         words(&all)
     });
     assert!(!usual.is_empty(), "{what}: no words");
@@ -504,4 +539,193 @@ fn the_welcome_dialog_fits_with_large_text() {
         };
         popped(welcome::view, false, s)
     });
+}
+
+#[test]
+fn a_vpn_password_dialog_fits_with_large_text() {
+    prompted("VPN", &OK, || Prompt {
+        title: "Authentication Required".into(),
+        body: "Authentication is required to connect to “University of Southern California \
+               Research Network (Full Tunnel)”"
+            .into(),
+        user: None,
+        fields: vec![
+            field("Password", Needs::Something),
+            field("Group Password", Needs::Something),
+            field("Private Key Password", Needs::Something),
+        ],
+        ok: "Connect".into(),
+        ..authentication(3)
+    });
+}
+
+#[test]
+fn the_audio_device_dialog_fits_with_large_text() {
+    let all = [Device::Headphones, Device::Headset, Device::Microphone];
+    for devices in [&all[..], &all[..2]] {
+        grows("audio device", &["cancel", "settings"], || {
+            let s = Session {
+                devices: Some(devices.to_vec()),
+                ..session()
+            };
+            popped(device_dialog::view, false, s)
+        });
+    }
+}
+
+#[test]
+fn the_matrix_setup_prompts_fit_with_large_text() {
+    let account = || Account {
+        user_id: "@grace.brewster.hopper:matrix.averylongorganisation.example.org".into(),
+        set_up: false,
+        published: false,
+        has_key: true,
+    };
+    let asked = |screen: Screen| move || matrix_setup::prompt(&screen);
+    // An id, as the prompts' board gives one: the dialog takes no fields of the one it has.
+    let shown = |screen: Screen| {
+        let prompt = asked(screen);
+        move || Prompt { id: 3, ..prompt() }
+    };
+    let key = shown(Screen::Key(account()));
+    prompted("recovery key", &OK, &key);
+    prompted("wrong recovery key", &OK, || Prompt {
+        error: Some(matrix_setup::recovery_error("org.tunaos.Identity1.Error.Conflict").into()),
+        ..key()
+    });
+    for (what, screen) in [
+        ("publish", Screen::Publish(account())),
+        ("published", Screen::Published(account())),
+    ] {
+        prompted(what, &["choice-0", "choice-1"], shown(screen));
+    }
+    for (what, screen) in [
+        ("unavailable", Screen::Unavailable),
+        ("no account", Screen::NoAccount),
+    ] {
+        prompted(what, &["choice-0"], shown(screen));
+    }
+}
+
+#[test]
+fn the_layout_tours_cards_fit_with_large_text() {
+    let tour = |what: &str, answers: &[&str], card: Card| {
+        let check = |what: &str, all: &[ElementInfo]| {
+            let surface = layout_guide::size();
+            assert!(surface.0 <= SCREEN.0 && surface.1 <= SCREEN.1, "{what}");
+            let bounds = [0.0, 0.0, surface.0, surface.1];
+            check_card(what, all, "tour", bounds, |_| true, answers);
+        };
+        grows_checked(what, check, || {
+            let s = on_screen(Session {
+                layout_tour: Some(card.clone()),
+                ..session()
+            });
+            let make = |session, cmds| Popup {
+                session,
+                cmds,
+                shown: true,
+                alt: false,
+            };
+            let ui = Surface::new(make, layout_guide::view, layout_guide::size(), s);
+            ui.runtime.elements()
+        });
+    };
+    let offer = |part| Card::Offer {
+        layout: Layout::Scrolling,
+        part,
+        note: "These are practice windows. Yours stay where they are.",
+    };
+    tour("offer", &["skip", "take"], offer(None));
+    tour(
+        "a part's offer",
+        &["skip", "next", "take"],
+        offer(Some((2, 3))),
+    );
+    let step = Card::Step {
+        layout: Layout::Scrolling,
+        part: Some((2, 3)),
+        step: "Part 2 of 3: Scrolling, step 11 of 12".into(),
+        prompt: "Put two windows in one column: Super+I or Super+Shift+[; or drag one's title bar \
+                 to the other's top or bottom edge"
+            .into(),
+        note: "These are practice windows. Yours stay where they are.",
+    };
+    tour("step", &["skip", "next"], step);
+    let _guard = crate::test_dispatch_guard();
+    let (_, finished) = crate::layout_guide::tests::finished();
+    tour("done", &["done"], finished);
+}
+
+/// The lock screen with `view`, of which the card `card` and what is in it is checked.
+fn locked_grows(what: &str, card: &str, answers: &[&str], view: impl Fn() -> LockView) {
+    let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+    let check = |what: &str, all: &[ElementInfo]| {
+        check_card(what, all, card, screen, |e| within(all, e, card), answers);
+        // The question is in a scroller, which has nothing to scroll on this screen.
+        for e in all.iter().filter(|e| within(all, e, card)) {
+            if e.text.is_some() || e.focusable {
+                assert!(inside(e.rect, e.visible), "{what}: clipped: {e:?}");
+            }
+        }
+        if let Some(field) = all.iter().find(|e| key_of(e) == Some("answer")) {
+            label_fits(what, "Password", all, field);
+        }
+    };
+    grows_checked(what, check, || {
+        let make = |session, cmds| {
+            let mut screen = LockScreen::new(cmds);
+            screen.set(session);
+            screen
+        };
+        let s = on_screen(locked(view()));
+        Surface::new(make, lock::view, SCREEN, s).runtime.elements()
+    });
+}
+
+#[test]
+fn the_lock_screens_question_fits_with_large_text() {
+    let found = |all: &[ElementInfo]| all.iter().any(|e| key_of(e) == Some("submit"));
+    assert!(found(
+        &crate::tests::lock_screen(asked_question())
+            .runtime
+            .elements()
+    ));
+    locked_grows("lock question", "question", &[], asked_question);
+}
+
+fn asked_question() -> LockView {
+    LockView {
+        name: "Grace Brewster Murray Hopper".into(),
+        question: "Password".into(),
+        message: Some(("Sorry, that didn’t work. Please try again.".into(), true)),
+        open: true,
+        ..crate::tests::asked()
+    }
+}
+
+#[test]
+fn the_lock_screens_end_session_approval_fits_with_large_text() {
+    locked_grows("parent's approval", "dialog", &OK, || LockView {
+        limit: true,
+        approval: Some(Prompt {
+            body: "Authentication is required to change the screen time limits of another user"
+                .into(),
+            user: Some(("Grace Brewster Hopper".into(), true)),
+            ..authentication(3)
+        }),
+        ..crate::tests::asked()
+    });
+    locked_grows("end session over the lock", "dialog", &TWO, || LockView {
+        ending: Some(asked_to_end()),
+        ..crate::tests::asked()
+    });
+}
+
+fn asked_to_end() -> Dialog {
+    asked(
+        "Power Off",
+        "Other users are logged in. Powering off now may lose their unsaved work.",
+        ["Cancel", "Power Off"],
+    )
 }

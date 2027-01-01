@@ -148,7 +148,7 @@ pub fn recovery_error(name: &str) -> &'static str {
     }
 }
 
-fn prompt(screen: &Screen) -> Prompt {
+pub(crate) fn prompt(screen: &Screen) -> Prompt {
     // Only "Skip" and "Close" are GNOME's texts, and have its translations.
     let choices = |action: Option<&str>, leave: String| {
         let leave = (LEAVE, leave);

@@ -321,6 +321,17 @@ pub fn view(p: &PromptUi, cx: &mut Cx<PromptUi>) -> El {
 }
 
 /// The question over a surface of this size, above an on-screen keyboard this high.
+/// [`shell::modal_text`] across the card, which also breaks a word that is longer than a line: a
+/// Matrix ID or a network's name has no space to break at.
+fn body(content: &str) -> El {
+    let words = text(content.to_owned()).font(shell::body());
+    let words = words.color(shell::tint(1.0)).align(Align::Center);
+    col()
+        .w_full()
+        .mt(18.0)
+        .child(words.w_full().wrap_anywhere())
+}
+
 pub fn dialog<S: Asks>(p: &PromptUi, (w, h): (f32, f32), keys: f32) -> El {
     let q = &p.prompt;
     let wide = q.check.is_some() || !q.options.is_empty();
@@ -330,7 +341,7 @@ pub fn dialog<S: Asks>(p: &PromptUi, (w, h): (f32, f32), keys: f32) -> El {
         card = card.child(shell::modal_title(&q.title));
     }
     if !q.body.is_empty() {
-        card = card.child(shell::modal_text(&q.body, shell::body()).px(0.0));
+        card = card.child(body(&q.body));
     }
     if let Some((name, administrator)) = &q.user {
         card = card.child(match &q.picture {
