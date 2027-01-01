@@ -1,0 +1,12 @@
+[package]
+name = "tuna-restorable"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Saves and restores a Tuna app's state with GtkRestorable where the running GTK has it, and does nothing on stock GTK"
+
+[dependencies]
+glib.workspace = true
+gtk4.workspace = true
+# dlsym: gtk4-rs has no bindings for the patched GTK's symbols.
+libc = "0.2"

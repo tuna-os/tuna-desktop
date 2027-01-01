@@ -25,6 +25,7 @@ members = [
     "crates/dictation",
     "crates/osk",
     "crates/read-aloud",
+    "crates/restorable",
     "crates/output",
     "crates/portal-accounts",
     "crates/shell-agents",

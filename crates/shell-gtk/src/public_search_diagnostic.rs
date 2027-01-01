@@ -30,8 +30,8 @@ struct Principal {
 }
 fn principal() -> Option<Principal> {
     let pid = std::process::id();
-    // SAFETY: getuid/geteuid have no arguments or ownership side effects.
-    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+    let uid = rustix::process::getuid().as_raw();
+    let euid = rustix::process::geteuid().as_raw();
     if uid == 0 || uid != euid {
         return None;
     }
@@ -146,15 +146,8 @@ impl Capture {
             return;
         };
         self.sequence = sequence;
-        let mut clock = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: clock points to initialized writable timespec storage.
-        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) } != 0
-            || clock.tv_sec < 0
-            || !(0..1_000_000_000).contains(&clock.tv_nsec)
-        {
+        let clock = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        if clock.tv_sec < 0 || !(0..1_000_000_000).contains(&clock.tv_nsec) {
             return;
         }
         let Some(sampled_ns) = (clock.tv_sec as u64)

@@ -7826,6 +7826,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "tuna-extension",
+ "tuna-restorable",
 ]
 
 [[package]]
@@ -7961,6 +7962,15 @@ dependencies = [
  "rustix 1.1.7",
  "serde",
  "zbus",
+]
+
+[[package]]
+name = "tuna-restorable"
+version = "0.1.0"
+dependencies = [
+ "glib",
+ "gtk4",
+ "libc",
 ]
 
 [[package]]

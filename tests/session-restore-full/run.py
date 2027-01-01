@@ -2,7 +2,7 @@
 """Full session restore, inside the session-restore-full container.
 
 Usage: run.py --out DIR --compositor PATH --prefix PREFIX --share DIR --portals-conf FILE
-              [--flatpak [--flatpak-app DIR]]
+              (--extensions PATH | --flatpak [--flatpak-app DIR])
 
 Each login is a new private session bus and a new tuna-compositor, nested
 on Xvfb in the scrolling layout, on the same home: state survives only on
@@ -22,6 +22,12 @@ arranges its four windows.
                       its next launch recovers the windows and their text
   G-RESTORE-SLOW-SAVE an app too busy to save when the logout asks it to is
                       waited for, and what was typed last is kept
+  G-RESTORE-EXTENSIONS
+                      tuna-extensions, run on the patched GTK, is relaunched
+                      after logout and login at the same size on the same page;
+                      its search service is neither relaunched nor changes
+                      what was saved, and a window opened from a search after
+                      a crash recovers that page
 
 With --flatpak the app is a Flatpak that bundles the patched GTK, on a
 runtime with no patches, and the gates are G-RESTORE-FLATPAK-PORTAL,
@@ -51,10 +57,12 @@ from gi.repository import GLib
 WIDTH, HEIGHT = 1280, 800
 SOCKET = "tuna-restore-full"
 APP = "org.gtk.SessionRestoreExample"
+EXTENSIONS_APP = "org.tuna.Extensions"
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--compositor", type=Path, required=True)
+parser.add_argument("--extensions", type=Path)
 parser.add_argument("--prefix", type=Path, required=True)
 parser.add_argument("--share", type=Path, required=True)
 parser.add_argument("--portals-conf", type=Path, required=True)
@@ -62,12 +70,14 @@ parser.add_argument("--flatpak", action="store_true")
 parser.add_argument("--flatpak-app", type=Path)
 parser.add_argument("--home", type=Path, help="the user's home (default: in --out; in /home with --flatpak)")
 args = parser.parse_args()
+if not args.flatpak and not args.extensions:
+    parser.error("--extensions is required without --flatpak")
 out = args.out
 # A Flatpak's home holds its repository: kept out of the artifacts, and out
 # of /tmp and /var, which the sandbox replaces.
 home = args.home or (Path("/home/tuna-restore") if args.flatpak else out / "home")
 prefix_gates = "G-RESTORE-FLATPAK" if args.flatpak else "G-RESTORE"
-GATES = ["PORTAL", "LOGOUT", "CRASH", "SLOW-SAVE"] + (["ISOLATION"] if args.flatpak else [])
+GATES = ["PORTAL", "LOGOUT", "CRASH", "SLOW-SAVE", "ISOLATION" if args.flatpak else "EXTENSIONS"]
 INTRUDER = "org.tuna.SessionRestoreIntruder"
 RUNTIME = "org.tuna.SessionRestore.Platform"
 shutil.rmtree(home, ignore_errors=True)
@@ -125,6 +135,12 @@ else:
     desktop_file.write_text(
         f"[Desktop Entry]\nType=Application\nName=Session Restore Demo\nExec={demo}\nTerminal=false\n")
 
+# The same binary that runs on stock GTK, loading the patched one. Not part of
+# the Flatpak run.
+extensions = f"/usr/bin/env LD_LIBRARY_PATH={args.prefix}/lib64 {args.extensions}"
+if not args.flatpak:
+    (data / "applications" / f"{EXTENSIONS_APP}.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName=Extensions\nExec={extensions}\nTerminal=false\n")
 
 
 def flatpak_runtime(work, repo):
@@ -271,8 +287,47 @@ def log_of(name):
     return (out / f"{name}.log").read_text(errors="replace")
 
 
-def windows():
-    return [w for w in read(state)["windows"] if w.get("app_id") == APP]
+def windows(app=APP):
+    return [w for w in read(state)["windows"] if w.get("app_id") == app]
+
+
+def extensions_size():
+    """Width, height and workspace of the one Extensions window, once still."""
+    previous = []
+
+    def same():
+        time.sleep(0.8)
+        found = [[*w["rect"][2:], w.get("workspace")] for w in windows(EXTENSIONS_APP)]
+        previous.append(found)
+        return len(previous) > 1 and len(found) == 1 and previous[-2] == found and found[0]
+
+    return wait(same, "a settled Extensions window")
+
+
+def extensions_states():
+    return {f.name: f.read_bytes() for f in state_home.glob(f"{EXTENSIONS_APP}@*.state")}
+
+
+def saved_page():
+    files = list(state_home.glob(f"{EXTENSIONS_APP}@*.state"))
+    check(len(files) == 1, f"one Extensions state file: {files}")
+    raw = GLib.Bytes.new(files[0].read_bytes())
+    doc = GLib.Variant.new_from_bytes(GLib.VariantType("(a{sv}a{sv}a(a{sv}a{sv}))"), raw, False).unpack()
+    check(len(doc[2]) == 1, f"one saved Extensions window: {doc}")
+    return doc[2][0][1].get("page")
+
+
+def search_call(method, *values):
+    """A call to Extensions' search provider, once it serves it."""
+    wait(lambda: run(["gdbus", "call", "--session", "--dest", EXTENSIONS_APP, "--object-path",
+                      "/org/tuna/Extensions/SearchProvider", "--method",
+                      f"org.gnome.Shell.SearchProvider2.{method}", *values]), f"the search provider's {method}")
+
+
+def search_service(name):
+    """Extensions as D-Bus starts it for the overview's search."""
+    spawn([*extensions.split(), "--gapplication-service"], name, {"WAYLAND_DISPLAY": SOCKET})
+    search_call("GetInitialResultSet", "['dock']")
 
 
 def layout():
@@ -331,9 +386,22 @@ def login(number):
     return core, daemon
 
 
+def extensions_pids():
+    pids = []
+    for proc in Path("/proc").iterdir():
+        if proc.name.isdigit():
+            try:
+                cmdline = (proc / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if cmdline and cmdline[0] == str(args.extensions).encode():
+                pids.append(int(proc.name))
+    return pids
+
+
 def end_processes(daemon):
     """Logind ends what is left of a session: its bus and all on it."""
-    for pid in client_pids():
+    for pid in client_pids() + extensions_pids():
         os.kill(pid, signal.SIGKILL)
     daemon.terminate()
     daemon.wait(timeout=10)
@@ -534,6 +602,68 @@ try:
     check(before.get("echo", ("",))[0] != typed["echo"], "an autosave came first, so this shows nothing")
     check({k: v[0] for k, v in texts.items()} == typed, f"the slow save holds {texts}")
     results["SLOW-SAVE"] = "hung for 2.5 s as the logout asked it to save, it was waited for and lost nothing"
+
+    # --- Tuna's Extensions window: its size and open page.
+    if not args.flatpak:
+        core, daemon = login(6)
+        wait(lambda: len(windows()) == 5, "the demo is back before Extensions starts", 30)
+        time.sleep(2)
+        desktop = str(data / "applications" / f"{EXTENSIONS_APP}.desktop")
+        spawn(["gio", "launch", desktop], "extensions-1", {"WAYLAND_DISPLAY": SOCKET})
+        first = extensions_size()
+        # The new window has the focus: cycle its column to another width.
+        key("super+r")
+        sized = extensions_size()
+        check(sized != first, f"the Extensions window kept its size: {sized}")
+        # A second launch hands its page to the running window.
+        spawn([*extensions.split(), "--extension", "builtin:dock"], "extensions-2", {"WAYLAND_DISPLAY": SOCKET})
+        time.sleep(3)
+        logout(core, daemon)
+        check(saved_page() == "builtin:dock", f"the logout saved the page {saved_page()!r}")
+
+        core, daemon = login(7)
+        wait(lambda: f"relaunching {EXTENSIONS_APP}" in log_of("compositor-7"), "Extensions is relaunched", 15)
+        back = extensions_size()
+        receipt["steps"].append({"extensions": {"saved": sized, "restored": back}})
+        check(back == sized, f"Extensions came back as {back}, not {sized}")
+        time.sleep(2)
+        # Saving again writes the page now open.
+        logout(core, daemon)
+        check(saved_page() == "builtin:dock", f"the restored window is on {saved_page()!r}")
+
+        # Killed: its page waits for the next window.
+        core, daemon = login(8)
+        wait(lambda: f"relaunching {EXTENSIONS_APP}" in log_of("compositor-8"), "Extensions is relaunched", 15)
+        extensions_size()
+        time.sleep(2)
+        for pid in extensions_pids():
+            os.kill(pid, signal.SIGKILL)
+        wait(lambda: not windows(EXTENSIONS_APP), "Extensions is gone")
+        time.sleep(2)
+        logout(core, daemon)
+
+        # A search alone does not register for restore.
+        core, daemon = login(9)
+        time.sleep(5)
+        before = extensions_states()
+        search_service("extensions-search-9")
+        time.sleep(2)
+        logout(core, daemon)
+        check(extensions_states() == before, "a search changed the saved state")
+
+        core, daemon = login(10)
+        time.sleep(5)
+        check(not windows(EXTENSIONS_APP) and not extensions_pids(), "a search run was relaunched")
+        search_service("extensions-search-10")
+        search_call("LaunchSearch", "['dock']", "0")
+        recovered = extensions_size()
+        check(recovered == sized, f"Extensions was recovered as {recovered}, not {sized}")
+        time.sleep(2)
+        logout(core, daemon)
+        check(saved_page() == "builtin:dock", f"the recovered window is on {saved_page()!r}")
+        results["EXTENSIONS"] = ("relaunched at login with its window at the same size, on the Dock's page; "
+                                 "a search alone left that state as it was, and the window a search "
+                                 "opened after a crash recovered it")
     success = True
 except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
     receipt["failure"] = str(error)
@@ -545,7 +675,7 @@ except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired
     except (OSError, ValueError, KeyError):
         pass
 finally:
-    for pid in client_pids():
+    for pid in client_pids() + extensions_pids():
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
