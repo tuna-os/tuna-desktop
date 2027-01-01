@@ -1133,6 +1133,7 @@ mod tests {
 
     #[test]
     fn names_are_shown_in_full_or_nothing_is() {
+        // The notices start timers.
         let _one = crate::test_dispatch_guard();
         for scale in [1.0, 1.25, 2.0] {
             shell::set_look(shell::Look {

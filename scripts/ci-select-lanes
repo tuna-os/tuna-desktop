@@ -922,6 +922,12 @@ OWNED = [
     # The lock screen's PAM service is a dpkg conffile and an Arch backup
     # file: journey's Debian lifecycle prompts on any byte change (#899), the
     # images ship it, and the lock screen authenticates through it.
+    # Logging in with a security key (docs/login-passkeys.md): only marlin-vm's
+    # Runa leg has a real GDM, pam_u2f and polkit for it. The packages ship it.
+    ("share/pam.d/gdm-passkey", ["journey", "marlin-vm", *CORE, *PACKAGE_CONSUMERS]),
+    ("share/polkit-1/actions/org.tuna.LoginPasskeys.policy", ["journey", "marlin-vm", *PACKAGE_CONSUMERS]),
+    ("share/shadow-maint/*", ["journey", "marlin-vm", *PACKAGE_CONSUMERS]),
+    ("crates/login-passkeys/*", ["journey", "marlin-vm", *CORE, *PACKAGE_CONSUMERS]),
     ("share/pam.d/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     # The login screen's user unit and its inactive gnome-login drop-in ship
     # in both packages and the images; journey checks the installed layout.

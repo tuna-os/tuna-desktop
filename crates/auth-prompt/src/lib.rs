@@ -87,6 +87,9 @@ const PASSKEY_ATTEMPTS: &str =
 /// service is unavailable and the prompt goes back to the password.
 pub const SMARTCARD_FAILED: &str =
     "Sorry, smart card authentication didn’t work. Please try again.";
+/// Shown when the key of a passkey added on this computer is not there (or is
+/// not one that was added), and the prompt goes back to the password.
+pub const PASSKEY_MISSING: &str = "Insert the security key you added, then choose Passkey again.";
 /// GNOME's wrong-password message, shown by the single-password fallback.
 pub const LEGACY_FAILED: &str = "Sorry, that didn't work. Please try again.";
 /// userVerifier.js `_reportInitError`: a conversation that could not start.
@@ -190,6 +193,14 @@ pub trait Host {
     /// (`org.gnome.login-screen enable-smartcard-authentication`). The
     /// login screen chooses among GDM's services itself and leaves it off.
     fn smartcard_enabled(&self) -> bool {
+        false
+    }
+    /// Whether the session's user added a passkey on this computer, which
+    /// GDM's `gdm-passkey` checks. It is a mechanism of its own beside the
+    /// password, as the smart card is; SSSD's passkey, which
+    /// [`Self::web_login_enabled`] allows, has the same name and takes its
+    /// place while it is offered.
+    fn passkey_enabled(&self) -> bool {
         false
     }
     /// Whether web login, the passkey and SSSD's smart card may run beside the
@@ -396,14 +407,15 @@ pub struct AuthMachine {
     multiplier: f64,
     status: Status,
     /// The mechanism the entry answers (userVerifier.js
-    /// `selectedMechanism`): the password, or the smart card once chosen.
+    /// `selectedMechanism`): the password, or the smart card or the passkey
+    /// added on this computer once chosen. SSSD's passkey is in `beside`.
     selected: AuthService,
     /// The smart card's PIN is being checked (authServicesLegacy.js
     /// `_smartcardInProgress`).
     smartcard_in_progress: bool,
-    /// The smart-card service said Unavailable: its Denied goes back to
-    /// the password.
-    smartcard_unavailable: bool,
+    /// The chosen smart card or passkey said Unavailable: its Denied goes
+    /// back to the password.
+    selected_unavailable: bool,
     /// The current begin of the selected mechanism and of fingerprint, by
     /// request id.
     password: Option<u64>,
@@ -497,7 +509,7 @@ impl AuthMachine {
             status: Status::NotVerifying,
             selected: AuthService::Password,
             smartcard_in_progress: false,
-            smartcard_unavailable: false,
+            selected_unavailable: false,
             password: None,
             fingerprint: None,
             web: None,
@@ -828,9 +840,12 @@ impl AuthMachine {
         } else if !self.legacy && host.smartcard_enabled() {
             mechanisms.push(AuthService::Smartcard);
         }
-        // Only an offer makes these a choice: most users have none.
+        // Only an offer (or a passkey added here) makes these a choice: most
+        // users have none.
+        let added =
+            self.selected == AuthService::Passkey || (!self.legacy && host.passkey_enabled());
         for (service, offered) in [
-            (AuthService::Passkey, self.passkey_offer.is_some()),
+            (AuthService::Passkey, added || self.passkey_offer.is_some()),
             (AuthService::WebLogin, self.web_offer.is_some()),
         ] {
             if offered || self.beside == Some(service) {
@@ -860,10 +875,7 @@ impl AuthMachine {
             return false;
         }
         self.leave_beside(host);
-        let restart = if matches!(
-            service,
-            AuthService::WebLogin | AuthService::Passkey | AuthService::SssdSmartcard
-        ) {
+        let restart = if self.runs_beside(service) {
             self.show_beside(host, service)
         } else {
             let changed = service != self.selected;
@@ -881,6 +893,19 @@ impl AuthMachine {
         }
         self.flush(host);
         true
+    }
+
+    /// Whether choosing `service` shows what SSSD offers beside the selected
+    /// mechanism. A passkey is SSSD's while that is offered, unless the one
+    /// added on this computer is in use.
+    fn runs_beside(&self, service: AuthService) -> bool {
+        match service {
+            AuthService::WebLogin | AuthService::SssdSmartcard => true,
+            AuthService::Passkey => {
+                self.passkey_offer.is_some() && self.selected != AuthService::Passkey
+            }
+            AuthService::Password | AuthService::Smartcard | AuthService::Fingerprint => false,
+        }
     }
 
     /// Web login, the passkey or SSSD's smart card takes the prompt: nothing
@@ -1284,9 +1309,18 @@ impl AuthMachine {
         service: AuthService,
         event: &AuthEvent,
     ) {
+        // A passkey is either SSSD's, of web login's request, or the one added
+        // on this computer, of the selected mechanism's.
+        let beside = match service {
+            AuthService::WebLogin | AuthService::SssdSmartcard => true,
+            AuthService::Passkey => {
+                self.selected != AuthService::Passkey || self.password != Some(request)
+            }
+            _ => false,
+        };
         let current = match service {
             AuthService::Fingerprint => self.fingerprint,
-            AuthService::WebLogin | AuthService::Passkey | AuthService::SssdSmartcard => self.web,
+            _ if beside => self.web,
             _ if service == self.selected => self.password,
             _ => None,
         };
@@ -1294,14 +1328,18 @@ impl AuthMachine {
             return;
         }
         match (service, event) {
-            (AuthService::WebLogin | AuthService::Passkey | AuthService::SssdSmartcard, event) => {
-                self.web_login_event(host, event);
-            }
+            (_, event) if beside => self.web_login_event(host, event),
             // authServicesLegacy.js `_handleOnInfo` / `_handleOnProblem`.
-            (AuthService::Password | AuthService::Smartcard, AuthEvent::Info { text }) => {
+            (
+                AuthService::Password | AuthService::Smartcard | AuthService::Passkey,
+                AuthEvent::Info { text },
+            ) => {
                 self.queue_message(host, service, Some(text.clone()), MessageKind::Info, false);
             }
-            (AuthService::Password | AuthService::Smartcard, AuthEvent::Problem { text }) => {
+            (
+                AuthService::Password | AuthService::Smartcard | AuthService::Passkey,
+                AuthEvent::Problem { text },
+            ) => {
                 self.password_problem = true;
                 self.queue_priority_message(
                     host,
@@ -1312,7 +1350,7 @@ impl AuthMachine {
                 );
             }
             (
-                AuthService::Password | AuthService::Smartcard,
+                AuthService::Password | AuthService::Smartcard | AuthService::Passkey,
                 AuthEvent::Query {
                     sequence,
                     question,
@@ -1320,7 +1358,7 @@ impl AuthMachine {
                 },
             ) => self.ask_question(host, *sequence, question, *secret),
             (
-                AuthService::Password | AuthService::Smartcard,
+                AuthService::Password | AuthService::Smartcard | AuthService::Passkey,
                 AuthEvent::ChoiceQuery {
                     sequence,
                     prompt,
@@ -1342,7 +1380,9 @@ impl AuthMachine {
             (AuthService::Password, AuthEvent::Unavailable) => self.fall_back(host),
             // Its Denied, sent once the conversation retired, goes back to
             // the password.
-            (AuthService::Smartcard, AuthEvent::Unavailable) => self.smartcard_unavailable = true,
+            (AuthService::Smartcard | AuthService::Passkey, AuthEvent::Unavailable) => {
+                self.selected_unavailable = true
+            }
             (AuthService::Fingerprint, AuthEvent::Problem { text }) => {
                 self.fingerprint_problem = true;
                 self.queue_priority_message(
@@ -1600,17 +1640,25 @@ impl AuthMachine {
         };
         // Only on the card's own result: fingerprint may end between the
         // card's Unavailable and its Denied, while the card still retires.
-        if service == AuthService::Smartcard && std::mem::take(&mut self.smartcard_unavailable) {
-            // No card service here (sssd refused it, the setting went off):
+        if matches!(service, AuthService::Smartcard | AuthService::Passkey)
+            && std::mem::take(&mut self.selected_unavailable)
+        {
+            // No key for the passkey, or no card service here (sssd refused it, the setting went off):
             // GNOME leaves such a prompt dead until another mechanism is
             // chosen; take the password, which always works, and say so.
-            // The menu still offers the card.
+            // The menu still offers the card or the passkey.
             self.use_mechanism(AuthService::Password);
             self.soft_restart(host);
             self.queue_priority_message(
                 host,
                 service,
-                Some(SMARTCARD_FAILED.to_owned()),
+                Some(
+                    match service {
+                        AuthService::Passkey => PASSKEY_MISSING,
+                        _ => SMARTCARD_FAILED,
+                    }
+                    .to_owned(),
+                ),
                 MessageKind::Error,
                 false,
             );
@@ -1749,7 +1797,7 @@ impl AuthMachine {
         // Only the password takes input before its question (authServices.js
         // `RoleProperties` `preemptiveInput`): nothing typed early can
         // become a PIN.
-        if sensitive && self.selected == AuthService::Smartcard && self.query.is_none() {
+        if sensitive && self.selected != AuthService::Password && self.query.is_none() {
             return;
         }
         self.sensitive = sensitive;
@@ -1814,11 +1862,12 @@ impl AuthMachine {
 
     /// The entry's name while nothing is asked.
     fn idle_hint(&self) -> String {
-        if self.selected == AuthService::Smartcard {
-            SMARTCARD_NAME.to_owned()
-        } else {
-            DEFAULT_QUESTION.to_owned()
+        match self.selected {
+            AuthService::Smartcard => SMARTCARD_NAME,
+            AuthService::Passkey => PASSKEY_NAME,
+            _ => DEFAULT_QUESTION,
         }
+        .to_owned()
     }
 
     fn soft_restart(&mut self, host: &dyn Host) {
@@ -1849,7 +1898,7 @@ impl AuthMachine {
         self.web_waiting = false;
         self.fingerprint_ready_wait = None;
         self.smartcard_in_progress = false;
-        self.smartcard_unavailable = false;
+        self.selected_unavailable = false;
         self.begin_wanted = false;
     }
 
@@ -2367,6 +2416,7 @@ mod tests {
         next: Cell<u64>,
         fingerprint: Cell<bool>,
         smartcard: Cell<bool>,
+        passkey: Cell<bool>,
         web_login: Cell<bool>,
         sendable: Cell<bool>,
         retry: Cell<bool>,
@@ -2380,6 +2430,7 @@ mod tests {
                 next: Cell::new(100),
                 fingerprint: Cell::new(true),
                 smartcard: Cell::new(false),
+                passkey: Cell::new(false),
                 web_login: Cell::new(false),
                 sendable: Cell::new(true),
                 retry: Cell::new(true),
@@ -2434,6 +2485,9 @@ mod tests {
         }
         fn smartcard_enabled(&self) -> bool {
             self.smartcard.get()
+        }
+        fn passkey_enabled(&self) -> bool {
+            self.passkey.get()
         }
         fn web_login_enabled(&self) -> bool {
             self.web_login.get()
@@ -3405,6 +3459,131 @@ mod tests {
         }
         assert_eq!(host.begins()[0].0, SC, "the chosen mechanism is kept");
         assert_eq!(m.selected(), SC);
+    }
+
+    /// A passkey added on this computer, chosen and waiting for its PIN
+    /// question: its request.
+    fn started_added_passkey(m: &mut AuthMachine, host: &Fake) -> u64 {
+        host.passkey.set(true);
+        host.fingerprint.set(false);
+        m.show_prompt(host, false);
+        let pw = host.begins()[0].1;
+        m.event(host, pw, PW, &query(1, "Password:", true));
+        assert_eq!(m.mechanisms(host), [PW, KEY]);
+        m.text_changed(true);
+        assert!(m.select(host, KEY));
+        assert!(m.take_effects().contains(&Effect::ClearEntry));
+        m.result(host, pw, false);
+        if let Some((_, web)) = host.begins().into_iter().find(|b| b.0 == WEB) {
+            m.result(host, web, false);
+        }
+        let begun = host.begins().into_iter().rev().find(|b| b.0 == KEY);
+        let (_, key) = begun.expect("it is begun by itself");
+        assert_eq!((m.selected(), m.view().hint.as_str()), (KEY, "Passkey"));
+        assert!(!m.view().sensitive, "nothing is typed before its question");
+        host.take();
+        m.take_effects();
+        key
+    }
+
+    #[test]
+    fn an_added_passkey_is_listed_only_where_there_is_one() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        m.show_prompt(&host, false);
+        assert_eq!(m.mechanisms(&host), [PW]);
+        assert!(!m.select(&host, KEY));
+        host.passkey.set(true);
+        assert_eq!(m.mechanisms(&host), [PW, KEY]);
+        m.event(&host, host.begins()[0].1, PW, &AuthEvent::Unavailable);
+        assert_eq!(m.mechanisms(&host), [PW], "no conversation can run it");
+    }
+
+    #[test]
+    fn an_added_passkey_asks_its_pin_then_for_a_touch_and_unlocks() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let key = started_added_passkey(&mut m, &host);
+        m.event(&host, key, KEY, &query(1, "Please enter the PIN: ", true));
+        let view = m.view();
+        assert_eq!(view.hint, "Please enter the PIN");
+        assert!(view.secret && view.sensitive);
+        m.submit(&host, "4711".into());
+        assert_eq!(host.take(), [Call::Answer(1, "4711".into())]);
+        let touch = AuthEvent::Info {
+            text: "Touch your security key".into(),
+        };
+        m.event(&host, key, KEY, &touch);
+        assert_eq!(
+            m.view().message,
+            Some(("Touch your security key".to_owned(), MessageKind::Info))
+        );
+        assert!(!m.succeeded());
+        assert!(m.result(&host, key, true));
+        assert!(m.succeeded());
+    }
+
+    #[test]
+    fn a_wrong_passkey_pin_asks_again() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let key = started_added_passkey(&mut m, &host);
+        m.event(&host, key, KEY, &query(1, "PIN:", true));
+        m.submit(&host, "1".into());
+        m.event(&host, key, KEY, &problem("no"));
+        m.result(&host, key, false);
+        for effect in m.take_effects() {
+            if let Effect::Timer { token, .. } = effect {
+                m.timeout(&host, token);
+            }
+        }
+        assert_eq!(m.selected(), KEY);
+        assert_eq!(host.begins().last().unwrap().0, KEY);
+    }
+
+    #[test]
+    fn without_its_key_an_added_passkey_goes_back_to_the_password() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let key = started_added_passkey(&mut m, &host);
+        m.event(&host, key, KEY, &AuthEvent::Unavailable);
+        m.result(&host, key, false);
+        assert_eq!(m.selected(), PW);
+        assert_eq!(host.begins().len(), 1, "no loop");
+        assert_eq!(host.begins()[0].0, PW);
+        assert_eq!(
+            m.view().message,
+            Some((PASSKEY_MISSING.to_owned(), MessageKind::Error))
+        );
+        assert_eq!(m.mechanisms(&host), [PW, KEY], "it can be chosen again");
+    }
+
+    #[test]
+    fn a_passkey_is_listed_once_and_its_two_kinds_never_mix() {
+        // SSSD's takes the name while it is offered and nothing is begun.
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        host.passkey.set(true);
+        let (pw, _) = started_passkey(&mut m, &host, &passkey(3, true, 8));
+        assert_eq!(m.mechanisms(&host), [PW, KEY]);
+        assert!(m.select(&host, KEY));
+        assert!(host.take().is_empty(), "SSSD's runs beside the password");
+        m.submit(&host, "4711".into());
+        assert_eq!(host.take(), [Call::Answer(3, "4711".into())]);
+        assert_eq!(m.password, Some(pw));
+
+        // The added one in use keeps it, whatever SSSD offers meanwhile.
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        host.web_login.set(true);
+        let key = started_added_passkey(&mut m, &host);
+        let web = m.web.unwrap();
+        m.event(&host, web, KEY, &passkey(7, true, 8));
+        m.event(&host, key, KEY, &query(2, "PIN:", true));
+        assert_eq!(m.mechanisms(&host), [PW, KEY]);
+        assert_eq!((m.selected(), m.view().ask), (KEY, None));
+        m.submit(&host, "4711".into());
+        assert_eq!(host.take(), [Call::Answer(2, "4711".into())]);
     }
 
     #[test]

@@ -12,6 +12,7 @@
 - proof:G-GREETER-READY
 - proof:G-GREETER-USER-LIST
 - proof:G-GREETER-USER-SESSION
+- proof:V-RUNA-LOGIN-PASSKEY
 - cargo:a_first_connect_denied_by_gdm_gives_up_but_a_reconnect_retries
 - cargo:the_greeter_unit_runs_only_in_gdms_greeter_session
 - proof:G-GREETER-NO-SHELL
@@ -170,3 +171,4 @@ The panel registers that session and display with GDM, so GDM does not start a l
 Its only supervised client is `tuna-greeter` in initial-setup mode, which draws the panel of gnome-initial-setup 51.1's `data/initial-setup.json` (no Activities or clock; the accessibility indicator, the keyboard indicator and quick settings, over gnome-shell 51.1's `restrictive` mode): the login screen's ten accessibility toggles and their effects, Super+Alt+S (also at the login screen), and nothing that starts a program;
 GNOME Shell's session on-screen keyboard, which Screen Keyboard enables and which types into gnome-initial-setup's fields, password fields included, through the compositor (#1503) (G-INITIAL-SETUP, -LOGIN, -PANEL, -A11Y, -NO-LAUNCH, -OSK nested in gtk-shell; G-INITIAL-SETUP-ORCA on orca-speech's Orca 50).
 Not yet: real gnome-initial-setup under GDM.
+A passkey added on this computer logs in through the service `gdm-passkey`, which GNOME 51 does not have ([login-passkeys.md](../login-passkeys.md)); V-RUNA-LOGIN-PASSKEY tries it with the real GDM and pam_u2f and an emulated key.

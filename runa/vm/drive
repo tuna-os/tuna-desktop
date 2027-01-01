@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Uses Runa on an installed system: the desktop, and what runa/locks, runa/prompts and runa/parent
 check with stand-ins, here with the real services (#3197): GDM, PAM, logind, polkit,
-AccountsService, malcontent, Orca, Flatpak and GeoClue. Only the fingerprint reader and the lid are not real ones.
+AccountsService, malcontent, Orca, Flatpak and GeoClue. Only the fingerprint reader, the lid and the security key are not real ones.
 
 Usage: runa/vm/drive [--smartcard] DISK OUT
 
@@ -52,7 +52,7 @@ SMARTCARD = sys.argv[1] == "--smartcard"
 disk, out = sys.argv[1 + SMARTCARD:]
 disk, out = os.path.abspath(disk), pathlib.Path(out).resolve()
 out.mkdir(parents=True, exist_ok=True)
-right, wrong, parent = (secrets.token_hex(6) for _ in range(3))
+right, wrong, parent, pin = (secrets.token_hex(6) for _ in range(4))
 results = []
 
 
@@ -906,6 +906,175 @@ def attempt_step(does):
         return False
 
 
+@contextlib.contextmanager
+def security_key():
+    """A key in software, which every program sees as one on USB. It remembers its passkeys and PIN."""
+    guest.sh("modprobe uhid; rm -f /run/runa-vm-key.ready; systemd-run --quiet --collect --unit=runa-vm-key "
+             "/usr/bin/python3 /usr/libexec/runa-vm-key/tuna-security-key --store /run/runa-vm-key.store "
+             "--log /run/runa-vm-key.log --untouched-while /run/runa-vm-key.untouched --ready /run/runa-vm-key.ready")
+    try:
+        device = until("the security key is there",
+                       lambda: guest.sh("cat /run/runa-vm-key.ready 2>/dev/null; true").strip(), 20)
+        # As on a computer with a real one: udev gives it to the one who sits there.
+        until("the user may use it", lambda: attempt_step(lambda: guest.user(f"test -r {device} -a -w {device}")), 20)
+        yield device
+    finally:
+        guest.sh("systemctl stop runa-vm-key.service; rm -f /run/runa-vm-key.untouched")
+
+
+def add_passkey(device):
+    """What Tuna Settings does: the key's PIN, a passkey on it, and the public half to the list, by polkit."""
+    origin = "pam://tuna-desktop"
+    guest.user(f"setsid -w fido2-token -S {device}", typed=f"{wrong}\n{wrong}\n")
+    guest.user(f"setsid -w fido2-token -C {device}", typed=f"{wrong}\n{pin}\n{pin}\n")
+    made = guest.user(f"setsid -w pamu2fcfg -n -N -o {origin} -i {origin}", typed=f"{pin}\n")
+    (folder, result) = (f"/run/user/{guest.uid}", f"/run/user/{guest.uid}/passkey-added")
+    guest.user(f"cat >{folder}/passkey", typed=made)
+    guest.start("runa-vm-passkey", f"pkexec /usr/libexec/tuna-login-passkeys add \"Test key\" <{folder}/passkey "
+                f">{result}.part 2>&1; echo status $? >>{result}.part; mv {result}.part {result}")
+    until("Runa asks for the user's own password", lambda: guest.shows("password text", "passkeys you log in with"), 30)
+    time.sleep(1)
+    picture("passkey-polkit")
+    qmp.type_text(right)
+    qmp.keys("ret")
+    said = until("the passkey is added", lambda: guest.sh(f"cat {result} 2>/dev/null; true").strip(), 30)
+    if said != "status 0":
+        raise Failed(f"adding the passkey: {said}")
+    if "Test key" not in guest.user("/usr/libexec/tuna-login-passkeys list"):
+        raise Failed("the list doesn't have the passkey")
+
+
+def choose_passkey(press, shows):
+    press("Login Options")
+    press("Passkey")
+    until("the security key's PIN is asked", lambda: shows("PIN"), 20)
+    time.sleep(1)
+
+
+def passkey():
+    desktop()
+    lock()
+    question()
+    if guest.shows("Login Options"):
+        guest.press("Login Options")
+        time.sleep(1)
+        if guest.shows("Passkey"):
+            raise Failed("a passkey is offered to one who has none")
+        qmp.keys("esc")
+    unlock()
+    with security_key() as device:
+        add_passkey(device)
+        lock()
+        question()
+        if guest.shows("PIN"):
+            raise Failed("the PIN is asked before Passkey was chosen")
+        choose_passkey(guest.press, guest.shows)
+        picture("passkey-pin")
+        qmp.type_text(wrong)
+        qmp.keys("ret")
+        until("a wrong PIN is refused", lambda: guest.shows("didn"), 20)
+        holds("the session stays locked", guest.locked)
+        qmp.keys("esc")
+        time.sleep(1)
+        question()
+        choose_passkey(guest.press, guest.shows)
+        guest.sh("touch /run/runa-vm-key.untouched")
+        qmp.type_text(pin)
+        qmp.keys("ret")
+        until("it asks for a touch", lambda: guest.shows("Touch your security key"), 20)
+        holds("the PIN alone unlocks nothing", guest.locked, 4)
+        picture("passkey-touch")
+        guest.sh("rm /run/runa-vm-key.untouched")
+        until("the PIN and a touch unlock", lambda: not guest.locked(), 25)
+        # The password still works with the key in, and is no PIN.
+        lock()
+        unlock()
+    lock()
+    question()
+    guest.press("Login Options")
+    guest.press("Passkey")
+    until("it asks for the key that isn't there", lambda: guest.shows("Insert the security key"), 20)
+    holds("without the key the session stays locked", guest.locked)
+    qmp.keys("esc")
+    time.sleep(1)
+    unlock()
+    # The next one of that name must not get the passkey of one who is gone.
+    listed = "grep -c ^zz-key: /etc/security/tuna-passkeys; true"
+    guest.sh("useradd -m zz-key && PKEXEC_UID=$(id -u zz-key) /usr/libexec/tuna-login-passkeys add Gone "
+             f"</run/user/{guest.uid}/passkey")
+    before = guest.sh(listed).strip()
+    guest.sh("userdel -r zz-key 2>/dev/null; true")
+    if (before, guest.sh(listed).strip()) != ("1", "0"):
+        raise Failed("a deleted user's passkey stays")
+    return "a wrong PIN and an untouched key refused, PIN and touch taken by GDM and pam_u2f, the password works beside it"
+
+
+def passkey_login():
+    """From GDM's login screen with the key that passkey() added."""
+    def greeter(line, **more):
+        """Runs a line in the login screen's own session."""
+        name = guest.sh("for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do "
+                        "[ $(loginctl show-session $s -p Class --value) = greeter ] && "
+                        "loginctl show-session $s -p Name --value; done; true").split()
+        if not name:
+            return ""
+        return guest.sh(f"u=$(id -u {name[0]}); setpriv --reuid $u --regid $(id -g {name[0]}) --clear-groups env "
+                        f"HOME=/run/user/$u XDG_RUNTIME_DIR=/run/user/$u DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus {line}",
+                        **more)
+
+    def shows(text):
+        return text in greeter("/usr/libexec/runa-vm words", check=False)
+
+    def press(name):
+        until(f"the login screen has a control called {name}",
+              lambda: "pressed True" in greeter(f"/usr/libexec/runa-vm press '{name}'", check=False))
+    with security_key():
+        ask_to("Log Out…", "Log Out", "Log Out")
+        until("the session ends", lambda: "user" not in classes(), 60, 1)
+        until("GDM's login screen", lambda: "greeter" in classes(), 120, 1)
+        until("it is drawn", lambda: drawn(picture("greeter")), 90, 2)
+        time.sleep(5)
+        for keys in (["ret"], ["tab", "ret"]):
+            qmp.keys("esc")
+            time.sleep(2)
+            for key in keys:
+                qmp.keys(key)
+                time.sleep(1)
+            if attempt_step(lambda: until("it asks the user for a password", lambda: shows("Login Options"), 10, 1)):
+                break
+        choose_passkey(press, shows)
+        picture("passkey-login")
+        qmp.type_text(pin)
+        qmp.keys("ret")
+        until("GDM starts Runa", lambda: guest.sh("pgrep -x runa-tuna; true").strip(), 60, 1)
+        service = guest.sh(f"loginctl show-user {USER} -p Display --value | "
+                           "xargs loginctl show-session -p Service --value").strip()
+        if service != "gdm-passkey":
+            raise Failed(f"logged in by {service}")
+    until("programs tell a screen reader what they show", lambda: attempt_step(accessible), 30, 1)
+    until("Runa draws the desktop", lambda: guest.shows("Activities"), 90, 2)
+    # Without the key's owner at hand the account still has its password.
+    lock()
+    unlock()
+    # Settings resets a key whose PIN is forgotten or blocked as soon as it is plugged in again.
+    with security_key() as device:
+        guest.user(f"setsid -w fido2-token -R {device}")
+        if "noclientPin" not in guest.user(f"fido2-token -I {device}"):
+            raise Failed("the key still has its PIN after a reset")
+        guest.user(f"setsid -w fido2-token -S {device}", typed=f"{pin}\n{pin}\n")
+        lock()
+        question()
+        choose_passkey(guest.press, guest.shows)
+        qmp.type_text(pin)
+        qmp.keys("ret")
+        holds("a key that was erased unlocks nothing", guest.locked, 6)
+        qmp.keys("esc")
+        time.sleep(1)
+        unlock()
+    return ("PIN and touch log in at GDM's login screen, the password unlocks that session, "
+            "and a key that was reset no longer does")
+
+
 def switch_user():
     # The button is there with more than one account only.
     guest.sh("useradd -m zz-other && busctl call org.freedesktop.Accounts /org/freedesktop/Accounts "
@@ -1048,7 +1217,7 @@ def smartcard():
 def logs():
     guest.sh("journalctl -b --no-pager -o export >/run/runa-vm-journal; cat /proc/[0-9]*/cmdline >>/run/runa-vm-journal; true")
     found = guest.run("/bin/bash", "-c", "grep -acFf /dev/stdin /run/runa-vm-journal; true",
-                      typed="\n".join((right, wrong, parent)))
+                      typed="\n".join((right, wrong, parent, pin)))
     if found.strip() != "0":
         raise Failed(f"a password is in {found.strip()} lines of the journal")
     (out / "journal.txt").write_text(guest.sh("journalctl -b --no-pager | tail -c 3000000", timeout=120), encoding="utf-8")
@@ -1255,7 +1424,9 @@ STEPS = {
     crashed: "V-RUNA-LOCK-CRASH", menu_over_full_screen: "V-RUNA-PANEL-FULLSCREEN",
     suspend_by_menu: "V-RUNA-SUSPEND-MENU", suspend_by_lid: "V-RUNA-SUSPEND-LID",
     monitors: "V-RUNA-LOCK-MONITORS", orca: "V-RUNA-LOCK-ORCA", fingerprint: "V-RUNA-LOCK-FPRINT",
+    passkey: "V-RUNA-LOCK-PASSKEY",
     switch_user: "V-RUNA-LOCK-USER-SWITCH", flatpak: "V-RUNA-LOCATION", log_out: "V-RUNA-LOGOUT",
+    passkey_login: "V-RUNA-LOGIN-PASSKEY",
     reads_top_bar: "V-RUNA-ORCA-PANEL", reads_quick_settings: "V-RUNA-ORCA-QUICK-SETTINGS",
     reads_calendar: "V-RUNA-ORCA-CALENDAR", reads_search: "V-RUNA-ORCA-SEARCH",
     reads_switcher: "V-RUNA-ORCA-SWITCHER", reads_banner: "V-RUNA-ORCA-NOTIFY",

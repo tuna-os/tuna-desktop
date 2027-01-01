@@ -33,6 +33,7 @@ The process boundaries above are also crate boundaries. `scripts/tuna-crate-boun
 | Protocol state machine | `tuna-auth-prompt` | `tuna-shell-control`; GTK only through its `gtk` feature | Wayland, D-Bus, PipeWire, KMS, X11, other workspace crates |
 | Hardware reader | `tuna-backlight` | libc, `tuna-output` | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, X11, other workspace crates |
 | Service client | `tuna-gdm` | GIO's D-Bus | Wayland, GTK, GdkPixbuf/Pango/Cairo, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, workspace crates |
+| Login passkeys | `tuna-login-passkeys` ([login-passkeys.md](login-passkeys.md)) | std | everything else, workspace crates included: root runs it |
 | IBus wire | `tuna-ibus` | GIO's GVariant | Wayland, GTK, GdkPixbuf/Pango/Cairo, D-Bus (zbus), `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, workspace crates |
 | Print client | `tuna-ipp` | std, libc | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, workspace crates |
 | In-process decoder | `tuna-wallpaper` | pure-Rust image decoders, `tuna-background` | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, other workspace crates |

@@ -89,6 +89,14 @@ reason = """The Accounts portal answers Flatpak apps over D-Bus (#1548); consent
 permission store sit behind traits, so the core links no toolkit, compositor or wire protocol."""
 
 [[rule]]
+name = "login-passkeys"
+crates = ["tuna-login-passkeys"]
+forbid = ["*"]
+reason = """Its program runs as root to change who can log in with a security key
+(docs/login-passkeys.md): it is the standard library alone, and the greeter and the compositor only
+read the list."""
+
+[[rule]]
 name = "passkey-host"
 crates = ["tuna-passkeys"]
 forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]

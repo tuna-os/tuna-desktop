@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Tuna Desktop</vendor>
+  <vendor_url>https://github.com/tuna-os/tuna-desktop</vendor_url>
+  <!-- Only ever the caller's own account, so their own password is asked. It
+       is asked each time: a key that a program added would outlast it. -->
+  <action id="org.tuna.LoginPasskeys.change">
+    <description>Add or remove a passkey for logging in</description>
+    <message>Enter your password to change the passkeys you log in with</message>
+    <icon_name>dialog-password</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/tuna-login-passkeys</annotate>
+  </action>
+</policyconfig>

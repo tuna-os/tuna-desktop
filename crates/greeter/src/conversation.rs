@@ -52,6 +52,8 @@ pub use crate::gdm::sssd::{Role, SERVICE as SWITCHABLE_SERVICE};
 /// authServicesLegacy.js's services.
 pub const PASSWORD_SERVICE: &str = "gdm-password";
 pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
+/// Ours: a passkey added on this computer (docs/login-passkeys.md).
+pub use tuna_login_passkeys::SERVICE as PASSKEY_SERVICE;
 
 /// SSSD reports an expired password only as PAM text.
 const PASSWORD_EXPIRED: &str = "Password expired. Change your password now";
@@ -198,6 +200,10 @@ struct State {
     switch_failures: u32,
     legacy_selected: Option<Role>,
     smartcard_in_progress: bool,
+    /// The user added a passkey on this computer.
+    passkey: bool,
+    /// The running passkey conversation asked for its PIN: the key is there.
+    passkey_asked: bool,
     found: MechanismsStatus,
     switchables: Vec<Switchable>,
     priority: Vec<String>,
@@ -231,6 +237,8 @@ impl Conversations {
                 switch_failures: 0,
                 legacy_selected: None,
                 smartcard_in_progress: false,
+                passkey: false,
+                passkey_asked: false,
                 found: if policy.switchable {
                     MechanismsStatus::Waiting
                 } else {
@@ -248,6 +256,16 @@ impl Conversations {
         }
     }
 
+    /// Whether the user of [`Self::set_user`] added a passkey on this
+    /// computer: it is then a mechanism beside the password.
+    pub fn set_passkey(&self, added: bool) {
+        let mut state = self.state.borrow_mut();
+        state.passkey = added;
+        if !added && state.legacy_selected == Some(Role::Passkey) {
+            state.legacy_selected = None;
+        }
+    }
+
     /// The authentication keys changed (`_onSettingsChanged`).
     pub fn set_policy(&self, policy: AuthPolicy) {
         let mut state = self.state.borrow_mut();
@@ -259,9 +277,10 @@ impl Conversations {
             };
         }
         state.policy = policy;
+        let passkey = state.passkey;
         if state
             .legacy_selected
-            .is_some_and(|role| !Self::legacy_allows(&policy, role))
+            .is_some_and(|role| !Self::legacy_allows(&policy, passkey, role))
         {
             state.legacy_selected = None;
         }
@@ -276,6 +295,8 @@ impl Conversations {
         if state.user != user {
             state.legacy_failures = 0;
             state.switch_failures = 0;
+            // The one who is chosen next may have none.
+            state.passkey = false;
         }
         state.user = user;
     }
@@ -285,7 +306,7 @@ impl Conversations {
     pub fn needs_username(&self) -> bool {
         let state = self.state.borrow();
         state.policy.switchable
-            || Self::legacy_mechanisms(&state.policy)
+            || Self::legacy_mechanisms(&state)
                 .iter()
                 .map(|m| m.role)
                 .ne([Role::Smartcard])
@@ -364,7 +385,7 @@ impl Conversations {
             return true;
         }
         if state.legacy_selected == Some(mechanism.role)
-            || !Self::legacy_mechanisms(&state.policy).contains(mechanism)
+            || !Self::legacy_mechanisms(&state).contains(mechanism)
         {
             return false;
         }
@@ -543,16 +564,19 @@ impl Conversations {
 
     // --- internals ---------------------------------------------------
 
-    fn legacy_allows(policy: &AuthPolicy, role: Role) -> bool {
+    fn legacy_allows(policy: &AuthPolicy, passkey: bool, role: Role) -> bool {
         match role {
             Role::Password => policy.password,
             Role::Smartcard => policy.smartcard,
-            Role::Passkey | Role::WebLogin => false,
+            Role::Passkey => passkey,
+            Role::WebLogin => false,
         }
     }
 
-    /// authServicesLegacy.js `Mechanisms`, as the settings allow.
-    fn legacy_mechanisms(policy: &AuthPolicy) -> Vec<Mechanism> {
+    /// authServicesLegacy.js `Mechanisms`, as the settings allow, and the
+    /// passkey added on this computer.
+    fn legacy_mechanisms(state: &State) -> Vec<Mechanism> {
+        let policy = &state.policy;
         let mut list = Vec::new();
         if policy.password {
             list.push(Mechanism {
@@ -567,6 +591,14 @@ impl Conversations {
                 service: SMARTCARD_SERVICE,
                 role: Role::Smartcard,
                 name: "Smartcard".to_owned(),
+                id: None,
+            });
+        }
+        if state.passkey {
+            list.push(Mechanism {
+                service: PASSKEY_SERVICE,
+                role: Role::Passkey,
+                name: tuna_auth_prompt::PASSKEY_NAME.to_owned(),
                 id: None,
             });
         }
@@ -596,7 +628,7 @@ impl Conversations {
                 .map(Self::switchable_mechanism)
                 .collect(),
             MechanismsStatus::Waiting => Vec::new(),
-            MechanismsStatus::NotFound => Self::legacy_mechanisms(&state.policy),
+            MechanismsStatus::NotFound => Self::legacy_mechanisms(state),
         }
     }
 
@@ -614,7 +646,7 @@ impl Conversations {
             return None;
         }
         let role = state.legacy_selected?;
-        Self::legacy_mechanisms(&state.policy)
+        Self::legacy_mechanisms(state)
             .into_iter()
             .find(|m| m.role == role)
     }
@@ -933,7 +965,51 @@ impl Conversations {
         std::mem::take(&mut state.inputs)
     }
 
+    /// The passkey never asked for its PIN: the key is not plugged in, or
+    /// is not one that was added. That is no failed try. GDM's own words for
+    /// it say less than [`tuna_auth_prompt::PASSKEY_MISSING`], and the
+    /// password is asked next, where it is allowed.
+    fn passkey_missing(state: &mut State, signal: &Signal) -> bool {
+        if state.legacy_selected != Some(Role::Passkey) || state.passkey_asked {
+            return false;
+        }
+        match signal {
+            Signal::Problem { .. } | Signal::ServiceUnavailable { .. } => true,
+            Signal::ConversationStopped { .. } | Signal::VerificationFailed { .. } => {
+                let Some(begun) = state.current.take() else {
+                    return false;
+                };
+                state.legacy_selected = state.policy.password.then_some(Role::Password);
+                state.inputs.extend([
+                    Input::Event {
+                        request: begun.request,
+                        service: AuthService::Password,
+                        event: AuthEvent::Problem {
+                            text: tuna_auth_prompt::PASSKEY_MISSING.to_owned(),
+                        },
+                    },
+                    Input::Mechanisms,
+                    Input::Result {
+                        request: begun.request,
+                        applied: false,
+                    },
+                ]);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn legacy_signal(state: &mut State, signal: &Signal) -> Vec<Input> {
+        if Self::passkey_missing(state, signal) {
+            return std::mem::take(&mut state.inputs);
+        }
+        if matches!(
+            signal,
+            Signal::InfoQuery { .. } | Signal::SecretInfoQuery { .. }
+        ) {
+            state.passkey_asked = true;
+        }
         match signal {
             Signal::ConversationStopped { .. } | Signal::VerificationFailed { .. } => {
                 if let Some(begun) = state.current.take() {
@@ -1027,6 +1103,7 @@ impl Conversations {
                 service: service.to_owned(),
             },
         };
+        state.passkey_asked = false;
         let request = state.current.as_ref().map(|b| b.request);
         state.calls.push((call, request));
     }
@@ -1309,6 +1386,139 @@ mod tests {
         );
         c.take_inputs();
         request
+    }
+
+    /// gdm-passkey running for a user who added a passkey.
+    fn begun_passkey(c: &Conversations) -> u64 {
+        c.set_user(Some(USER.into()));
+        c.set_passkey(true);
+        begun(c);
+        let passkey = c.mechanisms().0.pop().unwrap();
+        assert_eq!(
+            (passkey.service, passkey.role, passkey.name.as_str()),
+            ("gdm-passkey", Role::Passkey, "Passkey")
+        );
+        assert!(c.select(&passkey));
+        c.cancel();
+        c.on_signal(&Signal::ConversationStopped {
+            service: s(PASSWORD_SERVICE),
+        });
+        let request = c.begin(AuthService::Password).unwrap();
+        assert_eq!(
+            c.take_calls().last(),
+            Some(&Call::BeginVerificationForUser {
+                service: s(PASSKEY_SERVICE),
+                user: s(USER)
+            })
+        );
+        c.take_inputs();
+        request
+    }
+
+    #[test]
+    fn a_passkey_is_offered_only_to_the_user_who_added_one() {
+        let c = Conversations::new(legacy());
+        let services = || {
+            c.mechanisms()
+                .0
+                .iter()
+                .map(|m| m.service)
+                .collect::<Vec<_>>()
+        };
+        c.set_user(Some(USER.into()));
+        assert_eq!(services(), [PASSWORD_SERVICE, SMARTCARD_SERVICE]);
+        begun_passkey(&c);
+        assert_eq!(
+            services(),
+            [PASSWORD_SERVICE, SMARTCARD_SERVICE, PASSKEY_SERVICE]
+        );
+        c.set_user(Some("bob".into()));
+        assert_eq!(services(), [PASSWORD_SERVICE, SMARTCARD_SERVICE]);
+        assert_eq!(
+            c.mechanisms().1,
+            None,
+            "the last user's passkey is not the next one's"
+        );
+    }
+
+    #[test]
+    fn a_passkey_logs_in_with_its_pin_and_a_wrong_one_counts() {
+        let c = Conversations::new(legacy());
+        let mut request = begun_passkey(&c);
+        for failures in 1..=3 {
+            let pin = query_sequence(&c.on_signal(&Signal::SecretInfoQuery {
+                service: s(PASSKEY_SERVICE),
+                query: s("Please enter the PIN: "),
+            }));
+            assert_eq!(
+                c.answer(AuthService::Password, pin, "4711".into()),
+                Some(request)
+            );
+            assert_eq!(
+                c.on_signal(&Signal::VerificationFailed {
+                    service: s(PASSKEY_SERVICE)
+                }),
+                vec![Input::Result {
+                    request,
+                    applied: false
+                }]
+            );
+            assert_eq!(c.can_retry(), failures < 3);
+            assert_eq!(c.mechanisms().1.unwrap().role, Role::Passkey);
+            request = c.begin(AuthService::Password).unwrap();
+        }
+        c.take_inputs();
+        assert_eq!(
+            c.on_signal(&Signal::VerificationComplete {
+                service: s(PASSKEY_SERVICE)
+            }),
+            vec![Input::Result {
+                request,
+                applied: true
+            }]
+        );
+    }
+
+    #[test]
+    fn without_its_key_a_passkey_says_so_and_the_password_is_next() {
+        let c = Conversations::new(legacy());
+        let request = begun_passkey(&c);
+        assert!(
+            c.on_signal(&Signal::Problem {
+                service: s(PASSKEY_SERVICE),
+                text: s("Sorry, that didn’t work. Please try again.")
+            })
+            .is_empty(),
+            "GDM's own words say less"
+        );
+        assert_eq!(
+            c.on_signal(&Signal::VerificationFailed {
+                service: s(PASSKEY_SERVICE)
+            }),
+            vec![
+                Input::Event {
+                    request,
+                    service: AuthService::Password,
+                    event: AuthEvent::Problem {
+                        text: s(tuna_auth_prompt::PASSKEY_MISSING)
+                    }
+                },
+                Input::Mechanisms,
+                Input::Result {
+                    request,
+                    applied: false
+                },
+            ]
+        );
+        assert!(c.can_retry(), "no try was used up");
+        c.begin(AuthService::Password);
+        assert_eq!(
+            c.take_calls(),
+            vec![Call::BeginVerificationForUser {
+                service: s(PASSWORD_SERVICE),
+                user: s(USER)
+            }]
+        );
     }
 
     fn query_sequence(inputs: &[Input]) -> u32 {

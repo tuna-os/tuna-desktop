@@ -1,0 +1,18 @@
+#%PAM-1.0
+# Tuna Desktop: a local user logs in, or unlocks the screen, with a security key
+# they added (docs/login-passkeys.md). GDM runs this service only when "Passkey"
+# is chosen; the password is GDM's own gdm-password and does not depend on it.
+#
+# Every rule is needed: the key itself, its PIN and a touch. The list is root's
+# alone to write, so a program of the user's cannot add a key. origin and appid
+# are fixed because the default is the computer's name, which people change.
+# Whether the account may log in, and the session, are gdm-password's rules. The
+# login keyring stays locked until its password is typed.
+auth       requisite   pam_localuser.so
+auth       requisite   pam_succeed_if.so quiet uid >= 1000
+auth       requisite   pam_nologin.so
+auth       required    pam_u2f.so authfile=/etc/security/tuna-passkeys origin=pam://tuna-desktop appid=pam://tuna-desktop pinverification=1 userpresence=1 cue [cue_prompt=Touch your security key] authpending_file=
+auth       required    pam_env.so
+account    include     gdm-password
+password   required    pam_deny.so
+session    include     gdm-password

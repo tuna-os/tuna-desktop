@@ -804,6 +804,7 @@ impl Greeter {
         self.asking_username.set(false);
         *self.fallback_session.borrow_mut() = None;
         self.host.set_user(Some(name.to_owned()));
+        self.host.set_passkey(tuna_login_passkeys::offered(name));
         *self.prompt_user.borrow_mut() = Some(name.to_owned());
         // `_updateSessions`: a logged-in user cannot choose a session.
         let logged_in = self.logged_in.borrow().iter().any(|u| u == name);

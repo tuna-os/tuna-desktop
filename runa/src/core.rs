@@ -2655,6 +2655,10 @@ fn handle(core: &Shared, message: Handled) {
             core.borrow().strip.iter().for_each(|s| s.map(map.clone()));
         }
         Handled::Feature { name, body } => {
+            let news = core.borrow_mut().auth.passkey(&name, &body);
+            if news && core.borrow().auth.view().prompt {
+                authenticate(core, Auth::refresh);
+            }
             let tour = core.borrow().layout_tour.clone();
             if let (Some(tour), Some(event)) = (tour, layout_tour::event(&name, &body)) {
                 tour.did(event);

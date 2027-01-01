@@ -1802,27 +1802,33 @@ impl<'a> Session<'a> {
                 // ends. One owed result per service; the password service
                 // shares the legacy unlock slot, so the two exclude each other.
                 let pending = match service {
-                    // Smartcard shares the password conversation's Slot.
+                    // Smartcard and the passkey added on this computer share
+                    // the password conversation's Slot. (SSSD's passkey is
+                    // never begun: web login's conversation offers it.)
                     tuna_shell_control::AuthService::Password
+                    | tuna_shell_control::AuthService::Passkey
                     | tuna_shell_control::AuthService::Smartcard => &mut self.unlock_pending,
                     tuna_shell_control::AuthService::Fingerprint => &mut self.fingerprint_pending,
                     tuna_shell_control::AuthService::WebLogin
-                    | tuna_shell_control::AuthService::Passkey
                     | tuna_shell_control::AuthService::SssdSmartcard => &mut self.web_login_pending,
                 };
                 let since = match service {
                     tuna_shell_control::AuthService::WebLogin => 92,
                     _ => 44,
                 };
-                // Web login's conversation offers the passkey and SSSD's smart
-                // card: GDM has one for all, so they never begin their own.
-                if matches!(
-                    service,
-                    tuna_shell_control::AuthService::Passkey
-                        | tuna_shell_control::AuthService::SssdSmartcard
-                ) || pending.is_some()
-                    || self.peer_minor < since
-                {
+                // Web login's conversation offers SSSD's smart card, as its
+                // passkey: GDM has one for all, so it never begins its own. A
+                // passkey is begun only where `local_passkey` offered it.
+                let never = match service {
+                    tuna_shell_control::AuthService::SssdSmartcard => true,
+                    tuna_shell_control::AuthService::Passkey => {
+                        !self
+                            .peer_features
+                            .supports::<features::local_passkey::LocalPasskey>()
+                    }
+                    _ => false,
+                };
+                if never || pending.is_some() || self.peer_minor < since {
                     self.conn.write_frame(&Message::CommandResult {
                         id,
                         status: CommandStatus::Denied {
@@ -3127,6 +3133,8 @@ pub struct ControlHub {
     feature_states_sent: std::collections::BTreeMap<&'static str, FeatureBody>,
     preview_opacities: OverviewPreviewOpacities,
     floating_windows: FloatingWindows,
+    /// The last [`ControlHub::set_local_passkey`].
+    local_passkey: features::local_passkey::LocalPasskey,
     preview_glide: OverviewPreviewGlide,
     /// What acts on each feature command, shared with the sessions.
     feature_handlers: FeatureHandlers,
@@ -3225,6 +3233,7 @@ impl ControlHub {
             feature_states_sent: Default::default(),
             preview_opacities: Default::default(),
             floating_windows: Default::default(),
+            local_passkey: Default::default(),
             preview_glide: Default::default(),
             feature_handlers: Default::default(),
             resize_popup: None,
@@ -3913,6 +3922,15 @@ impl ControlHub {
         };
         if value != self.preview_opacities && self.set_feature_state(&value).is_ok() {
             self.preview_opacities = value;
+        }
+    }
+
+    /// Whether the user added a passkey on this computer, as the shell's
+    /// state (`local_passkey`).
+    pub fn set_local_passkey(&mut self, available: bool) {
+        let value = features::local_passkey::LocalPasskey { available };
+        if value != self.local_passkey && self.set_feature_state(&value).is_ok() {
+            self.local_passkey = value;
         }
     }
 
@@ -5264,7 +5282,7 @@ mod auth_origin_tests {
         }
     }
     /// The passkey is new in 0.98: a 0.97 shell is sent nothing of it and
-    /// still gets web login, and no shell begins it by itself.
+    /// still gets web login, and no shell without `local_passkey` begins it.
     #[test]
     fn passkey_requires_minor98_and_is_never_begun() {
         use tuna_shell_control::{AuthEvent, AuthService};
@@ -5325,6 +5343,50 @@ mod auth_origin_tests {
             }
         }
     }
+
+    /// A shell that lists `local_passkey` is told of a passkey added on this
+    /// computer and may begin it, in the password's place, never beside it.
+    #[test]
+    fn an_added_passkey_is_begun_only_by_a_shell_that_knows_it() {
+        use tuna_shell_control::features::local_passkey::LocalPasskey;
+        use tuna_shell_control::AuthService;
+        for knows in [false, true] {
+            let (_dir, mut hub, mut model) = setup();
+            hub.set_local_passkey(true);
+            let mut client = connect_as(&mut hub, &mut model, tuna_shell_control::CURRENT_VERSION);
+            let names = if knows {
+                features::ours()
+            } else {
+                vec!["something_else".to_owned()]
+            };
+            client.write_frame(&Message::Features { names }).unwrap();
+            hub.poll(&mut model);
+            let mut told = None;
+            loop {
+                match client.read_frame() {
+                    Ok(Message::Feature { name, body }) if name == LocalPasskey::NAME => {
+                        told = Some(features::decode::<LocalPasskey>(&body).unwrap().available);
+                    }
+                    Ok(_) => {}
+                    Err(ControlError::WouldBlock) => break,
+                    Err(error) => panic!("unexpected control error {error:?}"),
+                }
+            }
+            assert_eq!(told, knows.then_some(true));
+            let mut begin = |id, service| {
+                client
+                    .write_frame(&Message::Command {
+                        id,
+                        kind: CommandKind::BeginVerification { service },
+                    })
+                    .unwrap();
+                hub.poll(&mut model).auth_begin.len()
+            };
+            assert_eq!(begin(1, AuthService::Passkey), usize::from(knows));
+            assert_eq!(begin(2, AuthService::Password), usize::from(!knows));
+        }
+    }
+
     /// SSSD's smart card is new in 0.103: a 0.102 shell is sent nothing of it
     /// and still gets the passkey, and no shell begins it by itself.
     #[test]

@@ -1,0 +1,12 @@
+[package]
+name = "tuna-login-passkeys"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "The security keys that local users log in with: who has one, and the root helper that adds and removes them"
+
+# The binary runs as root for a person who is not: the standard library alone.
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"

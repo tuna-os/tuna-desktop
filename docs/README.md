@@ -30,6 +30,7 @@ and plans under `.spektacular/` are historical records, not current state
 | Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
 | What fingers on a touchscreen do, beside GNOME and niri | [touch.md](touch.md) |
 | Noise cancellation for microphones | [noise-cancellation.md](noise-cancellation.md) |
+| Logging in and unlocking with a security key | [login-passkeys.md](login-passkeys.md) |
 | Passkeys in browsers, and password managers beside them | [passkeys.md](passkeys.md) |
 | Every environment variable | [environment.md](environment.md) |
 | Which GSettings keys are honoured | [settings-map.md](settings-map.md), [settings-desktop-inventory.md](settings-desktop-inventory.md) |

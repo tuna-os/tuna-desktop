@@ -48,6 +48,7 @@ OLD_PAM = 'etc/pam.d/roost-lock'
 NEW_PAM = 'etc/pam.d/tuna-lock'
 # Fingerprint unlock's own service (#1162 F5); new in the candidate, no bridge.
 FINGERPRINT_PAM = 'etc/pam.d/tuna-lock-fingerprint'
+PASSKEY_HOOK = 'etc/shadow-maint/userdel-post.d/50-tuna-login-passkeys'
 FINGERPRINT_PAM_RULES = [['auth', 'required', 'pam_fprintd.so'], ['account', 'include', 'login']]
 OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
 NEW_SESSION = 'usr/share/wayland-sessions/tuna.desktop'
@@ -333,9 +334,10 @@ Description: synthetic disposable lifecycle fixture, never release qualification
                                   (OLD_SESSION, 'share/compat/wayland-sessions/roost.desktop'),
                                   (NEW_PAM, 'share/pam.d/tuna-lock'),
                                   (FINGERPRINT_PAM, 'share/pam.d/tuna-lock-fingerprint'),
-                                  (OLD_PAM, 'share/compat/pam.d/roost-lock')):
+                                  (OLD_PAM, 'share/compat/pam.d/roost-lock'),
+                                  (PASSKEY_HOOK, 'share/shadow-maint/userdel-post.d/50-tuna-login-passkeys')):
             files[installed] = (ROOT / source).read_bytes()
-        conffiles = '/' + NEW_PAM + '\n/' + FINGERPRINT_PAM + '\n/' + OLD_PAM + '\n'
+        conffiles = ''.join(f'/{path}\n' for path in (NEW_PAM, FINGERPRINT_PAM, OLD_PAM, PASSKEY_HOOK))
     if flavor == 'changed-policy':
         files[OLD_PAM] += b'# Deliberately changed shipped bytes: prompt/control fixture only.\n'
     if flavor == 'removed':
@@ -350,7 +352,7 @@ Description: synthetic disposable lifecycle fixture, never release qualification
         target = stage / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(body)
-        target.chmod(0o755 if relative.startswith('usr/bin/') else 0o644)
+        target.chmod(0o755 if relative.startswith('usr/bin/') or relative == PASSKEY_HOOK else 0o644)
     if flavor == 'beta':
         for old in OLD_BINS:
             (stage / 'usr/bin' / old).symlink_to(old.replace('roost-', 'tuna-'))
@@ -520,7 +522,7 @@ class DisposableLifecycle(unittest.TestCase):
                           if line.strip() and not line.lstrip().startswith('#')], FINGERPRINT_PAM_RULES)
         self.assertEqual(data['body'], (ROOT / 'share/pam.d/tuna-lock-fingerprint').read_bytes())
         self.assertEqual(set(self.candidate['control']['conffiles']['body'].decode().splitlines()),
-                         {'/' + NEW_PAM, '/' + FINGERPRINT_PAM, '/' + OLD_PAM})
+                         {'/' + NEW_PAM, '/' + FINGERPRINT_PAM, '/' + OLD_PAM, '/' + PASSKEY_HOOK})
         self.assertEqual(self.candidate['data'][OLD_PAM]['body'], ORIGINAL_BETA_OLD_PAM)
         self.assertEqual(self.candidate['data'][NEW_PAM]['body'], ORIGINAL_BETA_NEW_PAM)
         self.install(self.candidate)

@@ -22,6 +22,8 @@ SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 PAM = 'etc/pam.d/tuna-lock'
 FINGERPRINT_PAM = 'etc/pam.d/tuna-lock-fingerprint'
 PAM_FILES = (PAM, FINGERPRINT_PAM, LEGACY_PAM)
+PASSKEY_HOOK = 'etc/shadow-maint/userdel-post.d/50-tuna-login-passkeys'
+CONFFILES = (*PAM_FILES, PASSKEY_HOOK)
 BRIDGES = frozenset((LEGACY_SESSION, LEGACY_PAM))
 MAX_TEXT = 16 * 1024
 MAX_MEMBERS = 4096
@@ -80,8 +82,8 @@ def archive_index(raw, kind):
                 raise ValueError('forbidden-legacy-path')
             if kind == 'control' and name in ('preinst', 'postinst', 'prerm', 'postrm', 'config', 'triggers'):
                 raise ValueError('transition-lifecycle-hook')
-            if name in (SESSION, LEGACY_SESSION, *PAM_FILES, 'conffiles'):
-                if not member.isfile() or member.mode != 0o644:
+            if name in (SESSION, LEGACY_SESSION, *CONFFILES, 'conffiles'):
+                if not member.isfile() or member.mode != (0o755 if name == PASSKEY_HOOK else 0o644):
                     raise ValueError('transition-regular-mode')
                 if not 0 < member.size <= MAX_TEXT:
                     raise ValueError('transition-text-bound')
@@ -98,7 +100,7 @@ def archive_index(raw, kind):
             ancestor = entries.get(str(parent))
             if ancestor is not None and not ancestor.isdir():
                 raise ValueError('archive-parent-not-directory')
-            if (kind == 'data' and name in (SESSION, LEGACY_SESSION, *PAM_FILES)
+            if (kind == 'data' and name in (SESSION, LEGACY_SESSION, *CONFFILES)
                     and ancestor is not None and ancestor.mode & 0o022):
                 raise ValueError('transition-parent-writable')
     # Asset symlinks are allowed only when they resolve inside this archive.
@@ -144,7 +146,7 @@ def pam_rules(text):
 def validate(data, control):
     _, payload = archive_index(data, 'data')
     _, metadata = archive_index(control, 'control')
-    if not {SESSION, LEGACY_SESSION, *PAM_FILES}.issubset(payload):
+    if not {SESSION, LEGACY_SESSION, *CONFFILES}.issubset(payload):
         raise ValueError('transition-file-missing')
     if desktop_fields(payload[SESSION]) != DESKTOP:
         raise ValueError('transition-current-desktop-content')
@@ -156,7 +158,7 @@ def validate(data, control):
     if pam_rules(payload[FINGERPRINT_PAM]) != [['auth', 'required', 'pam_fprintd.so'], ['account', 'include', 'login']]:
         raise ValueError('transition-pam-content')
     conffiles = metadata.get('conffiles', '').splitlines()
-    if len(conffiles) != len(PAM_FILES) or set(conffiles) != {'/' + path for path in PAM_FILES}:
+    if len(conffiles) != len(CONFFILES) or set(conffiles) != {'/' + path for path in CONFFILES}:
         raise ValueError('transition-conffiles')
 
 

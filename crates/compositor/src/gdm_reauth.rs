@@ -67,6 +67,9 @@ pub const PASSWORD_SERVICE: &str = "gdm-password";
 pub const FINGERPRINT_SERVICE: &str = "gdm-fingerprint";
 /// GDM's smart-card service, which the lock's smart-card conversation runs.
 pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
+/// The service for a passkey added on this computer, which the lock's passkey
+/// conversation runs.
+pub const PASSKEY_SERVICE: &str = tuna_login_passkeys::SERVICE;
 /// GDM's service for SSSD's mechanisms, which the lock's web login, passkey
 /// and SSSD smart card run.
 pub const WEB_LOGIN_SERVICE: &str = tuna_gdm::sssd::SERVICE;
@@ -294,7 +297,9 @@ impl Mapper {
             WEB_LOGIN_FAILED,
         };
         // The text GDM has for a service it has no words for.
-        if self.service == WEB_LOGIN_SERVICE && text == WEB_LOGIN_FAILED {
+        if [WEB_LOGIN_SERVICE, PASSKEY_SERVICE].contains(&self.service.as_ref())
+            && text == WEB_LOGIN_FAILED
+        {
             return true;
         }
         [
@@ -1005,6 +1010,15 @@ impl Reauth {
         }
     }
 
+    /// The reauthentication of a passkey added on this computer
+    /// (`gdm-passkey`).
+    pub fn passkey(source: Arc<Source>) -> Self {
+        Self {
+            service: PASSKEY_SERVICE,
+            source,
+        }
+    }
+
     /// Web login's reauthentication (`gdm-switchable-auth`).
     pub fn web_login(source: Arc<Source>) -> Self {
         Self {
@@ -1016,7 +1030,7 @@ impl Reauth {
     /// Whether only GDM can run this service: the private helper has no
     /// counterpart, so without a channel there is nothing to start.
     pub(crate) fn gdm_only(&self) -> bool {
-        self.service == WEB_LOGIN_SERVICE
+        [WEB_LOGIN_SERVICE, PASSKEY_SERVICE].contains(&self.service)
     }
 
     /// Open (or share) the channel and begin this service's verification of
@@ -1039,7 +1053,8 @@ impl Reauth {
     }
 
     fn choose(&self, user: &str, limit: Limit) -> Start {
-        if self.gdm_only() && !(self.source.switchable)() {
+        let web_login = self.service == WEB_LOGIN_SERVICE;
+        if web_login && !(self.source.switchable)() {
             return Start::Refuse;
         }
         let Some(dispatcher) = Dispatcher::get() else {
@@ -1057,7 +1072,7 @@ impl Reauth {
                     _ => Start::Refuse,
                 };
             };
-            if self.gdm_only() && !channel.custom_json.load(Ordering::Acquire) {
+            if web_login && !channel.custom_json.load(Ordering::Acquire) {
                 return Start::Refuse;
             }
             let gate = channel.gate.clone();

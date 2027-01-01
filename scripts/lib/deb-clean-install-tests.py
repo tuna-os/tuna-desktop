@@ -31,13 +31,15 @@ class CleanInstallTests(unittest.TestCase):
                 ('usr/share/wayland-sessions/roost.desktop', 'share/compat/wayland-sessions/roost.desktop'),
                 ('etc/pam.d/tuna-lock', 'share/pam.d/tuna-lock'),
                 ('etc/pam.d/tuna-lock-fingerprint', 'share/pam.d/tuna-lock-fingerprint'),
-                ('etc/pam.d/roost-lock', 'share/compat/pam.d/roost-lock')):
+                ('etc/pam.d/roost-lock', 'share/compat/pam.d/roost-lock'),
+                ('etc/shadow-maint/userdel-post.d/50-tuna-login-passkeys',
+                 'share/shadow-maint/userdel-post.d/50-tuna-login-passkeys')):
             path = self.stage / installed
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(SCRIPT.parents[1] / source, path)
-            path.chmod(0o644)
+            path.chmod(0o755 if 'shadow-maint' in installed else 0o644)
         (self.stage / 'conffiles').write_text(
-            '/etc/pam.d/tuna-lock\n/etc/pam.d/tuna-lock-fingerprint\n/etc/pam.d/roost-lock\n')
+            '/etc/pam.d/tuna-lock\n/etc/pam.d/tuna-lock-fingerprint\n/etc/pam.d/roost-lock\n/etc/shadow-maint/userdel-post.d/50-tuna-login-passkeys\n')
         (self.stage / 'conffiles').chmod(0o644)
         # tuna-rename: keep-end
         for directory in self.stage.rglob('*'):

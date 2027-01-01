@@ -8200,6 +8200,7 @@ dependencies = [
  "tuna-background",
  "tuna-extension",
  "tuna-gdm",
+ "tuna-login-passkeys",
  "tuna-magnifier",
  "tuna-output",
  "tuna-shell-control",
@@ -8304,6 +8305,7 @@ dependencies = [
  "tempfile",
  "tuna-auth-prompt",
  "tuna-gdm",
+ "tuna-login-passkeys",
  "tuna-magnifier",
  "tuna-osk",
  "tuna-shell-control",
@@ -8345,6 +8347,13 @@ name = "tuna-ipp"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "tempfile",
+]
+
+[[package]]
+name = "tuna-login-passkeys"
+version = "0.1.0"
+dependencies = [
  "tempfile",
 ]
 
