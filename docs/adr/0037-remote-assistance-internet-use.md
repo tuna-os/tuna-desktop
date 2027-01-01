@@ -3,7 +3,8 @@
 - Status: Proposed, not accepted as a whole. Questions 1 to 3 are accepted with
   the proposed answers for delivery step 2 only, by an agent's ruling on the
   maintainer's behalf, not an independent audit. Questions 4 to 7 are not
-  decided. Only step 2's library is built; internet use is not
+  decided. Step 2's library is built, and step 3's is being built to get its
+  measurements ([step 3a](#step-3a-what-is-built)); internet use is not
 - Date: 2026-12-30
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -164,6 +165,40 @@ the [ledger row](../parity/P-EX-ASSIST.md).
 | 4 | `org.tunaos.Assist1`: invite and join over the internet, off unless chosen. Private-bus tests: the LAN path is unchanged, no mDNS announcement, `control-request` is refused in an internet session | `G-ASSIST-INTERNET-SERVICE`, `desktop-proofs` | Yes |
 | 5 | The apps: the relay setting, the choice on the host, the warning, the field for the invitation. State tests and AT-SPI journeys; step 1's test gains an internet run | `G-ASSIST-INTERNET-APPS`, `gtk-shell` and `desktop-proofs` | Yes, the prompts |
 | 6 | The two-VM run across NAT: two installed images behind separate NATs, a relay between them, one direct and one relay-only run. **Connect time** is measured from the helper's press to the first frame shown, over several runs, and kept with the captures in a dated directory. No threshold until there are numbers | `G-ASSIST-INTERNET-VM`, `marlin-vm`. That its runners can boot two guests at once is *(to verify)* | No new code path; the results are reviewed |
+
+### Step 3a: what is built
+
+The first part of step 3 is in
+[`internet_path`](../../crates/assisted/src/internet_path.rs): crate-private
+library code that only tests reach. The service, the `tuna-assisted` binary,
+D-Bus and the apps do not call it. It is being built to get step 3's
+measurements, by an agent's ruling on the maintainer's behalf. That ruling
+decides none of questions 4 to 7 and accepts neither the unaudited crates nor
+the NAT traversal probes for internet use.
+
+Built:
+
+- An endpoint on the default route with the one relay of the setting and its
+  token, from `presets::Minimal`. No address lookup or mDNS; the port mapper
+  and captive portal check are off; the DNS resolver reads the system's and has
+  no public fallback. iroh 1.7.0 offers a switch for each of these. With no
+  relay set it is an error before anything is bound.
+- The HTTPS latency probes of the relay stay on.
+- The existing pairing and session run over it, with no subnet check. The
+  helper finds the host by its endpoint key and the helper's own relay.
+- A host is returned only once the relay has taken it, within 10 s.
+- iroh keeps its own copy of the access token and does not wipe it.
+
+Tested on loopback (`G-ASSIST-INTERNET-PATH`), with both endpoints stripped of
+IP transports: a wrong code, then a pairing and session through the relay
+alone; a relay certificate from an untrusted root refused; an unset relay. The
+test relay's root is made in the test and only test code trusts it. Verification
+is never turned off. The tests do not observe that the captive portal check or
+the DNS fallback is off.
+
+Not done: the two-NAT namespace proof (`G-ASSIST-INTERNET-NAT`), a direct path,
+the packet capture, the probe count, the delay measurements and step 3's
+security review. Internet use is not built.
 
 A run over real home networks with a relay someone set up is manual evidence for the same dated
 directory. The simulated NATs do not show how often hole punching works.

@@ -51,6 +51,7 @@ mod host;
 mod input;
 mod interfaces;
 mod internet;
+mod internet_path;
 mod mdns;
 mod portal;
 mod service;

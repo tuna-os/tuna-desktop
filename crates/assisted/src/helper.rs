@@ -59,8 +59,17 @@ pub(crate) async fn pair_session_until(
     timing: Timing,
     local: Option<Vec<Subnet>>,
 ) -> Result<(Paired, Session), RunError> {
-    let (paired, link) = dial(host, code, signer, endpoint, stop, SESSION_ALPN).await?;
+    let target = (address(host)?, host.invitation());
+    let (paired, link) = dial(target, code, signer, endpoint, stop, SESSION_ALPN).await?;
     Ok((paired, Session::start(Role::Helper, link, timing, local)))
+}
+
+/// Where a host found on the LAN is dialled: its key and listed addresses.
+fn address(host: &FoundHost) -> Result<EndpointAddr, RunError> {
+    let key = PublicKey::from_bytes(&host.endpoint_key())
+        .map_err(|error| RunError::Endpoint(error.to_string()))?;
+    let addresses = host.addresses().iter().copied().map(TransportAddr::Ip);
+    Ok(EndpointAddr::from_parts(key, addresses))
 }
 
 /// [`pair`] on `endpoint`, which is closed afterwards, given up when `stop`
@@ -76,16 +85,18 @@ pub(crate) async fn pair_until(
     endpoint: impl Future<Output = Result<Endpoint, RunError>>,
     stop: impl Future<Output = ()>,
 ) -> Result<Paired, RunError> {
-    let (paired, link) = dial(host, code, signer, endpoint, stop, PAIRING_ALPN).await?;
+    let target = (address(host)?, host.invitation());
+    let (paired, link) = dial(target, code, signer, endpoint, stop, PAIRING_ALPN).await?;
     link.connection.close(0u32.into(), b"");
     link.endpoint.close().await;
     Ok(paired)
 }
 
-/// One run on `alpn`. After an error `endpoint` is closed; otherwise the
-/// connection is returned, still open.
-async fn dial(
-    host: &FoundHost,
+/// One run on `alpn` with the host at an address, for an invitation
+/// identifier. After an error `endpoint` is closed; otherwise the connection is
+/// returned, still open.
+pub(crate) async fn dial(
+    (address, invitation): (EndpointAddr, [u8; 16]),
     code: InvitationCode,
     signer: &impl IdentitySigner,
     endpoint: impl Future<Output = Result<Endpoint, RunError>>,
@@ -94,13 +105,9 @@ async fn dial(
 ) -> Result<(Paired, Link), RunError> {
     let deadline = Deadline::now() + RUN_LIMIT;
     let timed_out = |_| RunError::Pairing(PairingError::TimedOut);
-    let key = PublicKey::from_bytes(&host.endpoint_key())
-        .map_err(|error| RunError::Endpoint(error.to_string()))?;
-    let address =
-        EndpointAddr::from_parts(key, host.addresses().iter().copied().map(TransportAddr::Ip));
     let endpoint = timeout_at(deadline, endpoint).await.map_err(timed_out)??;
     let opening = open(&endpoint, address, alpn, deadline);
-    let result = run(&endpoint, opening, host, code, signer, deadline, stop).await;
+    let result = run(&endpoint, opening, invitation, code, signer, deadline, stop).await;
     match result {
         Ok((paired, connection, send, recv)) => Ok((
             paired,
@@ -145,7 +152,7 @@ async fn open(
 async fn run(
     endpoint: &Endpoint,
     opening: impl Future<Output = Result<Streams, RunError>>,
-    host: &FoundHost,
+    invitation: [u8; 16],
     code: InvitationCode,
     signer: &impl IdentitySigner,
     deadline: Deadline,
@@ -162,7 +169,7 @@ async fn run(
         own: *endpoint.id().as_bytes(),
         peer: *connection.remote_id().as_bytes(),
     };
-    let proving = prove(&mut send, &mut recv, ends, host, code, signer);
+    let proving = prove(&mut send, &mut recv, ends, invitation, code, signer);
     let proved = tokio::select! {
         biased;
         () = &mut stop => Err(RunError::Stopped),
@@ -200,17 +207,11 @@ async fn prove(
     send: &mut SendStream,
     recv: &mut RecvStream,
     ends: Endpoints,
-    host: &FoundHost,
+    invitation: [u8; 16],
     code: InvitationCode,
     signer: &impl IdentitySigner,
 ) -> Result<(HelperAwaitingClaim, Vec<u8>), RunError> {
-    let (helper, first) = Helper::start(
-        code,
-        host.invitation(),
-        ends,
-        signer.identity(),
-        Instant::now(),
-    )?;
+    let (helper, first) = Helper::start(code, invitation, ends, signer.identity(), Instant::now())?;
     wire::write(send, &first).await?;
     let (helper, third) = helper.receive(&wire::read(recv).await?, Instant::now())?;
     wire::write(send, &third).await?;
