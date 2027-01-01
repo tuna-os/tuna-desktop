@@ -2207,6 +2207,7 @@ version = "0.1.0"
 [[package]]
 name = "rune-desktop"
 version = "0.1.0"
+source = "git+https://github.com/hanthor/rune-desktop?rev=8731bc2d45754957552a0726ea64838a2881d136#8731bc2d45754957552a0726ea64838a2881d136"
 dependencies = [
  "roxmltree",
  "rune",

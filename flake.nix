@@ -58,7 +58,11 @@
             src = self;
             cargoRoot = "runa";
             buildAndTestSubdir = "runa";
-            cargoLock.lockFile = ./runa/Cargo.lock;
+            cargoLock = {
+              lockFile = ./runa/Cargo.lock;
+              # rune-desktop, at a full revision: no hash, as for the pins above.
+              allowBuiltinFetchGit = true;
+            };
             postPatch = ''
               patchShebangs runa/setup
               runa/setup ${fetchPin runaPins.rune} ${fetchPin runaPins.adw}
