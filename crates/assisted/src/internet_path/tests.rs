@@ -213,6 +213,50 @@ async fn a_pairing_and_session_run_through_the_relay_alone_after_a_wrong_code() 
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn connections_that_never_start_are_refused_once_an_invitation_has_served_enough() {
+    let relay = TestRelay::start().await;
+    let setting = relay.setting();
+    let (host, id, code) = relay.host(&setting).await;
+    let host_key = host.endpoint_key();
+    let running = tokio::spawn(host.run_session(Timing::default(), |_| {}));
+
+    let (url, builder) = {
+        let (r, b) = relay.builder(&setting, Vec::new());
+        (r.url().clone(), b)
+    };
+    let hostile = bind(builder).await.unwrap();
+    let address =
+        EndpointAddr::new(iroh::EndpointId::from_bytes(&host_key).unwrap()).with_relay_url(url);
+    // Each one is dropped with no message 1.
+    let mut served = 0;
+    let refused = timeout(WAIT, async {
+        while let Ok(connection) = hostile.connect(address.clone(), SESSION_ALPN).await {
+            served += 1;
+            connection.close(0u8.into(), b"");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(refused.is_ok(), "no connection was refused");
+    assert_eq!(served, MAX_UNSTARTED_TOTAL);
+    assert!(!running.is_finished(), "the invitation is still waiting");
+
+    // The limit is the invitation's, so the right helper is refused as well.
+    let refused = relay.join(host_key, id, &code, &key()).await;
+    assert!(refused.is_err());
+    hostile.close().await;
+}
+
+#[test]
+fn the_endpoint_accepts_only_the_least_addresses_for_nat_traversal() {
+    let config = format!("{:?}", transport());
+    assert!(
+        config.contains("max_remote_nat_traversal_addresses: Some(8)"),
+        "{config}"
+    );
+}
+
 /// What was logged on this thread.
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<u8>>>);
