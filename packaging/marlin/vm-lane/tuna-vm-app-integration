@@ -244,6 +244,24 @@ def picker_window(client, current):
     return windows[0] if len(windows) == 1 else None
 
 
+def crash_trace(pid):
+    """Where a crashed client was, from systemd-coredump: signal and stacks.
+    A caller that only reports "Segmentation fault" names no cause."""
+    for _ in range(10):
+        try:
+            found = subprocess.run(["coredumpctl", "--no-pager", "info", str(pid)], text=True,
+                                   capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"; no crash record: {error}"
+        lines = found.stdout.splitlines()
+        start = next((i for i, line in enumerate(lines) if line.strip().startswith("Stack trace of thread")), None)
+        if found.returncode == 0 and start is not None:
+            return "; " + " | ".join(line.strip() for line in lines[start:start + 30] if line.strip())
+        # The record is written after the process is gone.
+        time.sleep(1)
+    return f"; no crash record: {(found.stderr or found.stdout)[-200:].strip()}"
+
+
 def picker(action, role, key):
     if role not in ("x11", "wayland", "bystander"):
         raise ValueError("unknown picker role")
@@ -274,8 +292,9 @@ def picker(action, role, key):
         client_pid(client["pid"], "tuna-vm-picker")
     except (FileNotFoundError, ProcessLookupError) as error:
         said = log.read_text(errors="replace")[-800:].strip() if log.exists() else ""
+        trace = crash_trace(client["pid"]) if "core dumped" in said else ""
         raise RuntimeError(f"the {role} picker client (pid {client['pid']}) exited on its own: "
-                           f"{said or 'it wrote nothing to stderr'}") from error
+                           f"{said or 'it wrote nothing to stderr'}{trace}") from error
     if action == "state":
         current = scene()
         return {"client": client, "window": picker_window(client, current), "scene": current}
