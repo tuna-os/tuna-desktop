@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config;
 use crate::handoff::{plan, Plan};
 use crate::wire::ENGINE_NAME;
 use gio::glib;
@@ -110,7 +110,7 @@ fn set_global_engine(
 
 /// `tuna-dictation-engine --toggle`: what the shells' dictation key runs.
 pub fn run_toggle() -> Result<(), String> {
-    if !Config::load().enabled {
+    if !config::enabled() {
         return Ok(());
     }
     let address = tuna_ibus::address().ok_or("no IBus bus (is ibus-daemon running?)")?;

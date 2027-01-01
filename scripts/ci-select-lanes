@@ -702,13 +702,7 @@ OWNED = [
     # ibus-daemon, its libibus driver and the component file it registers.
     ("scripts/tuna-dictation-proof", ["gtk-shell"]),
     ("scripts/lib/tuna-dictation-client.py", ["gtk-shell"]),
-    ("scripts/lib/tuna-dictation-speech.wav", ["gtk-shell"]),
-    # The built-in recogniser's model: the proof fetches it, the packages
-    # install it.
-    ("scripts/tuna-dictation-model", ["gtk-shell", "journey", "aur-package",
-                                      "fedora-package", *PACKAGE_CONSUMERS]),
-    ("share/tuna-dictation/*", ["gtk-shell", "journey", "aur-package",
-                                "fedora-package", *PACKAGE_CONSUMERS]),
+    ("scripts/lib/tuna-dictation-hex", ["gtk-shell"]),
     ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),

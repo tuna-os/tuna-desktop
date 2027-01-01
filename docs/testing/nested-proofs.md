@@ -1155,21 +1155,24 @@ older factories read package indices from `repo.tunaos.org`, which is gone.
 `just proof dictation-proof` (`scripts/tuna-dictation-proof`, which
 builds `tuna-dictation` first) runs the dictation IBus engine (#1915,
 [dictation.md](../dictation.md)) on a private `ibus-daemon` inside
-`dbus-run-session`, with a stub `pw-record` on `PATH` and a stub
-OpenAI-compatible server on 127.0.0.1. A libibus input context
+`dbus-run-session`, with a stand-in `hex` on `PATH`
+(`scripts/lib/tuna-dictation-hex`). A libibus input context
 (`scripts/lib/tuna-dictation-client.py`) checks that the component is
 listed (G-DICTATION-LISTED) and that ordinary keys pass through
 (G-DICTATION-KEYS). F9 must show "Listening…" and F9 again
-"Transcribing…", and the server's text must be committed from one
-multipart request (G-DICTATION-COMMIT). The properties must follow the
-state (G-DICTATION-PROPERTIES), focus-out must cancel without a request
-(G-DICTATION-CANCEL), and a non-loopback endpoint must be refused before
-recording (G-DICTATION-REMOTE). From another input source,
+"Transcribing…", and what Hex answers must be committed
+(G-DICTATION-COMMIT). The properties must follow the state
+(G-DICTATION-PROPERTIES), focus-out must cancel the recording
+(G-DICTATION-CANCEL), and with no speech model nothing is recorded while it
+is downloaded (G-DICTATION-SETUP). `tuna-dictation-engine --prepare` must
+start a Hex that is not running and download its model
+(G-DICTATION-PREPARE), and try a failed download again
+(G-DICTATION-RETRY). From another input source,
 `tuna-dictation-engine --toggle` (what the shells' dictate key runs) must
 do nothing while `enabled` is off, and with it on must listen, commit the
 text and give the input source back, and change nothing without a focused
 field (G-DICTATION-GLOBAL). It needs `ibus`, `gir1.2-ibus-1.0` and
-`python3-gi`. No microphone or speech model is involved.
+`python3-gi`. No Hex, microphone or speech model is involved.
 
 ## One IBus daemon owner
 

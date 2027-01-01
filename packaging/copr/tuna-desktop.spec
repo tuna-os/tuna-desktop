@@ -17,17 +17,12 @@ Name:           tuna-desktop
 Version:        %{rpmver}
 Release:        1%{?dist}
 Summary:        GNOME-style Wayland desktop session in Rust (v1 beta)
-# The dictation and noise cancellation models are Apache-2.0, the voice detector
-# MIT, RNNoise BSD-3-Clause.
-License:        GPL-3.0-or-later AND Apache-2.0 AND MIT AND BSD-3-Clause
+# The noise cancellation model is Apache-2.0, RNNoise BSD-3-Clause.
+License:        GPL-3.0-or-later AND Apache-2.0 AND BSD-3-Clause
 URL:            https://github.com/tuna-os/tuna-desktop
 Source0:        %{url}/archive/v%{semver}/tuna-desktop-%{semver}.tar.gz
-# Dictation's speech model; scripts/tuna-dictation-model checks them.
-%global tinyasr https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models
-Source1:        %{tinyasr}/en-es-it-pt.tzf.gz
-Source2:        %{tinyasr}/silero_vad.onnx.gz
 # The noise cancellation model; scripts/tuna-mic-model checks it.
-Source3:        https://raw.githubusercontent.com/ceva-ip/DPDFNet/afa8292f3b8083c3daadd06dbcfe4ff877dd3172/optimized_inference/models/dpdfnet2_48khz_hr/weights.f32#/dpdfnet2_48khz_hr.f32
+Source1:        https://raw.githubusercontent.com/ceva-ip/DPDFNet/afa8292f3b8083c3daadd06dbcfe4ff877dd3172/optimized_inference/models/dpdfnet2_48khz_hr/weights.f32#/dpdfnet2_48khz_hr.f32
 # tuna-rename: keep-begin
 Provides:       roost = %{version}-%{release}
 # tuna-rename: keep-end
@@ -101,8 +96,6 @@ Recommends:     gnome-keyring
 # --placeholders, opt-in) need it, and the service runs without it.
 Recommends:     fuse3
 Suggests:       orca
-# pw-record for the opt-in Dictation input source (#1915).
-Suggests:       pipewire-utils
 Suggests:       gdm
 # The apps in tuna-transfer-app's list for a new computer.
 Suggests:       flatpak
@@ -216,7 +209,6 @@ TUNA_MIC_MODEL_SRC=%{_sourcedir} scripts/tuna-mic-model %{buildroot}%{_libexecdi
 install -Dpm0755 target/release/tuna-dictation-engine %{buildroot}%{_libexecdir}/tuna-dictation-engine
 install -Dpm0644 share/ibus/component/tuna-dictation.xml %{buildroot}%{_datadir}/ibus/component/tuna-dictation.xml
 install -Dpm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml
-TUNA_DICTATION_MODEL_SRC=%{_sourcedir} scripts/tuna-dictation-model %{buildroot}%{_datadir}/tuna-dictation/models
 install -Dpm0755 packaging/marlin/tuna-geoclue-agent-policy %{buildroot}%{_libexecdir}/tuna-geoclue-agent-policy
 install -d %{buildroot}%{_datadir}/tuna-desktop/icons
 cp -a share/tuna-desktop/icons/. %{buildroot}%{_datadir}/tuna-desktop/icons/
@@ -288,7 +280,6 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_datadir}/ibus/component/tuna-dictation.xml
 %{_libexecdir}/tuna-dictation-engine
 %{_libexecdir}/tuna-audio/
-%{_datadir}/tuna-dictation/
 %{_libexecdir}/tuna-geoclue-agent-policy
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-fingerprint

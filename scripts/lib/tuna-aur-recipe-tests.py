@@ -91,19 +91,6 @@ class AurRecipe(unittest.TestCase):
         self.assertTrue(all(len(digest) == 64 for digest in sums[1:]))
         self.assertNotIn("TUNA_LOCAL_SRC", recipe.read_text())
 
-    def test_the_recipes_name_the_model_the_script_checks(self):
-        script = (ROOT / "scripts/tuna-dictation-model").read_text()
-        commit = re.search(r"^commit=([0-9a-f]{40})$", script, re.MULTILINE)[1]
-        sums = dict(re.findall(r'^    "(\S+) ([0-9a-f]{64})"$', script, re.MULTILINE))
-        self.assertEqual(sorted(sums), ["en-es-it-pt.tzf", "silero_vad.onnx"])
-        arch = RECIPE.read_text()
-        spec = (ROOT / "packaging/copr/tuna-desktop.spec").read_text()
-        self.assertIn(commit, arch)
-        self.assertIn(commit, spec)
-        for name, digest in sums.items():
-            self.assertIn(digest, arch)
-            self.assertIn(f"/{name}.gz", spec)
-
     def test_the_recipes_name_the_noise_model_the_script_checks(self):
         script = (ROOT / "scripts/tuna-mic-model").read_text()
         commit, digest = (re.search(rf"^{key}=([0-9a-f]+)$", script, re.MULTILINE)[1]

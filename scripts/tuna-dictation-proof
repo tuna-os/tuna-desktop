@@ -5,19 +5,19 @@
 #
 # Runs a private ibus-daemon (inside scripts/lib/tuna-proof-session --bus, private HOME and
 # XDG dirs) whose component path holds only tuna-dictation.xml pointing at
-# the built engine, a stub `pw-record` on PATH (it writes a short WAV and
-# finishes the file on SIGINT, as pw-record does) and a stub
-# OpenAI-compatible server on 127.0.0.1. A libibus client
-# (scripts/lib/tuna-dictation-client.py) then drives an input context:
+# the built engine and a stand-in `hex` on PATH (scripts/lib/tuna-dictation-hex).
+# A libibus client (scripts/lib/tuna-dictation-client.py) then drives an input
+# context:
 #
 #   G-DICTATION-COMMIT   F9 shows "Listening…", F9 again "Transcribing…",
-#                        the server's {"text"} is committed, and the
-#                        request was multipart with model and a WAV file.
-#   G-DICTATION-CANCEL   Focus-out while listening hides the preedit,
-#                        stops the recorder, sends nothing, commits nothing.
-#   G-DICTATION-REMOTE   A non-loopback endpoint with allow-remote off is
-#                        refused before recording: no recorder, no request,
-#                        no commit, an error naming "off this computer".
+#                        and what `dictation stop --print` answers is committed.
+#   G-DICTATION-CANCEL   Focus-out while listening hides the preedit, cancels
+#                        the recording and commits nothing.
+#   G-DICTATION-SETUP    With no speech model yet, nothing is recorded, the
+#                        person is told, and the model is downloaded.
+#   G-DICTATION-PREPARE  `--prepare` starts a Hex that is not running and
+#                        downloads its missing model.
+#   G-DICTATION-RETRY    A download that fails is tried again.
 #   G-DICTATION-KEYS     Keys other than F9 pass through to the app.
 #   G-DICTATION-PROPERTIES The engine registers its properties and the
 #                        Start/Stop item follows the state.
@@ -26,16 +26,10 @@
 #                        text and hands the input source back; with no focused field it
 #                        changes nothing.
 #   G-DICTATION-LISTED   The component lists "Dictation (Tuna)".
-#   G-DICTATION-BUILTIN  With no server set up and the model installed
-#                        (scripts/tuna-dictation-model), the built-in
-#                        recogniser types what a recording of synthetic speech
-#                        (scripts/lib/tuna-dictation-speech.wav) says, and no
-#                        server is asked.
 #
-# No microphone or PipeWire is used: the stub stands in for pw-record. The
-# model is downloaded, unless TUNA_DICTATION_MODEL_SRC holds it already.
+# No Hex, microphone or PipeWire is used.
 # Needs: ibus-daemon, python3 with gi IBus 1.0, dbus-daemon,
-# glib-compile-schemas, curl.
+# glib-compile-schemas.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -64,54 +58,16 @@ cp /usr/share/ibus/component/simple.xml "$work/components/"
 cp "$root/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml" "$work/schemas/"
 glib-compile-schemas --strict "$work/schemas"
 
-# The model, in this run's own data directory.
-"$root/scripts/tuna-dictation-model" "$work/data/tuna-dictation/models"
-
-# The stub recorder: pw-record's arguments, a 16 kHz mono s16 WAV, and a
-# complete file on SIGINT. Each start is logged for the proof. While
-# $TUNA_DICTATION_PROOF_SPEECH exists, that file is the recording.
-cat >"$work/bin/pw-record" <<'EOF'
-#!/usr/bin/env python3
-import signal, struct, sys, time, os
-log = os.environ["TUNA_DICTATION_PROOF_LOG"]
-with open(log, "a") as f:
-    f.write("record " + " ".join(sys.argv[1:]) + "\n")
-path = sys.argv[-1]
-samples = b"\x01\x00" * 1600
-def finish(*_):
-    speech = os.environ["TUNA_DICTATION_PROOF_SPEECH"]
-    if os.path.exists(speech):
-        with open(speech, "rb") as source, open(path, "wb") as out:
-            out.write(source.read())
-        with open(log, "a") as f:
-            f.write("stopped\n")
-        sys.exit(0)
-    with open(path, "wb") as out:
-        out.write(b"RIFF" + struct.pack("<I", 36 + len(samples)) + b"WAVEfmt ")
-        out.write(struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16))
-        out.write(b"data" + struct.pack("<I", len(samples)) + samples)
-    with open(log, "a") as f:
-        f.write("stopped\n")
-    sys.exit(0)
-signal.signal(signal.SIGINT, finish)
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
-while True:
-    time.sleep(0.05)
-EOF
-chmod +x "$work/bin/pw-record"
+cp "$root/scripts/lib/tuna-dictation-hex" "$work/bin/hex"
 
 export HOME=$work/home XDG_CACHE_HOME=$work/cache XDG_CONFIG_HOME=$work/config
-export XDG_RUNTIME_DIR=$work/runtime XDG_DATA_HOME=$work/data
-export TUNA_DICTATION_PROOF_SPEECH=$work/speech.wav
-export TUNA_DICTATION_PROOF_FIXTURE=$root/scripts/lib/tuna-dictation-speech.wav
+export XDG_RUNTIME_DIR=$work/runtime
 export IBUS_COMPONENT_PATH=$work/components
 export GSETTINGS_SCHEMA_DIR=$work/schemas GSETTINGS_BACKEND=keyfile
 export PATH=$work/bin:$PATH
-export TUNA_DICTATION_PROOF_LOG=$artifacts/recorder.log
+export TUNA_DICTATION_PROOF_HEX=$work/bin
 export TUNA_DICTATION_ENGINE=$engine
 export TUNA_IBUS_DEBUG=1
-: >"$TUNA_DICTATION_PROOF_LOG"
-
 status=0
 "$root/scripts/lib/tuna-proof-session" --bus -- /usr/bin/python3 -I "$root/scripts/lib/tuna-dictation-client.py" \
     "$artifacts" >"$artifacts/client.log" 2>&1 || status=$?

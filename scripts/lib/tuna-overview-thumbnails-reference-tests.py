@@ -45,10 +45,37 @@ def synthetic_capture():
                         **record(1 if name == "thumbnail-add" else 0, kept)},
         }
 
+    def strip_direction(name):
+        appear = name == "strip-appear"
+
+        def record(progress):
+            shown = progress if appear else 1 - progress
+            visible = appear or progress < 1
+            # A hidden actor may have no place: its rectangle is then null.
+            strip = actor(400.0) | {"visible": visible, "expand_fraction": shown,
+                                    "rect": [0, 20, 1280, 60 * shown] if visible else [None] * 4}
+            previews = [actor(10.0) | {"id": 7, "workspace": 0},
+                        actor(700.0 + shown) | {"id": 8, "workspace": int(appear)}]
+            return {"n_workspaces": 3 if appear else 2, "strip": strip,
+                    "thumbnails": [thumbnail(1, 0)] if visible and shown else [],
+                    "card": actor(200.0) | {"rect": [200, 100 + 40 * shown, 800, 500]},
+                    "previews": previews}
+
+        return {
+            "name": name,
+            "transitions": [{"target": "Synthetic", "property": "expand-fraction", "duration_ms": 123,
+                             "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0},
+                            {"target": "Synthetic", "property": "allocation", "duration_ms": 123,
+                             "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0}],
+            "samples": [{"t_ms": t, "png": f"{name}-{t}.png", **record(min(t / 250, 1))} for t in TIMES],
+            "settled": {"png": f"{name}-settled.png", **record(1)},
+        }
+
     return {
         "gnome_shell": "synthetic, not GNOME output", "monitor": "1280x800",
         "directions": [direction("thumbnail-add", [1, 2, 3, 4], 4),
-                       direction("thumbnail-collapse", [1, 2, 3, 4], 2)],
+                       direction("thumbnail-collapse", [1, 2, 3, 4], 2),
+                       strip_direction("strip-appear"), strip_direction("strip-disappear")],
     }
 
 
@@ -105,7 +132,8 @@ class OverviewThumbnailsReference(unittest.TestCase):
         self.assertEqual(gnome["image"][:2], ["image", "sha256:synthetic"])
         self.assertRegex(gnome["overview_thumbnails_js_sha256"], "^[0-9a-f]{64}$")
         directions = {d["name"]: d for d in reference["directions"]}
-        self.assertEqual(list(directions), ["thumbnail-add", "thumbnail-collapse"])
+        self.assertEqual(list(directions),
+                         ["thumbnail-add", "thumbnail-collapse", "strip-appear", "strip-disappear"])
         collapse = directions["thumbnail-collapse"]
         self.assertEqual(collapse["t_ms"], TIMES)
         self.assertEqual(collapse["n_workspaces"], [4] * 8 + [3] * 2)
@@ -122,6 +150,65 @@ class OverviewThumbnailsReference(unittest.TestCase):
         (title, identity), *rest = self.notices(done)
         self.assertEqual([title, *(t for t, _ in rest)], [TITLE, *(f"{TITLE}: {name}" for name in directions)])
         self.assertEqual(json.loads(identity) | {"directions": [json.loads(text) for _, text in rest]}, reference)
+
+    def test_the_strip_directions_keep_a_hidden_strip_cards_and_previews(self):
+        capture = synthetic_capture()
+        capture["directions"][3]["samples"][-1]["strip"] = None
+        done, reference = self.distil(capture)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        _, _, appear, disappear = reference["directions"]
+        self.assertEqual(appear["strip"]["expand_fraction"][:2], [0, 0.2])
+        self.assertEqual(appear["strip"]["rect"][0], [0, 20, 1280, 0])
+        self.assertEqual(appear["thumbnails"][0]["rect"][0], None)
+        self.assertEqual(appear["card"]["rect"][-1], [200, 140, 800, 500])
+        self.assertEqual([(p["id"], p["workspace"][-1]) for p in appear["previews"]], [(7, 0), (8, 1)])
+        self.assertEqual(disappear["strip"]["visible"][-2:], [False, None])
+        self.assertIsNone(disappear["strip"]["rect"][-2])
+
+    def test_incomplete_strip_directions_are_rejected(self):
+        def still(direction):
+            for sample in direction["samples"]:
+                sample["strip"] = direction["settled"]["strip"]
+
+        for message, change in (
+                ("directions are", lambda d: d.pop(2)),
+                ("directions are", lambda d: d.pop(3)),
+                ("strip-appear: GNOME ran no transition", lambda d: d[2]["transitions"].clear()),
+                ("strip-appear: GNOME ran no expand-fraction transition",
+                 lambda d: d[2]["transitions"][0].update(property="opacity")),
+                ("strip-disappear: GNOME ran no allocation transition",
+                 lambda d: d[3]["transitions"].pop(1)),
+                ("strip-disappear: samples at", lambda d: d[3]["samples"].pop(3)),
+                ("strip-disappear: missing settled", lambda d: d[3].update(settled=None)),
+                ("strip-appear at 50 ms: missing png", lambda d: d[2]["samples"][1].pop("png")),
+                ("strip-appear at 50 ms: missing card", lambda d: d[2]["samples"][1].update(card=None)),
+                ("strip-appear at 50 ms: missing previews", lambda d: d[2]["samples"][1].update(previews=[])),
+                ("strip-appear at 50 ms: missing thumbnails",
+                 lambda d: d[2]["samples"][1].pop("thumbnails")),
+                ("strip-appear at 50 ms: strip: missing rect",
+                 lambda d: d[2]["samples"][1]["strip"].update(rect=[None] * 4)),
+                ("strip-appear: the strip never changes", lambda d: still(d[2])),
+                ("strip-appear: a transition ends after the last sample",
+                 lambda d: d[2]["transitions"][0].update(since_ms=400)),
+                ("strip-appear: the last sample differs from settled",
+                 lambda d: d[2]["samples"][-1]["strip"].update(expand_fraction=0.9)),
+                ("strip-appear: the last sample differs from settled",
+                 lambda d: d[2]["samples"][-1]["card"].update(rect=[200, 130, 800, 500])),
+                ("strip-disappear: the last sample differs from settled",
+                 lambda d: d[3]["samples"][-1]["previews"].pop()),
+                ("strip-disappear: settled with the strip visible",
+                 lambda d: d[3]["settled"].update(strip=d[2]["settled"]["strip"])),
+                ("strip-appear: settled with 2 workspaces",
+                 lambda d: d[2]["settled"].update(n_workspaces=2))):
+            with self.subTest(message=message):
+                capture = synthetic_capture()
+                change(capture["directions"])
+                self.assert_rejected(capture, message)
+
+    def test_a_missing_strip_frame_is_rejected(self):
+        for frame in ("strip-appear-300.png", "strip-disappear-settled.png"):
+            with self.subTest(frame=frame):
+                self.assert_rejected(synthetic_capture(), f"frame {frame} is missing", missing=frame)
 
     def test_without_publish_only_the_file_is_written(self):
         done, reference = self.distil(synthetic_capture(), actions=True)

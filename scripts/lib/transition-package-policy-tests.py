@@ -70,10 +70,7 @@ DICTATION_ENGINE = 'usr/libexec/tuna-dictation-engine'
 SPEAKER_PLUGIN = 'usr/libexec/tuna-audio/libtuna_speaker_dsp.so'
 MIC_PLUGIN = 'usr/libexec/tuna-audio/libtuna_mic_dsp.so'
 MIC_MODEL_FILES = ('dpdfnet2_48khz_hr.f32', 'dpdfnet2_48khz_hr.f32.LICENSE')
-DICTATION_MODELS = 'usr/share/tuna-dictation/models'
-# What the package must carry of the speech model; stand-ins in fixtures.
-DICTATION_MODEL_FILES = ('en-es-it-pt.tzf', 'silero_vad.onnx', 'NOTICE')
-# The scripts that download models, without the download.
+# The script that downloads the model, without the download.
 MODEL_STUBS = {script: f'''#!/bin/sh
 set -eu
 install -d -m0755 "$(dirname "$1")" "$1"
@@ -81,8 +78,7 @@ for name in {' '.join(files)}; do
     printf '%s\\n' "$name" >"$1/$name"
     chmod 0644 "$1/$name"
 done
-''' for script, files in (('tuna-dictation-model', DICTATION_MODEL_FILES),
-                          ('tuna-mic-model', MIC_MODEL_FILES))}
+''' for script, files in (('tuna-mic-model', MIC_MODEL_FILES),)}
 NAUTILUS_TAILSCALE = 'usr/share/nautilus-python/extensions/tuna-tailscale.py'
 NAUTILUS_CLOUDDRIVE = 'usr/share/nautilus-python/extensions/tuna-clouddrive.py'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
@@ -149,7 +145,7 @@ def replace(entries, name, replacement=None):
 
 
 def stub_scripts(tree):
-    """tree/scripts: the checkout's, but for the model downloaders (no network here)."""
+    """tree/scripts: the checkout's, but for the model downloader (no network here)."""
     (tree / 'scripts').mkdir()
     for script in (ROOT / 'scripts').iterdir():
         if script.name not in MODEL_STUBS:
@@ -219,7 +215,6 @@ int main(int argc, char **argv) {
                            (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
                            (DICTATION_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml').read_text()),
                            (DICTATION_COMPONENT, (ROOT / 'share/ibus/component/tuna-dictation.xml').read_text()),
-                           *((f'{DICTATION_MODELS}/{name}', name + '\n') for name in DICTATION_MODEL_FILES),
                            (NAUTILUS_TAILSCALE, (ROOT / 'share/nautilus-python/extensions/tuna-tailscale.py').read_text()),
                            (NAUTILUS_CLOUDDRIVE, (ROOT / 'share/nautilus-python/extensions/tuna-clouddrive.py').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop

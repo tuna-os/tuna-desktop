@@ -1,3 +1,4 @@
+use crate::state::Preedit;
 use gio::glib;
 use gio::prelude::*;
 use std::process::{Command, Stdio};
@@ -6,8 +7,7 @@ const SHELL: &str = "org.gnome.Shell";
 const SHELL_PATH: &str = "/org/gnome/Shell";
 const MICROPHONE_ICON: &str = "audio-input-microphone-symbolic";
 const SOUND_SCHEMA: &str = "org.gnome.desktop.sound";
-pub const START_CUE: &str = "message-new-instant";
-pub const STOP_CUE: &str = "complete";
+const START_CUE: &str = "message-new-instant";
 
 /// The shell's OSD, as GNOME's own services show one.
 pub fn osd(session: &gio::DBusConnection, label: &str) {
@@ -41,11 +41,18 @@ fn event_sounds_on() -> bool {
     }
 }
 
-/// A freedesktop sound-theme cue, when the person has event sounds on.
-pub fn cue(id: &str) {
-    if !event_sounds_on() {
+/// The sound-theme cue for `preedit`. Only the start needs one: Hex sounds
+/// its own cues when a dictation it was told to start stops, but none as it
+/// starts.
+fn cue_for(preedit: Preedit) -> Option<&'static str> {
+    (preedit == Preedit::Listening).then_some(START_CUE)
+}
+
+/// Play the cue for `preedit`, when the person has event sounds on.
+pub fn cue(preedit: Preedit) {
+    let Some(id) = cue_for(preedit).filter(|_| event_sounds_on()) else {
         return;
-    }
+    };
     if let Ok(mut child) = Command::new("canberra-gtk-play")
         .args(["-i", id, "-d", "Dictation"])
         .stdin(Stdio::null())
@@ -54,5 +61,17 @@ pub fn cue(id: &str) {
         .spawn()
     {
         drop(gio::spawn_blocking(move || child.wait()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_listening_has_a_cue_as_hex_sounds_the_stop_itself() {
+        assert_eq!(cue_for(Preedit::Listening), Some("message-new-instant"));
+        assert_eq!(cue_for(Preedit::Starting), None);
+        assert_eq!(cue_for(Preedit::Transcribing), None);
     }
 }

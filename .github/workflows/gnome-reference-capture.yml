@@ -16,7 +16,8 @@ name: gnome-reference-capture
 # picker <-> app grid swap and its search fade for P-AN-07 (#499), publishes the
 # distilled reference the same way, and uploads it with its frames as the
 # gnome51-overview-transitions artifact. overview-thumbnails takes a workspace
-# thumbnail's add and collapse in GNOME 51's overview for P-AN-07 (#499),
+# thumbnail's add and collapse, and the thumbnail strip appearing and going
+# (strip-appear, strip-disappear), in GNOME 51's overview for P-AN-07 (#499),
 # publishes the distilled reference the same way, and uploads it with its frames
 # as the gnome51-overview-thumbnails artifact. overview-drag takes a window
 # preview's drag and snap-back in GNOME 51's overview for P-AN-07 (#499),

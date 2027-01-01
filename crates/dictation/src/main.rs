@@ -5,23 +5,22 @@
 //! with `--ibus`) when the person selects the input source. It owns the
 //! component's name on IBus's bus, exports `org.freedesktop.IBus.Factory`
 //! and one `org.freedesktop.IBus.Engine` per `CreateEngine`, as libibus's
-//! IBusFactory and IBusEngine do. Recording and the HTTP request run on
-//! GIO's blocking pool; the main loop only routes events.
+//! IBusFactory and IBusEngine do. Hex's commands run on their own thread; the
+//! main loop only routes events.
 
 use gio::glib;
 use gio::prelude::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
-use tuna_dictation::backend::{self, Target};
-use tuna_dictation::config::Config;
+use tuna_dictation::config;
 use tuna_dictation::control;
 use tuna_dictation::feedback;
-use tuna_dictation::local;
-use tuna_dictation::recorder::Recording;
+use tuna_dictation::hex;
 use tuna_dictation::state::{Action, Event, Machine, State};
-use tuna_dictation::transcription::Request;
 use tuna_dictation::wire::{self, Key};
 use tuna_ibus::ibus_properties::property_variant;
 
@@ -30,8 +29,10 @@ const ENGINE_IFACE: &str = "org.freedesktop.IBus.Engine";
 const SERVICE_IFACE: &str = "org.freedesktop.IBus.Service";
 /// A recording stops (and is transcribed) after this long.
 const MAX_RECORDING: Duration = Duration::from_secs(300);
-/// How often the recorder is checked for having died, and the limit.
-const WATCH_INTERVAL: Duration = Duration::from_millis(250);
+/// `--prepare` retries this often and this many times: at first login the
+/// Flatpak may still be installing and the network not yet up.
+const PREPARE_RETRY: Duration = Duration::from_secs(30);
+const PREPARE_ATTEMPTS: u32 = 120;
 /// How long an error stays in the auxiliary text.
 const ERROR_SHOWN: Duration = Duration::from_secs(8);
 
@@ -134,9 +135,7 @@ struct Engine {
     path: String,
     machine: Machine,
     registrations: Vec<gio::RegistrationId>,
-    recording: Option<Recording>,
-    target: Option<(Target, Config)>,
-    watch: Option<glib::SourceId>,
+    limit: Option<glib::SourceId>,
     error_generation: u64,
 }
 
@@ -174,14 +173,10 @@ impl Engine {
     }
 
     fn announce(&self, preedit: tuna_dictation::state::Preedit) {
-        use tuna_dictation::state::Preedit;
         if let Some(session) = &self.session {
             feedback::osd(session, preedit.text());
         }
-        feedback::cue(match preedit {
-            Preedit::Listening => feedback::START_CUE,
-            Preedit::Transcribing => feedback::STOP_CUE,
-        });
+        feedback::cue(preedit);
     }
 
     fn aux(&self, text: &str, visible: bool) {
@@ -208,9 +203,9 @@ impl Engine {
         }
     }
 
-    fn stop_watch(&mut self) {
-        if let Some(watch) = self.watch.take() {
-            watch.remove();
+    fn stop_limit(&mut self) {
+        if let Some(limit) = self.limit.take() {
+            limit.remove();
         }
     }
 }
@@ -256,15 +251,12 @@ fn run_events(engine: &Shared, event: Event) {
 
 fn perform(engine: &Shared, action: Action) -> Option<Event> {
     match action {
-        Action::StartRecording(session) => return start(engine, session),
+        Action::StartRecording(session) => start(engine, session),
         Action::Transcribe(session) => transcribe(engine, session),
         Action::DiscardRecording(_) => {
-            let mut this = engine.borrow_mut();
-            this.stop_watch();
-            this.target = None;
-            if let Some(recording) = this.recording.take() {
-                drop(gio::spawn_blocking(move || recording.discard()));
-            }
+            engine.borrow_mut().stop_limit();
+            hex::abandon();
+            drop(hex::queue(hex::cancel));
         }
         Action::Preedit(preedit) => {
             let this = engine.borrow();
@@ -286,7 +278,10 @@ fn show_error(engine: &Shared, message: &str) {
     let generation = {
         let mut this = engine.borrow_mut();
         this.error_generation += 1;
-        this.aux(&format!("Dictation failed: {message}"), true);
+        this.aux(message, true);
+        if let Some(session) = &this.session {
+            feedback::osd(session, message);
+        }
         this.error_generation
     };
     let weak = Rc::downgrade(engine);
@@ -300,111 +295,105 @@ fn show_error(engine: &Shared, message: &str) {
     });
 }
 
-/// Settle the recogniser before any audio exists, then start `pw-record`.
-fn start(engine: &Shared, session: u64) -> Option<Event> {
+/// `done` on the main loop with what the queued Hex command answered.
+fn when_answered<T: Send + 'static>(answer: Receiver<T>, done: impl FnOnce(Option<T>) + 'static) {
+    glib::MainContext::default().spawn_local(async move {
+        let answer = gio::spawn_blocking(move || answer.recv().ok()).await;
+        done(answer.ok().flatten());
+    });
+}
+
+fn start(engine: &Shared, session: u64) {
     {
         let mut this = engine.borrow_mut();
         this.error_generation += 1;
         this.aux("", false);
     }
-    let config = Config::load();
-    let target = match backend::choose(
-        &config,
-        &local::data_dirs(),
-        local::session_locale().as_deref(),
-    ) {
-        Ok(target) => target,
-        Err(refusal) => return Some(Event::RecorderFailed(session, refusal)),
-    };
-    let recording = match Recording::start() {
-        Ok(recording) => recording,
-        Err(e) => return Some(Event::RecorderFailed(session, e.to_string())),
-    };
-    match &target {
-        Target::Builtin(files) => debug(format!(
-            "recording session {session} for {}",
-            files.asr.display()
-        )),
-        Target::Server(endpoint) => {
-            debug(format!("recording session {session} for {}", endpoint.url));
-        }
-    }
-    let started = Instant::now();
     let weak = Rc::downgrade(engine);
-    let watch = glib::timeout_add_local(WATCH_INTERVAL, move || {
+    when_answered(hex::queue(hex::starter()), move |answer| {
         let Some(engine) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
+            return;
         };
-        let event = {
-            let mut this = engine.borrow_mut();
-            if this.machine.state() != State::Recording(session) {
-                this.watch = None;
-                return glib::ControlFlow::Break;
+        let event = match answer {
+            Some(Ok(())) => {
+                if engine.borrow().machine.state() == State::Starting(session) {
+                    limit(&engine, session);
+                }
+                Event::Started(session)
             }
-            if let Some(error) = this.recording.as_mut().and_then(Recording::failed) {
-                Some(Event::RecorderFailed(session, error))
-            } else if started.elapsed() >= MAX_RECORDING {
-                Some(Event::Limit(session))
-            } else {
-                None
+            Some(Err(error)) => {
+                if error == hex::Error::NoModel {
+                    let bus = engine.borrow().session.clone();
+                    prepare_in_background(bus);
+                }
+                Event::RecorderFailed(session, error.to_string())
             }
+            None => Event::RecorderFailed(session, "Dictation failed".into()),
         };
-        match event {
-            Some(event) => {
-                // The state machine's action removes this source; return
-                // Break so it is not removed twice.
-                engine.borrow_mut().watch = None;
-                dispatch(&engine, event);
-                glib::ControlFlow::Break
-            }
-            None => glib::ControlFlow::Continue,
-        }
+        dispatch(&engine, event);
     });
-    let mut this = engine.borrow_mut();
-    this.recording = Some(recording);
-    this.target = Some((target, config));
-    this.watch = Some(watch);
-    None
 }
 
-/// Stop the recorder and recognise the audio, off the main loop.
-fn transcribe(engine: &Shared, session: u64) {
-    let (recording, target) = {
-        let mut this = engine.borrow_mut();
-        this.stop_watch();
-        (this.recording.take(), this.target.take())
-    };
+/// Stop a recording left running for [`MAX_RECORDING`].
+fn limit(engine: &Shared, session: u64) {
     let weak = Rc::downgrade(engine);
-    glib::MainContext::default().spawn_local(async move {
-        let result = match (recording, target) {
-            (Some(recording), Some((target, config))) => gio::spawn_blocking(move || {
-                let audio = recording
-                    .finish()
-                    .map_err(|e| format!("could not read the recording: {e}"))?;
-                let Some(audio) = audio else {
-                    return Ok(String::new());
-                };
-                match target {
-                    Target::Builtin(files) => local::transcribe(&files, &audio),
-                    Target::Server(endpoint) => {
-                        let request = Request {
-                            model: &config.model,
-                            language: &config.language,
-                            audio: &audio,
-                        };
-                        tuna_dictation::client::transcribe(&endpoint, &request)
-                            .map_err(|e| e.to_string())
-                    }
-                }
-            })
-            .await
-            .unwrap_or_else(|_| Err("the transcription thread panicked".into())),
-            _ => Err("nothing was recorded".into()),
+    let source = glib::timeout_add_local_once(MAX_RECORDING, move || {
+        if let Some(engine) = weak.upgrade() {
+            // The source is gone once it has run: nothing left to remove.
+            engine.borrow_mut().limit = None;
+            dispatch(&engine, Event::Limit(session));
+        }
+    });
+    engine.borrow_mut().limit = Some(source);
+}
+
+fn transcribe(engine: &Shared, session: u64) {
+    engine.borrow_mut().stop_limit();
+    let weak = Rc::downgrade(engine);
+    when_answered(hex::queue(hex::stopper()), move |answer| {
+        let result = match answer {
+            Some(result) => result.map_err(|e| e.to_string()),
+            None => Err("Dictation failed".into()),
         };
         if let Some(engine) = weak.upgrade() {
             dispatch(&engine, Event::Transcribed(session, result));
         }
     });
+}
+
+/// Download what a key press found missing, and say when it is done.
+fn prepare_in_background(session: Option<gio::DBusConnection>) {
+    static PREPARING: AtomicBool = AtomicBool::new(false);
+    if PREPARING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    glib::MainContext::default().spawn_local(async move {
+        let result = gio::spawn_blocking(hex::prepare).await;
+        PREPARING.store(false, Ordering::Release);
+        let message = match result {
+            Ok(Ok(_)) => "Dictation is ready. Press F9".to_owned(),
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => return,
+        };
+        if let Some(session) = session {
+            feedback::osd(&session, &message);
+        }
+    });
+}
+
+/// `--prepare`, run by the shell when dictation is on: Hex running and its
+/// model downloaded before the first key press.
+fn prepare() {
+    for _ in 0..PREPARE_ATTEMPTS {
+        if !config::enabled() {
+            return;
+        }
+        match hex::prepare() {
+            Ok(_) => return,
+            Err(e) => eprintln!("tuna-dictation-engine: {e}; trying again"),
+        }
+        std::thread::sleep(PREPARE_RETRY);
+    }
 }
 
 fn engine_call(engine: &Shared, method: &str, params: &glib::Variant) -> Option<glib::Variant> {
@@ -477,9 +466,7 @@ fn create_engine(
         path: path.clone(),
         machine: Machine::default(),
         registrations: vec![],
-        recording: None,
-        target: None,
-        watch: None,
+        limit: None,
         error_generation: 0,
     }));
     let iface = node.lookup_interface(ENGINE_IFACE).expect("engine XML");
@@ -518,7 +505,7 @@ fn destroy(engine: &Shared) {
     dispatch(engine, Event::Disable);
     let (bus, registrations) = {
         let mut this = engine.borrow_mut();
-        this.stop_watch();
+        this.stop_limit();
         (this.bus.clone(), std::mem::take(&mut this.registrations))
     };
     for id in registrations {
@@ -665,6 +652,10 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("tuna-dictation-engine {}", release_version());
+        return;
+    }
+    if args.iter().any(|a| a == "--prepare") {
+        prepare();
         return;
     }
     if args.iter().any(|a| a == "--toggle") {
