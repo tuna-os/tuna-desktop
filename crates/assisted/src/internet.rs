@@ -2,7 +2,7 @@
 //! 0037, delivery step 2): the invitation text and the relay setting.
 //!
 //! Only values: nothing here opens a connection, looks up a name or stores
-//! anything. Only `internet_path`, which nothing installed can run, reads them.
+//! anything. Only `internet_path`, which is compiled only for tests, reads them.
 //! Internet use is not built.
 
 use std::fmt;

@@ -1,9 +1,9 @@
 //! The internet endpoint and its path rule (ADR 0037, delivery step 3a), over
 //! which the existing pairing and session run.
 //!
-//! **Only tests reach this.** It is not exported, and neither the service, the
-//! binary nor the apps call it. It is built to take step 3's measurements;
-//! internet use is not built.
+//! **Compiled only for tests** (`#[cfg(test)]` in `lib.rs`) until step 4 calls
+//! it, so no normal build contains it. It is here to take step 3's
+//! measurements; internet use is not built.
 //!
 //! An internet endpoint listens on the default route and has the one relay of
 //! the person's [`RelaySetting`]. A path may be that relay or any IP address,

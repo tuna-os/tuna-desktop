@@ -169,10 +169,10 @@ the [ledger row](../parity/P-EX-ASSIST.md).
 ### Step 3a: what is built
 
 The first part of step 3 is in
-[`internet_path`](../../crates/assisted/src/internet_path.rs): crate-private
-library code that only tests reach. The service, the `tuna-assisted` binary,
-D-Bus and the apps do not call it. It is being built to get step 3's
-measurements, by an agent's ruling on the maintainer's behalf. That ruling
+[`internet_path`](../../crates/assisted/src/internet_path.rs), a crate-private
+module that is compiled only for tests until step 4 calls it: no normal build
+contains it, so the service, the `tuna-assisted` binary, D-Bus and the apps
+cannot call it. It is being built to get step 3's measurements, by an agent's ruling on the maintainer's behalf. That ruling
 decides none of questions 4 to 7 and accepts neither the unaudited crates nor
 the NAT traversal probes for internet use.
 
