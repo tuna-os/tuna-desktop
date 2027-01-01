@@ -954,6 +954,7 @@ pub enum Cmd {
     Column(i32),
     StripScroll(tuna_shell_control::features::strip_scroll::StripScroll),
     FloatingLayer(tuna_shell_control::features::floating_layer::FloatingLayer),
+    CopySecret(tuna_shell_control::features::secret_clipboard::SecretClipboard),
     FocusWorkspace(u32),
     LayoutTour(crate::layout_guide::Answer),
     CloseShortcuts,

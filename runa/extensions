@@ -4,7 +4,7 @@
 # Usage: runa/extensions GTK_BIN_DIR RUNA_BINARY EXTENSION_BIN_DIR [ASSERTIONS]
 #
 # The four extensions Ohio ships switched on (Valent, Custom Command Menu, BudsLink, Tailscale),
-# searching, the tray, a crash of the shell, and extensions that hang, flood, crash or send what
+# searching, copying a secret, the tray, a crash of the shell, and extensions that hang, flood, crash or send what
 # they may not. EXTENSION_BIN_DIR has tuna-extension-hello and the tuna-ext-* programs. Takes
 # four minutes. ASSERTIONS gets the line the parity ledger reads.
 set -euo pipefail
@@ -289,6 +289,50 @@ enable "[]"
 check "until it is switched off" hides "Greet bye"
 escape
 
+# A secret that a choice asks for, as a password manager's extension copies one
+cat >"$dir/paste.py" <<'PY'
+import sys, gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+loop = GLib.MainLoop()
+def read(clipboard, result):
+    try:
+        text = clipboard.read_text_finish(result)
+    except GLib.Error:
+        text = None
+    types = clipboard.get_formats().get_mime_types() or []
+    with open(sys.argv[1], "w") as out:
+        print(text or "nothing", *(t for t in types if "password" in t.lower()), file=out)
+    loop.quit()
+def focused(window, _):
+    if window.is_active():
+        window.get_clipboard().read_text_async(None, read)
+window = Gtk.Window()
+window.connect("notify::is-active", focused)
+window.present()
+loop.run()
+PY
+# Only a window with the keyboard may read the clipboard.
+pastes() {
+    rm -f "$dir/pasted"
+    agent run timeout 5 "$python" "$dir/paste.py" "$dir/pasted" && grep -qxi -- "$1" "$dir/pasted"
+}
+sed -i 's/"add-search-provider"/&, "set-clipboard"/' "$manifests/org.tuna.extensions.Search.toml"
+agent run gsettings set org.tuna.shell.clipboard enabled true >/dev/null
+enable "['org.tuna.extensions.Search']"
+check "one that may copy a secret runs" shows 'searches=0 last= chosen='
+agent key super >/dev/null
+agent type "hi vault" >/dev/null
+check "it answers" shows "Greet vault"
+agent click "Greet vault" >/dev/null
+copied=$SECONDS
+check "the secret is on the clipboard with the overview closed, marked as one, and the second for that choice is not" \
+    pastes "proof-secret x-kde-passwordManagerHint"
+jq -e '[.. | strings] | all(contains("proof-secret") | not)' "$state" >/dev/null || fail "the secret is in the state"
+sleep $((copied + 32 - SECONDS))
+check "and it goes by itself" pastes "nothing"
+enable "[]"
+
 # The tray
 touch "$dir/tray"
 agent run gsettings set org.tuna.shell.tray enabled true
@@ -438,5 +482,6 @@ echo "ok: nothing panicked"
 
 if [ $# = 4 ]; then
     printf '%s\n' "G-EXTENSION-SETTINGS pass In a Runa session an extension that is only a manifest shows as running with nothing started for it, and its page in Tuna Settings has its row while it is on and holds its permission, and not the row for a setting that isn't installed" >>"$4"
+    printf '%s\n' "G-RUNA-EXTENSION-SECRET pass In Runa a secret that an extension sends after the user chose its search result is on the clipboard once the overview has closed, marked as a secret; a second one for the same choice is refused, and the clipboard is empty again after 30 seconds" >>"$4"
     printf '%s\n' "G-RUNA-EXTENSION-SEARCH pass In Runa an extension is sent nothing for an overview search without its declared prefix and only the words after it otherwise, its row shows under its name, reports back when chosen and goes when it is switched off, and the Tailscale port finds a device only with its prefix and opens that device's address in the file manager" >>"$4"
 fi

@@ -15,9 +15,12 @@ use std::io;
 use std::time::Duration;
 
 use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS};
-use tuna_extension::protocol::{Event, IconTone, MenuItem, NotifyAction, Request, SearchResult};
+use tuna_extension::protocol::{
+    Event, IconTone, MenuItem, NotifyAction, Request, SearchResult, SecretText,
+};
 use tuna_extension::sdk::Extension;
 use tuna_extension::system_status::{RestartPending, Topic};
+use tuna_extension::Capability;
 
 fn main() -> io::Result<()> {
     let id =
@@ -195,6 +198,15 @@ fn main() -> io::Result<()> {
                     }
                     Some(Event::ActivateResult { id }) => {
                         chosen = id.split(':').next().unwrap_or_default().to_owned();
+                        // As a password manager does (G-EXTENSION-SECRET):
+                        // one copy is taken, a second for the same choice
+                        // is not.
+                        if ext.granted(Capability::SetClipboard) {
+                            for text in ["proof-secret", "second-secret"] {
+                                let text = SecretText(text.into());
+                                ext.send(&Request::CopySecret { text })?;
+                            }
+                        }
                     }
                     Some(_) => {}
                 }

@@ -21,6 +21,13 @@ pub const MAX_NOTIFY_KEYS: usize = 16;
 pub const MAX_SEARCH_RESULTS: usize = 5;
 /// The word in a manifest's `search-prefix`, without its space.
 pub const MAX_SEARCH_PREFIX: usize = 16;
+/// A secret for the clipboard ([`crate::protocol::Request::CopySecret`]).
+pub const MAX_SECRET: usize = 16 * 1024;
+/// How long a secret stays on the clipboard.
+pub const SECRET_SECONDS: u32 = 30;
+/// How long after the user's choice its secret may come: a password
+/// manager first asks for a fingerprint or a master password.
+pub const CHOICE_SECONDS: u64 = 180;
 /// Themed icon names.
 pub const MAX_ICON: usize = 128;
 /// Live contributions (indicators, menus and toggles together).

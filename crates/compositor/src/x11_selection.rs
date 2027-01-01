@@ -1176,4 +1176,64 @@ mod tests {
         desk.x = XClient::connect(&desk.session);
         desk.until("the empty clipboard", |desk| desk.w.clipboard.is_none());
     }
+    /// A password an extension of the shell got for the user (the
+    /// `secret_clipboard` feature) is pasted like any other copy, says it is
+    /// a secret, is in no history, and goes when its time is up, when the
+    /// session locks, or when something else is copied.
+    #[test]
+    fn a_secret_from_the_shell_is_pasted_and_goes_again() {
+        let mut desk = Desk::start();
+        let history = Settings::from_wire(true, 25, 3600, 300);
+        let state = &mut desk.session.state;
+        state
+            .clipboard_history
+            .set_settings(history, Instant::now());
+        let clipboard = desk.x.clipboard;
+        let now = Instant::now();
+        let until = now + std::time::Duration::from_secs(45);
+        let offered =
+            |desk: &Desk| desk.w.clipboard.is_some() && desk.w.mimes == [TEXT, SENSITIVE_HINT.0];
+        for (at, locked) in [(until, false), (now, true)] {
+            desk.session.state.copy_secret("hunter2".into(), until);
+            desk.until("the secret's offer", |desk| offered(desk));
+            assert_eq!(desk.w.mimes, [TEXT, SENSITIVE_HINT.0]);
+            assert_eq!(desk.paste(TEXT), b"hunter2");
+            assert_eq!(desk.paste(SENSITIVE_HINT.0), SENSITIVE_HINT.1);
+            // One window for each paste: Smithay fails the first again at the second.
+            desk.x = XClient::connect(&desk.session);
+            let utf8 = desk.x.utf8;
+            assert_eq!(
+                desk.x_paste(clipboard, utf8).as_deref(),
+                Some(&b"hunter2"[..])
+            );
+            let history = &desk.session.state.clipboard_history;
+            assert_eq!(history.current_item().unwrap().kind, ClipKind::Sensitive);
+            assert!(history.items().is_empty());
+
+            desk.session.state.expire_secret(now, false);
+            assert!(desk
+                .session
+                .state
+                .clipboard_manager
+                .secret_deadline()
+                .is_some());
+            desk.session.state.expire_secret(at, locked);
+            desk.until("the empty clipboard", |desk| desk.w.clipboard.is_none());
+            assert!(desk
+                .session
+                .state
+                .clipboard_manager
+                .secret_deadline()
+                .is_none());
+        }
+
+        desk.session.state.copy_secret("hunter2".into(), until);
+        desk.until("the secret's offer", |desk| offered(desk));
+        desk.x.own(clipboard, b"something else");
+        desk.until("the other copy", |desk| {
+            !offered(desk) && desk.w.clipboard.is_some()
+        });
+        desk.session.state.expire_secret(until, false);
+        assert_eq!(desk.paste(TEXT), b"something else");
+    }
 }

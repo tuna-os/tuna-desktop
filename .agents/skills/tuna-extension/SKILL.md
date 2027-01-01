@@ -213,7 +213,8 @@ The environment is not the user's shell environment:
 - There is no `WAYLAND_DISPLAY` or `DISPLAY`. Don't open GTK windows; open
   apps with `gio::AppInfo`/D-Bus activation, or `xdg-open` via the session
   bus.
-- Limits: 256 open files, 2 GiB of address space, no core dumps.
+- Limits: 256 open files, 2 GiB of address space (without `[sandbox]` you may
+  raise it with `setrlimit` for a program that needs it), no core dumps.
 - stdin is the shell connection until `connect` swaps it for `/dev/null`.
   Never read stdin yourself.
 

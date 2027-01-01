@@ -506,6 +506,33 @@ Evidence: unit tests in `crates/extension/src/manifest.rs`,
 `crates/extensions-app/src/main.rs`, and proofs `G-EXTENSION-SEARCH`
 and `G-EXTENSION-BROKER-SHELL`.
 
+### Extension secrets
+
+Extension API v1 `copy-secret`, under `set-clipboard`, lets an extension put
+a secret on the clipboard after the surface the user chose it on has closed
+([extensions](extensions.md#copying-a-secret)). The compositor takes a
+client's clipboard only while it has the keyboard, and this is the one way
+past that for an extension:
+
+- **One copy for each choice.** The broker accepts it once after the user
+  chose a search result, a menu row or a notification button that this
+  extension sent, within 180 s. An extension can't change the clipboard on
+  its own, nor twice for one choice. It can put another text there than the
+  row promised, as with a row's `copy`.
+- **Write only.** Nothing about the clipboard comes back.
+- **Marked and short-lived.** The selection carries
+  `x-kde-passwordManagerHint`. The clipboard history never holds it, also not
+  masked. The compositor drops it after 30 s and when the session locks, and
+  refuses one that arrives while the session is locked.
+- **In no log.** The types it travels in print without their text. The
+  shell and the broker forward it and keep no copy.
+- **What is left.** While it is there, the focused application can read it,
+  as it can any copy. A remote desktop session with clipboard access can too.
+
+Evidence: unit tests in `crates/extension/src/broker/tests.rs`,
+`crates/shell-control-schema/src/features/secret_clipboard.rs` and
+`crates/compositor/src/x11_selection.rs`, and proof `G-RUNA-EXTENSION-SECRET`.
+
 ### Native CI reference observer (not product authority)
 
 `packaging/marlin/vm-lane/tuna-vm-gnome-reference` is a fixed, finite CI
