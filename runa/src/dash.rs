@@ -67,18 +67,17 @@ pub fn layout_on(s: &Session, on: &Spot, more: usize, room: bool) -> Layout {
         // As GNOME does, its icons get smaller until it fits the monitor.
         // Before the screen's size is known, there is nothing to fit.
         let most = if width > 0.0 { width } else { f32::INFINITY };
-        let long = |look: &DashLook| {
-            let (length, _) = look.size(count + more, line.is_some());
-            // The room is as wide as an icon, not as an item.
-            length + if room { look.icon } else { 0.0 }
-        };
+        // The room for a dragged app is as wide as an icon, not as an item.
+        let long = |look: &DashLook| look.size(count + more, line.is_some()).0;
         let mut look = DashLook::default();
         for size in dock::ICON_SIZES.iter().rev().map(|&size| size as f32) {
-            if long(&look) > most && size < look.icon {
+            // The room counts even while there is none: icons that shrank only for it would take
+            // the dash away from under the pointer that drags the app.
+            if long(&look) + look.icon > most && size < look.icon {
                 look.icon = size;
             }
         }
-        let length = long(&look);
+        let length = long(&look) + if room { look.icon } else { 0.0 };
         let (_, thick) = look.size(0, false);
         // With too many for the smallest ones, it scrolls.
         let shown = length.min(most);
@@ -670,12 +669,15 @@ mod tests {
         // Two apps, a line and Show Apps, and `more` others.
         let at = |more, room| layout_on(&s, &Spot::primary(s.screen), more, room);
         assert_eq!(at(0, false).look.icon, 64.0);
-        // Sixteen items are the most that fit at full size.
-        assert_eq!(at(13, false).look.icon, 64.0);
-        for (more, room, icon) in [(14, false, 48.0), (13, true, 48.0), (20, false, 32.0)] {
-            let l = at(more, room);
-            assert_eq!(l.look.icon, icon, "{more} more");
-            assert!(l.at[0] >= 0.0 && l.at[0] + l.at[2] <= 1366.0, "{:?}", l.at);
+        // Fifteen items are the most that fit at full size with room for a dragged app.
+        assert_eq!(at(12, false).look.icon, 64.0);
+        for (more, icon) in [(13, 48.0), (20, 32.0)] {
+            for room in [false, true] {
+                let l = at(more, room);
+                assert_eq!(l.look.icon, icon, "{more} more");
+                assert!(l.at[0] >= 0.0 && l.at[0] + l.at[2] <= 1366.0, "{:?}", l.at);
+                assert_eq!(l.length, l.at[2], "it does not scroll");
+            }
         }
         // Too many even for the smallest: it is as wide as the monitor, and scrolls.
         let l = at(100, false);
