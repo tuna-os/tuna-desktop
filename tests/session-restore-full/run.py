@@ -70,14 +70,14 @@ parser.add_argument("--flatpak", action="store_true")
 parser.add_argument("--flatpak-app", type=Path)
 parser.add_argument("--home", type=Path, help="the user's home (default: in --out; in /home with --flatpak)")
 args = parser.parse_args()
-if not (args.flatpak or args.extensions):
+if not args.flatpak and not args.extensions:
     parser.error("--extensions is required without --flatpak")
 out = args.out
 # A Flatpak's home holds its repository: kept out of the artifacts, and out
 # of /tmp and /var, which the sandbox replaces.
 home = args.home or (Path("/home/tuna-restore") if args.flatpak else out / "home")
 prefix_gates = "G-RESTORE-FLATPAK" if args.flatpak else "G-RESTORE"
-GATES = ["PORTAL", "LOGOUT", "CRASH", "SLOW-SAVE"] + (["ISOLATION"] if args.flatpak else ["EXTENSIONS"])
+GATES = ["PORTAL", "LOGOUT", "CRASH", "SLOW-SAVE", "ISOLATION" if args.flatpak else "EXTENSIONS"]
 INTRUDER = "org.tuna.SessionRestoreIntruder"
 RUNTIME = "org.tuna.SessionRestore.Platform"
 shutil.rmtree(home, ignore_errors=True)
@@ -135,12 +135,12 @@ else:
     desktop_file.write_text(
         f"[Desktop Entry]\nType=Application\nName=Session Restore Demo\nExec={demo}\nTerminal=false\n")
 
-# The same binary that runs on stock GTK, loading the patched one.
+# The same binary that runs on stock GTK, loading the patched one. Not part of
+# the Flatpak run.
 extensions = f"/usr/bin/env LD_LIBRARY_PATH={args.prefix}/lib64 {args.extensions}"
-if args.extensions:
+if not args.flatpak:
     (data / "applications" / f"{EXTENSIONS_APP}.desktop").write_text(
         f"[Desktop Entry]\nType=Application\nName=Extensions\nExec={extensions}\nTerminal=false\n")
-
 
 
 def flatpak_runtime(work, repo):
@@ -474,69 +474,6 @@ def saved_texts():
     return {w[1]["title"]: (w[1].get("text"), w[1].get("wrap")) for w in doc[2] if "title" in w[1]}
 
 
-def extensions_journey():
-    """Tuna's Extensions window: its size and open page."""
-    core, daemon = login(6)
-    wait(lambda: len(windows()) == 5, "the demo is back before Extensions starts", 30)
-    time.sleep(2)
-    desktop = str(data / "applications" / f"{EXTENSIONS_APP}.desktop")
-    spawn(["gio", "launch", desktop], "extensions-1", {"WAYLAND_DISPLAY": SOCKET})
-    first = extensions_size()
-    # The new window has the focus: cycle its column to another width.
-    key("super+r")
-    sized = extensions_size()
-    check(sized != first, f"the Extensions window kept its size: {sized}")
-    # A second launch hands its page to the running window.
-    spawn([*extensions.split(), "--extension", "builtin:dock"], "extensions-2", {"WAYLAND_DISPLAY": SOCKET})
-    time.sleep(3)
-    logout(core, daemon)
-    check(saved_page() == "builtin:dock", f"the logout saved the page {saved_page()!r}")
-
-    core, daemon = login(7)
-    wait(lambda: f"relaunching {EXTENSIONS_APP}" in log_of("compositor-7"), "Extensions is relaunched", 15)
-    back = extensions_size()
-    receipt["steps"].append({"extensions": {"saved": sized, "restored": back}})
-    check(back == sized, f"Extensions came back as {back}, not {sized}")
-    time.sleep(2)
-    # Saving again writes the page now open.
-    logout(core, daemon)
-    check(saved_page() == "builtin:dock", f"the restored window is on {saved_page()!r}")
-
-    # Killed: its page waits for the next window.
-    core, daemon = login(8)
-    wait(lambda: f"relaunching {EXTENSIONS_APP}" in log_of("compositor-8"), "Extensions is relaunched", 15)
-    extensions_size()
-    time.sleep(2)
-    for pid in extensions_pids():
-        os.kill(pid, signal.SIGKILL)
-    wait(lambda: not windows(EXTENSIONS_APP), "Extensions is gone")
-    time.sleep(2)
-    logout(core, daemon)
-
-    # A search alone does not register for restore.
-    core, daemon = login(9)
-    time.sleep(5)
-    before = extensions_states()
-    search_service("extensions-search-9")
-    time.sleep(2)
-    logout(core, daemon)
-    check(extensions_states() == before, "a search changed the saved state")
-
-    core, daemon = login(10)
-    time.sleep(5)
-    check(not windows(EXTENSIONS_APP) and not extensions_pids(), "a search run was relaunched")
-    search_service("extensions-search-10")
-    search_call("LaunchSearch", "['dock']", "0")
-    recovered = extensions_size()
-    check(recovered == sized, f"Extensions was recovered as {recovered}, not {sized}")
-    time.sleep(2)
-    logout(core, daemon)
-    check(saved_page() == "builtin:dock", f"the recovered window is on {saved_page()!r}")
-    results["EXTENSIONS"] = ("relaunched at login with its window at the same size, on the Dock's page; "
-                                       "a search alone left that state as it was, and the window a search "
-                                       "opened after a crash recovered it")
-
-
 success = False
 try:
     spawn(["Xvfb", ":99", "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp", "-noreset"], "xvfb")
@@ -666,8 +603,67 @@ try:
     check({k: v[0] for k, v in texts.items()} == typed, f"the slow save holds {texts}")
     results["SLOW-SAVE"] = "hung for 2.5 s as the logout asked it to save, it was waited for and lost nothing"
 
+    # --- Tuna's Extensions window: its size and open page.
     if not args.flatpak:
-        extensions_journey()
+        core, daemon = login(6)
+        wait(lambda: len(windows()) == 5, "the demo is back before Extensions starts", 30)
+        time.sleep(2)
+        desktop = str(data / "applications" / f"{EXTENSIONS_APP}.desktop")
+        spawn(["gio", "launch", desktop], "extensions-1", {"WAYLAND_DISPLAY": SOCKET})
+        first = extensions_size()
+        # The new window has the focus: cycle its column to another width.
+        key("super+r")
+        sized = extensions_size()
+        check(sized != first, f"the Extensions window kept its size: {sized}")
+        # A second launch hands its page to the running window.
+        spawn([*extensions.split(), "--extension", "builtin:dock"], "extensions-2", {"WAYLAND_DISPLAY": SOCKET})
+        time.sleep(3)
+        logout(core, daemon)
+        check(saved_page() == "builtin:dock", f"the logout saved the page {saved_page()!r}")
+
+        core, daemon = login(7)
+        wait(lambda: f"relaunching {EXTENSIONS_APP}" in log_of("compositor-7"), "Extensions is relaunched", 15)
+        back = extensions_size()
+        receipt["steps"].append({"extensions": {"saved": sized, "restored": back}})
+        check(back == sized, f"Extensions came back as {back}, not {sized}")
+        time.sleep(2)
+        # Saving again writes the page now open.
+        logout(core, daemon)
+        check(saved_page() == "builtin:dock", f"the restored window is on {saved_page()!r}")
+
+        # Killed: its page waits for the next window.
+        core, daemon = login(8)
+        wait(lambda: f"relaunching {EXTENSIONS_APP}" in log_of("compositor-8"), "Extensions is relaunched", 15)
+        extensions_size()
+        time.sleep(2)
+        for pid in extensions_pids():
+            os.kill(pid, signal.SIGKILL)
+        wait(lambda: not windows(EXTENSIONS_APP), "Extensions is gone")
+        time.sleep(2)
+        logout(core, daemon)
+
+        # A search alone does not register for restore.
+        core, daemon = login(9)
+        time.sleep(5)
+        before = extensions_states()
+        search_service("extensions-search-9")
+        time.sleep(2)
+        logout(core, daemon)
+        check(extensions_states() == before, "a search changed the saved state")
+
+        core, daemon = login(10)
+        time.sleep(5)
+        check(not windows(EXTENSIONS_APP) and not extensions_pids(), "a search run was relaunched")
+        search_service("extensions-search-10")
+        search_call("LaunchSearch", "['dock']", "0")
+        recovered = extensions_size()
+        check(recovered == sized, f"Extensions was recovered as {recovered}, not {sized}")
+        time.sleep(2)
+        logout(core, daemon)
+        check(saved_page() == "builtin:dock", f"the recovered window is on {saved_page()!r}")
+        results["EXTENSIONS"] = ("relaunched at login with its window at the same size, on the Dock's page; "
+                                 "a search alone left that state as it was, and the window a search "
+                                 "opened after a crash recovered it")
     success = True
 except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
     receipt["failure"] = str(error)

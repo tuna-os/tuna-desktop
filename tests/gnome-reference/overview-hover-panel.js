@@ -13,11 +13,16 @@
 // preview's own showOverlay(true) or hideOverlay(true) starts it instead; each
 // direction records which in `input`.
 //
-// The panel's background is not captured. _panel.scss gives #panel a CSS
+// Then the panel's background, in `panel`. _panel.scss gives #panel a CSS
 // transition-duration, and no ease() runs it: st_widget_recompute_style starts
 // an StThemeNodeTransition with its own ClutterTimeline, held in StWidget's
-// private transition_animation. A script cannot reach that timeline to pause or
-// seek it, so it cannot be sampled at fixed animation times.
+// private transition_animation, which a script cannot pause or seek. So it is
+// sampled in real time, slowed down: st_theme_node_get_transition_duration
+// multiplies by St.Settings' slow_down_factor. #overviewGroup is given a flat
+// light colour, and one pixel of the panel clear of text and icons is picked
+// repeatedly while the overview opens (panel-overview-show) and closes
+// (panel-overview-hide). A failure here is recorded in panel.error and leaves
+// the hover results.
 //
 // Sources relied on, gnome-shell tag 51.0:
 //   js/ui/windowPreview.js: a Clutter.MotionController calls _onEnter and
@@ -27,6 +32,9 @@
 //   data/theme/gnome-shell-sass/widgets/_panel.scss: $panel_transition_duration.
 //   src/st/st-widget.c: st_widget_recompute_style, transition_animation.
 //   src/st/st-theme-node-transition.c: st_theme_node_transition_new.
+//   src/st/st-theme-node.c: st_theme_node_get_transition_duration.
+//   js/ui/panel.js: the overview pseudo class, on 'showing' and 'hiding'.
+//   js/ui/layout.js: overviewGroup, shown for as long as the overview is.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -37,12 +45,19 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 
 Gio._promisify(Shell.Screenshot.prototype, 'screenshot');
+Gio._promisify(Shell.Screenshot.prototype, 'pick_color');
 
 const OUT = GLib.getenv('GREF_OUT') ?? '/out';
 // scripts/tuna-overview-hover-panel-reference expects these times and names.
 const TIMES = [0, 50, 100, 150, 200, 250];
 // Over the wallpaper: no preview, dash or hot corner.
 const AWAY = [20, 700];
+// The panel: gnome-shell's $panel_transition_duration, how much it is slowed
+// down, what lies behind it in the overview and the time between two samples.
+const PANEL_FADE_MS = 250;
+const SLOW_DOWN = 20;
+const BACKDROP = [204, 204, 204];
+const PANEL_STEP_MS = 100;
 // The test windows, one at a time, and what their directions are called.
 const WINDOWS = [
     {width: 640, height: 480, suffix: ''},
@@ -287,6 +302,58 @@ async function sample(name, preview, previewSize, target, method, result) {
     result.settled = {png: await screenshot(`overview-${name}-settled`), ...record(preview)};
 }
 
+async function pick(point) {
+    const [color] = await new Shell.Screenshot().pick_color(...point);
+    return [color.red, color.green, color.blue];
+}
+
+// One fade of the panel, in real time from `start()` to past its end.
+async function fadePanel(point, start, done, result) {
+    result.from = await pick(point);
+    const t0 = GLib.get_monotonic_time();
+    start();
+    let elapsed = 0;
+    while (elapsed < PANEL_FADE_MS * SLOW_DOWN + 1000) {
+        await Scripting.sleep(PANEL_STEP_MS);
+        elapsed = (GLib.get_monotonic_time() - t0) / 1000;
+        result.samples.push({t_ms: elapsed, color: await pick(point)});
+    }
+    await waitFor(`${result.name} to finish`, done);
+    await Scripting.sleep(1000);
+    result.to = await pick(point);
+}
+
+// Fills `panel` as it goes. Takes the last hovered preview's window away first.
+async function samplePanel(preview, panel) {
+    const settings = St.Settings.get();
+    const group = Main.layoutManager.overviewGroup;
+    const factor = settings.slow_down_factor;
+    const style = group.get_style();
+    try {
+        await closePreview(preview);
+        await Scripting.sleep(1000);
+        const monitor = Main.layoutManager.primaryMonitor;
+        const [, top] = Main.panel.get_transformed_position();
+        const [, height] = Main.panel.get_transformed_size();
+        // Between the Activities button and the clock.
+        panel.point = [Math.round(monitor.x + monitor.width / 4), Math.floor(top + height / 2)];
+        group.set_style(`background-color: rgb(${BACKDROP.join(', ')});`);
+        settings.slow_down_factor = SLOW_DOWN;
+        for (const [name, start, done] of [
+            ['panel-overview-show', () => Main.overview.show(),
+                () => Main.overview.visible && !Main.overview.animationInProgress],
+            ['panel-overview-hide', () => Main.overview.hide(), () => !Main.overview.visible],
+        ]) {
+            const result = {name, from: null, samples: [], to: null};
+            panel.directions.push(result);
+            await fadePanel(panel.point, start, done, result);
+        }
+    } finally {
+        settings.slow_down_factor = factor;
+        group.set_style(style);
+    }
+}
+
 export async function run() {
     let stage = null;
     const enter = name => {
@@ -328,6 +395,16 @@ export async function run() {
                 reference.directions.push(result);
                 await sample(name, preview, [...previewSize], target, method, result);
             }
+        }
+        save(); // the hover results, whatever becomes of the panel's
+        enter('panel');
+        const panel = reference.panel = {slow_down_factor: SLOW_DOWN, backdrop: BACKDROP,
+            point: null, directions: []};
+        try {
+            await samplePanel(preview, panel);
+        } catch (error) {
+            panel.error = String(error?.message ?? error);
+            printerr(`GREF overview hover panel error in the panel series: ${panel.error}`);
         }
         save();
         print('GREF overview hover panel done');

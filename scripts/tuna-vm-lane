@@ -7288,6 +7288,13 @@ def main():
                f"Super+L and PAM unlock transitions: {transitions}")
     panics = [ln for ln in text.splitlines() if "panicked" in ln]
     record("V-NOPANIC", not panics, panics[0] if panics else "no panicked in serial log")
+    if panics:
+        # The panic line has only the place; the message and what the session
+        # did next are in the lines after it, far above the printed log tail.
+        serial = text.splitlines()
+        first = serial.index(panics[0])
+        print("tuna-vm-lane: serial log around the first panic:\n"
+              + "\n".join(serial[max(0, first - 15):first + 40]), flush=True)
     record_updaters(updaters, text, out, record)
     if a.published:
         record("V-STRICT-PUBLISHED", is_strict_published(mode),
