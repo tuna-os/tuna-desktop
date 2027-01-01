@@ -9,13 +9,21 @@ target/gnome-reference-overview-hover-panel). For each direction (pointer onto
 a window preview and off it, for a 640x480 window, a portrait one and a square one) the
 reference keeps the preview's resting size, how it was triggered, the transitions GNOME ran and,
 as one list per value with an entry per sample time, the preview's window,
-title and close button. The panel background is not captured;
-overview-hover-panel.js says why. A capture that failed, lacks a direction,
+title and close button. A capture that failed, lacks a direction,
 sample, frame or field, has a direction without transitions, one whose sampled
 values never move, or a portrait one whose resting window is not taller than
 wide or a square one whose resting window
 width and height differ by more than 1 px, is rejected, so a partial capture cannot become the
 measured reference.
+
+`panel` is the panel background's fade as the overview opens and closes, sampled
+in real time at a large slow-down factor: each direction's settled ends and the
+sample times and colours. A series that failed, has too few samples (also in the
+middle of the fade), times that do not increase, a value that moves more than
+one byte level against the fade, that starts late, ends before the slowed
+transition does or not at its settled value, or settled ends that are not the
+backdrop and something much darker or lighter, is rejected: the hover reference
+is still written and published, without `panel`, and the run fails.
 
 --publish also prints the reference as one compact JSON line, the last line of
 stdout, prefixed OVERVIEW-HOVER-PANEL-REFERENCE, and appends it to the step
@@ -46,6 +54,8 @@ DIRECTIONS = {"hover-enter": True, "hover-leave": False,
 INPUTS = ("pointer", "signal")
 # The values hovering animates.
 MOVING = (("window", "scale"), ("title", "opacity"), ("close_button", "opacity"))
+PANEL_DIRECTIONS = ("panel-overview-show", "panel-overview-hide")
+PANEL_FADE_MS = 250  # gnome-shell's $panel_transition_duration, before the slow-down
 NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
 TITLE = "GNOME 51 overview hover"
 
@@ -176,6 +186,66 @@ def distil(capture, image, directory):
     })
 
 
+def distil_fade(direction, backdrop, duration):
+    name = direction["name"]
+    opening = name == PANEL_DIRECTIONS[0]
+    start, end = (pair(name, direction, k, 3) for k in ("from", "to"))
+    overview, desktop = (end, start) if opening else (start, end)
+    if any(abs(o - b) > 1 for o, b in zip(overview, backdrop)):
+        fail(f"{name}: the overview end is not the backdrop")
+    if any(abs(d - b) < 128 for d, b in zip(desktop, backdrop)):
+        fail(f"{name}: the desktop end is too close to the backdrop")
+    samples = direction["samples"]
+    if len(samples) < 20:
+        fail(f"{name}: too few samples")
+    times = [number(f"{name}: sample", s, "t_ms") for s in samples]
+    colors = [pair(f"{name}: sample", s, "color", 3) for s in samples]
+    if times[0] < 0 or any(b <= a for a, b in zip(times, times[1:])):
+        fail(f"{name}: sample times do not increase")
+    if times[0] > duration / 10:
+        fail(f"{name}: the samples start late")
+    if times[-1] < duration:
+        fail(f"{name}: the samples end before the transition does")
+    if all(c == colors[0] for c in colors):
+        fail(f"{name}: the samples never move")
+    for channel in range(3):
+        sign = 1 if end[channel] > start[channel] else -1
+        furthest = sign * start[channel]
+        for color in colors:
+            if sign * color[channel] < furthest - 1:
+                fail(f"{name}: the value moves against the fade")
+            furthest = max(furthest, sign * color[channel])
+        if abs(colors[-1][channel] - end[channel]) > 1:
+            fail(f"{name}: the last sample is not the settled value")
+        span = end[channel] - start[channel]
+        if sum(0.25 <= (c[channel] - start[channel]) / span <= 0.75 for c in colors) < 5:
+            fail(f"{name}: too few samples in the middle of the fade")
+    return {"name": name, "from": start, "to": end, "t_ms": times, "color": colors}
+
+
+def distil_panel(capture):
+    panel = capture.get("panel")
+    if panel is None:
+        fail("capture is missing panel")
+    if panel.get("error"):
+        fail(f"panel capture failed: {panel['error']}")
+    factor = number("panel", panel, "slow_down_factor")
+    if factor < 10:
+        fail("panel: slow_down_factor is too small")
+    backdrop = pair("panel", panel, "backdrop", 3)
+    if min(backdrop) < 128:
+        fail("panel: the backdrop is not light")
+    names = [d.get("name") for d in panel["directions"]]
+    if names != list(PANEL_DIRECTIONS):
+        fail(f"panel: directions are {names}, expected {list(PANEL_DIRECTIONS)}")
+    return rounded({
+        "slow_down_factor": factor,
+        "backdrop": backdrop,
+        "point": pair("panel", panel, "point", 2),
+        "directions": [distil_fade(d, backdrop, PANEL_FADE_MS * factor) for d in panel["directions"]],
+    })
+
+
 def rounded(value):
     if isinstance(value, float):
         return round(value, 4)
@@ -203,8 +273,11 @@ def messages(value):
 
 def publish(reference):
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        identity = {k: v for k, v in reference.items() if k != "directions"}
-        for title, value in ((TITLE, identity), *((f"{TITLE}: {d['name']}", d) for d in reference["directions"])):
+        identity = {k: v for k, v in reference.items() if k not in ("directions", "panel")}
+        notices = [(TITLE, identity), *((f"{TITLE}: {d['name']}", d) for d in reference["directions"])]
+        if "panel" in reference:
+            notices.append((f"{TITLE}: panel", reference["panel"]))
+        for title, value in notices:
             parts = messages(value)
             for i, part in enumerate(parts, 1):
                 suffix = f" ({i} of {len(parts)})" if len(parts) > 1 else ""
@@ -236,11 +309,23 @@ def main(argv):
         if isinstance(e, SystemExit):
             raise
         fail(f"capture is malformed: {e!r}")
+    # A bad panel series does not cost the hover reference.
+    rejected = None
+    try:
+        reference["panel"] = distil_panel(capture)
+    except SystemExit as e:
+        rejected = str(e)
+    except (AttributeError, KeyError, TypeError) as e:
+        rejected = f"tuna-overview-hover-panel-reference: panel is malformed: {e!r}"
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(reference, indent=1) + "\n")
     print(f"tuna-overview-hover-panel-reference: GNOME {capture['gnome_shell']} preview hover -> {a.out}")
     if a.publish:
         publish(reference)
+    if rejected:
+        if a.publish:
+            print(f"OVERVIEW-HOVER-PANEL-RAW {compact(capture)}", flush=True)
+        raise SystemExit(rejected)
 
 
 main(sys.argv[1:])

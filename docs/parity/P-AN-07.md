@@ -334,12 +334,17 @@ The capture did not record the icon, so its place and size come from the capture
 The icon is drawn on the shell's layer surface, over the preview; where it crosses another layer surface, such as the dash, their stacking order decides which is on top.
 Not compared: pixels.
 The dash's item and label transitions are compared too (below); paired GNOME 51 captures of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
-The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
+The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach to pause or seek.
+The same capture mode therefore samples it in real time, slowed down (`tests/gnome-reference/overview-hover-panel.js`, after the hover directions): gnome-shell 51.0's `st_theme_node_get_transition_duration` (`src/st/st-theme-node.c`) multiplies the duration by `St.Settings`' `slow_down_factor`, set to 20.
+With a flat `rgb(204, 204, 204)` behind the panel in the overview, one pixel of the panel's background is picked repeatedly while the overview opens (`panel-overview-show`) and closes (`panel-overview-hide`), and recorded with its monotonic time and the settled values at both ends.
+`scripts/tuna-overview-hover-panel-reference` validates the series and publishes it as `panel`.
+This capture has not been run yet, so nothing is compared with it and no reference file is committed.
 
 Remaining GNOME 51 comparisons and captures:
 
-- the panel's intermediate frames, which cannot be sampled this way (above);
-- the GTK shell's search entry and dash during a swipe from the window picker (below).
+- the panel's intermediate frames: the capture is written (above) but has not been run or compared.
+
+Not compared: the GTK shell's search entry and dash during a swipe from the window picker (below). That shell is deprecated (ADR 0027) and gets fixes only, and no difference is known.
 
 A held three-finger swipe from the window picker toward the app grid (`app_grid_swipe`, `app-grid-swipe-return`) is captured on GNOME 51.2 (run 52026252748, image `f34243522b1fdaea21486b02973f59154b2493f9ccdbe05f5d3064220e82ba74`, artifact `gnome51-overview-transitions`, not committed; 1280x800, scale 1): synthetic `TOUCHPAD_SWIPE` events from the settled window picker held at state 1.2 (`t=400`, `overview-app-grid-swipe-held-0.png`, card `[226.793, 104.8789, 782.4141, 469.6406]`) and 1.4 (`t=600`, `overview-app-grid-swipe-held-1.png`, card `[277.1875, 101.7188, 639.625, 384.3594]`) and released at `t=616` back to state 1 over 400 ms.
 `an_app_grid_swipe_draws_the_card_and_releases_as_the_gnome_51_capture` replays those events through `TouchpadSwipe` and `OverviewMotion`: `tracker_progress` (1.2 and 1.4), active card rectangle (within 0.9 px), corner radius (`scene.card_style(card, 1.0).radius` within 0.75 px of the top corners fitted to `overview-app-grid-swipe-held-{0,1}.png`: 10.94/11.89 px at 1.2 and 5.17/4.24 px at 1.4), shadow profile and inside-corner levels (within two 8-bit levels over the background of 38), release (`end_progress` 1, `duration_ms` 400) and settled card (`[179, 108, 922, 553]`) all match with no compositor code change.
