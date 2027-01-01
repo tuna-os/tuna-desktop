@@ -204,7 +204,12 @@ impl Suppressor for DpdfNet {
 
 impl Drop for DpdfNet {
     fn drop(&mut self) {
-        self.model.take().into_iter().for_each(self.backend.destroy);
+        // Called directly: before Rust 1.101 a C function with a reference in
+        // its signature can't stand in for a closure, and packages build with
+        // their distribution's Rust.
+        if let Some(model) = self.model.take() {
+            (self.backend.destroy)(model);
+        }
     }
 }
 
