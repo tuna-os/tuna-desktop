@@ -17,9 +17,12 @@ Name:           tuna-desktop
 Version:        %{rpmver}
 Release:        1%{?dist}
 Summary:        GNOME-style Wayland desktop session in Rust (v1 beta)
-License:        GPL-3.0-or-later
+# The noise cancellation model is Apache-2.0, RNNoise BSD-3-Clause.
+License:        GPL-3.0-or-later AND Apache-2.0 AND BSD-3-Clause
 URL:            https://github.com/tuna-os/tuna-desktop
 Source0:        %{url}/archive/v%{semver}/tuna-desktop-%{semver}.tar.gz
+# The noise cancellation model; scripts/tuna-mic-model checks it.
+Source1:        https://raw.githubusercontent.com/ceva-ip/DPDFNet/afa8292f3b8083c3daadd06dbcfe4ff877dd3172/optimized_inference/models/dpdfnet2_48khz_hr/weights.f32#/dpdfnet2_48khz_hr.f32
 # tuna-rename: keep-begin
 Provides:       roost = %{version}-%{release}
 # tuna-rename: keep-end
@@ -107,7 +110,7 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud
+    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud -p tuna-speaker-dsp -p tuna-mic-dsp
 # The default shell, Runa (ADR 0027), and its settings app: a workspace of its own.
 runa/setup
 cargo build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa
@@ -190,6 +193,13 @@ install -Dpm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service %{b
 install -Dpm0644 share/xdg-desktop-portal/portals/tuna.portal %{buildroot}%{_datadir}/xdg-desktop-portal/portals/tuna.portal
 install -Dpm0644 packaging/marlin/tuna-portals.conf %{buildroot}%{_datadir}/xdg-desktop-portal/tuna-portals.conf
 install -Dpm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml
+# The compressor for built-in speakers (docs/speaker-compression.md), a plugin
+# that Runa has PipeWire load.
+install -Dpm0755 target/release/libtuna_speaker_dsp.so %{buildroot}%{_libexecdir}/tuna-audio/libtuna_speaker_dsp.so
+# Noise cancellation for microphones (docs/noise-cancellation.md): the same, and
+# its model beside it.
+install -Dpm0755 target/release/libtuna_mic_dsp.so %{buildroot}%{_libexecdir}/tuna-audio/libtuna_mic_dsp.so
+TUNA_MIC_MODEL_SRC=%{_sourcedir} scripts/tuna-mic-model %{buildroot}%{_libexecdir}/tuna-audio
 # The opt-in dictation input method (#1915, docs/dictation.md).
 install -Dpm0755 target/release/tuna-dictation-engine %{buildroot}%{_libexecdir}/tuna-dictation-engine
 install -Dpm0644 share/ibus/component/tuna-dictation.xml %{buildroot}%{_datadir}/ibus/component/tuna-dictation.xml
@@ -262,6 +272,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml
 %{_datadir}/ibus/component/tuna-dictation.xml
 %{_libexecdir}/tuna-dictation-engine
+%{_libexecdir}/tuna-audio/
 %{_libexecdir}/tuna-geoclue-agent-policy
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-fingerprint

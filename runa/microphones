@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Noise cancellation for one microphone of two, in a headless session with real sound.
+#
+# Usage: runa/microphones GTK_BIN_DIR RUNA_BINARY
+#
+# The microphones are PipeWire nodes made up for this: both hear what is played in a made-up room,
+# and what an app records from each is measured. libtuna_mic_dsp.so and its model
+# (scripts/tuna-mic-model) have to be beside RUNA_BINARY. Takes a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+for program in pipewire wireplumber pw-cat pw-link jq; do
+    command -v $program >/dev/null || { echo "not checked: the microphones, without $program"; exit 0; }
+done
+for file in libtuna_mic_dsp.so dpdfnet2_48khz_hr.f32; do
+    [ -e "$(dirname "$(realpath "$2")")/$file" ] || { echo "FAIL: no $file beside $2" >&2; exit 1; }
+done
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-microphones-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() {
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+trap stop EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; agent logs --lines 60 >&2; echo "FAIL: $1" >&2; exit 1; }
+# check WHAT COMMAND...
+check() {
+    local end=$((SECONDS + 10)) what=$1; shift
+    until "$@" >/dev/null 2>&1; do
+        [ $SECONDS -lt $end ] || fail "$what"
+        sleep 0.2
+    done
+    echo "ok: $what"
+}
+
+agent start --bin-dir "$dir/bin" >/dev/null
+key=org.tuna.shell.audio-devices
+# The names of this run, so that only its own filter is ever stopped.
+mic=proof-mic-$$ other=proof-other-$$
+filter=tuna.microphone.$mic
+# get NODE WHAT. pw-dump writes another list after the first when something changes meanwhile.
+get() { agent run pw-dump | jq -rs "[add[] | select(.info.props[\"node.name\"] == \"$1\") | $2][0] // empty"; }
+there() { [ -n "$(get "$1" .id)" ]; }
+gone() { local found; found=$(get "$1" .id) && [ -z "$found" ]; }
+idle() { [ "$(get "$filter" .info.state)" != running ] && there "$filter"; }
+# node NAME CLASS
+node() {
+    agent run pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$1
+        media.class=$2 object.linger=true audio.position=[MONO] }" >/dev/null
+}
+plug() {
+    node "$1" Audio/Source/Virtual
+    check "there is $1" there "$1"
+    check "which hears the room" agent run pw-link proof-room:monitor_MONO "$1:input_MONO"
+}
+filters() { pgrep -fc "pipewire -c .*/runa-tuna-filters/tuna\.microphone\.$mic\.conf" || true; }
+
+# Steady noise, and a voice without any.
+"$python" - "$dir/noise.wav" <<'P'
+import random, struct, sys, wave
+random.seed(1)
+with wave.open(sys.argv[1], "wb") as f:
+    f.setparams((1, 2, 48000, 0, "NONE", ""))
+    f.writeframes(b"".join(struct.pack("<h", int(random.gauss(0, 600))) for _ in range(48000 * 12)))
+P
+cp "$root/scripts/lib/tuna-dictation-speech.wav" "$dir/voice.wav"
+# measure SOUND: the level in dB of what is recorded from each microphone while it plays, without the
+# first second.
+measure() {
+    local pids=() node
+    for node in "$mic" "$other"; do
+        agent run timeout 5 pw-record --target "$node" --rate 48000 --channels 1 --format s16 \
+            "$dir/$node.wav" >/dev/null 2>&1 & pids+=($!)
+    done
+    sleep 1
+    agent run timeout 4 pw-cat -p --target proof-room "$dir/$1.wav" >/dev/null 2>&1 & pids+=($!)
+    wait "${pids[@]}" || true
+    "$python" - "$dir/$mic.wav" "$dir/$other.wav" <<'P'
+import array, math, sys
+for name in sys.argv[1:]:
+    samples = array.array("h", open(name, "rb").read()[44:][:48000 * 2 * 60])[2 * 48000:]
+    print(f"{10 * math.log10(sum(s * s for s in samples) / max(len(samples), 1) / 2 ** 30 + 1e-12):.1f}", end=" ")
+P
+}
+# expect WHAT CONDITION MEASURED, where m is the microphone's level and o the other's.
+expect() {
+    local m o
+    read -r m o <<<"$3"
+    awk -v m="$m" -v o="$o" "BEGIN { exit !(o > -50 && $2) }" || fail "$1 ($m dB, the other $o dB)"
+    echo "ok: $1 ($m dB, the other $o dB)"
+}
+
+node proof-room Audio/Sink
+check "there is a room" there proof-room
+plug "$mic"
+plug "$other"
+sleep 1
+gone "$filter" || fail "nothing changes unless it is chosen"
+heard=$(measure noise)
+expect "both hear noise" "m - o < 1 && o - m < 1" "$heard"
+
+agent run gsettings set $key noise-cancelled-inputs "['$mic']"
+check "chosen, it gets a filter" there "$filter"
+sleep 1
+idle || fail "which rests while no app records"
+echo "ok: which rests while no app records"
+heard=$(measure noise)
+expect "the noise is gone, from that one only" "m < o - 25" "$heard"
+heard=$(measure voice)
+expect "a voice stays" "m > o - 5 && m < o + 3" "$heard"
+gone "tuna.microphone.$other" || fail "the other has no filter"
+echo "ok: the other has no filter"
+
+pkill -f "pipewire -c .*/runa-tuna-filters/tuna\.microphone\.$mic\.conf"
+check "a filter that stops goes away" gone "$filter"
+check "and starts again" there "$filter"
+
+agent run pw-cli destroy "$(get "$mic" .id)" >/dev/null
+check "unplugged, it has none" gone "$filter"
+plug "$mic"
+check "back again, it has one" there "$filter"
+[ "$(filters)" = 1 ] || fail "and only one: $(filters)"
+echo "ok: and only one"
+
+agent run gsettings set $key noise-cancelled-inputs "[]"
+check "not chosen any more, it has none" gone "$filter"
+[ "$(filters)" = 0 ] || fail "nor a program for it"
+echo "ok: nor a program for it"

@@ -234,8 +234,7 @@ use tuna_shell_agents::account::{account, display_name};
 /// The user's display name for the unlock prompt: the GECOS real name,
 /// else the login name (GNOME's user widget, without AccountsService).
 pub fn real_name() -> String {
-    // SAFETY: getuid has no preconditions.
-    account(unsafe { libc::getuid() })
+    account(rustix::process::getuid().as_raw())
         .map(|(login, gecos)| display_name(&gecos, &login))
         .unwrap_or_default()
 }

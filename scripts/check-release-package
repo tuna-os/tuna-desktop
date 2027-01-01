@@ -69,6 +69,10 @@ for path in \
     usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
     usr/share/ibus/component/tuna-dictation.xml \
     usr/libexec/tuna-dictation-engine \
+    usr/libexec/tuna-audio/libtuna_speaker_dsp.so \
+    usr/libexec/tuna-audio/libtuna_mic_dsp.so \
+    usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32 \
+    usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32.LICENSE \
     usr/libexec/tuna-geoclue-agent-policy \
     usr/share/nautilus-python/extensions/tuna-tailscale.py \
     usr/share/nautilus-python/extensions/tuna-clouddrive.py \
@@ -97,6 +101,7 @@ for path in usr/share/wayland-sessions/tuna.desktop usr/lib/systemd/user/tuna-se
     usr/lib/systemd/user/tuna-identityd.service \
     usr/share/dbus-1/services/org.tunaos.Identity1.service \
     usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
+    usr/libexec/tuna-audio/libtuna_mic_dsp.so usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32 \
     etc/pam.d/tuna-lock etc/pam.d/tuna-lock-fingerprint; do
     [ -f "$DIR/$path" ] && [ ! -L "$DIR/$path" ] || fail "invalid required file $path"
 done

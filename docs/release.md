@@ -8,7 +8,8 @@ not provide Marlin or physical hardware qualification.
 
 ## Checklist
 
-1. Land everything for the release on `main` with green CI.
+1. Land everything for the release on `main` with green CI, or cut a
+   [release branch](#release-branches) and finish the release there.
 2. Fill the visual review: copy `docs/reviews/TEMPLATE.md` to
    `docs/reviews/vX.Y.Z.md`, compare the CI proof frames against the
    GNOME 51 baseline bundle, and commit it with no `TBD` left. The
@@ -353,21 +354,22 @@ package versions are mapped so the final `X.Y.Z` always upgrades over them:
 | `v1.0.0` | `1.0.0` | `1.0.0` | `1.0.0` |
 
 Publish it as a GitHub prerelease (`gh release create vX.Y.Z-beta.N
---prerelease`; [automatic betas](#automatic-betas) do this from green `main`) and list every open release gate under "Known limitations":
+--prerelease`; [automatic betas](#automatic-betas) do this from green `main` or the release branch) and list every open release gate under "Known limitations":
 a beta does not claim the gates in the [roadmap](roadmap.md#global-decision-gates).
 
 ## Automatic betas
 
 The owner gave standing approval for beta releases: they do not wait for
 the owner. `.github/workflows/beta-release.yml` cuts the next
-`vX.Y.Z-beta.N` (or `-rc.N`) from green `main`; `scripts/tuna-beta-plan`
+`vX.Y.Z-beta.N` (or `-rc.N`) from green `main`, or from its
+[release branch](#release-branches) when there is one; `scripts/tuna-beta-plan`
 makes the decision. It keeps every gate a manual beta has and adds none of
 its own exemptions:
 
 | Gate | Rule |
 |---|---|
 | Last release | The last tag has its GitHub Release. A final `vX.Y.Z` ends the automatic track; the next series is a maintainer's call. |
-| Green `main` | The candidate is the newest `main` commit with a successful nested-stress run (`stress.yml`, nightly or dispatched) whose latest full `ci` run (push, nightly or dispatched) succeeded with `ci-gate` green and no failed `ci` run after it, as [ADR 0008](adr/0008-v1-beta-track-and-release-scope.md) requires. A full run is one whose `parity-ledger` passed; a batched light push and a skipped nightly are not. |
+| Green CI | The candidate is the newest `main` commit, or the newest commit of the release branch and no other, with a successful nested-stress run (`stress.yml`, nightly or dispatched) whose latest full `ci` run (push, nightly or dispatched) succeeded with `ci-gate` green and no failed `ci` run after it, as [ADR 0008](adr/0008-v1-beta-track-and-release-scope.md) requires. A full run is one whose `parity-ledger` passed; a batched light push and a skipped nightly are not. |
 | Something to ship | A first-parent commit since the last tag changes `crates/`, `share/`, `packaging/`, `third-party/`, `Cargo.toml`, `Cargo.lock` or `scripts/tuna-release` (Markdown, `tests/` and `benches/` do not count) and has neither the `release:skip` label nor a `Release: skip` trailer. |
 | Visual review | `docs/reviews/<tag>.md` exists at the candidate with no `TBD`, as `scripts/tuna-release` requires. |
 | Package | `scripts/tuna-release` (no `--allow-dirty`) builds the `.deb` from the candidate with the tag set locally; `scripts/check-release-package`, `scripts/check-deb-clean-install` on `ubuntu:26.04` and every binary's `--version` must pass. |
@@ -396,6 +398,56 @@ Try it without publishing: `gh workflow run beta-release.yml -f dry_run=true`
 plans, then builds and checks the package (the last tag, as a rehearsal,
 when there is nothing new), and publishes nothing. Set the repository
 variable `TUNA_AUTO_BETA` to `off` to stop the automation.
+
+## Release branches
+
+A release can be finished on its own branch while `main` moves on. The branch
+is named after the tag: `release/v1.0.0-beta.6`. While it exists and the tag
+does not, the release job takes that beta from the branch and never from
+`main`. Every gate [above](#automatic-betas) applies to it unchanged.
+
+1. **Cut it** from the commit to release, usually one on `main` whose full run
+   and stress run are green or nearly so:
+
+   ```sh
+   git push origin <commit>:refs/heads/release/v1.0.0-beta.6
+   ```
+
+2. **Fix it** with pull requests into the branch, only for what blocks the
+   release, and the visual review. They need the same `ci-gate` and `zizmor` as
+   on `main`. There is no merge queue: GitHub does not offer one for a branch
+   name pattern.
+3. **Test it.** A push to the branch starts nothing. Once the last fix is in,
+   start both runs on it:
+
+   ```sh
+   gh workflow run ci.yml --ref release/v1.0.0-beta.6
+   gh workflow run stress.yml --ref release/v1.0.0-beta.6
+   ```
+
+   Only the branch's newest commit can be released, so every later fix needs
+   both runs again. The commit the branch was cut at keeps its runs from `main`.
+4. **Release it.** The daily run does it, or `gh workflow run beta-release.yml
+   --ref main -f dry_run=false`. The workflow and its scripts come from `main`.
+5. **Merge it back** into `main` with a pull request from the branch, as a merge
+   commit (the merge queue makes one). Do not squash it or cherry-pick from it:
+   the next beta is planned from the last tag, which has to be in `main`'s
+   history, and the plan stops with an error until it is. Resolve conflicts on a
+   branch of your own that merges the release branch. You can also merge back
+   earlier, after each fix. The next release page leaves these merges out.
+
+Make a fix on the release branch first and merge it back. If it is already on
+`main`, `git cherry-pick -x` it to the release branch; the next release page
+then lists it a second time.
+
+A merge back is not needed for a branch that is given up: delete it, and the
+release comes from `main` again.
+
+Three things stay on `main`: `vm-release.yml`, whose signature names `main`; the
+pushed `marlin` image; and the build caches, which a branch only reads.
+
+Protect `release/**` with a ruleset, so that the fixes go through pull requests
+([what it must contain](ci-runners.md#release-branches)).
 
 ## The release page
 

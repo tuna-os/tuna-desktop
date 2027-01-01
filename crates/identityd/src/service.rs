@@ -1924,8 +1924,22 @@ pub(crate) mod tests {
 
     impl TestBus {
         pub fn spawn() -> Self {
+            // No service directories, as in tests/contract.rs: the standard session bus would start
+            // the host's own permission store, which holds no grants, and every app key would go.
+            let config = tempfile::NamedTempFile::new().expect("bus configuration");
+            std::fs::write(
+                config.path(),
+                "<busconfig><type>session</type>\
+                 <listen>unix:tmpdir=/tmp</listen>\
+                 <policy context=\"default\">\
+                 <allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                 <allow eavesdrop=\"true\"/>\
+                 <allow own=\"*\"/></policy></busconfig>",
+            )
+            .unwrap();
             let mut child = Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address=1"])
+                .arg(format!("--config-file={}", config.path().display()))
+                .args(["--nofork", "--print-address=1"])
                 .stdout(Stdio::piped())
                 .spawn()
                 .expect("private test bus starts");

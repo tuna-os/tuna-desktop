@@ -573,6 +573,38 @@ fn a_redelivered_pointer_keeps_the_input_clock() {
     assert!(times.is_sorted(), "time went backwards: {times:?}");
 }
 
+/// A client that creates its wl_pointer once the pointer already rests on
+/// its window is told so, as Mutter and wlroots do: without the enter, its
+/// first clicks landed on no surface until the pointer left and came back.
+#[test]
+fn a_pointer_created_under_a_resting_pointer_gets_its_enter() {
+    let mut f = fixture();
+    let seat = f.client.seat.clone().unwrap();
+    let qh = f.queue.handle();
+    let _before = seat.get_pointer(&qh, ());
+    sync(&mut f);
+    assert!(f.client.pointer_entered.is_empty(), "nothing is entered");
+
+    let at = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    sync(&mut f);
+    let serial = f.client.enter_serial;
+    f.client.pointer_entered.clear();
+    f.client.wire.clear();
+    let _late = seat.get_pointer(&qh, ());
+    sync(&mut f);
+    assert_eq!(
+        f.client.pointer_entered,
+        [f._toplevel_surface.id().protocol_id()]
+    );
+    assert_eq!(f.client.enter_serial, serial, "the focus did not change");
+    assert!(
+        matches!(f.client.wire[..], [Wire::Enter(x, y), Wire::Frame] if (x, y) == (20.0, 20.0)),
+        "{:?}",
+        f.client.wire
+    );
+}
+
 #[test]
 fn motion_and_buttons_end_with_a_pointer_frame() {
     let mut f = fixture();

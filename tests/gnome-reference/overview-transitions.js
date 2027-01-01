@@ -33,8 +33,10 @@
 // TouchpadSwipeGesture._handleEvent, with fixed timestamps, so it measures
 // GNOME's recogniser, tracker and drawing, not libinput or a touchpad. The
 // fingers rest at two states (about 1.2 and 1.4) for a frame each, then lift
-// and the release settles back on the window picker (state 1). Its held and
-// settled records also measure the search entry and the dash.
+// and the release settles back on the window picker (state 1). Its held,
+// release and settled records also measure the search entry and the dash. The
+// release's transitions are frozen as END is sent, and seeked and recorded
+// like a direction's.
 //
 // Sources relied on, gnome-shell tag 51.0 (js/ui/):
 //   swipeTracker.js:120-204,409-413,601-687: _handleEvent, _touchpadGesture and
@@ -74,6 +76,8 @@ const QUERY = 'calc';
 // scripts/tuna-overview-transitions-reference expects these times and names.
 const GRID_TIMES = [0, 50, 100, 150, 200, 250, 300, 400, 500];
 const SEARCH_TIMES = [0, 50, 100, 150, 200, 250];
+// The held swipe's release, which lasts at most 400 ms (swipeTracker.js).
+const RELEASE_TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400];
 // Over the wallpaper: no workspace card, thumbnail, dash or hot corner.
 const AWAY = [20, 700];
 // The held swipe: three fingers moving up (dy < 0 under natural scrolling), one
@@ -171,6 +175,13 @@ async function release() {
         h.transition.start();
     await Scripting.sleep(1500);
 }
+
+const transitionRecords = held => held.map(h => ({
+    target: h.target.constructor.$gtype.name, property: h.name,
+    duration_ms: h.duration, mode: h.mode, delay_ms: h.delay,
+    // The sample at which GNOME issued it; 0 with the direction itself.
+    since_ms: h.since,
+}));
 
 // ---- Records ---------------------------------------------------------------
 const controls = () => Main.overview._overview.controls;
@@ -336,7 +347,7 @@ async function heldSwipe(result) {
     });
 
     let latest = null;
-    let release = null;
+    let ended = null;
     // Connected after the shell's own handlers, so these run once it has drawn
     // the update or started the release.
     const handlers = [
@@ -344,7 +355,7 @@ async function heldSwipe(result) {
             latest = value;
         }),
         tracker.connect('end', (_tracker, duration, endProgress) => {
-            release = {duration_ms: duration, end_progress: endProgress};
+            ended = {duration_ms: duration, end_progress: endProgress};
         }),
     ];
     const send = event => {
@@ -365,10 +376,25 @@ async function heldSwipe(result) {
             const png = await screenshot(`overview-app-grid-swipe-held-${result.held.length}`);
             result.held.push({t_ms: time, tracker_progress: latest, png, ...swipeRecord()});
         }
+        armed = {held: [], ms: 0};
         send({phase: 'END', t_ms: time + SWIPE.release_after_ms, dx: 0, dy: 0});
-        if (!release)
+        if (!ended)
             throw new Error(`${SWIPE.name}: GNOME did not end the swipe`);
-        result.release = release;
+        result.release = {...ended, transitions: [], samples: []};
+        await waitFor(`${SWIPE.name}: a release transition`, () => armed.held.length > 0);
+        await Scripting.sleep(150); // companions GNOME issues a moment later
+        armed.held = armed.held.filter(attached);
+        const {held} = armed;
+        try {
+            for (const ms of RELEASE_TIMES) {
+                await seek(ms);
+                const png = await screenshot(`overview-app-grid-swipe-release-${String(ms).padStart(4, '0')}`);
+                result.release.samples.push({t_ms: ms, png, ...swipeRecord()});
+            }
+        } finally {
+            result.release.transitions = transitionRecords(held);
+        }
+        await release();
         await waitFor(`${SWIPE.name}: the release to finish`, () =>
             controls()._stateAdjustment.value === 1 && !controls()._stateAdjustment.get_transition('value') &&
             !Main.overview.animationInProgress);
@@ -474,12 +500,7 @@ async function sample({name, times, trigger, prepare, ready, windowed}, result) 
             result.samples.push({t_ms: ms, png, ...measured()});
         }
     } finally {
-        result.transitions = held.map(h => ({
-            target: h.target.constructor.$gtype.name, property: h.name,
-            duration_ms: h.duration, mode: h.mode, delay_ms: h.delay,
-            // The sample at which GNOME issued it; 0 with the direction itself.
-            since_ms: h.since,
-        }));
+        result.transitions = transitionRecords(held);
     }
     await release();
     result.settled = {png: await screenshot(`overview-${name}-settled`), ...measured()};

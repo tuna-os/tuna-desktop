@@ -308,6 +308,18 @@ class PackagePolicy(unittest.TestCase):
         engine = self.stage / 'usr/libexec/tuna-dictation-engine'
         engine.write_text('#!/bin/sh\nexit 0\n')
         engine.chmod(0o755)
+        # The compressor for built-in speakers that Runa has PipeWire load.
+        plugin = self.stage / 'usr/libexec/tuna-audio/libtuna_speaker_dsp.so'
+        plugin.parent.mkdir()
+        plugin.write_bytes(b'')
+        plugin.chmod(0o755)
+        # Noise cancellation for microphones, its model beside it.
+        plugin = plugin.with_name('libtuna_mic_dsp.so')
+        plugin.write_bytes(b'')
+        plugin.chmod(0o755)
+        for name in ('dpdfnet2_48khz_hr.f32', 'dpdfnet2_48khz_hr.f32.LICENSE'):
+            plugin.with_name(name).write_text(name)
+            plugin.with_name(name).chmod(0o644)
         # Use the real shipped private theme and its integrity manifest rather
         # than bypassing asset admission in these controlled package fixtures.
         copy_shipped_icons(self.stage / 'usr/share/tuna-desktop/icons')
@@ -391,6 +403,15 @@ esac''')
                 path.write_bytes(original)
                 path.chmod(0o644)
         # tuna-rename: keep-end
+        self.assertEqual(self.check(), 0)
+
+    def test_missing_noise_cancellation_model_rejected(self):
+        # Without it the plugin quietly uses a weaker one.
+        model = self.stage / 'usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32'
+        model.unlink()
+        self.assertNotEqual(self.check(), 0)
+        model.write_text('model')
+        model.chmod(0o644)
         self.assertEqual(self.check(), 0)
 
     def test_missing_or_invalid_dictation_payload_rejected(self):
@@ -665,7 +686,7 @@ class ReleaseDelegatePolicy(unittest.TestCase):
                 path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
                 path.chmod(0o755)
             tool('git', 'echo v0.1.0')
-            tool('cargo', 'test "$*" = "build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa" || test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app"')
+            tool('cargo', 'test "$*" = "build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa" || test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-speaker-dsp -p tuna-mic-dsp"')
             tool('dpkg-shlibdeps', 'exit 9' if failure == 'shlibs' else ('echo unknown' if failure == 'malformed' else 'echo "shlibs:Depends=libc6 (>= 2.36)"'))
             # tuna-rename: keep-begin
             tool('dpkg-deb', '''test "$1" = --root-owner-group
@@ -683,6 +704,8 @@ for path in usr usr/libexec usr/share usr/share/wayland-sessions etc etc/pam.d; 
 done
 assert_mode 755 "$3/usr/libexec/tuna-geoclue-agent-policy"
 assert_mode 755 "$3/usr/libexec/tuna-dictation-engine"
+assert_mode 755 "$3/usr/libexec/tuna-audio/libtuna_speaker_dsp.so"
+assert_mode 755 "$3/usr/libexec/tuna-audio/libtuna_mic_dsp.so"
 for path in usr/share/ibus/component/tuna-dictation.xml usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
@@ -726,7 +749,7 @@ printf '%s\\n' '[Desktop Entry]' Type=Application Name=Settings Exec=tuna-settin
 printf '<policyconfig/>\\n' >"$data/org.tunaos.settings.disk.policy"
 ''')
             setup.chmod(0o755)
-            for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-extensions', 'tuna-dictation-engine'):
+            for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-extensions', 'tuna-dictation-engine', 'libtuna_speaker_dsp.so', 'libtuna_mic_dsp.so'):
                 # Runa is a workspace of its own, built beside the others.
                 runa = name in ('runa-tuna', 'tuna-settings')
                 path = root / ('target/runa/release' if runa else 'target/release') / name
@@ -750,6 +773,11 @@ printf '<policyconfig/>\\n' >"$data/org.tunaos.settings.disk.policy"
             checker = root / 'scripts/tuna-cursor-assets-check'
             checker.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / 'scripts/tuna-cursor-assets-check', checker)
+            # The model is downloaded by the real script; no network here.
+            for name in ('tuna-mic-model',):
+                stub = root / 'scripts' / name
+                stub.write_text('#!/bin/sh\ninstall -d -m0755 "$(dirname "$1")" "$1"\n')
+                stub.chmod(0o755)
             if missing_cursor:
                 theme = root / 'share/tuna-desktop/icons/Adwaita'
                 manifest = json.loads((theme / 'UPSTREAM.json').read_text())

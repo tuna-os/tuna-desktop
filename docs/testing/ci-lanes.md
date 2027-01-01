@@ -65,7 +65,8 @@ artifact, and runs even when an earlier one failed. An edit to that job
 selects all five. The selection:
 
 `check-scripts` runs its slowest suites at the same time, one per CPU, with
-`scripts/ci-side-by-side`. A suite listed there must not share fixed paths or
+`scripts/ci-side-by-side`. A pull request into `main` leaves the four slowest
+to its merge group. A suite listed there must not share fixed paths or
 ports with another one; each one's output is its own log group.
 
 - `ci.yml`, `.github/actions/ci-tool/`, `scripts/ci-*`, `Cargo.toml`,
@@ -126,8 +127,8 @@ that a `core_apps_only` dispatch reports it as `core-apps-gate` and a
 `sound_gates_only` one as `sound-gates-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
-only for `select-lanes`, `check`, `ratchet` and, in a merge group that
-touches Runa, [`runa-tests`](#runas-unit-tests-in-the-merge-group). A pull request therefore merges on
+only for `select-lanes`, `check`, `ratchet` and, in a merge group, for
+`gtk-shell-smoke` when selected and, if it touches Runa, [`runa-tests`](#runas-unit-tests-in-the-merge-group). A pull request therefore merges on
 `pr-gate` without waiting on
 the proof lanes in GitHub's hosted queue. A red `proof-lanes` still shows on
 the pull request. See [ci-runners.md](../ci-runners.md#the-required-ci-gate).
@@ -136,7 +137,7 @@ A dispatch on a pull request's head commit therefore reports its all-lanes
 verdict as a check named `ci-gate`, the same name as the pull request's
 required check from `pr-gate`. A red lane in that run can make the required
 check look red on the commit although `pr-gate` passed. To tell the two apart,
-open the check's log: `pr-gate` lists six jobs, the all-lanes job lists every
+open the check's log: `pr-gate` lists seven jobs, the all-lanes job lists every
 lane. A new push gives the pull request a new head with its own `ci-gate`.
 
 ### Merge queue
@@ -156,8 +157,9 @@ windows (`G-WINDOWS`), the overview (`G-OV-OPEN`, `G-OV-PICK`), locking
 over the bar's menus and unlocking through PAM (`G-LOCK-WITH-MENU-OPEN`)
 and `G-SHELL-STABLE`. Every other lane runs on the push to `main` the group
 becomes and nightly. The merge queue rule requires the group's `ci-gate` (from
-`pr-gate`). The smoke reports through
-`proof-lanes`.
+`pr-gate`), which waits for the smoke. A pull request into `main` does not run
+it, nor the four slowest tests in `check-scripts`
+([why](../ci-runners.md#what-a-pull-request-runs)).
 
 Two things to keep in mind:
 

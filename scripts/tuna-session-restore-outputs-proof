@@ -1,0 +1,373 @@
+#!/usr/bin/python3
+"""Window session restore on two outputs, on real DRM (P-SY-08, #4017).
+
+Usage: scripts/tuna-session-restore-outputs-proof --out DIR
+
+The vkms instance and uinput seat of scripts/tuna-hotplug-stress drive
+`tuna-compositor --backend drm` with the xdg-session-management client of
+scripts/tuna-session-restore-proof. Connectors A (left, primary) and B each
+hold one of the client's two windows: `away` is dragged to B and `home`
+towards A's right edge (the stub shell grabs no keys, so no chord moves a
+window to another monitor). SIGTERM ends the
+compositor, which writes the store. Each case then starts a new compositor
+from that same store, with its own monitors.xml, and reconnects the client
+with its session id. In every case both windows must also take a pointer
+click.
+
+  G-SESSION-RESTORE-OUTPUTS-BOTH     both outputs as before: each window
+                                     comes back where it was
+  G-SESSION-RESTORE-OUTPUTS-MISSING  B unplugged: `home` comes back where it
+                                     was, `away` wholly on screen on A
+  G-SESSION-RESTORE-OUTPUTS-PRIMARY  B made primary: each window comes back
+                                     where it was
+  G-SESSION-RESTORE-OUTPUTS-SCALE    A scaled up, so that B starts under the
+                                     saved centre of `home`: each window
+                                     still comes back on its saved output
+
+Needs what tuna-hotplug-stress needs for vkms, seatd and uinput (root
+through sudo, Linux 6.19+) and a built compositor and
+`--example tuna-session-restore-client`.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+STRESS = ROOT / "scripts/tuna-hotplug-stress"
+SOCKET = "tuna-restore-outputs"
+APP_ID = "org.tuna.SessionRestoreProof"
+PANEL = 32
+
+
+def load_stress():
+    loader = importlib.machinery.SourceFileLoader("tuna_hotplug_stress", str(STRESS))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def contains(rect, point):
+    return rect[0] <= point[0] < rect[0] + rect[2] and rect[1] <= point[1] < rect[1] + rect[3]
+
+
+def centre(rect):
+    return rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
+
+
+def run(out):
+    stress = load_stress()
+    if out.exists() and any(out.iterdir()):
+        raise RuntimeError("the artifacts directory must be fresh and empty")
+    out.mkdir(parents=True, exist_ok=True)
+    config = out / "config"
+    config.mkdir()
+    state_path = out / "state.json"
+    store = out / "data/tuna/window-sessions.json"
+    stub_shell = out / "stub-shell"
+    stub_shell.write_text("#!/bin/sh\nexec sleep 2147483647\n")
+    stub_shell.chmod(0o755)
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+    bins = (target if target.is_absolute() else ROOT / target) / "debug"
+    # A unix socket path is capped at 108 bytes, so the runtime is in /tmp.
+    runtime = Path(tempfile.mkdtemp(prefix="tuna-restore-outputs-"))
+    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(out / "data"),
+               XDG_STATE_HOME=str(out / "state-home"), GSETTINGS_BACKEND="keyfile", LIBSEAT_BACKEND="seatd",
+               TUNA_XWAYLAND="0", TUNA_COMPOSITOR_STATE=str(state_path), TUNA_POINTER_TRACE="1")
+    vkms = stress.Vkms()
+    system_seatd = subprocess.run(["systemctl", "is-active", "--quiet", "seatd"]).returncode == 0
+    processes, logs, receipt, passed = [], [], {}, []
+    seatd = seat = dbus_pid = compositor = None
+
+    def launch(command, name, child_env=None):
+        log = (out / f"{name}.log").open("w")
+        logs.append(log)
+        process = subprocess.Popen(command, env=child_env or env, stdout=log, stderr=log, start_new_session=True)
+        processes.append(process)
+        return process
+
+    def read(path):
+        try:
+            return json.loads(path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}
+
+    def state():
+        return read(state_path)
+
+    def wait_for(what, predicate, timeout=30):
+        deadline = time.monotonic() + timeout
+        while True:
+            if compositor is not None and compositor.poll() is not None:
+                raise RuntimeError(f"compositor exited with {compositor.returncode} while waiting for {what}")
+            value = predicate()
+            if value:
+                return value
+            if time.monotonic() > deadline:
+                now = state()
+                seen = {key: now.get(key) for key in ("pointer_position", "focused", "session_mode", "overview_open")}
+                seen["windows"] = [(w["id"], w["title"], w["rect"]) for w in windows()]
+                seen["outputs"] = {name: o["rect"] for name, o in outputs().items()}
+                seen["client"] = {p.stem: read(p).get("events", [])[-20:] for p in out.glob("client-*.json")}
+                # Where each press landed is in the compositor's pointer trace.
+                for log in sorted(out.glob("compositor-*.log")):
+                    trace = [line for line in log.read_text().splitlines() if "pointer trace" in line]
+                    print(f"== {log.name}", *log.read_text().splitlines()[:40], *trace[-20:], sep="\n", file=sys.stderr)
+                raise RuntimeError(f"timed out after {timeout}s: {what}; {json.dumps(seen)}")
+            time.sleep(0.1)
+
+    def send(command):
+        seat.stdin.write(command + "\n")
+        answer = seat.stdout.readline().strip()
+        if answer != "ok":
+            raise RuntimeError(f"uinput seat answered {answer!r} to {command!r}")
+
+    def point(x, y):
+        def step(delta):
+            return max(-60, min(60, int(delta / 3) or (delta > 0) - (delta < 0)))
+
+        def there():
+            pos = state().get("pointer_position")
+            if not pos:
+                send("move 1 0")
+                return False
+            dx, dy = x - pos[0], y - pos[1]
+            if abs(dx) <= 4 and abs(dy) <= 4:
+                return True
+            send(f"move {step(dx)} {step(dy)}")
+            return False
+        wait_for(f"the pointer at {x},{y}", there)
+
+    def windows():
+        return sorted((w for w in state().get("windows", []) if w.get("app_id") == APP_ID), key=lambda w: w["id"])
+
+    def window(number):
+        return next((w for w in windows() if w["id"] == number), None)
+
+    def outputs():
+        return {o["name"]: o for o in state().get("outputs", [])}
+
+    def start(name, layout, *client_args):
+        """A compositor on `layout`, [(connector, x, scale, primary)], and the client."""
+        nonlocal compositor
+        body = "".join(
+            f"<logicalmonitor><x>{x}</x><y>0</y><scale>{scale!r}</scale>"
+            f"<primary>{'yes' if primary else 'no'}</primary>"
+            f"<monitor><monitorspec><connector>{connector}</connector></monitorspec></monitor>"
+            f"</logicalmonitor>" for connector, x, scale, primary in layout)
+        (config / "monitors.xml").write_text(f'<monitors version="2"><configuration>{body}</configuration></monitors>\n')
+        state_path.unlink(missing_ok=True)
+        compositor = launch([str(bins / "tuna-compositor"), "--backend", "drm", "--socket", SOCKET,
+                             "--shell-bin", str(stub_shell)], f"compositor-{name}",
+                            env | {"TUNA_DRM_DEVICE": f"/dev/dri/{vkms.card}"})
+        want = {connector: (x, primary) for connector, x, _scale, primary in layout}
+        wait_for(f"{name}: outputs {want}",
+                 lambda: {n: (o["rect"][0], o["primary"]) for n, o in outputs().items()} == want, 60)
+        wait_for(f"{name}: the uinput mouse",
+                 lambda: any("Tuna hotplug mouse" in json.dumps(d) for d in state().get("input_devices", [])))
+        # New windows go to the pointer's monitor: A.
+        first = outputs()[layout[0][0]]["rect"]
+        point(*centre(first))
+        report = out / f"client-{name}.json"
+        client = launch([str(bins / "examples/tuna-session-restore-client"), "--report", str(report), *client_args],
+                        f"client-{name}", env | {"WAYLAND_DISPLAY": SOCKET})
+        return client, report
+
+    def stop(client):
+        nonlocal compositor
+        compositor.send_signal(signal.SIGTERM)
+        code = compositor.wait(timeout=15)
+        compositor = None
+        if code != 0:
+            raise RuntimeError(f"compositor exited with {code} on SIGTERM")
+        client.wait(timeout=10)
+
+    def drag(number, left, top):
+        """Press on the window and carry its top left corner to (left, top):
+        the client starts a move, as a header-bar drag does."""
+        x, y = window(number)["rect"][:2]
+        point(x + 20, y + 20)
+        send("press")
+        time.sleep(0.2)
+        point(left + 20, top + 20)
+        time.sleep(0.2)
+        send("release")
+
+    def click(number):
+        """Click a part of the window that the other one does not cover."""
+        rect = window(number)["rect"]
+        others = [w["rect"] for w in windows() if w["id"] != number]
+        screens = [o["rect"] for o in outputs().values()]
+        x, y, w, h = rect
+        spots = ((px, py) for px in (x + 12, x + w // 2, x + w - 40) for py in (y + 12, y + h // 2, y + h - 40))
+        spot = next((p for p in spots if any(contains(s, p) for s in screens)
+                     and not any(contains(o, p) for o in others)), None)
+        if spot is None:
+            raise RuntimeError(f"window {number} at {rect} has no clickable part beside {others}")
+        point(*spot)
+        send("press")
+        send("release")
+        wait_for(f"a click focuses window {number}", lambda: state().get("focused") == number)
+
+    try:
+        vkms.create()
+        a, b = vkms.names[:2]
+        if system_seatd:
+            subprocess.run(["sudo", "systemctl", "stop", "seatd"], check=True)
+        user = subprocess.check_output(["id", "-un"], text=True).strip()
+        group = subprocess.check_output(["id", "-gn"], text=True).strip()
+        seatd = launch(["sudo", "seatd", "-u", user, "-g", group], "seatd")
+        deadline = time.monotonic() + 10
+        while not Path("/run/seatd.sock").exists():
+            if time.monotonic() > deadline:
+                raise RuntimeError("no seatd socket")
+            time.sleep(0.1)
+        bus = subprocess.check_output(["dbus-daemon", "--session", "--fork", "--print-address=1",
+                                       "--print-pid=1"], text=True).splitlines()
+        env["DBUS_SESSION_BUS_ADDRESS"], dbus_pid = bus[0], int(bus[1])
+        seat = subprocess.Popen(["sudo", sys.executable, str(STRESS), "--seat"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=(out / "seat.log").open("w"), text=True, bufsize=1)
+        if seat.stdout.readline().strip() != "ready":
+            raise RuntimeError("the uinput seat did not start; see seat.log")
+        vkms.plug(1, True)
+
+        # The first login: find A's width and a second scale, then arrange.
+        mode_width = int((Path("/sys/class/drm") / f"{vkms.card}-{a}" / "modes").read_text().split("x")[0])
+        baseline = [(a, 0, 1.0, True), (b, mode_width, 1.0, False)]
+        client, report = start("arrange", baseline)
+        session = wait_for("session created", lambda: read(report).get("session_id"))
+        wait_for("both windows placed", lambda: len(windows()) == 2
+                 and all(w["rect"][2:] == [420, 300] for w in windows()))
+
+        from gi.repository import Gio, GLib
+        dbus = Gio.DBusConnection.new_for_address_sync(
+            env["DBUS_SESSION_BUS_ADDRESS"],
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None)
+        wait_for("DisplayConfig on the session bus",
+                 lambda: "serving org.gnome.Mutter.DisplayConfig" in (out / "compositor-arrange.log").read_text())
+        _serial, monitors, _logical, _props = dbus.call_sync(
+            "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig",
+            "GetCurrentState", None,
+            GLib.VariantType.new("(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})"),
+            Gio.DBusCallFlags.NONE, 10000, None).unpack()
+        modes = next(modes for spec, modes, _ in monitors if spec[0] == a)
+        scales = next(m for m in modes if m[6].get("is-current"))[5]
+        scale = min(s for s in scales if s > 1.0)
+        scaled_width = round(mode_width / scale)
+
+        away = wait_for("a focused window", lambda: window(state().get("focused")))["id"]
+        home = next(w["id"] for w in windows() if w["id"] != away)
+        # `away` is on top: drag it first, which uncovers `home`.
+        drag(away, mode_width + 100, 60)
+        wait_for(f"window {away} on {b}", lambda: contains(outputs()[b]["rect"], centre(window(away)["rect"])))
+        # Drag `home` until its centre is on A now and on B once A is scaled.
+        _x, y, w, _h = window(home)["rect"]
+        drag(home, (scaled_width + mode_width) // 2 - w // 2, y + 120)
+        wait_for(f"window {home} dragged to the right of {a}",
+                 lambda: scaled_width <= centre(window(home)["rect"])[0] < mode_width)
+        time.sleep(1)
+        saved = {number: window(number)["rect"] for number in (home, away)}
+        names = dict(zip((w["id"] for w in windows()), ("main", "aux")))
+        stop(client)
+        saved_store = store.read_bytes()
+        toplevels = json.loads(saved_store)["sessions"][session]["toplevels"]
+        for number, connector in ((home, a), (away, b)):
+            entry = toplevels[names[number]]
+            if (entry["output"], entry["floating-rect"]) != (connector, saved[number]):
+                raise RuntimeError(f"stored {entry}, expected {saved[number]} on {connector}")
+        receipt["arranged"] = {"store": toplevels, "scale": scale}
+
+        def case(name, layout, check):
+            store.write_bytes(saved_store)
+            client, report = start(name, layout, "--session", session)
+
+            def restored():
+                events = read(report).get("events", [])
+                return (all(f"restored {n}" in events and any(e.startswith(f"configure {n} ") for e in events)
+                            for n in ("main", "aux")) and len(windows()) == 2)
+            wait_for(f"{name}: both windows restored", restored)
+            time.sleep(1)
+            ids = {label: w["id"] for label, w in zip(("main", "aux"), windows())}
+            now = {number: ids[names[number]] for number in (home, away)}
+            rects = {number: window(now[number])["rect"] for number in now}
+            receipt[name] = {"windows": windows(), "outputs": outputs()}
+            check(rects)
+            # The unfocused one first, so that both clicks move the focus.
+            for number in sorted(now.values(), key=lambda n: n == state().get("focused")):
+                click(number)
+            stop(client)
+
+        def unmoved(rects):
+            if rects != saved:
+                raise RuntimeError(f"windows at {rects}, saved {saved}")
+
+        def missing(rects):
+            screen = outputs()[a]["rect"]
+            x, y, w, h = rects[away]
+            wholly = (screen[0] <= x and x + w <= screen[0] + screen[2]
+                      and screen[1] + PANEL <= y and y + h <= screen[1] + screen[3])
+            if rects[home] != saved[home] or not wholly:
+                raise RuntimeError(f"windows at {rects}, saved {saved}, {a} at {screen}")
+
+        def scaled(rects):
+            for number, connector in ((home, a), (away, b)):
+                if not contains(outputs()[connector]["rect"], centre(rects[number])):
+                    raise RuntimeError(f"window at {rects[number]} is not on {connector}: {outputs()}")
+
+        case("both", baseline, unmoved)
+        passed.append("G-SESSION-RESTORE-OUTPUTS-BOTH pass with both outputs connected each session window comes "
+                      "back where it was, on its own output")
+        case("primary", [(a, 0, 1.0, False), (b, mode_width, 1.0, True)], unmoved)
+        passed.append("G-SESSION-RESTORE-OUTPUTS-PRIMARY pass with the primary changed each session window comes "
+                      "back on its saved output")
+        case("scale", [(a, 0, scale, True), (b, scaled_width, 1.0, False)], scaled)
+        passed.append(f"G-SESSION-RESTORE-OUTPUTS-SCALE pass with the left output at scale {scale:.3f} each session "
+                      "window comes back on its saved output, though the other now covers one's saved centre")
+        vkms.plug(1, False)
+        case("missing", [(a, 0, 1.0, True)], missing)
+        passed.append("G-SESSION-RESTORE-OUTPUTS-MISSING pass with its output unplugged a session window comes back "
+                      "wholly on screen on the other and takes a click")
+    finally:
+        # seatd runs under sudo: it is ended through it, last.
+        for process in reversed(processes):
+            if process is not seatd and process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+        if seat is not None:
+            seat.stdin.close()
+            seat.wait(timeout=10)
+        if seatd is not None:
+            subprocess.run(["sudo", "pkill", "-P", str(seatd.pid)])
+            seatd.wait(timeout=5)
+        if dbus_pid is not None:
+            os.kill(dbus_pid, signal.SIGTERM)
+        for log in logs:
+            log.close()
+        vkms.destroy()
+        if system_seatd:
+            subprocess.run(["sudo", "systemctl", "start", "seatd"], check=False)
+        shutil.rmtree(runtime, ignore_errors=True)
+        (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+
+    (out / "assertions.txt").write_text("".join(f"{line}\n" for line in passed))
+    print(f"session restore on two outputs passed: {out}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", type=Path, required=True)
+    run(parser.parse_args().out.resolve())

@@ -29,6 +29,7 @@ and plans under `.spektacular/` are historical records, not current state
 | Wayland globals Tuna Desktop advertises | [protocols.md](protocols.md) |
 | Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
 | What fingers on a touchscreen do, beside GNOME and niri | [touch.md](touch.md) |
+| Noise cancellation for microphones | [noise-cancellation.md](noise-cancellation.md) |
 | Every environment variable | [environment.md](environment.md) |
 | Which GSettings keys are honoured | [settings-map.md](settings-map.md), [settings-desktop-inventory.md](settings-desktop-inventory.md) |
 | A dock (Dash to Dock) or shell blur (Blur my Shell) | [dock-and-blur.md](dock-and-blur.md) |
@@ -70,6 +71,8 @@ and plans under `.spektacular/` are historical records, not current state
   suspend/resume and locked-on-resume check for the daily-driver beta.
 - [dictation.md](dictation.md) — the opt-in "Dictation (Tuna)" input
   source: speech to text with Hex.
+- [speaker-compression.md](speaker-compression.md) — louder built-in laptop
+  speakers without clipping: which speakers, what it does, how it runs.
 - [keymap.md](keymap.md) — every keyboard chord in the session.
 - [keybinding-parity.md](keybinding-parity.md) — every GNOME 51 and Dakota
   shortcut and what Tuna Desktop does with it.
