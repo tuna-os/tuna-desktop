@@ -1345,6 +1345,10 @@ NO_LANE = [
     "renovate.json",
     ".github/*",
     ".spektacular/*",
+    # Agent skills, hooks, settings and notes.
+    ".agents/*",
+    ".claude/*",
+    "brain/*",
     "fuzz/*",
     # Tests only the check job (or another workflow) runs; OWNED claims the
     # ones a lane job runs first.
