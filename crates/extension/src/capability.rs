@@ -46,10 +46,16 @@ pub enum Capability {
     /// Answer overview searches that start with the manifest's
     /// `search-prefix`. Without a prefix no manifest may declare it.
     AddSearchProvider,
+    /// Add pages and rows to Tuna Settings, and change what is there
+    /// ([`crate::overlay`]).
+    ExtendSettings,
+    /// Add pages and rows to Tuna Setup, and change what is there. Only
+    /// for the system's own extensions.
+    ExtendSetup,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 9] = [
+    pub const ALL: [Capability; 11] = [
         Capability::AddIndicator,
         Capability::AddPanelMenu,
         Capability::AddQuickSettingsToggle,
@@ -59,6 +65,8 @@ impl Capability {
         Capability::DecorateShell,
         Capability::ReadSystemStatus,
         Capability::AddSearchProvider,
+        Capability::ExtendSettings,
+        Capability::ExtendSetup,
     ];
 
     /// The manifest and settings spelling.
@@ -73,6 +81,8 @@ impl Capability {
             Capability::DecorateShell => "decorate-shell",
             Capability::ReadSystemStatus => "read-system-status",
             Capability::AddSearchProvider => "add-search-provider",
+            Capability::ExtendSettings => "extend-settings",
+            Capability::ExtendSetup => "extend-setup",
         }
     }
 
@@ -93,7 +103,15 @@ impl Capability {
                 "See how long the system has been on and whether an update is waiting for a restart"
             }
             Capability::AddSearchProvider => "See what you type in search after its prefix",
+            Capability::ExtendSettings => "Add to and change Settings",
+            Capability::ExtendSetup => "Add to and change Initial Setup",
         }
+    }
+
+    /// Whether it is about the manifest alone, so that an extension with no
+    /// other needs no program.
+    pub fn declarative(self) -> bool {
+        matches!(self, Capability::ExtendSettings | Capability::ExtendSetup)
     }
 
     /// Whether it hands the extension something the user types. The

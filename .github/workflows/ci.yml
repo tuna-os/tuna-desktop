@@ -2876,7 +2876,8 @@ jobs:
           cargo build --locked -p tuna-compositor
           cargo build --locked -p tuna-extension -p tuna-extension-ports --bins
           runa/setup
-          cd runa && cargo build --locked --bin runa-tuna
+          runa/overlay-in-step
+          cd runa && cargo build --locked --bin runa-tuna --bin tuna-settings
       # The time from login to a usable desktop, with ten apps coming back and
       # with none (#4019, P-SY-08), and all ten back where they were.
       - name: Time a login that brings ten apps back

@@ -3390,6 +3390,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-overlay"
+version = "0.1.0"
+dependencies = [
+ "gio 0.21.5",
+ "rune-adwaita",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "tuna-read-aloud"
 version = "0.1.0"
 dependencies = [
@@ -3409,6 +3419,7 @@ dependencies = [
  "serde_json",
  "sha-crypt",
  "toml",
+ "tuna-overlay",
 ]
 
 [[package]]

@@ -1082,6 +1082,7 @@ OWNED = [
     # G-RUNA-EXTENSION-SEARCH, run by the same job, and what it sources.
     ("runa/extensions", ["desktop-proofs"]),
     ("runa/data/extension-tree.sh", ["desktop-proofs"]),
+    ("runa/overlay-in-step", ["desktop-proofs"]),
     # G-RUNA-STUCK, run by the same job.
     ("runa/stuck", ["desktop-proofs"]),
     # G-RUNA-WINDOW-MENU, run by the same job.
