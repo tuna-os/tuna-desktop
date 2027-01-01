@@ -63,6 +63,10 @@
 - cargo:a_confirmed_logout_waits_for_apps_to_save_but_not_for_ones_that_left_or_never_answer
 - cargo:sleep_and_an_outside_reboot_wait_for_apps_to_save
 - proof:G-RESTORE-EXTENSIONS
+- proof:G-RESTORE-TRANSFER
+- proof:G-RESTORE-ASSIST
+- cargo:a_page_and_its_file_come_back
+- cargo:remote_help_saves_nothing
 - cargo:state_saved_through_the_interface_comes_back_after_a_logout_or_crash
 - cargo:an_ordinary_launch_restores_nothing
 - cargo:stock_gtk_has_no_api_so_the_helper_is_inactive
@@ -113,3 +117,4 @@ Beyond GNOME 51 (docs/design/session-restore.md, full session restore): scroll m
 G-RESTORE-FLATPAK-* run the same journey with that app as a Flatpak that bundles the patched GTK, on a runtime with no patches: it registers through the portal from the sandbox, its stored window session is bound to `org.flatpak` and its app ID, and a second Flatpak given the session id and state file path gets a new, empty session and cannot read the file.
 That runtime is made from the proof container's own libraries, so that CI does not wait for Flathub; with `--gnome-runtime` the script does the same with the app built on Flathub's GNOME 51 runtime with `packaging/flatpak/gtk-session-restore.json`, and it passed by hand on 2026-12-31 ([run 53046325728](https://github.com/tuna-os/tuna-desktop/actions/runs/53046325728), all five gates); no installed image or multi-output hardware is covered.
 G-RESTORE-EXTENSIONS, in the run without a Flatpak, gets the packaged `tuna-extensions` back at the same size on the same page, leaves its search service unregistered, and recovers the page in a window a search opens after a crash; it finds the API at run time (`crates/restorable`).
+G-RESTORE-TRANSFER and G-RESTORE-ASSIST, in the same run, get `tuna-transfer-app` back on the review of the same list file with nothing applied, and `tuna-assist-app` back with its window only: after a typed code, an invitation and a consent, against a stand-in `org.tunaos.Assist1`, no state file holds any of them.

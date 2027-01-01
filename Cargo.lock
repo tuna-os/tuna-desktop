@@ -7626,6 +7626,7 @@ dependencies = [
  "libadwaita",
  "rustix 1.1.7",
  "serde",
+ "tuna-restorable",
  "zbus",
  "zeroize",
 ]
@@ -8073,6 +8074,7 @@ dependencies = [
  "libadwaita",
  "serde_json",
  "tempfile",
+ "tuna-restorable",
  "tuna-transfer-list",
 ]
 

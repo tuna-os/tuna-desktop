@@ -15,4 +15,5 @@ libadwaita = { workspace = true, features = ["v1_4"] }
 serde_json.workspace = true
 # A private file beside the target that then takes its place.
 tempfile = "3"
+tuna-restorable = { path = "../restorable", version = "0.1.0" }
 tuna-transfer-list = { path = "../transfer-list" }

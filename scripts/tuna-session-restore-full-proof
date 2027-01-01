@@ -3,7 +3,7 @@
 # back after logout, and after a crash (P-SY-08).
 #
 # Usage: scripts/tuna-session-restore-full-proof --compositor FILE --artifacts DIR [--cache DIR]
-#            (--extensions FILE | --gnome-runtime)
+#            (--extensions FILE --transfer FILE --assist FILE | --gnome-runtime)
 #
 # Builds GTK 4.24.1 and xdg-desktop-portal 1.22.1 with the patches in
 # patches/ (tests/session-restore-full/build.sh, about 5 minutes on 16
@@ -23,6 +23,8 @@ ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 PROOF="$ROOT/tests/session-restore-full"
 COMPOSITOR=""
 EXTENSIONS=""
+TRANSFER=""
+ASSIST=""
 ARTIFACTS=""
 GNOME=""
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/tuna-session-restore-full"
@@ -30,6 +32,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --compositor) COMPOSITOR="$2"; shift 2 ;;
         --extensions) EXTENSIONS="$2"; shift 2 ;;
+        --transfer) TRANSFER="$2"; shift 2 ;;
+        --assist) ASSIST="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --cache) CACHE="$2"; shift 2 ;;
         --gnome-runtime) GNOME=1; shift ;;
@@ -37,12 +41,14 @@ while [ $# -gt 0 ]; do
         *) echo "tuna-session-restore-full-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
-if [ -z "$ARTIFACTS" ] || [ ! -x "$COMPOSITOR" ] || { [ -z "$GNOME" ] && [ ! -x "$EXTENSIONS" ]; }; then
-    echo 'tuna-session-restore-full-proof: --compositor FILE, --artifacts DIR and --extensions FILE (or --gnome-runtime) are required' >&2
+if [ -z "$ARTIFACTS" ] || [ ! -x "$COMPOSITOR" ] || { [ -z "$GNOME" ] && { [ ! -x "$EXTENSIONS" ] || [ ! -x "$TRANSFER" ] || [ ! -x "$ASSIST" ]; }; }; then
+    echo 'tuna-session-restore-full-proof: --compositor FILE, --artifacts DIR and --extensions FILE, --transfer FILE and --assist FILE (or --gnome-runtime) are required' >&2
     exit 2
 fi
 COMPOSITOR="$(cd "$(dirname "$COMPOSITOR")" && pwd)/$(basename "$COMPOSITOR")"
 [ -z "$EXTENSIONS" ] || EXTENSIONS="$(cd "$(dirname "$EXTENSIONS")" && pwd)/$(basename "$EXTENSIONS")"
+[ -z "$TRANSFER" ] || TRANSFER="$(cd "$(dirname "$TRANSFER")" && pwd)/$(basename "$TRANSFER")"
+[ -z "$ASSIST" ] || ASSIST="$(cd "$(dirname "$ASSIST")" && pwd)/$(basename "$ASSIST")"
 mkdir -p "$ARTIFACTS" "$CACHE"
 ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
 CACHE="$(cd "$CACHE" && pwd)"
@@ -112,7 +118,9 @@ if [ -n "$GNOME" ]; then
     exit 0
 fi
 run_proof "$ARTIFACTS" -v "$EXTENSIONS:/candidate/tuna-extensions:ro" \
-    -- --extensions /candidate/tuna-extensions || failed=1
+    -v "$TRANSFER:/candidate/tuna-transfer-app:ro" -v "$ASSIST:/candidate/tuna-assist-app:ro" \
+    -- --extensions /candidate/tuna-extensions --transfer /candidate/tuna-transfer-app \
+    --assist /candidate/tuna-assist-app || failed=1
 rm -f "$ARTIFACTS/flatpak/assertions.txt"
 run_proof "$ARTIFACTS/flatpak" --privileged -- --flatpak || failed=1
 cat "$ARTIFACTS/flatpak/assertions.txt" >>"$ARTIFACTS/assertions.txt" || failed=1

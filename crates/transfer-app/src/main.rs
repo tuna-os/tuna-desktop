@@ -1,5 +1,8 @@
 //! `tuna-transfer-app`: see the library.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use libadwaita as adw;
@@ -24,23 +27,41 @@ fn main() -> glib::ExitCode {
         .application_id("org.tunaos.TransferApp")
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    let window = |app: &adw::Application| {
-        let view = View::new();
-        app.add_window(&view.window);
-        view.window.present();
-        view
+    // Where GTK can save state, the page comes back after a logout.
+    let restore = Rc::new(Cell::new(None::<tuna_restorable::Restore>));
+    let build = {
+        let restore = restore.clone();
+        move |app: &adw::Application| {
+            let view = View::restorable(restore.get().as_ref());
+            app.add_window(&view.window);
+            view.window.present();
+            view
+        }
     };
-    app.connect_activate(move |app| {
-        // A second start shows the window there is: it may be applying a list.
-        match app.active_window() {
-            Some(window) => window.present(),
-            None => drop(window(app)),
+    // A restored window that no launch has claimed yet: a file that the
+    // same launch names is opened in it.
+    let restored = Rc::new(RefCell::new(None::<View>));
+    restore.set(tuna_restorable::enable(&app, {
+        let (build, restored) = (build.clone(), restored.clone());
+        move |app| {
+            restored.replace(Some(build(app)));
+        }
+    }));
+    app.connect_activate({
+        let (build, restored) = (build.clone(), restored.clone());
+        move |app| {
+            restored.take();
+            // A second start shows the window there is: it may be applying a list.
+            match app.active_window() {
+                Some(window) => window.present(),
+                None => drop(build(app)),
+            }
         }
     });
     app.connect_open(move |app, files, _| {
-        let view = window(app);
+        let view = restored.take().unwrap_or_else(|| build(app));
         if let Some(path) = files.first().and_then(|file| file.path()) {
-            glib::spawn_future_local(async move { view.open(path).await });
+            view.open_instead(path);
         }
     });
     app.run()

@@ -4,6 +4,7 @@
 //! Text from a list is only ever shown as plain text, never as markup or a
 //! link, and an item that failed a check is named by its place in the list.
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -14,6 +15,7 @@ use libadwaita::prelude::*;
 use tuna_transfer_list::{read, write, Account, App, Installed, List, Setting, Source, Value};
 
 use crate::file;
+use crate::restore::{self, Place};
 use crate::system::{self, Flatpaks, Scope};
 
 const FILE_NAME: &str = "transfer-list.json";
@@ -49,6 +51,10 @@ pub struct View {
     pub window: adw::ApplicationWindow,
     pages: adw::NavigationView,
     toasts: adw::ToastOverlay,
+    /// The file of the list last shown for review.
+    reviewed: Rc<RefCell<Option<PathBuf>>>,
+    /// Whether a file was asked for, which a restore must not replace.
+    asked: Rc<Cell<bool>>,
 }
 
 impl Default for View {
@@ -59,20 +65,44 @@ impl Default for View {
 
 impl View {
     pub fn new() -> Self {
+        Self::restorable(None)
+    }
+
+    /// A window whose page is saved and restored when `restore` is some.
+    pub fn restorable(restore: Option<&tuna_restorable::Restore>) -> Self {
         let pages = adw::NavigationView::new();
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&pages));
-        let window = adw::ApplicationWindow::builder()
-            .title("Move to a New Computer")
-            .default_width(560)
-            .default_height(680)
-            .content(&toasts)
-            .build();
+        // The window is built before the view that its hooks ask.
+        let hooked = Rc::new(RefCell::new(None::<WeakView>));
+        let (from, to) = (hooked.clone(), hooked.clone());
+        let window: adw::ApplicationWindow = tuna_restorable::window(
+            restore,
+            tuna_restorable::Hooks {
+                save: Box::new(move || {
+                    let view = from.borrow().as_ref().and_then(WeakView::upgrade);
+                    view.map(|view| view.saved_state()).unwrap_or_default()
+                }),
+                restore: Box::new(move |state| {
+                    let view = to.borrow().as_ref().and_then(WeakView::upgrade);
+                    if let Some(view) = view {
+                        view.restore_state(state);
+                    }
+                }),
+                keys: restore::KEYS,
+            },
+        );
+        window.set_title(Some("Move to a New Computer"));
+        window.set_default_size(560, 680);
+        window.set_content(Some(&toasts));
         let view = Self {
             window,
             pages,
             toasts,
+            reviewed: Rc::default(),
+            asked: Rc::default(),
         };
+        hooked.replace(Some(view.downgrade()));
         view.start();
         view
     }
@@ -111,7 +141,56 @@ impl View {
         self.push("Move to a New Computer", &status, None);
     }
 
-    fn push(&self, title: &str, content: &impl IsA<gtk4::Widget>, bottom: Option<&gtk4::Button>) {
+    // --- After a logout or a crash ---------------------------------------
+
+    /// What is to come back of what is shown.
+    pub fn saved_state(&self) -> tuna_restorable::State {
+        let page = self.pages.visible_page();
+        let name = page.map(|page| page.widget_name());
+        match name.as_deref() {
+            Some("save") => Place::Save,
+            Some("review") => self
+                .reviewed
+                .borrow()
+                .clone()
+                .map_or(Place::Start, Place::Review),
+            _ => Place::Start,
+        }
+        .to_state()
+    }
+
+    /// Shows the page of `state` again. It only reads: a list is checked as
+    /// any opened one is, and nothing is applied. Waits its turn, so that a
+    /// file asked for in the meantime wins.
+    pub fn restore_state(&self, state: &tuna_restorable::State) {
+        let place = Place::from_state(state);
+        let view = self.clone();
+        glib::spawn_future_local(async move {
+            if view.asked.get() {
+                return;
+            }
+            match place {
+                Place::Start => {}
+                Place::Save => view.choose().await,
+                Place::Review(path) => view.open(path).await,
+            }
+        });
+    }
+
+    /// Opens the list at `path`, which the command line named, in place of
+    /// anything being restored.
+    pub fn open_instead(&self, path: PathBuf) {
+        self.asked.set(true);
+        let view = self.clone();
+        glib::spawn_future_local(async move { view.open(path).await });
+    }
+
+    fn push(
+        &self,
+        title: &str,
+        content: &impl IsA<gtk4::Widget>,
+        bottom: Option<&gtk4::Button>,
+    ) -> adw::NavigationPage {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
         toolbar.set_content(Some(content));
@@ -122,7 +201,9 @@ impl View {
             toolbar.add_bottom_bar(button);
             toolbar.set_bottom_bar_style(adw::ToolbarStyle::RaisedBorder);
         }
-        self.pages.push(&adw::NavigationPage::new(&toolbar, title));
+        let page = adw::NavigationPage::new(&toolbar, title);
+        self.pages.push(&page);
+        page
     }
 
     fn say(&self, text: &str) {
@@ -195,7 +276,8 @@ impl View {
                 }
             });
         });
-        self.push("Save a List", &page, Some(&save));
+        self.push("Save a List", &page, Some(&save))
+            .set_widget_name("save");
     }
 
     /// Saves the list at `path` and says where it is.
@@ -344,6 +426,7 @@ impl View {
             page.add(&group);
         }
 
+        let reviewed = path.clone();
         let apply = button("Apply", "suggested-action");
         let view = self.downgrade();
         apply.connect_clicked(move |apply| {
@@ -365,7 +448,9 @@ impl View {
             let path = path.clone();
             glib::spawn_future_local(async move { view.apply(tasks, &path).await });
         });
-        self.push("Review the List", &page, Some(&apply));
+        self.reviewed.replace(Some(reviewed));
+        self.push("Review the List", &page, Some(&apply))
+            .set_widget_name("review");
     }
 
     async fn apply(&self, tasks: Vec<Task>, path: &Path) {
@@ -432,6 +517,8 @@ impl View {
             window: self.window.downgrade(),
             pages: self.pages.downgrade(),
             toasts: self.toasts.downgrade(),
+            reviewed: self.reviewed.clone(),
+            asked: self.asked.clone(),
         }
     }
 }
@@ -441,6 +528,8 @@ struct WeakView {
     window: glib::WeakRef<adw::ApplicationWindow>,
     pages: glib::WeakRef<adw::NavigationView>,
     toasts: glib::WeakRef<adw::ToastOverlay>,
+    reviewed: Rc<RefCell<Option<PathBuf>>>,
+    asked: Rc<Cell<bool>>,
 }
 
 impl WeakView {
@@ -449,6 +538,8 @@ impl WeakView {
             window: self.window.upgrade()?,
             pages: self.pages.upgrade()?,
             toasts: self.toasts.upgrade()?,
+            reviewed: self.reviewed.clone(),
+            asked: self.asked.clone(),
         })
     }
 }
