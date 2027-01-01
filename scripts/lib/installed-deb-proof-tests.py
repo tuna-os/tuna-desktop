@@ -234,7 +234,7 @@ class PackagePolicy(unittest.TestCase):
         self.tools.mkdir()
         self.stage = self.dir / 'stage'
         self.stage.mkdir()
-        for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app'):
+        for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-transfer-app'):
             p = self.stage / 'usr/bin' / name
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('#!/bin/sh\nprintf "%s\\n" "' + name + ' 0.1.0"\n')
@@ -258,6 +258,9 @@ class PackagePolicy(unittest.TestCase):
                 ('usr/share/dbus-1/services/org.tunaos.Assist1.service',
                  'share/dbus-1/services/org.tunaos.Assist1.service'),
                 ('usr/share/applications/org.tunaos.AssistApp.desktop', 'share/applications/org.tunaos.AssistApp.desktop'),
+                ('usr/share/applications/org.tunaos.TransferApp.desktop', 'share/applications/org.tunaos.TransferApp.desktop'),
+                ('usr/share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg',
+                 'share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg'),
                 ('usr/lib/systemd/user/tuna-clouddrive.service', 'share/systemd/user/tuna-clouddrive.service'),
                 ('usr/share/applications/org.tuna.CloudDrive.desktop', 'share/applications/org.tuna.CloudDrive.desktop'),
                 ('usr/share/applications/org.tuna.CloudDrive.Open.desktop',
@@ -686,7 +689,7 @@ class ReleaseDelegatePolicy(unittest.TestCase):
                 path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
                 path.chmod(0o755)
             tool('git', 'echo v0.1.0')
-            tool('cargo', 'test "$*" = "build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa" || test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-speaker-dsp -p tuna-mic-dsp"')
+            tool('cargo', 'test "$*" = "build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa" || test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-speaker-dsp -p tuna-mic-dsp"')
             tool('dpkg-shlibdeps', 'exit 9' if failure == 'shlibs' else ('echo unknown' if failure == 'malformed' else 'echo "shlibs:Depends=libc6 (>= 2.36)"'))
             # tuna-rename: keep-begin
             tool('dpkg-deb', '''test "$1" = --root-owner-group
@@ -714,6 +717,9 @@ assert_mode 755 "$3/usr/bin/tuna-clouddrive"
 assert_mode 755 "$3/usr/bin/tuna-assisted"
 assert_mode 755 "$3/usr/bin/tuna-assist-app"
 assert_mode 644 "$3/usr/share/applications/org.tunaos.AssistApp.desktop"
+assert_mode 755 "$3/usr/bin/tuna-transfer-app"
+assert_mode 644 "$3/usr/share/applications/org.tunaos.TransferApp.desktop"
+assert_mode 644 "$3/usr/share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg"
 assert_mode 644 "$3/usr/share/applications/org.tunaos.Settings.desktop"
 assert_mode 644 "$3/usr/share/polkit-1/actions/org.tunaos.settings.disk.policy"
 for path in usr/lib/systemd/user/tuna-assisted.service usr/share/dbus-1/services/org.tunaos.Assist1.service; do
@@ -749,14 +755,14 @@ printf '%s\\n' '[Desktop Entry]' Type=Application Name=Settings Exec=tuna-settin
 printf '<policyconfig/>\\n' >"$data/org.tunaos.settings.disk.policy"
 ''')
             setup.chmod(0o755)
-            for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-extensions', 'tuna-dictation-engine', 'libtuna_speaker_dsp.so', 'libtuna_mic_dsp.so'):
+            for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-transfer-app', 'tuna-extensions', 'tuna-dictation-engine', 'libtuna_speaker_dsp.so', 'libtuna_mic_dsp.so'):
                 # Runa is a workspace of its own, built beside the others.
                 runa = name in ('runa-tuna', 'tuna-settings')
                 path = root / ('target/runa/release' if runa else 'target/release') / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/sh\necho "' + name + ' 0.1.0"\nexit ' + str(version_exit if name == 'tuna-shell-gtk' else 0) + '\n')
                 path.chmod(0o755)
-            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-tailscale.py', 'share/nautilus-python/extensions/tuna-clouddrive.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml', 'share/systemd/user/tuna-identityd.service', 'share/dbus-1/services/org.tunaos.Identity1.service', 'share/systemd/user/tuna-assisted.service', 'share/dbus-1/services/org.tunaos.Assist1.service', 'share/applications/org.tunaos.AssistApp.desktop', 'share/systemd/user/tuna-clouddrive.service', 'share/applications/org.tuna.CloudDrive.desktop', 'share/applications/org.tuna.CloudDrive.Open.desktop', 'share/mime/packages/org.tuna.CloudDrive.xml', 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini', 'share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf'):  # tuna-rename: keep
+            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-tailscale.py', 'share/nautilus-python/extensions/tuna-clouddrive.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml', 'share/systemd/user/tuna-identityd.service', 'share/dbus-1/services/org.tunaos.Identity1.service', 'share/systemd/user/tuna-assisted.service', 'share/dbus-1/services/org.tunaos.Assist1.service', 'share/applications/org.tunaos.AssistApp.desktop', 'share/applications/org.tunaos.TransferApp.desktop', 'share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg', 'share/systemd/user/tuna-clouddrive.service', 'share/applications/org.tuna.CloudDrive.desktop', 'share/applications/org.tuna.CloudDrive.Open.desktop', 'share/mime/packages/org.tuna.CloudDrive.xml', 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini', 'share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf'):  # tuna-rename: keep
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, path)

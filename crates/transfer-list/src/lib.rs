@@ -1,9 +1,9 @@
-//! The transfer list: which accounts, apps and settings a person takes from an
+//! The transfer list: which accounts, apps, extensions and settings a person takes from an
 //! old computer to a new one ([ADR 0036], #3569). It holds no password, token
 //! or key.
 //!
 //! The file proves nothing about who wrote it, so [`read`] treats it as
-//! hostile. [`App`], [`Setting`] and [`Account`] have private fields and can
+//! hostile. [`App`], [`Extension`], [`Setting`] and [`Account`] have private fields and can
 //! only be made by constructors that check every value, and the writer makes
 //! its items with the same constructors. Whoever holds one holds a checked one.
 //!
@@ -17,12 +17,14 @@
 
 mod account;
 mod app;
+mod extension;
 mod format;
 mod setting;
 mod xkb;
 
 pub use account::{Account, Provider, Server};
 pub use app::App;
+pub use extension::{Equivalent, Extension, On, EQUIVALENTS};
 pub use format::{read, write, List, Refused, RefusedItem, Unreadable, MAX_BYTES};
 pub use setting::{Key, Setting, Source, Value, KEYS};
 pub use xkb::Xkb;
@@ -51,6 +53,7 @@ pub enum Why {
     AppId,
     Remote,
     Branch,
+    Extension,
     Key,
     Value,
     KeyboardLayout,
@@ -75,6 +78,7 @@ impl fmt::Display for Why {
             Self::AppId => "the app ID is not valid",
             Self::Remote => "the app source is not a plain name",
             Self::Branch => "the app version is not valid",
+            Self::Extension => "the extension's name is not valid",
             Self::Key => "this setting can't be transferred",
             Self::Value => "the value is not allowed",
             Self::KeyboardLayout => "it uses a keyboard layout this computer doesn't have",

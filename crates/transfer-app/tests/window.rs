@@ -177,6 +177,8 @@ fn a_list_goes_from_the_old_computer_to_the_new_one() {
     script(&bin.join("ibus"), "#!/bin/sh\necho anthy\n");
     let path = std::env::var("PATH").unwrap();
     std::env::set_var("PATH", format!("{}:{path}", bin.display()));
+    // GNOME Shell's and Tuna's settings, whether or not they are installed here.
+    std::env::set_var("GSETTINGS_SCHEMA_DIR", schemas(folder.path()));
     libadwaita::init().expect("a display");
 
     let list = folder.path().join("list.json");
@@ -184,6 +186,134 @@ fn a_list_goes_from_the_old_computer_to_the_new_one() {
     a_hostile_list_changes_nothing(&bin, &list);
     a_title_bar_without_a_close_button_is_said(&list);
     a_restored_window_shows_its_page_again_and_applies_nothing(&bin, &list);
+    gnome_extensions_turn_on_tunas(&list);
+    a_sandbox_opens_no_list(&list);
+}
+
+const GNOME_SHELL: &str = r#"<schemalist>
+  <schema id="org.gnome.shell" path="/org/gnome/shell/">
+    <key name="enabled-extensions" type="as"><default>[]</default></key>
+    <key name="disabled-extensions" type="as"><default>[]</default></key>
+    <key name="disable-user-extensions" type="b"><default>false</default></key>
+    <key name="favorite-apps" type="as"><default>[]</default></key>
+  </schema>
+</schemalist>"#;
+
+fn schemas(folder: &Path) -> std::path::PathBuf {
+    let dir = folder.join("schemas");
+    std::fs::create_dir(&dir).unwrap();
+    let tuna = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+    );
+    std::fs::copy(tuna, dir.join("org.tuna.shell.gschema.xml")).unwrap();
+    std::fs::write(dir.join("org.gnome.shell.gschema.xml"), GNOME_SHELL).unwrap();
+    let status = std::process::Command::new("glib-compile-schemas")
+        .arg("--strict")
+        .arg(&dir)
+        .status()
+        .expect("glib-compile-schemas");
+    assert!(status.success());
+    dir
+}
+
+/// A list saved on a GNOME computer: what has an equivalent is turned on, and
+/// nothing the list itself names is written.
+fn gnome_extensions_turn_on_tunas(list: &Path) {
+    let text = r#"{"format": "org.tunaos.TransferList", "version": 1,
+      "apps": [{"id": "io.github.maniacx.BudsLink", "remote": "far-away", "branch": "stable"}],
+      "extensions": ["ubuntu-dock@ubuntu.com", "ubuntu-appindicators@ubuntu.com",
+        "caffeine@patapon.info", "gsconnect@andyholmes.github.io", "ding@rastersoft.com",
+        "valent@andyholmes.ca", "BudsLink-Companion@maniacx.github.com",
+        "tailscale-gnome-qs@tailscale-qs.github.io"],
+      "settings": [
+        {"schema": "org.gnome.shell", "key": "favorite-apps",
+          "value": ["org.gnome.Maps.desktop"]},
+        {"schema": "org.tuna.shell.dock", "key": "dock-position", "value": "LEFT"},
+        {"schema": "org.gnome.desktop.wm.preferences", "key": "num-workspaces", "value": 4}]}"#;
+    std::fs::write(list, text).unwrap();
+    let dock = gio::Settings::new("org.tuna.shell.dock");
+    let tray = gio::Settings::new("org.tuna.shell.tray");
+    let caffeine = gio::Settings::new("org.tuna.shell.caffeine");
+    let view = View::new();
+    view.window.present();
+    let (opening, path) = (view.clone(), list.to_owned());
+    glib::spawn_future_local(async move { opening.open(path).await });
+    let review = page(&view, "Review the List");
+    let shown = rows(&review);
+    // Two names of one equivalent, and its app: one row each.
+    result(&shown, "Phone connection (Valent)");
+    result(&shown, "org.tunaos.valent");
+    assert!(result(&shown, "Tailscale").contains("sensitive permission"));
+    assert_eq!(result(&shown, "Number of workspaces"), "4");
+    assert_eq!(result(&rows(&review), "ding@rastersoft.com"), "");
+    assert!(!dock.boolean("enabled") && !tray.boolean("enabled"));
+    // GSConnect's equivalent needs an app from a remote this computer lacks.
+    assert_eq!(
+        result(&rows(&review), "org.tunaos.valent"),
+        "Phone connection (Valent): needs this app, from flatpark"
+    );
+    leave_out(&review, "Caffeine");
+    leave_out(&review, "Phone connection (Valent)");
+    // Its app goes with it.
+    leave_out(&review, "BudsLink");
+    press(&review, "Apply");
+    let results = finished(&view);
+    assert_eq!(result(&results, "Dock"), "Done");
+    assert_eq!(result(&results, "Tray icons"), "Done");
+    assert_eq!(result(&results, "Caffeine"), "You left this out");
+    // Not ticked by us, so not turned on.
+    assert_eq!(result(&results, "Tailscale"), "You left this out");
+    // The list's own source for it is missing, so ours is still offered.
+    let budslink: Vec<&str> = results
+        .iter()
+        .filter(|(title, _)| title == "io.github.maniacx.BudsLink")
+        .map(|(_, result)| result.as_str())
+        .collect();
+    assert_eq!(
+        budslink,
+        [
+            "You left this out",
+            "Not available: this computer has no app source named far-away"
+        ]
+    );
+    assert!(
+        !list.with_file_name("bin").join("log").exists(),
+        "installed"
+    );
+    assert_eq!(
+        result(&results, "ding@rastersoft.com"),
+        "Not available: Tuna has no equivalent"
+    );
+    assert!(dock.boolean("enabled") && tray.boolean("enabled"));
+    assert!(!caffeine.boolean("show-toggle"));
+    assert_eq!(dock.string("dock-position"), "LEFT");
+    let pinned = gio::Settings::new("org.gnome.shell").value("favorite-apps");
+    assert_eq!(pinned, ["org.gnome.Maps.desktop"].to_variant());
+    view.window.destroy();
+}
+
+/// The Flatpak only saves: a list given to it is not read, so nothing is applied.
+fn a_sandbox_opens_no_list(list: &Path) {
+    let view = View::with(true);
+    view.window.present();
+    let opened = Rc::new(Cell::new(false));
+    let (opening, done, path) = (view.clone(), opened.clone(), list.to_owned());
+    glib::spawn_future_local(async move {
+        opening.open(path).await;
+        done.set(true);
+    });
+    until("the list to be refused", || opened.get().then_some(()));
+    let start = page(&view, "Move to a New Computer");
+    let labels: Vec<_> = widgets(&start)
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk4::Button>().ok()?.label())
+        .collect();
+    assert!(
+        !labels.iter().any(|label| label.starts_with("Open")),
+        "{labels:?}"
+    );
+    view.window.destroy();
 }
 
 fn state(pairs: &[(&str, &str)]) -> tuna_restorable::State {

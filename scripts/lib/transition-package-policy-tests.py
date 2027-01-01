@@ -30,7 +30,7 @@ _spec.loader.exec_module(M)
 # Expectations are maintained here, never imported from the policy under test.
 BINS = ('tuna-compositor', 'tuna-session', 'runa-tuna', 'tuna-settings', 'tuna-shell-gtk',
         'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter',
-        'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app')
+        'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-transfer-app')
 GREETER_UNIT = 'usr/lib/systemd/user/tuna-greeter.service'
 GREETER_DROP_IN = 'usr/share/tuna-desktop/greeter/gnome-login.session.conf'
 INITIAL_SETUP_UNIT = 'usr/lib/systemd/user/tuna-initial-setup.service'
@@ -40,6 +40,8 @@ IDENTITY_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Identity1.service'
 ASSIST_UNIT = 'usr/lib/systemd/user/tuna-assisted.service'
 ASSIST_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Assist1.service'
 ASSIST_ENTRY = 'usr/share/applications/org.tunaos.AssistApp.desktop'
+TRANSFER_ENTRY = 'usr/share/applications/org.tunaos.TransferApp.desktop'
+TRANSFER_ICON = 'usr/share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg'
 SETTINGS_ENTRY = 'usr/share/applications/org.tunaos.Settings.desktop'
 SETTINGS_POLICY = 'usr/share/polkit-1/actions/org.tunaos.settings.disk.policy'
 SETTINGS_TEXT = '[Desktop Entry]\nType=Application\nName=Settings\nExec=tuna-settings\nIcon=org.gnome.Settings\nCategories=Settings;\n'
@@ -196,6 +198,8 @@ int main(int argc, char **argv) {
                            (ASSIST_UNIT, (ROOT / 'share/systemd/user/tuna-assisted.service').read_text()),
                            (ASSIST_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Assist1.service').read_text()),
                            (ASSIST_ENTRY, (ROOT / 'share/applications/org.tunaos.AssistApp.desktop').read_text()),
+                           (TRANSFER_ENTRY, (ROOT / 'share/applications/org.tunaos.TransferApp.desktop').read_text()),
+                           (TRANSFER_ICON, (ROOT / 'share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg').read_text()),
                            (SETTINGS_ENTRY, SETTINGS_TEXT),
                            (SETTINGS_POLICY, '<policyconfig/>\n'),
                            (EXTENSIONS_ICON, (ROOT / 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg').read_text()),
@@ -309,13 +313,13 @@ Provides: roost
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
-            'cargo': '''test "$*" = 'build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa' || test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-speaker-dsp -p tuna-mic-dsp'
+            'cargo': '''test "$*" = 'build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa' || test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-speaker-dsp -p tuna-mic-dsp'
 test "$TUNA_VERSION" = '0.1.0-beta.1'
 ''',
             'git': '''test "$*" = 'describe --tags --exact-match --match v[0-9]* HEAD'
 printf '%s\\n' v0.1.0-beta.1
 ''',
-            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/runa-tuna -eusr/bin/tuna-settings -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-clouddrive -eusr/bin/tuna-assisted -eusr/bin/tuna-assist-app -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
+            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/runa-tuna -eusr/bin/tuna-settings -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-clouddrive -eusr/bin/tuna-assisted -eusr/bin/tuna-assist-app -eusr/bin/tuna-transfer-app -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
 printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
 ''',
         }
@@ -365,6 +369,8 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                              (ASSIST_UNIT, 'share/systemd/user/tuna-assisted.service'),
                              (ASSIST_ACTIVATION, 'share/dbus-1/services/org.tunaos.Assist1.service'),
                              (ASSIST_ENTRY, 'share/applications/org.tunaos.AssistApp.desktop'),
+                             (TRANSFER_ENTRY, 'share/applications/org.tunaos.TransferApp.desktop'),
+                             (TRANSFER_ICON, 'share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg'),
                              (EXTENSIONS_ICON, 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg'),
                              (CLOUDDRIVE_UNIT, 'share/systemd/user/tuna-clouddrive.service'),
                              (CLOUDDRIVE_ENTRY, 'share/applications/org.tuna.CloudDrive.desktop'),

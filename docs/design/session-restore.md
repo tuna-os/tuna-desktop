@@ -753,7 +753,16 @@ asked, the choice and why.
    `RestoreSupported` on.
    **Changed by the owner on 2026-12-31 (#4019): both switches,
    `app-restore` and `restore-windows`, are on by default.** Turning off
-   "Reopen Windows After Login" turns both off.
+   "Reopen Windows After Login" turns both off. The verification still
+   owed for that default:
+   - [ ] The installed Ohio proof passes
+   - [ ] `restore-windows` passes a real logout and reboot
+   - [ ] Logout waits for apps to save
+   - [ ] Several monitors are proven
+   - [ ] The time from login to a usable desktop, with ten apps coming
+     back, is measured against none (nested only so far,
+     [below](#login-time-with-ten-apps-coming-back))
+   - [ ] Someone has used it daily for a week
 2. **The switch is `org.tuna.desktop.session app-restore`, a boolean,
    default true since 2026-12-31**, in Tuna's own schema file
    (`share/glib-2.0/schemas/org.tuna.shell.gschema.xml`, which already

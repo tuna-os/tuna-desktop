@@ -415,6 +415,10 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
     # G-ORCA-SPEECH-OUTSIDE-OFF (#3918) runs only in orca-speech.
     ("crates/shell-gtk/src/orca.rs", ["orca-speech"]),
+    # Which window a screen reader takes for the active one, and the one under
+    # the pointer, depends on accessibility.rs's order and parking of the
+    # shell's windows: G-ORCA-SPEECH-LOCK* and -MOUSE-REVIEW.
+    ("crates/shell-gtk/src/accessibility.rs", ["orca-speech"]),
     # The reader-only PointerLocator (G-ORCA-SPEECH-POINTER-DENIED), served
     # beside the KeyboardMonitor.
     ("crates/compositor/src/a11y_keyboard.rs", ["orca-speech"]),
@@ -993,19 +997,22 @@ OWNED = [
     # runa/speakers plays through it in the merge queue (runa-gpu.yml), not in a lane.
     ("crates/speaker-dsp/*", ["arch-package"]),
     # The new-computer transfer list and its app (#3569): G-TRANSFER-LIST and
-    # G-TRANSFER-APP. Nothing packages them yet.
+    # G-TRANSFER-APP. The packages build and install the app.
+    ("crates/transfer-list/*", ["journey", "arch-package", "desktop-proofs"]),
+    # G-RESTORE-TRANSFER (#4014): the saved page.
+    ("crates/transfer-app/*", ["journey", "arch-package", "desktop-proofs",
+                               "session-restore-gtk"]),
+    ("share/applications/org.tunaos.TransferApp.desktop", ["journey", "arch-package"]),
+    ("share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg", ["journey", "arch-package"]),
     # Apps' saved state: only session-restore-gtk has a GTK that saves it
     # (G-RESTORE-EXTENSIONS, -TRANSFER, -ASSIST); the packages build it into
-    # tuna-extensions and tuna-assist-app, and desktop-proofs tests the apps.
+    # tuna-extensions, tuna-assist-app and tuna-transfer-app, and desktop-proofs tests the apps.
     ("crates/restorable/*", ["journey", "arch-package", "gtk-shell", "desktop-proofs",
                              "session-restore-gtk"]),
     # runa/microphones records through it there, as runa/speakers plays.
     ("crates/mic-dsp/*", ["arch-package"]),
     ("third-party/dpdfnet/*", ["arch-package"]),
     ("scripts/tuna-mic-model", ["journey", "aur-package", "fedora-package", *PACKAGE_CONSUMERS]),
-    ("crates/transfer-list/*", ["desktop-proofs"]),
-    # G-RESTORE-TRANSFER (#4014): the saved page.
-    ("crates/transfer-app/*", ["desktop-proofs", "session-restore-gtk"]),
     ("scripts/tuna-transfer-list-proof", ["desktop-proofs"]),
     ("scripts/tuna-assist-viewer-proof", ["desktop-proofs", "gtk-shell"]),
     ("share/applications/org.tunaos.AssistApp.desktop", ["journey", "arch-package"]),
@@ -1086,8 +1093,7 @@ OWNED = [
     ("scripts/lib/restore_login_time.py", ["desktop-proofs"]),
     # The nested tuna-session-restore-proof (gtk-shell) and
     # G-SESSION-RESTORE-OUTPUTS-* on vkms (hotplug) use the client too.
-    ("crates/compositor/examples/tuna-session-restore-client.rs", ["desktop-proofs", "gtk-shell", "hotplug"]),
-    # The agent-driven session, its proof and the MCP server it drives live.
+    ("crates/compositor/examples/tuna-session-restore-client.rs", ["desktop-proofs", "gtk-shell", "hotplug"]),    # The agent-driven session, its proof and the MCP server it drives live.
     ("scripts/tuna-agent*", ["desktop-proofs"]),
     # readout.py also reads the login screen's entry (G-GREETER-ENTRY-DOTS).
     ("scripts/lib/tuna_agent/readout.py", ["desktop-proofs", "gtk-shell"]),

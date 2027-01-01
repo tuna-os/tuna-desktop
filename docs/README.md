@@ -397,7 +397,8 @@ format. Architecture decisions are recorded there, not in other documents.
   been tested with the apps against the real `tuna-assisted`.
 - [0037](adr/0037-remote-assistance-internet-use.md) — remote help over the
   internet: plain iroh, a pasted invitation and a relay the person sets.
-  Proposed; no internet use is built.
+  Proposed; only the invitation text and relay setting are built, as unused
+  library code, and no internet use is.
 - [0035](adr/0035-agent-screens.md) — agent screens, an opt-in headless
   desktop for coding agents with sandboxed apps and a viewer in the Agents
   app. Accepted for the design; only the [sandbox](agent-screens.md) is built,

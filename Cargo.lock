@@ -7743,7 +7743,10 @@ dependencies = [
  "sha2 0.11.3",
  "swarm-discovery",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "tuna-assist",
+ "url",
  "zbus",
  "zeroize",
 ]
@@ -8179,6 +8182,7 @@ dependencies = [
  "glib",
  "gtk4",
  "libadwaita",
+ "roxmltree",
  "serde_json",
  "tempfile",
  "tuna-restorable",
