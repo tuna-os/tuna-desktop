@@ -718,6 +718,12 @@ Restore with several monitors on real hardware is still unproven
   first. Slice 2 measures it. If it happens, record each live toplevel's
   state when its session is destroyed by a client disconnect during the
   session's END phase only, so normal quits keep Mutter's semantics.
+- **Apps the portal has no name for.** The portals take a host app's id from
+  its `app-*` systemd unit, or from GTK's `Registry.Register` call if that is
+  the app's first one. A PyGObject app opens its display on import, before it
+  has an id, so only its unit names it. Started without one (from a terminal,
+  or by plain `systemd-run`), it falls back to `RegisterRestore`. Apps Tuna
+  launches or relaunches get a unit.
 - **Relaunch storms and crash loops.** Restoring many apps at login
   competes with autostart and with the shell's startup. Mitigation:
   relaunch after the shell is up and in a bounded series; drop an app
