@@ -2648,6 +2648,26 @@ jobs:
             printf '%s\n' 'G-ASSIST-NET-HOSTILE-HELPER pass A helper that has not proved the code and offers canary addresses makes the built host probe those on its subnet and send nothing off it, over IPv4; a host with a default route, offered the same, does probe off it'
             printf '%s\n' 'G-ASSIST-NET-HOSTILE-HOST pass A host that offers canary addresses and never answers makes the built helper probe those on its subnet and send nothing off it, over IPv4; a helper with a default route, offered the same, does probe off it'
           } >> "$RUNNER_TEMP/assist/assertions.txt"
+      # The internet path (ADR 0037 step 3b) across two NATs, through a relay
+      # of the test's own, all in namespaces. Only test code runs it.
+      - name: Verify the attended-help internet path across two NATs
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist/internet-nat"
+          scripts/ci-apt-get install -y tcpdump iproute2 nftables
+          cargo test --locked -p tuna-assisted --lib --no-run --message-format=json \
+            > "$RUNNER_TEMP/assist/internet-nat-build.json"
+          binary="$(python3 -c 'import json, sys
+          for line in sys.stdin:
+              message = json.loads(line)
+              if message.get("executable") and message["target"]["name"] == "tuna_assisted":
+                  print(message["executable"])' < "$RUNNER_TEMP/assist/internet-nat-build.json")"
+          sudo /usr/bin/python3 -B scripts/tuna-assist-internet-nat-proof \
+            --test-binary "$binary" --artifacts "$RUNNER_TEMP/assist/internet-nat"
+          printf '%s\n' 'G-ASSIST-INTERNET-NAT pass With the host and the helper each behind a NAT of its own in network namespaces and a relay of the test own, a wrong code is refused and then a pairing and session run through the relay while UDP between the NATs is dropped; without that drop the selected path moves to one between the two NAT addresses. The captures between the NATs and the relay hold no traffic to another server, no unicast DNS and no plain http, and on the direct path no QUIC long-header packet, so no handshake with the session ALPN. UDP to the private address of the peer is sent out of each NAT. Only test code runs it: internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
       # The built tuna-assist-app, as host and as helper, against the built
       # tuna-assisted on that network (#1825, ADR 0037 delivery step 1). The
       # identity service, ScreenCast portal and screen saver are stand-ins,

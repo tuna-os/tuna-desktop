@@ -1024,6 +1024,8 @@ OWNED = [
     # Their proof on an isolated network (step 3c-i, G-ASSIST-NET-*), its
     # capture rules and the rules' tests.
     ("scripts/tuna-assist-net-proof", ["desktop-proofs"]),
+    # G-ASSIST-INTERNET-NAT (ADR 0037, step 3b). It loads the proof above.
+    ("scripts/tuna-assist-internet-nat-proof", ["desktop-proofs"]),
     # The bodies of desktop-proofs steps.
     # G-ASSIST-APPS-JOINED. It loads tuna-assist-net-proof and
     # tuna-assist-viewer-proof, so the latter runs its lane too.

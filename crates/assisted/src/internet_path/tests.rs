@@ -6,8 +6,8 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 
 use iroh_relay::server::{
-    Access, AccessControl, CertConfig, ClientRequest, RelayConfig as ServerRelay, RelayUrls,
-    Server, ServerConfig, TlsConfig,
+    Access, AccessControl, CertConfig, ClientRequest, QuicConfig, RelayConfig as ServerRelay,
+    RelayUrls, Server, ServerConfig, TlsConfig,
 };
 use iroh_relay::tls::{default_provider, CaTlsConfig};
 use p2panda_core::{Signature, SigningKey, VerifyingKey};
@@ -18,6 +18,9 @@ use tuna_assist::{InvitationCode, PairingError, SigningRequest};
 use super::*;
 use crate::session::{Cause, Notice, SessionEnd, SessionEvent};
 use crate::{HostEvent, SignError};
+
+/// The roles of `scripts/tuna-assist-internet-nat-proof`.
+mod nat;
 
 const WAIT: Duration = Duration::from_secs(30);
 const TOKEN: &str = "test-relay-token";
@@ -62,13 +65,19 @@ struct TestRelay {
 
 impl TestRelay {
     async fn start() -> Self {
+        Self::start_on(Ipv4Addr::LOCALHOST, 0, 0, None).await
+    }
+
+    /// On `ip`, with a certificate for it. With a `quic` port it also answers
+    /// QUIC address discovery there.
+    async fn start_on(ip: Ipv4Addr, https: u16, http: u16, quic: Option<u16>) -> Self {
         let root_key = KeyPair::generate().unwrap();
         let mut root = CertificateParams::new(Vec::new()).unwrap();
         root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let root_cert = root.self_signed(&root_key).unwrap().der().clone();
         let issuer = Issuer::new(root, root_key);
         let leaf_key = KeyPair::generate().unwrap();
-        let leaf = CertificateParams::new(vec!["127.0.0.1".to_string()])
+        let leaf = CertificateParams::new(vec![ip.to_string()])
             .unwrap()
             .signed_by(&leaf_key, &issuer)
             .unwrap();
@@ -83,17 +92,18 @@ impl TestRelay {
             .unwrap();
 
         // Bound first, for the port that `relay_urls` needs.
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let listener = std::net::TcpListener::bind((ip, https)).unwrap();
         let tls =
             TlsConfig::from_https_listener(listener, CertConfig::Manual { server_config }).unwrap();
         let url = format!("https://{}", tls.https_bind_addr);
         let admitted = Admitted::default();
-        let mut relay = ServerRelay::new((Ipv4Addr::LOCALHOST, 0));
+        let mut relay = ServerRelay::new((ip, http));
         relay.tls = Some(tls);
         relay.access = Arc::new(admitted.clone());
         relay.relay_urls = Some(RelayUrls::new([url.parse().unwrap()]).unwrap());
         let mut config = ServerConfig::default();
         config.relay = Some(relay);
+        config.quic = quic.map(|port| QuicConfig::new((ip, port)));
         Self {
             _server: Server::spawn(config).await.unwrap(),
             root: root_cert,
