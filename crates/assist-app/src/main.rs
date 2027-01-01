@@ -1,5 +1,8 @@
 //! `tuna-assist-app`: see the library.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -26,24 +29,38 @@ fn main() -> glib::ExitCode {
         .application_id("org.tunaos.AssistApp")
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(|app| {
-        let (press, presses) = async_channel::unbounded();
-        let view = View::new(press);
-        app.add_window(&view.window);
-        view.window.present();
-        let input = view.input();
-        glib::spawn_future_local(async move {
-            let connect = zbus::Connection::session();
-            let drawn = view.clone();
-            client::run(
-                connect,
-                presses,
-                input,
-                move |screen| view.show(screen),
-                move |picture| drawn.paint(picture),
-            )
-            .await;
-        });
+    // Where GTK can save state, the window is opened again after a logout.
+    // Nothing in it is saved.
+    let restore = Rc::new(Cell::new(None::<tuna_restorable::Restore>));
+    let open = {
+        let restore = restore.clone();
+        move |app: &adw::Application| {
+            let (press, presses) = async_channel::unbounded();
+            let view = View::restorable(press, restore.get().as_ref());
+            app.add_window(&view.window);
+            view.window.present();
+            let input = view.input();
+            glib::spawn_future_local(async move {
+                let connect = zbus::Connection::session();
+                let drawn = view.clone();
+                client::run(
+                    connect,
+                    presses,
+                    input,
+                    move |screen| view.show(screen),
+                    move |picture| drawn.paint(picture),
+                )
+                .await;
+            });
+        }
+    };
+    restore.set(tuna_restorable::enable(&app, open.clone()));
+    app.connect_activate(move |app| {
+        // A restored window is the one to show.
+        match app.active_window() {
+            Some(window) => window.present(),
+            None => open(app),
+        }
     });
     app.run()
 }

@@ -4609,6 +4609,18 @@ jobs:
           test -n "$package"
           tar --zstd -xf "$package" -C "$RUNNER_TEMP/candidate"
 
+      # G-RESTORE-TRANSFER: no package has the transfer app yet, so
+      # arch-package builds it for this lane.
+      - name: Download the transfer app
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: transfer-app-candidate
+          path: ${{ runner.temp }}/transfer-app
+      - name: Add the transfer app beside the candidate
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
+        run: install -Dm0755 "$RUNNER_TEMP/transfer-app/tuna-transfer-app" "$RUNNER_TEMP/candidate/proof/tuna-transfer-app"
+
       # G-ASSIST-CONSENT drives the packaged tuna-assisted with the pairing
       # proof's test programs, which arch-package builds.
       - name: Download the attended-help test programs
@@ -4748,6 +4760,8 @@ jobs:
           shellcheck scripts/tuna-session-restore-full-proof tests/session-restore-full/*.sh
           scripts/tuna-session-restore-full-proof --compositor "$RUNNER_TEMP/candidate/usr/bin/tuna-compositor" \
             --extensions "$RUNNER_TEMP/candidate/usr/bin/tuna-extensions" \
+            --transfer "$RUNNER_TEMP/candidate/proof/tuna-transfer-app" \
+            --assist "$RUNNER_TEMP/candidate/usr/bin/tuna-assist-app" \
             --cache "$RUNNER_TEMP/tuna-session-restore-full" --artifacts session-restore-gtk-artifacts/full
           podman rmi --force localhost/tuna-session-restore-full || true
           rm -rf session-restore-gtk-artifacts/full/home session-restore-gtk-artifacts/full/schemas
@@ -4893,6 +4907,23 @@ jobs:
           path: |
             target/ci-arch/release/examples/protocol-probe
             target/ci-arch/release/examples/shortcut-inhibit-client
+          if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # G-RESTORE-TRANSFER's app (#4014), which no package has yet: its own
+      # artifact, never in the package or tuna-arch.
+      - name: Build the transfer app for the session restore proof
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
+        run: |
+          su builder -c "cd '$GITHUB_WORKSPACE' && . /etc/makepkg.conf \
+            && for conf in /etc/makepkg.conf.d/*.conf; do if [ -r \"\$conf\" ]; then . \"\$conf\"; fi; done \
+            && export CFLAGS CXXFLAGS LDFLAGS RUSTFLAGS \
+            && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' \
+               cargo build --locked --release -p tuna-transfer-app"
+      - uses: actions/upload-artifact@v7.0.2
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
+        with:
+          name: transfer-app-candidate
+          path: target/ci-arch/release/tuna-transfer-app
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # G-ASSIST-CONSENT's host and helper driver (#1825), a CI fixture for

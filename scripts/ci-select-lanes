@@ -991,15 +991,20 @@ OWNED = [
     # The host's app for attended help (step 5): G-ASSIST-HOST-APP-LOGIC in
     # desktop-proofs, the G-ASSIST-HOST-APP journey in gtk-shell, and the
     # packages build and install it.
-    ("crates/assist-app/*", ["journey", "arch-package", "desktop-proofs", "gtk-shell"]),
+    # G-RESTORE-ASSIST (#4014) in session-restore-gtk.
+    ("crates/assist-app/*", ["journey", "arch-package", "desktop-proofs", "gtk-shell",
+                             "session-restore-gtk"]),
     ("scripts/tuna-assist-host-app-proof", ["gtk-shell"]),
     # The new-computer transfer list and its app (#3569): G-TRANSFER-LIST and
     # G-TRANSFER-APP. Nothing packages them yet.
     # Apps' saved state: only session-restore-gtk has a GTK that saves it
-    # (G-RESTORE-EXTENSIONS); the packages build it into tuna-extensions.
-    ("crates/restorable/*", ["journey", "arch-package", "gtk-shell", "session-restore-gtk"]),
+    # (G-RESTORE-EXTENSIONS, -TRANSFER, -ASSIST); the packages build it into
+    # tuna-extensions and tuna-assist-app, and desktop-proofs tests the apps.
+    ("crates/restorable/*", ["journey", "arch-package", "gtk-shell", "desktop-proofs",
+                             "session-restore-gtk"]),
     ("crates/transfer-list/*", ["desktop-proofs"]),
-    ("crates/transfer-app/*", ["desktop-proofs"]),
+    # G-RESTORE-TRANSFER (#4014): the saved page.
+    ("crates/transfer-app/*", ["desktop-proofs", "session-restore-gtk"]),
     ("scripts/tuna-transfer-list-proof", ["desktop-proofs"]),
     ("scripts/tuna-assist-viewer-proof", ["desktop-proofs", "gtk-shell"]),
     ("share/applications/org.tunaos.AssistApp.desktop", ["journey", "arch-package"]),

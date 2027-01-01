@@ -183,6 +183,108 @@ fn a_list_goes_from_the_old_computer_to_the_new_one() {
     round_trip(&bin, &list);
     a_hostile_list_changes_nothing(&bin, &list);
     a_title_bar_without_a_close_button_is_said(&list);
+    a_restored_window_shows_its_page_again_and_applies_nothing(&bin, &list);
+}
+
+fn state(pairs: &[(&str, &str)]) -> tuna_restorable::State {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+/// A new window with `saved` put back.
+fn restored(saved: &tuna_restorable::State) -> View {
+    let view = View::new();
+    view.window.present();
+    view.restore_state(saved);
+    view
+}
+
+/// Lets what was started, a file read included, finish.
+fn run_for(time: Duration) {
+    let start = Instant::now();
+    until("the time to pass", || {
+        (start.elapsed() > time).then_some(())
+    });
+}
+
+fn a_restored_window_shows_its_page_again_and_applies_nothing(bin: &Path, list: &Path) {
+    let _ = std::fs::remove_file(bin.join("log"));
+    let interface = gio::Settings::new("org.gnome.desktop.interface");
+    interface.reset("color-scheme");
+    std::fs::write(
+        list,
+        r#"{"format": "org.tunaos.TransferList", "version": 1,
+          "apps": [{"id": "org.example.One", "remote": "flathub", "branch": "stable"}],
+          "settings": [{"schema": "org.gnome.desktop.interface", "key": "color-scheme",
+                        "value": "prefer-dark"}]}"#,
+    )
+    .unwrap();
+    let path = list.to_str().unwrap();
+
+    let first = View::new();
+    first.window.present();
+    assert_eq!(first.saved_state(), state(&[("page", "start")]));
+    let (opening, file) = (first.clone(), list.to_owned());
+    glib::spawn_future_local(async move { opening.open(file).await });
+    page(&first, "Review the List");
+    let saved = first.saved_state();
+    assert_eq!(saved, state(&[("page", "review"), ("file", path)]));
+
+    let again = restored(&saved);
+    page(&again, "Review the List");
+    assert_eq!(again.saved_state(), saved);
+    // Seen again, and nothing was applied.
+    run_for(Duration::from_millis(500));
+    page(&again, "Review the List");
+    assert!(!bin.join("log").exists(), "flatpak was asked to install");
+    assert!(interface.user_value("color-scheme").is_none());
+    assert!(list.exists());
+
+    // An apply, running or finished, does not come back.
+    press(&page(&again, "Review the List"), "Apply");
+    page(&again, "Results");
+    assert_eq!(again.saved_state(), state(&[("page", "start")]));
+    finished(&again);
+    assert_eq!(again.saved_state(), state(&[("page", "start")]));
+    interface.reset("color-scheme");
+    let _ = std::fs::remove_file(bin.join("log"));
+
+    let choosing = restored(&state(&[("page", "save")]));
+    page(&choosing, "Save a List");
+    assert_eq!(choosing.saved_state(), state(&[("page", "save")]));
+
+    // A file that is gone, or that can't be read: the start page.
+    let gone = list.with_file_name("gone.json");
+    for file in [gone.as_path(), bin] {
+        let view = restored(&state(&[
+            ("page", "review"),
+            ("file", file.to_str().unwrap()),
+        ]));
+        run_for(Duration::from_millis(500));
+        page(&view, "Move to a New Computer");
+        assert_eq!(view.saved_state(), state(&[("page", "start")]));
+        view.window.destroy();
+    }
+
+    // A file asked for on the command line wins.
+    let other = list.with_file_name("other.json");
+    std::fs::copy(list, &other).unwrap();
+    let view = restored(&saved);
+    view.open_instead(other.clone());
+    page(&view, "Review the List");
+    run_for(Duration::from_millis(500));
+    assert_eq!(
+        view.saved_state(),
+        state(&[("page", "review"), ("file", other.to_str().unwrap())])
+    );
+    assert!(!bin.join("log").exists(), "flatpak was asked to install");
+    assert!(interface.user_value("color-scheme").is_none());
+
+    for view in [first, again, choosing, view] {
+        view.window.destroy();
+    }
 }
 
 fn a_title_bar_without_a_close_button_is_said(list: &Path) {
