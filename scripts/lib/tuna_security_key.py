@@ -154,6 +154,7 @@ class Authenticator:
         self.agreement = ec.generate_private_key(ec.SECP256R1())
         self.pin_token = os.urandom(32)
         self.next = []
+        self.plugged_in = time.monotonic()
         if store and os.path.exists(store):
             with open(store) as file:
                 saved = json.load(file)
@@ -178,7 +179,7 @@ class Authenticator:
     def handle(self, message):
         """The reply to one CTAP2 message: a status byte and its CBOR."""
         names = {1: "make-credential", 2: "get-assertion", 4: "get-info", 6: "client-pin",
-                 8: "next-assertion"}
+                 7: "reset", 8: "next-assertion"}
         command = message[0] if message else 0
         entry = {"command": names.get(command, f"0x{command:02x}")}
         try:
@@ -186,7 +187,7 @@ class Authenticator:
             if not isinstance(request, dict):
                 raise CtapError(INVALID_CBOR)
             action = {1: self.make_credential, 2: self.get_assertion, 4: self.get_info,
-                      6: self.client_pin, 8: self.next_assertion}.get(command)
+                      6: self.client_pin, 7: self.reset, 8: self.next_assertion}.get(command)
             if action is None:
                 raise CtapError(INVALID_COMMAND)
             reply = b"\0" + (encode(answer) if (answer := action(request, entry)) else b"")
@@ -352,6 +353,15 @@ class Authenticator:
         self.retries = 8
         self.save()
         return None
+
+    def reset(self, _request, _entry):
+        """Erase everything. As on a real key, only just after it is plugged in."""
+        if time.monotonic() - self.plugged_in > 10:
+            raise CtapError(NOT_ALLOWED)
+        self.touch()
+        self.credentials, self.pin_hash, self.retries = [], None, 8
+        self.pin_token = os.urandom(32)
+        self.save()
 
     def check_pin(self, pin_hash):
         if self.pin_hash is None:

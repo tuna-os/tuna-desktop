@@ -447,10 +447,12 @@ class Proof:
             ["gnome-keyring-daemon", "--daemonize", "--unlock", "--components=secrets"],
             env=self.env, input="passkeys", capture_output=True, text=True, timeout=20, check=False)
         require(keyring.returncode == 0, f"gnome-keyring-daemon: {keyring.stderr}")
-        settings = self.spawn("settings", [
-            "gnome-control-center", "online-accounts", "add", "owncloud"],
-            XDG_CURRENT_DESKTOP="GNOME")
+        # The plain monitor says "online" on a machine without NetworkManager.
+        settings = self.spawn("settings", ["gnome-control-center", "online-accounts"],
+                              XDG_CURRENT_DESKTOP="GNOME", GIO_USE_NETWORK_MONITOR="base")
         try:
+            self.desktop.wait("list item:Nextcloud", timeout=40)
+            self.desktop.click("list item:Nextcloud")
             self.desktop.wait("text box:Server Address", timeout=40)
             self.desktop.fill("text box:Server Address", self.site.origin)
             self.desktop.settle()

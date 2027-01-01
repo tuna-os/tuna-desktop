@@ -10,8 +10,6 @@ on:
   # Pull requests: ci.yml calls this workflow behind ci-gate when the
   # change touches the paths scripts/ci-select-workflows lists for it.
   workflow_call:
-  push:
-    branches: [claude/project-thread-jmenam]
 
 permissions:
   contents: read
@@ -76,7 +74,7 @@ jobs:
         if: steps.service-cache.outputs.cache-hit != 'true'
         run: scripts/ci-passkeys-setup service "$RUNNER_TEMP/passkeys-service"
       - uses: actions/cache/save@v6.1.0
-        if: steps.service-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'push') && github.event_name != 'pull_request'
+        if: steps.service-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         with:
           path: ${{ runner.temp }}/passkeys-service
           key: ${{ steps.service-cache.outputs.cache-primary-key }}

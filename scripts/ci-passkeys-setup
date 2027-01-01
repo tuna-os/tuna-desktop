@@ -16,7 +16,7 @@ CREDENTIALSD=e6a1c980ac84880be46de3b3f6600a868c34fe11
 BLUEPRINT=31b62c24a72c1670d2d93dcdf2d130f1ae12778e
 PROXY=6ed8dc156702494471e7dab4c03b9bdbe48d4573
 FIREFOX_VERSION=162.0
-FIREFOX_SHA256=
+FIREFOX_SHA256=3cd015b2a42a2ae679680bfc711c3fcc1e18efc76c0c1a91e3a020b5a1747c03
 ZEN_VERSION=1.28b
 ZEN_SHA256=40c8bf8ca5027dec36fdaaacf455b773d1957685e8b5c620f2f5c3e15c596da4
 ADDON_SHA256=921a0a15b0ac0a0fd83b56c2a98f646135554373ba28a1e05c1f60dfbca133d2
@@ -78,10 +78,6 @@ case ${1:?usage: ci-passkeys-setup key|service|install|browsers [DIR]} in
     mkdir -p "$out"
     cd "$out"
     mozilla=https://archive.mozilla.org/pub/firefox/releases/$FIREFOX_VERSION
-    if [[ -z $FIREFOX_SHA256 ]]; then
-      FIREFOX_SHA256=$(curl -fsSL "$mozilla/SHA256SUMS" | awk -v name="linux-x86_64/en-US/firefox-$FIREFOX_VERSION.tar.xz" '$2 == name {print $1}')
-      echo "FIREFOX_SHA256=$FIREFOX_SHA256"
-    fi
     download "$mozilla/linux-x86_64/en-US/firefox-$FIREFOX_VERSION.tar.xz" "$FIREFOX_SHA256" firefox.tar.xz
     download "https://github.com/zen-browser/desktop/releases/download/$ZEN_VERSION/zen.linux-x86_64.tar.xz" "$ZEN_SHA256" zen.tar.xz
     download "https://github.com/linux-credentials/credentialsd/releases/download/v0.4.0/credentialsd-helper%40iinuwa.xyz-0.2.0.xpi" "$ADDON_SHA256" credentialsd-helper.xpi
