@@ -338,9 +338,9 @@ requires.
    dated directory.
    [ADR 0037](../adr/0037-remote-assistance-internet-use.md) proposes the design and its delivery
    steps. It is not accepted as a whole. Its step 1 is a test of the LAN path
-   (`G-ASSIST-APPS-JOINED`). Of internet use, only step 2's library is built: the invitation text
-   and the relay setting (`G-ASSIST-INTERNET-TICKET`), which nothing calls. Internet use is not
-   built.
+   (`G-ASSIST-APPS-JOINED`). Of internet use, step 2's library is built: the invitation text
+   and the relay setting (`G-ASSIST-INTERNET-TICKET`). Step 3a's endpoint and path rule
+   (`G-ASSIST-INTERNET-PATH`) are compiled only for tests. Internet use is not built.
 5. **Files and diagnostics, if asked for.** p2panda-blobs is the
    candidate here. This is the only slice that needs it.
 

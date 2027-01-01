@@ -118,7 +118,7 @@ fn endpoint_error(error: impl fmt::Display) -> RunError {
     RunError::Endpoint(error.to_string())
 }
 
-fn builder(alpns: Vec<Vec<u8>>) -> Builder {
+pub(crate) fn builder(alpns: Vec<Vec<u8>>) -> Builder {
     // One stream, and no datagrams: all that pairing uses. A session's helper
     // later allows one unidirectional stream, for frames (ADR 0028, step 4a),
     // and its host raises its limit by one at each `control-granted`, for the

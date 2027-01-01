@@ -2,8 +2,8 @@
 //! 0037, delivery step 2): the invitation text and the relay setting.
 //!
 //! Only values: nothing here opens a connection, looks up a name or stores
-//! anything, and nothing else in this crate calls it. Internet use is not
-//! built.
+//! anything. Only `internet_path`, which is compiled only for tests, reads them.
+//! Internet use is not built.
 
 use std::fmt;
 use std::str::FromStr;
@@ -50,6 +50,12 @@ impl InternetInvitation {
     /// The invitation identifier.
     pub fn id(&self) -> [u8; 16] {
         self.id
+    }
+
+    /// The host's key, the identifier and the code, which a run takes.
+    #[cfg(test)] // Only the internet_path tests use it, until step 4 calls it.
+    pub(crate) fn into_parts(self) -> (EndpointId, [u8; 16], InvitationCode) {
+        (self.host, self.id, self.code)
     }
 
     /// The one-time code.
