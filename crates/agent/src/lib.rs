@@ -32,7 +32,9 @@ pub const TERMINAL_SCHEMA: &str = "org.gnome.desktop.default-applications.termin
 pub enum Kind {
     /// A desktop app, launched by its desktop file `<app_id>.desktop`.
     App {
-        app_id: &'static str,
+        /// The ids it ships under (one per packaging); the first installed
+        /// one is launched.
+        app_ids: &'static [&'static str],
         prompt: AppPrompt,
     },
     /// A CLI on PATH, run in a terminal.
@@ -60,6 +62,9 @@ pub struct Link {
     pub prompt: &'static str,
     /// The one holding the folder to work in, when the app takes one.
     pub folder: Option<&'static str>,
+    /// Opened without a task, the app still gets the link, on the home
+    /// folder with an empty prompt.
+    pub at_home: bool,
 }
 
 impl Link {
@@ -128,13 +133,13 @@ pub struct Agent {
 const fn app(
     id: &'static str,
     name: &'static str,
-    app_id: &'static str,
+    app_ids: &'static [&'static str],
     prompt: AppPrompt,
 ) -> Agent {
     Agent {
         id,
         name,
-        kind: Kind::App { app_id, prompt },
+        kind: Kind::App { app_ids, prompt },
     }
 }
 
@@ -143,6 +148,7 @@ const fn link(base: &'static str, prompt: &'static str, folder: Option<&'static 
         base,
         prompt,
         folder,
+        at_home: false,
     })
 }
 
@@ -169,26 +175,38 @@ pub const AGENTS: &[Agent] = &[
     app(
         "agents",
         "Agents",
-        "org.tunaos.Agents",
+        &["org.tunaos.Agents"],
         AppPrompt::Flag("--prompt"),
     ),
     app(
         "claude-desktop",
         "Claude",
-        "com.anthropic.ClaudeDesktop",
+        &["com.anthropic.ClaudeDesktop"],
         link("claude://code/new", "q", Some("folder")),
     ),
     app(
         "codex-desktop",
         "ChatGPT",
-        "com.openai.ChatGPT",
+        &["com.openai.ChatGPT"],
         link("codex://new", "prompt", Some("path")),
     ),
     app(
         "antigravity",
         "Antigravity",
-        "com.google.Antigravity",
+        &["com.google.Antigravity"],
         link("antigravity://open", "prompt", None),
+    ),
+    // The Flathub Flatpak, then the AppImage and deb.
+    app(
+        "opencode-desktop",
+        "OpenCode Desktop",
+        &["ai.opencode.opencode", "ai.opencode.desktop"],
+        AppPrompt::Link(Link {
+            base: "opencode://new-session",
+            prompt: "prompt",
+            folder: Some("directory"),
+            at_home: true,
+        }),
     ),
     cli("omp", "Oh My Pi", "omp", CliPrompt::Positional),
     cli("claude", "Claude Code", "claude", CliPrompt::Positional),
@@ -329,6 +347,8 @@ pub struct Environment<'a> {
     /// A PATH for a CLI agent when the session's lacks some of the
     /// person's own directories ([`user_path`]).
     pub cli_path: Option<&'a OsStr>,
+    /// The home folder, for a [`Link::at_home`] app opened without a task.
+    pub home: Option<&'a Path>,
 }
 
 /// How to open the agent.
@@ -396,10 +416,10 @@ impl fmt::Display for LaunchError {
                     "{} is not installed: `{command}` was not found on PATH.",
                     agent.name
                 ),
-                Kind::App { app_id, .. } => write!(
+                Kind::App { app_ids, .. } => write!(
                     f,
-                    "{} is not installed: install the {app_id} Flatpak.",
-                    agent.name
+                    "{} is not installed: install the {} Flatpak.",
+                    agent.name, app_ids[0]
                 ),
             },
             LaunchError::NoTerminal => write!(
@@ -417,7 +437,8 @@ impl std::error::Error for LaunchError {}
 /// - A CLI runs by its full path in a terminal ([`resolve_terminal`]),
 ///   the prompt as its [`CliPrompt`] says.
 /// - Agents runs as `flatpak run <app_id> --prompt <prompt>`.
-/// - Another app is launched by its desktop file on its deep link.
+/// - Another app is launched by its desktop file on its deep link, which a
+///   [`Link::at_home`] one also gets without a task.
 pub fn plan(
     agent: &'static Agent,
     task: Option<&Task<'_>>,
@@ -452,13 +473,22 @@ pub fn plan(
             }
             Ok(Launch::Command { argv, copy })
         }
-        Kind::App { app_id, prompt } => {
-            if !(env.app_installed)(app_id) {
-                return Err(LaunchError::NotInstalled(agent));
-            }
+        Kind::App { app_ids, prompt } => {
+            let app_id = app_ids
+                .iter()
+                .copied()
+                .find(|id| (env.app_installed)(id))
+                .ok_or(LaunchError::NotInstalled(agent))?;
             let open = |uri, copy| Ok(Launch::App { app_id, uri, copy });
             let Some(task) = task else {
-                return open(None, None);
+                let uri = match (prompt, env.home) {
+                    (AppPrompt::Link(link), Some(home)) if link.at_home => Some(link.uri(&Task {
+                        prompt: "",
+                        folder: home,
+                    })),
+                    _ => None,
+                };
+                return open(uri, None);
             };
             match prompt {
                 AppPrompt::Flag(flag) => match (env.lookup)("flatpak") {
@@ -590,6 +620,7 @@ mod tests {
                 lookup: &lookup,
                 app_installed: &app_installed,
                 cli_path: None,
+                home: Some(Path::new("/home/me")),
             },
         )
     }
@@ -607,12 +638,12 @@ mod tests {
         let summary: Vec<_> = ids
             .iter()
             .map(|(id, kind)| match kind {
-                Kind::App { app_id, prompt } => {
+                Kind::App { app_ids, prompt } => {
                     let how = match *prompt {
                         AppPrompt::Flag(flag) => flag,
                         AppPrompt::Link(link) => link.base,
                     };
-                    (*id, *app_id, how)
+                    (*id, app_ids[0], how)
                 }
                 Kind::Cli { command, prompt } => {
                     let how = match *prompt {
@@ -638,6 +669,11 @@ mod tests {
                     "antigravity",
                     "com.google.Antigravity",
                     "antigravity://open"
+                ),
+                (
+                    "opencode-desktop",
+                    "ai.opencode.opencode",
+                    "opencode://new-session"
                 ),
                 ("omp", "omp", ""),
                 ("claude", "claude", ""),
@@ -677,6 +713,18 @@ mod tests {
             .nth(1)
             .unwrap();
         assert!(key.trim_start().starts_with("<default>''</default>"));
+        // `gsettings describe` names every id there is to choose.
+        let text = key
+            .split("<description>")
+            .nth(1)
+            .and_then(|rest| rest.split("</description>").next())
+            .unwrap();
+        let words: Vec<_> = text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .collect();
+        for agent in AGENTS {
+            assert!(words.contains(&agent.id), "{} is not described", agent.id);
+        }
         let key = xml
             .split(r#"<key name="open-agent" type="as">"#)
             .nth(1)
@@ -843,6 +891,40 @@ mod tests {
     }
 
     #[test]
+    fn opencode_desktop_opens_either_install_on_its_new_session_link() {
+        let folder = "%2Fhome%2Fa%20user%2F.local%2Fstate%2Ftuna-crash%2F1-2";
+        for app_id in ["ai.opencode.opencode", "ai.opencode.desktop"] {
+            assert_eq!(
+                run("opencode-desktop", Some("a b&c"), &[], &[app_id]).unwrap(),
+                Launch::App {
+                    app_id,
+                    uri: Some(format!(
+                        "opencode://new-session?prompt=a%20b%26c&directory={folder}"
+                    )),
+                    copy: Some("a b&c".into())
+                }
+            );
+            // The shortcut: the home folder, no prompt, nothing to say.
+            let plain = run("opencode-desktop", None, &[], &[app_id]).unwrap();
+            assert_eq!(
+                plain,
+                Launch::App {
+                    app_id,
+                    uri: Some("opencode://new-session?prompt=&directory=%2Fhome%2Fme".into()),
+                    copy: None
+                }
+            );
+            assert_eq!(plain.notice(by_id("opencode-desktop").unwrap(), true), None);
+        }
+        assert_eq!(
+            run("opencode-desktop", None, &[], &[])
+                .unwrap_err()
+                .to_string(),
+            "OpenCode Desktop is not installed: install the ai.opencode.opencode Flatpak."
+        );
+    }
+
+    #[test]
     fn each_cli_takes_the_prompt_its_own_way() {
         let argv_of = |id: &str| argv(run(id, Some("hi"), &["foot", id], &[]).unwrap());
         assert_eq!(
@@ -892,6 +974,7 @@ mod tests {
                 lookup: &lookup,
                 app_installed: &|_| false,
                 cli_path: Some(OsStr::new("/usr/bin:/opt/bin")),
+                home: None,
             },
         )
         .unwrap();
