@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOTE-KEYSYM, V-REMOVABLE-MEDIA,
+V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOTE-KEYSYM, V-REMOTE-TOUCH, V-REMOVABLE-MEDIA,
 V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
@@ -218,6 +218,13 @@ KEYSYM_CASES = ("granted", "types", "closed-refuses")
 KEYSYM_CALLS = tuple(f"NotifyKeyboardKeysym {keysym:#x} {edge}" for keysym in (0x61, 0x21)
                      for edge in ("press", "release"))
 SHIFT_L, KEYSYM_TYPED, REAL_TYPED = 0xffe1, [[0x61, 0], [0x21, 1]], [0x63, 0]
+
+# V-REMOTE-TOUCH: its cases in order; the calls its caller makes for one contact
+# and how far it moves it (tuna-vm-app-integration touch, TOUCH_MOVE); and the
+# time a client gets to bind wl_touch after its seat gains the capability.
+TOUCH_CASES = ("granted", "touches", "closed-refuses")
+TOUCH_CALLS = ("NotifyTouchDown", "NotifyTouchMotion", "NotifyTouchUp")
+TOUCH_MOVE, TOUCH_SETTLE = 40, 1
 
 
 # V-CLOUDDRIVE-MOUNT: sample files served by the guest GOA/WebDAV stand-in
@@ -3638,7 +3645,7 @@ class Lane:
         """One RemoteDesktop request; `act` answers its consent dialog."""
         client = shared["client"] = secrets.token_hex(8)
         shared["clients"].append(client)
-        self.app(action, client)
+        action(client) if callable(action) else self.app(action, client)
 
         def state():
             value = detail["client"] = self.capture_state(shared)
@@ -3846,6 +3853,107 @@ class Lane:
         problems += self.remote_untouched(shared, before, "after Close")
         # The window still takes keys, so the silence above means something.
         return problems or self.keysym_real_key(shared, detail, "after Close")
+
+    # ---- V-REMOTE-TOUCH -------------------------------------------------
+    def run_remote_touch(self):
+        """A consented RemoteDesktop touchscreen puts one contact down, moves
+        and lifts it on a real window by NotifyTouch*, and touches nothing once
+        its session is closed."""
+        return self.run_lock_cases("remote-touch", TOUCH_CASES, (
+            self.touch_granted, self.touch_delivered, self.touch_closed_refuses))
+
+    def touch_window(self, shared):
+        """What the test window has been given, and whether it has touch."""
+        client = self.app("app-scale-state", "wayland", shared["key"])["client"]
+        return {name: client[name] for name in ("clicks", "keys", "touches", "touch_seat")}
+
+    def touch_allow(self):
+        """Switch remote interaction on, choose the monitor and Share."""
+        self.share_focus(REMOTE_SWITCH)
+        self.qmp.keys("spc")
+        wait_for(lambda: any(n["name"] == REMOTE_SWITCH and n.get("checked") for n in self.share_tree()), 10,
+                 f"{REMOTE_SWITCH!r} never switched on")
+        self.share_monitor()
+
+    def touch_granted(self, shared, detail):
+        rows = detail["identity"] = self.app("app-screencast-identity")
+        problems = remote_identity_problems(rows)
+        if problems:
+            return problems
+        shared["window"] = True
+        window = self.app("app-scale-start", "wayland", shared["key"])["window"]["id"]
+        x, y, width, height = shared["rect"] = detail["rect"] = self.pick_windows(window)["ordinary"]
+        # Where the contact goes down, on screen and so also in the window.
+        at = shared["at"] = (width // 4, height // 4)
+        answer = self.remote_request(shared, detail, "granted", self.touch_allow,
+                                     lambda client: self.app("app-screencast-touch", client,
+                                                             str(x + at[0]), str(y + at[1])), "remote-touch")
+        streams = len(answer["streams"] or [])
+        if (answer["response"], answer["devices"], streams) != (0, 4, 1):
+            return [f"Start answered {answer['response']} with devices {answer['devices']} and {streams} streams, "
+                    "not 0 with 4 and 1"]
+        wait_for(lambda: self.capture_state(shared)["stage"] == "injecting", 20, "the touch caller never got ready")
+        return []
+
+    def touch_inject(self, shared, detail):
+        """One contact by the caller: what was wrong with the portal's answers."""
+        answers = detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        refused = {call: error for call, error in answers["touch"].items() if error}
+        if refused or set(answers["touch"]) != set(TOUCH_CALLS):
+            return [f"the portal refused or skipped calls of a granted session: {answers['touch']}"]
+        return []
+
+    def touch_delivered(self, shared, detail):
+        # The first NotifyTouchDown makes the seat's touchscreen, so its contact
+        # can arrive before the window has bound wl_touch: it is not judged.
+        problems = self.touch_inject(shared, detail.setdefault("priming", {}))
+        if problems:
+            return problems
+        try:
+            wait_for(lambda: self.touch_window(shared)["touch_seat"], 10, "")
+        except AppError:
+            return ["the window never had a touchscreen"]
+        time.sleep(TOUCH_SETTLE)
+        before = len(self.touch_window(shared)["touches"])
+        problems = self.touch_inject(shared, detail)
+        if problems:
+            return problems
+        x, y = shared["at"]
+        expected = [["begin", x, y], ["update", x + TOUCH_MOVE, y + TOUCH_MOVE],
+                    ["end", x + TOUCH_MOVE, y + TOUCH_MOVE]]
+
+        def arrived():
+            received = detail["received"] = self.touch_window(shared)["touches"][before:]
+            return [event[0] for event in received] == [event[0] for event in expected] \
+                and all(abs(a - b) <= 1 for got, want in zip(received, expected) for a, b in zip(got[1:], want[1:]))
+        try:
+            wait_for(arrived, 10, "")
+        except AppError:
+            return [f"the window received {detail['received']}, not {expected}"]
+        return []
+
+    def touch_closed_refuses(self, shared, detail):
+        # From before Close, which would lift a contact still held.
+        before = detail["before"] = self.touch_window(shared)
+        self.app("app-screencast-close-session", shared["client"])
+        answers = detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        problems = []
+        live = unrefused(answers["touch"], TOUCH_CALLS)
+        if live:
+            problems.append(f"the portal did not refuse {', '.join(live)} after Close: {answers['touch']}")
+        start = time.monotonic()
+        while True:
+            now = detail["after"] = self.touch_window(shared)
+            if now != before:
+                return problems + [f"injected input reached the window after Close: {before} became {now}"]
+            if time.monotonic() - start >= SILENT_SECONDS:
+                break
+            time.sleep(0.5)
+        if problems:
+            return problems
+        # The window still takes input, so the silence above means something.
+        self.remote_focus_click(shared)
+        return []
 
     # ---- a portal service's own dialog ----------------------------------
     def only_window(self, app_id):
@@ -6299,7 +6407,7 @@ GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSP
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
          "V-CAPTURE-CAST-MONITOR", "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI", "V-CAPTURE-SCREENSHOT-POINTER",
-         "V-CAPTURE-SCREENCAST", "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK", "V-REMOTE-KEYSYM",
+         "V-CAPTURE-SCREENCAST", "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK", "V-REMOTE-KEYSYM", "V-REMOTE-TOUCH",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
          "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, SETTINGS_APPS_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA",
@@ -6586,6 +6694,13 @@ def run(qmp, connect, out, record, display_bus):
                "NotifyKeyboardKeysym into a test window, \"!\" with Shift held and no modifier left after it; once "
                "the session is closed the portal refuses every call and the window receives nothing, while a real key "
                "still reaches it (app-integration/remote-keysym.json)")
+        touched = lane.run_remote_touch()
+        record("V-REMOTE-TOUCH", not touched,
+               "; ".join(touched)[:900] if touched else
+               "a RemoteDesktop touchscreen and monitor given with real keys in the GNOME consent dialog put one "
+               "contact down, move it and lift it by NotifyTouch* on a test window, at the asked window positions "
+               "and nothing else; once the session is closed the portal refuses every call and the window receives "
+               "nothing, while a real click still reaches it (app-integration/remote-touch.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,
                "; ".join(shortcuts)[:900] if shortcuts else

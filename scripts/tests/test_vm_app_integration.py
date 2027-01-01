@@ -199,6 +199,7 @@ class Run(unittest.TestCase):
                     run_capture_pick_color=lambda lane: ['pick: failed'],
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
                     run_remote_keysym=lambda lane: ['types: failed'],
+                    run_remote_touch=lambda lane: ['touches: failed'],
                     run_shortcuts=lambda lane: [],
                     run_switch_monitor=lambda lane: ['Mirror never applied'],
                     run_scale_mixed=lambda lane: [],
@@ -216,18 +217,19 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-29], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-28], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-27], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-26], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
-        self.assertEqual(recorded[-25], ('V-CAPTURE-CAST-MONITOR', False, 'frame: monitor failed'))
-        self.assertEqual(recorded[-24], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
-        self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
-        self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
-        self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
-        self.assertEqual(recorded[-20], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
-        self.assertEqual(recorded[-19], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
-        self.assertEqual(recorded[-18], ('V-REMOTE-KEYSYM', False, 'types: failed'))
+        self.assertEqual(recorded[-30], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-29], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-28], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-27], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-26], ('V-CAPTURE-CAST-MONITOR', False, 'frame: monitor failed'))
+        self.assertEqual(recorded[-25], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-24], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
+        self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
+        self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
+        self.assertEqual(recorded[-21], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
+        self.assertEqual(recorded[-20], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-19], ('V-REMOTE-KEYSYM', False, 'types: failed'))
+        self.assertEqual(recorded[-18], ('V-REMOTE-TOUCH', False, 'touches: failed'))
         self.assertEqual(recorded[-17][0:2], ('V-GLOBAL-SHORTCUTS', True))
         self.assertEqual(recorded[-16], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
         self.assertEqual(recorded[-15][0:2], ('V-SCALE-MIXED', True))
@@ -6093,6 +6095,242 @@ class RemoteKeysym(unittest.TestCase):
             state = json.loads(probe['scale_client_path']('wayland', '0' * 16).read_text())
         self.assertEqual(state['typed'], [[0x61, 0], [0x21, 1]])
         self.assertEqual(state['keys'], [30, 2])
+
+
+class TouchGuest(RemoteGuest):
+    """RemoteGuest for one touchscreen caller with a monitor: the dialog also
+    has the monitor button, and the window records each touch event."""
+    def __init__(self, clock, fault=None):
+        super().__init__(clock, fault)
+        self.touches, self.closed, self.injections, self.target = [], False, 0, None
+
+    def nodes(self):
+        if not self.asking:
+            return []
+        return super().nodes() + [{'role': 'toggle button', 'name': 'Virtual-1', 'depth': 6, 'checked': True,
+                                   'focused': self.focus == 'Virtual-1'}]
+
+    def keys(self, *codes):
+        if self.asking and codes == ('tab',):
+            stops = ['Cancel', *(['Share'] if self.allowed else []), 'row', 'Virtual-1']
+            self.focus = stops[(stops.index(self.focus) + 1) % len(stops)] if self.focus in stops else stops[0]
+            return
+        super().keys(*codes)
+
+    def click(self, x, y):
+        if self.closed and self.fault == 'window lost':
+            return
+        super().click(x, y)
+
+    def reply(self, response):
+        value = self.clients[self.asking]
+        streams = [] if self.fault == 'no stream' else [[44, {'position': [0, 0], 'size': [1280, 800]}]]
+        value.update(response=response, devices=5 if self.fault == 'keyboard too' else 4, streams=streams,
+                     stage='injecting')
+        self.asking = None
+
+    def deliver(self):
+        x, y = self.target[0] - 100, self.target[1] - 100
+        events = [['begin', x, y], ['update', x + 40, y + 40], ['end', x + 40, y + 40]]
+        if self.fault == 'no delivery' or (self.fault == 'priming lost' and self.injections == 1):
+            return []
+        if self.fault == 'wrong place':
+            return [[kind, a + 30, b] for kind, a, b in events]
+        if self.fault == 'contact held':
+            return events[:2]
+        if self.fault == 'no motion':
+            return [events[0], events[2]]
+        return events
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screencast-touch':
+            super().run('app-screencast-remote', args[0])
+            self.clients[args[0]]['route'] = 'touch'
+            self.target = [int(value) for value in args[1:]]
+            return {}
+        if action == 'app-screencast-state':
+            return copy.deepcopy(self.clients[args[0]])
+        if action == 'app-screencast-inject':
+            value = self.clients[args[0]]
+            refused = dict.fromkeys(app.TOUCH_CALLS)
+            if self.closed:
+                if self.fault != 'accepted after close':
+                    refused = dict.fromkeys(app.TOUCH_CALLS, app.DBUS_ERROR + 'AccessDenied')
+                if self.fault == 'delivered after close':
+                    self.touches.append(['begin', 90, 60])
+            else:
+                self.injections += 1
+                if self.fault == 'call refused':
+                    refused = dict.fromkeys(app.TOUCH_CALLS, app.DBUS_ERROR + 'AccessDenied')
+                else:
+                    self.touches += self.deliver()
+            attempt = {'touch': refused}
+            value['attempts'].append(attempt)
+            return attempt
+        if action == 'app-screencast-close-session':
+            self.closed = True
+            if self.fault == 'lifted by close':
+                self.touches.append(['cancel', None, None])
+            return {}
+        if action == 'app-scale-state':
+            return {'client': {'clicks': self.clicks, 'keys': list(self.typed),
+                               'touches': copy.deepcopy(self.touches),
+                               'touch_seat': self.fault != 'no touchscreen'}}
+        return super().run(action, *args, timeout=timeout)
+
+
+class RemoteTouch(unittest.TestCase):
+    """V-REMOTE-TOUCH: a consented touchscreen grant touches a window."""
+    SOURCE = CaptureLock.SOURCE
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = TouchGuest(clock, fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_remote_touch()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/remote-touch.json').read_text())
+        return failures, evidence, guest
+
+    def test_the_window_is_touched_where_asked_and_nothing_after_close(self):
+        for fault in (None, 'priming lost'):  # a lost priming contact is not judged
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                self.assertEqual(failures, [])
+                self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                                 [(case, 'passed') for case in app.TOUCH_CASES])
+                self.assertEqual(evidence['touches']['received'],
+                                 [['begin', 90, 60], ['update', 130, 100], ['end', 130, 100]])
+                self.assertEqual((guest.clients, guest.asking), ({}, None))
+
+    def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
+        for fault, case, message in (
+                ('unpackaged', 'granted', 'the provider is not the installed'),
+                ('switch stuck', 'granted', 'never switched on'),
+                ('keyboard too', 'granted', 'devices 5'),
+                ('no stream', 'granted', '0 streams'),
+                ('call refused', 'touches', 'the portal refused'),
+                ('no touchscreen', 'touches', 'never had a touchscreen'),
+                ('no delivery', 'touches', 'the window received'),
+                ('wrong place', 'touches', 'the window received'),
+                ('no motion', 'touches', 'the window received'),
+                ('contact held', 'touches', 'the window received'),
+                ('lifted by close', 'closed-refuses', 'reached the window'),
+                ('accepted after close', 'closed-refuses', 'did not refuse NotifyTouchDown'),
+                ('delivered after close', 'closed-refuses', 'reached the window'),
+                ('window lost', 'closed-refuses', 'real input never reached')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                at = app.TOUCH_CASES.index(case)
+                self.assertEqual([rows[name]['result'] for name in app.TOUCH_CASES],
+                                 ['passed'] * at + ['failed'] + ['unmeasured'] * (2 - at))
+                self.assertTrue(failures)
+                self.assertIn(f'remote-touch-{case}-failure.png', guest.frames)
+                self.assertEqual((guest.clients, guest.asking), ({}, None))
+
+    def test_the_caller_asks_for_a_touchscreen_and_a_monitor_and_is_refused_after_closing(self):
+        calls, handlers = [], {}
+        failure = type('Error', (Exception,), {})
+        answers = {'CreateSession': (0, {'session_handle': '/session'}), 'SelectDevices': (0, {}),
+                   'SelectSources': (0, {}),
+                   'Start': (0, {'devices': 4, 'streams': [(44, {'position': (100, 50), 'size': (1280, 800)})]})}
+
+        class Bus:
+            def signal_subscribe(self, _sender, _interface, signal_name, *args):
+                handlers[signal_name] = args[-2]
+
+            def call_sync(self, _name, target, interface, method, arguments, *_rest):
+                calls.append((method, interface.rsplit('.', 1)[1], arguments))
+                if method.startswith('Notify') and any(call[:2] == ('Close', 'Session') for call in calls):
+                    raise failure('Invalid session')
+                return mock.Mock(unpack=lambda: ('/request/' + method,))
+
+        def iteration(_block):
+            state = json.loads(path.read_text())
+            if state['error']:
+                handlers['term']()
+            elif state['stage'] != 'injecting':
+                if calls[-1][0] in answers:
+                    handlers['Response'](None, None, '/request/' + calls[-1][0], None, None,
+                                         mock.Mock(unpack=lambda: answers[calls[-1][0]]), None)
+            elif not state['attempts']:
+                handlers['usr1']()
+            elif not state.get('session_closed'):
+                handlers['usr2']()
+            elif len(state['attempts']) == 1:
+                handlers['usr1']()
+            else:
+                handlers['term']()
+
+        glib = mock.Mock(Error=failure, Variant=lambda _signature, value: value)
+        glib.MainContext.default.return_value.iteration = iteration
+        gio = mock.Mock()
+        gio.bus_get_sync.return_value = Bus()
+        gio.DBusError.get_remote_error.return_value = app.DBUS_ERROR + 'AccessDenied'
+        repository = mock.Mock(Gio=gio, GLib=glib)
+        names = {signal.SIGUSR1: 'usr1', signal.SIGUSR2: 'usr2', signal.SIGTERM: 'term'}
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}), \
+                mock.patch('signal.alarm'), \
+                mock.patch('signal.signal',
+                           side_effect=lambda number, handler: handlers.update({names[number]: handler})):
+            probe.update(RUNTIME=Path(runtime))
+            path = probe['screencast_path']('0' * 16)
+            probe['screencast_worker']('0' * 16, remote='touch', target=(460, 356))
+            state = json.loads(path.read_text())
+        self.assertIsNone(state['error'])
+        self.assertEqual([call[:2] for call in calls][:4],
+                         [('CreateSession', 'RemoteDesktop'), ('SelectDevices', 'RemoteDesktop'),
+                          ('SelectSources', 'ScreenCast'), ('Start', 'RemoteDesktop')])
+        self.assertEqual(calls[1][2][1]['types'], 4)
+        self.assertEqual(calls[2][2][1]['types'], 1)
+        notify = [(call[0], call[2][2:]) for call in calls if call[0].startswith('Notify')]
+        # Relative to the stream at (100, 50): stream node 44, slot 0.
+        self.assertEqual(notify[:3], [('NotifyTouchDown', (44, 0, 360.0, 306.0)),
+                                      ('NotifyTouchMotion', (44, 0, 400.0, 346.0)),
+                                      ('NotifyTouchUp', (0,))])
+        self.assertEqual(state['attempts'], [
+            {'touch': dict.fromkeys(app.TOUCH_CALLS)},
+            {'touch': dict.fromkeys(app.TOUCH_CALLS, app.DBUS_ERROR + 'AccessDenied')}])
+
+    def test_the_test_window_records_each_touch_and_the_touchscreen(self):
+        gtk, gio, glib, gdk = mock.Mock(), mock.Mock(), mock.Mock(), mock.Mock()
+        gdk.EventType.TOUCH_BEGIN, gdk.EventType.TOUCH_UPDATE = 'b', 'u'
+        gdk.EventType.TOUCH_END, gdk.EventType.TOUCH_CANCEL = 'e', 'c'
+        gdk.SeatCapabilities.TOUCH = 4
+        controller = gtk.EventControllerLegacy.return_value
+        application = gtk.Application.return_value
+        window = gtk.ApplicationWindow.return_value
+        window.get_surface.return_value = None
+        window.get_display.return_value.get_default_seat.return_value.get_capabilities.return_value = 4
+        window.get_mapped.return_value = window.is_active.return_value = True
+        window.get_width.return_value, window.get_height.return_value = 360, 240
+
+        def run(_argv):
+            application.connect.call_args.args[1](application)
+            on_event = controller.connect.call_args.args[1]
+            for kind, position in (('b', (True, 90.0, 60.0)), ('c', (False, 0.0, 0.0)), ('other', (True, 1, 1))):
+                event = controller.get_current_event.return_value
+                event.get_event_type.return_value = kind
+                event.get_position.return_value = position
+                self.assertFalse(on_event(controller, None))
+            glib.timeout_add.call_args.args[1]()
+        application.run.side_effect = run
+        repository = mock.Mock(Gtk=gtk, Gio=gio, GLib=glib, Gdk=gdk)
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}), \
+                mock.patch('signal.alarm'):
+            probe.update(RUNTIME=Path(runtime))
+            probe['scale_client_worker']('wayland', '0' * 16)
+            state = json.loads(probe['scale_client_path']('wayland', '0' * 16).read_text())
+        self.assertEqual(state['touches'], [['begin', 90.0, 60.0], ['cancel', None, None]])
+        self.assertTrue(state['touch_seat'])
 
 
 class CloudDriveGuest:

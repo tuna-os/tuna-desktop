@@ -2086,6 +2086,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-WORKSPACES-SETTINGS", "V-MULTITASKING-SETTINGS-APPS-EDGES",
                                           "V-SETTINGS-APPS",
                                           "V-REMOTE-LOCK", "V-REMOTE-KEYSYM",
+                                          "V-REMOTE-TOUCH",
                                           "V-GLOBAL-SHORTCUTS",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS",
                                           "V-BACKGROUND-STOCK",
