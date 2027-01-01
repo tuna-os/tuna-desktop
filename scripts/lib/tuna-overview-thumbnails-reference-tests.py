@@ -17,6 +17,13 @@ IMAGE = "image sha256:synthetic\ngnome-shell-synthetic\n"
 REFERENCE, RAW = "OVERVIEW-THUMBNAILS-REFERENCE ", "OVERVIEW-THUMBNAILS-RAW "
 TITLE = "GNOME 51 overview thumbnails"
 TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450]
+STRIP_TIMES = [*TIMES, 500, 550, 600]
+
+
+def dot_transitions():
+    """The panel dot's, as GNOME ran them beside every direction (capture run 53132900115)."""
+    return [{"target": "Gjs_ui_panel_WorkspaceDot", "property": p, "duration_ms": 500,
+             "mode": "EASE_OUT_CUBIC", "delay_ms": 0, "since_ms": 0} for p in ("scale-x", "scale-y")]
 
 
 def synthetic_capture():
@@ -39,7 +46,8 @@ def synthetic_capture():
         return {
             "name": name,
             "transitions": [{"target": "Synthetic", "property": p, "duration_ms": 123, "mode": "MADE_UP",
-                             "delay_ms": 0, "since_ms": 0} for p in ("slide-position", "collapse-fraction")],
+                             "delay_ms": 0, "since_ms": 0} for p in ("slide-position", "collapse-fraction")]
+            + dot_transitions(),
             "samples": samples,
             "settled": {"png": f"{name}-settled.png",
                         **record(1 if name == "thumbnail-add" else 0, kept)},
@@ -66,8 +74,8 @@ def synthetic_capture():
             "transitions": [{"target": "Synthetic", "property": "expand-fraction", "duration_ms": 123,
                              "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0},
                             {"target": "Synthetic", "property": "allocation", "duration_ms": 123,
-                             "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0}],
-            "samples": [{"t_ms": t, "png": f"{name}-{t}.png", **record(min(t / 250, 1))} for t in TIMES],
+                             "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0}, *dot_transitions()],
+            "samples": [{"t_ms": t, "png": f"{name}-{t}.png", **record(min(t / 250, 1))} for t in STRIP_TIMES],
             "settled": {"png": f"{name}-settled.png", **record(1)},
         }
 
@@ -136,6 +144,9 @@ class OverviewThumbnailsReference(unittest.TestCase):
                          ["thumbnail-add", "thumbnail-collapse", "strip-appear", "strip-disappear"])
         collapse = directions["thumbnail-collapse"]
         self.assertEqual(collapse["t_ms"], TIMES)
+        for name in ("strip-appear", "strip-disappear"):
+            self.assertEqual(directions[name]["t_ms"], STRIP_TIMES)
+            self.assertIn(dot_transitions()[0], directions[name]["transitions"])
         self.assertEqual(collapse["n_workspaces"], [4] * 8 + [3] * 2)
         self.assertEqual(collapse["strip"]["rect"][0], [400.1235, 20.1235, 64.0, 40.0])
         # One list per thumbnail and value; null once GNOME destroyed it.
@@ -189,7 +200,11 @@ class OverviewThumbnailsReference(unittest.TestCase):
                  lambda d: d[2]["samples"][1]["strip"].update(rect=[None] * 4)),
                 ("strip-appear: the strip never changes", lambda d: still(d[2])),
                 ("strip-appear: a transition ends after the last sample",
-                 lambda d: d[2]["transitions"][0].update(since_ms=400)),
+                 lambda d: d[2]["transitions"][0].update(since_ms=500)),
+                ("strip-disappear: a transition ends after the last sample",
+                 lambda d: d[3]["transitions"][-1].update(duration_ms=601)),
+                # Run 53132900115 stopped at 450 ms, before the dot finished.
+                ("strip-appear: samples at", lambda d: d[2].update(samples=d[2]["samples"][:len(TIMES)])),
                 ("strip-appear: the last sample differs from settled",
                  lambda d: d[2]["samples"][-1]["strip"].update(expand_fraction=0.9)),
                 ("strip-appear: the last sample differs from settled",
@@ -237,7 +252,7 @@ class OverviewThumbnailsReference(unittest.TestCase):
                 ("thumbnail-add: GNOME ran no slide-position transition",
                  lambda d: d[0]["transitions"].pop(0)),
                 ("thumbnail-collapse: GNOME ran no collapse-fraction transition",
-                 lambda d: d[1]["transitions"].pop()),
+                 lambda d: d[1]["transitions"].pop(1)),
                 ("thumbnail-add: samples at", lambda d: d[0]["samples"].pop(3)),
                 ("thumbnail-collapse: samples at", lambda d: d[1]["samples"].pop()),
                 ("thumbnail-add: the thumbnails never move",

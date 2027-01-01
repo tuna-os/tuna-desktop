@@ -41,6 +41,8 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 SCRIPT = root / "tests/gnome-reference/overview-thumbnails.js"
 TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450]
+# Every transition of a strip direction must finish, the panel dot's 500 ms too.
+STRIP_TIMES = [*TIMES, 500, 550, 600]
 PROPERTIES = ("slide-position", "collapse-fraction")
 # Direction: how many thumbnails it settles with, from the script's three.
 DIRECTIONS = {"thumbnail-add": 4, "thumbnail-collapse": 3}
@@ -173,12 +175,12 @@ def ends(transition):
     return transition["since_ms"] + transition["delay_ms"] + transition["duration_ms"]
 
 
-def distil_samples(direction, directory, record):
+def distil_samples(direction, directory, record, times):
     """The sampled records and the settled one."""
     name = direction["name"]
     sampled = [s.get("t_ms") for s in direction["samples"]]
-    if sampled != TIMES:
-        fail(f"{name}: samples at {sampled}, expected {TIMES}")
+    if sampled != times:
+        fail(f"{name}: samples at {sampled}, expected {times}")
     samples = [record(f"{name} at {s['t_ms']} ms", s, directory) for s in direction["samples"]]
     if not direction.get("settled"):
         fail(f"{name}: missing settled")
@@ -203,9 +205,9 @@ def distil_strip_direction(direction, directory):
     for prop in ("expand-fraction", "allocation"):
         if not any(t["property"] == prop for t in transitions):
             fail(f"{name}: GNOME ran no {prop} transition")
-    if any(ends(t) > TIMES[-1] for t in transitions):
+    if any(ends(t) > STRIP_TIMES[-1] for t in transitions):
         fail(f"{name}: a transition ends after the last sample")
-    samples, settled = distil_samples(direction, directory, distil_strip_record)
+    samples, settled = distil_samples(direction, directory, distil_strip_record, STRIP_TIMES)
     if all(close(s["strip"], samples[0]["strip"]) for s in samples):
         fail(f"{name}: the strip never changes")
 
@@ -226,7 +228,7 @@ def distil_strip_direction(direction, directory):
 
     if not close(state(samples[-1]), state(settled)):
         fail(f"{name}: the last sample differs from settled")
-    return {"name": name, "transitions": transitions, "t_ms": TIMES, **columns(samples), "settled": settled}
+    return {"name": name, "transitions": transitions, "t_ms": STRIP_TIMES, **columns(samples), "settled": settled}
 
 
 def distil_direction(direction, directory):
@@ -239,7 +241,7 @@ def distil_direction(direction, directory):
         if t["property"] in PROPERTIES and ends(t) > TIMES[-1]:
             fail(f"{name}: the {t['property']} transition ends after the last sample")
 
-    samples, settled = distil_samples(direction, directory, distil_record)
+    samples, settled = distil_samples(direction, directory, distil_record, TIMES)
     values = columns(samples)
     if all(len({v for v in t[k.replace("-", "_")] if v is not None}) == 1
            for t in values["thumbnails"] for k in PROPERTIES):

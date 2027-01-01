@@ -2353,7 +2353,7 @@ jobs:
             exit 1
           fi
       # The internet invitation text and relay setting (#1825, ADR 0037 step
-      # 2): library code that opens no connection and that nothing calls.
+      # 2): library code that opens no connection.
       - name: Verify the attended-help internet invitation and relay setting
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2376,6 +2376,26 @@ jobs:
             printf '%s\n' 'G-ASSIST-INTERNET-TICKET pass The internet invitation text round-trips and every tried malformed text is refused; the relay setting is unset by default, which means LAN only, and takes only an https URL with a host and no credentials; neither the code nor the access token appears in debug output or errors; reading a relay URL logs no secret of it; a token that could not be sent in a header is refused. Nothing opens a connection: internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP/assist/internet.log"
+            exit 1
+          fi
+      # The internet endpoint and path rule (#1825, ADR 0037 step 3a) through a
+      # relay on loopback. It is compiled only for tests; no NAT is involved.
+      - name: Verify the attended-help internet path
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            internet_path::tests::a_pairing_and_session_run_through_the_relay_alone_after_a_wrong_code \
+            internet_path::tests::a_relay_certificate_from_an_untrusted_root_is_refused \
+            internet_path::tests::an_unset_relay_is_an_error_and_binds_nothing \
+            internet_path::tests::an_internet_endpoint_listens_on_the_default_route > "$RUNNER_TEMP/assist/internet-path.log" 2>&1 \
+            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/assist/internet-path.log"; then
+            cat "$RUNNER_TEMP/assist/internet-path.log"
+            printf '%s\n' 'G-ASSIST-INTERNET-PATH pass With a relay on loopback and no IP transport, a wrong code is refused and then a pairing and session run through the relay with its access token, with a new helper endpoint key each run; a relay certificate from a root that is not trusted is refused; with no relay set there is an error and no endpoint; the internet endpoint listens on the default route. It is compiled only for tests: no NAT, direct path or capture is tried, and internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/internet-path.log"
             exit 1
           fi
       # LAN pairing over that handshake, mDNS discovery and both sides of

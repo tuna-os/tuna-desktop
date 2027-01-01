@@ -1599,7 +1599,22 @@ differed only as documented and GNOME's motion was again unmeasured. The pair
 still reported FAIL because Read Aloud's menu row (`org.tuna.speech
 shortcuts-enabled`, on by default) showed checked and was not an accepted
 difference. The sequence now turns that key off with the other menu features and
-accepts the row; a `main` run has yet to confirm it.
+accepts the row. Main run
+[53101726241](https://github.com/tuna-os/tuna-desktop/actions/runs/53101726241)
+on commit `1c7cc655413507b15f37e478319a57ecb3084df8` confirmed it:
+both members were complete, and the verdict was INCONCLUSIVE with no differences
+and no error.
+
+| Part | Result |
+| --- | --- |
+| Menu | Passed on both: the indicator and menu show and go, all rows unchecked. Explained: Tuna Desktop's Read Aloud and Color Filter rows |
+| Focus, timeout 2 | Passed: both light only the focused control at onset; later GNOME's is still lit (explained) and Tuna Desktop's is clear |
+| Focus, timeout 0 | Passed: both light only the focused control at onset and later |
+| Motion, `default` | GNOME unmeasured (`AnimationsEnabled` false, open and close `none`); Tuna Desktop open and close `intermediate` |
+| Motion, `reduce` | GNOME unmeasured, as above; Tuna Desktop open and close `none` |
+
+That run's overall conclusion was failure, with a failing `marlin-vm` leg; its
+`native-reference-context` job succeeded.
 
 The fixed route
 `GuestAgent.run("gnome-reference", OP, JSON)` executes only

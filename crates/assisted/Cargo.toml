@@ -45,3 +45,8 @@ reis = { version = "=0.7.1", features = ["calloop"] }
 # To see what reading a relay setting logs.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+# The local test relay of the internet path (ADR 0037, step 3), with a
+# certificate from a root made in the test. Never in a normal build.
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "tls-ring-ml-kem"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
