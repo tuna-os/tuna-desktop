@@ -924,6 +924,20 @@ mod tests {
         );
     }
 
+    // The pinned Tuna Settings does not offer OpenCode Desktop yet: Runa adds it with a patch.
+    // This test and the patch go together, once the rune-adwaita pin has the entry.
+    #[test]
+    fn settings_offers_opencode_desktop_under_the_registrys_id_and_name() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../runa/patches/adwaita-agent-opencode-desktop.patch"
+        );
+        let patch = std::fs::read_to_string(path).unwrap();
+        let agent = by_id("opencode-desktop").unwrap();
+        let choice = format!("+        (\"{}\", \"{}\"),", agent.id, agent.name);
+        assert!(patch.lines().any(|line| line == choice), "{choice}");
+    }
+
     #[test]
     fn each_cli_takes_the_prompt_its_own_way() {
         let argv_of = |id: &str| argv(run(id, Some("hi"), &["foot", id], &[]).unwrap());

@@ -1,0 +1,14 @@
+Settings → Coding Agent offers OpenCode Desktop, which the shells can open.
+
+diff --git a/apps/tuna-settings/src/tuna.rs b/apps/tuna-settings/src/tuna.rs
+index 5797e2f..c6e5352 100644
+--- a/apps/tuna-settings/src/tuna.rs
++++ b/apps/tuna-settings/src/tuna.rs
+@@ -592,6 +592,7 @@ pub fn agent(t: &Tuna) -> ComboRow<Tuna> {
+         ("claude", "Claude Code (Terminal)"),
+         ("codex", "Codex (Terminal)"),
+         ("gemini", "Gemini CLI (Terminal)"),
++        ("opencode-desktop", "OpenCode Desktop"),
+         ("opencode", "OpenCode (Terminal)"),
+         ("copilot", "GitHub Copilot CLI (Terminal)"),
+         ("agy", "Antigravity CLI (Terminal)"),
