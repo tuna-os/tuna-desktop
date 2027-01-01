@@ -1925,7 +1925,12 @@ pub(crate) mod tests {
     impl TestBus {
         pub fn spawn() -> Self {
             let mut child = Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address=1"])
+                .args(["--nofork", "--print-address=1"])
+                .arg(concat!(
+                    "--config-file=",
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/test-bus.conf"
+                ))
                 .stdout(Stdio::piped())
                 .spawn()
                 .expect("private test bus starts");
