@@ -1133,6 +1133,7 @@ mod tests {
 
     #[test]
     fn names_are_shown_in_full_or_nothing_is() {
+        let _one = crate::test_dispatch_guard();
         for scale in [1.0, 1.25, 2.0] {
             shell::set_look(shell::Look {
                 text_scale: scale,
@@ -1178,6 +1179,7 @@ mod tests {
 
     #[test]
     fn the_share_cards_fit_with_large_text() {
+        let _one = crate::test_dispatch_guard();
         use crate::tests::large_text::{SCREEN, check_card, grows_checked};
         let [offer, warning] = notices();
         let cards = [
