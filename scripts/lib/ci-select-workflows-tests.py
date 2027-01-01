@@ -692,6 +692,19 @@ class RunaScriptInputs(unittest.TestCase):
         self.assertEqual(len(voices), 1)
         self.assertTrue(m.matches(voices[0], m.WORKFLOWS["runa"]), voices)
 
+    def test_what_dictation_reads_selects_the_workflow_that_runs_it(self):
+        read = {p for s, p in self.inputs() if s == "dictation"}
+        files = ["scripts/lib/tuna-dictation-hex", "share/ibus/component/tuna-dictation.xml"]
+        self.assertLessEqual(set(files), read)
+        # The session compiles the schema; runa/dictation turns its key on.
+        files.append("share/glib-2.0/schemas/org.tuna.dictation.gschema.xml")
+        pushed = load("runa-gpu.yml")[True]["push"]["paths"]
+        for path in files:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertIn("runa", m.select([path]))
+                self.assertTrue(m.matches(path, pushed))
+
 
 if __name__ == "__main__":
     unittest.main()
