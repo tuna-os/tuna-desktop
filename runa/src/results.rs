@@ -290,7 +290,12 @@ const APART: f32 = 18.0;
 const ABOVE: f32 = 12.0;
 
 fn hit_height(hit: &Hit) -> f32 {
-    if hit.about.is_some() { TALL } else { SHORT }
+    // Its lines and the room around them, which big text needs more of.
+    let title = shell::type_scale(1.0, 700.0).line_height;
+    match &hit.about {
+        Some(_) => TALL.max(title + shell::small(400.0).line_height + 12.0),
+        None => SHORT.max(title + 25.0),
+    }
 }
 
 fn section_height(section: &Section) -> f32 {
@@ -358,7 +363,8 @@ pub fn view(s: &Session, selected: Option<usize>, room: f32) -> El {
 
 fn result(program: &Program, at: usize, hit: &Hit, selected: bool) -> El {
     let color = shell::overview_text();
-    let mut words = col().grow(1.0).justify_center().child(
+    // Without a least width, a line too long for the row would not end in an ellipsis.
+    let mut words = col().grow(1.0).min_w(0.0).justify_center().child(
         shell::line(&hit.name, shell::type_scale(1.0, 700.0))
             .color(color)
             .a11y_hidden(),

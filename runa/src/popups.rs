@@ -21,9 +21,10 @@ pub struct Popup {
 
 /// GNOME's OSDs and the workspace popup float this far above the bottom edge.
 pub const OSD_MARGIN: f32 = 59.0;
-/// With room for a label above a level.
+/// With room for a label above a level: the pill's padding, the label, the gap and the level.
 pub fn osd_size() -> (f32, f32) {
-    (600.0, shell::osd_height() + 5.0)
+    let labelled = 26.0 + shell::bold().line_height + 8.0 + 6.0 + 4.0;
+    (600.0, (shell::osd_height() + 5.0).max(labelled))
 }
 
 /// Where the workspace popup's surface is, and its size.
@@ -84,10 +85,13 @@ pub fn osd_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     if !o.icon.is_empty() {
         pill = pill.child(symbolic(&o.icon, 32.0, shell::tint(1.0)));
     }
-    let mut words = col().items_center().gap(8.0).pr(6.0);
+    // A name too long for the surface ends in an ellipsis: what is left of it when the pill's
+    // padding and border, the icon, the gap after it and the words' own padding are taken away.
+    let room = osd_size().0 - 2.0 * 19.0 - 2.0 - 32.0 - 12.0 - 6.0;
+    let mut words = col().items_center().gap(8.0).pr(6.0).max_w(room);
     if !o.label.is_empty() {
         let label = shell::line(o.label.clone(), shell::bold());
-        words = words.child(label.h(19.0).a11y_hidden());
+        words = words.child(label.h(shell::bold().line_height).a11y_hidden());
     }
     if let Some(level) = o.level {
         // A level under a label sits a little higher.

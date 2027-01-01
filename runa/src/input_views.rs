@@ -257,7 +257,7 @@ pub fn item(key: &str, name: &str, picture: El, on: bool) -> El {
         .child(shell::line(name, shell::body()).a11y_hidden())
 }
 
-fn switcher_height() -> f32 {
+pub(crate) fn switcher_height() -> f32 {
     // The card's border and padding.
     item_height(SYMBOL) + 2.0 * (13.0 + AROUND)
 }

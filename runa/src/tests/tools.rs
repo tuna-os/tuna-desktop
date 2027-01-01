@@ -20,11 +20,11 @@ use crate::session::Stuck;
 use crate::tray::{TrayAsk, TrayItem, TrayRow};
 use crate::{device_dialog, monitors, tray_view, webcam_bubble};
 
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+pub(super) fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect { x, y, w, h }
 }
 
-fn frozen() -> Frozen {
+pub(super) fn frozen() -> Frozen {
     let output = |name: &str, x, primary| ShotOutput {
         name: name.into(),
         rect: rect(x, 0.0, 1280.0, 800.0),
@@ -62,7 +62,7 @@ fn tool() -> Surface<Tool> {
     tool
 }
 
-fn closed() -> Surface<Tool> {
+pub(super) fn closed() -> Surface<Tool> {
     let tool = Surface::new(
         |_, cmds| Tool::new(cmds),
         screenshot::view,
@@ -73,7 +73,7 @@ fn closed() -> Surface<Tool> {
     tool
 }
 
-fn open(tool: &mut Surface<Tool>, s: Session) {
+pub(super) fn open(tool: &mut Surface<Tool>, s: Session) {
     tool.runtime.update(move |t, tx| {
         assert!(t.set(Arc::new(s), tx));
         tx.focus_when_shown("screenshot", false);
