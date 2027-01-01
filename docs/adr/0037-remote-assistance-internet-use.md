@@ -202,8 +202,9 @@ Not covered by these tests: NAT traversal, which step 3b does.
 
 `G-ASSIST-INTERNET-NAT`
 ([`scripts/tuna-assist-internet-nat-proof`](../../scripts/tuna-assist-internet-nat-proof))
-runs the `#[ignore]`d
-[role tests](../../crates/assisted/src/internet_path/tests/nat.rs): a host and
+runs the
+[role tests](../../crates/assisted/src/internet_path/tests/nat.rs), which do
+nothing unless the script sets their environment: a host and
 a helper, each on a private subnet behind a router namespace that masquerades
 and takes nothing unasked in, and a relay with QUIC address discovery on a
 bridge that both routers reach. No namespace links to the machine's network.

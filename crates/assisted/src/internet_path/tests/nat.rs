@@ -1,6 +1,7 @@
 //! The relay, the host and the helper of the two-NAT proof (ADR 0037, step
 //! 3b), each run by `scripts/tuna-assist-internet-nat-proof` in a network
-//! namespace of its own. They are `#[ignore]`d: alone they prove nothing.
+//! namespace of its own. Without the script's environment they return at
+//! once: alone they prove nothing.
 //!
 //! What they say to the script are lines with `NAT:` in them.
 
@@ -22,6 +23,13 @@ const QUIC: u16 = 7842;
 /// and how long a direct path is held so that the capture holds the session.
 const PUNCH: Duration = Duration::from_secs(5);
 const HOLD: Duration = Duration::from_secs(3);
+
+/// Whether this is a plain `cargo test`: a role has nothing to do there, for
+/// only the script sets its environment. The script waits for what each role
+/// says, so a role that returned here would fail it.
+fn outside_the_script() -> bool {
+    std::env::var_os("TUNA_ASSIST_NAT_DIR").is_none()
+}
 
 fn var(name: &str) -> String {
     let name = format!("TUNA_ASSIST_NAT_{name}");
@@ -95,8 +103,10 @@ async fn path_of_the_case(session: &Session) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a role of scripts/tuna-assist-internet-nat-proof"]
 async fn nat_relay() {
+    if outside_the_script() {
+        return;
+    }
     let ip = var("RELAY").parse().unwrap();
     let relay = TestRelay::start_on(ip, HTTPS, HTTP, Some(QUIC)).await;
     std::fs::write(shared("root.der"), &relay.root).unwrap();
@@ -107,8 +117,10 @@ async fn nat_relay() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a role of scripts/tuna-assist-internet-nat-proof"]
 async fn nat_host() {
+    if outside_the_script() {
+        return;
+    }
     let setting = setting();
     let signer = key();
     let now = std::time::Instant::now();
@@ -137,8 +149,10 @@ async fn nat_host() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a role of scripts/tuna-assist-internet-nat-proof"]
 async fn nat_helper() {
+    if outside_the_script() {
+        return;
+    }
     let setting = setting();
     let signer = key();
     let join = |text: String| {

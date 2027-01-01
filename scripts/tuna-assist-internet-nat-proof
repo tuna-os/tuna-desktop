@@ -2,8 +2,8 @@
 """The internet path of attended help across two NATs (ADR 0037, step 3b,
 #1825). Test code only: internet use is not built.
 
-The `#[ignore]`d role tests of tuna-assisted (internet_path/tests/nat.rs) run
-as a relay, a host and a helper. The host and the helper are each on a private
+The role tests of tuna-assisted (internet_path/tests/nat.rs), which do nothing
+without the environment set here, run as a relay, a host and a helper. The host and the helper are each on a private
 subnet behind a NAT router of its own. Both routers and the relay meet at a
 bridge, and everything on it is captured. No namespace has a link to the
 machine's own network. Two cases:
@@ -146,7 +146,7 @@ def role(machine, name, binary, artifacts, environment):
     log = (artifacts / f"{name}.log").open("w")
     return net.Lines(f"the {name}", [
         *machine.enter, str(binary), "--exact", f"internet_path::tests::nat::nat_{name}",
-        "--ignored", "--nocapture"], env=environment, stdin=subprocess.PIPE, stderr=log)
+        "--nocapture"], env=environment, stdin=subprocess.PIPE, stderr=log)
 
 
 def said(lines, word):
