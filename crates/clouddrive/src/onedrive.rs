@@ -13,8 +13,8 @@
 //! paths at the trace level: a program that installs a logger must leave `ureq`
 //! out.
 //!
-//! No account uses this engine yet, and it has been run only against the mock
-//! in `tests/support/graph.rs`, not a real Microsoft account.
+//! Microsoft 365 accounts in GOA use it (`accounts.rs`). It has been run only
+//! against the mock in `tests/support/graph.rs`, not a real Microsoft account.
 
 use std::fmt;
 use std::io::{Read, Write};

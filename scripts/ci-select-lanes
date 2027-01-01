@@ -951,7 +951,9 @@ OWNED = [
     ("crates/clouddrive/src/webdav.rs",
      ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
     # The OneDrive engine and its tests run in desktop-proofs
-    # (G-CLOUDDRIVE-ONEDRIVE).
+    # (G-CLOUDDRIVE-ONEDRIVE). Its accounts (accounts.rs, accounts/follow.rs and
+    # tests/follow.rs, G-CLOUDDRIVE-ONEDRIVE-ACCOUNT) are in the catch-all
+    # `crates/clouddrive/*` below, which selects the same lanes.
     ("crates/clouddrive/src/onedrive.rs",
      ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
     ("crates/clouddrive/tests/onedrive.rs",

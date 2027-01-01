@@ -13,6 +13,7 @@ use std::time::Duration;
 use futures_lite::{future, StreamExt};
 use support::bus::{call, connect, Bus};
 use support::goa::{self, Account, Goa};
+use support::graph::GraphServer;
 use support::webdav::DavServer;
 use support::{give_it_time, wait_until, FAST, ONCE};
 use tuna_clouddrive::accounts::{self, Following};
@@ -95,6 +96,29 @@ impl Machine {
                 &self.state,
                 settle,
                 Arc::new(trash),
+            );
+            Running {
+                following: following.await.unwrap(),
+                syncing,
+                service,
+            }
+        })
+    }
+
+    /// As [`run`](Self::run), with the OneDrives at `graph`.
+    fn run_with_graph(&self, schedule: Schedule, settle: Duration, graph: &str) -> Running {
+        let builder = service::serve(connect(&self.bus.address), Vec::new());
+        zbus::block_on(async {
+            let service = builder.build().await.unwrap();
+            let syncing = service::start_syncing(&service, schedule).await.unwrap();
+            let trash = self.trash();
+            let following = accounts::follow_with_graph(
+                &service,
+                &self.home,
+                &self.state,
+                settle,
+                Arc::new(move |folder: &Path| trash.take(folder)),
+                graph,
             );
             Running {
                 following: following.await.unwrap(),
@@ -1315,4 +1339,171 @@ fn a_mounted_folder_that_cannot_be_mounted_again_is_told_once() {
     goa.switch_files("a", true);
     give_it_time();
     assert!(notifications.try_recv().is_err());
+}
+
+impl Machine {
+    /// Waits until the drive at `folder` lists the file at `path` below it, as
+    /// a placeholder, and downloads it by `Pin`.
+    fn download(&self, folder: &str, path: &str, content: &str) {
+        let (root, file) = (self.root(folder), self.root(&format!("{folder}/{path}")));
+        let state = || call::<_, String>(&self.client, "GetState", &(file.as_str(),));
+        wait_until(&format!("{path} to be listed"), || {
+            state().as_deref() == Ok("online-only")
+        });
+        call::<_, ()>(&self.client, "Pin", &(file.as_str(),)).unwrap();
+        let downloaded = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(downloaded, content, "{root}");
+    }
+}
+
+/// The Microsoft 365 accounts of a service, against the Graph mock and the GOA
+/// stand-in. Nothing here has been tried against a real Microsoft account.
+#[test]
+fn onedrive_account_follows_files_switch() {
+    let machine = Machine::new();
+    let graph = GraphServer::with(&[("a.txt", "one"), ("docs/b.txt", "two")]);
+    graph.accept_tokens_starting_with(goa::TOKEN_BASE);
+    let off = Account {
+        files_disabled: true,
+        ..Account::onedrive("m")
+    };
+    // Another provider with OAuth2 is no OneDrive, and GOA may give no token.
+    let other = Account::oauth2("g", "google");
+    let no_token = Account {
+        token: None,
+        ..Account::onedrive("x")
+    };
+    let goa = machine.goa(&[off, other, no_token]);
+    let _running = machine.run_with_graph(FAST, SHORT, &graph.url());
+    give_it_time();
+    assert_eq!(machine.folders(), [""; 0]);
+    assert!(goa.given().is_empty());
+
+    // Files on: the drive is at ~/OneDrive and lists the mock.
+    goa.switch_files("m", true);
+    machine.wait_for_folders(&["OneDrive"]);
+    machine.download("OneDrive", "a.txt", "one");
+    machine.download("OneDrive", "docs/b.txt", "two");
+    assert!(goa.given().iter().all(|(id, _)| id == "m"));
+    // `ms_graph` is the name GOA's own provider has. The name is taken.
+    goa.add(&Account::oauth2("n", "ms_graph"));
+    machine.wait_for_folders(&["OneDrive", "OneDrive 2"]);
+    let locations: Vec<String> = call(&machine.client, "ListLocations", &()).unwrap();
+    assert_eq!(locations, [""; 0]);
+
+    // A local change stays where it is: the drive is read-only.
+    machine.write("OneDrive/mine.txt", "mine");
+    let mine = machine.root("OneDrive/mine.txt");
+    wait_until("the refused upload", || {
+        call::<_, String>(&machine.client, "GetState", &(mine.as_str(),)).as_deref() == Ok("error")
+    });
+
+    // Files off goes the way of a Nextcloud account: what is unsynced is told,
+    // and only a clear yes removes the folder.
+    goa.switch_files("m", false);
+    machine.wait_for_folders(&["OneDrive 2"]);
+    let root = machine.root("OneDrive");
+    machine.wait_for_removal_offer(&root);
+    let listed = machine.unsynced(&root).unwrap();
+    assert_eq!(listed, [format!("{root}/mine.txt")]);
+    refused(machine.remove_folder(&root, &[]), "UnsyncedChanged");
+    assert_eq!(machine.names("OneDrive"), ["a.txt", "docs", "mine.txt"]);
+    assert_eq!(machine.remove_folder(&root, &listed), Ok(()));
+    assert!(!Path::new(&root).exists());
+    let trashed = machine.trash().0.join("OneDrive/mine.txt");
+    assert_eq!(std::fs::read_to_string(trashed).unwrap(), "mine");
+
+    // Nothing was written to the account, and the other one is still there.
+    assert_eq!(graph.writes(), [""; 0]);
+    assert_eq!(graph.paths(), ["a.txt", "docs/b.txt"]);
+    assert_eq!(machine.folders(), ["OneDrive 2"]);
+    // An account that is gone goes too.
+    goa.remove("n");
+    machine.wait_for_folders(&[]);
+    assert!(machine.all_stores_are_trusted());
+}
+
+/// Every token that GOA gave, and where a sync may have put it.
+#[test]
+fn onedrive_token_is_not_stored() {
+    const CHILD: &str = "TUNA_ONEDRIVE_TOKEN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // Once more as a process of its own, so that all that it writes to
+        // stdout and stderr can be read. The service installs no logger, and
+        // writes only fixed texts.
+        let name = std::thread::current().name().unwrap().to_owned();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .env("RUST_BACKTRACE", "0")
+            .output()
+            .unwrap();
+        let written = [output.stdout, output.stderr].concat();
+        let written = String::from_utf8_lossy(&written);
+        assert!(output.status.success(), "{written}");
+        assert!(written.contains("1 passed"), "{written}");
+        assert!(!written.contains(goa::TOKEN_BASE), "a token was written");
+        return;
+    }
+
+    let machine = Machine::new();
+    let graph = GraphServer::with(&[("a.txt", "one"), ("docs/b.txt", "two")]);
+    graph.accept_tokens_starting_with(goa::TOKEN_BASE);
+    let goa = machine.goa(&[Account::onedrive("m")]);
+    let _running = machine.run_with_graph(FAST, SHORT, &graph.url());
+    machine.wait_for_folders(&["OneDrive"]);
+    machine.download("OneDrive", "docs/b.txt", "two");
+    // Several syncs, each with requests.
+    wait_until("more syncs", || graph.requests().len() >= 8);
+
+    // Each request had a token of its own, which GOA gave just before.
+    let given: Vec<String> = goa.given().into_iter().map(|(_, token)| token).collect();
+    let sent: Vec<String> = graph
+        .requests()
+        .into_iter()
+        .map(|seen| seen.authorization.unwrap())
+        .map(|header| header.strip_prefix("Bearer ").unwrap().to_owned())
+        .collect();
+    assert!(given.len() >= sent.len(), "{} {}", given.len(), sent.len());
+    assert!(sent.iter().all(|token| given.contains(token)));
+    let mut different = sent.clone();
+    different.sort();
+    different.dedup();
+    assert_eq!(different.len(), sent.len(), "a token was sent twice");
+    // What was sent to the download address has none.
+    assert!(graph
+        .downloads()
+        .iter()
+        .all(|seen| seen.authorization.is_none()));
+
+    // No token is in the state, data or home folders, or in the Trash.
+    let everything = machine.home.parent().unwrap();
+    let mut files = 0;
+    let mut tokens = given.iter().map(String::as_str).collect::<Vec<_>>();
+    tokens.push(goa::TOKEN_BASE);
+    visit(everything, &mut |file| {
+        files += 1;
+        let content = std::fs::read(file).unwrap_or_default();
+        let content = String::from_utf8_lossy(&content).into_owned();
+        assert!(
+            !tokens.iter().any(|token| content.contains(token)),
+            "{file:?}"
+        );
+        let name = file.to_string_lossy();
+        assert!(!tokens.iter().any(|token| name.contains(token)), "{file:?}");
+    });
+    assert!(files > 3, "{files}");
+}
+
+/// Calls `found` with each file and folder below `folder`, symlinks not
+/// followed.
+fn visit(folder: &Path, found: &mut dyn FnMut(&Path)) {
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        found(&path);
+        let is_folder = path.symlink_metadata().unwrap().is_dir();
+        if is_folder {
+            visit(&path, found);
+        }
+    }
 }

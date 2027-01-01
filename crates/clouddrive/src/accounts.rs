@@ -1,5 +1,12 @@
-//! Drives for the Nextcloud accounts in GNOME Online Accounts (GOA): read once
-//! ([`open`]), or followed while the service runs ([`follow`]).
+//! Drives for the Nextcloud and Microsoft 365 accounts in GNOME Online Accounts
+//! (GOA): read once ([`open`]), or followed while the service runs
+//! ([`follow`]).
+//!
+//! A Microsoft 365 account with its Files switch on gets a read-only OneDrive
+//! drive (ADR 0020, slice 5). Its engine asks GOA's
+//! `OAuth2Based.GetAccessToken` for a token at each request and holds it only
+//! in [`Zeroizing`] memory, so no token is stored, logged or in an error. It
+//! has not been tried against a real Microsoft account.
 //!
 //! With placeholders, a newly made folder is a mount point, and its files are
 //! in a content folder below the data folder (ADR 0020, sub-slice 3a-2b). An
@@ -7,7 +14,7 @@
 //! [`leave_placeholders`] moves such a folder back, and a service that follows
 //! the accounts does so for each one that has no drive.
 //!
-//! What GOA says is untrusted. The password, address and user name of an
+//! What GOA says is untrusted. The password, token, address and user name of an
 //! account, and GOA's error texts, are in no error, reason or `Debug` output.
 //! What is written to stderr are fixed texts about mounts.
 
@@ -19,7 +26,10 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use async_io::Timer;
+use futures_lite::future;
 use rustix::fs::{renameat_with, OFlags, RenameFlags, CWD};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -31,6 +41,7 @@ use crate::catalogue::catalogue_file;
 use crate::drive::Drive;
 use crate::engine::Engine;
 use crate::mount::{detach_dead, mount, Mounted};
+use crate::onedrive::{OneDrive, TokenSource};
 use crate::process::prepare_state;
 use crate::service::Folder;
 use crate::store;
@@ -39,8 +50,8 @@ use crate::webdav::{checked_address, WebDav};
 
 mod follow;
 pub use follow::{
-    follow, follow_with_placeholders, follow_with_placeholders_and_trash, follow_with_trash,
-    Following, Trash, SETTLE,
+    follow, follow_with_graph, follow_with_placeholders, follow_with_placeholders_and_trash,
+    follow_with_trash, Following, Trash, SETTLE,
 };
 
 const BUS_NAME: &str = "org.gnome.OnlineAccounts";
@@ -48,11 +59,25 @@ const MANAGER_PATH: &str = "/org/gnome/OnlineAccounts";
 const ACCOUNT: &str = "org.gnome.OnlineAccounts.Account";
 const FILES: &str = "org.gnome.OnlineAccounts.Files";
 const PASSWORD_BASED: &str = "org.gnome.OnlineAccounts.PasswordBased";
+const OAUTH2_BASED: &str = "org.gnome.OnlineAccounts.OAuth2Based";
 /// The provider type of Nextcloud.
 const NEXTCLOUD: &str = "owncloud";
+/// The provider types of Microsoft 365: `ms365`, and `ms_graph`, which is what
+/// GOA's Microsoft provider names itself.
+const MICROSOFT: [&str; 2] = ["ms365", "ms_graph"];
+/// Where a OneDrive is, for [`open`] and [`follow`].
+const GRAPH: &str = "https://graph.microsoft.com/v1.0";
+/// The longest that a request of a OneDrive waits for GOA's token.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest access token taken. They are about 2 KiB.
+const MAX_TOKEN: usize = 16 * 1024;
+/// The longest user name of a OneDrive account taken.
+const MAX_IDENTITY: usize = 256;
 
-/// Also the drive's name. Later ones have a number.
+/// Also the drive's name, with a number for a later one.
 const FOLDER_NAME: &str = "Nextcloud";
+/// The same, of a OneDrive.
+const ONEDRIVE_FOLDER_NAME: &str = "OneDrive";
 /// In the state folder. No drive's store has this name.
 const NAMES_FILE: &str = "folders.json";
 const NAMES_VERSION: u32 = 1;
@@ -78,7 +103,8 @@ impl fmt::Debug for Accounts {
     }
 }
 
-/// A Nextcloud account with Files switched on that has no drive.
+/// A Nextcloud or Microsoft 365 account with Files switched on that has no
+/// drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skipped {
     /// GOA's object for it.
@@ -100,6 +126,8 @@ pub enum Reason {
     FolderMissing,
     /// GOA gave no password.
     NoPassword,
+    /// GOA gave no access token, or one that cannot be used.
+    NoToken,
     /// The folder could not be made, or the drive not opened.
     Local,
     /// The folder is a mount point, and it cannot be mounted: placeholders
@@ -116,6 +144,7 @@ impl fmt::Display for Reason {
             Self::InvalidAddress => "the server address or user name cannot be used",
             Self::FolderMissing => "the folder of the account is missing",
             Self::NoPassword => "Online Accounts gave no password",
+            Self::NoToken => "Online Accounts gave no access token",
             Self::Local => "the folder could not be opened",
             Self::NotMounted => "the folder of the account cannot be mounted",
         })
@@ -226,7 +255,10 @@ async fn open_all(
     let mut names = Names::read(home, state)?;
     for (path, account) in usable(accounts) {
         let result = match account {
-            Ok(account) => open_account(connection, &account, &mut names, data, &|_, _| {}).await,
+            Ok(account) => {
+                let tell: &dyn Fn(Unmounted, &str) = &|_, _| {};
+                open_account(connection, &account, &mut names, data, GRAPH, tell).await
+            }
             Err(reason) => Err(reason),
         };
         match result {
@@ -240,14 +272,25 @@ async fn open_all(
     Ok(opened)
 }
 
-/// A Nextcloud account with Files switched on, as GOA describes it. Has no
-/// `Debug`, as most of it is private.
+/// What an account is, by its provider.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Nextcloud,
+    /// Microsoft 365, with its OneDrive.
+    OneDrive,
+}
+
+/// A Nextcloud or Microsoft 365 account with Files switched on, as GOA
+/// describes it. Has no `Debug`, as most of it is private.
 struct Account {
+    kind: Kind,
     path: OwnedObjectPath,
     id: Option<String>,
     identity: Option<String>,
+    /// Only of a Nextcloud account.
     uri: Option<String>,
-    /// These two are also set if GOA does not say.
+    /// These two are also set if GOA does not say. The second is never set for
+    /// Microsoft 365, which has no such setting.
     needs_attention: bool,
     accepts_any_certificate: bool,
 }
@@ -262,13 +305,13 @@ async fn list(connection: &Connection) -> Result<Option<Vec<Account>>, Error> {
         .await
         .map_err(|_| Error::OnlineAccounts)?;
     match manager.get_managed_objects().await {
-        Ok(objects) => Ok(Some(nextcloud_accounts(&objects))),
+        Ok(objects) => Ok(Some(files_accounts(&objects))),
         Err(zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)) => Ok(None),
         Err(_) => Err(Error::OnlineAccounts),
     }
 }
 
-fn nextcloud_accounts(objects: &ManagedObjects) -> Vec<Account> {
+fn files_accounts(objects: &ManagedObjects) -> Vec<Account> {
     type Properties = HashMap<String, OwnedVariant>;
     fn text(properties: &Properties, name: &str) -> Option<String> {
         let value = <&str>::try_from(&**properties.get(name)?).ok()?;
@@ -285,16 +328,30 @@ fn nextcloud_accounts(objects: &ManagedObjects) -> Vec<Account> {
                 let mut all = interfaces.iter();
                 all.find_map(|(name, properties)| (name.as_str() == wanted).then_some(properties))
             };
-            let (account, files) = (interface(ACCOUNT)?, interface(FILES)?);
-            let enabled =
-                text(account, "ProviderType")? == NEXTCLOUD && is_false(account, "FilesDisabled");
-            enabled.then(|| Account {
+            let account = interface(ACCOUNT)?;
+            let provider = text(account, "ProviderType")?;
+            if !is_false(account, "FilesDisabled") {
+                return None;
+            }
+            // Only an account that can give a token has a OneDrive.
+            let (kind, uri, accepts_any_certificate) = if provider == NEXTCLOUD {
+                let files = interface(FILES)?;
+                let accepts = !is_false(files, "AcceptSslErrors");
+                (Kind::Nextcloud, text(files, "Uri"), accepts)
+            } else if MICROSOFT.contains(&provider.as_str()) {
+                interface(OAUTH2_BASED)?;
+                (Kind::OneDrive, None, false)
+            } else {
+                return None;
+            };
+            Some(Account {
+                kind,
                 path: path.clone(),
                 id: text(account, "Id"),
                 identity: text(account, "Identity"),
-                uri: text(files, "Uri"),
+                uri,
                 needs_attention: !is_false(account, "AttentionNeeded"),
-                accepts_any_certificate: !is_false(files, "AcceptSslErrors"),
+                accepts_any_certificate,
             })
         })
         .collect();
@@ -307,8 +364,18 @@ fn nextcloud_accounts(objects: &ManagedObjects) -> Vec<Account> {
 struct Usable {
     path: OwnedObjectPath,
     id: String,
-    address: Url,
-    user: String,
+    source: Source,
+}
+
+enum Source {
+    Nextcloud {
+        address: Url,
+        user: String,
+    },
+    /// Only the user name, which tells a change of the account.
+    OneDrive {
+        user: String,
+    },
 }
 
 impl Usable {
@@ -322,21 +389,48 @@ impl Usable {
             return Err(Reason::AcceptsAnyCertificate);
         }
         let user = account.identity.ok_or(Reason::InvalidAddress)?;
-        let address = account.uri.as_deref().and_then(web_address);
-        let address = address.ok_or(Reason::InvalidAddress)?;
-        checked_address(address.as_str(), &user).map_err(|_| Reason::InvalidAddress)?;
+        let source = match account.kind {
+            Kind::Nextcloud => {
+                let address = account.uri.as_deref().and_then(web_address);
+                let address = address.ok_or(Reason::InvalidAddress)?;
+                checked_address(address.as_str(), &user).map_err(|_| Reason::InvalidAddress)?;
+                Source::Nextcloud { address, user }
+            }
+            Kind::OneDrive => {
+                let valid =
+                    (1..=MAX_IDENTITY).contains(&user.len()) && !user.contains(char::is_control);
+                if !valid {
+                    return Err(Reason::InvalidAddress);
+                }
+                Source::OneDrive { user }
+            }
+        };
         Ok(Self {
             path: account.path,
             id,
-            address,
-            user,
+            source,
         })
     }
 
     /// That of its store. Neither an ID nor an address has a space, so no two
-    /// accounts share it.
+    /// accounts share it, and a OneDrive has a word where an address is.
     fn identity(&self) -> String {
-        format!("{} {} {}", self.id, self.address, self.user)
+        match &self.source {
+            Source::Nextcloud { address, user } => format!("{} {address} {user}", self.id),
+            Source::OneDrive { user } => format!("{} onedrive {user}", self.id),
+        }
+    }
+
+    fn is_onedrive(&self) -> bool {
+        matches!(self.source, Source::OneDrive { .. })
+    }
+
+    /// The name of its folder, if it is a new one.
+    fn folder_name(&self) -> &'static str {
+        match self.source {
+            Source::Nextcloud { .. } => FOLDER_NAME,
+            Source::OneDrive { .. } => ONEDRIVE_FOLDER_NAME,
+        }
     }
 }
 
@@ -358,12 +452,38 @@ async fn open_account(
     account: &Usable,
     names: &mut Names,
     data: Option<&Path>,
+    graph: &str,
     tell: &dyn Fn(Unmounted, &str),
 ) -> Result<Folder, Reason> {
     names.mountable(&account.id, data)?;
     names.existing(&account.id)?;
-    let password = password(connection, &account.path).await;
-    open_drive(account, password, names, data, tell)
+    let secret = secret(connection, account.is_onedrive(), &account.path).await;
+    let engine = engine(connection, account, secret, graph);
+    open_drive(account, engine, names, data, tell)
+}
+
+/// The engine of the account, given the answer of GOA: the password of a
+/// Nextcloud account, or an access token of a OneDrive. The token only shows
+/// that GOA gives one: the engine asks for a new one at each request.
+fn engine(
+    connection: &Connection,
+    account: &Usable,
+    secret: Option<Zeroizing<String>>,
+    graph: &str,
+) -> Result<Arc<dyn Engine>, Reason> {
+    match &account.source {
+        Source::Nextcloud { address, user } => {
+            let password = secret.ok_or(Reason::NoPassword)?;
+            let engine = WebDav::new(address.as_str(), user, &password);
+            Ok(Arc::new(engine.map_err(|_| Reason::InvalidAddress)?))
+        }
+        Source::OneDrive { .. } => {
+            drop(secret.ok_or(Reason::NoToken)?);
+            let tokens = token_source(connection.clone(), account.path.clone());
+            let engine = OneDrive::new(graph, tokens).map_err(|_| Reason::InvalidAddress)?;
+            Ok(Arc::new(engine))
+        }
+    }
 }
 
 /// How the folder of an account could not be mounted.
@@ -375,26 +495,25 @@ pub(crate) enum Unmounted {
     Closed,
 }
 
-/// The last step, with the answer of GOA. `tell` gets the name of a folder
-/// that could not be mounted, and how.
+/// The last step, with the [`engine`] made from the answer of GOA. `tell` gets
+/// the name of a folder that could not be mounted, and how.
 fn open_drive(
     account: &Usable,
-    password: Option<Zeroizing<String>>,
+    engine: Result<Arc<dyn Engine>, Reason>,
     names: &mut Names,
     data: Option<&Path>,
     tell: &dyn Fn(Unmounted, &str),
 ) -> Result<Folder, Reason> {
-    let password = password.ok_or(Reason::NoPassword)?;
-    let engine = WebDav::new(account.address.as_str(), &account.user, &password);
-    let engine = engine.map_err(|_| Reason::InvalidAddress)?;
-    drop(password);
-    let engine: Arc<dyn Engine> = Arc::new(engine);
+    let engine = engine?;
     // Looked up again: the user may have taken long to unlock the keyring.
     let id = &account.id;
     names.mountable(id, data)?;
     let (name, made) = match names.existing(id)? {
         Some(name) => (name, false),
-        None => (names.make_folder(id).map_err(|_| Reason::Local)?, true),
+        None => {
+            let name = names.make_folder(id, account.folder_name());
+            (name.map_err(|_| Reason::Local)?, true)
+        }
     };
     let (root, identity) = (names.home.join(&name), account.identity());
     let store = names.state.join(store_name(id));
@@ -437,7 +556,11 @@ fn open_drive(
         _ => (open(&root).map_err(|_| Reason::Local)?, None),
     };
     let folder = Folder::shared(name, drive, mounted);
-    Ok(folder.with_location(account.address.as_str(), &account.user))
+    Ok(match &account.source {
+        Source::Nextcloud { address, user } => folder.with_location(address.as_str(), user),
+        // GOA has no GVfs mount of it that Files shows.
+        Source::OneDrive { .. } => folder,
+    })
 }
 
 fn not_mounted() -> Reason {
@@ -512,6 +635,55 @@ fn web_address(uri: &str) -> Option<Url> {
     }
     url.set_username("").ok()?;
     Some(url)
+}
+
+/// What GOA gives for the account: its password, or for a OneDrive an access
+/// token.
+async fn secret(
+    connection: &Connection,
+    onedrive: bool,
+    account: &OwnedObjectPath,
+) -> Option<Zeroizing<String>> {
+    if onedrive {
+        access_token(connection, account).await
+    } else {
+        password(connection, account).await
+    }
+}
+
+/// A token for the next request, asked of GOA at each one. `None` after
+/// [`TOKEN_TIMEOUT`], so that a locked keyring holds up no sync for long.
+fn token_source(connection: Connection, account: OwnedObjectPath) -> TokenSource {
+    Box::new(move || {
+        let token = access_token(&connection, &account);
+        let late = async {
+            Timer::after(TOKEN_TIMEOUT).await;
+            None
+        };
+        zbus::block_on(future::or(token, late))
+    })
+}
+
+/// `None` if GOA gives none, or one that is not a plain header value: it is
+/// untrusted. The lifetime is not used.
+async fn access_token(
+    connection: &Connection,
+    account: &OwnedObjectPath,
+) -> Option<Zeroizing<String>> {
+    let reply = connection
+        .call_method(
+            Some(BUS_NAME),
+            account.as_str(),
+            Some(OAUTH2_BASED),
+            "GetAccessToken",
+            &(),
+        )
+        .await
+        .ok()?;
+    let (token, _): (String, i32) = reply.body().deserialize().ok()?;
+    let token = Zeroizing::new(token);
+    let plain = token.bytes().all(|byte| byte.is_ascii_graphic());
+    (plain && (1..=MAX_TOKEN).contains(&token.len())).then_some(token)
 }
 
 async fn password(connection: &Connection, account: &OwnedObjectPath) -> Option<Zeroizing<String>> {
@@ -826,12 +998,12 @@ impl Names {
     }
 
     /// Makes a new folder for the account and remembers its name.
-    fn make_folder(&mut self, id: &str) -> io::Result<String> {
+    fn make_folder(&mut self, id: &str, base: &str) -> io::Result<String> {
         let mut numbers = 1_u32..;
         let (name, path) = loop {
             let name = match numbers.next() {
-                Some(1) => FOLDER_NAME.to_owned(),
-                Some(number) => format!("{FOLDER_NAME} {number}"),
+                Some(1) => base.to_owned(),
+                Some(number) => format!("{base} {number}"),
                 None => return Err(io::ErrorKind::AlreadyExists.into()),
             };
             // Another account's folder may only be missing for now.
@@ -950,7 +1122,7 @@ mod tests {
             std::fs::create_dir(folder).unwrap();
         }
         let mut names = Names::read(&home, &state).unwrap();
-        let root = names.make_folder("a").unwrap();
+        let root = names.make_folder("a", FOLDER_NAME).unwrap();
         let root = home.join(root);
         std::fs::write(root.join("kept.txt"), "kept").unwrap();
         (dir, names, root, data)

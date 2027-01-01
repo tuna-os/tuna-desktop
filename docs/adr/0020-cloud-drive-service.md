@@ -1707,9 +1707,10 @@ open call, not a file on disk.
    where every one is a pinned file.
 5. OneDrive and Google Drive. Decided: a native engine for each, read-only
    first, and no rclone ([OneDrive and Google Drive](#onedrive-and-google-drive)).
-   The read-only OneDrive engine (`onedrive.rs`) exists against a mock Graph
-   server only: no account uses it, and it has not been tried against a real
-   Microsoft account. Nothing else of the slice is implemented.
+   The read-only OneDrive engine (`onedrive.rs`) and its accounts (Microsoft
+   365 accounts in GOA with Files on, in `~/OneDrive`) exist against a mock
+   Graph server and a GOA stand-in only: they have not been tried against a
+   real Microsoft account. Nothing else of the slice is implemented.
 
 ## Placeholders on disk
 
@@ -2558,7 +2559,7 @@ gate cited by [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
    paging and limits, `cTag` as the revision, download without sending the
    token to the download address, hostile names, `429`, an expired token. A
    changed local file is kept in both cases of read-only above, and nothing is
-   written to the server. No account uses it yet. **Done, against a mock only**
+   written to the server. **Done, against a mock only**
    (`crates/clouddrive/src/onedrive.rs`, `crates/clouddrive/tests/onedrive.rs`,
    `crates/clouddrive/tests/support/graph.rs`): it has not been tried against
    a real Microsoft account, and OneDrive does not work for users. A `429` or `503` is
@@ -2567,7 +2568,23 @@ gate cited by [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
 2. **OneDrive accounts** (`onedrive_account_follows_files_switch`,
    `onedrive_token_is_not_stored`, with the GOA stand-in;
    `G-CLOUDDRIVE-ONEDRIVE-ACCOUNT`): Microsoft 365 accounts with Files on, a
-   token for each request, never written to disk or logged.
+   token for each request, never written to disk or logged. **Done, against
+   the GOA stand-in and a Graph mock only**
+   (`crates/clouddrive/src/accounts.rs`, `crates/clouddrive/tests/follow.rs`,
+   `crates/clouddrive/tests/support/goa.rs`): an account of provider type
+   `ms365`, or `ms_graph`, which is what GOA's own Microsoft provider names
+   itself, that has an `OAuth2Based` interface and `FilesDisabled` false gets a
+   read-only drive in `~/OneDrive` (`OneDrive 2` for a second one, as for
+   Nextcloud). Its engine asks `GetAccessToken` at each request, with a
+   60-second limit, and keeps the token only in `Zeroizing` memory. The token
+   is checked as a plain header value, the user name as text without control
+   characters, and a missing or refused one is `NoToken`, so the account has no
+   folder until the next listing. Switching Files off or removing the account
+   goes the way of a Nextcloud account: unsynced files are told, and only a
+   clear yes removes the folder. Nothing starts the service by default, and
+   OneDrive is read-only and has not been tried against a real Microsoft
+   account; in particular, that GOA's token is accepted by Graph is
+   unverified.
 3. **Measure the OneDrive write** (a probe;
    `onedrive_probe_reports_each_status`, `G-CLOUDDRIVE-ONEDRIVE-PROBE`). On a
    personal and a business account, in a scratch folder: send `if-match` with a

@@ -37,6 +37,8 @@ struct State {
     clock: u64,
     /// What the server accepts as the token.
     token: String,
+    /// Also accepted: any token that starts with this.
+    token_prefix: Option<String>,
     page_size: usize,
     /// Items that a listing of the top folder has besides, as JSON.
     extra: Vec<Value>,
@@ -134,6 +136,7 @@ impl GraphServer {
             folders: BTreeSet::new(),
             clock: 0,
             token: TOKEN.to_owned(),
+            token_prefix: None,
             page_size: 200,
             extra: Vec::new(),
             no_ctag: BTreeSet::new(),
@@ -224,6 +227,12 @@ impl GraphServer {
     /// Accepts only this token from now on, as after it expired.
     pub fn set_token(&self, token: &str) {
         self.lock().token = token.to_owned();
+    }
+
+    /// Accepts also each token that starts with `prefix`, as those of an
+    /// account in GOA, which gives a new one each time.
+    pub fn accept_tokens_starting_with(&self, prefix: &str) {
+        self.lock().token_prefix = Some(prefix.to_owned());
     }
 
     pub fn answer(&self, rule: impl FnMut(&Seen) -> Option<Vec<u8>> + Send + 'static) {
@@ -321,7 +330,12 @@ fn below(target: &str, prefix: &str) -> Option<(String, String)> {
 }
 
 fn graph(seen: &Seen, state: &State, api: SocketAddr, download: SocketAddr) -> Vec<u8> {
-    if seen.authorization.as_deref() != Some(&format!("Bearer {}", state.token)) {
+    let bearer = seen
+        .authorization
+        .as_deref()
+        .and_then(|a| a.strip_prefix("Bearer "));
+    let prefixed = |prefix: &String| bearer.is_some_and(|token| token.starts_with(prefix.as_str()));
+    if bearer != Some(state.token.as_str()) && !state.token_prefix.as_ref().is_some_and(prefixed) {
         return respond(
             "401 Unauthorized",
             "",
