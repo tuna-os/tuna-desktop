@@ -87,6 +87,7 @@ runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and w
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
 runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches
 runa/speakers target/debug runa/target/debug/runa-tuna    # the compressor for built-in speakers, with real sound
+runa/microphones target/debug runa/target/debug/runa-tuna # noise cancellation for one microphone of two
 runa/parent target/debug runa/target/debug/runa-tuna      # the apps and the time a parent allows, and tries to get past that
 runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout, the offer of its tour, the coding agent's key
 runa/requests target/debug runa/target/debug/runa-tuna   # pictures and colours of the screen for apps, through GNOME's portal
@@ -153,6 +154,7 @@ Rune has no releases, and Runa gets it with rune-adwaita's patches, so the two m
 | `src/drag.rs`, `keynav.rs` | Dragging apps, and the keyboard between the overview's surfaces |
 | `src/power.rs`, `switch_user.rs` | Ending the session, and the way to the login screen |
 | `src/services.rs`, `shortcuts.rs`, `auth.rs`, `prompts.rs` | Sound, networks and the like; keys; the lock's questions; those of other programs |
+| `src/mic_tuning.rs` | Which microphones get noise cancellation ([docs](../docs/noise-cancellation.md)) |
 | `src/speaker_tuning.rs`, `audio_filter.rs` | Which speakers get the compressor ([docs](../docs/speaker-compression.md)), and the PipeWire filters that Runa runs |
 | `adw::shell` in rune-adwaita | How it looks: sizes, colours and parts. Fix looks there |
 

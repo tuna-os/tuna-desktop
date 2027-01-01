@@ -54,3 +54,16 @@ says how much noise is gone, not how natural the voice sounds.
 Its C runtime is in `third-party/dpdfnet`. The 10 MB of weights are not in this
 repository: `scripts/tuna-mic-model` downloads them at a fixed commit, checks
 them and puts them beside the plugin.
+
+## Checking it
+
+```sh
+TUNA_MIC_MODEL=FOLDER/dpdfnet2_48khz_hr.f32 cargo test --release -p tuna-mic-dsp -- --include-ignored
+runa/microphones target/debug runa/target/debug/runa-tuna
+```
+
+`runa/microphones` needs `libtuna_mic_dsp.so` (from a release build) and the
+model (`scripts/tuna-mic-model runa/target/debug`) beside `runa-tuna`. It records
+from two made-up microphones in a headless session, one of them chosen, and
+measures both. To see whether a filter is in use, record something and run
+`pw-link -l | grep tuna.microphone`.
