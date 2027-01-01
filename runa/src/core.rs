@@ -2270,8 +2270,15 @@ fn start_extensions(core: &Shared) {
             glib::idle_add_local_once(move || command(&core, Cmd::AppGrid(true)));
         }
     };
+    let copies = {
+        let core = core.clone();
+        move |secret| {
+            let core = core.clone();
+            glib::idle_add_local_once(move || command(&core, Cmd::CopySecret(secret)));
+        }
+    };
     let own = core.borrow().own.clone();
-    let extensions = Extensions::start(own, changed, show_apps);
+    let extensions = Extensions::start(own, changed, show_apps, copies);
     core.borrow_mut().extensions = Some(extensions);
 }
 
@@ -2891,6 +2898,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::Column(step), Some(control)) => control.focus_strip_column(step).map(drop),
         (Cmd::StripScroll(scroll), Some(control)) => control.send_feature(&scroll).map(drop),
         (Cmd::FloatingLayer(toggle), Some(control)) => control.send_feature(&toggle).map(drop),
+        (Cmd::CopySecret(secret), Some(control)) => control.send_feature(&secret).map(drop),
         (Cmd::FocusWorkspace(workspace), Some(control)) => {
             control.focus_workspace(workspace).map(drop)
         }

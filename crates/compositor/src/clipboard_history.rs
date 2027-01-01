@@ -383,6 +383,16 @@ impl ClipboardHistory {
         self.dirty = true;
     }
 
+    /// The shell put a secret on the clipboard: shown masked, never kept.
+    pub(crate) fn secret_selection(&mut self) {
+        self.pending = None;
+        self.current = Current::Offered {
+            kind: ClipKind::Sensitive,
+            copied_at: SystemTime::now(),
+        };
+        self.dirty = true;
+    }
+
     /// The copy of selection `generation` finished: record it.
     pub(crate) fn copied(
         &mut self,

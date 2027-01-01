@@ -185,7 +185,7 @@ pub fn launch_with_stderr(manifest: &Manifest, stderr: Stdio) -> io::Result<Laun
         Status::default()
     };
     let child = command.spawn()?;
-    limit(&child);
+    limit(&child, manifest.sandbox.is_some());
     Ok(Launched {
         child,
         socket: ours,
@@ -197,24 +197,27 @@ pub fn launch_with_stderr(manifest: &Manifest, stderr: Stdio) -> io::Result<Laun
 /// Apply the resource limits to a just-spawned child. Best effort: a
 /// kernel that refuses leaves the defaults, and the broker's quotas
 /// still bound what reaches the shell.
-fn limit(child: &Child) {
+///
+/// An extension with no sandbox may lift the address-space limit for a
+/// program it runs: a WebAssembly engine reserves over 10 GiB and uses
+/// little of it, and Bitwarden's `bw` cannot unlock a vault without.
+fn limit(child: &Child, confined: bool) {
     use rustix::process::{prlimit, Pid, Resource, Rlimit};
     let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else {
         return;
     };
-    let set = |resource, max: u64| {
-        let _ = prlimit(
-            Some(pid),
-            resource,
-            Rlimit {
-                current: Some(max),
-                maximum: Some(max),
-            },
-        );
+    let set = |resource, max: u64, maximum| {
+        let current = Some(max);
+        let _ = prlimit(Some(pid), resource, Rlimit { current, maximum });
     };
-    set(Resource::Core, 0);
-    set(Resource::Nofile, MAX_FILES);
-    set(Resource::As, MAX_ADDRESS_SPACE);
+    set(Resource::Core, 0, Some(0));
+    set(Resource::Nofile, MAX_FILES, Some(MAX_FILES));
+    let ceiling = if confined {
+        Some(MAX_ADDRESS_SPACE)
+    } else {
+        rustix::process::getrlimit(Resource::As).maximum
+    };
+    set(Resource::As, MAX_ADDRESS_SPACE, ceiling);
 }
 
 #[cfg(test)]
@@ -328,35 +331,30 @@ mod tests {
 
     #[test]
     fn limits_apply_to_a_launched_child() {
-        let mut m = manifest();
-        m.exec = PathBuf::from("/bin/sleep");
-        let Launched { mut child, .. } = {
-            let (ours, theirs) = UnixStream::pair().unwrap();
-            let child = Command::new("/bin/sleep")
-                .arg("5")
-                .stdin(Stdio::from(OwnedFd::from(theirs)))
-                .spawn()
-                .unwrap();
-            limit(&child);
-            Launched {
-                child,
-                socket: ours,
-                sandbox: Status::default(),
-                proxy: None,
-            }
+        let limits = |confined| {
+            let mut child = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+            limit(&child, confined);
+            let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
+            let _ = child.kill();
+            let _ = child.wait();
+            limits
         };
-        let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
-        let core = limits
-            .lines()
-            .find(|l| l.starts_with("Max core file size"))
-            .unwrap();
-        assert!(core.split_whitespace().nth(4) == Some("0"), "{core}");
-        let files = limits
-            .lines()
-            .find(|l| l.starts_with("Max open files"))
-            .unwrap();
-        assert!(files.contains(&MAX_FILES.to_string()), "{files}");
+        // The soft and the hard limit.
+        let of = |limits: &str, name: &str| -> Vec<String> {
+            let line = limits.lines().find(|l| l.starts_with(name)).unwrap();
+            let values = line[name.len()..].split_whitespace().take(2);
+            values.map(str::to_owned).collect()
+        };
+        let space = MAX_ADDRESS_SPACE.to_string();
+        let files = MAX_FILES.to_string();
+        for confined in [true, false] {
+            let limits = limits(confined);
+            assert_eq!(of(&limits, "Max core file size"), ["0", "0"]);
+            assert_eq!(of(&limits, "Max open files"), [&*files, &*files]);
+            assert_eq!(of(&limits, "Max address space")[0], space);
+            // Only one with no sandbox may lift it for what it runs.
+            let fixed = of(&limits, "Max address space")[1] == space;
+            assert_eq!(fixed, confined);
+        }
     }
 }

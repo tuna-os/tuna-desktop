@@ -49,6 +49,8 @@ pub const FEATURE_SYSTEM_STATUS: &str = "system-status";
 pub const FEATURE_SEARCH_PROVIDER: &str = "search-provider";
 /// [`IconTone`] as `tone` on indicators, panel menus and toggles.
 pub const FEATURE_TONE: &str = "tone";
+/// [`Request::CopySecret`].
+pub const FEATURE_COPY_SECRET: &str = "copy-secret";
 
 /// Every API 1 addition this shell names in [`Event::Welcome`], oldest
 /// first. Names are stable: append one per addition, with its row in
@@ -66,7 +68,20 @@ pub const FEATURES: &[&str] = &[
     FEATURE_SYSTEM_STATUS,
     FEATURE_SEARCH_PROVIDER,
     FEATURE_TONE,
+    FEATURE_COPY_SECRET,
 ];
+
+/// A password or the like on its way to the clipboard. `Debug` never shows
+/// it, so no log of a request can.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretText(pub String);
+
+impl std::fmt::Debug for SecretText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretText(<redacted>)")
+    }
+}
 
 /// One row of the answer to a search.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,6 +477,14 @@ pub enum Request {
         #[serde(default)]
         results: Vec<SearchResult>,
     },
+    /// Needs [`Capability::SetClipboard`]. Puts a secret the user asked
+    /// for on the clipboard: marked as one, out of the clipboard history,
+    /// and gone after [`crate::limits::SECRET_SECONDS`]. Accepted once for
+    /// each choice the user makes of this extension's (a search result, a
+    /// menu row or a notification button), within
+    /// [`crate::limits::CHOICE_SECONDS`] of it. Added within v1
+    /// ([`FEATURE_COPY_SECRET`]).
+    CopySecret { text: SecretText },
     /// The answer to [`Event::Ping`].
     Pong { serial: u64 },
 }
@@ -491,6 +514,7 @@ impl Request {
                 Some(Capability::ReadSystemStatus)
             }
             Request::SearchResults { .. } => Some(Capability::AddSearchProvider),
+            Request::CopySecret { .. } => Some(Capability::SetClipboard),
             Request::Hello { .. } | Request::Remove { .. } | Request::Pong { .. } => None,
         }
     }
@@ -508,6 +532,7 @@ impl Request {
             Request::Subscribe { .. } => "subscribe",
             Request::Unsubscribe { .. } => "unsubscribe",
             Request::SearchResults { .. } => "search-results",
+            Request::CopySecret { .. } => "copy-secret",
             Request::Pong { .. } => "pong",
         }
     }
@@ -697,7 +722,7 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
     serde_json::from_value(value).map_err(|e| DecodeError::Malformed(e.to_string()))
 }
 
-const KNOWN_REQUESTS: [&str; 11] = [
+const KNOWN_REQUESTS: [&str; 12] = [
     "hello",
     "set-indicator",
     "set-panel-menu",
@@ -708,6 +733,7 @@ const KNOWN_REQUESTS: [&str; 11] = [
     "subscribe",
     "unsubscribe",
     "search-results",
+    "copy-secret",
     "pong",
 ];
 

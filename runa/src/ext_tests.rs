@@ -3,7 +3,7 @@ use tuna_extension::protocol::{IconTone, MenuItem};
 use tuna_extension::tray::TrayIdentity;
 
 fn model() -> Rc<Model> {
-    Model::new(Box::new(|| ()), Box::new(|| ()))
+    Model::new(Box::new(|| ()), Box::new(|| ()), Box::new(|_| ()))
 }
 
 pub fn indicator(area: IndicatorArea, icon: &str, label: &str) -> Contribution {

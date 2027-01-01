@@ -16,6 +16,7 @@ use tuna_extension::decoration::{Anchor, Claim};
 use tuna_extension::discovery;
 use tuna_extension::protocol::{IndicatorArea, PanelBox, PanelPlacement, SearchResult};
 use tuna_extension::tray::{SupersedeRule, superseded};
+use tuna_shell_control::features::secret_clipboard::SecretClipboard;
 
 use crate::extensions::host::{self, NOTICE_ICON, SearchUpdate, View, insert_after};
 use crate::extensions::remote::Remote;
@@ -164,10 +165,15 @@ struct Model {
     /// May be called while anything is in use.
     changed: Box<dyn Fn()>,
     show_apps: Box<dyn Fn()>,
+    copies: Box<dyn Fn(SecretClipboard)>,
 }
 
 impl Model {
-    fn new(changed: Box<dyn Fn()>, show_apps: Box<dyn Fn()>) -> Rc<Self> {
+    fn new(
+        changed: Box<dyn Fn()>,
+        show_apps: Box<dyn Fn()>,
+        copies: Box<dyn Fn(SecretClipboard)>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             items: RefCell::default(),
             last: Cell::new(0),
@@ -176,6 +182,7 @@ impl Model {
             supersedes: RefCell::default(),
             changed,
             show_apps,
+            copies,
         })
     }
 
@@ -362,6 +369,10 @@ impl View for Draws {
     /// the keyboard (`ext_view::row`).
     fn copy(&self, _: &str) {}
 
+    fn copy_secret(&self, secret: SecretClipboard) {
+        (self.0.copies)(secret);
+    }
+
     fn show_applications(&self) {
         (self.0.show_apps)();
     }
@@ -382,18 +393,22 @@ pub struct Extensions {
 }
 
 impl Extensions {
-    /// Starts those the user has switched on. `changed` and `show_apps` may be called while
-    /// anything is in use.
+    /// Starts those the user has switched on. `changed`, `show_apps` and `copies`, which
+    /// takes a secret to the clipboard, may be called while anything is in use.
     pub fn start(
         notify: Rc<NotifyUi>,
         changed: impl Fn() + 'static,
         show_apps: impl Fn() + 'static,
+        copies: impl Fn(SecretClipboard) + 'static,
     ) -> Rc<Self> {
         for (dir, _) in discovery::default_dirs() {
             adw::icon::add_data_dir(dir);
         }
         let host = host::Core::new(Some(notify), Remote::from_env());
-        let me = Self::over(host, Model::new(Box::new(changed), Box::new(show_apps)));
+        let me = Self::over(
+            host,
+            Model::new(Box::new(changed), Box::new(show_apps), Box::new(copies)),
+        );
         me.host.start();
         me
     }

@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use smithay::utils::IsAlive;
 use smithay::wayland::selection::SelectionSource;
 
-use crate::clipboard_history::{is_sensitive, SENSITIVE_HINT};
+use crate::clipboard_history::{is_sensitive, OFFERED_TEXT_TYPES, SENSITIVE_HINT};
 use crate::mutter::remote_clipboard::{nonblocking, ready, MAX_WRITES, TRANSFER_TIMEOUT};
 
 /// Mutter's `MAX_TEXT_SIZE`.
@@ -147,6 +147,9 @@ pub(crate) struct ClipboardManager {
     saved: Arc<Mutex<Option<Saved>>>,
     /// The copy the compositor's selection currently serves.
     served: Option<Saved>,
+    /// When the secret the shell put on the clipboard goes
+    /// ([`State::copy_secret`](crate::State::copy_secret)).
+    secret_until: Option<Instant>,
     /// Serves in flight.
     writes: Arc<AtomicU32>,
     /// Woken when a copy finishes, so the clipboard history records it
@@ -172,6 +175,7 @@ impl ClipboardManager {
             *saved = None;
         }
         self.served = None;
+        self.secret_until = None;
         self.owner = None;
         self.pending = None;
         self.sensitive = false;
@@ -240,6 +244,28 @@ impl ClipboardManager {
     /// A RemoteDesktop session took the clipboard: nothing is copied.
     pub(crate) fn forget(&mut self) {
         self.reset();
+    }
+
+    /// The shell puts `text` on the clipboard until `until`: served as a
+    /// retained copy that is marked as a secret. Returns its generation and
+    /// what it offers.
+    fn hold_secret(&mut self, text: String, until: Instant) -> (u64, Vec<String>) {
+        self.reset();
+        let saved = Saved {
+            generation: self.generation(),
+            mime_type: OFFERED_TEXT_TYPES[0].to_owned(),
+            data: Arc::from(text.into_bytes()),
+            sensitive: true,
+        };
+        let offered = (saved.generation, saved.mime_types());
+        self.served = Some(saved);
+        self.secret_until = Some(until);
+        offered
+    }
+
+    /// When a secret put there by the shell leaves the clipboard.
+    pub(crate) fn secret_deadline(&self) -> Option<Instant> {
+        self.secret_until
     }
 
     /// The saved copy of the current client selection, once finished.
@@ -417,6 +443,37 @@ impl crate::State {
             &self.seat, mime_type, writer,
         )
         .is_ok()
+    }
+
+    /// Put a secret the user chose in the shell on the clipboard
+    /// (the `secret_clipboard` feature). It is marked as a secret, the
+    /// history never keeps it, and [`Self::expire_secret`] takes it away.
+    pub(crate) fn copy_secret(&mut self, text: String, until: Instant) {
+        use smithay::wayland::selection::data_device::set_data_device_selection;
+        let (generation, mime_types) = self.clipboard_manager.hold_secret(text, until);
+        self.clipboard_history.secret_selection();
+        set_data_device_selection(
+            &self.dh,
+            &self.seat,
+            mime_types.clone(),
+            CompositorSelection::Retained(generation),
+        );
+        #[cfg(feature = "xwayland")]
+        self.offer_selection_to_x11(
+            smithay::wayland::selection::SelectionTarget::Clipboard,
+            Some(mime_types.clone()),
+        );
+        self.remote_clipboard.client_selection(Some(mime_types));
+    }
+
+    /// Empty the clipboard of a secret whose time is up, or at once when
+    /// the session is `locked`. Anything copied since is left alone: it
+    /// dropped the secret already.
+    pub(crate) fn expire_secret(&mut self, now: Instant, locked: bool) {
+        let due = self.clipboard_manager.secret_until;
+        if due.is_some_and(|until| locked || now >= until) {
+            self.clipboard_history_action(tuna_shell_control::ClipboardHistoryAction::ClearCurrent);
+        }
     }
 
     /// After each client dispatch: request the copy of a selection smithay
