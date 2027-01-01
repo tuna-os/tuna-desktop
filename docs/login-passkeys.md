@@ -10,24 +10,21 @@ this: [passkeys.md](passkeys.md).
 
 ## Use it
 
-1. Add a key. Tuna Settings will have a page for it; until then, in a terminal:
+Everything is in Tuna Settings, on the **Users** page, under **Passkeys**.
 
-   ```sh
-   fido2-token -L                      # the key's /dev/hidraw path
-   fido2-token -S /dev/hidraw1         # only if the key has no PIN yet
-   pamu2fcfg -n -N -o pam://tuna-desktop -i pam://tuna-desktop >key
-   pkexec /usr/libexec/tuna-login-passkeys add "Blue key" <key
-   ```
-
+1. Plug the key in and choose **Add Security Key**. A key without a PIN gets one
+   there.
 2. At the login screen or the lock screen, choose **Login Options**, then
    **Passkey**. Type the key's PIN and touch the key.
 
-`tuna-login-passkeys list` shows your keys, each with its handle, and
-`pkexec /usr/libexec/tuna-login-passkeys remove HANDLE` removes one. If a key is
-lost, log in with the password and remove it.
+| If | Then |
+|---|---|
+| A key is lost | Log in with the password, and remove the key from the list. |
+| You want another PIN | **Change Security Key PIN**. |
+| The PIN is forgotten or blocked | Log in with the password, then **Reset Security Key**. It erases every passkey on the key, for websites too. Then remove the key from the list and add it again. |
 
 It needs `pam-u2f`, `pamu2fcfg` and the `fido2-token` tool, which the packages
-suggest. Only Runa offers it on the lock screen; the deprecated GTK shell doesn't.
+bring along; without them Settings doesn't show it. Only Runa offers it on the lock screen; the deprecated GTK shell doesn't.
 A phone can't be used.
 
 ## What it doesn't do
@@ -80,7 +77,8 @@ login or lock screen -> GDM -> PAM service gdm-passkey -> pam_u2f -> the key
 
 - `crates/login-passkeys`, `crates/auth-prompt`, `crates/greeter` and
   `crates/compositor` have unit tests, `crates/compositor/tests/gdm_reauth.rs` one
-  against a stand-in for GDM.
+  against a stand-in for GDM. Settings' own tests are in rune-adwaita,
+  `apps/tuna-settings/src/passkeys.rs`.
 - `runa/vm/drive` does it on an installed system in a virtual machine, with the
   real GDM, pam_u2f, polkit, login screen and lock screen (`V-RUNA-LOCK-PASSKEY`,
   `V-RUNA-LOGIN-PASSKEY`). The key is `scripts/tuna-security-key`, which is

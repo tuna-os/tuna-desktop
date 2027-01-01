@@ -73,6 +73,10 @@ depends=(
     'wayland'
     # Extensions that declare dbus-talk do not start without it.
     'xdg-dbus-proxy'
+    # Logging in with a security key, which Settings offers only with these:
+    # pam_u2f.so and pamu2fcfg, and fido2-token.
+    'pam-u2f'
+    'libfido2'
 )
 makedepends=('cargo' 'clang' 'git' 'pkgconf')
 optdepends=(
@@ -89,7 +93,6 @@ optdepends=(
     # Optional: without the service the shell's location agent hides its
     # indicator; an image running tuna-geoclue-agent-policy must install it.
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'
-    'pam-u2f: log in and unlock with a security key (docs/login-passkeys.md)'
     'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
     'flatpak: apps in the list for a new computer (tuna-transfer-app)'
     'python-gobject: portal screenshots from the tuna-desktop agent skill'

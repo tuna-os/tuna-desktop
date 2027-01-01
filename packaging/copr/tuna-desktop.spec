@@ -92,15 +92,16 @@ Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome
 Recommends:     gnome-keyring
+# Logging in with a security key (docs/login-passkeys.md). Settings offers it
+# only with these, so they come along.
+Recommends:     pam-u2f
+Recommends:     pamu2fcfg
+Recommends:     fido2-tools
 # FUSE is optional: only the cloud drive's placeholders (tuna-clouddrive
 # --placeholders, opt-in) need it, and the service runs without it.
 Recommends:     fuse3
 Suggests:       orca
 Suggests:       gdm
-# Logging in with a security key (docs/login-passkeys.md).
-Suggests:       pam-u2f
-Suggests:       pamu2fcfg
-Suggests:       fido2-tools
 # The apps in tuna-transfer-app's list for a new computer.
 Suggests:       flatpak
 

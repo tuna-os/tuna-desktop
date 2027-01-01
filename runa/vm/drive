@@ -925,7 +925,8 @@ def security_key():
 def add_passkey(device):
     """What Tuna Settings does: the key's PIN, a passkey on it, and the public half to the list, by polkit."""
     origin = "pam://tuna-desktop"
-    guest.user(f"setsid -w fido2-token -S {device}", typed=f"{pin}\n{pin}\n")
+    guest.user(f"setsid -w fido2-token -S {device}", typed=f"{wrong}\n{wrong}\n")
+    guest.user(f"setsid -w fido2-token -C {device}", typed=f"{wrong}\n{pin}\n{pin}\n")
     made = guest.user(f"setsid -w pamu2fcfg -n -N -o {origin} -i {origin}", typed=f"{pin}\n")
     (folder, result) = (f"/run/user/{guest.uid}", f"/run/user/{guest.uid}/passkey-added")
     guest.user(f"cat >{folder}/passkey", typed=made)
@@ -1055,7 +1056,23 @@ def passkey_login():
     # Without the key's owner at hand the account still has its password.
     lock()
     unlock()
-    return "PIN and touch log in at GDM's login screen, and the password unlocks that session"
+    # Settings resets a key whose PIN is forgotten or blocked as soon as it is plugged in again.
+    with security_key() as device:
+        guest.user(f"setsid -w fido2-token -R {device}")
+        if "noclientPin" not in guest.user(f"fido2-token -I {device}"):
+            raise Failed("the key still has its PIN after a reset")
+        guest.user(f"setsid -w fido2-token -S {device}", typed=f"{pin}\n{pin}\n")
+        lock()
+        question()
+        choose_passkey(guest.press, guest.shows)
+        qmp.type_text(pin)
+        qmp.keys("ret")
+        holds("a key that was erased unlocks nothing", guest.locked, 6)
+        qmp.keys("esc")
+        time.sleep(1)
+        unlock()
+    return ("PIN and touch log in at GDM's login screen, the password unlocks that session, "
+            "and a key that was reset no longer does")
 
 
 def switch_user():
