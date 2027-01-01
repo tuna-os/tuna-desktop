@@ -290,5 +290,29 @@ check "the chosen one has it again" has 2
 check "and the first not any more" hasnt 1
 dock enabled false
 check "there is none without a dock" hasnt 2
+# GNOME's dash, with more pinned apps than fit at full size (#4071): smaller icons, and the ends of
+# the monitor stay free. fits: there is a dash, reaching well out of the middle but not to the ends.
+fits() {
+    timeout 4 grim -o HEADLESS-1 "$dir/fits.png" 2>/dev/null || return 2
+    python3 - "$dir/fits.png" <<'EOF'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+width, height = image.size
+def bare(left):
+    part = image.crop((left, height - 60, left + 60, height - 20))
+    return part.tobytes() == bytes((0, 0x3A, 0x87)) * (part.width * part.height)
+sys.exit(not (bare(0) and bare(width - 60) and not bare(200)))
+EOF
+}
+favorites="'test.docks.desktop'"
+for n in {1..19}; do
+    cp "$dir/data/applications/test.docks.desktop" "$dir/data/applications/test.docks$n.desktop"
+    favorites+=",'test.docks$n.desktop'"
+done
+sleep 1
+gsettings set org.gnome.shell favorite-apps "[$favorites]"
+says overview open
+check "the overview's dash shrinks to fit 20 apps" fits
 kill -0 "$runa_pid" 2>/dev/null || { echo "FAIL: Runa has ended"; failed=1; }
 exit $failed

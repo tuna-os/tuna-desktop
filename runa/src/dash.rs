@@ -9,7 +9,7 @@ use rune::*;
 
 use crate::app_menu::{Anchor, Side};
 use crate::direction;
-use crate::dock::{Do, Scroll};
+use crate::dock::{self, Do, Scroll};
 use crate::drag::{self, Target};
 use crate::grid;
 use crate::keynav::{self, At, Place, Way};
@@ -64,15 +64,27 @@ pub fn layout_on(s: &Session, on: &Spot, more: usize, room: bool) -> Layout {
     let show_apps = s.dock.as_ref().is_none_or(|d| d.prefs.show_apps);
     let count = apps + places + usize::from(show_apps);
     let Some(prefs) = s.dock.as_ref().map(|d| d.prefs) else {
-        let look = DashLook::default();
-        let (length, thick) = look.size(count + more, line.is_some());
-        // The room is as wide as an icon, not as an item.
-        let length = length + if room { look.icon } else { 0.0 };
-        let left = ((width - length) / 2.0).floor();
+        // As GNOME does, its icons get smaller until it fits the monitor.
+        let long = |look: &DashLook| {
+            let (length, _) = look.size(count + more, line.is_some());
+            // The room is as wide as an icon, not as an item.
+            length + if room { look.icon } else { 0.0 }
+        };
+        let mut look = DashLook::default();
+        for size in dock::ICON_SIZES.iter().rev().map(|&size| size as f32) {
+            if long(&look) > width && size < look.icon {
+                look.icon = size;
+            }
+        }
+        let length = long(&look);
+        let (_, thick) = look.size(0, false);
+        // With too many for the smallest ones, it scrolls.
+        let shown = length.min(width);
+        let left = ((width - shown) / 2.0).floor();
         return Layout {
             look,
-            at: [left, height - MARGIN - thick, length, thick],
-            bar: [0.0, 0.0, length, thick],
+            at: [left, height - MARGIN - thick, shown, thick],
+            bar: [0.0, 0.0, shown, thick],
             length,
             line,
             apps_first: false,
@@ -647,5 +659,28 @@ mod tests {
         let l = layout(&dock(ScreenEdge::Left, |p| p.show_apps = false), false);
         assert_eq!((l.start(), l.at[3]), (10.0, 157.0));
         assert!(l.has([5.0, l.at[1] + 4.0]) && !l.has([100.0, l.at[1] + 4.0]));
+    }
+
+    #[test]
+    fn the_built_in_dash_shrinks_to_fit_its_monitor() {
+        let mut s = crate::tests::session();
+        s.screen = (1366.0, 768.0);
+        // Two apps, a line and Show Apps, and `more` others.
+        let at = |more, room| layout_on(&s, &Spot::primary(s.screen), more, room);
+        assert_eq!(at(0, false).look.icon, 64.0);
+        // Sixteen items are the most that fit at full size.
+        assert_eq!(at(13, false).look.icon, 64.0);
+        for (more, room, icon) in [(14, false, 48.0), (13, true, 48.0), (20, false, 32.0)] {
+            let l = at(more, room);
+            assert_eq!(l.look.icon, icon, "{more} more");
+            assert!(l.at[0] >= 0.0 && l.at[0] + l.at[2] <= 1366.0, "{:?}", l.at);
+        }
+        // Too many even for the smallest: it is as wide as the monitor, and scrolls.
+        let l = at(100, false);
+        assert_eq!(
+            (l.look.icon, l.at[0], l.at[2], l.bar[2]),
+            (16.0, 0.0, 1366.0, 1366.0)
+        );
+        assert!(l.length > 1366.0);
     }
 }
