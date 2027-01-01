@@ -13,7 +13,8 @@ const DURATION = 200;
 const TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450];
 
 // `animate: false`: GNOME changes the thumbnails without any transition.
-function load({animate = true} = {}) {
+// `stripStays`: the strip never hides, so the fixture check must fail.
+function load({animate = true, stripStays = false} = {}) {
     const stdout = [];
     let saved = null;
     let laters = [];
@@ -68,6 +69,25 @@ function load({animate = true} = {}) {
             }
         }
     }
+    class Widget extends Actor {
+        has_style_class_name(name) { return name === 'workspace-background'; }
+        get_children() { return []; }
+    }
+    class Preview extends Actor {
+        static $gtype = {name: 'Fake_WindowPreview'};
+        constructor(window, id) {
+            super();
+            this.metaWindow = {get_stable_sequence: () => id};
+            this.window_container = new Actor();
+        }
+        get_children() { return []; }
+    }
+    class ThumbnailsBox extends Actor {
+        static $gtype = {name: 'Fake_ThumbnailsBox'};
+        'expand-fraction' = 1;
+        get expandFraction() { return this['expand-fraction']; }
+        show() { this.visible = true; }
+    }
     class Thumbnail extends Actor {
         static $gtype = {name: 'Fake_WorkspaceThumbnail'};
         constructor(workspace, fresh) {
@@ -82,9 +102,32 @@ function load({animate = true} = {}) {
     let nextWorkspace = 0;
     const workspaces = [{id: nextWorkspace++}];
     const windows = [];
-    const box = new Actor();
+    const box = new ThumbnailsBox();
     box._thumbnails = [new Thumbnail(workspaces[0], false)];
     let overview = false;
+    let shouldShow = false;
+
+    // overviewControls.js: the strip shows for more than two workspaces.
+    function updateShouldShow() {
+        const show = stripStays || workspaces.length > 2;
+        if (show === shouldShow)
+            return;
+        shouldShow = show;
+        if (!overview)
+            return;
+        box.show();
+        box.ease_property('expand-fraction', show ? 1 : 0, {onComplete: () => (box.visible = show)});
+    }
+    // GNOME creates the thumbnails as the overview shows, and destroys them as it hides.
+    function createThumbnails() {
+        box._thumbnails = workspaces.map(ws => new Thumbnail(ws, false));
+        box.visible = shouldShow;
+        box['expand-fraction'] = shouldShow ? 1 : 0;
+    }
+    const workspaceViews = () => workspaces.map(ws => Object.assign(new Actor(), {
+        get_children: () => [new Widget(), ...windows.filter(w => w.workspace === ws)
+            .map(w => new Preview(w, windows.indexOf(w)))],
+    }));
 
     // GNOME keeps one empty workspace at the end and removes the other empty ones.
     function checkWorkspaces() {
@@ -96,6 +139,9 @@ function load({animate = true} = {}) {
                 box._thumbnails.splice(box._thumbnails.indexOf(thumbnail), 1);
                 continue;
             }
+            // workspaceThumbnail.js:_updateStates waits while the strip hides.
+            if (!stripStays && workspaces.length <= 2)
+                continue;
             laters.push(() => thumbnail.ease_property('slide-position', 1, {onComplete: () => laters.push(
                 () => thumbnail.ease_property('collapse-fraction', 1, {onComplete: () =>
                     box._thumbnails.splice(box._thumbnails.indexOf(thumbnail), 1)}))}));
@@ -103,13 +149,15 @@ function load({animate = true} = {}) {
         if (used(workspaces.at(-1))) {
             const ws = {id: nextWorkspace++};
             workspaces.push(ws);
-            const thumbnail = new Thumbnail(ws, overview);
+            const fresh = overview && shouldShow;
+            const thumbnail = new Thumbnail(ws, fresh);
             box._thumbnails.push(thumbnail);
-            if (overview) {
+            if (fresh) {
                 laters.push(() => thumbnail.ease_property('collapse-fraction', 0, {onComplete: () => laters.push(
                     () => thumbnail.ease_property('slide-position', 0))}));
             }
         }
+        updateShouldShow();
     }
     function addWindow() {
         const window = {
@@ -125,10 +173,13 @@ function load({animate = true} = {}) {
         checkWorkspaces();
     }
 
-    const controls = {_stateAdjustment: {value: 1}, _thumbnailsBox: box};
+    const controls = {
+        _stateAdjustment: {value: 1}, _thumbnailsBox: box,
+        _workspacesDisplay: {_workspacesViews: [{get _workspaces() { return workspaceViews(); }}]},
+    };
     const fakes = {
         Clutter: {Actor, AnimationMode: {EASE_OUT_QUAD: 3}},
-        St: {Adjustment: class { ease() {} }},
+        St: {Adjustment: class { ease() {} }, Widget},
         Gio: {
             _promisify() {},
             FileCreateFlags: {NONE: 0},
@@ -159,10 +210,13 @@ function load({animate = true} = {}) {
             async screenshot(_cursor, stream) { writeFileSync(stream.path, 'fake frame'); }
         }},
         Config: {PACKAGE_VERSION: 'fake, not GNOME output'},
-        Main: {overview: {
+        Main: {layoutManager: {primaryIndex: 0}, overview: {
             visible: false, animationInProgress: false, _overview: {controls},
             hide() { overview = this.visible = false; },
-            show() { overview = this.visible = true; },
+            show() {
+                overview = this.visible = true;
+                createThumbnails();
+            },
         }},
         Scripting: {
             disableHelperAutoExit: async () => {},
@@ -208,10 +262,15 @@ assert.equal(still.saved().stage, 'thumbnail-add');
 assert.match(still.saved().error, /thumbnail transition/);
 assert(!still.stdout.includes('GREF overview thumbnails done'));
 
+// A strip that is not hidden with two workspaces fails the fixture check.
+const shown = load({stripStays: true});
+await assert.rejects(shown.script.run(), /strip-appear: the strip is visible/);
+assert.equal(shown.saved().stage, 'strip-appear');
+
 const fake = load();
 await fake.script.run();
 assert.equal(fake.stdout.at(-1), 'GREF overview thumbnails done');
-const [add, collapse] = fake.saved().directions;
+const [add, collapse, appear, disappear] = fake.saved().directions;
 const steps = d => d.transitions.map(t => [t.property, t.since_ms, t.duration_ms, t.mode]);
 // The second step is issued when the first ends, not at a sample time.
 assert.deepEqual(steps(add),
@@ -237,3 +296,17 @@ assert.equal(collapse.samples.at(-1).thumbnails.length, 3);
 assert.deepEqual(add.samples[0].strip, {visible: true, opacity: 255, paint_opacity: 255, rect: [1, 2, 3, 4]});
 // A thumbnail keeps its id, so it can be followed across samples.
 assert.equal(new Set(add.samples.map(s => s.thumbnails.map(t => t.id).join())).size, 1);
+
+// The strip appearing and going, from two workspaces with it hidden.
+assert.deepEqual([appear.name, disappear.name], ['strip-appear', 'strip-disappear']);
+for (const [d, ends] of [[appear, [0, 1]], [disappear, [1, 0]]]) {
+    assert.deepEqual(d.samples.map(s => s.t_ms), TIMES);
+    assert.deepEqual(steps(d), [['expand-fraction', 0, DURATION, 'EASE_OUT_QUAD']]);
+    close(d.samples.map(s => s.strip.expand_fraction), ramp.map(p => ends[0] + (ends[1] - ends[0]) * p));
+    assert.equal(d.samples.at(-1).strip.visible, Boolean(ends[1]));
+    assert.equal(d.settled.strip.visible, Boolean(ends[1]));
+    assert.deepEqual(d.settled.card.rect, [1, 2, 3, 4]);
+}
+assert.deepEqual([appear.settled.n_workspaces, disappear.settled.n_workspaces], [3, 2]);
+assert.deepEqual(appear.settled.previews.map(p => [p.id, p.workspace]), [[0, 1], [1, 0], [2, 0]]);
+assert.deepEqual(disappear.settled.previews.map(p => p.workspace), [0, 0, 0]);

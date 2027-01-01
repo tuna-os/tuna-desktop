@@ -5,14 +5,21 @@ Usage: tuna-overview-thumbnails-reference [--capture DIR] [--out FILE] [--publis
 
 DIR is the output of `scripts/tuna-gnome-reference --overview-thumbnails`
 (overview-thumbnails.json, its frames and image.txt; default
-target/gnome-reference-overview-thumbnails). For each direction (a thumbnail
-added and one collapsed) the reference keeps the transitions GNOME ran and, as
+target/gnome-reference-overview-thumbnails). For a thumbnail added and one
+collapsed the reference keeps the transitions GNOME ran and, as
 one list per value with an entry per sample time, the number of workspaces, the
 strip and each thumbnail, by its id; a thumbnail GNOME did not have is null. A
 capture that failed, lacks a direction, sample, frame or field, has a direction
 without a slide-position and a collapse-fraction transition, one whose
 thumbnails never move, or one not finished by the last sample is rejected, so a
 partial capture cannot become the measured reference.
+
+For the strip appearing and going (strip-appear, strip-disappear) it also keeps
+the active workspace's card and each window's preview, by its id. Only there
+may the strip be hidden or absent, with no rectangle, and have no thumbnails.
+Such a direction is rejected without an expand-fraction transition, if the strip
+never changes, or if a transition or what was measured is unfinished at the last
+sample.
 
 --publish also prints the reference as one compact JSON line, the last line of
 stdout, prefixed OVERVIEW-THUMBNAILS-REFERENCE, and appends it to the step
@@ -36,6 +43,8 @@ TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450]
 PROPERTIES = ("slide-position", "collapse-fraction")
 # Direction: how many thumbnails it settles with, from the script's three.
 DIRECTIONS = {"thumbnail-add": 4, "thumbnail-collapse": 3}
+# Direction: whether the strip is visible once settled, and with how many workspaces.
+STRIP_DIRECTIONS = {"strip-appear": (True, 3), "strip-disappear": (False, 2)}
 NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
 TITLE = "GNOME 51 overview thumbnails"
 
@@ -60,11 +69,13 @@ def text(where, record, name):
     return record[name]
 
 
-def distil_actor(where, actor):
+def distil_actor(where, actor, unplaced=False):
     if not isinstance(actor.get("visible"), bool):
         fail(f"{where}: missing visible")
     rect = actor.get("rect")
-    if not isinstance(rect, list) or len(rect) != 4 or not all(map(is_number, rect)):
+    if unplaced and not actor["visible"] and not (isinstance(rect, list) and all(map(is_number, rect))):
+        rect = None
+    elif not isinstance(rect, list) or len(rect) != 4 or not all(map(is_number, rect)):
         fail(f"{where}: missing rect")
     return {
         "visible": actor["visible"],
@@ -74,41 +85,77 @@ def distil_actor(where, actor):
     }
 
 
-def distil_record(where, record, directory):
+def distil_thumbnails(where, thumbnails, unplaced=False):
+    one = f"{where}: thumbnail"
+    return [{"id": number(one, t, "id")} | distil_actor(one, t, unplaced)
+            | {k: number(one, t, k) for k in ("collapse_fraction", "slide_position")}
+            for t in thumbnails]
+
+
+def check_frame(where, record, directory):
     path = directory / text(where, record, "png")
     if not path.is_file() or not path.stat().st_size:
         fail(f"{where}: frame {record['png']} is missing")
+
+
+def distil_record(where, record, directory):
+    check_frame(where, record, directory)
     if not record.get("strip"):
         fail(f"{where}: missing strip")
     if not record.get("thumbnails"):
         fail(f"{where}: missing thumbnails")
-    one = f"{where}: thumbnail"
     return {
         "n_workspaces": number(where, record, "n_workspaces"),
         "strip": distil_actor(f"{where}: strip", record["strip"]),
-        "thumbnails": [
-            {"id": number(one, t, "id")} | distil_actor(one, t)
-            | {k: number(one, t, k) for k in ("collapse_fraction", "slide_position")}
-            for t in record["thumbnails"]],
+        "thumbnails": distil_thumbnails(where, record["thumbnails"]),
+    }
+
+
+def distil_strip_record(where, record, directory):
+    check_frame(where, record, directory)
+    strip = record.get("strip")
+    if strip is not None:
+        strip = (distil_actor(f"{where}: strip", strip, unplaced=True)
+                 | {"expand_fraction": number(f"{where}: strip", strip, "expand_fraction")})
+    if not isinstance(record.get("thumbnails"), list):
+        fail(f"{where}: missing thumbnails")
+    for name in ("card", "previews"):
+        if not record.get(name):
+            fail(f"{where}: missing {name}")
+    one = f"{where}: preview"
+    return {
+        "n_workspaces": number(where, record, "n_workspaces"),
+        "strip": strip,
+        "thumbnails": distil_thumbnails(where, record["thumbnails"], unplaced=True),
+        "card": distil_actor(f"{where}: card", record["card"]),
+        "previews": [{"id": number(one, p, "id"), "workspace": number(one, p, "workspace")}
+                     | distil_actor(one, p) for p in record["previews"]],
     }
 
 
 def columns(records):
     """One list per value instead of one record per sample, to fit a notice."""
     def lists(actors):
-        fields = next(a for a in actors if a is not None)
+        fields = next((a for a in actors if a is not None), {})
         return {f: [a and a[f] for a in actors] for f in fields if f != "id"}
 
-    by_id = [{t["id"]: t for t in r["thumbnails"]} for r in records]
-    return {
+    def each(name):
+        by_id = [{a["id"]: a for a in r[name]} for r in records]
+        return [{"id": i} | lists([sample.get(i) for sample in by_id])
+                for i in sorted(set().union(*by_id))]
+
+    values = {
         "n_workspaces": [r["n_workspaces"] for r in records],
         "strip": lists([r["strip"] for r in records]),
-        "thumbnails": [{"id": i} | lists([sample.get(i) for sample in by_id])
-                       for i in sorted(set().union(*by_id))],
+        "thumbnails": each("thumbnails"),
     }
+    if "card" in records[0]:
+        values |= {"card": lists([r["card"] for r in records]), "previews": each("previews")}
+    return values
 
 
-def distil_direction(direction, directory):
+def distil_transitions(direction):
+    name = direction["name"]
     name = direction["name"]
     if not direction["transitions"]:
         fail(f"{name}: GNOME ran no transition")
@@ -119,25 +166,83 @@ def distil_direction(direction, directory):
                            | {k: number(where, t, k) for k in ("duration_ms", "delay_ms", "since_ms")})
         if not t["duration_ms"] > 0:
             fail(f"{where} of {t['property']} has no duration")
+    return transitions
+
+
+def ends(transition):
+    return transition["since_ms"] + transition["delay_ms"] + transition["duration_ms"]
+
+
+def distil_samples(direction, directory, record):
+    """The sampled records and the settled one."""
+    name = direction["name"]
+    sampled = [s.get("t_ms") for s in direction["samples"]]
+    if sampled != TIMES:
+        fail(f"{name}: samples at {sampled}, expected {TIMES}")
+    samples = [record(f"{name} at {s['t_ms']} ms", s, directory) for s in direction["samples"]]
+    if not direction.get("settled"):
+        fail(f"{name}: missing settled")
+    return samples, record(f"{name} settled", direction["settled"], directory)
+
+
+def close(a, b):
+    """Equal, with numbers within a thousandth."""
+    if is_number(a) and is_number(b):
+        return abs(a - b) < 1e-3
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(close, a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(close(a[k], b[k]) for k in a)
+    return a == b
+
+
+def distil_strip_direction(direction, directory):
+    name = direction["name"]
+    transitions = distil_transitions(direction)
+    if not any(t["property"] == "expand-fraction" for t in transitions):
+        fail(f"{name}: GNOME ran no expand-fraction transition")
+    if any(ends(t) > TIMES[-1] for t in transitions):
+        fail(f"{name}: a transition ends after the last sample")
+    samples, settled = distil_samples(direction, directory, distil_strip_record)
+    if all(close(s["strip"], samples[0]["strip"]) for s in samples):
+        fail(f"{name}: the strip never changes")
+
+    visible, n_workspaces = STRIP_DIRECTIONS[name]
+
+    def shown(record):
+        return bool(record["strip"] and record["strip"]["visible"])
+
+    if shown(settled) != visible:
+        fail(f"{name}: settled with the strip {'visible' if shown(settled) else 'hidden'}")
+    if settled["n_workspaces"] != n_workspaces:
+        fail(f"{name}: settled with {settled['n_workspaces']} workspaces, expected {n_workspaces}")
+
+    def state(record):
+        # A hidden strip and its thumbnails show nothing to compare.
+        strip = [record["strip"], record["thumbnails"]] if shown(record) else []
+        return [shown(record), strip, record["n_workspaces"], record["card"], record["previews"]]
+
+    if not close(state(samples[-1]), state(settled)):
+        fail(f"{name}: the last sample differs from settled")
+    return {"name": name, "transitions": transitions, "t_ms": TIMES, **columns(samples), "settled": settled}
+
+
+def distil_direction(direction, directory):
+    name = direction["name"]
+    transitions = distil_transitions(direction)
     for prop in PROPERTIES:
         if not any(t["property"] == prop for t in transitions):
             fail(f"{name}: GNOME ran no {prop} transition")
     for t in transitions:
-        if t["property"] in PROPERTIES and t["since_ms"] + t["delay_ms"] + t["duration_ms"] > TIMES[-1]:
+        if t["property"] in PROPERTIES and ends(t) > TIMES[-1]:
             fail(f"{name}: the {t['property']} transition ends after the last sample")
 
-    sampled = [s.get("t_ms") for s in direction["samples"]]
-    if sampled != TIMES:
-        fail(f"{name}: samples at {sampled}, expected {TIMES}")
-    samples = [distil_record(f"{name} at {s['t_ms']} ms", s, directory) for s in direction["samples"]]
+    samples, settled = distil_samples(direction, directory, distil_record)
     values = columns(samples)
     if all(len({v for v in t[k.replace("-", "_")] if v is not None}) == 1
            for t in values["thumbnails"] for k in PROPERTIES):
         fail(f"{name}: the thumbnails never move")
 
-    if not direction.get("settled"):
-        fail(f"{name}: missing settled")
-    settled = distil_record(f"{name} settled", direction["settled"], directory)
     if len(settled["thumbnails"]) != DIRECTIONS[name]:
         fail(f"{name}: settled with {len(settled['thumbnails'])} thumbnails, expected {DIRECTIONS[name]}")
 
@@ -159,8 +264,9 @@ def distil(capture, image, directory):
     if len(identity) < 2 or identity[0] != "image":
         fail("image.txt has no image identity")
     names = [d.get("name") for d in capture["directions"]]
-    if names != list(DIRECTIONS):
-        fail(f"directions are {names}, expected {list(DIRECTIONS)}")
+    expected = [*DIRECTIONS, *STRIP_DIRECTIONS]
+    if names != expected:
+        fail(f"directions are {names}, expected {expected}")
     return rounded({
         "gnome": {
             "gnome_shell": capture["gnome_shell"],
@@ -169,7 +275,8 @@ def distil(capture, image, directory):
             "overview_thumbnails_js_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
             "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/workspaceThumbnail.js",
         },
-        "directions": [distil_direction(d, directory) for d in capture["directions"]],
+        "directions": [(distil_strip_direction if d["name"] in STRIP_DIRECTIONS else distil_direction)(d, directory)
+                       for d in capture["directions"]],
     })
 
 
