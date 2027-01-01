@@ -1,5 +1,5 @@
-// GNOME 51 workspace thumbnails add and collapse reference for Tuna Desktop's
-// P-AN-07 row.
+// GNOME 51 workspace thumbnails add and collapse, and thumbnail strip appearing
+// and going, reference for Tuna Desktop's P-AN-07 row.
 // Run as: gnome-shell --headless --virtual-monitor 1280x800 --automation-script overview-thumbnails.js
 // (scripts/tuna-gnome-reference --overview-thumbnails). Writes
 // OUT/overview-thumbnails.json and OUT/overview-<direction>-<ms|settled>.png.
@@ -12,7 +12,12 @@
 // With the overview on the window picker and three workspaces (two occupied and
 // the empty one), thumbnail-add moves a window onto the empty workspace, so
 // GNOME appends one; thumbnail-collapse then empties the second workspace, so
-// GNOME removes it.
+// GNOME removes it. Then, from two workspaces with the strip hidden (the
+// overview closed and opened again, so no thumbnail is left over), strip-appear
+// moves a window onto the empty workspace and strip-disappear moves it back.
+// The sampler holds every ease(), ease_property() and adjustment ease the move
+// starts, not only the strip's, and in those two directions the implicit
+// 'allocation' transitions that move the window previews.
 //
 // Sources relied on, gnome-shell tag 51.0 (js/ui/):
 //   workspaceThumbnail.js:_updateShouldShow: with dynamic workspaces the strip
@@ -29,6 +34,20 @@
 //     'stopped' signal.
 //   windowManager.js:_checkWorkspaces: GNOME keeps one empty workspace at the
 //     end and removes the other empty ones.
+//   overviewControls.js: on the thumbnails box's notify::should-show it is
+//     shown and its expand-fraction eased with ease_property() (250 ms); the
+//     controls layout, which places the cards, reads expandFraction.
+//   workspaceThumbnail.js:_updateStates: does nothing while the strip hides, so
+//     a removed thumbnail can stay behind in a hidden strip.
+//   workspacesView.js: WorkspacesDisplay._workspacesViews, one per monitor, and
+//     WorkspacesView._workspaces, one per workspace.
+//   windowPreview.js: WindowPreview.metaWindow, and window_container.
+//   workspace.js:animateAllocation: a changed window layout allocates a preview
+//     between save_easing_state() and restore_easing_state() (200 ms), so the
+//     'allocation' transition goes through no ease(). WorkspaceLayout.
+//     vfunc_allocate only retargets it while it runs (set_final).
+//   workspace.js:Workspace._doRemoveWindow: freezes the layout until the card
+//     changes size or 750 ms pass.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -96,6 +115,13 @@ Clutter.Actor.prototype.ease_property = function (name, target, params) {
         hold(this, [name]);
     return result;
 };
+// An implicit transition exists once the easing state is restored.
+const restoreEasingState = Clutter.Actor.prototype.restore_easing_state;
+Clutter.Actor.prototype.restore_easing_state = function () {
+    restoreEasingState.call(this);
+    if (armed?.layout)
+        hold(this, ['allocation']);
+};
 const adjustmentEase = St.Adjustment.prototype.ease;
 St.Adjustment.prototype.ease = function (value, params) {
     const result = adjustmentEase.call(this, value, params);
@@ -137,15 +163,22 @@ async function finishUpTo(ms) {
     }
 }
 
-async function seek(ms) {
-    await finishUpTo(ms);
-    armed.ms = ms;
+async function apply(ms) {
     for (const h of armed.held.filter(running)) {
         const at = Math.min(Math.max(ms - h.since - h.delay, 0), h.duration);
         h.transition.advance(at);
         h.transition.emit('new-frame', at);
     }
     await paintTwice();
+}
+
+async function seek(ms) {
+    await finishUpTo(ms);
+    armed.ms = ms;
+    await apply(ms);
+    // That layout retargeted the previews' moves to this sample's card size.
+    if (armed.layout)
+        await apply(ms);
 }
 
 async function release() {
@@ -188,6 +221,43 @@ const record = () => ({
         slide_position: t.slide_position,
     })),
 });
+
+const workspaceActors = () => controls()._workspacesDisplay
+    ._workspacesViews[Main.layoutManager.primaryIndex]._workspaces;
+
+function find(actor, matches, found = []) {
+    if (matches(actor))
+        found.push(actor);
+    for (const child of actor.get_children())
+        find(child, matches, found);
+    return found;
+}
+
+function activeCard() {
+    const active = workspaceActors()[global.workspace_manager.get_active_workspace_index()];
+    const [card] = active ? find(active,
+        a => a instanceof St.Widget && a.has_style_class_name('workspace-background')) : [];
+    return card ? measure(card) : null;
+}
+
+// Every workspace's previews, as the moved window changes workspace.
+const previews = () => workspaceActors().flatMap((workspace, index) =>
+    find(workspace, a => a.constructor.$gtype.name.includes('WindowPreview')).map(p => ({
+        id: p.metaWindow.get_stable_sequence(),
+        workspace: index,
+        ...measure(p.window_container),
+    }))).sort((a, b) => a.id - b.id);
+
+// The strip directions' record: also what the strip's height moves.
+function stripRecord() {
+    const {strip, ...rest} = record();
+    return {
+        ...rest,
+        strip: {...strip, expand_fraction: box().expandFraction},
+        card: activeCard(),
+        previews: previews(),
+    };
+}
 
 async function screenshot(name) {
     const file = Gio.File.new_for_path(`${OUT}/${name}.png`);
@@ -242,22 +312,50 @@ async function fixture() {
     return opened;
 }
 
+async function openOverview() {
+    Main.overview.show();
+    await waitFor('the overview to open', () => Main.overview.visible &&
+        !Main.overview.animationInProgress && controls()._stateAdjustment.value === 1);
+    await Scripting.sleep(1500);
+}
+
+// From the directions before: every window back on the first workspace, with the
+// overview closed meanwhile so that no thumbnail is left over.
+async function stripFixture(opened) {
+    Main.overview.hide();
+    await Scripting.sleep(2000);
+    for (const window of opened)
+        window.change_workspace_by_index(0, false);
+    await Scripting.sleep(1500);
+    await openOverview();
+}
+
+function checkStrip(name, {workspaces, visible}) {
+    const n = global.workspace_manager.n_workspaces;
+    if (box().visible !== visible)
+        throw new Error(`${name}: the strip is ${box().visible ? 'visible' : 'hidden'} before it ${visible ? 'goes' : 'appears'}`);
+    if (n !== workspaces || global.workspace_manager.get_active_workspace_index() !== 0)
+        throw new Error(`${name}: fixture wrong (n ${n}, expected ${workspaces})`);
+}
+
 // ---- Directions --------------------------------------------------------------
 const isThumbnailStep = h => THUMBNAIL_PROPERTIES.includes(h.name) && h.type.endsWith('WorkspaceThumbnail');
+const isStripStep = h => h.name === 'expand-fraction' && h.type.endsWith('ThumbnailsBox');
 
 // Fills `result` as it goes, so a failure leaves what was measured.
-async function sample({name, trigger}, result) {
+async function sample({name, trigger, step = isThumbnailStep, what = 'a thumbnail transition', state = record,
+    layout = false}, result) {
     Object.assign(result, {name, transitions: [], samples: [], settled: null});
-    armed = {held: [], ms: 0};
+    armed = {held: [], ms: 0, layout};
     trigger();
-    await waitFor(`${name}: a thumbnail transition`, () => armed.held.some(isThumbnailStep));
+    await waitFor(`${name}: ${what}`, () => armed.held.some(step));
     await Scripting.sleep(150); // companions GNOME issues a moment later
     const {held} = armed;
     try {
         for (const ms of TIMES) {
             await seek(ms);
             const png = await screenshot(`overview-${name}-${String(ms).padStart(4, '0')}`);
-            result.samples.push({t_ms: ms, png, ...record()});
+            result.samples.push({t_ms: ms, png, ...state()});
         }
     } finally {
         // A transition GNOME replaced never ran.
@@ -269,7 +367,7 @@ async function sample({name, trigger}, result) {
         }));
     }
     await release();
-    result.settled = {png: await screenshot(`overview-${name}-settled`), ...record()};
+    result.settled = {png: await screenshot(`overview-${name}-settled`), ...state()};
 }
 
 export async function run() {
@@ -295,18 +393,32 @@ export async function run() {
         const settings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
         settings.set_boolean('dynamic-workspaces', true);
         const opened = await fixture();
-        Main.overview.show();
-        await waitFor('the overview to open', () => Main.overview.visible &&
-            !Main.overview.animationInProgress && controls()._stateAdjustment.value === 1);
-        await Scripting.sleep(1500);
+        await openOverview();
         if (!box().visible || box()._thumbnails.length !== 3)
             throw new Error(`strip wrong (visible ${box().visible}, ${box()._thumbnails.length} thumbnails)`);
         const directions = [
             {name: 'thumbnail-add', trigger: () => opened[0].change_workspace_by_index(2, false)},
             {name: 'thumbnail-collapse', trigger: () => opened[2].change_workspace_by_index(0, false)},
         ];
+        const strip = {step: isStripStep, what: 'the strip\'s expand-fraction transition', state: stripRecord,
+            layout: true};
+        directions.push(
+            {name: 'strip-appear', ...strip, before: {workspaces: 2, visible: false},
+                setup: () => stripFixture(opened),
+                trigger: () => {
+                    opened[0].change_workspace_by_index(1, false);
+                    // GNOME unfreezes the first workspace on the strip's first
+                    // frame. Here that is the first seek that resizes the card,
+                    // so unfreeze at 0 ms instead.
+                    workspaceActors()[0]._container.layout_manager.layout_frozen = false;
+                }},
+            {name: 'strip-disappear', ...strip, before: {workspaces: 3, visible: true},
+                trigger: () => opened[0].change_workspace_by_index(0, false)});
         for (const direction of directions) {
             enter(direction.name);
+            await direction.setup?.();
+            if (direction.before)
+                checkStrip(direction.name, direction.before);
             const result = {};
             reference.directions.push(result);
             await sample(direction, result);

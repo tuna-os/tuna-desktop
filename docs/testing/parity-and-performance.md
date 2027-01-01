@@ -256,6 +256,9 @@ there. `scripts/tuna-overview-thumbnails-reference` distils it, and the
 The sampled values from run 51787792910 are written into
 `thumbnail_add_and_collapse_match_the_gnome_51_capture`
 (`crates/compositor/src/overview.rs`); no reference file is committed.
+The same script also takes the strip appearing (`strip-appear`) and going
+(`strip-disappear`), with the window previews and the active card; these two
+directions have not been run on GNOME yet.
 
 `scripts/tuna-gnome-reference --overview-drag`
 (`tests/gnome-reference/overview-drag.js`) presses a window preview with a

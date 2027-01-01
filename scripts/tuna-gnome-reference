@@ -71,8 +71,8 @@
 # scripts/tuna-overview-transitions-reference turns them into
 # tests/gnome-reference/overview-transitions-reference.json.
 # --overview-thumbnails runs overview-thumbnails.js: a workspace thumbnail added
-# to the overview's strip and one collapsed, sampled at fixed animation times
-# into DIR/overview-thumbnails.json and frames (default DIR
+# to the overview's strip and one collapsed, and the strip appearing and going,
+# sampled at fixed animation times into DIR/overview-thumbnails.json and frames (default DIR
 # target/gnome-reference-overview-thumbnails);
 # scripts/tuna-overview-thumbnails-reference turns them into
 # tests/gnome-reference/overview-thumbnails-reference.json.
