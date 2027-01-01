@@ -341,8 +341,11 @@ requires.
    (`G-ASSIST-APPS-JOINED`). Of internet use, step 2's library is built: the invitation text
    and the relay setting (`G-ASSIST-INTERNET-TICKET`). Step 3a's endpoint and path rule
    (`G-ASSIST-INTERNET-PATH`) are compiled only for tests. Step 3b runs them across two
-   NATs in namespaces, relay-only and direct, with captures (`G-ASSIST-INTERNET-NAT`). The probe
-   count, the delay measurements and the security review are not done. Internet use is not built.
+   NATs in namespaces, relay-only and direct, with captures (`G-ASSIST-INTERNET-NAT`). Step 3c
+   measures there a hostile peer's probes (19 datagrams to each offered address from the host, 22
+   from the helper, off the subnet too) and a 150 ms round trip (the sessions lasted, and 4 Mbit/s
+   of synthetic video arrived at about 3.4 Mbit/s). The security review is not done, and ADR 0037
+   questions 4 to 7 are not decided. Internet use is not built.
 5. **Files and diagnostics, if asked for.** p2panda-blobs is the
    candidate here. This is the only slice that needs it.
 

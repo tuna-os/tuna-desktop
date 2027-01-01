@@ -350,12 +350,13 @@ def bridge():
     return work
 
 
-def captured(name, artifacts, body):
-    """Runs `body` with everything on the bridge captured. Returns what it
+def captured(name, artifacts, body, interface="br0", enter=()):
+    """Runs `body` with everything on the bridge captured, or on another
+    `interface`, of the namespace that `enter` names. Returns what it
     returned and the packets, which are also kept as NAME.pcap."""
     # To a pipe: AppArmor may keep tcpdump from writing the file itself.
     tcpdump = subprocess.Popen(
-        ["tcpdump", "-i", "br0", "-U", "--immediate-mode", "-s", "0", "-Z", "root", "-w", "-"],
+        [*enter, "tcpdump", "-i", interface, "-U", "--immediate-mode", "-s", "0", "-Z", "root", "-w", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     processes.append(tcpdump)
     packets, log = [], []

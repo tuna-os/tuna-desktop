@@ -1,15 +1,17 @@
 //! The relay, the host and the helper of the two-NAT proof (ADR 0037, step
-//! 3b), each run by `scripts/tuna-assist-internet-nat-proof` in a network
+//! 3b), and the hostile peers, their victims and the delayed session of step
+//! 3's measurements, each run by `scripts/tuna-assist-internet-nat-proof` in a network
 //! namespace of its own. Without the script's environment they return at
 //! once: alone they prove nothing.
 //!
 //! What they say to the script are lines with `NAT:` in them.
 
 use std::io::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use iroh::TransportAddr;
+use tokio::time::{interval, sleep, Instant};
 
 use super::*;
 
@@ -23,6 +25,16 @@ const QUIC: u16 = 7842;
 /// and how long a direct path is held so that the capture holds the session.
 const PUNCH: Duration = Duration::from_secs(5);
 const HOLD: Duration = Duration::from_secs(3);
+/// The synthetic video of a delayed session: the encoder's 4 Mbit/s target
+/// (`encoder.rs`) as frames of one size, at 30 a second.
+const FRAME_RATE: u32 = 30;
+const FRAME_LEN: usize = 4_000_000 / 8 / FRAME_RATE as usize;
+const STREAMED: Duration = Duration::from_secs(10);
+/// The least round trip that shows the script's delay of 150 ms was added. A
+/// loaded machine only makes it longer.
+const DELAYED_RTT: Duration = Duration::from_millis(140);
+/// A code of the right form, for a host that never answers.
+const ANY_CODE: &str = "AAAAA-AAAAA";
 
 /// Whether this is a plain `cargo test`: a role has nothing to do there, for
 /// only the script sets its environment. The script waits for what each role
@@ -102,6 +114,188 @@ async fn path_of_the_case(session: &Session) {
     }
 }
 
+/// Whether the script asked for the video of the delay measurement.
+fn streaming() -> bool {
+    std::env::var_os("TUNA_ASSIST_NAT_STREAM").is_some()
+}
+
+/// The round trip of the selected path.
+fn round_trip(session: &Session) -> Duration {
+    let paths = session.connection().paths();
+    let selected = paths.iter().find(|path| path.is_selected());
+    selected.expect("a selected path").rtt()
+}
+
+/// Offers the video for [`STREAMED`], dropping a frame when there is no place
+/// for it, as the service does. Says what was queued, and whether the session
+/// was still there: neither is judged.
+async fn stream_video(session: &mut Session) {
+    let frames = session.frame_sender().unwrap();
+    let mut tick = interval(Duration::from_secs(1) / FRAME_RATE);
+    let offered = STREAMED.as_secs() as u32 * FRAME_RATE;
+    let mut queued = 0;
+    for _ in 0..offered {
+        tick.tick().await;
+        if frames
+            .reserve()
+            .is_some_and(|slot| slot.send(vec![0; FRAME_LEN]))
+        {
+            queued += 1;
+        }
+    }
+    say(&format!("queued {queued} of {offered} frames"));
+}
+
+/// Takes the video until the host says it is over or the session ends.
+async fn watch_video(session: &mut Session) {
+    let mut frames = session.take_frames().unwrap();
+    let (mut first, mut last, mut count, mut bytes) = (None, Instant::now(), 0u32, 0);
+    let end = {
+        let over = session.event();
+        tokio::pin!(over);
+        loop {
+            tokio::select! {
+                event = &mut over => break event,
+                Some(frame) = frames.next() => {
+                    last = Instant::now();
+                    count += 1;
+                    // The first only starts the clock.
+                    match first {
+                        None => first = Some(last),
+                        Some(_) => bytes += frame.len(),
+                    }
+                }
+            }
+        }
+    };
+    let span = first.map_or(0.0, |first| (last - first).as_secs_f64());
+    let rate = if span > 0.0 {
+        bytes as f64 * 8.0 / span / 1e6
+    } else {
+        0.0
+    };
+    assert!(count > 0, "no frame arrived: {end:?}");
+    say(&format!(
+        "video {count} frames, {rate:.2} Mbit/s over {span:.2} s, then {end:?}"
+    ));
+}
+
+/// An endpoint of a hostile peer, trusting the test relay.
+async fn hostile_endpoint(setting: &RelaySetting, alpns: Vec<Vec<u8>>) -> Endpoint {
+    let (_, builder) = trusting(setting, alpns);
+    online(builder).await.unwrap()
+}
+
+/// Gives the endpoint the script's canaries as addresses of its own, and waits
+/// until it holds them all: from then on iroh offers them to its peers.
+async fn offer(endpoint: &Endpoint) {
+    let canaries: Vec<SocketAddr> = var("CANARIES")
+        .split(' ')
+        .map(|canary| canary.parse().unwrap())
+        .collect();
+    for canary in &canaries {
+        endpoint.add_external_addr(*canary).await;
+    }
+    let held = async {
+        while !canaries
+            .iter()
+            .all(|canary| endpoint.addr().ip_addrs().any(|held| held == canary))
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(WAIT, held).await.unwrap();
+}
+
+/// A host that waits for a helper that never proves the code.
+#[tokio::test(flavor = "multi_thread")]
+async fn nat_victim_host() {
+    if outside_the_script() {
+        return;
+    }
+    let setting = setting();
+    let signer = key();
+    let now = std::time::Instant::now();
+    let mut invitation = Invitation::new(signer.identity(), now).unwrap();
+    let code = invitation.code(now).unwrap().reveal().to_string();
+    let id = invitation.id();
+    let (_, builder) = trusting(&setting, vec![PAIRING_ALPN.to_vec()]);
+    let host = host_on(invitation, signer, builder).await.unwrap();
+    let endpoint = iroh::EndpointId::from_bytes(&host.endpoint_key()).unwrap();
+    let text = InternetInvitation::new(endpoint, id, code.parse().unwrap()).encode();
+    say(&format!("invitation {}", text.as_str()));
+    // Until the script closes the pipe.
+    let end = tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new()));
+    tokio::select! {
+        paired = host.run_session(Timing::default(), |_| {}) => {
+            panic!("the host stopped waiting: {:?}", paired.map(|(paired, _)| paired));
+        }
+        line = end => { line.unwrap().unwrap(); }
+    }
+}
+
+/// Connects to the waiting host, offers the canaries and sends not one byte of
+/// the handshake.
+#[tokio::test(flavor = "multi_thread")]
+async fn nat_hostile_helper() {
+    if outside_the_script() {
+        return;
+    }
+    let setting = setting();
+    let invitation: InternetInvitation = var("INVITATION").parse().unwrap();
+    let (host, _, _) = invitation.into_parts();
+    let endpoint = hostile_endpoint(&setting, Vec::new()).await;
+    // Before connecting, so that the first round already has them.
+    offer(&endpoint).await;
+    let address = EndpointAddr::new(host).with_relay_url(setting.relay().unwrap().url().clone());
+    let connection = timeout(WAIT, endpoint.connect(address, SESSION_ALPN))
+        .await
+        .unwrap()
+        .unwrap();
+    say("offered");
+    timeout(WAIT, connection.closed()).await.unwrap();
+    say("closed");
+}
+
+/// Offers the canaries to the helper that connects, and never answers it.
+#[tokio::test(flavor = "multi_thread")]
+async fn nat_hostile_host() {
+    if outside_the_script() {
+        return;
+    }
+    let setting = setting();
+    let endpoint = hostile_endpoint(&setting, vec![SESSION_ALPN.to_vec()]).await;
+    let text = InternetInvitation::new(endpoint.id(), [7; 16], ANY_CODE.parse().unwrap()).encode();
+    say(&format!("invitation {}", text.as_str()));
+    let incoming = timeout(WAIT, endpoint.accept()).await.unwrap().unwrap();
+    let connection = timeout(WAIT, incoming.accept().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    // After the handshake, so that the invitation and the first packets carry
+    // none of them.
+    offer(&endpoint).await;
+    say("offered");
+    timeout(WAIT, connection.closed()).await.unwrap();
+    say("closed");
+}
+
+/// A helper whose host never answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn nat_victim_helper() {
+    if outside_the_script() {
+        return;
+    }
+    let setting = setting();
+    let signer = key();
+    let (relay, builder) = trusting(&setting, Vec::new());
+    let invitation = var("INVITATION").parse().unwrap();
+    let joining = join_on(invitation, &signer, relay, builder, Timing::default());
+    let refused = timeout(WAIT, joining).await.unwrap();
+    assert!(refused.is_err(), "the helper paired with the hostile host");
+    say("closed");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nat_relay() {
     if outside_the_script() {
@@ -139,12 +333,25 @@ async fn nat_host() {
     let (_, mut session) = timeout(WAIT, run).await.unwrap().unwrap();
     say("paired");
     path_of_the_case(&session).await;
-    tokio::time::sleep(HOLD).await;
-    assert!(session.send(Notice::Viewing));
-    assert_eq!(
-        timeout(WAIT, session.event()).await.unwrap(),
-        SessionEvent::Ended(SessionEnd::There(Cause::Stopped))
-    );
+    if streaming() {
+        let rtt = round_trip(&session);
+        assert!(rtt >= DELAYED_RTT, "no delay: a round trip of {rtt:?}");
+        say(&format!("rtt {rtt:?}"));
+        stream_video(&mut session).await;
+        // For the last frames to arrive.
+        sleep(Duration::from_secs(1)).await;
+        // A session that ended under the delay is recorded by both sides.
+        session.send(Notice::Viewing);
+        let end = timeout(WAIT, session.event()).await.unwrap();
+        say(&format!("session {end:?}"));
+    } else {
+        tokio::time::sleep(HOLD).await;
+        assert!(session.send(Notice::Viewing));
+        assert_eq!(
+            timeout(WAIT, session.event()).await.unwrap(),
+            SessionEvent::Ended(SessionEnd::There(Cause::Stopped))
+        );
+    }
     say("ended");
 }
 
@@ -172,10 +379,14 @@ async fn nat_helper() {
     let (_, mut session) = join(var("INVITATION")).await.unwrap().unwrap();
     say("paired");
     path_of_the_case(&session).await;
-    assert_eq!(
-        timeout(WAIT, session.event()).await.unwrap(),
-        SessionEvent::Viewing
-    );
+    if streaming() {
+        timeout(WAIT, watch_video(&mut session)).await.unwrap();
+    } else {
+        assert_eq!(
+            timeout(WAIT, session.event()).await.unwrap(),
+            SessionEvent::Viewing
+        );
+    }
     session.end();
     session.closed().await;
     say("ended");

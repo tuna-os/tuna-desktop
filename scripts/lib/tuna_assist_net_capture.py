@@ -268,6 +268,7 @@ class Reached:
     packets: int = 0
     first: float = None
     last: float = None
+    sizes: set = field(default_factory=set)  # Of the UDP payloads.
 
 
 def analyze_probes(packets, victim, subnet, on, off, control=False):
@@ -305,6 +306,7 @@ def analyze_probes(packets, victim, subnet, on, off, control=False):
                 seen.packets += 1
                 seen.first = time if seen.first is None else seen.first
                 seen.last = time
+                seen.sizes.add(struct.unpack("!H", ip[header + 4:header + 6])[0] - 8)
         if target not in subnet and not control:
             violations.append(f"off-subnet: protocol {protocol} to {target}")
 
