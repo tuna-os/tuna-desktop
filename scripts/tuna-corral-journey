@@ -1513,6 +1513,10 @@ class SessionRestoreJourney(MultiBootJourney):
         'rebooted': 'sr-reboot-power-menu',
         'logged_in_again': 'sr-login-after-reboot',
         'crashed': 'sr-compositor-crash',
+        'logged_in_after_crash': 'sr-login-after-crash',
+        'memory_enabled': 'sr-memory-enable',
+        'memory_arranged': 'sr-memory-arrange',
+        'memory_after_logout': 'sr-memory-logout',
     }
 
     def __init__(self, *args):
@@ -1563,6 +1567,43 @@ class SessionRestoreJourney(MultiBootJourney):
         if ty < 48 or ty + h > HEIGHT - 20:
             ty = y - dy
         return tx - x, ty - y
+
+    def power_menu_log_out(self, check):
+        c = self.console
+        c.key('Meta+s', wait=2000)
+        c.click('qs-power')
+        c.wait(2000)
+        c.click('power-log-out')
+        c.wait(2500)
+        c.click('dialog-log-out')
+        self.wait_logout_complete(check)
+
+    def memory_windows(self):
+        return session_restore.matching_windows(self.read_compositor_state(), session_restore.MEMORY_APP_ID)
+
+    def drag_memory_main(self, offset, occluders):
+        """Move the app's first window by `offset` with real input."""
+        main_w = self.memory_windows()[0]
+        grip = session_restore.grip_point(main_w['rect'], occluders)
+        self.console.click_at(*grip, wait=1000)
+        dx, dy = self.safe_drag_target(main_w['rect'], *offset)
+        self.console.drag(grip, (grip[0] + dx, grip[1] + dy))
+        wait_for(
+            lambda: (lambda ws: len(ws) >= 2 and ws[0]['rect'] != main_w['rect'])(self.memory_windows()),
+            20, 'the app\'s main window moved', interval=1)
+
+    def check_memory_restored(self, check, expected, when):
+        """After a login: the app is back by itself, once, as `expected`."""
+        wait_for(lambda: len(self.memory_windows()) >= 2, 90, f'the app to be reopened {when}', interval=1)
+        # A second copy would be started right after the first.
+        self.console.wait(15000)
+        windows = self.memory_windows()
+        processes = int(self.guest.sh(session_restore.memory_process_count_script(), user=True)[1] or 0)
+        self.sr['window_memory'][when] = {'expected': expected, 'windows': windows, 'processes': processes}
+        check(f'app reopened by itself exactly once {when}', processes == 1 and len(windows) == 2,
+              {'processes': processes, 'windows': windows})
+        problems = session_restore.compare_memory_windows(expected, windows)
+        check(f'app windows at the same rectangles and states {when}', not problems, problems)
 
     def launch_and_wait_client(self, unit_name, report_path, *, session_id=None, no_session=False, exclude_ids=()):
         g = self.guest
@@ -1930,6 +1971,7 @@ class SessionRestoreJourney(MultiBootJourney):
             need('crashed')
             self.login(check)
             c.key('Escape', wait=2500)
+            state['logged_in_after_crash'] = True
             report_path = f'{self.home}/.cache/tuna-session-restore-payload/session-4.json'
             report4, windows4 = self.launch_and_wait_client(
                 'tuna-sr-session-4', report_path, session_id=state['session_id']
@@ -1942,6 +1984,84 @@ class SessionRestoreJourney(MultiBootJourney):
                 check(f'{name} window restored to the last recorded rect', window['rect'] == expected,
                       {'expected': expected, 'actual': window['rect']})
         self.step('sr-login-after-crash', 'Log back in and assert layout restored after the crash', login_after_crash)
+
+        # The steps above need `restore-windows` off; those below prove it on (#4012).
+        desktop = None
+
+        def memory_enable(check):
+            nonlocal desktop
+            need('logged_in_after_crash')
+            payload_dir = f'{self.home}/.cache/tuna-session-restore-payload'
+            entry = session_restore.memory_desktop_entry(self.payload_script, f'{payload_dir}/memory.json')
+            desktop = session_restore.memory_desktop_path(self.home)
+            g.out(session_restore.install_memory_app_script(self.home, entry), user=True)
+            g.out('gsettings set org.tuna.desktop.session restore-windows true', user=True)
+            g.out(session_restore.reset_window_list_script(self.home), user=True)
+            self.sr['window_memory'] = {'desktop_entry': entry}
+            # The compositor reads the switch at login only.
+            self.power_menu_log_out(check)
+            self.login(check)
+            c.key('Escape', wait=2500)
+            state['memory_enabled'] = True
+        self.step('sr-memory-enable', 'Install an app with no session support; log in with restore-windows on',
+                  memory_enable)
+
+        def memory_arrange(check):
+            need('memory_enabled')
+            log = f'{self.home}/.cache/tuna-session-restore-payload/memory.log'
+            g.out(session_restore.memory_launch_command('tuna-sr-memory', desktop, log, self.wayland_display()),
+                  user=True)
+            wait_for(lambda: len(self.memory_windows()) >= 2, 60, 'the app\'s two windows', interval=1)
+            self.drag_memory_main((160, 80), [self.memory_windows()[1]['rect']])
+            main_w, aux_w = self.memory_windows()[:2]
+            c.click_at(*session_restore.grip_point(aux_w['rect'], [main_w['rect']]), wait=1000)
+            c.key('Meta+ArrowUp', wait=2000)
+            wait_for(lambda: self.memory_windows()[1]['rect'] != aux_w['rect'], 20,
+                     'the app\'s aux window maximized', interval=1)
+            state['memory_arranged'] = self.memory_windows()
+            check('app has two windows, one moved and one maximized', len(state['memory_arranged']) == 2,
+                  state['memory_arranged'])
+        self.step('sr-memory-arrange', 'Start the app from its desktop file; move and maximize with real input',
+                  memory_arrange)
+
+        def memory_logout(check):
+            need('memory_arranged')
+            self.power_menu_log_out(check)
+            self.login(check)
+            c.key('Escape', wait=2500)
+            self.check_memory_restored(check, state['memory_arranged'], 'after_logout')
+            state['memory_after_logout'] = True
+        self.step('sr-memory-logout', 'Log out and in: the app comes back by itself, once, as it was', memory_logout)
+
+        def memory_reboot(check):
+            need('memory_after_logout')
+            # The maximized aux covers main: unmaximize it before the drag.
+            aux_w = self.memory_windows()[1]
+            c.click_at(*session_restore.grip_point(aux_w['rect']), wait=1000)
+            c.key('Meta+ArrowDown', wait=2000)
+            wait_for(lambda: self.memory_windows()[1]['rect'] != aux_w['rect'], 20,
+                     'the app\'s aux window unmaximized', interval=1)
+            self.drag_memory_main((-140, -70), [self.memory_windows()[1]['rect']])
+            changed = self.memory_windows()
+            check('layout changed before the reboot',
+                  bool(session_restore.compare_memory_windows(state['memory_arranged'], changed)), changed)
+            # Longer than the compositor's 5 s save interval.
+            c.wait(8000)
+            old_boot_id = g.out('cat /proc/sys/kernel/random/boot_id')
+            c.key('Meta+s', wait=2000)
+            c.click('qs-power')
+            c.wait(2000)
+            c.click('power-restart')
+            c.wait(2500)
+            c.click('dialog-restart')
+            self.wait_reboot_to_gdm(check, 'reboot-window-memory', old_boot_id, self.sr.setdefault('reboots', []))
+            code, _, err = g.sh(session_restore.environment_conf_script(self.uid_val))
+            check('compositor state env re-armed after reboot', code == 0, err or self.state_path())
+            self.login(check)
+            c.key('Escape', wait=2500)
+            self.check_memory_restored(check, changed, 'after_reboot')
+        self.step('sr-memory-reboot', 'Change the layout and reboot: the app comes back by itself, once, as it was',
+                  memory_reboot)
 
 
 def main():
