@@ -3933,8 +3933,12 @@ class Lane:
         return []
 
     def touch_closed_refuses(self, shared, detail):
+        # Input only: the seat rightly loses touch a second after Close.
+        def given():
+            window = self.touch_window(shared)
+            return {name: window[name] for name in ("clicks", "keys", "touches")}
         # From before Close, which would lift a contact still held.
-        before = detail["before"] = self.touch_window(shared)
+        before = detail["before"] = given()
         self.app("app-screencast-close-session", shared["client"])
         answers = detail["attempt"] = self.app("app-screencast-inject", shared["client"])
         problems = []
@@ -3943,7 +3947,7 @@ class Lane:
             problems.append(f"the portal did not refuse {', '.join(live)} after Close: {answers['touch']}")
         start = time.monotonic()
         while True:
-            now = detail["after"] = self.touch_window(shared)
+            now = detail["after"] = given()
             if now != before:
                 return problems + [f"injected input reached the window after Close: {before} became {now}"]
             if time.monotonic() - start >= SILENT_SECONDS:

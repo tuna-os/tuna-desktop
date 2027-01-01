@@ -6102,7 +6102,14 @@ class TouchGuest(RemoteGuest):
     has the monitor button, and the window records each touch event."""
     def __init__(self, clock, fault=None):
         super().__init__(clock, fault)
-        self.touches, self.closed, self.injections, self.target = [], False, 0, None
+        self.touches, self.closed_at, self.injections, self.target = [], None, 0, None
+        self.clock, self.seat_touch = clock, False
+
+    def touch_seat(self):
+        # The first NotifyTouchDown makes the seat's touchscreen; it goes
+        # TOUCH_RETIRE_GRACE (windows.rs, 1 s) after the last grant ends.
+        retired = self.closed_at is not None and self.clock.monotonic() - self.closed_at >= 1
+        return self.seat_touch and not retired
 
     def nodes(self):
         if not self.asking:
@@ -6118,7 +6125,7 @@ class TouchGuest(RemoteGuest):
         super().keys(*codes)
 
     def click(self, x, y):
-        if self.closed and self.fault == 'window lost':
+        if self.closed_at is not None and self.fault == 'window lost':
             return
         super().click(x, y)
 
@@ -6153,7 +6160,7 @@ class TouchGuest(RemoteGuest):
         if action == 'app-screencast-inject':
             value = self.clients[args[0]]
             refused = dict.fromkeys(app.TOUCH_CALLS)
-            if self.closed:
+            if self.closed_at is not None:
                 if self.fault != 'accepted after close':
                     refused = dict.fromkeys(app.TOUCH_CALLS, app.DBUS_ERROR + 'AccessDenied')
                 if self.fault == 'delivered after close':
@@ -6163,19 +6170,20 @@ class TouchGuest(RemoteGuest):
                 if self.fault == 'call refused':
                     refused = dict.fromkeys(app.TOUCH_CALLS, app.DBUS_ERROR + 'AccessDenied')
                 else:
+                    self.seat_touch = self.fault != 'no touchscreen'
                     self.touches += self.deliver()
             attempt = {'touch': refused}
             value['attempts'].append(attempt)
             return attempt
         if action == 'app-screencast-close-session':
-            self.closed = True
+            self.closed_at = self.clock.monotonic()
             if self.fault == 'lifted by close':
                 self.touches.append(['cancel', None, None])
             return {}
         if action == 'app-scale-state':
             return {'client': {'clicks': self.clicks, 'keys': list(self.typed),
                                'touches': copy.deepcopy(self.touches),
-                               'touch_seat': self.fault != 'no touchscreen'}}
+                               'touch_seat': self.touch_seat()}}
         return super().run(action, *args, timeout=timeout)
 
 
@@ -6202,6 +6210,7 @@ class RemoteTouch(unittest.TestCase):
                                  [(case, 'passed') for case in app.TOUCH_CASES])
                 self.assertEqual(evidence['touches']['received'],
                                  [['begin', 90, 60], ['update', 130, 100], ['end', 130, 100]])
+                self.assertFalse(guest.touch_seat())  # retired during the watch
                 self.assertEqual((guest.clients, guest.asking), ({}, None))
 
     def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
