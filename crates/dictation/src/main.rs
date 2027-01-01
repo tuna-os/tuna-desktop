@@ -309,7 +309,7 @@ fn start(engine: &Shared, session: u64) {
         this.aux("", false);
     }
     let weak = Rc::downgrade(engine);
-    when_answered(hex::queue(hex::start), move |answer| {
+    when_answered(hex::queue(hex::starter()), move |answer| {
         let Some(engine) = weak.upgrade() else {
             return;
         };

@@ -361,7 +361,7 @@ is none (`Engine::pick` in `runa/src/ibus_properties.rs`). In the GTK shell the 
 the recording. In both shells, opening the menu while it listens cancels, so only F9 ends a recording
 that is to be written down.
 
-`runa/dictation` types into an app with it, with stand-ins for the recorder and the speech server.
+`runa/dictation` types into an app with it, with a stand-in for Hex.
 
 ## Quick settings
 

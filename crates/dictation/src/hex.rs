@@ -4,7 +4,8 @@
 //! text and never pastes it. So Hex needs no portal or virtual keyboard.
 //!
 //! Commands run on one thread in the order they were asked for, so a cancel
-//! asked while a recording is still starting lands after it started.
+//! asked while a recording is still starting lands after it started. A cancel
+//! also [`abandon`]s the start or stop still waiting, so it is not held up.
 
 use std::io::Read;
 use std::path::Path;
@@ -19,7 +20,7 @@ pub const APP_ID: &str = "io.github.anomalyco.Hex";
 const NO_SPEECH: i32 = 4;
 /// How long a freshly launched Hex gets to start listening.
 const LAUNCH_WAIT: Duration = Duration::from_secs(30);
-/// How long Hex gets to load a model it has before it listens.
+/// How long Hex gets while it says it is enabling or preparing a model.
 const LOAD_WAIT: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_millis(250);
 const DOWNLOAD_POLL: Duration = Duration::from_secs(2);
@@ -27,7 +28,7 @@ const DOWNLOAD_POLL: Duration = Duration::from_secs(2);
 const COMMAND_WAIT: Duration = Duration::from_secs(30);
 /// `stop --print` answers only once the speech is transcribed.
 const TRANSCRIBE_WAIT: Duration = Duration::from_secs(120);
-/// Counts the transcriptions given up on.
+/// Counts the times [`abandon`] was asked.
 static ABANDONED: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,8 +57,10 @@ impl std::fmt::Display for Error {
 /// What `status --json` says about a running Hex.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
-    pub listening: bool,
-    /// The listener's state in Hex's words, such as "Stopped".
+    /// Hex has a listener, which may still be starting or stopping.
+    pub running: bool,
+    /// The listener's state in Hex's words, such as "Disabled", possibly
+    /// followed by a warning in parentheses.
     pub listener: String,
     pub model_installed: bool,
     /// Hex is downloading or loading a model.
@@ -70,7 +73,7 @@ pub fn parse_status(json: &str) -> Option<Status> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let text = |pointer| value.pointer(pointer).and_then(|v| v.as_str());
     Some(Status {
-        listening: value.pointer("/listener/running")?.as_bool()?,
+        running: value.pointer("/listener/running")?.as_bool()?,
         listener: text("/listener/status").unwrap_or_default().to_owned(),
         model_installed: value.pointer("/model/installed")?.as_bool()?,
         preparing: text("/model/preparing").is_some(),
@@ -78,13 +81,44 @@ pub fn parse_status(json: &str) -> Option<Status> {
     })
 }
 
-/// Why a Hex that has its model still does not listen.
+impl Status {
+    fn says(&self, states: &[&str]) -> bool {
+        states.iter().any(|state| self.listener.starts_with(state))
+    }
+
+    /// Hex accepts `dictation start` and has a microphone to record from.
+    /// `running` alone does not say so: it is set while Hex is enabling.
+    fn ready(&self) -> bool {
+        self.running && !self.says(&["Enabling", "Disabling", "No microphone"])
+    }
+
+    /// Hex will not get ready without the person.
+    fn stuck(&self) -> bool {
+        !self.running && self.says(&["Disabled", "Couldn't enable"])
+    }
+}
+
+/// Why a Hex that has its model is not ready.
 fn not_listening(listener: &str) -> Error {
-    Error::Failed(match listener {
-        "Stopped" => "listening is off in Hex. Open Hex and turn it on".into(),
-        "No microphone" => "Hex found no microphone".into(),
-        _ => "Hex did not start listening".into(),
-    })
+    let reasons = [
+        (
+            "Disabled",
+            "listening is off in Hex. Open Hex and turn it on",
+        ),
+        (
+            "Couldn't enable",
+            "Hex could not start listening. Open Hex to see why",
+        ),
+        ("No microphone", "Hex found no microphone"),
+    ];
+    let reason = reasons
+        .iter()
+        .find(|(state, _)| listener.starts_with(state));
+    Error::Failed(
+        reason
+            .map_or("Hex did not start listening", |&(_, reason)| reason)
+            .into(),
+    )
 }
 
 fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
@@ -118,10 +152,15 @@ fn output_within(
         if let Some(status) = child.try_wait().map_err(failed)? {
             break status;
         }
-        if Instant::now() >= deadline || abandoned() {
+        let given_up = abandoned();
+        if given_up || Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Error::Failed("Hex did not answer".into()));
+            return Err(if given_up {
+                cancelled()
+            } else {
+                Error::Failed("Hex did not answer".into())
+            });
         }
         std::thread::sleep(Duration::from_millis(10));
     };
@@ -188,7 +227,11 @@ impl Hex {
     }
 
     fn output(&self, args: &[&str]) -> Result<Output, Error> {
-        output_within(self.command(args), self.command_wait, || false)
+        self.output_unless(args, || false)
+    }
+
+    fn output_unless(&self, args: &[&str], abandoned: impl Fn() -> bool) -> Result<Output, Error> {
+        output_within(self.command(args), self.command_wait, abandoned)
     }
 
     fn run(&self, args: &[&str]) -> Result<(), Error> {
@@ -201,20 +244,20 @@ impl Hex {
     }
 
     /// `None` while Hex is not running.
-    fn status(&self) -> Result<Option<Status>, Error> {
-        let output = self.output(&["status", "--json"])?;
+    fn status(&self, abandoned: &dyn Fn() -> bool) -> Result<Option<Status>, Error> {
+        let output = self.output_unless(&["status", "--json"], abandoned)?;
         Ok(parse_status(&String::from_utf8_lossy(&output.stdout)))
     }
 
-    fn running_status(&self) -> Result<Status, Error> {
-        self.status()?
+    fn running_status(&self, abandoned: &dyn Fn() -> bool) -> Result<Status, Error> {
+        self.status(abandoned)?
             .ok_or_else(|| Error::Failed("Hex quit".into()))
     }
 
     /// Start Hex without its window if it isn't running, and wait until it
     /// answers. It does not listen before it has a speech model.
-    fn launch(&self) -> Result<Status, Error> {
-        if let Some(status) = self.status()? {
+    fn launch(&self, abandoned: &dyn Fn() -> bool) -> Result<Status, Error> {
+        if let Some(status) = self.status(abandoned)? {
             return Ok(status);
         }
         // Its own process group, so it outlives the input method.
@@ -227,8 +270,11 @@ impl Hex {
         std::thread::spawn(move || child.wait());
         let started = Instant::now();
         loop {
-            if let Some(status) = self.status()? {
+            if let Some(status) = self.status(abandoned)? {
                 return Ok(status);
+            }
+            if abandoned() {
+                return Err(cancelled());
             }
             if started.elapsed() >= self.launch_wait {
                 return Err(Error::Failed("Hex did not start".into()));
@@ -237,32 +283,37 @@ impl Hex {
         }
     }
 
-    /// Wait for a Hex that has its model to listen, longer while it loads it.
-    fn listen(&self, mut status: Status) -> Result<(), Error> {
+    /// Wait for a Hex that has its model to be ready to record, longer while
+    /// it is enabling or loading the model.
+    fn listen(&self, mut status: Status, abandoned: &dyn Fn() -> bool) -> Result<(), Error> {
         let started = Instant::now();
         loop {
-            if status.listening {
+            if abandoned() {
+                return Err(cancelled());
+            }
+            if status.ready() {
                 return Ok(());
             }
-            let wait = if status.preparing {
+            let wait = if status.preparing || status.says(&["Enabling"]) {
                 self.load_wait
             } else {
                 self.launch_wait
             };
-            if started.elapsed() >= wait {
+            if status.stuck() || started.elapsed() >= wait {
                 return Err(not_listening(&status.listener));
             }
             std::thread::sleep(POLL);
-            status = self.running_status()?;
+            status = self.running_status(abandoned)?;
         }
     }
 
-    fn start(&self) -> Result<(), Error> {
-        let status = self.launch()?;
+    /// Record, unless `abandoned` before Hex is ready for it.
+    fn start(&self, abandoned: &dyn Fn() -> bool) -> Result<(), Error> {
+        let status = self.launch(abandoned)?;
         if !status.model_installed {
             return Err(Error::NoModel);
         }
-        self.listen(status)?;
+        self.listen(status, abandoned)?;
         self.run(&["dictation", "start"]).inspect_err(|_| {
             // A start that timed out may still begin to record.
             let _ = self.run(&["dictation", "cancel"]);
@@ -274,7 +325,7 @@ impl Hex {
         let mut asked = false;
         let mut idle = 0;
         loop {
-            let status = self.running_status()?;
+            let status = self.running_status(&|| false)?;
             if status.model_installed {
                 return Ok(());
             }
@@ -299,11 +350,12 @@ impl Hex {
     }
 
     fn prepare(&self) -> Result<bool, Error> {
-        let downloaded = !self.launch()?.model_installed;
+        let never = || false;
+        let downloaded = !self.launch(&never)?.model_installed;
         if downloaded {
             self.download()?;
         }
-        self.listen(self.running_status()?)?;
+        self.listen(self.running_status(&never)?, &never)?;
         Ok(downloaded)
     }
 
@@ -329,19 +381,31 @@ fn failure(output: &Output) -> Error {
     })
 }
 
-/// Start recording.
-pub fn start() -> Result<(), Error> {
-    Hex::find()?.start()
+fn cancelled() -> Error {
+    Error::Failed("cancelled".into())
+}
+
+/// Whether [`abandon`] has been asked since this was called.
+fn abandoned_from_now() -> impl Fn() -> bool {
+    let before = ABANDONED.load(Ordering::Acquire);
+    move || ABANDONED.load(Ordering::Acquire) != before
+}
+
+/// The job that starts recording. [`abandon`] makes it give up.
+pub fn starter() -> impl FnOnce() -> Result<(), Error> {
+    let abandoned = abandoned_from_now();
+    move || Hex::find()?.start(&abandoned)
 }
 
 /// The job that stops the recording and returns what was said, empty for
 /// silence. [`abandon`] makes it give up.
 pub fn stopper() -> impl FnOnce() -> Result<String, Error> {
-    let before = ABANDONED.load(Ordering::Acquire);
-    move || Hex::find()?.stop(|| ABANDONED.load(Ordering::Acquire) != before)
+    let abandoned = abandoned_from_now();
+    move || Hex::find()?.stop(abandoned)
 }
 
-/// Nobody wants the transcript any more: don't keep later commands waiting.
+/// Nobody wants the recording or transcript any more: don't keep later
+/// commands waiting.
 pub fn abandon() {
     ABANDONED.fetch_add(1, Ordering::AcqRel);
 }
@@ -435,7 +499,7 @@ mod tests {
     #[test]
     fn a_key_press_without_a_model_says_so_and_records_nothing() {
         let fresh = StandIn::new("press", &["no-model"]);
-        assert_eq!(fresh.hex().start(), Err(Error::NoModel));
+        assert_eq!(fresh.hex().start(&|| false), Err(Error::NoModel));
         assert!(fresh.calls().is_empty(), "{:?}", fresh.calls());
     }
 
@@ -449,15 +513,57 @@ mod tests {
     }
 
     #[test]
-    fn a_hex_with_listening_off_is_named_as_such() {
+    fn a_hex_still_enabling_is_waited_for() {
+        let enabling = StandIn::new("enabling", &["enabling"]);
+        assert_eq!(enabling.hex().start(&|| false), Ok(()));
+        assert_eq!(enabling.calls(), ["dictation start"]);
+        let fresh = StandIn::new("ready", &["not-running", "no-model"]);
+        assert_eq!(fresh.hex().prepare(), Ok(true));
+        assert_eq!(fresh.hex().start(&|| false), Ok(()));
+    }
+
+    /// Both a key press and `--prepare` fail with `reason`.
+    fn both_fail(hex: Hex, reason: &str) {
+        for result in [hex.start(&|| false), hex.prepare().map(drop)] {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_hex_with_listening_off_is_named_without_waiting() {
         let off = StandIn::new("off", &["not-listening"]);
+        let started = Instant::now();
+        both_fail(off.hex(), "listening is off in Hex");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(off.calls().is_empty(), "{:?}", off.calls());
+    }
+
+    #[test]
+    fn a_hex_without_a_microphone_says_so() {
+        let mute = StandIn::new("mute", &["no-microphone"]);
         let hex = Hex {
             launch_wait: Duration::from_secs(1),
-            ..off.hex()
+            ..mute.hex()
         };
-        let error = Err(not_listening("Stopped"));
-        assert_eq!(hex.start(), error);
-        assert_eq!(hex.prepare().map(drop), error);
+        both_fail(hex, "Hex found no microphone");
+        assert!(mute.calls().is_empty(), "{:?}", mute.calls());
+    }
+
+    #[test]
+    fn an_abandoned_start_records_nothing() {
+        let slow = StandIn::new("slow-start", &["slow-enable"]);
+        let job = abandoned_from_now();
+        let started = Instant::now();
+        let given_up = || {
+            if started.elapsed() > Duration::from_millis(300) {
+                abandon();
+            }
+            job()
+        };
+        assert_eq!(slow.hex().start(&given_up), Err(cancelled()));
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert!(slow.calls().is_empty(), "{:?}", slow.calls());
     }
 
     #[test]
@@ -468,7 +574,7 @@ mod tests {
             ..stuck.hex()
         };
         let error = Err(Error::Failed("Hex did not answer".into()));
-        assert_eq!(hex.start(), error);
+        assert_eq!(hex.start(&|| false), error);
         assert_eq!(hex.run(&["dictation", "cancel"]), error);
     }
 
@@ -487,7 +593,7 @@ mod tests {
         assert_eq!(
             parse_status(json),
             Some(Status {
-                listening: true,
+                running: true,
                 listener: String::new(),
                 model_installed: false,
                 preparing: false,

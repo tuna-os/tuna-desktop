@@ -4,12 +4,15 @@
 Copy or link it as `hex` into a directory on PATH. Beside itself it logs each
 command but `status` to `calls`; `stop --print` answers once `hold` is gone.
 
-Like Hex, it does not listen while the speech model is missing (`no-model`),
-and `model install` only starts the download, which `status` then reports: it
-ends a second later, in `model.error` if `fail-download` is there. While
-`not-running` is there only `app` helps, and while `not-listening` is there
-the person has turned listening off. `hang` makes every command but `app`
-hang.
+Like Linux Hex, it does not listen while the speech model is missing
+(`no-model`), and `model install` only starts the download, which `status` then
+reports: it ends a second later, in `model.error` if `fail-download` is there.
+Once started, or given its model, it is `Enabling…` for a second (for as long
+as `slow-enable` is there): already `running`, but refusing `dictation start`.
+While `not-running` is there only `app` helps, while `not-listening` is there
+the person has turned listening off (`Disabled`), and while `no-microphone` is
+there it listens and says `No microphone`. `hang` makes every command but
+`app` hang.
 """
 
 import json
@@ -34,37 +37,64 @@ def touch(name):
 
 
 def remove(name):
-    if there(name):
+    # Two commands may run at once.
+    try:
         os.remove(path(name))
+    except FileNotFoundError:
+        pass
 
 
 if args != ["status", "--json"]:
     with open(path("calls"), "a") as log:
         print(*args, file=log)
 if args[:1] == ["app"]:
+    if there("not-running") and not there("no-model"):
+        touch("enabling")
     remove("not-running")
     sys.exit(0)
 while there("hang"):
     time.sleep(0.05)
 if there("not-running"):
     sys.exit(3)
-if there("downloading") and time.time() - os.path.getmtime(path("downloading")) >= 1:
+
+
+def second_old(name):
+    try:
+        return time.time() - os.path.getmtime(path(name)) >= 1
+    except FileNotFoundError:
+        return False
+
+
+if second_old("downloading"):
     remove("downloading")
     if there("fail-download"):
         touch("download-error")
     else:
         remove("no-model")
+        touch("enabling")
+if second_old("enabling"):
+    remove("enabling")
+
+if there("no-model"):
+    running, listener = False, "Model required"
+elif there("not-listening"):
+    running, listener = False, "Disabled"
+elif there("enabling") or there("slow-enable"):
+    running, listener = True, "Enabling\u2026"
+else:
+    running, listener = True, "Enabled"
+    if there("no-microphone"):
+        listener = "No microphone"
+
 if args[:1] == ["status"]:
-    if there("no-model"):
-        listener = "Waiting for setup"
-    else:
-        listener = "Stopped" if there("not-listening") else "Enabled"
     print(json.dumps({
-        "listener": {"running": listener == "Enabled", "status": listener},
+        "listener": {"running": running, "status": listener},
         "model": {"installed": not there("no-model"),
                   "preparing": "parakeet_v3" if there("downloading") else None,
                   "error": "network is unreachable" if there("download-error") else None},
     }))
+elif args == ["dictation", "start"] and listener not in ("Enabled", "No microphone"):
+    sys.exit("hex: Hex is not listening; enable it in Settings or run `hex start`")
 elif args == ["model", "install"]:
     remove("download-error")
     touch("downloading")

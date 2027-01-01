@@ -21,6 +21,10 @@
 - cargo:a_fresh_hex_is_launched_and_gets_its_model
 - cargo:a_failed_download_is_an_error_and_can_be_tried_again
 - cargo:a_command_that_hangs_is_killed
+- cargo:a_hex_still_enabling_is_waited_for
+- cargo:an_abandoned_start_records_nothing
+- cargo:a_hex_with_listening_off_is_named_without_waiting
+- cargo:a_hex_without_a_microphone_says_so
 - proof:G-DICTATION-GLOBAL
 - cargo:another_source_is_remembered_for_the_way_back
 - cargo:no_focused_field_changes_nothing

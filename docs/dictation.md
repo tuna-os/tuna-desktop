@@ -25,8 +25,10 @@ Nothing else needs setting up. When dictation is on, Runa runs
 setting is turned on: it starts Hex without a window and downloads Hex's
 speech model (several hundred MB, once), trying again while the Flatpak is
 still being installed or the network is down. A key press before that is done
-says what is missing and records nothing. If listening is turned off in Hex,
-dictation says so: turn it on there.
+says what is missing and records nothing. While Hex is still enabling,
+dictation waits for it, and Esc ends that wait without recording. If listening
+is turned off in Hex, or it could not start listening or finds no microphone,
+dictation says so.
 
 No Hex command is waited on for ever: one that does not answer is killed after
 30 seconds, or 120 for the transcript, and dictation reports it.
@@ -75,10 +77,10 @@ time:
 
 | Step | Command |
 |---|---|
-| F9 | `hex status --json`, then `hex dictation start` |
+| F9 | `hex status --json` until Hex is ready to record, then `hex dictation start` |
 | F9 again | `hex dictation stop --print`: answers with the text, pastes nothing |
 | Cancel | `hex dictation cancel` |
-| Prepare | `hex app --hidden`, `hex model install`, then `hex status --json` until it listens |
+| Prepare | `hex app --hidden`, `hex model install`, then `hex status --json` until it is ready |
 
 With the Flatpak, `hex` is `flatpak run io.github.anomalyco.Hex`.
 
@@ -86,7 +88,8 @@ With the Flatpak, `hex` is `flatpak run io.github.anomalyco.Hex`.
 
 - `cargo test -p tuna-dictation`: the state machine, the key mapping, the
   properties' wire round trip, and the Hex commands against the stand-in `hex`:
-  a first run, a failed download, listening turned off and a hung command.
+  a first run, a failed download, a Hex still enabling, a cancelled start,
+  listening turned off, no microphone and a hung command.
 - [`scripts/tuna-dictation-proof`](../scripts/tuna-dictation-proof): a private
   ibus-daemon with the built engine and a stand-in `hex`
   ([`scripts/lib/tuna-dictation-hex`](../scripts/lib/tuna-dictation-hex)).
