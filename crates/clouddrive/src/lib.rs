@@ -5,6 +5,9 @@
 //! - [`webdav::WebDav`] is the engine for Nextcloud, over WebDAV. Against a
 //!   real Nextcloud only its share changes have been run; the rest has been
 //!   tested only against the server in `tests/support`.
+//! - [`onedrive::OneDrive`] is a read-only engine for OneDrive, over Microsoft
+//!   Graph. No account uses it yet, and it has been run only against the mock
+//!   in `tests/support`, not a real Microsoft account.
 //! - [`drive::Drive`] keeps a local folder in step with an engine, uploads
 //!   the new files it finds there, and keeps its pins and synced versions
 //!   across a restart.
@@ -42,6 +45,7 @@ pub mod drive;
 pub mod engine;
 pub mod guard;
 pub mod mount;
+pub mod onedrive;
 pub mod open;
 mod pause;
 pub mod process;

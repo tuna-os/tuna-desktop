@@ -1707,7 +1707,9 @@ open call, not a file on disk.
    where every one is a pinned file.
 5. OneDrive and Google Drive. Decided: a native engine for each, read-only
    first, and no rclone ([OneDrive and Google Drive](#onedrive-and-google-drive)).
-   Nothing is implemented.
+   The read-only OneDrive engine (`onedrive.rs`) exists against a mock Graph
+   server only: no account uses it, and it has not been tried against a real
+   Microsoft account. Nothing else of the slice is implemented.
 
 ## Placeholders on disk
 
@@ -2421,8 +2423,9 @@ needed 3g-2b first.
 
 ## OneDrive and Google Drive
 
-**Decided for slice 5; nothing of it is implemented.** Neither service has an
-engine, and neither has been tried. The sources were read for GNOME Online
+**Decided for slice 5; only the read-only OneDrive engine is implemented, and
+only against a mock.** Google Drive has no engine, and neither service has been
+tried against a real account. The sources were read for GNOME Online
 Accounts (GOA) 3.58.1, rclone 1.76.1, Microsoft Graph's documentation at
 `79d86eb` and Drive v3's discovery document, revision `20261215`. *Unverified*
 marks what they do not answer.
@@ -2555,7 +2558,12 @@ gate cited by [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
    paging and limits, `cTag` as the revision, download without sending the
    token to the download address, hostile names, `429`, an expired token. A
    changed local file is kept in both cases of read-only above, and nothing is
-   written to the server. No account uses it yet.
+   written to the server. No account uses it yet. **Done, against a mock only**
+   (`crates/clouddrive/src/onedrive.rs`, `tests/onedrive.rs`,
+   `tests/support/graph.rs`): it has not been tried against a real Microsoft
+   account, and OneDrive does not work for users. A `429` or `503` is
+   `EngineError::Offline` and a `401` is an `Other` that says to sign in
+   again, as the trait has no separate error for either.
 2. **OneDrive accounts** (`onedrive_account_follows_files_switch`,
    `onedrive_token_is_not_stored`, with the GOA stand-in;
    `G-CLOUDDRIVE-ONEDRIVE-ACCOUNT`): Microsoft 365 accounts with Files on, a

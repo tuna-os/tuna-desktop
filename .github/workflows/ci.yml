@@ -2238,6 +2238,25 @@ jobs:
             cat "$RUNNER_TEMP/clouddrive/privacy.log" || true
             exit 1
           fi
+      # The read-only OneDrive engine (#1977, ADR 0020 slice 5), against a
+      # Graph mock: no account uses it, and it has not met a real Microsoft
+      # account. Appends to the assertions of the steps above.
+      - name: Verify the read-only OneDrive engine
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test onedrive > "$RUNNER_TEMP/clouddrive/onedrive.log" 2>&1 \
+            && grep -q '^test onedrive_lists_and_fetches ... ok' "$RUNNER_TEMP/clouddrive/onedrive.log" \
+            && grep -q '^test onedrive_keeps_a_local_change ... ok' "$RUNNER_TEMP/clouddrive/onedrive.log" \
+            && grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/clouddrive/onedrive.log"; then
+            cat "$RUNNER_TEMP/clouddrive/onedrive.log"
+            printf '%s\n' 'G-CLOUDDRIVE-ONEDRIVE pass The read-only OneDrive engine lists a Graph mock with paging and limits, takes the cTag as the revision, downloads without sending the token to the download address or after a redirect, refuses hostile names, maps 429 and an expired token, and sends no write; a changed local file stays or becomes a conflicted copy, and both show as an error. Not run against a real Microsoft account, and no account uses it' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/onedrive.log"
+            exit 1
+          fi
       # The server behaviour ADR 0020's share conditions rest on (#3088),
       # against a real Nextcloud of the recorded version. No share code runs
       # here; the step below runs the service's.
