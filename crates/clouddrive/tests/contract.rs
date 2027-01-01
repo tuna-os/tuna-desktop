@@ -771,7 +771,11 @@ fn the_files_menu_opens_and_copies_the_web_address_of_a_gvfs_location_over_the_b
 
 #[test]
 fn the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus() {
-    let session = Session::start(&[("remote.txt", "theirs")]);
+    let session = Session::start(&[
+        ("remote.txt", "theirs"),
+        ("folder/a.txt", "one"),
+        ("folder/b.txt", "two"),
+    ]);
     let path = session.path("new.txt");
     std::fs::write(&path, "mine").unwrap();
     session.pin("remote.txt").unwrap();
@@ -782,7 +786,7 @@ fn the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus() {
         .arg(format!(
             "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
         ))
-        .args([&path, &other])
+        .args([&path, &other, &session.path("folder")])
         .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
@@ -819,12 +823,42 @@ fn the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus() {
     assert_eq!(
         seen["told_several"],
         serde_json::json!([[
-            "Could not free up space for every file",
-            "The space of some of the selected files may not have been freed. \
+            "Could not free up all the space",
+            "The space of some of the selected items may not have been freed. \
              Check them later and try again."
         ]])
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited again");
+    // A folder: one call, which takes the files below it.
+    assert_eq!(
+        seen["folder"],
+        serde_json::json!(["Always Keep on This Device", "Free Up Space"])
+    );
+    assert_eq!(
+        seen["folder_kept"],
+        serde_json::json!([["synced", "synced"], [true, true]])
+    );
+    assert_eq!(
+        seen["folder_freed"],
+        serde_json::json!([["online-only", "online-only"], [false, false]])
+    );
+    // The unsynced file stays, the other one is freed.
+    assert_eq!(
+        seen["folder_partly_freed"],
+        serde_json::json!([true, false])
+    );
+    assert_eq!(
+        seen["told_folder"],
+        serde_json::json!([[
+            "Could not free up all space of the folder",
+            "The space of some files in this folder may not have been freed. \
+             Check it later and try again."
+        ]])
+    );
+    assert_eq!(
+        std::fs::read_to_string(session.path("folder/a.txt")).unwrap(),
+        "unsynced"
+    );
     assert_eq!(errors, "");
 }
 
