@@ -52,7 +52,7 @@ jobs:
           scripts/ci-apt-get install -y --no-install-recommends \
             libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libglib2.0-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev meson ninja-build libwayland-dev wayland-protocols \
             xvfb xdotool scrot xwayland dbus dbus-daemon dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-gtk-4.0 gir1.2-atspi-2.0 python3-pyatspi python3-pil adwaita-icon-theme fonts-adwaita-sans librsvg2-common gsettings-desktop-schemas gnome-shell-common libegl1 libgl1-mesa-dri libgbm1 \
-            blueprint-compiler gettext desktop-file-utils appstream clang libclang-dev libdbus-1-dev libnfc-dev libpcsclite-dev libssl-dev libjson-glib-dev libdex-dev publicsuffix \
+            blueprint-compiler gettext desktop-file-utils appstream clang libclang-dev libdbus-1-dev libnfc-dev libpcsclite-dev libssl-dev libjson-glib-dev libdex-dev libsystemd-dev systemd-dev publicsuffix \
             python3-cryptography python3-venv openssh-client openssh-server flatpak epiphany-browser gnome-control-center gnome-online-accounts gnome-keyring libdbus-glib-1-2 libasound2t64
       - uses: $/.github/actions/ci-tool
         with:
