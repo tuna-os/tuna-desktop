@@ -64,6 +64,9 @@ const OUT = GLib.getenv('GREF_OUT') ?? '/out';
 // Each direction chains two 200 ms eases (workspaceThumbnail.js:
 // SLIDE_ANIMATION_TIME, RESCALE_ANIMATION_TIME), so the times run past 400 ms.
 const TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450];
+// The strip directions hold every transition, so they also run past the 500 ms
+// of the panel's workspace dot (panel.js:WorkspaceDot), which starts with them.
+const STRIP_TIMES = [...TIMES, 500, 550, 600];
 // What GNOME eases on a thumbnail as it is added or removed.
 const THUMBNAIL_PROPERTIES = ['slide-position', 'collapse-fraction'];
 const EASE_PARAMS = new Set(['duration', 'mode', 'delay', 'repeatCount',
@@ -344,7 +347,7 @@ const isStripStep = h => h.name === 'expand-fraction' && h.type.endsWith('Thumbn
 
 // Fills `result` as it goes, so a failure leaves what was measured.
 async function sample({name, trigger, step = isThumbnailStep, what = 'a thumbnail transition', state = record,
-    layout = false}, result) {
+    layout = false, times = TIMES}, result) {
     Object.assign(result, {name, transitions: [], samples: [], settled: null});
     armed = {held: [], ms: 0, layout};
     trigger();
@@ -352,7 +355,7 @@ async function sample({name, trigger, step = isThumbnailStep, what = 'a thumbnai
     await Scripting.sleep(150); // companions GNOME issues a moment later
     const {held} = armed;
     try {
-        for (const ms of TIMES) {
+        for (const ms of times) {
             await seek(ms);
             const png = await screenshot(`overview-${name}-${String(ms).padStart(4, '0')}`);
             result.samples.push({t_ms: ms, png, ...state()});
@@ -401,7 +404,7 @@ export async function run() {
             {name: 'thumbnail-collapse', trigger: () => opened[2].change_workspace_by_index(0, false)},
         ];
         const strip = {step: isStripStep, what: 'the strip\'s expand-fraction transition', state: stripRecord,
-            layout: true};
+            layout: true, times: STRIP_TIMES};
         directions.push(
             {name: 'strip-appear', ...strip, before: {workspaces: 2, visible: false},
                 setup: () => stripFixture(opened),
