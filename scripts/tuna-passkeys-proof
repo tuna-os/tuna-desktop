@@ -458,7 +458,7 @@ class Proof:
             self.desktop.settle()
             known = {w["id"] for w in self.desktop.windows()}
             self.desktop.screenshot(self.artifacts / f"{place}-settings.png")
-            self.desktop.expect("button:Sign In", state="enabled", timeout=15)
+            self.desktop.expect("button:Sign In", state="sensitive", timeout=15)
             self.desktop.click("button:Sign In")
 
             def opened():
