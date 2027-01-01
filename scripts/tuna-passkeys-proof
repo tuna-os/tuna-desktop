@@ -331,7 +331,7 @@ class Proof:
                 "--disable-background-networking", f"--user-data-dir={self.work / place}"], {}
 
     def epiphany(self, place):
-        return ["epiphany", "--private-instance", f"--profile={self.work / place}"], {
+        return ["epiphany", "--private-instance"], {
             "WEBKIT_DISABLE_COMPOSITING_MODE": "1"}
 
     # -- what the person does -------------------------------------------------
@@ -343,8 +343,14 @@ class Proof:
     def key_requests(self):
         return [json.loads(line) for line in self.key_log.read_text().splitlines()]
 
+    def record_screen(self, place):
+        (self.artifacts / f"{place}-screen.txt").write_text(self.desktop.snapshot())
+
     def request(self, place, step, desktop_prompt, pin=None):
         """One click in the page, and what came of it."""
+        # The last prompt says "Done!" for a moment, above the page's button.
+        require(wait_for(lambda: not self.prompt(), 15, 0.1),
+                f"{step} in {place}: the last prompt never closed")
         before = len(self.key_requests())
         window = next(w for w in self.desktop.windows() if w["id"] == self.browser_window)
         x, y, width, height = window["rect"]
@@ -357,13 +363,15 @@ class Proof:
                 self.desktop.screenshot(self.artifacts / f"{place}-{step}.png")
             if pin and seen and not typed:
                 # The prompt puts the focus in its PIN field.
-                if any("password" in n.role for n in self.desktop.find(app=PROMPT)):
+                if self.desktop.find("text box", app=PROMPT):
                     self.desktop.type(pin)
                     self.desktop.key("Return")
                     typed = True
             time.sleep(0.1)
         self.desktop.screenshot(self.artifacts / f"{place}-{step}-after.png")
         result = self.site.results.get((place, step), "the page never answered")
+        if result != "ok":
+            self.record_screen(place)
         used = [e for e in self.key_requests()[before:] if e.get("rp") == "localhost"]
         self.places[place][step] = {"result": result, "prompt": seen, "key": used}
         require(result == "ok", f"{step} in {place}: {result}")
@@ -466,7 +474,7 @@ class Proof:
             require(added, "no account was added")
         except Exception:
             self.desktop.screenshot(self.artifacts / f"{place}-stuck.png")
-            (self.artifacts / f"{place}-screen.txt").write_text(self.desktop.snapshot())
+            self.record_screen(place)
             raise
         finally:
             self.close(settings)

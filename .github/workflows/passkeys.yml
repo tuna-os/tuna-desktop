@@ -99,7 +99,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cat "$RUNNER_TEMP/passkeys/places.json" || true
-          tail -n 40 "$RUNNER_TEMP"/passkeys/*.log || true
+          tail -n 40 "$RUNNER_TEMP"/passkeys/*.log "$RUNNER_TEMP"/passkeys/*-screen.txt || true
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() }}
         with:

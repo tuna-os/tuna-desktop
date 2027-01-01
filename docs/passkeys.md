@@ -15,6 +15,9 @@ person has added the add-on.
 2. Choose **Continue to Installation**, then **Add**.
 3. Reload the page you want to sign in to.
 
+Nothing here needs a terminal, in a Flatpak browser too: Ohio's image sets the
+permission and the preference those need (see [Packaging](#packaging)).
+
 To turn it off, remove "credentialsd-helper" from the browser's add-ons.
 Mozilla signed the add-on. The browser then uses its own support again, which
 in Firefox is a security key over USB.
@@ -96,7 +99,9 @@ The patch is for commit `e6a1c980ac84880be46de3b3f6600a868c34fe11`.
 
 A Flatpak browser also needs the preference
 `widget.use-xdg-desktop-portal.native-messaging-proxy` set to `2` and
-permission to talk to `org.freedesktop.NativeMessagingProxy`.
+permission to talk to `org.freedesktop.NativeMessagingProxy`. Set both in the
+image or package, never with steps for the person: nobody should need a
+terminal to turn this on.
 
 ## Tests
 
