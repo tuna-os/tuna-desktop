@@ -83,8 +83,9 @@ struct Shared<S> {
     local: Option<Vec<Subnet>>,
     /// Limits the connections that end without message 1, if it is set.
     unstarted_limit: Option<usize>,
-    /// How many connections have ended without message 1.
-    unstarted_ended: AtomicUsize,
+    /// How many connections were accepted and have not sent message 1, whether
+    /// they are still waiting for it or ended without it.
+    unstarted_total: AtomicUsize,
 }
 
 impl<S> Shared<S> {
@@ -154,7 +155,7 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                 keep: false,
                 local,
                 unstarted_limit: None,
-                unstarted_ended: AtomicUsize::new(0),
+                unstarted_total: AtomicUsize::new(0),
             },
             events,
             announcer: None,
@@ -327,13 +328,17 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                         let error = RunError::Endpoint("it was closed".into());
                         break Err(HostError::Endpoint(error));
                     };
-                    let spent = shared
-                        .unstarted_limit
-                        .is_some_and(|limit| shared.unstarted_ended.load(Ordering::SeqCst) >= limit);
                     match Arc::clone(&unstarted).try_acquire_owned() {
-                        Ok(_) if spent => incoming.refuse(),
+                        // Counted when accepted, so that runs in flight
+                        // cannot take the total past the limit.
                         Ok(place) => {
-                            runs.spawn(serve(Arc::clone(&shared), incoming, place));
+                            let before = shared.unstarted_total.fetch_add(1, Ordering::SeqCst);
+                            if shared.unstarted_limit.is_some_and(|limit| before >= limit) {
+                                shared.unstarted_total.fetch_sub(1, Ordering::SeqCst);
+                                incoming.refuse();
+                            } else {
+                                runs.spawn(serve(Arc::clone(&shared), incoming, place));
+                            }
                         }
                         Err(_) => incoming.refuse(),
                     }
@@ -370,9 +375,9 @@ async fn serve<S: IdentitySigner>(
 ) -> Option<(Paired, Option<Link>)> {
     let mut place = Some(place);
     let result = connection(&shared, incoming, &mut place).await;
-    // The place is still held if message 1 never came.
-    if place.is_some() {
-        shared.unstarted_ended.fetch_add(1, Ordering::SeqCst);
+    // The place is still held if message 1 never came, and it stays counted.
+    if place.is_none() {
+        shared.unstarted_total.fetch_sub(1, Ordering::SeqCst);
     }
     match result {
         Ok(paired) => Some(paired),

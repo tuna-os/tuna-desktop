@@ -228,8 +228,7 @@ async fn connections_that_never_start_are_refused_once_an_invitation_has_served_
     let hostile = bind(builder).await.unwrap();
     let address =
         EndpointAddr::new(iroh::EndpointId::from_bytes(&host_key).unwrap()).with_relay_url(url);
-    // Each one is dropped with no message 1. One that the host has not yet
-    // counted may still get in, so the limit is reached within a few more.
+    // Each one is dropped with no message 1.
     let mut served = 0;
     let refused = timeout(WAIT, async {
         while let Ok(connection) = hostile.connect(address.clone(), SESSION_ALPN).await {
@@ -240,16 +239,22 @@ async fn connections_that_never_start_are_refused_once_an_invitation_has_served_
     })
     .await;
     assert!(refused.is_ok(), "no connection was refused");
-    assert!(
-        (MAX_UNSTARTED_TOTAL..MAX_UNSTARTED_TOTAL + 4).contains(&served),
-        "{served} were served"
-    );
+    assert_eq!(served, MAX_UNSTARTED_TOTAL);
     assert!(!running.is_finished(), "the invitation is still waiting");
 
     // The limit is the invitation's, so the right helper is refused as well.
     let refused = relay.join(host_key, id, &code, &key()).await;
     assert!(refused.is_err());
     hostile.close().await;
+}
+
+#[test]
+fn the_endpoint_accepts_only_the_least_addresses_for_nat_traversal() {
+    let config = format!("{:?}", transport());
+    assert!(
+        config.contains("max_remote_nat_traversal_addresses: Some(8)"),
+        "{config}"
+    );
 }
 
 /// What was logged on this thread.

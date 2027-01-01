@@ -14,7 +14,7 @@
 use std::time::Duration;
 
 use iroh::dns::DnsResolver;
-use iroh::endpoint::Builder;
+use iroh::endpoint::{Builder, QuicTransportConfig};
 use iroh::{Endpoint, EndpointAddr, NetReportConfig, RelayConfig, RelayMode};
 use tokio::time::timeout;
 use tuna_assist::{Invitation, Paired, Role};
@@ -119,14 +119,17 @@ fn builder(setting: &RelaySetting, alpns: Vec<Vec<u8>>) -> Result<(&Relay, Build
         .with_system_defaults()
         .disable_fallback()
         .build();
-    let transport = wire::transport_builder()
-        .max_remote_nat_traversal_addresses(MAX_PROBED_ADDRESSES)
-        .build();
-    let builder = wire::builder_with(alpns, transport)
+    let builder = wire::builder_with(alpns, transport())
         .relay_mode(RelayMode::Custom(config.into()))
         .net_report_config(report)
         .dns_resolver(resolver);
     Ok((relay, builder))
+}
+
+fn transport() -> QuicTransportConfig {
+    wire::transport_builder()
+        .max_remote_nat_traversal_addresses(MAX_PROBED_ADDRESSES)
+        .build()
 }
 
 async fn bind(builder: Builder) -> Result<Endpoint, RunError> {

@@ -333,8 +333,8 @@ Before the code is proved, a peer needs the host's endpoint key, which the relay
   receive windows still apply.
 - **Fixed after this review:** the host used to have no limit on how many such connections follow
   one another in the invitation's 10 minutes, so that a peer could keep all 4 places and deny
-  pairing. On the internet path the host now counts the connections that end without message 1 and
-  refuses new ones after 16 (`MAX_UNSTARTED_TOTAL` in `host.rs`), until the invitation ends. The
+  pairing. On the internet path the host now counts each connection when it accepts it, until its message 1
+  comes, and refuses new ones once 16 are counted, so at most 16 in all (`MAX_UNSTARTED_TOTAL` in `host.rs`), until the invitation ends. The
   limit is the invitation's: a right helper is refused too after it, so a peer can still deny
   pairing, but only by spending the invitation, not by holding places for 10 minutes. The LAN path
   has none, and its values and timings are unchanged. A test (`connections_that_never_start_are_
