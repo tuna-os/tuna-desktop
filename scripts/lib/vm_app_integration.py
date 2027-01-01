@@ -67,6 +67,9 @@ SETTINGS_APPS_TOGGLES = (
 )
 # Shown only when the store has an entry for the app (cc-applications-panel.c).
 SETTINGS_APPS_CAMERA = ("camera", "Camera", "Take pictures with the camera")
+# The same rule; Settings also hides it under disable-microphone (GNOME Settings 51.0).
+SETTINGS_APPS_MICROPHONE = ("microphone", "Microphone", "Record audio with the microphone")
+SETTINGS_APPS_STORE_KEYS = ("background", "notifications", "camera", "microphone")
 SETTINGS_APPS_REGISTER_TIMEOUT = 30
 SETTINGS_APPS_TIMEOUT = 30
 SETTINGS_APPS_TAB_LIMIT = 120
@@ -5514,32 +5517,37 @@ class Lane:
                 raise AppError(f"with the background store at {value!r}, RequestBackground answered "
                                f"Response {response}, background={background}")
 
-    def settings_apps_camera(self, evidence):
-        """The Camera switch writes its PermissionStore entry, and the portal
-        enforces that entry on a call from the app's own sandbox. The caller
-        restores the original entries."""
-        key, title, subtitle = SETTINGS_APPS_CAMERA
-        record = evidence["camera"] = {"toggles": {}, "control": {}}
+    def settings_apps_set_entry(self, key, value):
+        """Write one PermissionStore entry, leaving the others as they are."""
         store = self.app("app-settings-apps-store", "get")
-        others = [serialize_settings_apps_store_value(store[name], name)
-                  for name in ("background", "notifications")]
+        args = [serialize_settings_apps_store_value([value] if name == key else store[name], name)
+                for name in SETTINGS_APPS_STORE_KEYS]
+        return self.app("app-settings-apps-store", "restore", *args)
 
-        def set_entry(value):
-            return self.app("app-settings-apps-store", "restore", *others, json.dumps([value]))
-
+    def settings_apps_device_switch(self, evidence, row, record):
+        """A device switch, shown because its entry exists, is on at 'yes' and
+        writes the entry when clicked off and on."""
+        key, title, subtitle = row
         # Settings reads the store when it opens the page, so seed, then reopen.
         self.app("wm-settings", "close", self.settings_key)
-        record["seeded"] = set_entry("yes")
+        record["seeded"] = self.settings_apps_set_entry(key, "yes")
         self.settings_key = secrets.token_hex(8)
         self.open_settings_apps_page(evidence)
         _, node, _ = self.settings_apps_bring(
             lambda nodes: apps_switch_row(nodes, title, subtitle), title, f"the {title!r} switch")
         if not node["checked"]:
             raise AppError(f"with the {key} store at 'yes', the {title!r} switch is off")
-        self.frame("settings-apps-camera.png")
+        self.frame(f"settings-apps-{key}.png")
         self.toggle_apps_permission(key, title, subtitle, record)
+
+    def settings_apps_camera(self, evidence):
+        """The Camera switch writes its PermissionStore entry, and the portal
+        enforces that entry on a call from the app's own sandbox. The caller
+        restores the original entries."""
+        record = evidence["camera"] = {"toggles": {}, "control": {}}
+        self.settings_apps_device_switch(evidence, SETTINGS_APPS_CAMERA, record)
         for value, response in (("no", 1), ("yes", 0)):
-            seeded = set_entry(value)
+            seeded = self.settings_apps_set_entry("camera", value)
             reply = self.app("app-settings-apps-camera")
             record["control"][value] = {"store": seeded, "reply": reply}
             if reply.get("event") != "camera":
@@ -5549,6 +5557,13 @@ class Lane:
             if reply.get("response") != response:
                 raise AppError(f"with the camera store at {value!r}, AccessCamera answered "
                                f"Response {reply.get('response')}")
+
+    def settings_apps_microphone(self, evidence):
+        """The Microphone switch writes its PermissionStore entry. No portal
+        call from the sandbox is answered from it (xdg-desktop-portal 1.19.0
+        neutralized the Device portal), so enforcement is not measured."""
+        record = evidence["microphone"] = {"toggles": {}, "enforcement": "unmeasured"}
+        self.settings_apps_device_switch(evidence, SETTINGS_APPS_MICROPHONE, record)
 
     def open_settings_apps_page(self, evidence, list_frame=None):
         """Open Settings > Apps and click through to the Flatpak app's page;
@@ -5656,6 +5671,7 @@ class Lane:
             self.settings_apps_background_control(evidence)
             self.settings_apps_persistence(evidence)
             self.settings_apps_camera(evidence)
+            self.settings_apps_microphone(evidence)
             evidence.pop("last_tree", None)  # kept only for a failed run
         except errors as error:
             failures.append(f"{type(error).__name__}: {error}")
@@ -5671,7 +5687,9 @@ class Lane:
                     bg_arg = serialize_settings_apps_store_value(original_store["background"], "background")
                     notif_arg = serialize_settings_apps_store_value(original_store["notifications"], "notifications")
                     camera_arg = serialize_settings_apps_store_value(original_store["camera"], "camera")
-                    return self.app("app-settings-apps-store", "restore", bg_arg, notif_arg, camera_arg)
+                    microphone_arg = serialize_settings_apps_store_value(original_store["microphone"], "microphone")
+                    return self.app("app-settings-apps-store", "restore", bg_arg, notif_arg, camera_arg,
+                                    microphone_arg)
                 steps.append(restore_store)
             for step in steps:
                 try:
