@@ -7,7 +7,8 @@ A headless session in which everything is eight times slower than usual, by the
 variable that GNOME has for that. A motion counts when there is a picture that
 is neither the one before nor the one after it, and when nothing is drawn any
 more once it is over. Takes about three minutes. DIR gets the pictures. PART is
-one of keyboard, grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview and start.
+one of keyboard, grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview, map,
+still (nothing moves with animations off) and start.
 """
 import argparse
 import json
@@ -41,7 +42,7 @@ app.run([])
 LONG = "One two three four five six seven eight nine ten. " * 6
 SCREEN = (1280, 800)
 # The first ones want a desktop without windows.
-PARTS = ("keyboard", "grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview")
+PARTS = ("keyboard", "grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview", "map", "still")
 
 
 def main():
@@ -269,6 +270,39 @@ class Check:
         print(f"ok: {what}: {len(between)} pictures of the way, {first:.1f} to {last:.1f} s", flush=True)
         return between
 
+    def jumps(self, what, at, act):
+        """`act` changes this part of the screen at once."""
+        self.rests(what)
+        before = self.picture(at)
+        act()
+        pictures, end = [], time.monotonic() + 0.25 * SLOWER + 1.5
+        while time.monotonic() < end:
+            pictures.append(self.picture(at))
+        self.rests(what)
+        after = self.picture(at)
+        whole = apart(before, after)
+        assert whole > 0.05, f"{what}: nothing changes"
+        between = [p for p in pictures if min(apart(p, before), apart(p, after)) > 0.12 * whole]
+        # One can be taken while the screen changes from the one to the other.
+        assert len(between) <= 1, f"{what}: {len(between)} pictures of the way"
+        print(f"ok: {what} at once, by {len(pictures)} pictures", flush=True)
+
+    def still(self):
+        """With animations off nothing is on its way, however slow it would be."""
+        self.key("super+End")
+        self.setting("org.gnome.desktop.interface", "enable-animations", "false")
+        time.sleep(1)
+        menu = (400, 32, 480, 400)
+        self.jumps("with animations off the date menu comes", menu, lambda: self.key("super+v"))
+        self.jumps("and goes", menu, lambda: self.key("Escape"))
+        screen = (0, 32, SCREEN[0], SCREEN[1] - 32)
+        self.jumps("the overview comes", screen, lambda: self.key("super"))
+        self.jumps("and it goes", screen, lambda: self.key("super"))
+        self.setting("org.gnome.desktop.interface", "enable-animations", "true")
+        time.sleep(1)
+        self.moves("with animations on again the date menu comes", menu, lambda: self.key("super+v"), 0.15)
+        self.key("Escape")
+
     def all(self, parts):
         for part in parts:
             getattr(self, part)()
@@ -367,6 +401,19 @@ class Check:
             f"the dot between doesn't swell: {last}, {passing}, {first}"
         print(f"ok: the dot of a workspace in between swells: {last}, {passing}, {first}", flush=True)
 
+    def map(self):
+        """The strip minimap fades in over a navigation with Super held, and out after."""
+        # On a workspace of its own, with two columns that both fit: the view stays put.
+        self.key("super+End")
+        self.setting("org.tuna.shell.wm", "scrolling-tour-offer", "skip")
+        self.setting("org.tuna.shell.wm", "layout-mode", "scrolling")
+        self.window("Left", "300x200")
+        self.window("Right", "300x200")
+        at = (440, 48, 400, 100)
+        self.moves("the strip minimap comes", at,
+                   lambda: self.run("xdotool", "keydown", "super", "key", "Left"), 0.15)
+        self.moves("the strip minimap goes", at, lambda: self.run("xdotool", "keyup", "super"), 0.15)
+
     def overview(self):
         # On a workspace of its own.
         self.key("super+End")
@@ -462,6 +509,42 @@ class Check:
         assert there + 20 < held < none - 20, f"the app grid isn't with the fingers: {none}, {held}, {there}"
         print(f"ok: the app grid is with the fingers: {none}, {held} and {there}", flush=True)
 
+    def back(self):
+        """A window that the keyboard moved up goes back while the keyboard goes, not after it."""
+        def top():
+            return next(w["rect"][1] for w in self.state()["windows"]
+                        if w["app_id"] == "org.tuna.proof.Field")
+
+        self.press("Hide Keyboard")
+        self.pressed()
+        self.wait("the keyboard goes", lambda: not self.finds('button "Hide Keyboard"'))
+        self.rests("the desktop")
+        x, y, width, height = self.state()["windows"][0]["rect"]
+        low = SCREEN[1] - height - 20
+        self.pointer(x + width // 2, y + 20)
+        self.run("xdotool", "keydown", "Super_L", "mousedown", "1")
+        self.pointer(x + width // 2, low + 20)
+        self.run("xdotool", "mouseup", "1", "keyup", "Super_L")
+        self.wait("the window is at the bottom", lambda: abs(top() - low) < 5)
+        low = top()
+        self.pointer(x + width // 2, low + height - 15, "click", "1")
+        self.wait("the keyboard moves it up", lambda: top() < low - 100)
+        self.rests("the window")
+        high, passed = top(), []
+        begin = time.monotonic()
+        self.press("Hide Keyboard")
+        while (at := top()) != low:
+            assert time.monotonic() < begin + 10, f"the window stays at {at}, and not {low}"
+            passed.append((round(time.monotonic() - begin, 2), at))
+            time.sleep(0.02)
+        took = time.monotonic() - begin
+        self.pressed()
+        first = next((t for t, at in passed if at != high), None)
+        # The keyboard takes 0.15 s, and so does the window. After each other that is twice as long.
+        assert first is not None and took < 0.15 * SLOWER * 1.6, (
+            f"the window is late: it goes from {high} at {first} s and is at {low} at {took:.2f} s")
+        print(f"ok: a window goes back with the keyboard, from {high} to {low} in {took:.2f} s", flush=True)
+
     def keyboard(self):
         """More characters come up out of their key, and go back down."""
         accessible = "org.gnome.desktop.a11y"
@@ -488,6 +571,7 @@ class Check:
         self.picture().save(self.out / "keyboard.png")
         print(f"ok: a key is {usual}, and {key()} with high contrast", flush=True)
         self.setting(f"{accessible}.interface", "high-contrast", "false")
+        self.back()
         self.setting(f"{accessible}.applications", "screen-keyboard-enabled", "false")
         self.key("alt+F4")
         self.wait("its window closes", lambda: not self.state()["windows"])

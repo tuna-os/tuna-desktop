@@ -9,11 +9,11 @@ mod support;
 
 use std::fs;
 use std::io::{self, Seek, Write};
-use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use support::bus::{call, connect, Bus};
@@ -33,6 +33,7 @@ const EINVAL: i32 = 22;
 const EEXIST: i32 = 17;
 const ENOTEMPTY: i32 = 39;
 const EAGAIN: i32 = 11;
+const NOATIME: i32 = rustix::fs::OFlags::NOATIME.bits() as i32;
 
 struct Fixture {
     // First, so that it is unmounted before the folders go.
@@ -1355,6 +1356,55 @@ fn a_thumbnailer_open_downloads_nothing() {
     // whole, and then the thumbnailer reads it too.
     assert_eq!(read(path.clone()).unwrap(), "one");
     assert_eq!(cat(path).stdout, b"one");
+    assert_eq!(told.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn an_open_through_the_mount_is_recorded_with_who_asked() {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = lines.clone();
+    let guard = Guard::new(one_download(), Readers::default(), || {})
+        .recording(move |line| kept.lock().unwrap().push(line.to_owned()));
+    let remote = MockRemote::with(&[("a.txt", "one"), ("b.txt", "two")]);
+    let fixture = fixture_with(remote, |drive| mount_guarded(drive, Arc::new(guard)));
+    let public = fixture.public.clone();
+    assert_eq!(read(public.join("a.txt")).unwrap(), "one");
+    assert!(read(public.join("b.txt")).is_err());
+    let lines = lines.lock().unwrap();
+    let decisions = ["download started: ", "download refused-limit: "];
+    assert_eq!(lines.len(), decisions.len(), "{lines:?}");
+    let process = format!("of process {} ", std::process::id());
+    for (line, decision) in lines.iter().zip(decisions) {
+        assert!(line.starts_with(decision), "{line}");
+        assert!(line.contains(&process), "{line}");
+        assert!(line.contains("open flags 0o"), "{line}");
+        assert!(!line.contains(".txt"), "{line}");
+    }
+}
+
+/// GLib opens a file so to tell its type by its content, for a listing.
+#[test]
+fn an_open_that_keeps_the_access_time_downloads_nothing() {
+    let remote = MockRemote::with(&[("a.png", "one")]);
+    let told = Arc::default();
+    let fixture = guarded(remote, one_download(), Readers::default(), &told);
+    let path = fixture.public.join("a.png");
+    let look = |path: PathBuf| {
+        bounded(move || {
+            let mut options = fs::OpenOptions::new();
+            let file = options.read(true).custom_flags(NOATIME).open(path);
+            file.and_then(std::io::read_to_string)
+        })
+    };
+    // Not `EPERM`, after which GLib opens it without the flag.
+    let refused = look(path.clone()).unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(EAGAIN), "{refused}");
+    assert_eq!(fixture.remote.fetches(), 0);
+    assert!(tree(&fixture.content).is_empty());
+
+    // An open to read it downloads it, and then its content can be looked at.
+    assert_eq!(read(path.clone()).unwrap(), "one");
+    assert_eq!(look(path).unwrap(), "one");
     assert_eq!(told.load(Ordering::Relaxed), 0);
 }
 

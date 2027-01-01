@@ -9,10 +9,12 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -194,6 +196,29 @@ class Judgement(unittest.TestCase):
         self.assertIn("malformed", detail)
 
 
+class RunaTrace(unittest.TestCase):
+    LINES = [line.replace("tuna-shell-gtk:", "runa-tuna:") for line in GOOD_TRACE]
+
+    def test_judges_runas_trace_lines(self):
+        report = good_report()
+        report["trace"] = gate.conversation(self.LINES, "runa-tuna")
+        ok, detail = gate.judge(report)
+        self.assertTrue(ok, detail)
+
+    def test_the_other_shells_lines_are_not_evidence(self):
+        report = good_report()
+        report["trace"] = gate.conversation(self.LINES)
+        ok, detail = gate.judge(report)
+        self.assertFalse(ok)
+        self.assertIn("Smartcard was not selected", detail)
+
+
+    def test_the_serial_reader_keeps_runas_lines_apart_from_the_compositors(self):
+        lane = runpy.run_path(str(ROOT / "scripts/tuna-vm-lane"), run_name="tuna_vm_lane")
+        serial = "".join(f"[ 1.0] gdm-wayland-session[42]: {line}\n" for line in self.LINES)
+        self.assertEqual(lane["session_records"](serial), self.LINES)
+
+
 class EmulatedCardCreation(unittest.TestCase):
     def test_creates_three_certs_in_nss_db_with_only_one_client_auth(self):
         calls = []
@@ -245,7 +270,9 @@ class QemuCardDevices(unittest.TestCase):
         ])
 
 
-class Drive(unittest.TestCase):
+class Scripted(unittest.TestCase):
+    """A session that answers the gate's keys with the shell's and the compositor's trace."""
+
     class FakeQmp:
         def __init__(self, drive):
             self.drive = drive
@@ -264,19 +291,7 @@ class Drive(unittest.TestCase):
                 tabs = sum(1 for k in self.sent if k == ("keys", ("tab",)))
                 if tabs != 4:
                     return
-                question = gate.INSERT_CARD if self.drive.insert_card_prompt else "PIN for tuna-test"
-                self.drive.rows.extend([
-                    "tuna-shell-gtk: lock auth select service=smartcard",
-                    'tuna-compositor: lock conversation {"event": "retired", "service": "password", "authenticated": false, "canceled": true}',
-                    'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
-                    'tuna-compositor: lock verification backend {"service": "gdm-smartcard", "backend": "gdm"}',
-                    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "sequence": 1, "secret": true}',
-                ])
-                asked_line = f"tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question={question}"
-                if self.drive.delay_asked_polls:
-                    self.drive.pending_asked.append((self.drive.delay_asked_polls, asked_line))
-                else:
-                    self.drive.rows.append(asked_line)
+                self.select()
             elif keys == ("ret",):
                 if self.drive.last_text == gate.WRONG_PIN:
                     self.drive.rows.extend([
@@ -284,13 +299,28 @@ class Drive(unittest.TestCase):
                         'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": false, "canceled": false}',
                         'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
                         'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "sequence": 1, "secret": true}',
-                        "tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test",
+                        f"{self.drive.shell}: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test",
                     ])
                 elif self.drive.last_text == gate.CARD_PIN and not self.drive.fail_correct_pin:
                     self.drive.locked = False
                     self.drive.rows.append(
                         'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": true, "canceled": false}'
                     )
+
+        def select(self):
+            question = gate.INSERT_CARD if self.drive.insert_card_prompt else "PIN for tuna-test"
+            self.drive.rows.extend([
+                f"{self.drive.shell}: lock auth select service=smartcard",
+                'tuna-compositor: lock conversation {"event": "retired", "service": "password", "authenticated": false, "canceled": true}',
+                'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
+                'tuna-compositor: lock verification backend {"service": "gdm-smartcard", "backend": "gdm"}',
+                'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "sequence": 1, "secret": true}',
+            ])
+            asked_line = f"{self.drive.shell}: lock auth query service=smartcard step=1 secret=true question={question}"
+            if self.drive.delay_asked_polls:
+                self.drive.pending_asked.append((self.drive.delay_asked_polls, asked_line))
+            else:
+                self.drive.rows.append(asked_line)
 
         def type_text(self, text):
             self.drive.last_text = text
@@ -318,7 +348,10 @@ class Drive(unittest.TestCase):
                 return {"state": {"locked": self.drive.locked}}
             raise AssertionError(f"unexpected action {action}")
 
-    def _run_drive(self, *, fail_correct_pin=False, insert_card_prompt=False, delay_asked_polls=0):
+class Drive(Scripted):
+    def _run_drive(self, *, fail_correct_pin=False, insert_card_prompt=False, delay_asked_polls=0, shell="tuna-shell-gtk",
+                   gate_name=None, by_name=False):
+        self.shell = shell
         self.locked = False
         self.last_text = None
         self.fail_correct_pin = fail_correct_pin
@@ -341,6 +374,11 @@ class Drive(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             qmp = self.FakeQmp(self)
             agent = self.FakeAgent(self)
+            options = {}
+            if gate_name:
+                options = {"gate": gate_name, "shell": shell}
+            if by_name:
+                options["choose"] = qmp.select
             card = {
                 "db_dir": tmp,
                 "cert1": "tuna-test",
@@ -360,6 +398,7 @@ class Drive(unittest.TestCase):
                     lambda mark: self.rows[mark:],
                     pw_unlock,
                     card,
+                    **options,
                 )
             artifact = json.loads((pathlib.Path(tmp) / "lock-smartcard-unlock.json").read_text())
         return records, pw_calls, qmp, agent, card, artifact
@@ -383,6 +422,16 @@ class Drive(unittest.TestCase):
         self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
         self.assertNotIn(gate.CARD_PIN, json.dumps(artifact))
         self.assertEqual(artifact["start"]["tested_package"], "tuna-desktop 1.0.0beta.5-1")
+
+    def test_drive_runa_chooses_by_name_and_reports_its_own_gate(self):
+        name = "V-RUNA-LOCK-SMARTCARD-UNLOCK"
+        records, pw_calls, qmp, _agent, _card, artifact = self._run_drive(
+            shell="runa-tuna", gate_name=name, by_name=True)
+        self.assertEqual([(g, ok) for g, ok, _ in records], [(name, True)], records[0][2])
+        self.assertEqual(artifact["gate"], name)
+        self.assertEqual(pw_calls, [])
+        # No Tab path: the menu's rows are chosen by their names.
+        self.assertEqual([item for item in qmp.sent if item == ("keys", ("tab",))], [])
 
     def test_drive_falls_back_to_password_cleanup_if_still_locked(self):
         records, pw_calls, _qmp, agent, _card, _artifact = self._run_drive(fail_correct_pin=True)
@@ -408,6 +457,65 @@ class Drive(unittest.TestCase):
         self.assertEqual([item for item in qmp.sent if item[0] == "type_text"], [])
         self.assertEqual(pw_calls, ["pw"])
         self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
+
+
+class RunaDriveFailures(Scripted):
+    """`runa/vm/drive`'s own smartcard() and Failed, which the gate does not know."""
+
+    def _fail(self, *, choose_fails=False):
+        self.shell, self.locked, self.last_text = "runa-tuna", False, None
+        self.fail_correct_pin, self.insert_card_prompt = True, False
+        self.delay_asked_polls, self.pending_asked, self.rows = 0, [], []
+        tree = ast.parse((ROOT / "runa/vm/drive").read_text())
+        nodes = [node for node in tree.body if getattr(node, "name", None) in ("Failed", "smartcard")]
+        scope = {}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "drive", "exec"), scope)
+        failed, clock = scope["Failed"], [0.0]
+        qmp, agent = self.FakeQmp(self), self.FakeAgent(self)
+        unlocks = []
+
+        def press(name):
+            if choose_fails:
+                raise failed(f"not within 20 s: a control is called {name}")
+            if name == "Smartcard":
+                qmp.select()
+
+        def unlock():
+            unlocks.append([item[1] for item in qmp.sent[-2:]])
+            raise failed("not within 25 s: the password unlocks")
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(gate.time, "sleep", side_effect=advance), \
+             patch.object(gate.time, "monotonic", side_effect=lambda: clock[0]):
+            scope.update(
+                qmp=qmp, out=tmp, serial=None, unlock=unlock, time=gate.time,
+                guest=SimpleNamespace(agent=agent, press=press),
+                lane=SimpleNamespace(complete_serial=lambda _: self.rows, session_records=list),
+                card={"ca_pem": "TEST", "pin": gate.CARD_PIN},
+                SMARTCARD_STEPS={scope["smartcard"]: "V-RUNA-LOCK-SMARTCARD-UNLOCK"},
+            )
+            with self.assertRaises(failed) as raised:
+                scope["smartcard"]()
+            artifact = json.loads((pathlib.Path(tmp) / "lock-smartcard-unlock.json").read_text())
+        self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
+        self.assertEqual(artifact["stop"], {"restored": True, "errors": []})
+        self.assertIn("the password unlocks", artifact["cleanup_errors"][0])
+        # Off the smart-card question before the account password is typed.
+        self.assertEqual(unlocks, [[("esc",), ("esc",)]])
+        return str(raised.exception), artifact
+
+    def test_a_failed_password_cleanup_keeps_the_evidence_and_the_reason(self):
+        said, artifact = self._fail()
+        self.assertIn("stayed locked after entering the correct card PIN", artifact["error"])
+        self.assertIn("stayed locked after entering the correct card PIN", said)
+
+    def test_a_control_that_cannot_be_pressed_is_recorded_as_the_reason(self):
+        said, artifact = self._fail(choose_fails=True)
+        self.assertIn("a control is called Login Options", artifact["error"])
+        self.assertIn("a control is called Login Options", said)
 
 
 class GuestHelpers(unittest.TestCase):
@@ -515,6 +623,10 @@ class GuestHelpers(unittest.TestCase):
             log_dir.mkdir(parents=True)
             scope["SSSD_LOG_DIR"] = log_dir
             scope["SSSD_LOG_TAIL"] = 64
+            opensc_conf = root / "etc/opensc.conf"
+            shipped_opensc = "app default {\n}\n"
+            opensc_conf.write_text(shipped_opensc)
+            scope["OPENSC_CONF"] = opensc_conf
 
             ca_pem = "-----BEGIN CERTIFICATE-----\nFAKECERT\n-----END CERTIFICATE-----\n"
             ca_b64 = base64.b64encode(ca_pem.encode()).decode()
@@ -531,6 +643,10 @@ class GuestHelpers(unittest.TestCase):
             self.assertIn("maprule = LDAPU1:({subject_dn_component.CN})", conf_text)
             self.assertIn("proxy_lib_name = files", conf_text)
             self.assertEqual((pki_dir / "sssd_auth_ca_db.pem").read_text(), ca_pem)
+            # QEMU's reader advertises a PIN pad it cannot run: with it on,
+            # sssd asks no PIN and C_Login fails (run 52674836701).
+            self.assertRegex(opensc_conf.read_text(), r"reader_driver pcsc \{\s*enable_pinpad = false;")
+            self.assertEqual(opensc_conf.stat().st_mode & 0o777, 0o644)
             # Without debug_level, sssd and p11_child do not say why they
             # found no usable card.
             for section in ("sssd", "pam", "domain/shadowutils"):
@@ -549,6 +665,14 @@ class GuestHelpers(unittest.TestCase):
             self.assertFalse((sssd_dir / "sssd.conf").exists())
             self.assertFalse((pki_dir / "sssd_auth_ca_db.pem").exists())
             self.assertFalse(commands.sssd_active)
+            self.assertEqual(opensc_conf.read_text(), shipped_opensc)
+
+            # An image with no opensc.conf is left without one.
+            opensc_conf.unlink()
+            scope["smartcard_unlock_start"](ca_b64)
+            self.assertTrue(opensc_conf.exists())
+            self.assertEqual(scope["smartcard_unlock_stop"]()["errors"], [])
+            self.assertFalse(opensc_conf.exists())
 
             conf_d.mkdir(parents=True, exist_ok=True)
             (conf_d / "existing.conf").write_text("[sssd]\n")
@@ -594,10 +718,23 @@ class ContainerfileAndLaneContract(unittest.TestCase):
         self.assertIn("smartcard-unlock", lane)
         self.assertIn("qemu_card_args(smartcard)", lane)
         self.assertIn("vm_lock_smartcard_unlock", lane)
-        # V-LOCK-SMARTCARD-UNCONFIGURED stays intact in lifecycle until CI confirms unlock.
+        # V-LOCK-SMARTCARD-UNCONFIGURED stays in lifecycle as the separate fail-closed test.
         unconfigured = (ROOT / "scripts/lib/vm_lock_smartcard.py").read_text()
         self.assertIn('GATE = "V-LOCK-SMARTCARD-UNCONFIGURED"', unconfigured)
         self.assertIn("from vm_lock_smartcard import run as prove_lock_smartcard", lane)
+
+    def test_runa_fixture_starts_the_packages_own_shell(self):
+        cf = (ROOT / "runa/vm/Containerfile.smartcard").read_text()
+        self.assertIn("rm -f /usr/lib/environment.d/90-tuna-vm-shell.conf", cf)
+        self.assertNotIn("TUNA_SHELL_BIN=", cf)
+        self.assertIn("runa/vm/guest /usr/libexec/runa-vm", cf)
+
+    def test_ci_runs_the_runa_leg_and_the_ledger_reads_it(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("-f runa/vm/Containerfile.smartcard", ci)
+        self.assertIn("runa/vm/drive --smartcard /mnt/vm/disk.raw vm-lane-artifacts", ci)
+        self.assertIn("--assertions ledger-in/marlin-vm-smartcard-runa/assertions.txt", ci)
+        self.assertIn('"V-RUNA-LOCK-SMARTCARD-UNLOCK"', (ROOT / "runa/vm/drive").read_text())
 
 
 if __name__ == "__main__":

@@ -6,12 +6,15 @@ use std::cell::{Cell, OnceCell};
 use adw::shell::{self, Look};
 use gio::prelude::*;
 use rune::*;
+use tuna_shell_control::ScreenReaderState;
 use tuna_shell_control::gsettings::{COLOR_FILTER_SCHEMA, motion_policy, settings};
 use tuna_shell_host::control::ControlClient;
+use tuna_shell_host::notifications::Urgency;
 
 use crate::core::has;
-use crate::font::Font;
+use crate::font::{Font, Rendering};
 use crate::notices::Notice;
+use crate::notify::NotifyUi;
 use crate::panel::MenuState;
 use crate::session::{Access, Cmd, Session};
 use crate::words::{later, tr};
@@ -115,6 +118,15 @@ pub fn read(session: &mut Session) {
         let font = interface.map_or_else(String::new, |s| s.string("font-name").into());
         let font = Font::read(&font);
         session.fonts = font.families();
+        let key = |key: &str| {
+            let has_it = interface.filter(|s| has(s, key));
+            has_it.map_or_else(String::new, |s| s.string(key).into())
+        };
+        session.text_rendering = Rendering::read(
+            &key("font-hinting"),
+            &key("font-antialiasing"),
+            &key("font-rgba-order"),
+        );
         session.icons = adw::icon::generation();
         let scaling = interface.map_or(1.0, |s| s.double(SCALE)) as f32;
         session.text_scaling = scaling;
@@ -127,6 +139,10 @@ pub fn read(session: &mut Session) {
             italic: font.italic,
             scroll_bars: interface
                 .is_some_and(|s| has(s, "overlay-scrolling") && !s.boolean("overlay-scrolling")),
+            shapes: s
+                .a11y_interface
+                .as_ref()
+                .is_some_and(|s| has(s, "show-status-shapes") && s.boolean("show-status-shapes")),
         };
         session.access = SWITCHES
             .iter()
@@ -188,6 +204,39 @@ pub fn publish_reader(control: &mut ControlClient) {
     }
 }
 
+/// What the user was told of a screen reader that didn't start.
+#[derive(Default)]
+pub struct ReaderNotice(Option<u64>);
+
+impl ReaderNotice {
+    /// The compositor tries more than once: that is told once, and taken back when Orca runs after
+    /// all or isn't wanted any more.
+    pub fn follow(&mut self, state: ScreenReaderState, notify: &NotifyUi) {
+        match state {
+            ScreenReaderState::Unavailable | ScreenReaderState::Conflict => {
+                if self.0.is_none() {
+                    self.0 = notify.post_with_actions(
+                        &tr("Screen Reader"),
+                        "preferences-desktop-accessibility-symbolic",
+                        "Screen Reader unavailable",
+                        "Orca could not start. It may be missing or already running.",
+                        &[],
+                        Urgency::Normal,
+                        None,
+                    );
+                }
+            }
+            ScreenReaderState::Active | ScreenReaderState::Disabled => {
+                self.0
+                    .take()
+                    .into_iter()
+                    .for_each(|id| notify.remove_notification(id));
+            }
+            ScreenReaderState::Starting => {}
+        }
+    }
+}
+
 /// All that a banner says. Orca reads it by itself when one comes, after "notification".
 pub fn banner_words(n: &Notice) -> String {
     let parts = [&n.app, &n.title, &n.body.text];
@@ -234,9 +283,12 @@ const PADDING: f32 = 6.0;
 
 /// How big the menu's surface is.
 pub fn menu_size(s: &Session) -> (f32, f32) {
-    let rows = (SWITCHES.len() + 1) as f32 * shell::window_menu_row_height();
+    let settings = crate::panel::settings_app(s).map_or(0.0, |_| {
+        shell::window_menu_row_height() + shell::WINDOW_MENU_LINE
+    });
+    let rows = SWITCHES.len() as f32 * shell::window_menu_row_height();
     let width = WIDTH * s.look.text_scale.max(1.0);
-    shell::menu_size((width, rows + shell::WINDOW_MENU_LINE), PADDING)
+    shell::menu_size((width, rows + settings), PADDING)
 }
 
 /// What the row of a switch is keyed by, here and on the lock screen: GNOME's English name, so that

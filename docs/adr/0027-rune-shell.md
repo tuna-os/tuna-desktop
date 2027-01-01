@@ -1,14 +1,12 @@
 # ADR 0027: Tuna Desktop's shell moves to Rune
 
-- Status: Decided by the owner (#2569): the shell will use Rune. The order of
-  work and the conditions for the switch below are proposed with this record.
-  Amended 2026-12-29: the maintainer declared the GTK shell
-  [deprecated](#amendment-2026-12-29-the-gtk-shell-is-deprecated)
+- Status: Decided by the owner (#2569), and in effect: on 2026-12-26 the owner
+  decided to [make Runa the default](#the-switch) and deprecated the GTK shell
 - Date: 2026-12-24
 - Owner: project
 - Supersedes: [ADR 0018](0018-rune-ui-framework-evaluation.md) for the shell
   and the Rune dependency; [ADR 0006](0006-gtk4-libadwaita-shell.md) once the
-  switch below has happened
+  switch, which has happened
 - Related: [#2569](https://github.com/tuna-os/tuna-desktop/issues/2569),
   [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570) (the Runa epic),
   [ADR 0024](0024-runa-polkit-keyring-consent.md) (password and consent
@@ -41,17 +39,47 @@ takes over, not whether.
 1. **Runa comes to `main`,** as `runa/`, its own Cargo workspace with its own
    lock file and toolchain. ADR 0018's rule against a Rune dependency on `main`
    ends with that. The rest of the repository builds as before.
-2. **The GTK shell is deprecated and stays the default until the switch.** It
-   gets fixes only. New shell features go to Runa
-   ([amendment](#amendment-2026-12-29-the-gtk-shell-is-deprecated)).
+   Points 2 and 3 were for the time until [the switch](#the-switch).
+2. **The GTK shell stays the default until the switch.** It keeps getting
+   fixes. New shell features go to Runa first, unless they are needed before
+   the switch.
 3. **Until the switch, Runa is opt-in and marked experimental.**
 4. **What is missing in Rune or rune-adwaita is fixed there,** and Runa carries
    a patch only until that is possible.
 5. The applet contract stays toolkit-neutral, as ADR 0018 decided.
 
-### When Runa becomes the default
+### The switch
 
-When all of these hold:
+On 2026-12-26 the owner decided: Runa is the default now, and the GTK shell is
+deprecated. This went before the conditions below were all met.
+
+- `tuna-compositor` and `tuna-session` start `runa-tuna`. The Arch, Fedora and
+  Debian packages install it with `tuna-settings`.
+- The packages keep `tuna-shell-gtk`. It starts when Runa fails three times
+  before it has drawn, as without a Vulkan driver, or when `TUNA_SHELL_BIN`
+  names it. It gets fixes, and no new features.
+- The Nix flake builds Runa too, since 2026-12-30. Its package can't fetch Rune
+  while it builds, so Nix fetches Rune and rune-adwaita first, at the revisions
+  `runa/Cargo.toml` names, and `runa/setup` patches those copies.
+- `runa.yml`, `runa-gpu.yml` and the `marlin-vm-runa` leg of `ci.yml` test Runa,
+  the last one with the Arch package's own session. The other lanes still drive
+  the GTK shell, by name.
+
+What was open at the switch:
+
+- a graphics card reset on real hardware while the screen is locked (#3197);
+- an independent audit by a person. The switch brings Runa's lock screen and
+  password dialogs to real logins, which the owner approved in the
+  [2026-12-29 sign-off](0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29).
+  The security reviews before it were an agent's;
+- speed in the overview. On a Radeon 8060S on 2026-12-25 Runa took about half as
+  much CPU time again as the GTK shell, and 4.4 to 6.7 % of its frames came late
+  against 0.6 % ([measurements](../spec/runa/gpu.md#result)). It used less
+  memory. So the last condition below is met for memory only.
+
+### The conditions set on 2026-12-24
+
+Runa was to become the default when all of these hold:
 
 - the password-handling gaps in #2643 are closed. The owner reports that the
   lock screen (#2671) passed its security review on 2026-12-24. The password and
@@ -77,7 +105,7 @@ it.
 
 ## Where Runa stands
 
-It is on `main`, in `runa/`. No package or image installs it, and the GTK shell is the default. Its
+It is on `main`, in `runa/`, and is [the default](#the-switch). Its
 [proof lanes](../testing/parity-and-performance.md#runa-against-the-gtk-shell) run there.
 
 On a Radeon 8060S on 2026-12-24, over ten openings of the overview
@@ -99,10 +127,20 @@ The maintainer decided: "Gtk is deprecated now runa". Recorded as:
   (`mod shared` in [`runa/src/main.rs`](../../runa/src/main.rs)). Work on those
   files for a Runa feature is Runa work.
 
-This changes no session, package or image, removes no code, and does not change
-the conditions above or any security sign-off. The GTK shell is still the
-default, and still the fallback where Runa can't draw. The switch is tracked
-separately.
+The amendment itself changed no session, package or image, removed no code, and
+did not change the conditions above or any security sign-off.
+[The switch](#the-switch) did the rest.
+
+## Amendment 2026-12-30: the software Vulkan driver is required
+
+The Arch, Fedora and Debian packages require Mesa's software driver, lavapipe
+(`vulkan-swrast` on Arch, part of `mesa-vulkan-drivers` on the others), which
+was optional. A computer whose graphics card has no Vulkan driver now starts
+Runa, drawn by the processor, and no longer needs the GTK shell. Rune takes
+lavapipe last, so a card with a driver still draws. `runa/fallback` checks a
+session that has only lavapipe.
+
+The GTK shell still starts when Runa fails three times before it has drawn.
 
 ## Alternatives considered
 

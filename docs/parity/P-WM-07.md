@@ -26,16 +26,16 @@
 - cargo:strip_view_position_follows_the_focused_column_and_the_view
 - cargo:strip_view_spans_the_visible_part_of_an_overflowing_strip
 - cargo:strip_view_is_sent_on_change_and_to_newcomers_from_minor_94
-- cargo:strip_position_bar_draws_the_part_in_view
-- cargo:strip_position_bar_names_the_column_and_the_range
+- runa:strip_position_bar_draws_the_part_in_view
+- runa:strip_position_bar_names_the_column_and_the_range
 - proof:G-SCROLL-PANEL-WHEEL
 - proof:G-SCROLL-STRIP-SCROLLBAR
 - cargo:the_position_indicator_scrolls_the_strip_like_a_scrollbar
-- cargo:rows_shrink_to_fit_the_bar
-- cargo:pressing_the_thumb_drags_it_one_to_one
-- cargo:dragging_the_thumb_scrolls_the_strip_and_letting_go_settles_it
+- runa:rows_shrink_to_fit_the_bar
+- runa:pressing_the_thumb_drags_it_one_to_one
+- runa:dragging_the_thumb_scrolls_the_strip_and_letting_go_settles_it
 - cargo:panel_wheel_steps_focus_the_neighbouring_column
-- cargo:panel_wheel_steps_along_a_strip_of_several_columns
+- runa:panel_wheel_steps_along_a_strip_of_several_columns
 - cargo:hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor
 - cargo:focus_strip_column_follows_set_input_source_and_round_trips
 - cargo:strip_column_steps_are_not_sent_to_a_compositor_without_them
@@ -49,30 +49,30 @@
 - cargo:strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_106
 - cargo:strip_minimap_follows_background_menu_and_round_trips
 - cargo:malformed_strip_minimaps_are_rejected
-- cargo:strip_minimap_draws_columns_and_the_view_in_proportion
-- cargo:strip_minimap_scales_a_long_strip_to_the_monitor
-- cargo:strip_minimap_fits_every_icon_of_a_stacked_column
-- cargo:strip_minimap_name_differs_from_the_position_bars
+- runa:strip_minimap_draws_columns_and_the_view_in_proportion
+- runa:strip_minimap_scales_a_long_strip_to_the_monitor
+- runa:strip_minimap_fits_every_icon_of_a_stacked_column
+- runa:strip_minimap_name_differs_from_the_position_bars
 - proof:G-SCROLL-WS-NAME
-- cargo:workspace_name_shows_in_scroll_mode_only
-- cargo:workspace_name_follows_the_names_the_layout_and_the_switch
+- runa:workspace_name_shows_in_scroll_mode_only
+- runa:workspace_name_follows_the_names_the_layout_and_the_switch
 - proof:G-SCROLL-WS-COLOR
-- cargo:workspace_color_is_exactly_rrggbb
-- cargo:workspace_color_goes_by_trimmed_case_sensitive_name
-- cargo:workspace_color_follows_its_key_the_names_the_layout_and_the_switch
-- cargo:workspace_name_shows_without_a_color_key_in_the_schema
+- runa:workspace_color_is_exactly_rrggbb
+- runa:workspace_color_goes_by_trimmed_case_sensitive_name
+- runa:workspace_color_follows_its_key_the_names_the_layout_and_the_switch
+- runa:workspace_name_shows_without_a_color_key_in_the_schema
 - cargo:placement_does_not_count_the_workspace_swatch_as_an_item
 - proof:G-SCROLL-WS-BACKGROUND
-- cargo:workspace_background_goes_by_trimmed_name_and_takes_local_files_only
-- cargo:workspace_background_follows_its_key_the_names_the_layout_and_the_switch
-- cargo:workspace_color_shows_without_a_background_key_in_the_schema
+- runa:workspace_background_goes_by_trimmed_name_and_takes_local_files_only
+- runa:workspace_background_follows_its_key_the_names_the_layout_and_the_switch
+- runa:workspace_color_shows_without_a_background_key_in_the_schema
 - cargo:a_workspace_picture_replaces_the_desktop_line_only
 - cargo:a_workspace_picture_never_reaches_the_lock_screen
 - cargo:picture_options_none_ignores_the_workspace_picture
 - proof:G-SCROLL-WS-DIRECTORY
-- cargo:workspace_directory_goes_by_trimmed_name_and_takes_absolute_paths_only
-- cargo:workspace_directory_follows_its_key_the_names_the_layout_and_the_switch
-- cargo:workspace_color_and_background_show_without_a_directory_key_in_the_schema
+- runa:workspace_directory_goes_by_trimmed_name_and_takes_absolute_paths_only
+- runa:workspace_directory_follows_its_key_the_names_the_layout_and_the_switch
+- runa:workspace_color_and_background_show_without_a_directory_key_in_the_schema
 - cargo:a_launch_directory_sets_the_working_directory_and_pwd
 - cargo:a_missing_launch_directory_leaves_the_command_alone
 - cargo:an_app_starts_in_the_launch_directory
@@ -94,9 +94,9 @@
 - proof:G-SCROLL-OVERVIEW-SWIPE
 - cargo:touchpad_swipe::tests::scroll_mode_has_no_sideways_workspace_swipe
 - cargo:a_vertical_overview_swipe_takes_300_units_a_workspace
-- cargo:up_and_down_workspace_keys_act_in_scroll_mode_only
-- cargo:up_and_down_workspace_keys_use_the_users_accelerators
-- cargo:up_and_down_workspace_keys_are_listed_for_scroll_mode_only
+- runa:up_and_down_workspace_keys_act_in_scroll_mode_only
+- runa:up_and_down_workspace_keys_use_the_users_accelerators
+- runa:up_and_down_workspace_keys_are_listed_for_scroll_mode_only
 - cargo:the_pill_grows_32px_and_12px_a_workspace_along_its_axis
 - cargo:dots_run_along_the_pill_first_workspace_first
 - cargo:the_popup_is_a_column_in_scroll_mode_only
@@ -228,14 +228,19 @@
 - cargo:super_shift_w_asks_for_the_position_to_be_saved
 - cargo:runtime::open_position_follow_tests::a_changed_key_sets_the_position
 - cargo:runtime::open_position_follow_tests::a_stale_key_does_not_undo_a_cycle
-- cargo:strip_position::tests::indicator_reads_both_keys
-- cargo:strip_position::tests::indicator_shows_only_in_scroll_mode
+- runa:shared::strip_position::tests::indicator_reads_both_keys
+- runa:shared::strip_position::tests::indicator_shows_only_in_scroll_mode
 - proof:G-STRIP-INDICATORS
-- cargo:strip_choices::tests::choosing_writes_the_key_and_refuses_unknown_values
-- cargo:strip_choices::tests::every_option_is_a_value_of_its_key
-- cargo:strip_menu::tests::a_row_sets_its_value_of_the_key
-- cargo:strip_menu::tests::the_focus_mode_menu_offers_its_own_values
-- cargo:strip_position::tests::every_position_has_its_own_icon_and_tooltip
+- runa:shared::strip_choices::tests::choosing_writes_the_key_and_refuses_unknown_values
+- runa:shared::strip_choices::tests::every_option_is_a_value_of_its_key
+- runa:strip_menu::tests::a_row_sets_its_value_of_the_key
+- runa:strip_menu::tests::the_focus_mode_menu_offers_its_own_values
+- runa:the_map_fades_as_the_motion_policy_has_it
+- runa:the_map_has_nothing_in_it_until_it_is_shown
+- runa:the_workspace_popup_is_upright
+- runa:the_upright_popup_is_at_the_side_of_the_monitor
+- runa:the_workspace_popups_surface_grows_with_the_text
+- runa:shared::strip_position::tests::every_position_has_its_own_icon_and_tooltip
 - cargo:take_mode_drops_taken_windows_as_columns
 - cargo:take_mode_drops_in_place_and_clears_on_mode_change
 - cargo:strip_geometry_gaps_overflow_and_advertise
@@ -317,9 +322,9 @@
 - cargo:runtime::tab_indicator_tests::switching_tabs_recolors_and_damages_both_segments
 - proof:G-SCROLL-TABS
 - proof:G-SCROLL-NEW-WINDOW
-- cargo:super_return_opens_a_new_window_in_scroll_mode_only
-- cargo:scroll_mode_takes_super_return_from_other_bindings
-- cargo:a_new_window_needs_a_focused_app_that_can_open_one
+- runa:super_return_opens_a_new_window_in_scroll_mode_only
+- runa:scroll_mode_takes_super_return_from_other_bindings
+- runa:a_new_window_needs_a_focused_app_that_can_open_one
 - proof:G-SCROLL-TOP-BAR
 - cargo:super_ctrl_b_toggles_the_top_bar_and_moves_nothing
 - cargo:gnome_mode_shows_the_top_bar_and_forwards_super_ctrl_b
@@ -334,10 +339,33 @@
 - proof:V-STRIP-INSTALLED
 - proof:V-STRIP-EDGE-STATIONARY
 - proof:V-STRIP-COLUMN-CHORDS
+- proof:G-SCROLL-FLOAT-HIDE
+- proof:G-SCROLL-FLOAT-SWITCHER
+- cargo:floating_windows_reports_the_floating_layer_and_its_dialogs
+- cargo:floating_windows_round_trip_and_their_count_is_bounded
+- cargo:floating_windows_stay_in_recency_order_with_the_setting_off
+- cargo:a_focused_strip_window_lists_the_strip_first
+- cargo:a_focused_floating_window_lists_the_floating_layer_first
+- cargo:apps_are_grouped_after_the_layers_are_listed
+- cargo:leaving_scroll_mode_restores_the_recency_order
+- cargo:the_order_holds_while_the_switcher_is_open
+- cargo:floating_layer_hides_and_shows_without_moving_or_restacking
+- cargo:floating_layer_with_an_empty_strip_focuses_nothing_and_comes_back
+- cargo:recent_floating_window_is_hidden_and_recalled
+- cargo:activating_a_hidden_floating_window_reveals_it_alone
+- cargo:leaving_scroll_mode_reveals_the_floating_layer
+- cargo:floating_layer_does_nothing_without_floating_windows
+- cargo:a_hidden_floating_window_tiled_and_floated_again_is_shown
+- cargo:a_hidden_floating_windows_dialog_is_hidden_with_it
+- cargo:recent_floating_window_is_recalled_when_its_dialog_was_focused_last
+- cargo:floating_layer_leaves_scratch_overlay_windows_in_sight
+- cargo:a_hidden_floating_window_that_becomes_a_scratch_overlay_is_shown
+- runa:the_floating_layer_keys_are_unbound_by_default_and_follow_a_rebinding
+- proof:S-RUNA-SCROLLING
 
 **Evidence:**
 
-a Tuna Desktop extra with niri 26.04 as its reference (`docs/niri-parity.md`): 16px gaps on every side, columns tiled on every edge (no CSD shadow; X11 columns through `_GTK_EDGE_CONSTRAINTS`, so a frames-client frame drops its shadow too), new columns right of the focused one by default (Super+Shift+W cycles PaperWM's open-window-position right, left, start, end, below, above, the last two joining the focused column; asserted by scripts/tuna-scroll-proof; Super+T takes the focused window, Super+Ctrl+T adds another and Super+T drops them as columns right of the focused one, asserted by scripts/tuna-scroll-proof; the cycle is written to `org.tuna.shell.strip open-window-position`, which the compositor follows live and the top panel's indicator in `crates/shell-gtk/src/strip_position.rs` shows, with a per-position icon and tooltip, only in scroll mode and with `show-bar-indicators` on (off by default, as niri has no such indicator); the indicator is its own top-bar button whose menu sets the key; asserted by scripts/tuna-scroll-proof's `open-window-position written left`), the view scrolling the least that shows the focused column whole (niri's default), niri's 4px #7fc8ff focus ring;
+a Tuna Desktop extra with niri 26.04 as its reference (`docs/niri-parity.md`): 16px gaps on every side, columns tiled on every edge (no CSD shadow; X11 columns through `_GTK_EDGE_CONSTRAINTS`, so a frames-client frame drops its shadow too), new columns right of the focused one by default (Super+Shift+W cycles PaperWM's open-window-position right, left, start, end, below, above, the last two joining the focused column; asserted by scripts/tuna-scroll-proof; Super+T takes the focused window, Super+Ctrl+T adds another and Super+T drops them as columns right of the focused one, asserted by scripts/tuna-scroll-proof; the cycle is written to `org.tuna.shell.strip open-window-position`, which the compositor follows live and the top panel's indicator in `crates/shell-common/src/strip_position.rs` shows, with a per-position icon and tooltip, only in scroll mode and with `show-bar-indicators` on (off by default, as niri has no such indicator); the indicator is its own top-bar button whose menu sets the key; asserted by scripts/tuna-scroll-proof's `open-window-position written left`), the view scrolling the least that shows the focused column whole (niri's default), niri's 4px focus ring, in GNOME's accent colour rather than niri's #7fc8ff;
 the view glides to its target on niri's default view-movement spring (critically damped, stiffness 800, epsilon 0.0001; `crates/compositor/src/spring.rs`), settling in about 0.4 s, while clients are configured once at the target and only drawn positions animate, windows moving and changing height inside a column on the same spring;
 columns hold several windows: Super+Shift+[ / Super+Shift+] consume a lone window into the bottom of the neighboring column or expel a shared one into a new column on that side keeping the column's width, Super+I / Super+O take the next column's top window and send the bottom one out (niri's actions; niri binds them to Mod+[ / Mod+] / Mod+, / Mod+., which PaperWM's keys took in #1989; GNOME 51 binds none of these chords), Super+Up/Down move focus inside a shared column and Shift moves the window;
 the shell control protocol focuses, moves and resizes the focused column and reports the columns (`StripAction`, `StripLayout`; #2014);
@@ -359,17 +387,19 @@ niri's `focus-window-or-workspace-*`, `swap-window-*` and looping focus actions 
 so are `focus-workspace-previous`, `move-column-to-workspace-previous` and `move-column-to-workspace-1` to `-9`, a number past the end meaning the last workspace, while Super+digit and Super+Above_Tab stay GNOME's (#2003; G-SCROLL-WORKSPACES binds the first and a numbered one, which no cited run has passed yet);
 `move-column-to-new-workspace-below` and `-above`, unbound too, take the whole focused column to a workspace inserted next to the active one, and do nothing for a column alone on its workspace or with a fixed workspace count (#2003; G-SCROLL-WORKSPACES binds the first, which no cited run has passed yet);
 Super+Ctrl+V, or Float and Tile in the window menu, moves the focused window between the strip and a floating layer above it, where GNOME's move, resize, maximize and edge tiling apply, Super+Ctrl+Shift+V moves focus between the two, and a right click while a window is dragged with the left button switches which of them it drops in (niri `toggle-window-floating`, `switch-focus-between-floating-and-tiling`; #1668, G-SCROLL-FLOAT);
+with `org.tuna.shell.strip switcher-floating-separately` on (off by default), Runa's switchers list the focused window's layer first, floating or strip (PaperWM; #2012; G-SCROLL-FLOAT-SWITCHER, in `runa/switcher-layers`);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
-Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
+Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-common/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;
 in scroll mode a three-finger sideways swipe moves the view with the fingers and on release projects their momentum, snaps to a column edge and focuses the furthest whole column (niri `view_offset_gesture_end`), a vertical one switches workspaces (releasing on the `workspace-switch-animation` spring or `off` from the fingers' velocity, while `easing` keeps GNOME's release; `G-SCROLL-SWIPE-SPRING`), while a workspace slide runs every workspace in view shows its focus mark, as niri does, on the window that arriving there focuses, `paperwm` only if that is a column (`G-SCROLL-SWIPE`; #3540), and four fingers keep GNOME's overview swipe (`org.tuna.shell.strip touchpad-swipe`, #1648), and `strip-swipe-fingers` gives the strip four-finger sideways swipes instead, or none (#2028), `workspace-swipe-fingers` does the same for the up and down swipes that switch workspaces, leaving the others to the overview (#2028), while `strip-swipe-sensitivity` multiplies how far a swipe moves the strip and `strip-swipe-friction` divides how far it coasts after the fingers lift, both 1.0 (niri's behaviour) by default (#2028);
 on a touchscreen one finger dragged sideways from the top bar scrolls the view 1:1 and settles on a column the same way, while a tap or a vertical drag stays with the bar (PaperWM, #2013; D-TOUCH-STRIP);
 the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only, with a mark before it in the colour `org.tuna.shell.strip workspace-colors` (empty by default) gives that name, and `org.tuna.shell.strip keep-named-workspaces` (off by default) keeps every workspace up to the last name, plus an empty one, there, and `open-on-workspace` (empty by default) opens an app on its named workspace without focus, and `workspace-backgrounds` (empty by default) shows a named workspace's own desktop picture instead of GNOME's while it is active, with the lock screen unchanged, and `workspace-directories` (empty by default) starts programs from the overview, the dash, app menus and the Run dialog in the active named workspace's directory, and `workspaces-without-top-bar` (empty by default) hides the top bar on the workspaces it names, where Super+Ctrl+B brings it back for that name only (#2006; G-SCROLL-WS-BACKGROUND, G-SCROLL-WS-DIRECTORY and G-SCROLL-WS-TOP-BAR, which no cited run has passed yet);
 GNOME's up and down workspace keys (Ctrl+Alt+Up/Down, with Shift to move the window) go to the previous and next workspace in scroll mode only, the switcher popup stands in a column there, and a layout switch re-arranges an open overview (#2004; G-SCROLL-WS-VERTICAL, which no cited run has passed yet);
 the overview's workspace cards and thumbnails stack in a column in scroll mode, and in its window picker a vertical swipe with `workspace-swipe-fingers` fingers moves that column, 300 units a workspace, while other vertical swipes keep GNOME's overview gesture (#2004; G-SCROLL-OVERVIEW-SWIPE, which no cited run has passed yet);
-in that window picker the previews read in the strip's left-to-right order and a vertical wheel or two-finger scroll steps the column one workspace without moving a window (#3513; G-SCROLL-OVERVIEW-ORDER, which no cited run has passed yet);
+in that window picker the previews read in the strip's left-to-right order and a vertical wheel or two-finger scroll steps the column one workspace without moving a window (#3513; G-SCROLL-OVERVIEW-ORDER passed in CI run 52656103431, gtk-shell shard 3, at `97606713e`; the shard failed at a later, separate gate);
 columns, widths and heights survive a Super+Shift+T round trip while floating rectangles restore exactly, and a window changing workspace leaves its column;
 the Marlin image built from source in CI run 38878636595 drives the strip with real QMP input across 10 installed frames, including a grip resize, a title-drag reorder and a VT cancel, and a stationary edge (V-STRIP-INSTALLED, V-STRIP-EDGE-STATIONARY; `scripts/lib/vm_strip_acceptance.py`), and #812's exact-head run 40811403179 passed 11 frames with a compositor-owned Super+drag;
 main marlin-vm run 43698158084 (`30e46799e`, package `1.0.0beta.3-1`) passed V-STRIP-INSTALLED's 14 installed frames, adding a real Super+] consume, a GTK grip height resize inside the shared column and a Super+] expel, and V-STRIP-EDGE-STATIONARY;
 V-STRIP-COLUMN-CHORDS, inside the same installed strip run, walks focus with Super+Up/Down in the shared column and drives Super+Shift+[ expel, Super+I take, Super+O send and Super+Shift+] consume, each endpoint three stable compositor snapshots, which no cited run has passed yet, so the installed proof does not yet cover Super+Up/Down inside a column or Super+[ / Super+, / Super+., and the row stays nested;
-Runa Tuna shows the minimap, the name, its mark, the picture and the position bar by the same rules, checked in a session by `runa/scrolling`; Runa's minimap also fades in and out over 100 ms (`shell::FADE`, as its other popups), kept under Reduced Motion, instant with animations off and scaled by the slow-down factor, which the GTK shell's does not (#3540; `the_map_fades_as_the_motion_policy_has_it` and `the_map_has_nothing_in_it_until_it_is_shown` in `runa/src/strip.rs`)
+Runa Tuna shows the minimap, the name, its mark, the picture and the position bar by the same rules, checked in a session by `runa/scrolling`; Runa's minimap also fades in and out over 150 ms (`strip::MAP_FADE`), kept under Reduced Motion, instant with animations off and scaled by the slow-down factor, which the GTK shell's does not (#3540; `the_map_fades_as_the_motion_policy_has_it` and `the_map_has_nothing_in_it_until_it_is_shown` in `runa/src/strip.rs`; in a session, `runa/motion`'s `map` part requires pictures of the map part of the way, coming and going)
+Runa's workspace popup, a column in scroll mode, stands in the middle of the monitor's right edge (left in a right-to-left locale), and at the bottom centre in the other layouts (#3992; `the_upright_popup_is_at_the_side_of_the_monitor` in `runa/src/strip.rs`; `runa/scrolling` checks where the popup is in a session, windowed and scrolling).

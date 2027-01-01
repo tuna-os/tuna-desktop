@@ -7,7 +7,7 @@ fn main() {
     let mut list = String::from("[\n");
     for context in ["actions", "status"] {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../crates/shell-gtk/icons/scalable")
+            .join("../crates/shell-common/icons/scalable")
             .join(context);
         println!("cargo:rerun-if-changed={}", dir.display());
         let files = std::fs::read_dir(&dir).expect("the GTK shell's icons are there");

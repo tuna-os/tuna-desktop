@@ -15,8 +15,8 @@ exclude = [
   "third-party/**", "**/vendor/**", ".spektacular/**", "**/fixtures/**", "**/corpus/**",
   "**/tests/**", "**/test/**", "**/benches/**", "**/examples/**", "**/testdata/**",
   "**/e2e/**", "**/fuzz/**", "**/*_test.rs", "**/*_tests.rs", "**/tests.rs", "**/test_*",
-  # Runa is not the default shell yet (ADR 0027, #2569), and the
-  # budgets were seeded before it came to main. Seed them anew with it at the switch.
+  # Runa (ADR 0027) is a workspace of its own, and the
+  # budgets were seeded before it came to main. Seed them anew to include it.
   "runa/**",
 ]
 exclude-rust-tests = true
@@ -31,13 +31,13 @@ budget = 195
 description = ".unwrap() in non-test Rust"
 pattern = '\.unwrap\(\)'
 include = ["**/*.rs"]
-budget = 116
+budget = 115
 
 [metrics.allow]
 description = "#[allow(...)] / #![allow(...)] in non-test Rust"
 pattern = '#!?\[allow\('
 include = ["**/*.rs"]
-budget = 42
+budget = 41
 
 [metrics.ignored-tests]
 description = "#[ignore] tests, anywhere outside vendored trees"

@@ -57,12 +57,13 @@ flushes to Smithay's per-draw texture fences.
 
 ## Regression gate (#315)
 
-Tuna Desktop's target is to match or beat GNOME 51 on every metric below, and never to regress. `scripts/tuna-perf-gate` compares each paired run with the budgets in [`budgets.json`](budgets.json). The decision is recorded in [ADR 0009](../adr/0009-performance-regression-budgets.md).
+Tuna Desktop's target is to match or beat GNOME 51 on every metric below, and never to regress. `scripts/tuna-perf-gate` compares each paired run with the budgets in [`budgets.json`](budgets.json). The decision is recorded in [ADR 0009](../adr/0009-performance-regression-budgets.md), and Runa's budgets in [ADR 0038](../adr/0038-runa-performance-budgets.md).
 
 ### When it runs
 
 - **Nightly** (03:23 UTC), on the latest trusted main package: the one from the newest completed main push, scheduled or dispatched `ci` run whose `arch-package` job succeeded, even if other lanes were red. The lane passes over runs with no live package, such as pushes that ran only the light CI battery, and runs whose `arch-package` job did not succeed, and records them in `package-candidate-selection.json`. Any enforced budget that regresses fails the run.
 - **On dispatch**, from any branch. Run `gh workflow run performance-baseline.yml --ref <branch>`, optionally with `-f package_run=<ci run id>`. The run measures main's package with the branch's measurement code. It enforces budgets unless you pass `-f enforce=false`.
+- **The shell** is Runa, the default, which the budgets are of ([ADR 0038](../adr/0038-runa-performance-budgets.md)). The run fails when Runa gives way to the GTK shell. A dispatch with `-f runa=false` measures the GTK shell instead: it only reports, and uploads `marlin-performance-gtk`. A disk export needs `runa=false`.
 - **On a pull request that changes the measurement code**, the existing path trigger runs it in report-only mode.
 
 It never runs on ordinary pull requests: one run takes about three hours on a KVM runner. The cheap part runs in every PR's `check` job: the gate's unit tests (`scripts/lib/tuna-perf-gate-tests.py`) and the ratchet check on `budgets.json`.

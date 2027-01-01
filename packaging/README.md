@@ -6,7 +6,7 @@
 | Arch Linux package (TunaOS Marlin) | `packaging/arch/PKGBUILD` | CI `arch-package` job |
 | AUR recipe `tuna-desktop-git` (not published yet) | `scripts/tuna-aur-recipe OUTDIR`, which derives it from `packaging/arch/PKGBUILD` | CI `aur-package` job, which builds it with `makepkg` and runs the nested smoke proof on the installed package (#1365) |
 | Fedora COPR package (not published yet) | `packaging/copr/tuna-desktop.spec`; `.copr/Makefile` has COPR's `srpm` target, where `scripts/tuna-copr-srpm OUTDIR` writes the release tag's version into the source RPM's spec | CI `fedora-package` job, which builds the source RPM through that Makefile, rebuilds it and runs the nested smoke proof on the installed package (#1365) |
-| Nix flake (`nix run .#nested`) | `flake.nix`, `flake.lock` | CI `nix-package` job, which runs the nested smoke proof on it |
+| Nix flake (`nix run .#nested`) | `flake.nix`, `flake.lock` | CI `nix-package` job, which runs the nested smoke proof and `runa/nix` on it |
 | Marlin preview image | `packaging/marlin/Containerfile` | CI `marlin-image` job (main) |
 
 All three stamp the version from the git tag, and every binary's
@@ -29,8 +29,12 @@ also opens Tuna Desktop in a window inside GNOME. Upstreaming a `marlin:tuna`
 flavor to `tuna-os/tunaOS` (#69) follows once hardware runs in the VM
 lane (#68) are green.
 
-The Arch package, `.deb`, and RPM ship `tuna-shell-gtk` (ADR 0006) as the
-sole desktop shell; the legacy `tuna-shell-host` painter has been retired.
+The Arch package, `.deb`, and RPM ship Runa (`runa-tuna`, ADR 0027) as the
+desktop shell, with `tuna-settings`, and the deprecated `tuna-shell-gtk`. They
+require Mesa's software Vulkan driver, lavapipe (`vulkan-swrast` on Arch, part of
+`mesa-vulkan-drivers` elsewhere), so Runa also starts on a computer whose graphics
+card has no Vulkan driver. Their builds run `runa/setup`,
+which fetches Rune over the network. The legacy `tuna-shell-host` painter has been retired.
 The `.deb` targets Ubuntu 26.04; Debian 13 requires a separate packaged
 backport and installed-session qualification (see `docs/install.md`).
 

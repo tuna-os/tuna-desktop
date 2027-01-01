@@ -415,15 +415,20 @@ class Build(unittest.TestCase):
             (data / "runa-gpu-report").mkdir(parents=True)
             result = {"shell": "runa", "scale": 1.0, "ready": 0.86, "shell_mib": 146.2,
                       "overview": {"shell_cpu": 0.36, "compositor_cpu": 0.99},
-                      "frames": {"median": 16.7, "p95": 26.6, "late": 6.7}}
+                      "frames": {"median": 16.7, "p95": 26.6, "late": 6.7, "opening": {"pause": 87.4}}}
+            gnome = {"shell": "gnome", "version": "51.0", "scale": 1.0, "ready": 0.9, "shell_mib": 240,
+                     "overview": {"shell_cpu": 2.0}, "frames": {"opening": {"frames": 17}}}
             (data / "runa-gpu-report/report.json").write_text(json.dumps(
-                {"devices": [["Radeon 8060S", "radv", True]], "results": [result]}))
+                {"devices": [["Radeon 8060S", "radv", True]], "results": [result, gnome]}))
             (data / "release.json").write_text(json.dumps({"tag": "v1.0.0-beta.9"}))
             out = Path(tmp) / "_site"
             S.build(data, out, built="test")
             page = (out / "index.html").read_text()
             self.assertIn("Radeon 8060S (radv)", page)
             self.assertIn('<th scope="row">Runa</th><td>1×</td><td>0.86</td><td>146</td>', page)
+            self.assertIn("<td>6.7</td><td>87.4</td></tr>", page)
+            self.assertIn('<th scope="row">GNOME 51.0</th><td>1×</td><td>0.90</td><td>240</td><td>2.00</td><td>—</td>',
+                          page)
             self.assertIn("Beta (1.0.0-beta.9)", page)
             (data / "runa-gpu-report/report.json").write_text('{"results": [1]}')
             self.assertIsNone(S.gpu_report(data))

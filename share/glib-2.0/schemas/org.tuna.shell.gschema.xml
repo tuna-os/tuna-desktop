@@ -180,6 +180,18 @@
         Off by default to match GNOME Shell 51.
       </description>
     </key>
+    <key name="round-all-corners" type="b">
+      <default>false</default>
+      <summary>Rounded corners for all apps</summary>
+      <description>
+        While on, every app's floating or scrolling-strip window is clipped
+        to the 15 px radius of libadwaita windows, not only the apps in
+        round-corner-app-ids. A window that draws its own shadow is clipped
+        at the frame inside it, and keeps the shadow. A corner the window
+        already rounds as much is left as drawn. Maximized, tiled and
+        fullscreen windows stay square.
+      </description>
+    </key>
     <key name="round-corner-app-ids" type="as">
       <default>['zen', 'zen-browser', 'app.zen_browser.zen']</default>
       <summary>Apps whose windows get rounded corners</summary>
@@ -194,6 +206,16 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
+    <key name="switcher-floating-separately" type="b">
+      <default>false</default>
+      <summary>List floating windows apart in the switcher</summary>
+      <description>
+        In scroll mode, Alt+Tab and the window switcher list the windows of
+        the focused window's layer, floating or strip, before those of the
+        other layer. Each keeps its most recent order. Off, the list is by
+        recency alone.
+      </description>
+    </key>
     <key name="show-bar-indicators" type="b">
       <default>false</default>
       <summary>Show the new-window position and focus mode in the top bar</summary>
@@ -243,10 +265,11 @@
       </description>
     </key>
     <key name="focus-ring-active-color" type="s">
-      <default>'#7fc8ff'</default>
+      <default>''</default>
       <summary>Focus ring colour while the column has the keyboard</summary>
       <description>
-        As "#rrggbb". Any other value acts as the default.
+        As "#rrggbb". Empty, the default, or any other value follows GNOME's
+        accent color (org.gnome.desktop.interface accent-color).
       </description>
     </key>
     <key name="focus-ring-inactive-color" type="s">
@@ -366,7 +389,8 @@
         "always" centers it in the work area where the strip's ends allow.
         "on-overflow" centers it only when the column and its gaps are
         wider than the work area. "edge" keeps it at the nearer edge of
-        the work area, a gap in, where the strip's ends allow. Gesture
+        the work area, a gap in, where the strip's ends allow. A strip's
+        only column is centered in every mode but "edge". Gesture
         snapping uses the same mode.
         Super+Shift+C cycles the value, and the top panel shows it while
         the scrolling layout is on.
@@ -627,7 +651,8 @@
         it does in niri: sideways it scrolls the strip of columns, with
         momentum, settling on a column edge and focusing the furthest
         column in view; up and down it switches workspaces. Four-finger
-        swipes keep GNOME's gestures, so up opens the Activities overview.
+        swipes up and down keep GNOME's gestures, so up opens the
+        Activities overview. Sideways ones move nothing.
         strip-swipe-fingers and workspace-swipe-fingers change the number
         of fingers for each direction. "gnome" keeps GNOME's three-finger gestures in the scrolling
         layout too. The floating layout always uses GNOME's gestures.
@@ -640,8 +665,8 @@
         How many fingers a sideways touchpad swipe needs to scroll the
         strip in the scrolling layout: "three" or "four". "disabled"
         never scrolls it. A sideways swipe with any other number of
-        fingers keeps GNOME's gesture and switches workspaces. Up and
-        down swipes do not change. Used only while touchpad-swipe is
+        fingers moves nothing, since workspaces are stacked vertically. Up
+        and down swipes do not change. Used only while touchpad-swipe is
         "niri".
       </description>
     </key>
@@ -1418,6 +1443,24 @@
         fullscreen or tiled to an edge.
       </description>
     </key>
+    <key name="toggle-floating-layer" type="as">
+      <default>[]</default>
+      <summary>Hide or show the floating windows</summary>
+      <description>
+        Hide every floating window of scroll mode's floating layer on the
+        current workspace, or show them again where they were. Unbound by
+        default; does nothing outside scroll mode.
+      </description>
+    </key>
+    <key name="toggle-recent-floating-window" type="as">
+      <default>[]</default>
+      <summary>Hide or recall a floating window</summary>
+      <description>
+        Hide the focused window of scroll mode's floating layer, or bring
+        back and focus the floating window used last. Unbound by default;
+        does nothing outside scroll mode.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->
@@ -1766,6 +1809,16 @@
         it on too.
       </description>
     </key>
+    <key name="transparent" type="b">
+      <default>false</default>
+      <summary>Transparent dock</summary>
+      <description>
+        Draw the dock and the overview's dash with no tint. While the shell
+        blur covers them they are clear glass and blur the live scene
+        whatever static-blur says; otherwise they have no background. High
+        contrast keeps them opaque. Only the Runa shell follows it.
+      </description>
+    </key>
     <key name="dock-position" enum="org.tuna.shell.dock.position">
       <default>'BOTTOM'</default>
       <summary>Dock position</summary>
@@ -1948,7 +2001,7 @@
   </schema>
   <schema id="org.tuna.desktop.session" path="/org/tuna/desktop/session/">
     <key name="app-restore" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Reopen apps after login</summary>
       <description>
         Relaunch the apps that were open at logout, through gnome-session
@@ -1956,12 +2009,12 @@
         call. While on, the session manager reports RestoreSupported, so
         GNOME Settings shows "Reopen Windows After Login" (the
         org.gnome.desktop.session save-restore key). Read when the session
-        starts. Off by default: gnome-session 51 has this feature switched
-        off, so GNOME 51 reopens no apps.
+        starts. GNOME 51 reopens no apps: gnome-session 51 has this feature
+        switched off.
       </description>
     </key>
     <key name="restore-windows" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Bring windows back after logout and reboot</summary>
       <description>
         Reopen the apps that were open and put their windows where they
@@ -2489,6 +2542,16 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.panel" path="/org/tuna/shell/panel/">
+    <key name="transparent" type="b">
+      <default>false</default>
+      <summary>Transparent top bar</summary>
+      <description>
+        Draw the top bar with no tint. While the shell blur covers it, it is
+        clear glass: it blurs the live scene whatever static-blur says and
+        stays so next to windows. Otherwise it has no background. High
+        contrast keeps it opaque. Only the Runa shell follows it.
+      </description>
+    </key>
     <key name="battery-gauge" type="b">
       <default>false</default>
       <summary>Battery gauge in the top bar and quick settings</summary>
@@ -2499,6 +2562,19 @@
         icon: green with a bolt while charging, the foreground colour
         normally, yellow at 20 % or less, red with "!" at 10 % or less,
         and an all-red indicator at 5 % or less. False is GNOME 51.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.scratch" path="/org/tuna/shell/scratch/">
+    <key name="overlay-windows" type="as">
+      <default>['org.tunaos.Quickcast:Quickcast Webcam']</default>
+      <summary>Scratch overlay windows</summary>
+      <description>
+        Windows matched as scratch overlays stay floating above other
+        windows and on every workspace, and are kept out of the
+        scrolling strip and Mosaic layouts. Each entry matches an app ID
+        and optional title as "app-id" or "app-id:title" (exact match,
+        or glob pattern with * and ?).
       </description>
     </key>
   </schema>

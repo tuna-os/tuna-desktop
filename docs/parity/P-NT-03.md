@@ -27,7 +27,7 @@
 - cargo:notifications::tests::app_identity_and_acknowledgement_survive_a_restart
 - cargo:intake::tests::hints_read_through_the_dbus_variant_layer
 - cargo:intake::tests::live_bus::notify_files_on_the_delivery_context_thread
-- cargo:sound_feedback::tests::notification_sounds_prefer_the_theme_name_like_gnome
+- runa:shared::sound_feedback::tests::notification_sounds_prefer_the_theme_name_like_gnome
 - cargo:lock_notifications::tests::detail_lines_escape_and_flatten_like_gnome
 - cargo:lock_notifications::tests::a_redacted_box_keeps_the_fill_it_was_built_with_like_gnome
 - proof:G-NOTIFY-POLICY
@@ -36,9 +36,9 @@
 - proof:G-NOTIFY-LOCK-LIVE
 - proof:G-NOTIFY-SOUND
 - proof:G-NOTIFY-RESTORE
-- cargo:logic::tests::lock_notifications_push_the_clock_up_like_unlock_dialog_layout
+- runa:shared::logic::tests::lock_notifications_push_the_clock_up_like_unlock_dialog_layout
 - proof:G-NOTIFY-LOCK-PUSH
-- cargo:mpris::tests::metadata_is_validated_like_mpris_js
+- runa:shared::mpris::tests::metadata_is_validated_like_mpris_js
 - proof:G-NOTIFY-LOCK-MEDIA
 - cargo:notifications::tests::force_expanded_is_read_as_the_banner_shows
 - cargo:notify::timer_tests::a_banner_the_pointer_left_goes_at_once
@@ -75,6 +75,11 @@
 - proof:V-NOTIFY-PERSIST
 - proof:V-NOTIFY-SOUND
 - proof:V-NOTIFY-SETTINGS
+- proof:V-RUNA-NOTIFY
+- runa:a_card_with_a_number_keeps_the_fill_it_was_built_with
+- runa:a_banners_actions_share_its_width
+- runa:the_button_that_opens_a_banner_shows_only_under_the_pointer
+- proof:S-RUNA-LOCK-PARTS
 
 **Evidence:**
 
@@ -84,7 +89,7 @@ the lock screen draws GNOME's `NotificationsBox` inside the session-lock surface
 critical ones get the critical style and nothing more.
 As UnlockDialogLayout places it, a list taller than the room under the clock raises the clock and prompt, at most to a tenth of the height from the top, and only the rest scrolls (G-NOTIFY-LOCK-PUSH).
 A redacted entry never carries a title or body, so neither reaches pixels or the accessible tree (G-NOTIFY-LOCK, G-NOTIFY-LOCK-PIXELS).
-Above the sources, newest first, each MPRIS player on the session bus that can play shows as GNOME's `MediaMessage` (`crates/shell-gtk/src/mpris.rs`, mpris.js): its app's name and icon (else its `Identity`), cover or `audio-x-generic-symbolic`, track title and artists validated as `_updateState` does, and previous/play-pause/next controls that drive it while locked, sensitive by `CanGoPrevious`/`CanGoNext`;
+Above the sources, newest first, each MPRIS player on the session bus that can play shows as GNOME's `MediaMessage` (`crates/shell-common/src/mpris.rs`, mpris.js): its app's name and icon (else its `Identity`), cover or `audio-x-generic-symbolic`, track title and artists validated as `_updateState` does, and previous/play-pause/next controls that drive it while locked, sensitive by `CanGoPrevious`/`CanGoNext`;
 it shows by its app's `enable` and combined `show-in-lock-screen`, live, and registers the app in `application-children` (`policy.store()`; G-NOTIFY-LOCK-MEDIA);
 its rows update in place, so a pressed control keeps its focus, and zoom in and out over `MESSAGE_MS` as the calendar's do, the box staying until the last departing row has gone (LOCK-MEDIA-MOTION, inside G-NOTIFY-LOCAL-LIFECYCLE).
 A source box that newly shows on the lock screen, or whose count changes, wakes the blanked screen unless `show-banners` is off (unlockDialog.js `_wakeUpScreenForSource`): the shell sends the compositor `WakeUpScreen` (wire 0.55), which lifts the idle fade without faking user input or unlocking and keeps the lightbox off past `idle-delay` until the next user activity and idle cycle, as screenShield.js `_wakeUpScreen` turns its lightbox off, and emits `org.gnome.ScreenSaver.WakeUpScreen` for gnome-settings-daemon's power plugin (G-NOTIFY-WAKE).
@@ -165,3 +170,5 @@ Run 52353143441's collapsed-body cut-off ("line ..." against "line...") now matc
 The clock times differ only because the sides ran minutes apart, and the pointer parked in the bottom right corner of Tuna's frames is from the capture script.
 
 Runa Tuna's lock screen has boxes of the same width and fills them by the same rule (`lock_notices::tests::a_card_with_a_number_keeps_the_fill_it_was_built_with`), and leaves out the sources that are hidden. Its banners have GNOME 51's full-width buttons and show the expand button only under the pointer (`tests::messages::a_banners_actions_share_its_width`, `tests::messages::the_button_that_opens_a_banner_shows_only_under_the_pointer`).
+On the installed Marlin image: Runa's lock screen says which app wrote and not what (V-RUNA-NOTIFY, `runa/vm/drive`).
+In a headless Runa session: the lock screen names the app that notified, shows the text only where the app may, and leaves out the apps that are kept off it (S-RUNA-LOCK-PARTS, `runa/lock-parts`).

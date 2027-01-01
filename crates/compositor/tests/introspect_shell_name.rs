@@ -16,7 +16,7 @@
 //! connection of this very process (the shell's PID) is not the shell
 //! either.
 
-#[path = "../../shell-gtk/src/introspect_forward.rs"]
+#[path = "../../shell-common/src/introspect_forward.rs"]
 mod introspect_forward;
 
 use std::collections::HashMap;

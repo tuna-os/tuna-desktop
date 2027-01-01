@@ -29,12 +29,60 @@
             libglvnd wayland libxkbcommon libx11 libxcb libxcursor libxi
             libxrandr libxfixes libxext libxrender pam librsvg cairo glib
             libwacom libglycin
+            # Runa: Vulkan, which draws it, and its fonts.
+            vulkan-loader fontconfig freetype
           ];
           nativeBuildInputs = with pkgs; [
             pkg-config rustPlatform.bindgenHook wrapGAppsHook4 glib
           ];
+          # Rune and rune-adwaita, which runa/setup would fetch, at the revisions
+          # runa/Cargo.toml names. A full revision needs no hash here.
+          runaPins = (builtins.fromTOML (builtins.readFile ./runa/Cargo.toml)).dependencies;
+          fetchPin = pin: builtins.fetchGit { url = pin.git; inherit (pin) rev; shallow = true; };
+          # The shell's font, beside the host's.
+          fonts = pkgs.writeText "tuna-fonts.conf" ''
+            <?xml version="1.0"?>
+            <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+            <fontconfig>
+              <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+              <dir>${pkgs.adwaita-fonts}/share/fonts</dir>
+            </fontconfig>
+          '';
         in
         rec {
+          # The shell (ADR 0027) and its settings app: a workspace of its own, so
+          # a build of its own. tuna-desktop below installs and wraps both.
+          runa = pkgs.rustPlatform.buildRustPackage {
+            pname = "runa-tuna";
+            version = semver;
+            src = self;
+            cargoRoot = "runa";
+            buildAndTestSubdir = "runa";
+            cargoLock.lockFile = ./runa/Cargo.lock;
+            postPatch = ''
+              patchShebangs runa/setup
+              runa/setup ${fetchPin runaPins.rune} ${fetchPin runaPins.adw}
+            '';
+            nativeBuildInputs = with pkgs; [ pkg-config rustPlatform.bindgenHook glib git ];
+            buildInputs = with pkgs; [ glib libgweather pipewire libxkbcommon ];
+            # Its tests run in runa.yml.
+            doCheck = false;
+            # Without it Runa offers no settings: neither in the app grid nor in
+            # quick settings.
+            postInstall = ''
+              install -Dm0644 -t $out/share/applications \
+                runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop
+            '';
+            TUNA_VERSION = "v${semver}";
+            meta = {
+              description = "Tuna Desktop's shell and settings app, drawn with Rune";
+              homepage = "https://github.com/tuna-os/tuna-desktop";
+              license = pkgs.lib.licenses.gpl3Plus;
+              mainProgram = "runa-tuna";
+              platforms = systems;
+            };
+          };
+
           tuna-desktop = pkgs.rustPlatform.buildRustPackage {
             pname = "tuna-desktop";
             version = semver;
@@ -43,28 +91,28 @@
               lockFile = ./Cargo.lock;
               # The jxl crates come from a git pin, not crates.io, so
               # importCargoLock needs their checkout hash (see #3577).
-              # All thirteen share one checkout, hence one hash.
+              # All thirteen share one checkout, submodules included, hence one hash.
               outputHashes = {
-                "jxl-bitstream-1.1.0" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-coding-1.0.1" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-color-0.11.0" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-frame-0.13.3" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-grid-0.6.2" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-image-0.13.0" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-jbr-0.2.1" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-modular-0.11.3" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-oxide-0.12.6" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-oxide-common-1.0.0" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-render-0.12.4" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-threadpool-1.0.0" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
-                "jxl-vardct-0.11.1" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-bitstream-1.1.0" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-coding-1.0.1" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-color-0.11.0" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-frame-0.13.3" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-grid-0.6.2" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-image-0.13.0" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-jbr-0.2.1" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-modular-0.11.3" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-oxide-0.12.6" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-oxide-common-1.0.0" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-render-0.12.4" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-threadpool-1.0.0" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
+                "jxl-vardct-0.11.1" = "sha256-BYHdCKExVZxNooF9Nu1zOyNeB5m7uz0ynR8fudyABfg=";
               };
             };
             inherit buildInputs nativeBuildInputs;
             cargoBuildFlags = [
               "-p" "tuna-compositor" "-p" "tuna-shell-host" "-p" "tuna-shell-gtk"
               "-p" "tuna-wallpaper-svg" "-p" "tuna-x11-frames" "-p" "tuna-greeter"
-              "-p" "tuna-clouddrive"
+              "-p" "tuna-clouddrive" "-p" "tuna-extensions-app"
             ];
             # The workspace suite needs a seat, GPU and session buses.
             doCheck = false;
@@ -73,6 +121,15 @@
               install -Dm0644 -t $out/share/glib-2.0/schemas \
                 share/glib-2.0/schemas/org.tuna.shell.gschema.xml
               glib-compile-schemas $out/share/glib-2.0/schemas
+              # Copies, not links: the compositor starts the shell beside its own
+              # program, and Runa falls back to the GTK shell beside its own.
+              install -Dm0755 -t $out/bin ${runa}/bin/runa-tuna ${runa}/bin/tuna-settings
+              install -Dm0644 -t $out/share/applications ${runa}/share/applications/*.desktop
+            '';
+            # Runa opens tuna-settings by name, and no profile has it in a
+            # session that `nix run` starts.
+            preFixup = ''
+              gappsWrapperArgs+=(--suffix PATH : "$out/bin")
             '';
             # After fixup, which drops run paths no linked library needs.
             postFixup = ''
@@ -107,8 +164,13 @@
               export LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri
               export GBM_BACKENDS_PATH=${pkgs.mesa}/lib/gbm
             fi
-            exec ${tuna-desktop}/bin/tuna-compositor \
-              --shell-bin ${tuna-desktop}/bin/tuna-shell-gtk "$@"
+            # The same for Vulkan, which draws Runa. With Mesa's software driver,
+            # for a graphics card without one.
+            if [ ! -e /run/opengl-driver ] && [ -z "''${VK_DRIVER_FILES:-}''${VK_ICD_FILENAMES:-}" ]; then
+              export VK_DRIVER_FILES=${pkgs.mesa}/share/vulkan/icd.d
+            fi
+            export FONTCONFIG_FILE="''${FONTCONFIG_FILE:-${fonts}}"
+            exec ${tuna-desktop}/bin/tuna-compositor "$@"
           '';
         });
 

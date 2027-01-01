@@ -9,53 +9,62 @@
 **Tests:**
 
 - proof:G-TUNA-TOUR
-- cargo:the_whole_tour_goes_through_every_part_and_back_to_the_layout
-- cargo:the_last_step_goes_on_once_whichever_reports_it_first
-- cargo:the_whole_tour_offers_each_part_before_it_starts
-- cargo:a_part_can_be_skipped_and_the_whole_tour_ended
-- cargo:leaving_a_layout_midway_ends_the_whole_tour
-- cargo:the_whole_tour_keeps_its_practice_windows_between_layouts
-- cargo:the_whole_tour_started_over_a_layouts_closes_its_practice_windows
-- cargo:the_overview_and_app_grid_count_as_they_open
-- cargo:a_desktop_prompt_names_keys_and_a_pointers_way
-- cargo:only_the_overview_steps_point_at_the_workspace_pill
-- cargo:the_card_says_which_part_of_the_whole_tour_it_is_in
+- runa:the_whole_tour_goes_through_every_part_and_back_to_the_layout
+- runa:a_finished_tour_says_so_and_which_layout_is_on
+- runa:only_the_last_part_of_the_whole_tour_completes_it
+- runa:an_unfinished_tour_says_nothing_of_completing
+- runa:the_last_step_leaves_a_card_that_says_so_until_done
+- runa:the_last_step_goes_on_once_whichever_reports_it_first
+- runa:the_whole_tour_offers_each_part_before_it_starts
+- runa:a_part_can_be_skipped_and_the_whole_tour_ended
+- runa:skipping_a_parts_offer_goes_on_to_the_next
+- runa:a_parts_offer_says_which_it_is_and_skips_it_or_ends_the_tour
+- runa:leaving_a_layout_midway_ends_the_whole_tour
+- runa:the_whole_tour_keeps_its_practice_windows_between_layouts
+- runa:the_whole_tour_started_over_a_layouts_closes_its_practice_windows
+- runa:the_overview_and_app_grid_count_as_they_open
+- runa:a_desktop_prompt_names_keys_and_a_pointers_way
+- runa:only_the_overview_steps_point_at_the_workspace_pill
+- runa:the_card_says_which_part_of_the_whole_tour_it_is_in
+- runa:the_join_step_says_which_key_works_where
+- runa:step_two_opens_a_window_when_there_is_no_other_to_focus
+- runa:mosaics_practice_windows_are_too_large_to_fit_many
 - proof:G-SCROLL-TOUR
 - proof:G-SCROLL-TOUR-EVENTS
 - proof:G-SCROLL-TOUR-OFFER
 - proof:G-SCROLL-TOUR-POINTER
 - proof:G-TOUR-SEARCH
-- cargo:the_search_finds_tours_by_their_words
+- runa:the_search_finds_tours_by_their_words
 - cargo:a_drag_or_resize_is_reported_once_when_it_ends
 - proof:G-MOSAIC-TOUR
 - proof:G-MOSAIC-TOUR-OFFER
 - proof:G-MOSAIC-TOUR-END
 - proof:G-MOSAIC-TOUR-POINTER
 - cargo:mosaic_events_report_a_keyboard_swap_as_a_drop
-- cargo:a_mosaic_prompt_leaves_out_a_swap_chord_bound_elsewhere
-- cargo:finishing_a_tour_restores_the_layout_and_offers_nothing
-- cargo:finishing_a_tour_started_with_its_layout_on_stays_in_it
-- cargo:the_mosaic_swap_step_says_how_to_reach_a_tiled_window
+- runa:a_mosaic_prompt_leaves_out_a_swap_chord_bound_elsewhere
+- runa:finishing_a_tour_restores_the_layout_and_offers_nothing
+- runa:finishing_a_tour_started_with_its_layout_on_stays_in_it
+- runa:the_mosaic_swap_step_says_how_to_reach_a_tiled_window
 - cargo:a_layout_read_is_stale_only_when_taken_before_the_write
-- cargo:turning_mosaic_on_offers_its_tour_once
-- cargo:both_answers_to_the_mosaic_offer_are_remembered
-- cargo:a_direct_switch_or_a_lock_closes_the_offer_unanswered
-- cargo:a_suppressed_mosaic_offer_is_kept_for_later
+- runa:turning_mosaic_on_offers_its_tour_once
+- runa:both_answers_to_the_mosaic_offer_are_remembered
+- runa:a_direct_switch_or_a_lock_closes_the_offer_unanswered
+- runa:a_suppressed_mosaic_offer_is_kept_for_later
 - proof:G-MOSAIC-TOUR-EVENTS
-- cargo:each_mosaic_step_advances_only_on_its_own_event
-- cargo:a_tour_takes_no_event_of_the_other_layout
-- cargo:skipping_the_mosaic_tour_restores_the_layout_and_offers_nothing
-- cargo:switching_layouts_or_locking_ends_the_mosaic_tour
-- cargo:the_other_tour_replaces_one_under_way_and_keeps_the_way_back
-- cargo:a_mosaic_prompt_names_keys_that_work_in_mosaic
-- cargo:only_a_whole_mosaic_event_is_taken_from_a_feature
-- cargo:turning_scrolling_on_offers_the_tour_once
-- cargo:searching_for_the_tour_finds_its_control
-- cargo:a_search_that_finds_only_the_tour_points_to_its_control
-- cargo:both_answers_to_the_offer_are_remembered
-- cargo:a_suppressed_offer_is_kept_for_later
-- cargo:only_a_user_session_without_the_welcome_dialog_may_offer
-- cargo:a_lock_or_leaving_scrolling_closes_the_offer_without_an_answer
+- runa:each_mosaic_step_advances_only_on_its_own_event
+- runa:a_tour_takes_no_event_of_the_other_layout
+- runa:skipping_the_mosaic_tour_restores_the_layout_and_offers_nothing
+- runa:switching_layouts_or_locking_ends_the_mosaic_tour
+- runa:the_other_tour_replaces_one_under_way_and_keeps_the_way_back
+- runa:a_mosaic_prompt_names_keys_that_work_in_mosaic
+- runa:only_a_whole_mosaic_event_is_taken_from_a_feature
+- runa:turning_scrolling_on_offers_the_tour_once
+- runa:searching_for_the_tour_finds_its_control
+- runa:a_search_that_finds_only_the_tour_points_to_its_control
+- runa:both_answers_to_the_offer_are_remembered
+- runa:a_suppressed_offer_is_kept_for_later
+- runa:only_a_user_session_without_the_welcome_dialog_may_offer
+- runa:a_lock_or_leaving_scrolling_closes_the_offer_without_an_answer
 - cargo:layout_events_report_opening_but_not_closing_a_window
 - cargo:layout_events_report_focusing_and_moving_a_column
 - cargo:layout_events_report_cycling_and_adjusting_a_width
@@ -76,31 +85,37 @@
 - cargo:layout_events_report_the_user_sliding_the_view
 - cargo:layout_events_report_switching_and_moving_between_workspaces
 - cargo:layout_events_leave_out_workspaces_renumbered_by_compaction
+- cargo:layout_events_name_the_window_moved_to_another_workspace
+- cargo:layout_events_name_no_window_a_workspace_renumbers
+- cargo:moved_windows_are_taken_once_with_their_event
+- cargo:a_moved_window_round_trips_as_its_id_alone
+- cargo:moving_a_practice_window_completes_the_move_step_in_either_order
+- cargo:moving_the_users_window_does_not_complete_the_move_step
 - cargo:layout_events_report_the_overview_and_leaving_scroll_mode
 - cargo:layout_events_are_sent_once_in_order_to_a_shell_that_lists_them
 - cargo:a_layout_event_is_one_byte_that_never_changes
 - cargo:what_changes_behind_the_lock_is_not_reported
-- cargo:a_step_advances_only_on_its_own_event
-- cargo:a_prompt_leaves_out_a_chord_scroll_mode_takes
-- cargo:starting_the_tour_turns_scrolling_on_and_skip_restores_the_layout
-- cargo:leaving_scrolling_ends_the_tour_and_keeps_the_layout_chosen
-- cargo:a_wrong_event_leaves_the_guide_at_its_step
-- cargo:restarting_the_tour_goes_to_its_first_step_and_keeps_the_way_back
-- cargo:a_lock_ends_the_tour_and_none_starts_behind_it
-- cargo:the_tour_practises_on_an_empty_workspace_or_on_none
-- cargo:without_an_empty_workspace_the_tour_uses_the_open_windows
-- cargo:the_practice_windows_and_the_switch_advance_no_step
-- cargo:every_end_of_the_tour_closes_the_practice_windows_and_goes_back
-- cargo:a_lock_closes_the_practice_windows_and_goes_back_after_the_unlock
-- cargo:the_way_back_follows_the_users_windows
-- cargo:restarting_keeps_the_practice_windows_and_the_way_back
-- cargo:restarting_on_the_practice_workspace_stays_there
-- cargo:restarting_with_no_practice_window_left_sets_the_practice_up_again
-- cargo:a_new_window_from_a_practice_window_is_the_tours_to_open
-- cargo:taking_the_tour_without_an_offer_answers_it
-- cargo:a_refused_switch_leaves_the_tour_on_the_open_windows
-- cargo:leaving_scrolling_before_the_windows_are_up_ends_the_tour
-- cargo:only_a_whole_layout_event_is_taken_from_a_feature
+- runa:a_step_advances_only_on_its_own_event
+- runa:a_prompt_leaves_out_a_chord_scroll_mode_takes
+- runa:starting_the_tour_turns_scrolling_on_and_skip_restores_the_layout
+- runa:leaving_scrolling_ends_the_tour_and_keeps_the_layout_chosen
+- runa:a_wrong_event_leaves_the_guide_at_its_step
+- runa:restarting_the_tour_goes_to_its_first_step_and_keeps_the_way_back
+- runa:a_lock_ends_the_tour_and_none_starts_behind_it
+- runa:the_tour_practises_on_an_empty_workspace_or_on_none
+- runa:without_an_empty_workspace_the_tour_uses_the_open_windows
+- runa:the_practice_windows_and_the_switch_advance_no_step
+- runa:every_end_of_the_tour_closes_the_practice_windows_and_goes_back
+- runa:a_lock_closes_the_practice_windows_and_goes_back_after_the_unlock
+- runa:the_way_back_follows_the_users_windows
+- runa:restarting_keeps_the_practice_windows_and_the_way_back
+- runa:restarting_on_the_practice_workspace_stays_there
+- runa:restarting_with_no_practice_window_left_sets_the_practice_up_again
+- runa:a_new_window_from_a_practice_window_is_the_tours_to_open
+- runa:taking_the_tour_without_an_offer_answers_it
+- runa:a_refused_switch_leaves_the_tour_on_the_open_windows
+- runa:leaving_scrolling_before_the_windows_are_up_ends_the_tour
+- runa:only_a_whole_layout_event_is_taken_from_a_feature
 - cargo:an_on_demand_layer_takes_the_keyboard_on_a_press_and_gives_it_back
 - cargo:mosaic_events_report_opening_and_closing_a_window
 - cargo:mosaic_events_report_a_window_that_does_not_fit_as_it_opens
@@ -127,12 +142,14 @@
 - cargo:a_drop_is_told_when_the_grab_ends
 - cargo:leaving_is_reported_once_and_never_from_behind_the_lock
 - cargo:scroll_workspace_switch_returns_to_the_column_it_left
+- proof:S-RUNA-TOURS
+- proof:S-RUNA-SCROLLING
 
 **Evidence:**
 
-The Tuna Tour runs the desktop part (overview, app grid, notifications and calendar, Quick Settings), then offers Scrolling and Mosaic on the same card; each layout starts only when its offer is taken, and its practice windows wait while the next part is offered. The card says which part it is in. The shell itself sees the desktop part's actions; a menu's step goes on once the menu closes.
+The Tuna Tour runs the desktop part (overview, app grid, notifications and calendar, Quick Settings), then offers Scrolling and Mosaic on the same card; each layout starts only when its offer is taken, and its practice windows wait while the next part is offered. The card says which part it is in, also on an offer, whose Skip This Part goes on to the next offer and End Tour ends the tour. The shell itself sees the desktop part's actions; a menu's step goes on once the menu closes.
 G-TUNA-TOUR in the welcome slice of the gtk-shell lane starts it from the welcome dialog, takes the desktop part by keyboard, takes the offered Scrolling part, skips to the Mosaic offer, takes that part and ends it there.
-`crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, never which window it was.
+`crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, which names no window; for each window moved to another workspace it also sends `layout_window_moved` with its id.
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 `crates/compositor/src/mosaic_events.rs` does the same for Mosaic and sends `mosaic_event`: a window opened, closed, did not fit or was dropped after a drag, and Mosaic was left; G-MOSAIC-TOUR-EVENTS proves it. The Mosaic tour has five steps on the same card, practice windows and way back; the shell grabs Super+Return while it runs.
 G-MOSAIC-TOUR in the gtk-shell lane starts it from the menu, takes its first step with Super+Return and leaves it with Skip.
@@ -140,14 +157,19 @@ Its drag step is done with a pointer or finger drag, or with a keyboard swap (Su
 Finishing a tour's last step turns the layout from before the tour back on, also when the step's keys switch to another, so a tour taken with its layout already on, as from the offer card, ends in that layout; leaving the layout at an earlier step keeps the one chosen. At that last step the shell waits for the setting to change, not only for the compositor's report, and the compositor ignores only a read taken before its own write of the setting ran, so the restore cannot be lost under that write.
 G-MOSAIC-TOUR-END starts the Mosaic tour from the shortcuts overlay and takes all 5 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, the layout is Windowed again and no user window has moved.
 G-MOSAIC-TOUR-POINTER starts it from the Window Layout menu and takes all 5 steps with the pointer alone, sending no key: it opens apps from the overview's dash, closes a practice window with its title bar's button, drags a tiled window's title bar to another tile and chooses Windowed in Quick Settings; the end is checked as above.
-The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
+The shell has the steps (`crates/shell-common/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
 G-TOUR-SEARCH types `scrolling tour` in the overview, sees the Scrolling Tour result without the Mosaic one, presses Return and sees the tour's card with Scrolling on; Skip puts the layout back. The overview's search also finds the Mosaic and Desktop tours by tour, scrolling, mosaic, tiling, layout, paperwm, niri, help, tutorial and desktop.
 G-SCROLL-TOUR-POINTER starts the Scrolling tour from the Window Layout menu and takes all 12 steps with the pointer alone, sending no key, then checks the end as above.
 A view slid by holding a dragged title bar at the screen's edge is reported while it is held, since the drop can put the view back or move the column.
 A held window leaves the strip, so the view slides only if the other columns overflow; two half-width columns do not, and the card therefore says to widen one window by its edge first, with another still showing (`strip_move_edge_scroll_needs_the_other_columns_to_overflow`).
 Full width would not do, as it puts every other title bar off screen (`strip_full_width_column_leaves_no_other_window_on_screen`).
 The row stays partial because its proofs run nested, not on the installed Marlin desktop.
+The join step names each of its two keys with the side it works from. With fewer than two practice windows left open as step 2 begins, the tour opens another.
+In Runa Tuna the practice windows opened for Mosaic are at least 480x360, so that a screen is soon full; `runa/tours` runs at 1536x960, checks that no more than eight are open when one does not fit, and closes both before the Scrolling tour's second step.
+The Mosaic swap step names four arrow chords as one.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
+With practice windows listed, step 10 is done only when `layout_window_moved` names one of them; the shell infers no move from workspace numbers (#3924).
+While it waits and a window of the user's is focused, or another workspace is active, the card asks them back to a practice window first; G-SCROLL-TOUR goes to the user's workspace at step 9 to see it (#3889).
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
 Finally it starts the tour there again and takes all 12 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, also the one moved to another workspace, and no user window has moved.
@@ -155,4 +177,5 @@ Where scroll mode takes a GNOME chord for itself (Super+Shift+Page Up and Down m
 The same card offers each layout's tour once, on the first switch to that layout; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, sees the note follow the workspaces, presses Skip and sees no second offer.
 G-MOSAIC-TOUR-OFFER does the same for Mosaic, without the workspace check. It then takes the tour from the card, with Mosaic already on, opens a window with Super+Return and sees Skip give the key back. Last, it starts the Mosaic tour from the shortcuts overlay by keyboard and leaves it with Skip.
 The offer card does not take the keyboard as it appears, by decision, so that it never interrupts typing: the Window Layout menu and the shortcuts overlay are the keyboard routes to each tour, and no keyboard access to the offer's buttons is added.
+In Runa, a tour's last step leaves a card that says the tour is complete and which layout is on, and that the previous one was restored when the tour had turned its layout on; *Done* closes it. `runa/tours` checks it after the whole tour's last step.
 Runa Tuna has the same tours, offers and practice windows; `runa/tours` takes every step of the whole tour in a session, taking each offered layout before its steps, and `runa/scrolling` answers Scrolling's offer.

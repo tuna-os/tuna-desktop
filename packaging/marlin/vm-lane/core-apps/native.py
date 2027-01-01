@@ -376,7 +376,13 @@ def crash_journal(context, pid):
                   and 'Stack trace of thread' in _journal_message(entry)]
         if worker:
             message = _journal_message(worker[-1])
-    own = entries(f'_PID={pid}')[-40:]
+    # The kernel names each thread that crashed in an audit record under the
+    # same PID. Keep those apart from the last messages: a process that
+    # repeats a warning pushed them out (run 52735604201: 40 GStreamer
+    # assertions, so the crash lost the thread names its check needs).
+    own = entries(f'_PID={pid}')
+    crashed = [entry for entry in own if _journal_message(entry).startswith('ANOM_ABEND ')]
+    own = [entry for entry in own if entry not in crashed][-40:] + crashed[-40:]
     return {'pid': pid, 'exe': record.get('COREDUMP_EXE'), 'signal': int(record.get('COREDUMP_SIGNAL', 0)),
             'coredump_message': message[:65536],
             'app_messages': [_journal_message(entry)[:2000] for entry in own
@@ -610,7 +616,9 @@ def dispatch(operation, arguments, context):
         return observed
     if operation == 'camera-response':
         actor = arguments['actor']
+        # The frontend's call: the GTK shell passes it on, so a second one goes to GTK (ADR 0034).
         requests = [row for row in _rows(PORTAL_LOG) if row.get('member') == 'AccessDialog'
+                    and row['sender_identity']['exe'] == '/usr/lib/xdg-desktop-portal'
                     and row['body'][0] == arguments['request_path'] and row['body'][1] == actor['id']]
         if len(requests) != 1:
             raise RuntimeError('original Camera Request/backend handle not unique')
@@ -731,11 +739,18 @@ def dispatch(operation, arguments, context):
                 raise RuntimeError('no actual original-app Camera portal method call observed')
             request = calls[-1]
             accesses = [row for row in _rows(PORTAL_LOG) if row.get('member') == 'AccessDialog'
+                        and row['sender_identity']['exe'] == '/usr/lib/xdg-desktop-portal'
                         and row['body'][0].startswith('/org/freedesktop/portal/desktop/request/')
                         and row['body'][1] == actor['id']]
             if not accesses:
                 raise RuntimeError('no real Camera backend AccessDialog for original app')
             backend = accesses[-1]
+            # Runa draws the question itself, as a shell surface. Under the GTK shell, which
+            # passes it on, it is the GTK backend's window.
+            shell = desktop('shell-actor', {}, context)
+            if Path(f"/proc/{shell['pid']}/exe").resolve().name == 'runa-tuna':
+                return shell | {'original_requester': actor, 'camera_request': request,
+                                'backend_request': backend}
             candidates = []
             for item in Path('/proc').iterdir():
                 if not item.name.isdigit():

@@ -217,6 +217,8 @@ pub(crate) struct Blurred {
     pub commit: usize,
     /// Whether Blur my Shell's static blur is on for this surface's part.
     pub still: bool,
+    /// Whether this surface is the top bar.
+    pub bar: bool,
     /// The shell part or application style, when this surface takes one.
     pub style: Option<BlurStyle>,
     /// Surface-local, clipped to the surface's size.
@@ -232,6 +234,17 @@ pub(crate) struct Blurred {
     /// to a subsurface below the toplevel, so the blur goes beneath the
     /// tree's back-most element (`background_blur::back_most`).
     pub tree: Vec<Id>,
+}
+
+impl Blurred {
+    /// Whether this surface draws the wallpaper's blurred copy, if there is
+    /// one. The dash is blurred live in the `overview`, over the backdrop
+    /// there. The bar has no blur in the overview, but the shell takes it
+    /// away only a frame or more after the overview opens: until then the
+    /// bar looks as it did, rather than being blurred anew for that frame.
+    pub(crate) fn takes_still(&self, overview: bool) -> bool {
+        self.still && (self.bar || !overview)
+    }
 }
 
 impl BackgroundEffects {
@@ -415,13 +428,12 @@ impl BackgroundEffects {
             .filter_map(|weak| weak.upgrade().ok())
             .filter_map(|surface| {
                 let rects = blur_region(&surface)?;
-                let style = self
+                let part = self
                     .shell
                     .iter()
                     .find(|(weak, _)| weak.upgrade().ok().as_ref() == Some(&surface))
-                    .map(|(_, part)| (self.style_of(*part), self.is_still(*part)));
-                let still = style.is_some_and(|(_, still)| still);
-                Some((surface, rects, style.map(|(style, _)| style), still))
+                    .map(|(_, part)| *part);
+                Some((surface, rects, part))
             });
         let windows = self
             .windows
@@ -430,8 +442,7 @@ impl BackgroundEffects {
                 Some((
                     weak.upgrade().ok()?,
                     region.clone(),
-                    Some(self.style_of(BlurPart::Applications)),
-                    false,
+                    Some(BlurPart::Applications),
                 ))
             })
             .filter(|(surface, ..)| blur_region(surface).is_none());
@@ -444,7 +455,8 @@ impl BackgroundEffects {
         };
         requested
             .chain(windows)
-            .filter_map(|(surface, rects, style, still)| {
+            .filter_map(|(surface, rects, part)| {
+                let style = part.map(|part| self.style_of(part));
                 let (size, marker) = with_states(&surface, |states| {
                     let size = states
                         .data_map
@@ -492,7 +504,8 @@ impl BackgroundEffects {
                     style,
                     marker,
                     commit: hasher.finish() as usize,
-                    still,
+                    still: part.is_some_and(|part| self.is_still(part)),
+                    bar: part == Some(BlurPart::Panel),
                     rects,
                     size,
                     styled,

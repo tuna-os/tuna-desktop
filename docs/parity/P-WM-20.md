@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, active only in Mosaic, which is off by default. Owner: compositor; tracked in #2034
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-MOSAIC-KEYS
@@ -20,7 +22,7 @@
 - cargo:neighbours_follow_the_shelves
 - cargo:swapping_exchanges_neighbours_only
 - cargo:swaps_move_the_window_its_way_and_keep_every_tile
-- cargo:mosaic_chords_are_free_in_gnome_51
+- runa:mosaic_chords_are_free_in_gnome_51
 
 **Evidence:**
 

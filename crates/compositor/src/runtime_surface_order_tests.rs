@@ -258,9 +258,26 @@ impl Peer {
 
     /// The same, every pixel `bgra`.
     fn fill(&mut self, surface: &WlSurface, width: i32, height: i32, bgra: [u8; 4]) {
+        let pixels = bgra.repeat((width * height) as usize);
+        self.fill_bytes(surface, width, height, &pixels);
+    }
+
+    /// The same from `pixels`, BGRA rows.
+    fn fill_bytes(&mut self, surface: &WlSurface, width: i32, height: i32, pixels: &[u8]) {
+        self.fill_damaged(surface, (width, height), pixels, (0, 0, width, height));
+    }
+
+    /// [`Self::fill_bytes`], damaging only `damage` (x, y, width, height).
+    fn fill_damaged(
+        &mut self,
+        surface: &WlSurface,
+        (width, height): (i32, i32),
+        pixels: &[u8],
+        damage: (i32, i32, i32, i32),
+    ) {
         let stride = width * 4;
         let mut file = tempfile::tempfile().unwrap();
-        std::io::Write::write_all(&mut file, &bgra.repeat((width * height) as usize)).unwrap();
+        std::io::Write::write_all(&mut file, pixels).unwrap();
         let pool = self.globals.shm.as_ref().unwrap().create_pool(
             file.as_fd(),
             stride * height,
@@ -271,7 +288,7 @@ impl Peer {
         pool.destroy();
         self.files.push(file);
         surface.attach(Some(&buffer), 0, 0);
-        surface.damage_buffer(0, 0, width, height);
+        surface.damage_buffer(damage.0, damage.1, damage.2, damage.3);
         surface.commit();
     }
 
@@ -1389,6 +1406,46 @@ fn strip_border_is_drawn_inside_the_focus_indicator() {
             );
         }
     }
+}
+
+/// #3994: the ring takes the accent, live, unless its key names a colour
+/// or a gradient.
+#[test]
+fn focus_ring_follows_the_accent_unless_overridden() {
+    use crate::windows::{FocusIndicator, FocusRing};
+    let mut s = Session::new();
+    s.comp.state.set_output_size(1280, 800);
+    s.manager.set_motion_allowed(false);
+    let _window = s.window();
+    s.manager.set_scroll(&mut s.comp.state, true);
+    s.manager.set_focus_indicator(FocusIndicator::Ring);
+    s.manager.step_strip_view(0.0);
+    let view = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    let drawn = |s: &Session, accent| {
+        let elements =
+            focus_ring_elements(&s.manager, &s.comp.state, view, accent, &HashSet::new());
+        assert!(!elements.is_empty());
+        elements[0].color()
+    };
+    let (blue, orange) = ([0.0, 0.0, 1.0], [1.0, 0.5, 0.0]);
+    // As the schema ships it: no colour of its own.
+    s.manager
+        .set_focus_ring(FocusRing::from_keys(4, "", "#505050", "#9b0000"));
+    assert_eq!(drawn(&s, blue), Color32F::new(0.0, 0.0, 1.0, 1.0));
+    assert_eq!(drawn(&s, orange), Color32F::new(1.0, 0.5, 0.0, 1.0));
+    let red = FocusRing::from_keys(4, "#ff0000", "#505050", "#9b0000");
+    s.manager.set_focus_ring(red);
+    assert_eq!(drawn(&s, blue), Color32F::new(1.0, 0.0, 0.0, 1.0));
+    s.manager
+        .set_focus_ring(FocusRing::from_keys(4, "", "", "").with_gradients(
+            "#00ff00 #00ff00",
+            "",
+            "",
+        ));
+    assert_eq!(drawn(&s, blue), Color32F::new(0.0, 1.0, 0.0, 1.0));
 }
 
 /// #2025: the open and close keys drive the drawn effects, in scroll mode
@@ -2805,6 +2862,390 @@ fn a_listed_apps_window_is_drawn_with_rounded_corners() {
     assert_eq!(plain(&mut renderer, &s), [RED; 3]);
 }
 
+/// #3991: `round-all-corners` rounds an unlisted app's floating window
+/// too, live, and leaves it square when maximized or turned off again. Each
+/// change bumps the generation the frame signature carries, so the corners
+/// are repainted although no client damaged anything.
+#[cfg(feature = "drm")]
+#[test]
+fn round_all_corners_rounds_an_unlisted_apps_window() {
+    const BODY: [u8; 4] = [200, 160, 120, 255];
+    const RED: u8 = 120;
+    let Some(mut renderer) = headless_renderer() else {
+        skipped_without_gl();
+        return;
+    };
+    let mut s = Session::new();
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let surface = s.app.surface();
+    let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+    let toplevel = xdg.get_toplevel(&s.app.qh, ());
+    toplevel.set_app_id("firefox".into());
+    surface.commit();
+    s.pump(|s| s.app.globals.configures >= 1);
+    let server = s.app.server_surface(&s.comp, &surface);
+    let id = s
+        .manager
+        .window_ids()
+        .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+        .unwrap();
+    let frame = s.manager.geometry(id).unwrap();
+    s.app.fill(&surface, frame.size.w, frame.size.h, BODY);
+    s.roundtrip();
+    s.manager.reconcile(&mut s.comp.state);
+    let size = (
+        frame.loc.x + frame.size.w + 8,
+        frame.loc.y + frame.size.h + 8,
+    );
+    // The red channel of the window's top left pixel: 0 is the black behind.
+    let corner = |renderer: &mut GlesRenderer, s: &Session| {
+        let red = red_channel(renderer, s, size, 1.0, None, 1.0);
+        red[(frame.loc.y * size.0 + frame.loc.x) as usize]
+    };
+
+    assert_eq!(s.manager.round_corner_radius(id), 0, "off by default");
+    assert_eq!(corner(&mut renderer, &s), RED);
+    let before = s.manager.round_corner_generation();
+    s.manager.set_round_all_corners(true);
+    assert_ne!(s.manager.round_corner_generation(), before, "repaints");
+    assert_eq!(s.manager.round_corner_radius(id), 15);
+    assert_eq!(corner(&mut renderer, &s), 0);
+    let on = s.manager.round_corner_generation();
+    s.manager.set_round_all_corners(true);
+    assert_eq!(s.manager.round_corner_generation(), on, "nothing changed");
+    assert!(s.manager.set_maximized(&mut s.comp.state, id, true));
+    s.manager.reconcile(&mut s.comp.state);
+    assert_eq!(s.manager.round_corner_radius(id), 0, "maximized");
+    assert!(s.manager.set_maximized(&mut s.comp.state, id, false));
+    s.manager.reconcile(&mut s.comp.state);
+    s.manager.set_round_all_corners(false);
+    assert_ne!(s.manager.round_corner_generation(), on, "repaints");
+    assert_eq!(s.manager.round_corner_radius(id), 0);
+    assert_eq!(corner(&mut renderer, &s), RED);
+}
+
+/// #3991: a window that draws its own shadow margins (as browsers do) is
+/// clipped to its window geometry, not its buffer: its frame's corners are
+/// cut, a subsurface over one too, and the shadow stays, filling the cut
+/// wedge.
+#[cfg(feature = "drm")]
+#[test]
+fn round_all_corners_clips_a_shadowed_window_to_its_geometry() {
+    use smithay::backend::allocator::Fourcc;
+    use smithay::backend::renderer::ImportMem;
+    // Margins: left, top, right, bottom, uneven as libadwaita's are.
+    const MARGINS: (i32, i32, i32, i32) = (16, 10, 16, 16);
+    // Premultiplied BGRA.
+    const BODY: [u8; 4] = [200, 160, 120, 255];
+    const SHADOW: [u8; 4] = [30, 30, 30, 80];
+    const RED: u8 = 120;
+    let Some(mut renderer) = headless_renderer() else {
+        skipped_without_gl();
+        return;
+    };
+    let (mut s, surface, xdg, id) = unlisted_toplevel();
+    let (w, h) = (400, 300);
+    let (left, top, right, bottom) = MARGINS;
+    let (bw, bh) = (w + left + right, h + top + bottom);
+    // The buffer: shadow margins around a body whose corners have the
+    // radius `round`, the shadow showing past the arc.
+    let buffer = |round: f64| -> Vec<u8> {
+        (0..bh)
+            .flat_map(|y| (0..bw).map(move |x| (x - left, y - top)))
+            .flat_map(|(x, y)| {
+                let inside = x >= 0 && y >= 0 && x < w && y < h;
+                let dx = (round - (f64::from(x.min(w - 1 - x)) + 0.5)).max(0.0);
+                let dy = (round - (f64::from(y.min(h - 1 - y)) + 0.5)).max(0.0);
+                let cover = match inside {
+                    false => 0.0,
+                    true if dx > 0.0 && dy > 0.0 => (0.5 - (dx.hypot(dy) - round)).clamp(0.0, 1.0),
+                    true => 1.0,
+                };
+                std::array::from_fn::<u8, 4, _>(|c| {
+                    let (under, over) = (f64::from(SHADOW[c]), f64::from(BODY[c]));
+                    (under + (over - under) * cover).round() as u8
+                })
+            })
+            .collect()
+    };
+    xdg.set_window_geometry(left, top, w, h);
+    s.app.fill_bytes(&surface, bw, bh, &buffer(0.0));
+    s.roundtrip();
+    s.manager.reconcile(&mut s.comp.state);
+    let frame = s.manager.geometry(id).unwrap();
+    assert_eq!((frame.size.w, frame.size.h), (w, h), "{frame:?}");
+    let size = (1280, 800);
+    let shot =
+        |renderer: &mut GlesRenderer, s: &Session| red_channel(renderer, s, size, 1.0, None, 1.0);
+    let at = |red: &[u8], x: i32, y: i32| red[(y * size.0 + x) as usize];
+    let (x0, y0) = (frame.loc.x, frame.loc.y);
+    let (x1, y1) = (x0 + w - 1, y0 + h - 1);
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+    let shadow = SHADOW[2];
+    let check = |red: &[u8], clipped: bool, what: &str| {
+        for (x, y) in corners {
+            let want = if clipped { shadow } else { RED };
+            assert!(
+                at(red, x, y).abs_diff(want) <= 3,
+                "{what}: corner {x},{y} is {}, not {want}",
+                at(red, x, y)
+            );
+        }
+        // The body and the shadow beside the frame are as drawn.
+        assert!(at(red, x0 + w / 2, y0 + h / 2).abs_diff(RED) <= 3, "{what}");
+        assert!(at(red, x0 + 20, y0).abs_diff(RED) <= 3, "{what}: top edge");
+        for (x, y) in [(x0 - 4, y0 + h / 2), (x0 - 4, y0 - 4), (x1 + 4, y1 + 4)] {
+            assert!(
+                at(red, x, y).abs_diff(shadow) <= 3,
+                "{what}: shadow {x},{y}"
+            );
+        }
+    };
+    check(&shot(&mut renderer, &s), false, "off");
+    s.manager.set_round_all_corners(true);
+    check(&shot(&mut renderer, &s), true, "on");
+
+    // Under the dim and the tint, the shadow still fills the wedge.
+    let dimmed = red_channel(&mut renderer, &s, size, 1.0, None, 0.5);
+    assert!(at(&dimmed, x0, y0).abs_diff(shadow / 2) <= 3);
+    let tint = FrameColor::night_light(
+        &mut renderer,
+        Some(crate::night_light::ColorGains {
+            red: 0.5,
+            green: 1.0,
+            blue: 1.0,
+        }),
+    )
+    .unwrap();
+    let tinted = red_channel(&mut renderer, &s, size, 1.0, Some(&tint), 1.0);
+    assert!(at(&tinted, x0, y0).abs_diff(shadow / 2) <= 3);
+
+    // A subsurface over the top left corner of the frame is cut too.
+    let subcompositor = s.app.globals.subcompositor.clone().unwrap();
+    let content = s.app.surface();
+    let sub = subcompositor.get_subsurface(&content, &surface, &s.app.qh, ());
+    sub.set_position(left, top);
+    sub.set_desync();
+    s.app.fill(&content, 64, 64, BODY);
+    surface.commit();
+    s.roundtrip();
+    s.manager.reconcile(&mut s.comp.state);
+    check(&shot(&mut renderer, &s), true, "under a subsurface");
+    content.attach(None, 0, 0);
+    content.commit();
+    s.roundtrip();
+
+    // A buffer stored upside down is cut at the same corners: the margins
+    // are uneven, so a mapping that ignored the transform would miss them.
+    let flipped: Vec<u8> = buffer(0.0)
+        .chunks(bw as usize * 4)
+        .rev()
+        .flatten()
+        .copied()
+        .collect();
+    surface.set_buffer_transform(wayland_client::protocol::wl_output::Transform::Flipped180);
+    s.app.fill_bytes(&surface, bw, bh, &flipped);
+    s.roundtrip();
+    check(&shot(&mut renderer, &s), true, "flipped buffer");
+    surface.set_buffer_transform(wayland_client::protocol::wl_output::Transform::Normal);
+    s.app.fill_bytes(&surface, bw, bh, &buffer(0.0));
+    s.roundtrip();
+
+    // Its old frame while it changes size has no shadow: clipped whole.
+    let texels = [200u8, 160, 120, 255].repeat((w * h) as usize);
+    let texture = renderer
+        .import_memory(&texels, Fourcc::Abgr8888, (w, h).into(), false)
+        .unwrap();
+    s.manager.size_changes_mut().begin(
+        id,
+        frame,
+        frame,
+        (w - 40, h).into(),
+        crate::size_change::Snapshot {
+            texture,
+            id: Id::new(),
+        },
+        Duration::from_millis(5000),
+    );
+    let red = shot(&mut renderer, &s);
+    assert!(
+        corners.iter().all(|&(x, y)| at(&red, x, y) <= 3),
+        "old frame"
+    );
+    s.manager
+        .size_changes_mut()
+        .skip(id, frame, frame, "test", Duration::from_millis(5000));
+}
+
+/// #3991: a client that rounds its own corners at about 15 px looks the
+/// same with the option on, over a shadow that fades with the distance from
+/// its arc and has libadwaita's 1 px outline. Square corners and clearly
+/// smaller ones are still cut, and a repaint of the shadow margins alone
+/// repaints the corners, whose fill is sampled from them.
+#[cfg(feature = "drm")]
+#[test]
+fn round_all_corners_leaves_a_clients_own_corners_alone() {
+    use smithay::backend::renderer::element::Element;
+    let Some(mut renderer) = headless_renderer() else {
+        skipped_without_gl();
+        return;
+    };
+    let (mut s, surface, xdg, id) = unlisted_toplevel();
+    let (w, h, left, top) = (400, 300, 16, 10);
+    let (bw, bh) = (w + 32, h + 26);
+    // White premultiplied shadows, so the red channel reads their alpha,
+    // around a frame of radius `round` with a body of alpha `body`.
+    let buffer = |round: f64, outline: f64, body: f64| -> Vec<u8> {
+        (0..bh)
+            .flat_map(|y| (0..bw).map(move |x| (x - left, y - top)))
+            .flat_map(|(x, y)| {
+                let from = |v: i32, len: i32| {
+                    (f64::from(v) + 0.5 - f64::from(len) / 2.0).abs()
+                        - (f64::from(len) / 2.0 - round)
+                };
+                let (qx, qy) = (from(x, w), from(y, h));
+                let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - round;
+                let fade =
+                    |alpha: f64, reach: f64| alpha * (1.0 - d.max(0.0) / reach).max(0.0).powi(2);
+                // The outline covers the first pixel outside the arc.
+                let ring = outline * (0.5 - (d - 1.0)).clamp(0.0, 1.0);
+                let shadow = 1.0 - (1.0 - fade(0.15, 19.0)) * (1.0 - fade(0.1, 7.0)) * (1.0 - ring);
+                let cover = (0.5 - d).clamp(0.0, 1.0);
+                let pixel = |content: f64| {
+                    (content * body * cover + shadow * 255.0 * (1.0 - cover)).round() as u8
+                };
+                [pixel(200.0), pixel(160.0), pixel(120.0), pixel(255.0)]
+            })
+            .collect()
+    };
+    xdg.set_window_geometry(left, top, w, h);
+    let draw = |s: &mut Session, pixels: &[u8]| {
+        s.app.fill_bytes(&surface, bw, bh, pixels);
+        s.roundtrip();
+        s.manager.reconcile(&mut s.comp.state);
+    };
+    draw(&mut s, &buffer(15.0, 0.05, 1.0));
+    let frame = s.manager.geometry(id).unwrap();
+    let (x0, y0) = (frame.loc.x, frame.loc.y);
+    let size = (1280, 800);
+    let shots = |renderer: &mut GlesRenderer, s: &mut Session, scale: f64| {
+        let out = (
+            (f64::from(size.0) * scale) as i32,
+            (f64::from(size.1) * scale) as i32,
+        );
+        [false, true].map(|on| {
+            s.manager.set_round_all_corners(on);
+            red_channel(renderer, s, out, scale, None, 1.0)
+        })
+    };
+
+    // Normal and high contrast outlines.
+    for outline in [0.05, 0.8] {
+        draw(&mut s, &buffer(15.0, outline, 1.0));
+        for scale in [1.0, 1.5, 2.0] {
+            let [off, on] = shots(&mut renderer, &mut s, scale);
+            let worst = off.iter().zip(&on).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(
+                worst <= Some(3),
+                "{outline} at {scale}: changed by {worst:?}"
+            );
+        }
+    }
+
+    // Square and 8 px corners, opaque and translucent, are cut to the
+    // shadow just past the corner.
+    for (round, body) in [(0.0, 1.0), (8.0, 1.0), (0.0, 0.6)] {
+        for outline in [0.05, 0.8] {
+            draw(&mut s, &buffer(round, outline, body));
+            let [off, on] = shots(&mut renderer, &mut s, 1.0);
+            let at = |red: &[u8], x: i32, y: i32| red[(y * size.0 + x) as usize];
+            let past = at(&off, x0 - 2, y0 - 2);
+            let what = format!("radius {round}, outline {outline}, body {body}");
+            assert!(at(&off, x0 + 3, y0 + 3).abs_diff(past) > 20, "{what}");
+            for (x, y) in [
+                (x0 + 3, y0 + 3),
+                (x0 + w - 4, y0 + 3),
+                (x0 + 3, y0 + h - 4),
+                (x0 + w - 4, y0 + h - 4),
+            ] {
+                assert!(
+                    at(&on, x, y) <= past + 3,
+                    "{what}: {x},{y} is {}, not {past}",
+                    at(&on, x, y)
+                );
+            }
+        }
+    }
+
+    // A square client that repaints only its shadow margins.
+    let pixels = buffer(0.0, 0.05, 1.0);
+    draw(&mut s, &pixels);
+    let view = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+    let mut element = |renderer: &mut GlesRenderer, s: &Session| {
+        let mut scene = scene_elements(
+            renderer,
+            &s.manager,
+            &mut mipmaps,
+            &Default::default(),
+            &s.comp.state,
+            view,
+            true,
+            None,
+            None,
+            None,
+            Ghosts::Omitted,
+            &HashSet::new(),
+        );
+        assert_eq!(scene.elements.len(), 1);
+        scene.elements.remove(0)
+    };
+    // Whether repainting `damage` of the buffer repaints the frame's top
+    // left pixel.
+    let mut repaints = |s: &mut Session, renderer: &mut GlesRenderer, damage| {
+        let before = element(renderer, s).current_commit();
+        s.app.fill_damaged(&surface, (bw, bh), &pixels, damage);
+        s.roundtrip();
+        let after = element(renderer, s);
+        let pixel = Point::from((x0, y0)) - after.geometry(1.0.into()).loc;
+        after
+            .damage_since(1.0.into(), Some(before))
+            .iter()
+            .any(|rect| rect.contains(pixel))
+    };
+    assert!(repaints(&mut s, &mut renderer, (0, 0, left, top)));
+    assert!(!repaints(&mut s, &mut renderer, (0, bh / 2, 4, 4)));
+}
+
+/// A session with one unlisted app's toplevel, not yet drawn.
+#[cfg(feature = "drm")]
+fn unlisted_toplevel() -> (
+    Session,
+    WlSurface,
+    wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface,
+    u64,
+) {
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let surface = s.app.surface();
+    let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+    let toplevel = xdg.get_toplevel(&s.app.qh, ());
+    toplevel.set_app_id("firefox".into());
+    surface.commit();
+    s.pump(|s| s.app.globals.configures >= 1);
+    let server = s.app.server_surface(&s.comp, &surface);
+    let id = s
+        .manager
+        .window_ids()
+        .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+        .unwrap();
+    (s, surface, xdg, id)
+}
+
 /// #3511: a listed app's window keeps its round corners while it opens,
 /// minimizes, restores and changes size (its old frame included), instead
 /// of snapping from square to round when the effect ends.
@@ -3081,4 +3522,153 @@ fn a_listed_apps_radius_follows_its_layout() {
     assert_eq!(radius(&s), 15, "strip again");
     s.manager.set_round_corner_app_ids(["org.example.Other"]);
     assert_eq!(radius(&s), 0, "unlisted");
+}
+
+/// Session restore in scroll mode: windows come back to their columns, in
+/// whatever order their apps open them.
+mod session_strip {
+    use super::*;
+    use crate::windows::SessionMode;
+
+    fn scrolling(count: usize) -> (Session, Vec<u64>) {
+        let mut s = Session::new();
+        s.manager.set_scroll(&mut s.comp.state, true);
+        assert_eq!(s.manager.session_mode(), SessionMode::Scroll);
+        for _ in 0..count {
+            let before = s.manager.window_ids().count();
+            let surface = s.app.surface();
+            let base = s.app.globals.xdg_base.clone().unwrap();
+            let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+            xdg.get_toplevel(&s.app.qh, ())
+                .set_app_id("org.example.Restored".into());
+            surface.commit();
+            s.pump(|s| s.manager.window_ids().count() > before);
+            s.roundtrip();
+            s.app.draw(&surface, 64, 48);
+            s.roundtrip();
+        }
+        let mut ids: Vec<u64> = s.manager.window_ids().collect();
+        ids.sort_unstable();
+        (s, ids)
+    }
+
+    #[test]
+    fn a_column_comes_back_with_its_windows_order_width_and_tabs() {
+        let (mut before, ids) = scrolling(3);
+        // The third joins the second: [first] [second, third].
+        before.manager.test_build_column(&mut before.comp.state);
+        let strip = before.manager.test_strip();
+        assert_eq!(strip, [vec![ids[0]], vec![ids[1], ids[2]]], "{strip:?}");
+        let saved: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                before
+                    .manager
+                    .test_session_snapshot(&before.comp.state, *id)
+                    .expect("a snapshot")
+            })
+            .collect();
+
+        // Restore them last first, into windows that opened in any order.
+        let (mut after, new) = scrolling(3);
+        for index in [2, 0, 1] {
+            after
+                .manager
+                .test_session_restore(&mut after.comp.state, new[index], &saved[index]);
+        }
+        let strip = after.manager.test_strip();
+        assert_eq!(strip, [vec![new[0]], vec![new[1], new[2]]], "{strip:?}");
+        for (index, id) in new.iter().enumerate() {
+            let now = after
+                .manager
+                .test_session_snapshot(&after.comp.state, *id)
+                .expect("a snapshot");
+            assert_eq!(now.strip, saved[index].strip, "window {index}");
+        }
+    }
+}
+
+/// Scroll mode keeps the windows in column order, so a column's menu that
+/// reaches over the next one is drawn above it, submenus too (#3963).
+#[cfg(feature = "drm")]
+#[test]
+fn a_strip_columns_popups_draw_above_the_neighbouring_columns() {
+    let Some(mut renderer) = headless_renderer() else {
+        // G-SCROLL-POPUP-ABOVE must not pass on a skip.
+        assert_ne!(
+            std::env::var("TUNA_REQUIRE_STRIP_POPUP").as_deref(),
+            Ok("1"),
+            "no surfaceless EGL"
+        );
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    s.manager.set_scroll(&mut s.comp.state, true);
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let mut columns = Vec::new();
+    for _ in 0..2 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        surface.commit();
+        let before = s.app.globals.configures;
+        s.pump(|s| s.app.globals.configures > before);
+        s.app.draw(&surface, 600, 400);
+        s.roundtrip();
+        columns.push((surface, xdg, toplevel));
+    }
+    // A menu at the column's right edge, and its submenu further right.
+    let mut popup = |parent: &XdgSurface, at: i32| {
+        let positioner = base.create_positioner(&s.app.qh, ());
+        positioner.set_size(200, 100);
+        positioner.set_anchor_rect(at, 10, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let role = xdg.get_popup(Some(parent), &positioner, &s.app.qh, ());
+        s.app.globals.popup_configured = false;
+        surface.commit();
+        s.pump(|s| s.app.globals.popup_configured);
+        s.app.draw(&surface, 200, 100);
+        s.roundtrip();
+        (surface, xdg, role)
+    };
+    let menu = popup(&columns[0].1, 590);
+    let submenu = popup(&menu.1, 190);
+
+    let scene = scene_elements(
+        &mut renderer,
+        &s.manager,
+        &mut Default::default(),
+        &Default::default(),
+        &s.comp.state,
+        View {
+            offset: (0, 0),
+            scale: 1.0,
+        },
+        true,
+        None,
+        None,
+        None,
+        Ghosts::Omitted,
+        &HashSet::new(),
+    );
+    // Topmost first.
+    let drawn = |surface: &WlSurface| {
+        let id = s.app.id(&s.comp, surface);
+        let at = scene.elements.iter().position(|e| *e.id() == id).unwrap();
+        (at, scene.elements[at].geometry(1.0.into()))
+    };
+    let (right_at, right) = drawn(&columns[1].0);
+    for surface in [&menu.0, &submenu.0] {
+        let (at, rect) = drawn(surface);
+        assert!(rect.overlaps(right), "{rect:?} misses {right:?}");
+        assert!(
+            at < right_at,
+            "popup at {at}, under the column at {right_at}"
+        );
+    }
 }

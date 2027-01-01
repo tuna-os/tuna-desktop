@@ -9,8 +9,9 @@
 //! notification flood, an unknown request from a newer API) is a
 //! [`Outcome::Reply`] with [`Event::Denied`] and nothing else changes.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::capability::Capability;
 use crate::decoration::{Anchor, Badge, Tone};
@@ -245,6 +246,9 @@ pub struct Session {
     notices: Vec<(String, BTreeSet<String>)>,
     ping_serial: u64,
     awaiting_pong: Option<u64>,
+    /// Something but a ping or its pong passed since the last ping.
+    busy: Cell<bool>,
+    pinged: Option<Instant>,
     subscriptions: Subscriptions,
     search_prefix: Option<String>,
     search_serial: u64,
@@ -268,6 +272,8 @@ impl Session {
             notices: Vec::new(),
             ping_serial: 0,
             awaiting_pong: None,
+            busy: Cell::new(true),
+            pinged: None,
             subscriptions: Subscriptions::default(),
             search_prefix: manifest.search_prefix.clone(),
             search_serial: 0,
@@ -349,6 +355,9 @@ impl Session {
             }
         }
         let kind = request.kind();
+        if !matches!(request, Request::Pong { .. }) {
+            self.busy.set(true);
+        }
         match request {
             Request::Hello { .. } => Err(Fault::NotHello("hello")),
             Request::Pong { serial } => {
@@ -606,8 +615,34 @@ impl Session {
             .then(|| Event::ActivateResult { id: id.to_owned() })
     }
 
-    /// The next heartbeat. `Err` when the previous ping went
-    /// unanswered: the extension is hung.
+    /// Note that the extension was sent `event`, for [`Self::heartbeat`].
+    pub fn sent(&self, event: &Event) {
+        if !matches!(event, Event::Ping { .. }) {
+            self.busy.set(true);
+        }
+    }
+
+    /// What a heartbeat every [`HEARTBEAT_SECONDS`] sends: a ping, or
+    /// nothing to an extension that answered the last one and has been left
+    /// alone since. A hang there bothers nobody, and each ping wakes the
+    /// shell and the extension, so it is asked every
+    /// [`IDLE_HEARTBEAT_SECONDS`] (#1542).
+    pub fn heartbeat(&mut self, now: Instant) -> Result<Option<Event>, Fault> {
+        let quiet = !self.busy.get()
+            && self.pinged.is_some_and(|at| {
+                now.saturating_duration_since(at) < Duration::from_secs(IDLE_HEARTBEAT_SECONDS)
+            });
+        if quiet && self.awaiting_pong.is_none() {
+            return Ok(None);
+        }
+        let ping = self.ping()?;
+        self.busy.set(false);
+        self.pinged = Some(now);
+        Ok(Some(ping))
+    }
+
+    /// The next ping. `Err` when the previous one went unanswered: the
+    /// extension is hung.
     pub fn ping(&mut self) -> Result<Event, Fault> {
         if self.awaiting_pong.is_some() {
             return Err(Fault::MissedHeartbeat);

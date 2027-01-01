@@ -196,6 +196,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](../agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
+| `desktop-proofs` | `scripts/tuna-agent-screen-proof --artifacts "$RUNNER_TEMP/agent-screen"` | `apparmor bubblewrap flatpak python3` | The [agent screen sandbox](../agent-screens.md) tried from inside: the user's files, sockets, keyring and network are out of reach, and the home goes with the screen; writes `assertions.txt` (`G-AGENT-SCREEN-*`), uploaded as `agent-screen` |
 | `desktop-proofs` | `scripts/tuna-prompt-entries-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/prompt-entries"` | `libpam-wrapper python3-gi` | The password prompts of polkit, a keyring, a network, a volume and the lock screen read as dots to assistive technology and answer as typed, polkit's dialog leaves the accessible tree while locked, and the lock shortcut locks whatever the shell is doing; writes `assertions.txt`, uploaded as `prompt-entries` |
 | `desktop-proofs` | `scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-portal"` | `apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal` | The Accounts portal on a private bus with the real permission store, called by a bubblewrap app with a `/.flatpak-info`: consent asked once, refusal remembered, nothing after revocation, `SignIn`'s prefilled URL, no token in any reply; the dialog, identity service and browser launcher are stand-ins; writes `assertions.txt`, uploaded as `accounts-portal` |
 | `desktop-proofs` | `cargo test --locked -p tuna-identityd --test contract` | `dbus` | The built `tuna-identityd` on a private bus: its binding is signed by the p2panda key and by the Matrix device key the homeserver publishes, a restart keeps both keys, WhoAmI carries the account's Matrix display name and avatar, a second person's daemon returns no key for a binding tampered with on the server, and with two Matrix accounts the one chosen with `SetAccount` is bound to the same p2panda key and stays bound after a restart; Online Accounts, the Secret Service and the homeserver are stand-ins; the job writes `assertions.txt`, uploaded as `identity` |
@@ -210,7 +211,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `gtk-shell-smoke` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts` | as for `gtk-shell` | The merge queue's battery: bar, app windows, overview, lock and unlock through PAM; writes `assertions.txt` |
 | `fedora-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts`, after `make -f .copr/Makefile srpm outdir="$PWD/fedora-rpms" VERSION=1.0.0-beta.999`, `dnf builddep` + `rpmbuild --rebuild` of the source RPM and `dnf install` of the RPM (see the job) | as for `gtk-shell`, on Fedora 45 | The `gtk-shell-smoke` gates on the installed RPM; writes `assertions.txt` |
 | `aur-package` | `TUNA_PROOF_BIN_DIR=/usr/bin TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts aur-package-artifacts`, after `scripts/tuna-aur-recipe --source-url "file://$PWD#commit=$(git rev-parse HEAD)" DIR`, `makepkg --syncdeps` in `DIR` and `pacman -U` of the package (see the job) | as for `gtk-shell`, on Arch Linux | The `gtk-shell-smoke` gates on the installed `tuna-desktop-git` package; writes `assertions.txt` |
-| `nix-package` | `TUNA_PROOF_BIN_DIR="$PWD/nix-proof-bin" TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts`, after `nix build .#nested` (see the job for `nix-proof-bin`) | as for `gtk-shell`, plus Nix with flakes | The `gtk-shell-smoke` gates on the session `nix run .#nested` starts; writes `assertions.txt` |
+| `nix-package` | `TUNA_PROOF_BIN_DIR="$PWD/nix-proof-bin" TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts`, after `nix build .#nested` (see the job for `nix-proof-bin`) | as for `gtk-shell`, plus Nix with flakes | The `gtk-shell-smoke` gates on the session `nix run .#nested` starts; writes `assertions.txt`. Then `runa/nix nix-proof-bin/tuna-compositor`: that session starts Runa when no shell is named, with Nix's own Vulkan driver, and the GTK shell without one |
 | `drm-smoke` | `scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts` | `seatd jq ffmpeg kmod python3-evdev python3-gi gir1.2-gtk-4.0 gsettings-desktop-schemas acl`; run `scripts/ci-install-vkms` after `apt-get update` to ensure vkms for the running kernel | Hardware backend on the vkms virtual KMS device; needs `sudo` for `modprobe`, seatd, uinput and the card's seat ACL (`setfacl`, which a logind seat session would grant; the DRM lease device opens its own non-master fd) |
 | `drm-smoke` | `scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt` | as above, after `scripts/tuna-drm-smoke` (its vkms card and debug build) | Idle wakeup budget (#1542): a DRM session with `tuna-shell-gtk` left alone for 90 s, then every thread's voluntary context switches over 60 s; `tuna-compositor` and `tuna-shell-gtk` must each stay under 1 wakeup/s. `threads.txt` names the thread that broke it; appends D-IDLE-WAKEUPS to drm-smoke's `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-share-confirm-proof --artifacts drm-smoke-artifacts/share-confirm --assertions drm-smoke-artifacts/assertions.txt` | after `scripts/tuna-drm-smoke` (its vkms card); `sudo` for seatd, uinput, the card's ACL and the root-owned install; `python3-evdev`; a `dbus-daemon` that reports `ProcessFD` | Share confirmation (#3383, ADR 0020): the cloud drive service (a test build with sending on), `tuna-shell-gtk` and `tuna-compositor` on the DRM backend, installed root-owned side by side. A uinput keyboard's press on the confirming button sends the WebDAV test server one request; Cancel, a locked session, a missing prompter and an unchecked one send nothing. Appends G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM to drm-smoke's `assertions.txt` |
@@ -230,7 +231,12 @@ silence fails rather than resending a toggle that could undo a slow change.
 
 `G-GRID-PAGE-ANIM` keeps the raw frame and page-dot trace in `nested.log`
 and the matcher's combined output (including mismatch stderr) in
-`grid-anim-samples-{next,off,next-again}.txt`. On mismatch the proof also
+`grid-anim-samples-{next,off,next-again}.txt`. `G-GRID-PAGE-REDUCED` turns
+the page both ways under Reduced Motion and keeps the same output in
+`grid-anim-samples-reduced-{0,1}.txt`: the pages and dots must jump, the
+200 ms arrow fades must finish, and the accessibility tree must show the
+right arrows. That is Tuna's motion policy, not GNOME's: GNOME 51's
+`appDisplay.js` does not consult reduced-motion. On mismatch the proof also
 prints that output and its actual artifact path to stderr, without changing
 the assertion or its exit status. The `gtk-shell` upload retains these files
 at its root. In the `journey` job the installed GTK proof writes them under
@@ -944,7 +950,7 @@ the write is not a fix: it only makes the race rarer.
 ## Settings bindings in unit tests
 
 Shell unit tests that read GSettings use
-`crates/shell-gtk/src/test_settings.rs`. `SettingsFixture::new(xml)`
+`crates/shell-common/src/test_settings.rs`. `SettingsFixture::new(xml)`
 compiles a `<schemalist>` with `glib-compile-schemas --strict` into a
 temporary directory, and `settings(id)` opens it on a private memory
 backend, so no dconf, session bus or host schema is involved and
@@ -1084,6 +1090,15 @@ The existing `orca-speech` artifact retains `native-orca-factory.log` and
 `native-orca-package.txt` (factory commit, source epoch, DEB SHA-256, installed
 version and application-script package ownership). This is nested speech-proof
 evidence, not package or image qualification.
+
+The job also replaces the installed GTK 4 packages with
+`4.22.4+ds-0ubuntu0.2+tuna1`, which corrects the AT-SPI `Contains` comparison
+that `G-ORCA-SPEECH-MOUSE-REVIEW` needs. The same factory builds it at
+`84a03bcc129e3909bc32f1aab30036bc4bc09eaa`. A cold build takes about 50 minutes,
+so the packages are cached under that commit. `native-gtk4-package.txt` records
+the commit, the DEB SHA-256 values and the installed versions;
+`native-gtk4-factory.log` exists only when the run built them. The job fails
+when another version is installed.
 
 `G-ORCA-SPEECH-PANEL-INACTIVE` reads the accessibility bus, not speech: once
 Super+S and Super+V each close on Escape, no frame of the shell may keep the
@@ -1312,7 +1327,7 @@ a valid hello instead of the frame decoder. It builds arbitrary
 sequences of extension requests plus shell-side events (settings/registry
 rescans, revocation, restart timers, manual restart, heartbeats and clock
 jumps) and drives them through the real broker `Session` and the real
-`crates/shell-gtk/src/extensions/registry.rs` lifecycle. After every
+`crates/shell-common/src/extensions/registry.rs` lifecycle. After every
 operation it asserts the shell's bounds hold: at most 8 live
 contributions, at most 32 menu rows, bounded text and themed icon names,
 a granted capability behind every contribution, and tray-superseding

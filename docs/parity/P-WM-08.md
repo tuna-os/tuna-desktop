@@ -22,7 +22,7 @@
 - cargo:application_workspace_filter_scopes_groups_counts_and_thumbnails
 - cargo:window_workspace_filter_is_independent_and_changes_live
 - cargo:enabling_filter_reconciles_an_open_remote_selection
-- cargo:keys_are_watched_before_they_are_first_read_and_stay_applied
+- runa:keys_are_watched_before_they_are_first_read_and_stay_applied
 - proof:G-TILE-PREVIEW
 - proof:G-WS-INSERT
 - cargo:secondary_output_windows_are_sticky_and_unstick_onto_the_active_workspace
@@ -38,6 +38,7 @@
 - proof:V-WORKSPACES-SETTINGS
 - proof:V-MULTITASKING-SETTINGS-APPS-EDGES
 - proof:V-WORKSPACES-PERSIST
+- proof:S-RUNA-DEFAULTS
 
 **Evidence:**
 
@@ -54,10 +55,9 @@ It passed again in main run [51728625142](https://github.com/tuna-os/tuna-deskto
 Earlier, in main run 51658806339, the gate failed, its keyboard walk never recognising focus in the Number of Workspaces field.
 V-WORKSPACES-FIXED sets the count keys as the session user there, and V-WORKSPACES-PERSIST reads all three workspace keys back from the next session's compositor after a real restart ([vm-lifecycle.md](../vm-lifecycle.md)).
 V-WORKSPACES-PERSIST, in its earlier form covering those three keys only, passed on the source-built Marlin image in main run [51686116723](https://github.com/tuna-os/tuna-desktop/actions/runs/51686116723), whose marlin-vm job concluded success.
-In run 51728625142 it was not reached: the lifecycle stopped at the unrelated V-LOCK-SMARTCARD-MISSING gate.
-Still missing: physical multiple-output qualification ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)), a run on the published image (beta.4 or later), and a side-by-side GNOME 51 comparison.
-The V-MULTITASKING-SETTINGS-APPS-EDGES gate is added for the page's App Switching and Window Resize (edge tiling) controls ([vm-proofs.md](../testing/vm-proofs.md)) but not yet shown passing on the installed image: in run [51732395603](https://github.com/tuna-os/tuna-desktop/actions/runs/51732395603) it failed because it pressed Alt+Tab, which this image binds to the window switcher, not the app switcher (it now presses Super+Tab), and in run [51741356456](https://github.com/tuna-os/tuna-desktop/actions/runs/51741356456) the session had already logged out during V-INTROSPECT-X11. Main run [51756905775](https://github.com/tuna-os/tuna-desktop/actions/runs/51756905775) failed with the switcher listing only Settings; its commit `53ba036dd` predates the Super+Tab fix and its guest log shows the window switcher stepping, so it is the Alt+Tab failure again. The shell now also watches the switcher and input keys before first reading them (hardening, not a demonstrated cause). Until it passes, they are covered only by the nested G-SWITCHER-WORKSPACE and G-EDGE-TILING-OFF gates.
-V-WORKSPACES-PERSIST now also checks restart persistence of those keys (`edge-tiling` stored and applied, app switching's `current-workspace-only` stored value only, not the switcher's behaviour), but the extended gate is not yet shown passing.
+In `main` run [52870109357](https://github.com/tuna-os/tuna-desktop/actions/runs/52870109357) (commit `520128e59`), `marlin-vm` passed V-WORKSPACES-FIXED and V-WORKSPACES-PERSIST in its present form, which also reads back `edge-tiling` and app switching's `current-workspace-only` (the stored value only, not the switcher's behaviour), and `marlin-vm-integration` passed V-WORKSPACES-SETTINGS and V-MULTITASKING-SETTINGS-APPS-EDGES, the page's App Switching and Window Resize controls ([vm-proofs.md](../testing/vm-proofs.md)).
+Both jobs concluded success; the run as a whole concluded failure on other jobs.
+These image gates drive the GTK shell (`tuna-shell-gtk`), not Runa.
 Also not verified: `center-new-windows`, covered only by cargo tests and the nested G-CENTER-NEW-WINDOWS.
 Startup-sequence workspace leases are not applicable: GNOME produces them only for launches onto a named workspace, a path Tuna's overview lacks ([#337](https://github.com/tuna-os/tuna-desktop/issues/337); [scope](../testing/multitasking-preferences.md))
 

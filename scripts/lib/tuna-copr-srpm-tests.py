@@ -91,6 +91,15 @@ class Requirements(unittest.TestCase):
         self.assertIn("xdg-dbus-proxy", required)
 
 
+class BuildFlags(unittest.TestCase):
+    def test_no_debug_info_is_built_while_no_debug_package_ships_it(self):
+        # Fat LTO with Fedora's -Cdebuginfo=2 had rustc killed on a 16 GB
+        # builder (#3827), for debug info that rpm then strips.
+        lines = SPEC.read_text().splitlines()
+        self.assertIn("%global debug_package %{nil}", lines)
+        self.assertIn("%global rustflags_debuginfo 0", lines)
+
+
 class SourceRpm(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

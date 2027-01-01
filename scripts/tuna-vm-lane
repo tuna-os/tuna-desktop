@@ -48,7 +48,8 @@ assertions pass it starts the fixture's scripts/tuna-vm-soak as a root
 transient service with the native frame workload on the session's own
 socket, polls it over the guest agent, retrieves its files into soak/
 (digest-checked) and asserts V-SOAK from scripts/lib/soak_report.py, which
-writes soak/summary.md and soak/summary.json (docs/soak.md).
+writes soak/summary.md and soak/summary.json (docs/soak.md). The soak
+login gets the image's own default shell, not the fixture's GTK one.
 
 With --app-integration (either image, its own single boot), the guest gets a
 second, hotpluggable head and the file-picker, Introspect, sandbox, output,
@@ -155,7 +156,7 @@ def session_records(text):
     console records (run 38855306157: `lock command result applied=`, then
     `false`, then ` request_id=` from the same PID). A fragment from a PID
     continues that PID's previous record unless it opens a new `tuna-`
-    component record or a foreign record (runs 40822024326, 40468688011:
+    component record, one of Runa's (`runa-tuna: `) or a foreign record (runs 40822024326, 40468688011:
     the compositor's resume-time `libinput error: ` line must not extend its
     owned-retirement receipt). Returns whole records in serial order.
     """
@@ -165,7 +166,7 @@ def session_records(text):
         if match is None:
             continue
         pid, fragment = match.groups()
-        if (pid in open_by_pid and not fragment.startswith("tuna-")
+        if (pid in open_by_pid and not fragment.startswith(("tuna-", "runa-tuna: "))
                 and FOREIGN_RECORD_RE.match(fragment) is None):
             records[open_by_pid[pid]] += fragment
         else:
@@ -1143,6 +1144,8 @@ def report_verdicts():
     Actions job. They are never assertions: the lane's status ignores them."""
     from vm_shell_gates import report_only_verdicts
     verdicts = report_only_verdicts()
+    if not verdicts:
+        return
     print("\n".join(report_only_lines(verdicts, 900)), flush=True)
     if os.environ.get("GITHUB_ACTIONS") == "true":
         level = "notice" if all(passed for _, passed, _ in verdicts) else "error"
@@ -1581,6 +1584,20 @@ def wait_for_orca_state(agent, enabled, observations, timeout=20):
     raise RuntimeError("GNOME Screen Reader preference did not control genuine distribution Orca "
                        f"(enabled={enabled}, last state={last.get('state')!r}, "
                        f"pid={last.get('pid')}, owner={'set' if last.get('owner') else 'none'}{suffix})")
+
+
+def await_orca_reaped(agent, identity):
+    """Wait for a stopped Orca's process, not only its bus name, to be gone."""
+    # The bus name is released while the stopped instance is still
+    # exiting; starting the next Orca first loses the restart name race
+    # on cold VMs (#543). Wait for the old process itself to die.
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        departed = agent.run("orca-departed", *identity)
+        if not departed["original_alive"]:
+            return
+        time.sleep(0.2)
+    raise RuntimeError("stopped Orca instance did not exit before restart")
 
 
 def require_speech_trigger_window(start, before, after, samples):
@@ -2404,16 +2421,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         return wait_for_orca_state(agent, enabled, orca_observations, timeout=45)
 
     def await_reaped(identity):
-        # The bus name is released while the stopped instance is still
-        # exiting; starting the next Orca first loses the restart name race
-        # on cold VMs (#543). Wait for the old process itself to die.
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            departed = agent.run("orca-departed", *identity)
-            if not departed["original_alive"]:
-                return
-            time.sleep(0.2)
-        raise RuntimeError("stopped Orca instance did not exit before restart")
+        await_orca_reaped(agent, identity)
 
     orca_failure = None
     try:
@@ -2723,9 +2731,84 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                         time.sleep(0.1)
                     else:
                         raise RuntimeError("actual original Disks frontend did not receive launch input focus")
+                    disks_window = agent.run("inventory")["state"]["focused"]
                     restored = restore_input()
                     record("V-ORCA-SHELL-SEARCH", True,
                            "physical Super/search/Shift+Tab/Enter: original shell focus labels spoken, actual packaged Disks frontend receives input, original client input restored; mixed-sink audio origin unproven")
+
+                    def running_session():
+                        value = agent.run("inventory")
+                        return (value["session"]["Id"],
+                                [(p["executable"], p["pid"], p["start_ticks"]) for p in value["processes"]
+                                 if p["executable"] in ("tuna-compositor", "tuna-shell-gtk")])
+
+                    # The Alt+Tab switcher (#352). Disks is focused and then the
+                    # input client again, so one Tab selects Disks whatever
+                    # order earlier gates left the windows in. Alt stays held
+                    # through the capture, so Disks cannot take the focus and
+                    # speak for the switcher. Only the app's name is asserted.
+                    switcher_held = []
+
+                    def switcher_key(name, down):
+                        if down:
+                            switcher_held.append(name)
+                        qmp.cmd("input-send-event", events=[{"type": "key", "data": {
+                            "down": down, "key": {"type": "qcode", "data": name}}}])
+                        if not down:
+                            switcher_held.remove(name)
+
+                    def release_switcher():
+                        for name in reversed(tuple(switcher_held)):
+                            switcher_key(name, False)
+
+                    def await_focused(window, timeout):
+                        deadline = time.monotonic() + timeout
+                        while time.monotonic() < deadline:
+                            if agent.run("inventory")["state"]["focused"] == window:
+                                return True
+                            time.sleep(0.1)
+                        return False
+
+                    def focus_disks():
+                        if await_focused(disks_window, 0.5):
+                            return
+                        # One more Tab each time reaches each window in turn.
+                        for tabs in range(1, 9):
+                            try:
+                                switcher_key("alt", True)
+                                for _ in range(tabs):
+                                    switcher_key("tab", True)
+                                    switcher_key("tab", False)
+                            finally:
+                                release_switcher()
+                            if await_focused(disks_window, 1):
+                                return
+                        raise RuntimeError("physical Alt+Tab did not reach the original Disks window")
+
+                    def select_disks():
+                        switcher_key("alt", True)
+                        switcher_key("tab", True)
+                        switcher_key("tab", False)
+                        return {"focused_window": agent.run("inventory")["state"]["focused"]}
+
+                    switcher_session = running_session()
+                    focus_disks()
+                    restore_input()
+                    # Let the reader finish with those focus changes first.
+                    time.sleep(2)
+                    try:
+                        public_capture("orca-switcher", "disks", select_disks)
+                        if agent.run("inventory")["state"]["focused"] != input_window:
+                            raise RuntimeError("the focus left the input client while Alt was held")
+                    finally:
+                        release_switcher()
+                    if not await_focused(disks_window, 3):
+                        raise RuntimeError("releasing Alt did not focus the selected Disks window")
+                    if running_session() != switcher_session or not same_reader(agent.run("orca-read")):
+                        raise RuntimeError("the switcher disturbed the session or reader")
+                    restore_input()
+                    record("V-ORCA-SHELL-SWITCHER", True,
+                           "physical Alt held and Tab selects Disks in the switcher: its app name in the original Orca presenter with fresh mixed-sink PCM while the input client keeps the focus; no window title or role word asserted; releasing Alt focuses Disks, same session, shell and reader")
 
                     def open_quick():
                         qmp.keys("meta_l", "s")
@@ -2829,12 +2912,6 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     # would pass for the dialog's title. Nothing is pressed in
                     # the dialog: the second capture leaves the confirm button
                     # focused, and the 60 s countdown would end the session.
-                    def running_session():
-                        value = agent.run("inventory")
-                        return (value["session"]["Id"],
-                                [(p["executable"], p["pid"], p["start_ticks"]) for p in value["processes"]
-                                 if p["executable"] in ("tuna-compositor", "tuna-shell-gtk")])
-
                     def open_logout_dialog():
                         qmp.keys("ret")
                         return public_focus("Cancel")
@@ -2869,13 +2946,32 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     record("V-ORCA-SHELL-LOGOUT", True,
                            "physical Super+s/Tab/Return opens the Log Out dialog: its fixed title and Cancel, then the Log Out button after Tab, in the original Orca presenter with fresh mixed-sink PCM; Escape cancels, same session, shell and reader")
 
-                    # The calendar (#352). Super+V opens it on its Previous month
-                    # button and one Tab moves to Next month: both names are
-                    # fixed. Nothing past them is asserted or kept, since the
-                    # days, the month and the clock change with the date, and
-                    # nothing is pressed in the calendar.
+                    # The calendar (#352). Super+V opens the date menu on its
+                    # first control. That is Previous month with no notification
+                    # to list; with one, the message list and its Clear button
+                    # come first, as in GNOME 51's recording, and earlier gates
+                    # may leave some. So the Tabs to Previous month are counted
+                    # before the capture, which then sends them in one go. One
+                    # more Tab moves to Next month: both names are fixed.
+                    # Nothing else is asserted or kept, since the days, the
+                    # month and the clock change with the date, and nothing is
+                    # pressed in the menu.
+                    def count_calendar_tabs():
+                        qmp.keys("meta_l", "v")
+                        for tabs in range(calendar_tab_limit + 1):
+                            try:
+                                public_focus("Previous month", timeout=2.5)
+                                return tabs
+                            except RuntimeError as error:
+                                if (tabs == calendar_tab_limit
+                                        or "did not receive physical keyboard focus" not in str(error)):
+                                    raise
+                            qmp.keys("tab")
+
                     def open_calendar():
                         qmp.keys("meta_l", "v")
+                        for _ in range(calendar_tabs):
+                            qmp.keys("tab")
                         return public_focus("Previous month")
 
                     def focus_next_month():
@@ -2894,6 +2990,11 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                         raise RuntimeError("physical Escape did not close the calendar")
 
                     calendar_session = running_session()
+                    calendar_tab_limit = 12
+                    try:
+                        calendar_tabs = count_calendar_tabs()
+                    finally:
+                        close_calendar()
                     try:
                         public_capture("orca-calendar", "previous month", open_calendar)
                         public_capture("orca-calendar-next", "next month", focus_next_month)
@@ -2903,7 +3004,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                         raise RuntimeError("closing the calendar disturbed the session or reader")
                     restore_input()
                     record("V-ORCA-SHELL-CALENDAR", True,
-                           "physical Super+v opens the calendar on its Previous month button, then Tab reaches Next month, each fixed name in the original Orca presenter with fresh mixed-sink PCM; no role word, date or clock text asserted; Escape closes it, same session, shell and reader")
+                           f"physical Super+v opens the calendar, {calendar_tabs} Tabs past the message list reach its Previous month button, then Tab reaches Next month, each fixed name in the original Orca presenter with fresh mixed-sink PCM; no role word, date or clock text asserted; Escape closes it, same session, shell and reader")
 
                     # The top bar (#352). Ctrl+Alt+Tab focuses Activities and
                     # one Tab moves to Date and Time: both names are fixed.
@@ -5147,7 +5248,9 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
     next login. V-NOTIFY-PERSIST (#348) sets per-app notification keys before
     the focus policy, and sends real notifications in the next session once
     that policy is the user's own again. V-BACKGROUND-PERSIST (#360) keeps a slideshow and an SVG
-    background over the same reboot, set after all of these. The next session
+    background over the same reboot, set after all of these. V-ORCA-PERSIST
+    (#352) switches the screen reader on after that, and the next session
+    checks and switches it off before any other gate looks. The next session
     is checked in reverse order: the background while the time zone
     V-DATETIME-PERSIST set, which its XML's local start time needs, is still in
     place, and the focus policy is the user's own again before Settings takes
@@ -5158,6 +5261,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
     from vm_focus_persist import FocusPersist
     from vm_multitasking import MultitaskingPersist
     from vm_notify_persist import NotifyPersist
+    from vm_orca_persist import OrcaPersist
     from vm_retention import PrivacyPersist
     evidence = os.path.join(out, "lifecycle")
     persists = [PrivacyPersist(evidence, record), DatetimePersist(evidence, record),
@@ -5166,6 +5270,9 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
     notify = NotifyPersist(evidence, record, qmp)
     persists += [notify, FocusPersist(evidence, record)]
     background = BackgroundPersist(qmp, evidence, record, read_ppm)
+    orca = OrcaPersist(evidence, record, qmp,
+                       lambda agent, enabled, seen: wait_for_orca_state(agent, enabled, seen, timeout=45),
+                       await_orca_reaped)
     scratch_ppm = os.path.join(out, "confirmed-power-greeter.ppm")
     result, agent = {}, None
     gate = "V-RESTART"
@@ -5180,7 +5287,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         return True
 
     def persistence(step):
-        order = [*persists, background]
+        order = [*persists, background, orca]
         for persist in order if step == "before" else reversed(order):
             getattr(persist, step)(agent)
             # A probe that timed out leaves its connection unusable; the next
@@ -5189,7 +5296,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
             # user's values back.
             if reconnect() and (persist is background
                                 or isinstance(persist, (CustomShortcuts, NumlockPersist, FocusPersist,
-                                                        NotifyPersist))):
+                                                        NotifyPersist, OrcaPersist))):
                 persist.recover(agent)
                 # Settings must not stay open to take the power menu's keys.
                 if reconnect() and isinstance(persist, CustomShortcuts):
@@ -5233,7 +5340,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         # left of the guest; it does nothing once the values are back. Best
         # effort: the probes need the user's session for gsettings.
         if agent is not None:
-            for persist in (background, notify):
+            for persist in (orca, background, notify):
                 # Waiting for the reboot closed the connection, or the last
                 # restore lost it.
                 try:
@@ -5242,7 +5349,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
                     pass  # no guest left to answer
                 persist.recover(agent)
     finally:
-        for persist in (*persists, background):
+        for persist in (*persists, background, orca):
             persist.finish()
         if agent is not None:
             agent.close()
@@ -5904,6 +6011,21 @@ def soak_call(agent_path, action, *arguments, timeout=60):
         return agent.run(action, *arguments, timeout=timeout)
     finally:
         agent.close()
+
+
+def soak_at_greeter(agent):
+    """Let the soak's login start the image's own default shell, not the GTK
+    shell the fixture asks for. A guest that cannot fails the login."""
+    agent.run("soak-default-shell")
+
+
+def soak_runa_up(agent_path):
+    """Runa prints no start line, so its process is the sign that it runs."""
+    try:
+        return soak_call(agent_path, "soak-shell")["shells"] == ["runa-tuna"]
+    except (OSError, RuntimeError, ValueError) as error:
+        log(f"soak shell probe failed: {error}")
+        return False
 
 
 def fetch_soak(agent_path, directory, status):
@@ -6788,6 +6910,8 @@ def main():
     administrator = {} if a.profile == "autotz" and a.published else None
     at_greeter = ({} if administrator is None else
                   {"at_greeter": lambda agent: grant_published_administrator(agent, out, administrator)})
+    if a.soak:
+        at_greeter = {"at_greeter": soak_at_greeter}
     drm = shell = None
     elapsed = 0.0
     tour_info = None
@@ -6811,6 +6935,8 @@ def main():
             text = read_text(serial_path)
             drm = drm or DRM_RE.search(text)
             shell = shell or SHELL_RE.search(text)
+            if a.soak and drm and not shell:
+                shell = soak_runa_up(agent_path)
             now = time.time()
             drm_at = drm_at or (now if drm else None)
             output_at = output_at or (now if SHELL_OUTPUT_RE.search(text) else None)
@@ -7049,7 +7175,8 @@ def main():
            f"DRM/KMS output lit: {drm.group(0) if drm else 'no drm: output line'}"
            + ("" if mode_ok else f", not the {WIDTH}x{HEIGHT} X screen scanned out 1:1"))
     record("V-SHELL", bool(shell) and EXHAUSTED not in text,
-           "tuna-shell-gtk started under supervision" if shell
+           ("runa-tuna runs in the session" if shell is True
+            else "tuna-shell-gtk started under supervision") if shell
            else "no tuna-shell-gtk: keybindings line")
     results.setdefault("V-PANEL", (False, NotReached("session never came up, no screendump checked")))
     if not a.published:
@@ -7099,6 +7226,8 @@ def main():
         results.setdefault(NOTIFY_SETTINGS_GATE, (False, NotReached("the lifecycle never reached the Settings notification switches")))
         from vm_orca_settings import GATE as ORCA_SETTINGS_GATE
         results.setdefault(ORCA_SETTINGS_GATE, (False, NotReached("the lifecycle never reached the Settings Screen Reader switch")))
+        from vm_orca_persist import GATE as ORCA_PERSIST_GATE
+        results.setdefault(ORCA_PERSIST_GATE, (False, NotReached("the lifecycle never reached the screen reader restart gate")))
         from vm_notify_persist import GATE as NOTIFY_PERSIST_GATE
         results.setdefault(NOTIFY_PERSIST_GATE, (False, NotReached("the lifecycle never reached the notification restart gate")))
         from vm_background_persist import GATE as BACKGROUND_PERSIST_GATE
@@ -7159,6 +7288,13 @@ def main():
                f"Super+L and PAM unlock transitions: {transitions}")
     panics = [ln for ln in text.splitlines() if "panicked" in ln]
     record("V-NOPANIC", not panics, panics[0] if panics else "no panicked in serial log")
+    if panics:
+        # The panic line has only the place; the message and what the session
+        # did next are in the lines after it, far above the printed log tail.
+        serial = text.splitlines()
+        first = serial.index(panics[0])
+        print("tuna-vm-lane: serial log around the first panic:\n"
+              + "\n".join(serial[max(0, first - 15):first + 40]), flush=True)
     record_updaters(updaters, text, out, record)
     if a.published:
         record("V-STRICT-PUBLISHED", is_strict_published(mode),

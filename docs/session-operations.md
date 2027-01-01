@@ -14,7 +14,7 @@ A session is one long-lived compositor and a shell it supervises:
 |---|---|---|
 | `tuna-session` | Launcher and, in a GDM login, session leader. Finds `tuna-compositor` beside itself (else on `PATH`), chooses the shell, sets `XDG_SESSION_TYPE=wayland` and, if unset, `XDG_CURRENT_DESKTOP=Tuna:GNOME`, then runs `tuna-compositor --shell-bin <shell> --startup-overview`. Started in logind's `session-<ID>.scope`, it stays there as the leader and runs the compositor in the user manager's `session.slice` ([Resource protection](#resource-protection)); anywhere else it replaces itself with the compositor. | GDM, from `share/wayland-sessions/tuna.desktop` |
 | `tuna-compositor` | The Smithay compositor. It owns outputs, input, focus, windows, workspaces, the lock state and the GNOME D-Bus services it serves. Its exit ends the session. | `tuna-session`, or you |
-| `tuna-shell-gtk` | The panel, overview, app grid, quick settings, notifications and the lock screen's drawing and password entry. An ordinary Wayland client of the compositor. | the compositor, as a supervised child |
+| `runa-tuna`, or the deprecated `tuna-shell-gtk` | The panel, overview, app grid, quick settings, notifications and the lock screen's drawing and password entry. An ordinary Wayland client of the compositor. | the compositor, as a supervised child |
 | `tuna-compositor --internal-pam-conversation` | A private, short-lived helper that runs one PAM conversation for the lock screen. | the compositor, at each unlock attempt |
 | `tuna-ibus-bridge`, `ibus-x11` | Input methods, when IBus is installed. | the compositor |
 | `ibus-daemon` | The IBus daemon, with `--panel disable` (the shell is IBus's panel). Exactly one runs. | in a hardware session, GNOME's `IBus Daemon for GNOME` user unit (`org.freedesktop.IBus.session.GNOME.service`), which systemd stops with the session; only where that unit does not exist, and in nested sessions, the IBus bridge, as its own child, which the compositor retires at session end |
@@ -198,12 +198,12 @@ for a new one (`CreateTransientDisplay`). If the session is not locked within
 five seconds, the shell logs `not switching` and you stay where you are, even
 if the lock comes later. If going to the login screen fails, the shell logs
 `switch user failed` and you stay in your session, still locked
-(`crates/shell-gtk/src/user_switch.rs`).
+(`crates/shell-common/src/user_switch.rs`).
 
 ## Logs
 
 The compositor and the shells print plain lines to standard error. Every line
-starts with the program's name: `tuna-compositor:`, `tuna-shell-gtk:`,
+starts with the program's name: `tuna-compositor:`, `runa-tuna:`, `tuna-shell-gtk:`,
 `tuna-ibus-bridge:`, `tuna-x11-frames:`. They log codes,
 counts and service
 names, never window titles, typed text or passwords. There are no log levels;
@@ -220,7 +220,7 @@ To read the current boot's Tuna Desktop lines from the journal, as the Corral
 journey does (`scripts/tuna-corral-journey`, `Guest.journal`):
 
 ```sh
-journalctl -b _UID=$(id -u) -o cat --no-pager | grep -E '^tuna-'
+journalctl -b _UID=$(id -u) -o cat --no-pager | grep -E '^(tuna|runa)-'
 ```
 
 Add `-f` to follow it live. Processes the compositor starts, such as the IBus
@@ -269,7 +269,7 @@ it and let the compositor start it again. Each kill uses one of the five
 restarts:
 
 ```sh
-pkill -u "$USER" -x tuna-shell-gtk
+pkill -u "$USER" -x runa-tuna        # or tuna-shell-gtk, where that one runs
 ```
 
 In a nested session, `scripts/tuna-nested kill-shell --socket <socket>` kills
@@ -281,23 +281,21 @@ session, use [scripts/tuna-hot-patch](../scripts/tuna-hot-patch):
 
 ```sh
 scripts/tuna-hot-patch --dry-run            # print every step without touching /usr
-scripts/tuna-hot-patch shell-gtk schemas    # rebuild, compile schemas, restart your shell
+scripts/tuna-hot-patch runa-tuna schemas    # rebuild, compile schemas, restart your shell
 scripts/tuna-hot-patch compositor           # warns that logout/re-login is required
 ```
 
 It selects among `compositor` (`tuna-compositor` and `tuna-session`), `shell-gtk`
-(`tuna-shell-gtk` and `tuna-extensions`), `runa-tuna`, and `schemas` (default:
-`compositor`, `shell-gtk`, `schemas`), runs `bootc usr-overlay` only when `/usr`
+(`tuna-shell-gtk`), `runa-tuna`, `extensions` (`tuna-extensions`), and `schemas` (default:
+`compositor`, `runa-tuna`, `schemas`), runs `bootc usr-overlay` only when `/usr`
 is read-only, runs `glib-compile-schemas /usr/share/glib-2.0/schemas` after
 installing schemas, and notes when a logout/re-login is needed because
-`tuna-compositor` was replaced. For `shell-gtk`, it restarts only the current
-user's `tuna-shell-gtk` (`pkill -u "$USER" -x tuna-shell-gtk`), which spends
-one of the five supervisor restarts and also kills any nested session's
-`tuna-shell-gtk` for the same user (pass `--no-restart` to skip this).
-`runa-tuna` is not restarted automatically because `tuna-shell-gtk` is the only
-shell supervised by default (`TUNA_SHELL_BIN` or `--shell-bin` selects
-`runa-tuna`, and sessions pointed at `runa/target/...` will not pick up
-`/usr/bin/runa-tuna`).
+`tuna-compositor` was replaced. For `runa-tuna` and `shell-gtk`, it restarts
+the current user's shell of that name (as `pkill -u "$USER" -x runa-tuna`),
+which spends one of the five supervisor restarts and also kills the same shell
+of any nested session of that user (pass `--no-restart` to skip this). A
+session started with `TUNA_SHELL_BIN` pointed at `runa/target/...` does not
+pick up `/usr/bin/runa-tuna`.
 
 It builds into, and installs from, `TUNA_TARGET_DIR`, else `CARGO_TARGET_DIR`,
 else the directory `cargo metadata` reports (which honours `build.target-dir`),
@@ -372,7 +370,7 @@ shell freezes only the panel and overview.
 
 ```sh
 gdb -p "$(pgrep -x tuna-compositor)"
-gdb -p "$(pgrep -x tuna-shell-gtk)"
+gdb -p "$(pgrep -x runa-tuna)"
 ```
 
 On distributions that restrict `ptrace` (Ubuntu's default
@@ -383,7 +381,7 @@ prints every thread's stack. In a nested session,
 ## Watching resources
 
 ```sh
-ps -o pid,rss,pcpu,etime,comm -C tuna-compositor,tuna-shell-gtk
+ps -o pid,rss,pcpu,etime,comm -C tuna-compositor,runa-tuna,tuna-shell-gtk
 ```
 
 For measurements:

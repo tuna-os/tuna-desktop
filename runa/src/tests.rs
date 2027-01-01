@@ -3,12 +3,18 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use adw::shell::{self, Look};
+use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
+
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
+use tuna_shell_control::KeyboardAid;
 
+use crate::access::Control;
 use crate::app_icons;
 use crate::dates::Dates;
-use crate::dialogs::{self, Run};
+use crate::dialogs::{self, Run, Warning};
+use crate::keyboard_aids;
 use crate::keynav::Keys;
 use crate::launcher::{Do, Item, View};
 use crate::lock::{self, LockScreen};
@@ -20,9 +26,9 @@ use crate::prompt::{self, PromptUi};
 use crate::removal;
 use crate::services::Ask;
 use crate::session::{
-    Answer, App, BusyApp, Cmd, Cmds, Dialog, Ending, Level, LockView, Needs, PowerAction, Prompt,
-    PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window,
-    WindowMenu, WindowRow,
+    Answer, App, Asker, BusyApp, Cmd, Cmds, Dialog, Ending, Level, LockView, Needs, PowerAction,
+    Prompt, PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Stuck,
+    Toggles, Window, WindowMenu, WindowRow,
 };
 
 use crate::switcher::{self, Follow, Switcher};
@@ -34,8 +40,11 @@ mod messages;
 mod programs;
 /// The bars of what scrolls.
 mod scrolling;
+mod show_apps;
 /// The screenshot tool and the smaller dialogs.
 mod tools;
+/// The overview's transitions beside GNOME 51's.
+mod transitions;
 
 type Sent = async_channel::Receiver<Cmd>;
 
@@ -254,7 +263,7 @@ fn with_services() -> Session {
     let row = |label: &str, checked| QuickRow {
         label: label.into(),
         checked,
-        cmd: Some(Cmd::Ask(Ask::WifiScan)),
+        cmd: Some(Cmd::Ask(Ask::WifiMenu(true))),
         ..Default::default()
     };
     Session {
@@ -750,6 +759,125 @@ fn a_hovered_preview_can_be_closed() {
     assert_eq!(overlay(&chrome, "close-1"), 1.0);
 }
 
+/// GNOME's icon is a child of the preview, so it is drawn on one that is held or gliding home:
+/// centred, 70% of it above the bottom edge, at the preview's scale and opacity.
+#[test]
+fn the_icon_goes_with_a_preview_that_is_off_its_slot() {
+    let slot = tuna_shell_control::PreviewInfo {
+        window: 1,
+        x: 195,
+        y: 256,
+        width: 429,
+        height: 300,
+    };
+    let other = tuna_shell_control::PreviewInfo {
+        window: 2,
+        x: 700,
+        ..slot
+    };
+    // Held, in GNOME 51.2's `overview-drag` capture: half a slot's size.
+    let glide = PreviewGlide {
+        window: 1,
+        x: 100.0,
+        y: 400.0,
+        width: 214.25,
+        height: 150.0,
+        scale: 0.5,
+    };
+    let held = Session {
+        previews: vec![other],
+        glide: Some(glide),
+        faded: vec![(1, 100)],
+        ..session()
+    };
+    let make = |session, cmds| Previews {
+        session,
+        cmds,
+        keys: Keys::default(),
+        focused: None,
+    };
+    let mut chrome = Surface::new(make, overview::previews, (1280.0, 800.0), held.clone());
+    let set = |chrome: &mut Surface<Previews>, next: Session| {
+        chrome.runtime.update(move |p, tx| {
+            p.session = Arc::new(next);
+            tx.animated();
+        });
+        chrome.runtime.frame(0.0);
+    };
+    let icon = |chrome: &Surface<Previews>| {
+        let mut all = chrome.runtime.elements().into_iter();
+        let icon = all.find(|e| {
+            let key = e.key.as_deref();
+            key.is_some_and(|k| k.rsplit('/').next() == Some("icon-1"))
+        });
+        icon.map(|e| (e.rect, e.opacity))
+    };
+    let at = |chrome: &Surface<Previews>, expected: [f32; 4], alpha: f32| {
+        let (rect, opacity) = icon(chrome).expect("the icon is drawn");
+        for (ours, theirs) in rect.into_iter().zip(expected) {
+            assert!((ours - theirs).abs() <= 0.5, "{rect:?}, not {expected:?}");
+        }
+        assert!((opacity - alpha).abs() < 0.003, "{opacity}, not {alpha}");
+    };
+    at(&chrome, [191.125, 527.6, 32.0, 32.0], 100.0 / 255.0);
+    // It alone is there: no title, close button or target to press.
+    for key in ["preview-1", "caption-1", "close-1"] {
+        assert!(chrome.drawn(key).is_none(), "{key}");
+    }
+    // It is where the pointer took it at once.
+    let moved = PreviewGlide { x: 300.0, ..glide };
+    set(
+        &mut chrome,
+        Session {
+            glide: Some(moved),
+            ..held.clone()
+        },
+    );
+    at(&chrome, [391.125, 527.6, 32.0, 32.0], 100.0 / 255.0);
+    // Dropped on nothing: it glides home under the slot's chrome.
+    let home = Session {
+        previews: vec![slot, other],
+        faded: vec![(1, 216)],
+        ..held.clone()
+    };
+    set(&mut chrome, home.clone());
+    at(&chrome, [191.125, 527.6, 32.0, 32.0], 216.0 / 255.0);
+    assert!(chrome.drawn("preview-1").is_some());
+    // There, or without the compositor's word for it, it rests on the slot.
+    let rest = Session {
+        glide: None,
+        faded: Vec::new(),
+        ..home
+    };
+    set(&mut chrome, rest);
+    at(&chrome, [377.5, 511.2, 64.0, 64.0], 1.0);
+}
+
+/// With one window the held preview is the only one, and the list is empty.
+#[test]
+fn a_held_preview_keeps_the_surface_over_the_previews() {
+    let glide = PreviewGlide {
+        window: 1,
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+        scale: 1.0,
+    };
+    let mut s = Session {
+        previews: Vec::new(),
+        ..session()
+    };
+    assert!(!overview::drawn_over_previews(&s));
+    s.glide = Some(glide);
+    assert!(overview::drawn_over_previews(&s));
+    s.searching = true;
+    assert!(!overview::drawn_over_previews(&s));
+    s.searching = false;
+    s.overview = false;
+    assert!(!overview::drawn_over_previews(&s));
+}
+
 #[test]
 fn toggles_with_a_menu_switch_and_list() {
     let mut menu = menu(panel::system_menu, with_services());
@@ -887,6 +1015,496 @@ fn dialogs_say_what_they_ask_and_answer_once() {
 
     let mut dialog = over_the_screen(dialogs::dialog, shown());
     assert_eq!(dialog.press(Key::Escape), [Cmd::EndSession(None)]);
+}
+
+fn control(id: &str, label: &str, options: &[(&str, &str)], value: &str) -> Control {
+    Control {
+        id: id.into(),
+        label: label.into(),
+        options: options
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect(),
+        value: value.into(),
+    }
+}
+
+/// A portal's question as the session has it.
+fn portal_question(labels: [&str; 2], body: usize, choices: Vec<Control>) -> Session {
+    let mut words = "Lorem ipsum dolor sit amet. ".repeat(body / 28 + 1);
+    words.truncate(body);
+    let buttons = vec![
+        ("Deny Access", Cmd::EndSession(None)),
+        ("Grant Access", Cmd::EndSession(None)),
+    ];
+    Session {
+        dialog: Some(Dialog {
+            title: "Allow the app with a rather long name to use this now?".into(),
+            body: words,
+            busy: Vec::new(),
+            buttons,
+            default: 0,
+            cancel: Cmd::EndSession(None),
+        }),
+        asker: Some(Asker {
+            app: None,
+            id: "org.example.Application".into(),
+            number: 7,
+            labels: labels.map(|l| (!l.is_empty()).then(|| l.into())),
+            choices,
+            icon: None,
+        }),
+        ..session()
+    }
+}
+
+#[test]
+fn a_portals_question_shows_its_labels_and_choices() {
+    let choices = vec![
+        control("box", "Remember", &[], "false"),
+        control("cam", "Camera", &[("f", "Front"), ("b", "Back")], "f"),
+    ];
+    let shown = portal_question(["Not Now", "Turn On"], 40, choices);
+    let mut dialog = over_the_screen(dialogs::dialog, shown);
+    let read = dialog.read();
+    for part in ["Not Now", "Turn On", "Remember", "Camera", "Front", "Back"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    let pick = |i, value: &str| Cmd::PermitPick(7, i, value.into());
+    assert_eq!(dialog.click("choice-0"), [pick(0, "true")]);
+    assert_eq!(dialog.click("choice-1-1"), [pick(1, "b")]);
+}
+
+/// How light the card of a dialog is where it is opaque, and how many of its pixels are at the far
+/// end from that, which is its words: from 0 to 255.
+fn lightness(shown: Session) -> (u8, usize) {
+    let mut dialog = over_the_screen(dialogs::dialog, shown);
+    let card = dialog.runtime.capture_subtree_pixels("dialog").unwrap();
+    let mut all = card.with_rgba(|_, _, bytes| {
+        let opaque = bytes.as_chunks::<4>().0.iter().filter(|p| p[3] == 255);
+        let grey = |p: &[u8; 4]| ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2])) / 3) as u8;
+        opaque.map(grey).collect::<Vec<u8>>()
+    });
+    let all = all.as_mut().unwrap();
+    all.sort_unstable();
+    let median = all[all.len() / 2];
+    let against = all.iter().filter(|g| g.abs_diff(median) > 128).count();
+    (median, against)
+}
+
+#[test]
+fn a_portals_question_is_dark_in_dark_style_and_light_in_the_other() {
+    let question = |dark| {
+        let choices = vec![control("box", "Remember", &[], "false")];
+        let mut shown = portal_question(["", ""], 40, choices);
+        shown.toggles.dark = Some(dark);
+        lightness(shown)
+    };
+    let (dark, words) = question(true);
+    assert!(dark < 96 && words > 100, "{dark}, {words}");
+    let (light, words) = question(false);
+    assert!(light > 160 && words > 100, "{light}, {words}");
+}
+
+#[test]
+fn the_shells_own_dialogs_stay_dark_in_either_style() {
+    let mut shown = portal_question(["", ""], 40, Vec::new());
+    shown.asker = None;
+    shown.toggles.dark = Some(false);
+    let (ground, _) = lightness(shown);
+    assert!(ground < 96, "{ground}");
+}
+
+/// How much a point of a dialog's card, `at` from the screen's corner, stands out against the
+/// card, from 1 to 21 (WCAG's contrast ratio).
+fn contrast_on_the_card(dialog: &mut Surface<Popup>, at: [f32; 2]) -> f32 {
+    let card = dialog.drawn("dialog").unwrap();
+    let pixels = dialog.runtime.capture_subtree_pixels("dialog").unwrap();
+    let light = |p: &[u8]| {
+        let linear = |c: u8| {
+            let c = f32::from(c) / 255.0;
+            match c <= 0.04045 {
+                true => c / 12.92,
+                false => ((c + 0.055) / 1.055).powf(2.4),
+            }
+        };
+        0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2])
+    };
+    let both = pixels.with_rgba(|width, _, bytes| {
+        let pixel =
+            |x: f32, y: f32| light(&bytes[4 * (y as usize * width as usize + x as usize)..]);
+        // The card's own colour is in its padding.
+        [
+            pixel(at[0] - card[0], at[1] - card[1]),
+            pixel(8.0, card[3] / 2.0),
+        ]
+    });
+    let [mut high, mut low] = both.unwrap();
+    if low > high {
+        std::mem::swap(&mut high, &mut low);
+    }
+    (high + 0.05) / (low + 0.05)
+}
+
+#[test]
+fn a_lasting_bar_shows_on_a_portals_question_in_either_style() {
+    for (dark, high_contrast) in [(true, false), (false, false), (false, true)] {
+        shell::set_look(Look {
+            scroll_bars: true,
+            high_contrast,
+            ..Look::default()
+        });
+        let mut shown = portal_question(["", ""], 2000, Vec::new());
+        shown.toggles.dark = Some(dark);
+        let mut dialog = over_the_screen(dialogs::dialog, shown);
+        let thumb = dialog.drawn("thumb").expect("a bar");
+        let middle = [thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] / 2.0];
+        let seen = contrast_on_the_card(&mut dialog, middle);
+        shell::set_look(Look::default());
+        assert!(
+            seen > 1.3,
+            "dark {dark}, high contrast {high_contrast}: {seen}"
+        );
+        // As thick as the shell's other bars.
+        assert_eq!(thumb[2], 8.0, "{thumb:?}");
+    }
+}
+
+#[test]
+fn the_keyboards_ring_shows_on_the_light_card() {
+    let options = [("f", "Front"), ("b", "Back")];
+    for key in ["choice-0", "choice-1-1", "answer-0"] {
+        let choices = vec![
+            control("box", "Remember", &[], "false"),
+            control("cam", "Camera", &options, "f"),
+        ];
+        let mut shown = portal_question(["", ""], 40, choices);
+        shown.toggles.dark = Some(false);
+        let mut dialog = over_the_screen(dialogs::dialog, shown);
+        let focused = |d: &Surface<Popup>| {
+            let mut all = d.runtime.elements().into_iter();
+            all.any(|e| e.focused && e.key.is_some_and(|k| k.ends_with(key)))
+        };
+        for _ in 0..8 {
+            if !focused(&dialog) {
+                dialog.press(Key::Tab);
+            }
+        }
+        assert!(focused(&dialog), "Tab gets to {key}");
+        let it = dialog.drawn(key).unwrap();
+        // The ring is just inside the left edge.
+        let seen = contrast_on_the_card(&mut dialog, [it[0] + 1.0, it[1] + it[3] / 2.0]);
+        assert!(seen >= 3.0, "{key}: {seen}");
+    }
+}
+
+/// [`portal_question`] with an icon.
+fn with_icon(mut shown: Session, icon: &str) -> Session {
+    shown.asker.as_mut().unwrap().icon = Some(icon.into());
+    shown
+}
+
+#[test]
+fn a_portals_question_shows_the_icon_it_names_if_the_theme_has_it() {
+    let question = || portal_question(["", ""], 40, Vec::new());
+    let card = |s: Session| over_the_screen(dialogs::dialog, s);
+    let without = card(question());
+    assert!(without.drawn("question-icon").is_none());
+    // One that is built in, so that no theme has to be installed.
+    let with = card(with_icon(question(), "window-close-symbolic"));
+    let icon = with.drawn("question-icon").unwrap();
+    assert!(inside(icon, with.drawn("dialog").unwrap()), "{icon:?}");
+    assert!(with.read().contains("window close"), "{}", with.read());
+    // The app's icon stays where it was, and the new one is over the title.
+    let body = question().dialog.unwrap().body;
+    let text = with.runtime.elements().into_iter();
+    let text = text.into_iter().find(|e| e.text.as_ref() == Some(&body));
+    assert!(icon[1] + icon[3] <= text.unwrap().rect[1]);
+    let unknown = card(with_icon(question(), "no-such-icon-symbolic"));
+    assert!(unknown.drawn("question-icon").is_none());
+    assert_eq!(unknown.drawn("dialog"), without.drawn("dialog"));
+}
+
+#[test]
+fn an_icon_leaves_the_buttons_on_the_screen() {
+    let option = "W".repeat(20);
+    let mut shown = portal_question([&option, &option], 600, Vec::new());
+    shown.screen = (1280.0, 720.0);
+    let make = |session, cmds| Popup {
+        session,
+        cmds,
+        shown: true,
+        alt: false,
+    };
+    let shown = with_icon(shown, "window-close-symbolic");
+    let dialog = Surface::new(make, dialogs::dialog, (1280.0, 720.0), shown);
+    for key in ["answer-0", "answer-1"] {
+        let button = dialog.drawn(key).unwrap();
+        assert!(button[1] + button[3] <= 720.0, "{button:?}");
+    }
+}
+
+/// What a portal says of its question is nothing to the dialogs that are up beside it.
+fn keeps_its_own_buttons(read: &str, own: [&str; 2]) {
+    for part in own {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    for part in ["Not Now", "Turn On", "Remember", "org.example.Application"] {
+        assert!(!read.contains(part), "{part} is in {read}");
+    }
+}
+
+fn beside_a_question() -> Session {
+    let check = control("box", "Remember", &[], "false");
+    portal_question(["Not Now", "Turn On"], 40, vec![check])
+}
+
+#[test]
+fn the_dialog_over_a_stuck_window_keeps_its_own_buttons() {
+    let buttons = vec![
+        ("Force Quit", Cmd::ForceQuit(3, true)),
+        ("Wait", Cmd::ForceQuit(3, false)),
+    ];
+    let shown = Session {
+        stuck: vec![Stuck {
+            window: 3,
+            dialog: Dialog {
+                title: "Editor Is Not Responding".into(),
+                body: String::new(),
+                busy: Vec::new(),
+                buttons,
+                default: 1,
+                cancel: Cmd::ForceQuit(3, false),
+            },
+            at: [0.0, 0.0, 800.0, 600.0],
+            monitor: None,
+        }],
+        ..beside_a_question()
+    };
+    let make = |session, cmds| Warning {
+        session,
+        cmds,
+        shown: true,
+        window: 3,
+    };
+    let dialog = Surface::new(make, dialogs::stuck, (800.0, 600.0), shown);
+    keeps_its_own_buttons(&dialog.read(), ["Force Quit", "Wait"]);
+    let [quit, wait] = ["answer-0", "answer-1"].map(|k| dialog.drawn(k).unwrap());
+    assert_eq!(quit[1], wait[1], "side by side, as without a question");
+}
+
+#[test]
+fn the_question_about_the_keyboard_keeps_its_own_buttons() {
+    let shown = Session {
+        aid: Some(keyboard_aids::dialog((KeyboardAid::StickyKeys, true))),
+        ..beside_a_question()
+    };
+    let dialog = over_the_screen(keyboard_aids::view, shown);
+    keeps_its_own_buttons(&dialog.read(), ["Leave On", "Turn Off"]);
+}
+
+/// Whether `inner` is between the sides of `outer`, with the card's padding.
+fn inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
+    inner[0] >= outer[0] + 24.0 - 0.5 && inner[0] + inner[2] <= outer[0] + outer[2] - 23.5
+}
+
+#[test]
+fn a_long_check_box_wraps_inside_the_card() {
+    let labels = [
+        "Remember this for all of the apps that ask for the camera ok".to_owned(),
+        "W".repeat(60),
+        "https://accounts.example.org/oauth2/authorize/camera/always".to_owned(),
+    ];
+    for label in labels {
+        let check = control("box", &label, &[], "false");
+        let group = control("cam", &label, &[("f", "Front")], "f");
+        let shown = portal_question(["", ""], 40, vec![check, group]);
+        let dialog = over_the_screen(dialogs::dialog, shown);
+        let card = dialog.drawn("dialog").unwrap();
+        let check = dialog.drawn("choice-0").unwrap();
+        assert!(inside(check, card), "{check:?} in {card:?}");
+        // The check box's words and those over the options.
+        let words = heights(&dialog, &label);
+        assert_eq!(words.len(), 2);
+        assert!(words.iter().all(|h| *h > 30.0), "one line: {words:?}");
+    }
+}
+
+/// How high each text that says this is.
+fn heights(dialog: &Surface<Popup>, text: &str) -> Vec<f32> {
+    let all = dialog.runtime.elements().into_iter();
+    let said = all.filter(|e| e.text.as_deref() == Some(text));
+    said.map(|e| e.rect[3]).collect()
+}
+
+#[test]
+fn a_long_app_id_and_title_are_all_there() {
+    let id = "org.example.averyveryverylongorganisation.ApplicationWithAVeryLongName.Development";
+    let mut shown = portal_question(["", ""], 40, Vec::new());
+    shown.asker.as_mut().unwrap().id = id.into();
+    shown.dialog.as_mut().unwrap().title = id.into();
+    let dialog = over_the_screen(dialogs::dialog, shown);
+    let words = heights(&dialog, id);
+    assert_eq!(words.len(), 2);
+    // The id's small text has lines of 15.
+    assert!(words.iter().all(|h| *h > 20.0), "one line: {words:?}");
+}
+
+#[test]
+fn the_next_question_starts_at_its_top() {
+    let option = "W".repeat(20);
+    let ids = ["a", "b", "c", "d", "e"].map(|id| (id, option.as_str()));
+    let question = |number| {
+        let choices = vec![control("g", "G", &ids, "a")];
+        let mut s = portal_question([&option, &option], 120, choices);
+        s.screen = (1024.0, 600.0);
+        s.asker.as_mut().unwrap().number = number;
+        s
+    };
+    let mut dialog = over_the_screen(dialogs::dialog, question(1));
+    let text = |d: &Surface<Popup>| {
+        let body = question(1).dialog.unwrap().body;
+        let mut all = d.runtime.elements().into_iter();
+        all.find(|e| e.text.as_ref() == Some(&body)).unwrap().rect
+    };
+    let top = text(&dialog);
+    for _ in 0..6 {
+        dialog.press(Key::Tab);
+    }
+    assert!(text(&dialog)[1] < top[1], "the first is scrolled");
+    let second = Arc::new(question(2));
+    dialog.runtime.update(|p, _| p.session = second);
+    dialog.settle();
+    assert_eq!(text(&dialog), top);
+}
+
+#[test]
+fn the_longest_title_leaves_the_buttons_on_the_screen() {
+    let option = "W".repeat(20);
+    for (size, scale) in [((1280.0, 720.0), 1.0), ((1920.0, 1080.0), 2.0)] {
+        shell::set_look(Look {
+            text_scale: scale,
+            ..Look::default()
+        });
+        for labels in [["", ""], [option.as_str(), option.as_str()]] {
+            let mut shown = portal_question(labels, 600, Vec::new());
+            shown.screen = size;
+            shown.dialog.as_mut().unwrap().title = "Allow this app? ".repeat(23)[..360].into();
+            let make = |session, cmds| Popup {
+                session,
+                cmds,
+                shown: true,
+                alt: false,
+            };
+            let dialog = Surface::new(make, dialogs::dialog, size, shown);
+            for key in ["answer-0", "answer-1"] {
+                let button = dialog.drawn(key).unwrap();
+                assert!(button[1] + button[3] <= size.1, "{scale} {button:?}");
+            }
+        }
+    }
+    shell::set_look(Look::default());
+}
+
+#[test]
+fn an_option_without_a_detail_has_one_line() {
+    let options = [("f", "Front"), ("b", "Back")];
+    let choices = vec![control("cam", "Camera", &options, "f")];
+    let dialog = over_the_screen(dialogs::dialog, portal_question(["", ""], 40, choices));
+    let row = dialog.drawn("choice-0-0").unwrap();
+    assert!(row[3] < 45.0, "{row:?}");
+    let all = dialog.runtime.elements();
+    let words = all.iter().find(|e| e.text.as_deref() == Some("Front"));
+    let words = words.unwrap().rect;
+    let off = (words[1] + words[3] / 2.0) - (row[1] + row[3] / 2.0);
+    assert!(off.abs() < 1.0, "in the middle: {words:?} in {row:?}");
+}
+
+#[test]
+fn buttons_with_wide_letters_go_one_under_the_other() {
+    for labels in [["WWWWWWWW", "Yes"], ["カメラへのアクセス許可", "Yes"]] {
+        let dialog = over_the_screen(dialogs::dialog, portal_question(labels, 40, Vec::new()));
+        let [no, yes] = ["answer-0", "answer-1"].map(|k| dialog.drawn(k).unwrap());
+        assert!(yes[1] >= no[1] + no[3], "{no:?} {yes:?}");
+    }
+    // The longest label there is has all of its width.
+    let long = "W".repeat(20);
+    let shown = portal_question([&long, "Yes"], 40, Vec::new());
+    let dialog = over_the_screen(dialogs::dialog, shown);
+    let button = dialog.drawn("answer-0").unwrap();
+    let all = dialog.runtime.elements();
+    let words = all.iter().find(|e| e.text.as_ref() == Some(&long)).unwrap();
+    assert!(words.rect[2] < button[2] - 24.5, "{:?}", words.rect);
+}
+
+#[test]
+fn no_choices_make_a_question_taller_than_its_longest_text_alone() {
+    let height = |s: Session| {
+        let dialog = over_the_screen(dialogs::dialog, s);
+        dialog.drawn("dialog").unwrap()[3]
+    };
+    let alone = height(portal_question(["", ""], 600, Vec::new()));
+    // Which is all in sight: nothing of it is scrolled away.
+    let dialog = over_the_screen(dialogs::dialog, portal_question(["", ""], 600, Vec::new()));
+    let all = dialog.runtime.elements();
+    let id = |e: &&rune::ElementInfo| e.text.as_deref() == Some("org.example.Application");
+    let id = all.iter().find(id).unwrap().rect;
+    let button = dialog.drawn("answer-0").unwrap();
+    assert!(id[1] + id[3] <= button[1] - 24.0 + 0.5, "{id:?} {button:?}");
+    let long = "W".repeat(60);
+    let option = "W".repeat(20);
+    let ids = ["a", "b", "c", "d", "e"].map(|id| (id, option.as_str()));
+    let boxes = (0..6).map(|i| control(&i.to_string(), &long, &[], "false"));
+    let groups = (0..3).map(|i| control(&i.to_string(), &long, &ids[..1], "a"));
+    let most = [
+        boxes.collect::<Vec<_>>(),
+        groups.collect(),
+        vec![control("g", &long, &ids, "a")],
+    ];
+    for choices in most {
+        let rows: usize = choices.iter().map(|c| 1 + c.options.len()).sum();
+        let labels = [option.as_str(), option.as_str()];
+        let with = height(portal_question(labels, 600 - rows * 80, choices));
+        assert!(with <= alone, "{with} > {alone}");
+    }
+    let stacked = height(portal_question([&option, &option], 600, Vec::new()));
+    assert!(stacked <= alone, "{stacked} > {alone}");
+}
+
+#[test]
+fn a_question_that_is_higher_than_the_screen_keeps_its_title_and_buttons_on_it() {
+    let option = "W".repeat(20);
+    let ids = ["a", "b", "c", "d", "e"].map(|id| (id, option.as_str()));
+    let mut shown = portal_question([&option, &option], 120, vec![control("g", "G", &ids, "a")]);
+    shown.screen = (1024.0, 600.0);
+    let make = |session, cmds| Popup {
+        session,
+        cmds,
+        shown: true,
+        alt: false,
+    };
+    let mut dialog = Surface::new(make, dialogs::dialog, (1024.0, 600.0), shown);
+    let card = dialog.drawn("dialog").unwrap();
+    assert!(card[1] >= 0.0 && card[1] + card[3] <= 600.0, "{card:?}");
+    let last = dialog.drawn("answer-1").unwrap();
+    assert!(
+        last[1] + last[3] <= card[1] + card[3],
+        "{last:?} in {card:?}"
+    );
+    // The keyboard brings what is scrolled away into sight.
+    let focused = |d: &Surface<Popup>| {
+        let mut all = d.runtime.elements().into_iter();
+        all.any(|e| e.focused && e.key.is_some_and(|k| k.ends_with("choice-0-4")))
+    };
+    for _ in 0..12 {
+        if !focused(&dialog) {
+            dialog.press(Key::Tab);
+        }
+    }
+    assert!(focused(&dialog), "Tab gets there");
+    let option = dialog.drawn("choice-0-4").unwrap();
+    let below = dialog.drawn("answer-0").unwrap()[1];
+    assert!(option[1] + option[3] <= below, "{option:?} over {below}");
 }
 
 #[test]
@@ -1057,11 +1675,13 @@ fn the_window_menu_leaves_out_what_a_window_cannot_do() {
         label,
         enabled,
         checked: false,
+        icon: None,
         cmd: Cmd::CloseWindow(1),
     };
     let s = Session {
         window_menu: Some(WindowMenu {
             at: (100.0, 100.0),
+            monitor: None,
             rows: vec![
                 Some(row("Always on Top", false)),
                 None,
@@ -1074,6 +1694,39 @@ fn the_window_menu_leaves_out_what_a_window_cannot_do() {
     assert_eq!(menu.click("row-0"), []);
     assert_eq!(menu.click("row-2"), [Cmd::CloseWindow(1)]);
     assert_eq!(menu.press(Key::Escape), [Cmd::CloseWindowMenu(None)]);
+}
+
+/// The surface takes the pointer only where the view asks for it: without that, hover and clicks
+/// go to the window under the menu (#3957).
+#[test]
+fn the_window_menu_takes_the_pointer_over_the_whole_screen() {
+    let row = WindowRow {
+        label: "Close",
+        enabled: true,
+        checked: false,
+        icon: None,
+        cmd: Cmd::CloseWindow(1),
+    };
+    let s = Session {
+        window_menu: Some(WindowMenu {
+            at: (100.0, 100.0),
+            monitor: None,
+            rows: vec![Some(row)],
+        }),
+        ..session()
+    };
+    let mut menu = over_the_screen(dialogs::window_menu, s);
+    assert_eq!(menu.runtime.hit_regions(), [[0.0, 0.0, 1280.0, 800.0]]);
+    let [x, y, w, h] = menu.drawn("row-0").expect("the row is drawn");
+    let mut click = |x, y| {
+        menu.runtime.pointer_move(x, y);
+        menu.runtime.pointer_down(x, y);
+        menu.runtime.pointer_up(x, y);
+        menu.settle();
+        menu.commands()
+    };
+    assert_eq!(click(x + w / 2.0, y + h / 2.0), [Cmd::CloseWindow(1)]);
+    assert_eq!(click(900.0, 600.0), [Cmd::CloseWindowMenu(None)]);
 }
 
 pub(crate) fn locked(lock: LockView) -> Session {
@@ -1345,7 +1998,7 @@ pub(crate) fn asks(prompt: Prompt) -> Session {
     }
 }
 
-fn authentication(id: u64) -> Prompt {
+pub(crate) fn authentication(id: u64) -> Prompt {
     Prompt {
         id,
         title: "Authentication Required".into(),
@@ -1441,6 +2094,52 @@ fn a_password_goes_out_once_with_its_question_and_nowhere_else() {
     assert_eq!(ui.press(Key::Escape), [Cmd::Refuse(3)]);
 }
 
+/// The same with the on-screen keyboard up.
+fn with_keys(mut s: Session) -> Session {
+    s.input.keyboard.visible = true;
+    s
+}
+
+#[test]
+fn the_on_screen_keyboard_covers_no_question() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    let middle = |ui: &Surface<PromptUi>| {
+        let ends = ["field-0", "ok"].map(|key| ui.drawn(key).expect(key));
+        (ends[0][1], ends[1][1] + ends[1][3])
+    };
+    let before = middle(&ui);
+    ui.follow(with_keys(asks(authentication(3))));
+    let after = middle(&ui);
+    let keys = crate::keyboard::height((1280.0, 800.0));
+    assert!(after.1 <= 800.0 - keys, "{after:?} is under the keyboard");
+    let up = before.0 - after.0;
+    assert!((up - keys / 2.0).abs() <= 1.0, "{up} is not half of {keys}");
+    ui.follow(asks(authentication(3)));
+    assert_eq!(middle(&ui), before);
+
+    // One too high for what is left starts at the top, so that its fields can be seen.
+    let field = |label: &str| PromptField {
+        label: label.into(),
+        ..Default::default()
+    };
+    let high = Prompt {
+        fields: (0..12).map(|i| field(&format!("Field {i}"))).collect(),
+        ..authentication(4)
+    };
+    ui.follow(with_keys(asks(high)));
+    let first = ui.drawn("field-0").unwrap();
+    assert!((0.0..300.0).contains(&first[1]), "{first:?}");
+}
+
+#[test]
+fn a_press_on_a_field_brings_the_on_screen_keyboard() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    let sent = ui.click("field-0");
+    assert_eq!(sent, [Cmd::Input(crate::input::Request::ShowKeyboard)]);
+    ui.write("x");
+    assert_eq!(ui.press_to_answer(Key::Enter), reply(3, &["x"], false));
+}
+
 #[test]
 fn another_question_starts_empty() {
     let mut ui = prompt_dialog(asks(authentication(3)));
@@ -1452,6 +2151,25 @@ fn another_question_starts_empty() {
     assert_eq!(ui.press_to_answer(Key::Enter), []);
     ui.write("x");
     assert_eq!(ui.press_to_answer(Key::Enter), reply(4, &["x"], false));
+}
+
+#[test]
+fn an_accounts_picture_takes_the_symbols_place() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    let place = |ui: &Surface<PromptUi>| ["field-0", "ok"].map(|key| ui.drawn(key).expect(key));
+    let before = place(&ui);
+    ui.write("hun");
+    let red = rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]);
+    ui.follow(asks(Prompt {
+        picture: Icon::Picture(Same::new(red)),
+        ..authentication(3)
+    }));
+    // Nothing moves, and what was typed so far stays.
+    assert_eq!(place(&ui), before);
+    assert!(ui.read().contains("Ada"));
+    ui.write("ter2");
+    let answer = ui.press_to_answer(Key::Enter);
+    assert_eq!(answer, *reply(3, &["hunter2"], false));
 }
 
 #[test]
@@ -1622,6 +2340,16 @@ fn only_what_changed_is_drawn_again() {
     assert_eq!(redraw(&|_| {}), Redraw::Nothing);
     assert_eq!(redraw(&|s| s.previews = vec![preview]), Redraw::Previews);
     assert_eq!(redraw(&|s| s.hovered = Some(1)), Redraw::Previews);
+    assert_eq!(redraw(&|s| s.faded = vec![(1, 100)]), Redraw::Previews);
+    let glide = PreviewGlide {
+        window: 1,
+        x: 1.0,
+        y: 2.0,
+        width: 3.0,
+        height: 4.0,
+        scale: 0.5,
+    };
+    assert_eq!(redraw(&|s| s.glide = Some(glide)), Redraw::Previews);
     assert_eq!(
         redraw(&|s| s.swipe.workspace = Some((0.5, 0.0))),
         Redraw::Previews

@@ -100,4 +100,7 @@ strip-in-bar	102-strip	60,0,160,32	=	3.0
 strip-map	103-strip-map	340,36,600,140	=	0.6
 tour-offer	100-tour-offer	0,300,330,230	=	7.5
 tour-step	101-tour-step	0,300,330,230	=	8.4
-workspaces-in-a-column	104-workspaces-in-a-column	590,600,100,150	=	0.9
+# Inside each pill: Runa's stands at the monitor's right edge (#3992), the GTK shell's at the bottom. The
+# crop is a quarter of what it was, so the limit is a larger share, but a dot missing or misplaced is over it.
+workspaces-in-a-column	104-workspaces-in-a-column	620,636,40,96	1219,352,40,96	2.0
+tiled-left	105-tiled-left	0,0,1280,800	=	0.6

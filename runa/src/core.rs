@@ -4,6 +4,7 @@
 //! [`Answer`]s to whoever asked.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -14,17 +15,23 @@ use gio::prelude::*;
 use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{
     CloseDialogResponse, CommandStatus, DwellClick, MAX_WINDOW_ICON_GEOMETRIES,
-    OVERVIEW_STATE_SCALE, PadOsdTarget, WORKSPACE_PROGRESS_SCALE, WindowAction, WindowIconGeometry,
+    OVERVIEW_STATE_SCALE, OutputInfo, PadOsdTarget, WORKSPACE_PROGRESS_SCALE, WindowAction,
+    WindowIconGeometry,
 };
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
-    CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
+    BackgroundMenuRequest, CloseDialogRequest, ControlClient, ControlError, Handled,
+    WindowMenuRequest,
 };
 use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::model::ShellModel;
 use tuna_shell_host::notification_policy::GioPolicyStore;
-use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urgency};
+use tuna_shell_host::notifications::{
+    NotificationAction, NotificationCenter, NotificationError, Urgency,
+};
+use tuna_shell_host::settings::{GioBackend, PRIVACY_SCHEMA};
 
+use crate::app_filter;
 use crate::app_icons;
 use crate::auth::{Auth, Timers};
 use crate::battery;
@@ -33,13 +40,16 @@ use crate::blur::Blur;
 use crate::capture::{self, CopyShot, Shot, Sources as ShotSources, Taken};
 use crate::clipboard::{self, Clipboard};
 use crate::clock::{self, ClockSettings};
+use crate::color_picker::{self, ColorPicker};
 use crate::commands;
 use crate::compass::{self, Windows};
 use crate::dates::Dates;
 use crate::device_dialog::Devices;
 use crate::displays::{self, Sources};
 use crate::dock::{self, Dock, Overlap, Plan};
+use crate::dock_previews;
 use crate::ext::Extensions;
+use crate::extensions::watch::{Interest, PathWatch};
 use crate::extras::Extras;
 use crate::guard::Vital;
 use crate::idle_lock;
@@ -72,11 +82,13 @@ use crate::run_completion::{command_completion, completion_dirs, completion_pref
 #[cfg(not(test))]
 use crate::screen_time;
 use crate::screensaver;
+use crate::screenshot_request::{self, Requests};
+use crate::screenshot_ui::ScreenshotUi;
 use crate::sensors::Sensors;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
-    Answer, App, Asker, Battery, Cmd, Dialog, Ending, Level, LockView, Osd, PowerAction, Redraw,
-    RunCommand, Same, Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
+    Answer, App, Asker, Battery, Cmd, Dialog, Ending, Level, LockView, Osd, PowerAction, Prompt,
+    Redraw, RunCommand, Same, Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
 };
 use crate::share_prompt;
 use crate::share_service::Prompter;
@@ -93,12 +105,13 @@ use crate::tray::{Tray, TrayItem};
 use crate::webcam_bubble::{self, SessionWebcam};
 use crate::welcome::Greeter;
 use crate::welcome_offers::Offer;
+use crate::welcome_rules;
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{
     attention, bus_names, captive_portal, default_agent, dialogs, end_session, gradia, keybindings,
-    launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder, screencast_sources, strip,
-    tray_switch, webcam_camera,
+    launcher_entries, pad_osd, pad_osd_dbus, portal_lockdown, screencast_recorder,
+    screencast_sources, strip, tray_switch, webcam_camera,
 };
 use tuna_read_aloud::reading::State;
 
@@ -182,6 +195,9 @@ struct Core {
     drawn: Option<Arc<Session>>,
     sink: Sink,
     entries: Vec<AppEntry>,
+    /// What a parent can name them by, and what they allow.
+    app_traits: HashMap<String, app_filter::Traits>,
+    app_filter: app_filter::Filter,
     center: Arc<Mutex<NotificationCenter>>,
     bus: NotificationBus,
     clock: Option<gio::Settings>,
@@ -196,6 +212,7 @@ struct Core {
     undo: Undo,
     /// What the shell itself says.
     own: Rc<NotifyUi>,
+    reader_notice: crate::a11y::ReaderNotice,
     attention: Option<Rc<WindowAttention>>,
     media: Option<Rc<RemovableMedia>>,
     osd_timer: Option<glib::SourceId>,
@@ -224,6 +241,9 @@ struct Core {
     extras: Option<Rc<Extras>>,
     /// The pictures for the screenshot tool are being taken.
     freezing: bool,
+    /// The apps that wait for a picture of the user's choice, and one for a colour.
+    asked: Rc<Requests>,
+    picking: Option<color_picker::Done>,
     light: Option<Rc<Light>>,
     sensors: Option<Rc<Sensors>>,
     monitors: Option<Rc<Monitors>>,
@@ -277,6 +297,7 @@ struct Core {
     /// The file of the user's picture, and who says when it changes.
     portrait: Option<String>,
     account: Option<Rc<end_session::FollowedAccount>>,
+    asking: Asking,
     /// The seat's screen is touched.
     touch: bool,
     /// Whether a locked session may be restarted.
@@ -308,6 +329,8 @@ struct Core {
     blur: Option<Blur>,
     dock: Dock,
     dock_timer: Option<glib::SourceId>,
+    /// How often the dock has shown the windows of an app.
+    previews: u32,
     screens: Vec<Screen>,
     /// While the dock shows the trash.
     trash: Option<gio::FileMonitor>,
@@ -352,6 +375,10 @@ fn run(
             drop(Vital("the connection to the compositor"));
         }
     }
+
+    // Keys that an extension Tuna replaces cleared and never put back: once, and before they are
+    // grabbed.
+    crate::extension_restore::run_at_session_start();
 
     let mut center = NotificationCenter::load_system();
     center.set_policy(Arc::new(GioPolicyStore::new()));
@@ -406,6 +433,8 @@ fn run(
         drawn: None,
         sink,
         entries: Vec::new(),
+        app_traits: HashMap::new(),
+        app_filter: Default::default(),
         center,
         bus,
         clock: interface.clone(),
@@ -418,6 +447,7 @@ fn run(
         launcher,
         undo: undo.clone(),
         own,
+        reader_notice: Default::default(),
         attention: None,
         media: None,
         osd_timer: None,
@@ -438,6 +468,8 @@ fn run(
         services: None,
         extras: None,
         freezing: false,
+        asked: Rc::default(),
+        picking: None,
         light: None,
         sensors: None,
         monitors: None,
@@ -474,6 +506,7 @@ fn run(
         listed: Rc::new(watched_with_dictation()),
         auth: Auth::default(),
         portrait: None,
+        asking: Asking::default(),
         account: None,
         touch: false,
         restart: end_session::restart_settings(),
@@ -496,6 +529,7 @@ fn run(
         blur: None,
         dock: Dock::default(),
         dock_timer: None,
+        previews: 0,
         screens: Vec::new(),
         trash: None,
         icons: Default::default(),
@@ -519,6 +553,7 @@ fn run(
     start_share_prompt(&core);
     start_own_notices(&core);
     start_recording(&core);
+    serve_requests(&core);
     start_thunderbolt(&core);
     start_pads(&core);
     let marked = core.clone();
@@ -612,17 +647,24 @@ fn run(
             }
         }
     });
+    crate::switcher::watch_layers({
+        let core = core.clone();
+        move |on| {
+            if let Some(control) = core.borrow_mut().control.as_mut() {
+                control.set_switcher_floating_separately(on);
+            }
+        }
+    });
     let names = core.borrow().strip.as_ref().map(|s| s.names.clone());
     crate::background::watch(names);
     start_programs(&core);
     start_read_aloud(&core);
     watch_control(&core);
     watch_apps(&core);
+    watch_app_filter(&core);
     watch_battery(&core);
     #[cfg(not(test))]
     start_screen_time(&core);
-    // It ends with the process.
-    let _ = crate::privacy_portal::start();
     watch_shortcuts(&core);
     join_session_bus(&core);
     tick_clock(&core);
@@ -848,7 +890,7 @@ fn may_while_locked(c: &Core, cmd: &Cmd) -> bool {
         LockAgain | Displays | Screens(_) | Alive | ActivitiesAt(..) | RecordingShown => true,
         // What was open closes.
         CloseOverview | CloseShortcuts | CloseRun | CloseWindowMenu(None) | QuickClosed => true,
-        AppGrid(on) | Searching(on) | ListOpen(on) => !on,
+        AppGrid(on) | Searching(on) | ListOpen(on) | Ask(crate::services::Ask::WifiMenu(on)) => !on,
         HideBanner(_) | KeepBanner(_) | LeaveBanner => true,
         _ => false,
     }
@@ -876,30 +918,93 @@ fn wait_for(core: &Shared, (token, ms): (u64, u64)) {
 
 /// Follows the user's picture.
 fn follow_portrait(core: &Shared) {
+    let user = glib::user_name().to_string_lossy().into_owned();
+    follow_picture(core, user, |c, _| Some((&mut c.portrait, &mut c.account)));
+}
+
+/// Another account whose password is asked for, and its picture.
+#[derive(Default)]
+struct Asking {
+    login: String,
+    picture: Option<String>,
+    account: Option<Rc<end_session::FollowedAccount>>,
+}
+
+/// Follows the picture of the account whose password is asked for, unless it is the user's, as long
+/// as it is asked for.
+fn follow_asked(core: &Shared) {
+    let c = &mut *core.borrow_mut();
+    let prompt = c.prompts.as_ref();
+    let prompt = prompt.and_then(|p| p.approval().or_else(|| p.first()));
+    let login = prompt.map(|p| p.login).unwrap_or_default();
+    if c.asking.login == login {
+        return;
+    }
+    c.asking = Asking {
+        login: login.clone(),
+        ..Default::default()
+    };
+    if !login.is_empty() && *login != *glib::user_name().to_string_lossy() {
+        follow_picture(core, login, |c, login| {
+            let asked = Some(&mut c.asking).filter(|a| a.login == login);
+            asked.map(|a| (&mut a.picture, &mut a.account))
+        });
+    }
+}
+
+/// Where the file of an account's picture is kept, and who says when it changes.
+type Followed<'a> = (
+    &'a mut Option<String>,
+    &'a mut Option<Rc<end_session::FollowedAccount>>,
+);
+
+/// Follows the picture of the account with this login name, as long as `place` has a place for it.
+fn follow_picture(
+    core: &Shared,
+    login: String,
+    place: impl for<'a> Fn(&'a mut Core, &str) -> Option<Followed<'a>> + Copy + 'static,
+) {
     let core = core.clone();
     glib::spawn_future_local(async move {
         let Ok(system) = gio::bus_get_future(gio::BusType::System).await else {
             return;
         };
         let changed = {
-            let core = core.clone();
+            let (core, login) = (core.clone(), login.clone());
             move |account: Option<end_session::Account>| {
-                let core = core.clone();
+                let (core, login) = (core.clone(), login.clone());
                 glib::idle_add_local_once(move || {
                     {
                         let c = &mut *core.borrow_mut();
-                        c.portrait = account.and_then(|a| a.icon);
+                        let picture = account.and_then(|a| a.icon);
                         // AccountsService keeps the name of the file.
-                        c.portrait.iter().for_each(|file| c.pictures.forget(file));
+                        picture.iter().for_each(|file| c.pictures.forget(file));
+                        match place(c, &login) {
+                            Some((file, _)) => *file = picture,
+                            None => return,
+                        }
                     }
                     refresh(&core);
                 });
             }
         };
-        let user = glib::user_name();
-        let account = end_session::follow_account(&system, &user.to_string_lossy(), changed);
-        core.borrow_mut().account = Some(account);
+        if let Some((_, account)) = place(&mut core.borrow_mut(), &login) {
+            *account = Some(end_session::follow_account(&system, &login, changed));
+        }
     });
+}
+
+/// The question with the picture of the account whose password it asks for.
+fn with_picture(c: &Core, mut prompt: Prompt) -> Prompt {
+    let own = *prompt.login == *glib::user_name().to_string_lossy();
+    let file = match own {
+        true => &c.portrait,
+        false if prompt.login == c.asking.login => &c.asking.picture,
+        false => &None,
+    };
+    let file = file.as_deref().unwrap_or_default();
+    prompt.picture = c.pictures.icon(file, PORTRAIT);
+    prompt
 }
 
 /// Hears of smart cards, as long as the shell runs.
@@ -977,7 +1082,10 @@ fn refresh(core: &Shared) {
         if known {
             prompts.lock(locked, limited);
         }
-        core.borrow_mut().session.lock.approval = prompts.approval().filter(|_| locked);
+        follow_asked(core);
+        let c = &mut *core.borrow_mut();
+        let approval = prompts.approval().filter(|_| locked);
+        c.session.lock.approval = approval.map(|p| with_picture(c, p));
     }
     follow_share_prompt(core);
     follow_tour(core);
@@ -1067,6 +1175,10 @@ fn refresh(core: &Shared) {
     }
     if c.session.locked {
         c.session.shot.open = None;
+        c.asked.take().finish(None);
+        if let Some(done) = c.picking.take() {
+            done(None);
+        }
     }
     if c.session.locked {
         let gone = c.pads.close();
@@ -1106,6 +1218,7 @@ fn refresh(core: &Shared) {
         let saving = c.services.as_ref().is_some_and(|s| s.power_saver());
         blur.power_saver(saving);
         c.session.glass = blur.glass(c.session.overview);
+        c.session.bare = blur.bare();
         c.control.iter_mut().for_each(|c| blur.send(c));
     }
     if c.session.locked {
@@ -1297,6 +1410,10 @@ fn start_screensaver(core: &Shared) {
     core.borrow_mut().screensaver = Some(served);
 }
 
+fn focused_window(windows: &[Window]) -> Option<u64> {
+    windows.iter().find(|w| w.focused).map(|w| w.id)
+}
+
 /// Has the dock come or go.
 fn follow_dock(core: &Shared, c: &mut Core) {
     if let Some(timer) = c.dock_timer.take() {
@@ -1304,7 +1421,11 @@ fn follow_dock(core: &Shared, c: &mut Core) {
     }
     let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
     c.dock.place(outputs, &c.screens, c.session.screen);
-    let held = c.session.launcher.menu.as_ref().map(|m| &m.at.on);
+    follow_previews(c);
+    let focused = focused_window(&c.session.windows);
+    c.dock
+        .keep_keys(focused, c.session.overview || c.session.locked);
+    let held = c.session.launcher.anchor().map(|at| &at.on);
     let wait = c.dock.follow(Instant::now(), c.session.overview, held);
     if let Some(wait) = wait {
         rearm(core, &mut c.dock_timer, wait, |c| c.dock_timer = None);
@@ -1314,6 +1435,25 @@ fn follow_dock(core: &Shared, c: &mut Core) {
         && let Some(pressure) = c.dock.pressure(control.connection_generation())
     {
         let _ = control.set_dock_pressure(pressure);
+    }
+}
+
+/// Keeps the open window previews to the windows there are. They go with the last of those, for the
+/// lock screen, for Alt+Tab, whose windows the compositor draws in their place, and as the overview
+/// opens or closes.
+fn follow_previews(c: &mut Core) {
+    let s = &mut c.session;
+    let Some(open) = &mut s.launcher.previews else {
+        return;
+    };
+    open.windows = dock_previews::windows(&open.app, &s.windows);
+    let stale = open.windows.is_empty()
+        || s.locked
+        || s.switcher.is_some()
+        || s.overview != open.overview
+        || !c.dock.has(&open.at.on);
+    if stale {
+        s.launcher.previews = None;
     }
 }
 
@@ -1356,6 +1496,13 @@ fn tell_icons(c: &mut Core) {
     if icons != c.icons {
         let _ = control.set_window_icon_geometries(icons.1.clone());
         c.icons = icons;
+    }
+}
+
+/// Opens the trash or a volume in the file manager.
+fn open_place(uri: &str) {
+    if let Err(e) = gio::AppInfo::launch_default_for_uri(uri, gio::AppLaunchContext::NONE) {
+        eprintln!("runa-tuna: {uri} did not open: {e}");
     }
 }
 
@@ -1448,6 +1595,8 @@ fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Sess
     let (previews, hovered) = control.overview_previews();
     session.previews = previews.to_vec();
     session.hovered = hovered;
+    session.glide = control.overview_preview_glide();
+    session.faded = control.overview_preview_opacities().to_vec();
     session.switcher = Switcher::of(control);
     let outputs = control.outputs();
     if let Some(o) = outputs.iter().find(|o| o.primary).or(outputs.first()) {
@@ -1783,6 +1932,15 @@ fn start_own_notices(core: &Shared) {
     if let Some(shell) = &shell {
         let core = core.clone();
         let tour = core.borrow().layout_tour.is_some();
+        let window_core = core.clone();
+        let setup_window = move || {
+            window_core.try_borrow().is_ok_and(|c| {
+                c.control.as_ref().is_some_and(|control| {
+                    let windows = control.model().windows().iter();
+                    welcome_rules::setup_window(windows.map(|w| w.app_id.as_deref()))
+                })
+            })
+        };
         let setup_core = core.clone();
         let close_overview = move || {
             let Ok(mut c) = setup_core.try_borrow_mut() else {
@@ -1796,7 +1954,7 @@ fn start_own_notices(core: &Shared) {
             }
             !control.model().is_overview_open() || control.toggle_overview().is_ok()
         };
-        Greeter::start(shell, tour, close_overview, move |greeter| {
+        Greeter::start(shell, tour, setup_window, close_overview, move |greeter| {
             core.borrow_mut().greeter = Some(greeter);
             refresh(&core);
         });
@@ -2268,6 +2426,7 @@ fn watch_control(core: &Shared) {
                 p.sync_compass_windows();
             }
             if now != Some(generation) {
+                source.borrow_mut().session.resizing = None;
                 share(&source, |s, at| s.connected(now.unwrap_or(0), at));
                 authenticate(&source, Auth::reconnected);
                 watch_control(&source);
@@ -2463,6 +2622,14 @@ fn handle(core: &Shared, message: Handled) {
         Handled::WindowMenu(request) => {
             core.borrow_mut().session.window_menu = Some(window_menu(&request));
         }
+        Handled::BackgroundMenu(request) => {
+            let c = &mut *core.borrow_mut();
+            if locked(c) == Some(false) {
+                let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
+                c.session.window_menu = Some(wallpaper_menu(&request, outputs));
+            }
+        }
+        Handled::ResizePopup(popup) => core.borrow_mut().session.resizing = popup,
         Handled::MonitorSwitch {
             can_switch,
             has_builtin,
@@ -2502,6 +2669,10 @@ fn handle(core: &Shared, message: Handled) {
             crate::keyboard_aids::save(switched, enabled);
             core.borrow_mut().aid = Some(switched);
         }
+        Handled::ScreenReader(state) => {
+            let c = &mut *core.borrow_mut();
+            c.reader_notice.follow(state, &c.own);
+        }
         Handled::SeatTouchMode(on) => core.borrow_mut().touch = on,
         Handled::DwellClickType(click) => core.borrow_mut().next_click = click,
         Handled::PointerTimeout {
@@ -2519,6 +2690,8 @@ fn handle(core: &Shared, message: Handled) {
             demands_attention,
             urgent,
         } => {
+            let asks = demands_attention || urgent;
+            core.borrow_mut().dock.attention(window, asks);
             if let Some(attention) = &core.borrow().attention {
                 attention.update(window, demands_attention, urgent);
             }
@@ -2536,6 +2709,7 @@ fn handle(core: &Shared, message: Handled) {
 fn go_to(core: &Shared, part: Part) {
     let c = &mut *core.borrow_mut();
     let s = &mut c.session;
+    c.dock.leave();
     if part == Part::TopBar {
         s.focus_bar = s.focus_bar.wrapping_add(1);
         return;
@@ -2553,6 +2727,10 @@ fn go_to(core: &Shared, part: Part) {
         }
         Part::Search => {
             s.search_focus += 1;
+            return;
+        }
+        Part::Dash if !s.overview => {
+            c.dock.take_keys(focused_window(&s.windows));
             return;
         }
         Part::Dash => keynav::Place::Dash,
@@ -2603,6 +2781,7 @@ fn execute(core: &Shared, cmd: Cmd) {
     let cmd = match (cmd, prompts) {
         (Cmd::Refuse(id), Some(p)) => return p.refuse(id),
         (Cmd::Permit(id, choice), Some(p)) => return p.permit(id, choice),
+        (Cmd::PermitPick(id, choice, value), Some(p)) => return p.pick(id, choice, &value),
         (Cmd::Pick(id, choice), Some(p)) => return p.choose(id, choice),
         (Cmd::Instead(id), Some(p)) => return p.instead(id),
         (cmd, _) => cmd,
@@ -2625,7 +2804,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         return complete(core, line);
     }
     if let Cmd::OpenScreenshot = cmd {
-        return open_screenshot(core, false);
+        return open_screenshot(core, Opens::Tool);
     }
     if let Cmd::ScreenshotFromOverview = cmd {
         return screenshot_after_overview(core);
@@ -2638,7 +2817,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         let recording = core.borrow().recording.clone();
         return match recording.filter(|r| r.seconds().is_some()) {
             Some(recording) => recording.stop(),
-            None if cmd == Cmd::OpenRecording => open_screenshot(core, true),
+            None if cmd == Cmd::OpenRecording => open_screenshot(core, Opens::Recording),
             None => {}
         };
     }
@@ -2708,6 +2887,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
         (Cmd::Column(step), Some(control)) => control.focus_strip_column(step).map(drop),
         (Cmd::StripScroll(scroll), Some(control)) => control.send_feature(&scroll).map(drop),
+        (Cmd::FloatingLayer(toggle), Some(control)) => control.send_feature(&toggle).map(drop),
         (Cmd::FocusWorkspace(workspace), Some(control)) => {
             control.focus_workspace(workspace).map(drop)
         }
@@ -2725,8 +2905,19 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.session.searching = active;
             control.set_overview_search(active).map(drop)
         }
+        (Cmd::Launcher(launcher::Do::PreviewsScrolled(id, to)), _) => {
+            c.switching.dock.scrolled(id, to);
+            Ok(())
+        }
+        (Cmd::Launcher(launcher::Do::Preview(window)), Some(control)) => {
+            c.session.launcher.previews = None;
+            c.dock.minimized(&[window], false);
+            let done = control.activate_window(window).map(drop);
+            leave_overview(c);
+            done
+        }
         (Cmd::Launcher(what), control) => {
-            let done = c.launcher.run(what, &mut c.session, control);
+            let done = c.launcher.run(what, &mut c.session, control, &c.own);
             if done
                 && open
                 && let Some(control) = c.control.as_mut()
@@ -2953,6 +3144,11 @@ fn execute(core: &Shared, cmd: Cmd) {
                 None => Ok(()),
             }
         }
+        (Cmd::WallpaperSettings(panel), _) => {
+            c.session.window_menu = None;
+            commands::settings_panel(panel);
+            Ok(())
+        }
         (Cmd::Screenshot(window), Some(control)) => {
             c.session.window_menu = None;
             let focused = match window {
@@ -2993,15 +3189,7 @@ fn execute(core: &Shared, cmd: Cmd) {
                         .remove(id);
                 }
             }
-            match invoked {
-                Ok(Invoked::Freedesktop) => {}
-                Ok(Invoked::Gtk {
-                    app_id,
-                    open_app: true,
-                }) => open_app(c, &app_id, true),
-                Ok(Invoked::Gtk { .. }) => leave_overview(c),
-                Err(e) => eprintln!("runa-tuna: notification {id}: {e:?}"),
-            }
+            after_action(c, id, invoked);
             Ok(())
         }
         (Cmd::Activate(id), _) => {
@@ -3032,14 +3220,11 @@ fn execute(core: &Shared, cmd: Cmd) {
             }
             Ok(())
         }
-        (Cmd::ReplyTo(id, text), _) => {
+        (Cmd::ReplyTo(id, action, text), _) => {
             c.messages_changed = true;
-            if !c.session.locked
-                && let Err(e) =
-                    c.bus
-                        .reply(id as u32, tuna_shell_host::intake::INLINE_REPLY, &text.0)
-            {
-                eprintln!("runa-tuna: notification {id}: {e:?}");
+            if !c.session.locked {
+                let sent = c.bus.reply(id as u32, &action, &text.0);
+                after_action(c, id, sent);
             }
             Ok(())
         }
@@ -3079,7 +3264,7 @@ fn execute(core: &Shared, cmd: Cmd) {
             Ok(())
         }
         (Cmd::OpenCalendar(day), _) => {
-            displays::open_calendar(day);
+            displays::open_calendar(day, &c.own);
             leave_overview(c);
             Ok(())
         }
@@ -3196,7 +3381,8 @@ fn show_dialogs(c: &mut Core) {
     let prompts = c.prompts.as_ref();
     c.session.reveal = prompts.is_none_or(|p| p.may_reveal());
     let free = c.session.dialog.is_none();
-    c.session.prompt = prompts.filter(|_| free).and_then(|p| p.first());
+    let prompt = prompts.filter(|_| free).and_then(|p| p.first());
+    c.session.prompt = prompt.map(|p| with_picture(c, p));
     if free && c.session.prompt.is_none() {
         c.session.dialog = prompts.and_then(|p| p.permission());
         c.session.dialog = c.session.dialog.take().or_else(|| c.permits.dialog());
@@ -3205,8 +3391,9 @@ fn show_dialogs(c: &mut Core) {
     if let Some(dialog) = &mut c.session.dialog
         && free
         && c.session.prompt.is_none()
-        && let Some(id) = prompts.and_then(|p| p.asker())
+        && let Some((number, question)) = prompts.and_then(|p| p.asked())
     {
+        let id = question.app_id;
         let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();
         let app = c.launcher.app_of(&id, &ids).map(str::to_owned);
         if let Some(app) = app
@@ -3220,7 +3407,14 @@ fn show_dialogs(c: &mut Core) {
             // All of it is under the title.
             dialog.title = dialog.title.replace(&id, &format!("{}…", &id[..start]));
         }
-        c.session.asker = Some(Asker { app, id });
+        c.session.asker = Some(Asker {
+            app,
+            id,
+            number,
+            labels: [question.deny_label, question.grant_label],
+            choices: question.choices,
+            icon: question.icon,
+        });
     }
     if let Some(prompts) = prompts {
         prompts.access_on_screen(c.session.asker.is_some());
@@ -3315,14 +3509,37 @@ fn confirm_displays(core: &Shared, seconds: u32) {
     c.display_timer = Some(glib::timeout_add_local(Duration::from_secs(1), tick));
 }
 
-/// GNOME's rows for this window.
-fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
-    let row = |label, cmd| WindowRow {
+fn window_row(label: &'static str, cmd: Cmd) -> WindowRow {
+    WindowRow {
         label,
         enabled: true,
         checked: false,
+        icon: None,
         cmd,
-    };
+    }
+}
+
+/// GNOME's menu of the wallpaper.
+fn wallpaper_menu(r: &BackgroundMenuRequest, outputs: &[OutputInfo]) -> WindowMenu {
+    let row = |label, panel| Some(window_row(label, Cmd::WallpaperSettings(panel)));
+    let on = outputs
+        .iter()
+        .find(|o| Some(&o.name) == r.connector.as_ref());
+    WindowMenu {
+        at: (r.x as f32, r.y as f32),
+        monitor: on.map(|o| (o.name.clone(), (o.width as f32, o.height as f32))),
+        rows: vec![
+            row(trs("Change Background…"), "background"),
+            None,
+            row(trs("Display Settings"), "display"),
+            row(trs("Settings"), ""),
+        ],
+    }
+}
+
+/// GNOME's rows for this window.
+fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
+    let row = window_row;
     let does = |label, action| row(label, Cmd::CloseWindowMenu(Some((r.window, action))));
     let size = if r.maximized {
         trs("Restore")
@@ -3330,10 +3547,13 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
         trs("Maximize")
     };
     let mut rows = vec![
-        row(
-            ptrs("window-menu", "Take Screenshot"),
-            Cmd::Screenshot(Some(r.window)),
-        ),
+        WindowRow {
+            enabled: r.capture_excluded != Some(true),
+            ..row(
+                ptrs("window-menu", "Take Screenshot"),
+                Cmd::Screenshot(Some(r.window)),
+            )
+        },
         does(trs("Hide"), WindowAction::Minimize),
         does(size, WindowAction::ToggleMaximize),
         does(trs("Move"), WindowAction::Move),
@@ -3358,6 +3578,20 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
             ..does("Float Above Mosaic", WindowAction::ToggleMosaicFloat)
         });
     }
+    if let Some(floated) = r.strip_floated {
+        let label = if floated { "Tile" } else { "Float" };
+        rows.push(does(label, WindowAction::ToggleStripFloat));
+    }
+    if let Some(excluded) = r.capture_excluded {
+        rows.push(WindowRow {
+            checked: excluded,
+            icon: excluded.then_some("view-conceal-symbolic"),
+            ..does(
+                "Hide from Screen Sharing",
+                WindowAction::ToggleCaptureExclusion,
+            )
+        });
+    }
     // A window on every workspace has nowhere to go.
     if r.workspace_left && !r.sticky {
         let left = WindowAction::MoveToWorkspaceLeft;
@@ -3372,6 +3606,7 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
     rows.extend([None, Some(close)]);
     WindowMenu {
         at: (r.x as f32, r.y as f32),
+        monitor: None,
         rows,
     }
 }
@@ -3492,10 +3727,8 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             }
         }
         Does::Parts { backward, mods } => {
-            let overview = c.session.overview;
-            c.parts
-                .iter()
-                .for_each(|p| p.press(overview, backward, mods));
+            let parts = Part::all(c.session.overview, c.session.dock.is_some());
+            c.parts.iter().for_each(|p| p.press(parts, backward, mods));
         }
         Does::SwitchMonitor { mods } => c.monitors.iter().for_each(|m| m.press(mods)),
         Does::NewWindow => {
@@ -3508,6 +3741,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
                 && let Err(e) = apps::open_new_window(entry)
             {
                 eprintln!("runa-tuna: no new window of {}: {e}", entry.app_id);
+                c.own.launch_failed(&entry.name, &e);
             }
         }
         Does::ShowAll => {
@@ -3814,6 +4048,8 @@ fn join_session_bus(core: &Shared) {
             prompts.serve_access(&bus);
             prompts.serve_matrix_setup(&bus);
         }
+        // After the dialog: whoever finds the Tuna backend's name finds all that is behind it.
+        serve_lockdown(&bus);
         let served = {
             let core = core.clone();
             EndSession::serve(&bus, move |wanted| end_session(&core, wanted))
@@ -3835,6 +4071,18 @@ fn join_session_bus(core: &Shared) {
         core.borrow_mut().session_bus = Some(bus);
         refresh(&core);
     });
+}
+
+/// The privacy switches for the portals, under the Tuna backend's name.
+fn serve_lockdown(bus: &gio::DBusConnection) {
+    match portal_lockdown::serve(bus, Rc::new(GioBackend)) {
+        Ok(lockdown) => {
+            if let Some(privacy) = settings(PRIVACY_SCHEMA) {
+                lockdown.follow(privacy);
+            }
+        }
+        Err(e) => eprintln!("runa-tuna: the portals' lockdown: {e}"),
+    }
 }
 
 /// Shows the session manager's dialog and counts down, or takes it away.
@@ -3932,12 +4180,75 @@ fn screenshot_after_overview(core: &Shared) {
         }
         let fade = Duration::from_secs_f32(adw::shell::time(adw::shell::FADE));
         let core = core.clone();
-        glib::timeout_add_local_once(fade, move || open_screenshot(&core, false));
+        glib::timeout_add_local_once(fade, move || open_screenshot(&core, Opens::Tool));
         glib::ControlFlow::Break
     });
 }
 
-fn open_screenshot(core: &Shared, record: bool) {
+/// What the screenshot tool is opened for.
+#[derive(Clone, Copy, PartialEq)]
+enum Opens {
+    Tool,
+    Recording,
+    /// An app asked for a picture, so it doesn't record.
+    Picture,
+    Color,
+}
+
+/// Lets apps ask for a picture or a colour of the user's choice. The compositor has checked who asks,
+/// and the user's own click is the consent.
+fn serve_requests(core: &Shared) {
+    let own = core.clone();
+    let picture = ScreenshotUi(Box::new(move |done| {
+        let (asked, open) = {
+            let c = own.borrow();
+            let picks = c.picking.is_some();
+            (c.asked.clone(), !picks && !c.session.locked)
+        };
+        if !open {
+            return done(None);
+        }
+        // One that is open already answers this too, as in GNOME.
+        asked.add(done);
+        pictures_only(&asked, &mut own.borrow_mut().session.shot);
+        open_screenshot(&own, Opens::Picture);
+        refresh(&own);
+    }));
+    let own = core.clone();
+    let color = ColorPicker(Box::new(move |done| {
+        {
+            let c = &mut *own.borrow_mut();
+            let taken = c.freezing || c.session.shot.open.is_some() || c.picking.is_some();
+            if taken || c.session.locked || c.session_bus.is_none() {
+                return done(None);
+            }
+            c.picking = Some(done);
+        }
+        open_screenshot(&own, Opens::Color);
+    }));
+    screenshot_request::serve(&Rc::new(picture), &Rc::new(color));
+}
+
+/// While an app waits for a picture, the tool doesn't record.
+fn pictures_only(asked: &Requests, tool: &mut capture::Tool) {
+    if !asked.0.borrow().is_empty() {
+        (tool.records, tool.record) = (false, false);
+    }
+}
+
+/// Tells the apps that still wait that there is nothing.
+fn end_requests(core: &Shared) {
+    let (asked, picking) = {
+        let c = &mut *core.borrow_mut();
+        (c.asked.take(), c.picking.take())
+    };
+    asked.finish(None);
+    if let Some(done) = picking {
+        done(None);
+    }
+}
+
+fn open_screenshot(core: &Shared, opens: Opens) {
     let bus = {
         let c = &mut *core.borrow_mut();
         // The compositor refuses too.
@@ -3945,6 +4256,7 @@ fn open_screenshot(core: &Shared, record: bool) {
             return;
         }
         let Some(bus) = c.session_bus.clone() else {
+            c.asked.take().finish(None);
             return;
         };
         c.freezing = true;
@@ -3958,14 +4270,24 @@ fn open_screenshot(core: &Shared, record: bool) {
                 let c = &mut *core.borrow_mut();
                 c.freezing = false;
                 let shot = &mut c.session.shot;
-                shot.records = screencast_recorder::supported();
-                shot.record = record && shot.records;
+                shot.records = matches!(opens, Opens::Tool | Opens::Recording)
+                    && screencast_recorder::supported();
+                shot.record = opens == Opens::Recording && shot.records;
+                // An app may have asked while the screen was being frozen.
+                pictures_only(&c.asked, shot);
+                shot.pick = (opens == Opens::Color).then(color_picker::pointer_size);
                 shot.sources = ShotSources {
                     camera: shot_setting(screencast_sources::CAMERA_KEY),
                     microphone: shot_setting(screencast_sources::MICROPHONE_KEY),
                     ..Default::default()
                 };
-                c.session.shot.open = frozen.filter(|_| !c.session.locked).map(Same::new);
+                // A lock ends what was asked for before it.
+                let ended = opens == Opens::Color && c.picking.is_none();
+                let locked = c.session.locked;
+                c.session.shot.open = frozen.filter(|_| !locked && !ended).map(Same::new);
+            }
+            if core.borrow().session.shot.open.is_none() {
+                end_requests(&core);
             }
             refresh(&core);
         };
@@ -4015,20 +4337,34 @@ fn screenshot(core: &Shared, shot: Shot) {
         c.session.shot.busy = false;
         (c.session.shot.open.take(), c.session.locked)
     };
+    if let Shot::Color(color) = shot {
+        let picking = core.borrow_mut().picking.take();
+        if let Some(done) = picking.filter(|_| !locked) {
+            done(Some(color));
+        }
+        return refresh(core);
+    }
     if let Some(frozen) = open
         && !locked
         && shot != Shot::Close
     {
         if let Shot::Record(area, pointer, microphone, webcam) = shot {
+            end_requests(core);
             let monitor = monitor_of(&frozen, area);
             refresh(core);
             return record(core, area, pointer, microphone, webcam, monitor);
         }
         hold(core);
+        let waiting = core.borrow().asked.take();
         let core = core.clone();
         glib::spawn_future_local(async move {
-            taken(&core, capture::take(frozen, shot).await);
+            let shot = capture::take(frozen, shot).await;
+            let file = shot.as_ref().and_then(|t| t.file.clone());
+            taken(&core, shot);
+            waiting.finish(file);
         });
+    } else if shot == Shot::Close {
+        end_requests(core);
     }
     refresh(core);
 }
@@ -4258,15 +4594,21 @@ fn use_dock(c: &mut Core, what: dock::Do) {
     let Some(prefs) = c.dock.prefs() else {
         return;
     };
-    let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
-    let focused = c.dock.focused(focused);
+    let focused = c.dock.focused(focused_window(&c.session.windows));
     match what {
         dock::Do::Over(on, over) => c.dock.point(&on, over),
         dock::Do::AtEdge(on, over) => c.dock.point_at_edge(&on, over),
+        dock::Do::Leave => c.dock.leave(),
         dock::Do::Open(uri) => {
-            let none = gio::AppLaunchContext::NONE;
-            if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, none) {
-                eprintln!("runa-tuna: {uri} did not open: {e}");
+            c.dock.leave();
+            open_place(&uri);
+            leave_overview(c);
+        }
+        dock::Do::Mount(id) => {
+            c.dock.leave();
+            // It may ask for a passphrase, which needs `core`.
+            if let Some((media, volume)) = c.media.clone().zip(dock::volume(&id)) {
+                glib::idle_add_local_once(move || media.open(&volume, open_place));
             }
             leave_overview(c);
         }
@@ -4275,6 +4617,7 @@ fn use_dock(c: &mut Core, what: dock::Do) {
             middle,
             shift,
             plain,
+            at,
         } => {
             let action = match (middle, shift) {
                 (false, false) => prefs.click,
@@ -4283,9 +4626,18 @@ fn use_dock(c: &mut Core, what: dock::Do) {
                 (true, true) => prefs.shift_middle_click,
             };
             let windows = windows_of(c, &app);
-            let plan = dock::plan(action, &windows, focused, plain);
-            if !matches!(plan, Plan::Minimize(_)) {
+            let press = dock::Press {
+                plain,
+                overview: c.session.overview,
+                urgent: c.dock.urgent(&windows),
+            };
+            let plan = dock::plan(action, &windows, focused, press);
+            if !matches!(plan, Plan::Minimize(_) | Plan::Previews) {
                 c.dock.minimized(&windows, false);
+            }
+            // The windows beside the icon get the keyboard from it, and give it back.
+            if plan != Plan::Previews {
+                c.dock.leave();
             }
             match plan {
                 Plan::Default => open_app(c, &app, true),
@@ -4317,6 +4669,18 @@ fn use_dock(c: &mut Core, what: dock::Do) {
                     {
                         let _ = control.toggle_overview();
                     }
+                }
+                Plan::Previews => {
+                    c.previews = c.previews.wrapping_add(1);
+                    let s = &mut c.session;
+                    s.launcher.menu = None;
+                    s.launcher.previews = Some(dock_previews::Open {
+                        id: c.previews,
+                        windows: dock_previews::windows(&app, &s.windows),
+                        app,
+                        at,
+                        overview: s.overview,
+                    });
                 }
             }
         }
@@ -4360,12 +4724,29 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
                 let control = c.control.as_mut();
                 _ = control.map(|control| control.begin_startup_sequence(id));
             }
-            Err(e) => eprintln!("runa-tuna: {id} did not start: {e}"),
+            Err(e) => {
+                eprintln!("runa-tuna: {id} did not start: {e}");
+                c.own.launch_failed(&entry.name, &e);
+            }
         }
     } else {
         eprintln!("runa-tuna: {id} is not installed");
     }
     leave_overview(c);
+}
+
+/// What follows an action or a reply of the notification `id`: an app that can't be told of it is
+/// opened instead.
+fn after_action(c: &mut Core, id: u64, invoked: Result<Invoked, NotificationError>) {
+    match invoked {
+        Ok(Invoked::Freedesktop) => {}
+        Ok(Invoked::Gtk {
+            app_id,
+            open_app: true,
+        }) => open_app(c, &app_id, true),
+        Ok(Invoked::Gtk { .. }) => leave_overview(c),
+        Err(e) => eprintln!("runa-tuna: notification {id}: {e:?}"),
+    }
 }
 
 fn leave_overview(c: &mut Core) {
@@ -4421,8 +4802,9 @@ fn watch_apps(core: &Shared) {
             }
             shown.sort_by_key(|a| a.name.to_lowercase());
             let classes = launcher::read_classes(&entries);
+            let traits = app_filter::traits(&provider);
             let no_icon = app_icon_in("application-x-executable", &sizes);
-            let _ = found.send_blocking((provider, entries, classes, shown, no_icon));
+            let _ = found.send_blocking((provider, entries, classes, traits, shown, no_icon));
         });
     };
     // The theme comes first, for the icons are its.
@@ -4431,13 +4813,10 @@ fn watch_apps(core: &Shared) {
     // `AppInfoMonitor` says it once, and then waits for GIO's own list to be read again.
     let later = Rc::new(Cell::new(false));
     let monitors: Vec<_> = apps::default_app_dirs()
-        .iter()
-        .filter_map(|dir| {
-            let dir = gio::File::for_path(dir);
-            let flags = gio::FileMonitorFlags::WATCH_MOVES;
-            let monitor = dir.monitor_directory(flags, gio::Cancellable::NONE).ok()?;
+        .into_iter()
+        .map(|dir| {
             let (load, later) = (load.clone(), later.clone());
-            monitor.connect_changed(move |_, _, _, _| {
+            PathWatch::new(dir, Interest::Directory, move || {
                 if later.replace(true) {
                     return;
                 }
@@ -4447,16 +4826,18 @@ fn watch_apps(core: &Shared) {
                     later.set(false);
                     load();
                 });
-            });
-            Some(monitor)
+            })
         })
         .collect();
     let core = core.clone();
     glib::spawn_future_local(async move {
         let _keep = (monitors, theme);
-        while let Ok((provider, entries, classes, shown, no_icon)) = list.recv().await {
+        while let Ok((provider, entries, classes, traits, shown, no_icon)) = list.recv().await {
             let c = &mut *core.borrow_mut();
-            c.launcher.set_apps(entries.clone(), classes);
+            c.app_traits = traits;
+            c.session.blocked = Same::new(c.app_filter.blocked(&c.app_traits));
+            let blocked = &c.session.blocked;
+            c.launcher.set_apps(entries.clone(), classes, blocked);
             c.entries = entries;
             c.session.apps = Same::new(shown);
             if let Some(control) = c.control.as_mut() {
@@ -4466,6 +4847,27 @@ fn watch_apps(core: &Shared) {
             let core = core.clone();
             glib::idle_add_local_once(move || refresh(&core));
         }
+    });
+}
+
+/// Leaves out the apps a parent has blocked, from now on and as soon as that changes.
+fn watch_app_filter(core: &Shared) {
+    let core = core.clone();
+    app_filter::watch(move |filter| {
+        {
+            let c = &mut *core.borrow_mut();
+            if c.app_filter == filter {
+                return;
+            }
+            c.app_filter = filter;
+            let blocked = Same::new(c.app_filter.blocked(&c.app_traits));
+            c.launcher.offer(c.entries.clone(), &blocked);
+            // Its rows may no longer be right.
+            let menu = &mut c.session.launcher.menu;
+            _ = menu.take_if(|menu| blocked.contains(&menu.app));
+            c.session.blocked = blocked;
+        }
+        refresh(&core);
     });
 }
 
@@ -4536,6 +4938,91 @@ mod tests {
     use rune::SecretString;
 
     use super::*;
+
+    fn labels(menu: &WindowMenu) -> Vec<&str> {
+        let label = |row: &Option<WindowRow>| row.as_ref().map_or("", |r| r.label);
+        menu.rows.iter().map(label).collect()
+    }
+
+    #[test]
+    fn an_apps_request_leaves_the_tool_without_its_video_switch() {
+        let asked = Requests::default();
+        let mut tool = capture::Tool {
+            records: true,
+            record: true,
+            ..Default::default()
+        };
+        pictures_only(&asked, &mut tool);
+        assert_eq!((tool.records, tool.record), (true, true), "nobody waits");
+        asked.add(Box::new(|_| {}));
+        pictures_only(&asked, &mut tool);
+        assert_eq!((tool.records, tool.record), (false, false));
+    }
+
+    #[test]
+    fn the_wallpaper_has_gnomes_menu_on_its_monitor() {
+        let output = |name: &str, width, primary| OutputInfo {
+            name: name.into(),
+            width,
+            height: 800,
+            primary,
+        };
+        let outputs = [output("A", 1280, true), output("B", 1920, false)];
+        let at = |connector: Option<&str>| {
+            let request = BackgroundMenuRequest {
+                connector: connector.map(Into::into),
+                x: 300,
+                y: 200,
+            };
+            wallpaper_menu(&request, &outputs)
+        };
+        let menu = at(Some("B"));
+        let rows = ["Change Background…", "", "Display Settings", "Settings"];
+        assert_eq!(labels(&menu), rows);
+        assert_eq!(menu.at, (300.0, 200.0));
+        assert_eq!(menu.monitor, Some(("B".into(), (1920.0, 800.0))));
+        assert_eq!(at(None).monitor, None);
+        let does = menu.rows.iter().flatten().map(|r| r.cmd.clone());
+        let panels = ["background", "display", ""].map(Cmd::WallpaperSettings);
+        assert_eq!(does.collect::<Vec<_>>(), panels);
+    }
+
+    #[test]
+    fn a_window_can_float_over_the_strip_and_hide_from_screen_sharing() {
+        let menu = |strip_floated, capture_excluded| {
+            window_menu(&WindowMenuRequest {
+                window: 1,
+                x: 0,
+                y: 0,
+                maximized: false,
+                above: false,
+                sticky: false,
+                workspace_left: false,
+                workspace_right: false,
+                mosaic_floated: None,
+                mosaic_can_toggle: false,
+                capture_excluded,
+                strip_floated,
+            })
+        };
+        let plain = menu(None, None);
+        for own in ["Float", "Tile", "Hide from Screen Sharing"] {
+            assert!(!labels(&plain).contains(&own));
+        }
+        assert!(labels(&menu(Some(false), None)).contains(&"Float"));
+        assert!(labels(&menu(Some(true), None)).contains(&"Tile"));
+        for excluded in [false, true] {
+            let menu = menu(None, Some(excluded));
+            let rows: Vec<_> = menu.rows.iter().flatten().collect();
+            // Nobody takes a picture of a window that is left out of them.
+            assert_eq!(rows[0].enabled, !excluded);
+            let hide = rows
+                .iter()
+                .find(|r| r.label == "Hide from Screen Sharing")
+                .unwrap();
+            assert_eq!((hide.checked, hide.icon.is_some()), (excluded, excluded));
+        }
+    }
 
     /// Files has window 3 on another workspace, used last, and window 5 on this one.
     #[test]
@@ -4640,14 +5127,7 @@ mod tests {
 
     #[test]
     fn a_refresh_before_the_recording_starts_keeps_the_webcam_bubble() {
-        let context = glib::MainContext::default();
-        // `begin` sets a timer there; other tests may hold it for a moment.
-        let _held = loop {
-            match context.acquire() {
-                Ok(held) => break held,
-                Err(_) => std::thread::yield_now(),
-            }
-        };
+        let _one = crate::test_dispatch_guard();
         let recording = Recording::new(Rc::new(|_, _| {}), || {}, |_| {});
         let mut session = Session::default();
         let asked = SessionWebcam {

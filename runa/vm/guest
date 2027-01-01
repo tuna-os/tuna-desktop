@@ -2,6 +2,7 @@
 """What runa/vm/drive needs from inside the VM, whose accounts and image are thrown away.
 
 words        Every role, name, description and text a screen reader could get, one a line
+tree PROGRAM The nodes of that program, as JSON, with which has the keyboard
 press NAME [THEN]   Does what a click on the control of that name does; THEN: says when that is there and when not
 apps ID      Whether the running shell's own environment knows an app
 lid          As root: a laptop's lid, which "open" and "close" on its input move
@@ -45,6 +46,40 @@ def words():
             print(*line, sep="\t")
         except GLib.Error:
             pass
+
+
+def tree(program):
+    """The nodes of that running program, in preorder, as scripts/lib/vm_multitasking.py reads them."""
+    import json
+    import os
+
+    from gi.repository import Atspi, GLib
+    Atspi.set_timeout(2000, 5000)
+    found = []
+
+    def walk(node, depth):
+        if node is None or depth > 60:
+            return
+        try:
+            found.append({"name": node.get_name() or "", "role": node.get_role_name(), "depth": depth,
+                          "focused": node.get_state_set().contains(Atspi.StateType.FOCUSED)})
+            count = node.get_child_count()
+        except GLib.Error:
+            return
+        for i in range(min(count, 2000)):
+            try:
+                walk(node.get_child_at_index(i), depth + 1)
+            except GLib.Error:
+                pass  # it went away
+    desktop = Atspi.get_desktop(0)
+    for i in range(desktop.get_child_count()):
+        try:
+            child = desktop.get_child_at_index(i)
+            if child is not None and os.path.basename(os.readlink(f"/proc/{child.get_process_id()}/exe")) == program:
+                walk(child, 0)
+        except (GLib.Error, OSError):
+            pass  # it went away
+    print(json.dumps(found))
 
 
 def press(name, then=None):
@@ -133,5 +168,5 @@ def app(file, size="full"):
     application.run([])
 
 
-commands = {"words": words, "press": press, "apps": apps, "lid": lid, "displays": displays, "app": app}
+commands = {"words": words, "tree": tree, "press": press, "apps": apps, "lid": lid, "displays": displays, "app": app}
 commands[sys.argv[1]](*sys.argv[2:])

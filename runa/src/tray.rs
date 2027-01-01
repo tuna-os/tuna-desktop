@@ -97,6 +97,15 @@ pub enum TrayAsk {
     Opened(u64, i32, bool),
 }
 
+impl TrayAsk {
+    /// The program may answer with a window, which the compositor brings to the front only for a
+    /// token. True when the program takes one.
+    fn wants_token(&self, methods: ItemMethods) -> bool {
+        let opens = matches!(self, Self::Activate(_) | Self::Second(_) | Self::Pick(..));
+        opens && methods.activation_token
+    }
+}
+
 enum Message {
     Ask(TrayAsk),
     Changed(Change),
@@ -201,6 +210,11 @@ impl Items {
             return false;
         };
         let (service, path) = (service.to_owned(), known.menu_path.clone());
+        if ask.wants_token(known.methods)
+            && let Some(token) = crate::tokens::mint(None)
+        {
+            bus.provide_activation_token(&service, &token);
+        }
         match (ask, path) {
             (TrayAsk::Activate(_), _) => {
                 bus.activate(&service);
@@ -611,6 +625,24 @@ mod tests {
             submenu: false,
             children: Vec::new(),
         }
+    }
+
+    #[test]
+    fn only_what_may_open_a_window_comes_with_a_token() {
+        let takes = |activation_token| ItemMethods {
+            activate: true,
+            ayatana_secondary: false,
+            activation_token,
+        };
+        let opens = [
+            TrayAsk::Activate(1),
+            TrayAsk::Second(1),
+            TrayAsk::Pick(1, 2),
+        ];
+        assert!(opens.iter().all(|ask| ask.wants_token(takes(true))));
+        assert!(!opens.iter().any(|ask| ask.wants_token(takes(false))));
+        let others = [TrayAsk::Scroll(1, 1, false), TrayAsk::Opened(1, 0, true)];
+        assert!(!others.iter().any(|ask| ask.wants_token(takes(true))));
     }
 
     #[test]

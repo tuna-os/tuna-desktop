@@ -1,6 +1,8 @@
 """Validator controls only: these tests do not qualify an app, portal or device."""
 import errno
+import http.client
 import importlib.util
+import io
 import json
 from types import SimpleNamespace
 import itertools
@@ -12,8 +14,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
+import urllib.parse
 import uuid
 
 from PIL import Image, ImageDraw
@@ -168,12 +172,12 @@ class MediaFileBoundaryControls(unittest.TestCase):
         self.assertFalse(guest._state(self.c)["restored"])
 
     def test_cleanup_uses_authority_when_entire_user_fixture_is_deleted(self):
-        guest._owned(self.c, self.sane / "dll.conf", "test\n")
-        guest._owned(self.c, self.sane / "test.conf", "number_of_devices 1\n")
+        for name in guest.SCANNER_FILES:
+            guest._owned(self.c, self.sane / name, "control\n")
         self.c.user(["rm", "-r", str(self.c.fixture)])
         self.assertEqual(guest._cleanup(self.c)["status"], "restored")
-        self.assertFalse((self.sane / "dll.conf").exists())
-        self.assertFalse((self.sane / "test.conf").exists())
+        for name in guest.SCANNER_FILES:
+            self.assertFalse((self.sane / name).exists())
         self.assertFalse(guest._state(self.c)["sane_owned"])
 
     def test_missing_or_malformed_authority_is_not_a_restored_default(self):
@@ -469,6 +473,21 @@ class TransportButtonControls(unittest.TestCase):
             self.assertEqual(caught.exception.last_observation, d.tree({}))
             self.assertEqual((d.pressed, d.tabs), ([], 0))
 
+    def test_an_alerts_close_is_told_from_the_windows(self):
+        def node(role, name, *path):
+            return {"role": role, "name": name, "path": list(path), "showing": True, "sensitive": True}
+        window = [node("frame", "Document Scanner", 0), node("button", "Close", 0, 1)]
+        alert = [node("alert", "Failed to scan", 0, 2), node("button", "Close", 0, 2, 0)]
+        d = mock.Mock()
+        d.tree.return_value = {"nodes": window + alert}
+        core_apps_media._alert_button(d, {}, "Close")
+        d.press_observed.assert_called_once_with({}, d.tree.return_value, alert[1])
+        d.press_observed.reset_mock()
+        d.tree.return_value = {"nodes": window}
+        with self.assertRaises(RuntimeError):
+            core_apps_media._alert_button(d, {}, "Close")
+        d.press_observed.assert_not_called()
+
     def test_only_showtimes_default_consumer_reveals(self):
         for name, tabs in (("org.gnome.Showtime", 2), ("org.gnome.Decibels", 0)):
             d = self.Player(1)
@@ -627,18 +646,24 @@ class ShowtimeReopenedSourceControls(unittest.TestCase):
     """Run 52011199767 (`01322-failed-showtime-reopened-paused.json`): the
     window had played the fixture for 1:30 before the broken file replaced
     it, so reopening the fixture showed Showtime's Resume/Start Again choice
-    over a "Pause" transport and never a "Play" button."""
+    over a "Pause" transport and never a "Play" button.
+
+    Answering the choice only fades it out (showtime 50.1
+    widgets/window.py _set_overlay_revealed), so its buttons stay in the
+    accessibility tree (run 52674836701): the position tells a resume."""
 
     class Player(ShowtimeClipEndControls.Player):
         def __init__(self, starts, prompt=True):
             super().__init__(starts)
             self.prompt, self.prompts, self.pressed = prompt, False, []
+            self.answered = False
 
         def tree(self, actor):
             observed = super().tree(actor)
             if self.prompts:
                 observed["nodes"] += [{"name": name, "role": "button", "path": [1, index], "showing": True,
                                        "sensitive": True} for index, name in enumerate(("Resume", "Start Again"))]
+            if self.prompts and not self.answered:
                 if not any(n["name"] == "Pause" for n in observed["nodes"]):
                     observed["nodes"].append({"name": "Pause", "role": "button", "path": [0, 9],
                                               "showing": True, "sensitive": True})
@@ -648,13 +673,22 @@ class ShowtimeReopenedSourceControls(unittest.TestCase):
         def open_file(self, *args, **kwargs):
             super().open_file(*args, **kwargs)
             self.prompts = self.prompt and self.opens == 2
+            self.answered = False
+
+        def await_state(self, label, read, predicate, timeout=10):
+            deadline = self.now + timeout
+            while self.now < deadline:
+                observed = read()
+                if predicate(observed):
+                    return observed
+                self.advance(.5)
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
 
         def press(self, actor, name, role=None):
             self.pressed.append(name)
             if name in ("Resume", "Start Again"):
                 self.advance(1)
-                self.prompts = False
-                self.playing = True
+                self.answered = self.playing = True
             else:
                 super().press(actor, name, role)
 
@@ -683,13 +717,18 @@ class ShowtimeReopenedSourceControls(unittest.TestCase):
         self.assertEqual(d.pressed[:1], ["Play"])
         self.assertNotIn("Resume", d.pressed)
 
-    def test_a_choice_that_stays_up_after_resume_fails(self):
+    def test_a_resumed_video_passes_with_the_faded_choice_still_in_the_tree(self):
+        d = self.run_probes()
+        self.assertTrue(core_apps_media._contains(d.tree(None), "Start Again"))
+        self.assertGreaterEqual(d.position, 1)
+
+    def test_a_resume_that_leaves_the_position_fails(self):
         d = self.Player((), True)
         d.press = lambda actor, name, role=None: d.pressed.append(name)
         d.open_file(None, None)
         d.open_file(None, None)
         with self.assertRaisesRegex(TimeoutError, "showtime-resumed"):
-            core_apps_media._showtime_reopened(d, {})
+            core_apps_media._showtime_reopened(d, {"pid": 1, "start_ticks": 1})
 
 
 class MonitorVerdictControls(unittest.TestCase):
@@ -1016,7 +1055,7 @@ class CrashJournalRecord(unittest.TestCase):
     """crash_journal hands the caller the crash's backtrace-bearing record."""
 
     @staticmethod
-    def context(dumped, worker=()):
+    def context(dumped, worker=(), own=()):
         class Context:
             uid = 1000
 
@@ -1025,6 +1064,8 @@ class CrashJournalRecord(unittest.TestCase):
                     entries = dumped
                 elif argv[-1] == "_COMM=coredump-worker":
                     entries = worker
+                elif argv[-1].startswith("_PID="):
+                    entries = own
                 else:
                     entries = ()
                 stdout = "".join(json.dumps(entry) + "\n" for entry in entries)
@@ -1049,6 +1090,14 @@ class CrashJournalRecord(unittest.TestCase):
         record = native_guest.crash_journal(
             self.context([self.entry(""), self.entry(SNAPSHOT_COREDUMP)]), 47210)
         self.assertIn("Stack trace of thread", record["coredump_message"])
+
+    def test_repeated_warnings_do_not_push_out_the_crashed_threads(self):
+        # Run 52735604201: 40 assertion lines followed the audit record.
+        abend = 'ANOM_ABEND auid=1000 uid=1000 pid=47210 comm="llvmpipe-0" sig=11 res=1'
+        own = [{"_UID": "1000", "MESSAGE": message} for message in [abend] + ["assertion failed"] * 45]
+        messages = native_guest.crash_journal(
+            self.context([self.entry("")], own=own), 47210)["app_messages"]
+        self.assertEqual(messages, ["assertion failed"] * 40 + [abend])
 
     def test_no_backtrace_anywhere_keeps_the_last_record(self):
         record = native_guest.crash_journal(self.context([self.entry("")]), 47210)
@@ -1736,6 +1785,51 @@ class SnapshotLaunchStart(unittest.TestCase):
         context, native = self.launch_context(rows)
         with mock.patch.dict(sys.modules, {"native": native}):
             self.assertEqual(guest._camera_launch_crash(context), {"ready": False})
+
+class EmulatedScanner(unittest.TestCase):
+    """The eSCL scanner the Document Scanner leg scans with, over real HTTP."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.mode = Path(temporary.name) / "scanner-mode"
+        self.mode.write_text("ready\n")
+        server = guest.scanner_server(0, self.mode)
+        server.RequestHandlerClass.log_message = lambda *_args: None
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+
+    def request(self, method, path, body=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request(method, path, body)
+        response = connection.getresponse()
+        return response.status, response.getheader("Location"), response.read()
+
+    def job(self, color):
+        status, location, _ = self.request("POST", "/eSCL/ScanJobs", (
+            "<scan:ScanSettings><pwg:Width>1180</pwg:Width><pwg:Height>1180</pwg:Height>"
+            f"<scan:ColorMode>{color}</scan:ColorMode><scan:XResolution>75</scan:XResolution>"
+            "<scan:YResolution>75</scan:YResolution></scan:ScanSettings>"))
+        self.assertEqual(status, 201)
+        return urllib.parse.urlsplit(location).path + "/NextDocument"
+
+    def test_a_colour_job_is_one_page_of_the_checked_pattern(self):
+        from PIL import Image
+        next_document = self.job("RGB24")
+        status, _, body = self.request("GET", next_document)
+        self.assertEqual(status, 200)
+        with Image.open(io.BytesIO(body)) as page:
+            self.assertEqual(guest.sane_pattern(page, expected_size=(295, 295))
+                             ["mean_absolute_error"], 0)
+        self.assertEqual(self.request("GET", next_document)[0], 404)
+
+    def test_the_read_error_control_fails_the_page(self):
+        self.mode.write_text("io-error\n")
+        self.assertEqual(self.request("GET", self.job("RGB24"))[0], 500)
 
 if __name__ == "__main__":
     unittest.main()

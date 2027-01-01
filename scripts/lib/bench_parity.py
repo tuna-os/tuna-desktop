@@ -6,7 +6,8 @@
 Per metric, the median over runs of Ohio Tuna is divided by the median of the
 Dakota GNOME (default extensions) runs. Prints a plain-text table, so the
 result is readable from a job log. Exit 0 within budget, 1 over budget,
-2 when a variant or metric is missing.
+2 when a variant or metric is missing, or when a Tuna run was measured without
+its shell.
 """
 import importlib.util
 import statistics
@@ -61,6 +62,25 @@ def top_lines(runs, count=3):
     return lines
 
 
+SHELLS = ("runa-tuna", "tuna-shell-gtk")
+
+
+def shells(runs):
+    """Tuna's shells over all runs, and the runs that name their processes but
+    have no shell in a budgeted phase: their figures leave its cost out."""
+    found, without = set(), []
+    for run in runs:
+        for p in run["phases"]:
+            names = p["desktop"].get("processes")
+            if names is None or p["name"] not in ("idle1", "overview", "appgrid"):
+                continue
+            here = {n for n in names if n in SHELLS}
+            found |= here
+            if not here:
+                without.append(f"{run['_dir']} {p['name']}")
+    return sorted(found), without
+
+
 def digests(bench_dir):
     """Short image digests from dakota-1/ and ohio-1/image.txt, when present."""
     found = {}
@@ -100,7 +120,7 @@ def blur_off_line(br, runs):
     return f"{head} cpu_s={cpu} flips={flips} runs={count}"
 
 
-def summary(figures, flips, images, version=None):
+def summary(figures, flips, images, version=None, shell=None):
     """One compact line with every figure, so a log tail still carries them."""
     keys = {"idle CPU-s": "idle_cpu", "idle wakeups/s": "idle_wake",
             "overview CPU-s": "overview_cpu", "app grid CPU-s": "appgrid_cpu"}
@@ -117,6 +137,8 @@ def summary(figures, flips, images, version=None):
             parts.append(f"image_{label}={images[label]}")
     if version:
         parts.append(f"tuna_version={version}")
+    if shell:
+        parts.append(f"tuna_shell={shell}")
     return "SUMMARY (tuna/gnome=ratio) " + " ".join(parts)
 
 
@@ -130,6 +152,11 @@ def main(argv=None):
     missing = [v for v in (GNOME, TUNA) if not runs.get(v)]
     if missing:
         print(f"parity: no complete runs for variant(s): {', '.join(missing)}", file=sys.stderr)
+        return 2
+    measured, without = shells(runs[TUNA])
+    if without:
+        print(f"parity: no Tuna shell ({' or '.join(SHELLS)}) among the measured processes: {', '.join(without)}",
+              file=sys.stderr)
         return 2
     figures = {}
     lines = [f"{'metric':<16}{'GNOME':>10}{'GNOME-noext':>13}{'Tuna':>10}{'Tuna/GNOME':>12}"]
@@ -155,7 +182,7 @@ def main(argv=None):
     for line in top_lines(runs):
         print(line)
     version = next((r["meta"]["tuna_version"] for r in runs[TUNA] if r.get("meta", {}).get("tuna_version")), None)
-    print(summary(figures, flips, digests(argv[0]), version))
+    print(summary(figures, flips, digests(argv[0]), version, ",".join(measured)))
     control = blur_off_line(br, runs)
     if control:
         print(control)

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Has other programs ask Runa for passwords and permission, in a headless session.
 #
-# Usage: runa/prompts GTK_BIN_DIR RUNA_BINARY [polkit|interrupted|network|keyring|mounts|permissions]
+# Usage: runa/prompts GTK_BIN_DIR RUNA_BINARY [polkit|interrupted|network|keyring|mounts|permissions|touch]
 #
 # The programs are the stand-ins the GTK shell is proven with (scripts/lib), on a
 # system bus of their own, so nothing here touches the machine's polkit, network,
 # keyring or location. Each part has a session, and they run at once unless one is named.
-# `interrupted` waits for the idle lock, after `polkit`. Takes about a minute and a half.
+# `interrupted` waits for the idle lock, after `polkit`. `touch` types with a finger on the on-screen
+# keyboard. Takes about a minute and a half.
 #
 # Every password is random. After each request the session's log and the accessibility tree are
 # searched for all of them; the logs of the stand-ins have them on purpose.
@@ -18,7 +19,7 @@ if [ $# = 2 ]; then
     # One after the other: there is room for few programs with the PAM wrapper at a time.
     { ok=0; run "$1" "$2" polkit || ok=1; run "$1" "$2" interrupted || ok=1; exit "$ok"; } &
     parts+=($!)
-    for part in network keyring mounts permissions; do
+    for part in network keyring mounts permissions touch; do
         run "$1" "$2" "$part" &
         parts+=($!)
     done
@@ -119,7 +120,7 @@ export TUNA_POLKIT_TEST_PASSWORD_FILE=$work/expected TUNA_POLKIT_TEST_RECEIVED_F
 fresh
 export TUNA_KEYRING_TEST_PASSWORD=$password
 touch "$work/received.log" "$work/network.log" "$work/polkit-agent.log" "$work/location.log"
-TUNA_STUB_SERVICES=nm,polkit "$python" "$lib/tuna-service-stubs.py" "$work" >"$work/stubs.log" 2>&1 &
+TUNA_STUB_SERVICES=nm,polkit,accounts "$python" "$lib/tuna-service-stubs.py" "$work" >"$work/stubs.log" 2>&1 &
 started+=($!)
 "$python" "$lib/tuna-wwan-location-stub.py" "$work/location.log" >"$work/geoclue.log" 2>&1 &
 started+=($!)
@@ -130,18 +131,19 @@ export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
 if [ "$3" = polkit ] || [ "$3" = interrupted ]; then
     export LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services
 fi
+[ "$3" != touch ] || export TUNA_PROOF_SWIPE_INPUT=$work/touch.json
 agent start --bin-dir "$work/bin" >/dev/null 2>&1
 unset LD_PRELOAD PAM_WRAPPER PAM_WRAPPER_SERVICE_DIR
 check "the bar has its buttons" shows 'button "Activities"'
 
-# begin NAME [ACTION MESSAGE]: polkit asks for an administrator's right.
+# begin NAME [ACTION MESSAGE [UID]]: polkit asks for an administrator's right.
 begin() {
     local at path
     read -r at path <"$work/polkit-agent.log"
     system --timeout 300 --dest "$at" --object-path "$path" \
         --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
         "${2:-org.tuna.proof}" "${3:-Change the time zone}" "" "{}" "cookie-$1" \
-        "[('unix-user', {'uid': <uint32 $(id -u)>})]" >"$work/polkit-$1.log" 2>&1 &
+        "[('unix-user', {'uid': <uint32 ${4:-$(id -u)}>})]" >"$work/polkit-$1.log" 2>&1 &
     asked=$!
 }
 # The question is there and its field takes text, as it does once polkit's helper has asked.
@@ -156,6 +158,63 @@ right() { fresh; echo "$password" >"$work/expected"; }
 received() {
     if [ $# = 0 ]; then [ ! -s "$work/received.log" ]; return; fi
     printf '%s\n' "$@" | cmp -s - "$work/received.log"
+}
+
+# has_picture UID COLOUR: AccountsService says that this account has a new picture, all of one colour.
+has_picture() {
+    "$python" -c 'import sys; from PIL import Image; Image.new("RGB", (96, 96), sys.argv[2]).save(sys.argv[1])' \
+        "$work/$1-$2.png" "$2"
+    system --dest org.freedesktop.Accounts --object-path "/org/freedesktop/Accounts/User$1" \
+        --method org.freedesktop.Accounts.User.SetIconFile "$work/$1-$2.png" >/dev/null
+}
+# pictured [COLOUR]: of the test's pictures, the screen has the round one of this colour and no other.
+pictured() {
+    agent screenshot "$work/shot.png" >/dev/null || return
+    "$python" - "$work/shot.png" "$@" <<'EOF'
+import math, sys
+from PIL import Image, ImageColor
+shot = Image.open(sys.argv[1]).convert("RGB")
+pixels = list(zip(*[iter(shot.tobytes())] * 3))
+disc = math.pi * 48 ** 2
+for name in ("magenta", "lime", "cyan"):
+    colour = ImageColor.getrgb(name)
+    found = sum(all(abs(a - b) < 16 for a, b in zip(p, colour)) for p in pixels)
+    print(name, found)
+    if not (0.9 * disc < found < 1.05 * disc if name in sys.argv[2:] else found < 20):
+        sys.exit(1)
+EOF
+}
+
+# Whose password it is: the picture AccountsService has of that account, and of no other.
+pictures() {
+right
+begin pictures
+check "polkit asks once more" asks
+check "the question has no picture without one" pictured
+has_picture "$(id -u)" magenta
+check "the user's picture shows once there is one" pictured magenta
+agent type "${password:0:5}" >/dev/null
+has_picture "$(id -u)" cyan
+check "a new one takes its place" pictured cyan
+answer "${password:5}"
+wait "$asked" || fail "a picture that comes keeps what was typed so far"
+echo "ok: a picture that comes keeps what was typed so far"
+check "the picture goes with the question" pictured
+begin other org.tuna.proof "Change the time zone" 1
+check "polkit asks for another account's password" asks
+check "the user's picture isn't on it" pictured
+has_picture 1 lime
+check "that account's picture shows" pictured lime
+agent key Escape >/dev/null
+check "Escape ends that one" hides "Change the time zone"
+wait "$asked" 2>/dev/null && fail "polkit is told that the other one was cancelled"
+begin own
+check "polkit asks for the user's own again" asks
+check "with the user's own picture" pictured cyan
+agent key Escape >/dev/null
+check "Escape ends that too" hides "Change the time zone"
+wait "$asked" 2>/dev/null && fail "polkit is told that the own one was cancelled"
+clean "after the pictures"
 }
 
 polkit() {
@@ -221,6 +280,7 @@ check "and goes" hides "Extend the screen time"
 wait "$early" 2>/dev/null && fail "polkit is told of that no"
 check "polkit's helper got that one too" received "$wrong" "$first" "$password"
 clean "after a question that waited for the lock"
+pictures
 }
 
 interrupted() {
@@ -525,9 +585,87 @@ check "Allow gives them away" heard consent-allow '^ACTIVE'
 kill "$client"
 }
 
+# Not named touch, which is a command.
+fingers() {
+# Each kind of password, with nothing but a finger on the on-screen keyboard.
+local client secured=/org/freedesktop/NetworkManager/AccessPoint/5
+finger() { "$python" "$root/runa/finger" "$name" "$work/touch.json" "$@" || fail "a finger reaches $*"; }
+# letters: a new random password of a capital and small letters, in $password. Its keys are in $keys.
+letters() {
+    local i some
+    check "the keyboard is there" shows "$board"
+    some=$(od -An -N9 -tu1 /dev/urandom)
+    password='' keys=(button:Shift)
+    for i in $some; do
+        i=$(printf "\\$(printf %o $((97 + i % 26)))")
+        [ -n "$password" ] || i=${i^}
+        password+=$i keys+=("button:$i")
+    done
+    echo "$password" >>"$work/typed"
+}
+board='button "Hide Keyboard"'
+agent run gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+hides "$board" || fail "no keyboard shows without a question"
+check "polkit has an agent" heard polkit-agent .
+begin touch
+check "polkit's question shows" asks
+check "the on-screen keyboard comes with it" shows "$board"
+finger "button:Hide Keyboard"
+check "it can be put away" hides "$board"
+finger "password text:Password"
+check "and a tap on the field brings it back" shows "$board"
+letters; echo "$password" >"$work/expected"
+finger "${keys[@]}"
+clean "while one is typed on the screen"
+# The button is over the keyboard, or the finger would press a key.
+finger button:Authenticate
+check "an administrator's password is typed by touch" hides "Change the time zone"
+wait "$asked" || fail "polkit is told that it was right"
+check "polkit's helper got it" received "$password"
+check "the keyboard goes with the question" hides "$board"
+
+# One that was up already is not under the question.
+finger up
+check "a finger pulls the keyboard up" shows "$board"
+system --dest org.freedesktop.NetworkManager --object-path /org/freedesktop/NetworkManager \
+    --method org.freedesktop.NetworkManager.AddAndActivateConnection "{}" \
+    /org/freedesktop/NetworkManager/Devices/2 "$secured" >/dev/null
+check "a Wi-Fi network asks" shows 'button "Connect"'
+letters
+finger "${keys[@]}" button:Enter
+check "a Wi-Fi password is typed by touch" heard network "Secrets psk=$password\$"
+check "the network's question is over" hides 'button "Connect"'
+
+agent run "$python" "$lib/tuna-keyring-prompter-probe.py" "$work/touched.log" password \
+    >"$work/touched-client.log" 2>&1 &
+client=$!
+check "a keyring asks" shows "Unlock Login keyring"
+letters
+finger "${keys[@]}" button:Enter
+check "a keyring's password is typed by touch" heard touched "^secret $password\$"
+wait "$client"
+check "the keyring's question is over" hides "Unlock Login keyring"
+
+: >"$work/mounts"
+: >"$work/mounts.log"
+agent run "$python" "$lib/tuna-mount-handler-client.py" "$work/mounts" "$work/mounts.log" \
+    >"$work/mount-client.log" 2>&1 &
+# VeraCrypt's has the most fields, so it is the highest.
+printf 'a1\tAskPassword\t["op", "Authentication Required\\nThe passphrase of “STICK”", "", "", "", 41]\n' \
+    >>"$work/mounts"
+check "a drive asks" shows "The passphrase of “STICK”"
+letters
+finger "password text:Password" "${keys[@]}" button:Enter
+check "a drive's password is typed by touch" heard mounts "\"password\": \"$password\""
+printf 'a2\tClose\t[]\n' >>"$work/mounts"
+check "the drive's question is over" hides STICK
+check "and the keyboard is gone at the end" hides "$board"
+}
+
 case $3 in
 keyring) keyrings ;;
 polkit | interrupted | network | mounts | permissions) "$3" ;;
+touch) fingers ;;
 *) fail "there is no part $3" ;;
 esac
 

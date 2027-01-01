@@ -1,6 +1,6 @@
-//! Tokens that let an app come to the front because the user asked the shell for it: with a key, or
-//! on a notification. The compositor gives them to the shell without a click to show for it, and
-//! knows the shell by its process, so a connection of its own will do.
+//! Tokens that let an app come to the front because the user asked the shell for it: with a key, on
+//! a notification or in the tray. The compositor gives them to the shell without a click to show
+//! for it, and knows the shell by its process, so a connection of its own will do.
 
 use std::time::{Duration, Instant};
 

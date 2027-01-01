@@ -528,6 +528,43 @@ fn missed_pong_is_a_hang() {
 }
 
 #[test]
+fn an_extension_left_alone_is_pinged_rarely() {
+    let (mut s, now) = session(&[Capability::ReadSystemStatus]);
+    let at = |beat: u64| now + Duration::from_secs(beat * HEARTBEAT_SECONDS);
+    let answer = |s: &mut Session, beat| {
+        let Some(ping) = s.heartbeat(at(beat)).unwrap() else {
+            return false;
+        };
+        s.sent(&ping);
+        let Event::Ping { serial } = ping else {
+            panic!()
+        };
+        let pong = frame(&Request::Pong { serial });
+        s.handle_frame(&pong, at(beat)).unwrap();
+        true
+    };
+    assert!(answer(&mut s, 1), "it just said hello");
+    let idle = IDLE_HEARTBEAT_SECONDS / HEARTBEAT_SECONDS;
+    assert!((2..=idle).all(|beat| !answer(&mut s, beat)));
+    assert!(answer(&mut s, idle + 1));
+    assert!(!answer(&mut s, idle + 2));
+
+    // Used again, by either side: asked at the next beat.
+    s.sent(&Event::Activate {
+        key: "t".into(),
+        active: true,
+    });
+    assert!(answer(&mut s, idle + 3));
+    let subscribe = frame(&Request::Subscribe {
+        topic: "uptime".into(),
+    });
+    s.handle_frame(&subscribe, at(idle + 3)).unwrap();
+    assert!(matches!(s.heartbeat(at(idle + 4)), Ok(Some(_))));
+    // A hang shows at the next beat, however idle it is.
+    assert_eq!(s.heartbeat(at(idle + 5)), Err(Fault::MissedHeartbeat));
+}
+
+#[test]
 fn stale_pong_does_not_clear_a_pending_ping() {
     let (mut s, now) = session(&[]);
     s.ping().unwrap();

@@ -5,12 +5,15 @@
 //! every touch before any client does: the three-finger `Clutter.PanGesture`
 //! of the overview (vertical, `overview.js`) and of workspace switching
 //! (horizontal, `workspaceAnimation.js`), both from `swipeTracker.js`, and
-//! the keyboard's bottom `Shell.EdgeDragGesture` (`keyboard.js`,
-//! `shell-edge-drag-gesture.c`). Until one recognizes, the touches reach
+//! two `Shell.EdgeDragGesture`s (`shell-edge-drag-gesture.c`): the
+//! keyboard's from the bottom edge (`keyboard.js`) and, while the focused
+//! window is fullscreen, one from the top edge that ends that
+//! (`windowManager.js`). Until one recognizes, the touches reach
 //! the client under them as usual; recognizing claims every sequence, which
 //! Mutter turns into `wl_touch.cancel` for the client
 //! (`meta_wayland_touch_cancel`). Scroll mode adds PaperWM's sideways drag
-//! from the top bar, which scrolls the strip (#2013). This module is the pure recognizer: the
+//! from the top bar, which scrolls the strip (#2013), and pans of four
+//! fingers, so a touchscreen has the touchpad's swipes. This module is the pure recognizer: the
 //! runtime feeds it each touch and acts on what it reports.
 
 use std::collections::BTreeMap;
@@ -19,6 +22,8 @@ use smithay::utils::{Logical, Point, Rectangle};
 
 /// `swipeTracker.js` `GESTURE_FINGER_COUNT`: the pan's min and max points.
 pub const PAN_FINGERS: usize = 3;
+/// The most fingers of a pan where [`Allowed::four_fingers`].
+pub const MAX_PAN_FINGERS: usize = 4;
 /// `clutter-pan-gesture.c` `DEFAULT_BEGIN_THRESHOLD_PX`, along the axis.
 pub const PAN_BEGIN_THRESHOLD: f64 = 16.0;
 /// `shell-edge-drag-gesture.c`: how near the monitor edge a drag begins,
@@ -33,12 +38,17 @@ pub const EDGE_CANCEL_TIMEOUT_MS: u32 = 200;
 /// A recognized gesture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gesture {
-    /// Three fingers vertically: the overview follows them.
+    /// Three fingers vertically: the overview follows them. In scroll mode
+    /// the session may give a vertical pan to the workspaces instead.
     OverviewSwipe,
-    /// Three fingers horizontally on the desktop: workspaces follow them.
+    /// Three fingers horizontally: workspaces follow them. In scroll mode
+    /// the session gives a horizontal pan to the strip instead.
     WorkspaceSwipe,
     /// One finger up from the bottom edge: the on-screen keyboard.
     OskEdgeDrag,
+    /// One finger down from the top edge: the focused window leaves
+    /// fullscreen.
+    UnfullscreenEdgeDrag,
     /// One finger sideways from the top bar in scroll mode: the strip
     /// follows it (PaperWM, #2013).
     StripSwipe,
@@ -50,6 +60,7 @@ impl Gesture {
             Gesture::OverviewSwipe => "overview-swipe",
             Gesture::WorkspaceSwipe => "workspace-swipe",
             Gesture::OskEdgeDrag => "osk-edge-drag",
+            Gesture::UnfullscreenEdgeDrag => "unfullscreen-edge-drag",
             Gesture::StripSwipe => "strip-swipe",
         }
     }
@@ -61,12 +72,18 @@ impl Gesture {
 pub struct Allowed {
     /// `Shell.ActionMode.NORMAL | OVERVIEW`.
     pub overview_swipe: bool,
-    /// `Shell.ActionMode.NORMAL`.
+    /// `Shell.ActionMode.NORMAL`, and `OVERVIEW` over its workspaces
+    /// (`workspacesView.js`).
     pub workspace_swipe: bool,
     /// `ALL & ~LOCK_SCREEN`, and the keyboard not already shown.
     pub osk_edge_drag: bool,
+    /// `NORMAL`, and the focused window is fullscreen.
+    pub unfullscreen_edge_drag: bool,
     /// Scroll mode, unlocked and outside the overview.
     pub strip_swipe: bool,
+    /// Pans may have four fingers: scroll mode's swipes tell three from
+    /// four, as on a touchpad.
+    pub four_fingers: bool,
 }
 
 /// What the recognizer reports for one touch event.
@@ -114,15 +131,49 @@ enum Pan {
     Done,
 }
 
+/// The monitor edge a drag begins at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Top,
+    Bottom,
+}
+
+impl Side {
+    /// `is_near_monitor_edge`.
+    fn near(self, monitor: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> bool {
+        match self {
+            Side::Top => pos.y < f64::from(monitor.loc.y) + EDGE_THRESHOLD,
+            Side::Bottom => pos.y > bottom(monitor) - EDGE_THRESHOLD,
+        }
+    }
+
+    /// `passes_distance_needed`.
+    fn passed(self, monitor: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> bool {
+        match self {
+            Side::Top => pos.y > f64::from(monitor.loc.y) + EDGE_DRAG_DISTANCE,
+            Side::Bottom => pos.y < bottom(monitor) - EDGE_DRAG_DISTANCE,
+        }
+    }
+
+    fn gesture(self) -> Gesture {
+        match self {
+            Side::Top => Gesture::UnfullscreenEdgeDrag,
+            Side::Bottom => Gesture::OskEdgeDrag,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Edge {
     Possible {
+        side: Side,
         slot: u32,
         begin: Point<f64, Logical>,
         begin_time: u32,
         monitor: Rectangle<i32, Logical>,
     },
     Recognizing {
+        side: Side,
         slot: u32,
         begin: Point<f64, Logical>,
         monitor: Rectangle<i32, Logical>,
@@ -169,11 +220,6 @@ fn bottom(monitor: Rectangle<i32, Logical>) -> f64 {
     f64::from(monitor.loc.y) + f64::from(monitor.size.h)
 }
 
-/// `is_near_monitor_edge` for `ST_SIDE_BOTTOM`.
-fn near_bottom(monitor: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> bool {
-    pos.y > bottom(monitor) - EDGE_THRESHOLD
-}
-
 /// `get_monitor_for_coords`: the monitor holding the 1x1 rectangle up and
 /// left of the point.
 fn monitor_at(
@@ -208,6 +254,11 @@ impl TouchGestures {
         self.points.len()
     }
 
+    /// Where the finger of the lowest slot is.
+    pub fn first_point(&self) -> Option<Point<f64, Logical>> {
+        self.points.values().next().copied()
+    }
+
     fn claim(&mut self, gesture: Gesture, out: &mut Vec<Output>) {
         if self.claimed.is_none() {
             self.claimed = Some(gesture);
@@ -231,17 +282,24 @@ impl TouchGestures {
             self.pan = Pan::Waiting;
             self.top_bar = TopBar::Done;
             self.claimed = None;
-            self.edge = match monitor_at(monitors, pos) {
-                Some(monitor) if allowed.osk_edge_drag && near_bottom(monitor, pos) => {
-                    Edge::Possible {
+            let sides = [
+                (Side::Top, allowed.unfullscreen_edge_drag),
+                (Side::Bottom, allowed.osk_edge_drag),
+            ];
+            self.edge = monitor_at(monitors, pos)
+                .and_then(|monitor| {
+                    let (side, _) = sides
+                        .into_iter()
+                        .find(|(side, allowed)| *allowed && side.near(monitor, pos))?;
+                    Some(Edge::Possible {
+                        side,
                         slot,
                         begin: pos,
                         begin_time: time,
                         monitor,
-                    }
-                }
-                _ => Edge::Done,
-            };
+                    })
+                })
+                .unwrap_or(Edge::Done);
         } else {
             // `point_began` with more than one point.
             if let Edge::Recognizing { .. } = self.edge {
@@ -254,8 +312,13 @@ impl TouchGestures {
         }
         self.points.insert(slot, pos);
         let n = self.points.len();
+        let most = if allowed.four_fingers {
+            MAX_PAN_FINGERS
+        } else {
+            PAN_FINGERS
+        };
         match self.pan {
-            Pan::Waiting | Pan::Possible { .. } if n > PAN_FINGERS => self.pan = Pan::Done,
+            Pan::Waiting | Pan::Possible { .. } if n > most => self.pan = Pan::Done,
             Pan::Waiting if n == PAN_FINGERS => {
                 self.pan = Pan::Possible {
                     use_slot: slot,
@@ -315,7 +378,7 @@ impl TouchGestures {
                     (false, false) => None,
                 };
                 if let Some(axis) = axis {
-                    if self.claimed.is_none() && self.points.len() == PAN_FINGERS {
+                    if self.claimed.is_none() && self.points.len() >= PAN_FINGERS {
                         self.pan = Pan::Recognized { axis, use_slot };
                         self.claim(
                             match axis {
@@ -387,6 +450,7 @@ impl TouchGestures {
     ) {
         match self.edge {
             Edge::Possible {
+                side,
                 slot: edge_slot,
                 begin,
                 begin_time,
@@ -400,13 +464,14 @@ impl TouchGestures {
                     self.edge = Edge::Done;
                     return;
                 }
-                if !near_bottom(monitor, pos) && self.claimed.is_none() {
+                if !side.near(monitor, pos) && self.claimed.is_none() {
                     self.edge = Edge::Recognizing {
+                        side,
                         slot,
                         begin,
                         monitor,
                     };
-                    self.claim(Gesture::OskEdgeDrag, out);
+                    self.claim(side.gesture(), out);
                     self.edge_progress(pos, out);
                 }
             }
@@ -427,13 +492,19 @@ impl TouchGestures {
     }
 
     fn edge_progress(&mut self, pos: Point<f64, Logical>, out: &mut Vec<Output>) {
-        let Edge::Recognizing { begin, monitor, .. } = self.edge else {
+        let Edge::Recognizing {
+            side,
+            begin,
+            monitor,
+            ..
+        } = self.edge
+        else {
             return;
         };
         out.push(Output::EdgeProgress {
             distance: (pos.y - begin.y).abs(),
         });
-        if pos.y < bottom(monitor) - EDGE_DRAG_DISTANCE {
+        if side.passed(monitor, pos) {
             self.edge = Edge::Done;
             out.push(Output::EdgeActivate);
         }
@@ -539,7 +610,9 @@ mod tests {
         overview_swipe: true,
         workspace_swipe: true,
         osk_edge_drag: true,
+        unfullscreen_edge_drag: false,
         strip_swipe: true,
+        four_fingers: false,
     };
 
     fn monitors() -> Vec<Rectangle<i32, Logical>> {
@@ -614,7 +687,7 @@ mod tests {
                 time: 20
             }
         );
-        // In the overview only the vertical tracker is allowed.
+        // Over the app grid only the vertical tracker is allowed.
         let overview = Allowed {
             workspace_swipe: false,
             ..ALL
@@ -715,6 +788,82 @@ mod tests {
         let mut g = TouchGestures::default();
         g.down(0, p(640.0, 795.0), 0, &monitors(), none);
         assert!(g.motion(0, p(640.0, 600.0), 50, none).is_empty());
+    }
+
+    #[test]
+    fn four_fingers_pan_where_scroll_mode_tells_them_apart() {
+        let four = Allowed {
+            four_fingers: true,
+            ..ALL
+        };
+        let mut g = TouchGestures::default();
+        three_down(&mut g, four);
+        g.down(3, p(700.0, 400.0), 12, &monitors(), four);
+        let out = g.motion(3, p(700.0, 380.0), 20, four);
+        assert_eq!(out[0], Output::Claim(Gesture::OverviewSwipe));
+        assert_eq!(g.points(), 4);
+        // It goes on with three, and ends below.
+        assert!(g.up(3, 30).is_empty());
+        assert!(matches!(
+            g.up(0, 31)[..],
+            [Output::PanEnd {
+                cancelled: false,
+                ..
+            }]
+        ));
+        // Three still pan, and five never do.
+        let mut g = TouchGestures::default();
+        three_down(&mut g, four);
+        assert_eq!(
+            g.motion(2, p(560.0, 400.0), 20, four)[0],
+            Output::Claim(Gesture::WorkspaceSwipe)
+        );
+        let mut g = TouchGestures::default();
+        three_down(&mut g, four);
+        g.down(3, p(700.0, 400.0), 12, &monitors(), four);
+        g.down(4, p(800.0, 400.0), 12, &monitors(), four);
+        assert!(g.motion(4, p(800.0, 300.0), 20, four).is_empty());
+    }
+
+    #[test]
+    fn a_drag_down_from_the_top_edge_ends_fullscreen() {
+        let fullscreen = Allowed {
+            unfullscreen_edge_drag: true,
+            ..ALL
+        };
+        let mut g = TouchGestures::default();
+        g.down(0, p(640.0, 5.0), 0, &monitors(), fullscreen);
+        assert!(g.motion(0, p(640.0, 19.0), 40, fullscreen).is_empty());
+        assert_eq!(
+            g.motion(0, p(640.0, 40.0), 60, fullscreen),
+            vec![
+                Output::Claim(Gesture::UnfullscreenEdgeDrag),
+                Output::EdgeProgress { distance: 35.0 }
+            ]
+        );
+        assert_eq!(
+            g.motion(0, p(640.0, 81.0), 80, fullscreen).last(),
+            Some(&Output::EdgeActivate)
+        );
+        // Let go too early, too slow, and with no fullscreen window.
+        let mut g = TouchGestures::default();
+        g.down(0, p(640.0, 5.0), 0, &monitors(), fullscreen);
+        g.motion(0, p(640.0, 60.0), 60, fullscreen);
+        assert_eq!(g.up(0, 70), vec![Output::EdgeCancel]);
+        let mut g = TouchGestures::default();
+        g.down(0, p(640.0, 5.0), 0, &monitors(), fullscreen);
+        assert!(g.motion(0, p(640.0, 90.0), 250, fullscreen).is_empty());
+        let mut g = TouchGestures::default();
+        g.down(0, p(640.0, 5.0), 0, &monitors(), ALL);
+        assert!(g.motion(0, p(640.0, 90.0), 60, ALL).is_empty());
+        // The top edge is that of the touched monitor.
+        let below = [Rectangle::new((0, 800).into(), (1280, 800).into())];
+        let mut g = TouchGestures::default();
+        g.down(0, p(640.0, 805.0), 0, &below, fullscreen);
+        assert_eq!(
+            g.motion(0, p(640.0, 890.0), 60, fullscreen).last(),
+            Some(&Output::EdgeActivate)
+        );
     }
 
     #[test]

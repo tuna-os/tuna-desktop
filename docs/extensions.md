@@ -61,6 +61,9 @@ a typo can never silently grant something. A system manifest needs an
 absolute `exec`. A user manifest may name a binary relative to its own
 directory. `gnome-uuid` lists the GNOME Shell extensions this one
 replaces, for [settings migration](#settings-and-the-extensions-window).
+`icon` (optional) is the themed icon name shown beside the extension's
+[search results](#answering-searches); without it they have the icon for any
+extension.
 
 ### Capabilities
 
@@ -116,7 +119,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `status {topic, value}` | once after `subscribe`, and again when the value changes |
 | `search {serial, terms}` | the user typed the extension's `search-prefix` in the overview and at least one word after it; `terms` are those words, lowercase |
 | `activate-result {id}` | a row of the extension's answer to the current search was chosen |
-| `ping {serial}` | heartbeat, every 30 s |
+| `ping {serial}` | heartbeat, every 30 s (300 s while idle) |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
 | `shutdown` | the extension is being turned off |
 
@@ -354,7 +357,7 @@ method to start an arbitrary executable.
 | Search results | 5 rows per answer; `id` is a key, `label` and `subtitle` are one line of text (256 bytes) |
 | Search text | a query over 256 bytes is not sent |
 | Hello | within 10 s of launch |
-| Heartbeat | ping every 30 s; an unanswered ping by the next one is a hang |
+| Heartbeat | ping every 30 s, or 300 s while nothing passes between the extension and the shell; a ping unanswered 30 s later is a hang |
 | Outgoing queue | 256 events; a full queue disconnects |
 | Restarts | 3 within 4 minutes, after 1, 2 and 4 s, then off for the session |
 
@@ -391,7 +394,7 @@ through a bounded queue.
 
 An extension cannot crash the shell directly, but a shell bug triggered
 by the data it sends could. A restarted shell must not crash again on
-the same data, so (#1900, `crates/shell-gtk/src/extensions/crash_guard.rs`):
+the same data, so (#1900, `crates/shell-common/src/extensions/crash_guard.rs`):
 
 - **Breadcrumb.** While the shell applies an extension's change (a
   contribution, a removal, a notification, a press or menu choice) and
@@ -607,7 +610,7 @@ again.
 
 | Topic | Value | Sent again |
 |---|---|---|
-| `restart-pending` | `{pending, since, source}` | When any of them changes, seen within about 5 s (`bootc`: 5 minutes) |
+| `restart-pending` | `{pending, since, source}` | When any of them changes, seen at once (`bootc`: within 5 minutes) |
 | `uptime` | `{seconds}` since boot | Hourly |
 
 - `pending` says whether an update waits for a restart. When it is false,
@@ -666,7 +669,7 @@ search-prefix = "ts "
   themed icon name) are optional. The first answer to the newest search is
   shown. Answers to older searches and second answers are dropped, so an
   extension may answer late. No results is an empty list.
-- The rows are listed under the extension's name, ahead of the apps'
+- The rows are listed under the extension's name and icon, ahead of the apps'
   search providers. Choosing one closes the overview and sends
   `activate-result {id}`.
 - Extensions that declare the same prefix are each asked.
@@ -779,7 +782,7 @@ at `/org/tuna/Extensions/SearchProvider`
 and D-Bus starts it without a window for the first query
 (`share/dbus-1/services/org.tuna.Extensions.service`). Every term must
 match; a title that starts with the terms ranks first
-(`crates/shell-gtk/src/extensions_search.rs`). Choosing a result opens
+(`crates/extensions-app/src/extensions_search.rs`). Choosing a result opens
 the window on that page: a settings page, or the extension's row
 expanded when it has none. `tuna-extensions --extension <id>` (or
 `builtin:<id>`, as `builtin:dock`) does the same from the command line.
@@ -914,7 +917,7 @@ Each page lists only keys the port reads.
 - `cargo fuzz run extension_sequence` (#1904): arbitrary request
   sequences after hello through the broker and the shell's real lifecycle
   registry, which the fuzz crate compiles directly from
-  `crates/shell-gtk/src/extensions/registry.rs`. Every operation checks
+  `crates/shell-common/src/extensions/registry.rs`. Every operation checks
   the contribution quota, menu and text bounds, icon names, the
   capability behind each live contribution, and that only running,
   granted extensions supersede tray items. Settings rescans, revocation,
@@ -936,7 +939,7 @@ Each page lists only keys the port reads.
   sample is disabled. Then a `Tone` sample's panel icon goes from `normal`
   to `warning`, `error` and back, in its pixels and its accessible
   description. `--extensions-only` runs this gate alone.
-- `cargo test -p tuna-shell-gtk --bin tuna-extensions` (the schema-to-widget
+- `cargo test -p tuna-extensions-app --bin tuna-extensions` (the schema-to-widget
   mapping, range parsing, command slot packing, sound output listing, and
   every built-in row naming a key of `org.tuna.shell.gschema.xml`) and
   `--test extension_settings`. On real GTK widgets under xvfb (gtk-shell
@@ -1020,7 +1023,7 @@ The first slice of this architecture, a panel applet contract, is proposed in
   the shell resynchronizes with a full snapshot ([ADR 0003](adr/0003-nested-supervision-and-recovery.md)).
 - The shell renders extension UI from bounded declarative data. Search
   providers are asynchronous, cancellable and rate-limited, as the
-  existing remote search providers are (`crates/shell-gtk/src/providers.rs`).
+  existing remote search providers are (`crates/shell-common/src/providers.rs`).
 
 ### Why in-process extensions are out of scope for public extensions
 

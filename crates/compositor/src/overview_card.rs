@@ -20,12 +20,85 @@ const OUTPUT: &str = "gl_FragColor";
 
 /// The clip's declarations and body, spliced into a texture program.
 /// The coverage is `tuna_wallpaper`'s anti-aliased rounded rectangle.
-const CLIP_UNIFORMS: &str = "uniform vec2 clip_size;\nuniform float clip_radius;\nvoid main() {";
+const CLIP_UNIFORMS: &str = "uniform vec2 clip_space;\nuniform vec2 clip_origin;\nuniform vec2 clip_size;\nuniform float clip_radius;\nvoid main() {";
 const CLIP: &str =
-    "vec2 q = abs(v_coords * clip_size - clip_size * 0.5) - (clip_size * 0.5 - vec2(clip_radius));
+    "vec2 q = abs(v_coords * clip_space - clip_origin - clip_size * 0.5) - (clip_size * 0.5 - vec2(clip_radius));
     float outside = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - clip_radius;
     color *= clamp(0.5 - outside, 0.0, 1.0);
     ";
+
+/// A window's clip ([`window_clip_program`]), in place of the shader's
+/// texture sample, so dim and tint apply to what it returns. Only the
+/// wedges between the frame's square corners and their arcs change; what
+/// lies outside the frame (the client's shadow) is kept.
+///
+/// A corner the client rounds itself is left as drawn: 3.5 px in from
+/// each edge of a 15 px corner it has under half the alpha of its content
+/// at the arc's centre, which a square corner, or one under about 12 px,
+/// does not. Such a corner's wedge is capped at the alpha the arc's
+/// coverage leaves over the shadow just past the corner, fading to that
+/// shadow. A texture without alpha has neither: `window_cover` cuts it at
+/// the end. What it samples around a corner is within
+/// [`CORNER_SAMPLE_REACH`] of its [`corner_squares`].
+const WINDOW_TEXEL: &str = r#"float window_cover = 1.0;
+vec4 window_sample(vec2 at, vec4 outside) {
+    vec2 uv = (at + clip_size * 0.5 + clip_origin) / clip_space;
+    if (uv != clamp(uv, 0.0, 1.0)) {
+        return outside;
+    }
+    return texture2D(tex, uv);
+}
+vec4 window_texel() {
+    vec4 color = texture2D(tex, v_coords);
+    vec2 extent = clip_size * 0.5;
+    vec2 from = v_coords * clip_space - clip_origin - extent;
+    vec2 q = abs(from) - (extent - vec2(clip_radius));
+    if (q.x <= 0.0 || q.y <= 0.0 || abs(from.x) >= extent.x || abs(from.y) >= extent.y) {
+        return color;
+    }
+    float cover = clamp(0.5 - (length(q) - clip_radius), 0.0, 1.0);
+#if defined(NO_ALPHA)
+    window_cover = cover;
+    return color;
+#else
+    vec2 side = sign(from);
+    float near = window_sample(side * (extent - vec2(clip_radius * 0.23)), vec4(1.0)).a;
+    float content = window_sample(side * (extent - vec2(clip_radius)), vec4(0.0)).a;
+    if (near < 0.5 * content) {
+        return color;
+    }
+    vec4 under = window_sample(side * (extent + vec2(1.5)), vec4(0.0));
+    float allowed = mix(under.a, 1.0, cover);
+    if (color.a <= allowed) {
+        return color;
+    }
+    return mix(under, color, (allowed - under.a) / (color.a - under.a));
+#endif
+}
+"#;
+
+/// How far outside a corner's square, in drawn pixels, the window clip
+/// samples: the shadow 1.5 px past it, and the texel filtered with that.
+pub(crate) const CORNER_SAMPLE_REACH: i32 = 3;
+
+/// `shader` with its texture sample clipped as a window's is.
+fn window_clipped(shader: &str) -> Option<String> {
+    const SAMPLE: &str = "vec4 color = texture2D(tex, v_coords);";
+    let main = shader.find("void main() {")?;
+    let (head, body) = shader.split_at(main);
+    let output = body.rfind(OUTPUT)?;
+    body.find(SAMPLE)?;
+    let head = head.replace(
+        "precision mediump float;",
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif",
+    );
+    let uniforms = CLIP_UNIFORMS.trim_end_matches("void main() {");
+    Some(format!(
+        "{head}{uniforms}{WINDOW_TEXEL}{}color *= window_cover;\n    {}",
+        body[..output].replace(SAMPLE, "vec4 color = window_texel();"),
+        &body[output..]
+    ))
+}
 
 /// The plain clip program's base: Smithay's default texture shader.
 const PLAIN: &str = r#"#version 100
@@ -80,12 +153,31 @@ fn clipped(shader: &str) -> Option<String> {
 pub fn clip_program(
     renderer: &mut GlesRenderer,
     shader: &str,
+    uniforms: Vec<UniformName<'static>>,
+) -> Option<GlesTexProgram> {
+    compile_clip(renderer, &clipped(shader)?, uniforms)
+}
+
+/// [`clip_program`] for a window: see [`WINDOW_TEXEL`].
+pub fn window_clip_program(
+    renderer: &mut GlesRenderer,
+    shader: &str,
+    uniforms: Vec<UniformName<'static>>,
+) -> Option<GlesTexProgram> {
+    compile_clip(renderer, &window_clipped(shader)?, uniforms)
+}
+
+fn compile_clip(
+    renderer: &mut GlesRenderer,
+    source: &str,
     mut uniforms: Vec<UniformName<'static>>,
 ) -> Option<GlesTexProgram> {
+    uniforms.push(UniformName::new("clip_space", UniformType::_2f));
+    uniforms.push(UniformName::new("clip_origin", UniformType::_2f));
     uniforms.push(UniformName::new("clip_size", UniformType::_2f));
     uniforms.push(UniformName::new("clip_radius", UniformType::_1f));
     renderer
-        .compile_custom_texture_shader(clipped(shader)?, &uniforms)
+        .compile_custom_texture_shader(source, &uniforms)
         .map_err(|e| eprintln!("tuna-compositor: overview card clip shader unavailable: {e}"))
         .ok()
 }
@@ -106,9 +198,90 @@ pub fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
     p
 }
 
-/// The clip uniforms of a card of `size` output pixels rounded to `radius`.
-pub fn clip_uniforms(size: Size<i32, Physical>, radius: f32) -> [Uniform<'static>; 2] {
+struct CachedWindow(Option<GlesTexProgram>);
+
+/// The untinted window clip program, compiled once per renderer.
+pub fn window_program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
+    if let Some(p) = renderer.egl_context().user_data().get::<CachedWindow>() {
+        return p.0.clone();
+    }
+    let p = window_clip_program(renderer, PLAIN, Vec::new());
+    renderer
+        .egl_context()
+        .user_data()
+        .insert_if_missing(|| CachedWindow(p.clone()));
+    p
+}
+
+/// Where a window's clip lies, in the pixels of the drawn quad: the size
+/// the texture coordinates span, and the frame rectangle in it. A negative
+/// height is a buffer stored upside down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipArea {
+    pub space: [f32; 2],
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+}
+
+impl ClipArea {
+    /// The frame `part` of a picture of `space` pixels.
+    pub fn part(space: Size<i32, Physical>, part: Rectangle<i32, Physical>) -> Self {
+        Self {
+            space: [space.w as f32, space.h as f32],
+            origin: [part.loc.x as f32, part.loc.y as f32],
+            size: [part.size.w as f32, part.size.h as f32],
+        }
+    }
+
+    pub fn uniforms(&self, radius: f32) -> [Uniform<'static>; 4] {
+        [
+            Uniform::new("clip_space", self.space),
+            Uniform::new("clip_origin", self.origin),
+            Uniform::new("clip_size", self.size),
+            Uniform::new("clip_radius", radius),
+        ]
+    }
+}
+
+/// The squares of `frame` that rounding it to `radius` leaves see-through:
+/// its four corners, or all of it when it is too small to have others.
+pub(crate) fn corner_squares(
+    frame: Rectangle<i32, Physical>,
+    radius: f32,
+) -> Vec<Rectangle<i32, Physical>> {
+    // A pixel past the radius: the anti-aliased rim.
+    let r = radius.ceil() as i32 + 1;
+    let (x, y, w, h) = (frame.loc.x, frame.loc.y, frame.size.w, frame.size.h);
+    if 2 * r >= w || 2 * r >= h {
+        return vec![frame];
+    }
     [
+        (x, y),
+        (x + w - r, y),
+        (x, y + h - r),
+        (x + w - r, y + h - r),
+    ]
+    .into_iter()
+    .map(|at| Rectangle::new(at.into(), (r, r).into()))
+    .collect()
+}
+
+/// The clip uniforms of a card of `size` output pixels rounded to `radius`.
+pub fn clip_uniforms(size: Size<i32, Physical>, radius: f32) -> [Uniform<'static>; 4] {
+    part_clip_uniforms(size, Rectangle::from_size(size), radius)
+}
+
+/// The clip uniforms of a picture of `space` pixels clipped to the rounded
+/// rectangle `part` of it.
+pub fn part_clip_uniforms(
+    space: Size<i32, Physical>,
+    part: Rectangle<i32, Physical>,
+    radius: f32,
+) -> [Uniform<'static>; 4] {
+    let size = part.size;
+    [
+        Uniform::new("clip_space", [space.w as f32, space.h as f32]),
+        Uniform::new("clip_origin", [part.loc.x as f32, part.loc.y as f32]),
         Uniform::new("clip_size", [size.w as f32, size.h as f32]),
         Uniform::new("clip_radius", radius),
     ]
@@ -148,6 +321,8 @@ pub struct BackdropElement {
     element: MemoryRenderBufferRenderElement<GlesRenderer>,
     clip: Option<Clip>,
     shadow: bool,
+    /// Nothing is drawn above this output row.
+    ceiling: Option<i32>,
 }
 
 impl From<MemoryRenderBufferRenderElement<GlesRenderer>> for BackdropElement {
@@ -156,6 +331,7 @@ impl From<MemoryRenderBufferRenderElement<GlesRenderer>> for BackdropElement {
             element,
             clip: None,
             shadow: false,
+            ceiling: None,
         }
     }
 }
@@ -167,12 +343,19 @@ impl BackdropElement {
             element,
             clip: Some(clip),
             shadow: false,
+            ceiling: None,
         }
     }
 
     /// Whether this is a piece of a card's shadow.
     pub fn is_shadow(&self) -> bool {
         self.shadow
+    }
+
+    /// Draw nothing of it above the output row `ceiling`. The picture and
+    /// its corners stay where they are.
+    pub fn below(self, ceiling: Option<i32>) -> Self {
+        Self { ceiling, ..self }
     }
 
     /// The clip it is drawn through.
@@ -208,16 +391,16 @@ impl Element for BackdropElement {
         self.element.damage_since(scale, commit)
     }
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        match &self.clip {
-            None => self.element.opaque_regions(scale),
-            Some(clip) if clip.alpha < 1.0 => OpaqueRegions::default(),
-            Some(clip) => {
-                let size = self.geometry(scale).size;
-                opaque_cross(size.w, size.h, clip.radius)
-                    .into_iter()
-                    .collect()
-            }
-        }
+        let geometry = self.geometry(scale);
+        let regions: Vec<_> = match &self.clip {
+            None => self.element.opaque_regions(scale).into_iter().collect(),
+            Some(clip) if clip.alpha < 1.0 => Vec::new(),
+            Some(clip) => opaque_cross(geometry.size.w, geometry.size.h, clip.radius),
+        };
+        // What the ceiling cuts off hides nothing beneath.
+        under(&regions, self.ceiling, geometry.loc.y)
+            .into_iter()
+            .collect()
     }
     fn alpha(&self) -> f32 {
         self.element.alpha()
@@ -239,6 +422,10 @@ impl RenderElement<GlesRenderer> for BackdropElement {
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
+        let damage = &under(damage, self.ceiling, dst.loc.y);
+        if damage.is_empty() {
+            return Ok(());
+        }
         let Some(clip) = self.clip.as_ref().filter(|c| c.radius > 0.0) else {
             return self.element.draw(frame, src, dst, damage, opaque_regions);
         };
@@ -296,6 +483,12 @@ impl RenderElement<GlesRenderer> for Tinted<'_> {
         let Some(tint) = self.tint else {
             return self.element.draw(frame, src, dst, damage, opaque_regions);
         };
+        // The draws below bypass the element's own, which cuts at its
+        // ceiling.
+        let damage = &under(damage, self.element.ceiling, dst.loc.y);
+        if damage.is_empty() {
+            return Ok(());
+        }
         let clip = self.element.clip().filter(|c| c.radius > 0.0);
         let Some((clip, program)) = clip.zip(tint.clip_program.as_ref()) else {
             return self
@@ -313,6 +506,26 @@ impl RenderElement<GlesRenderer> for Tinted<'_> {
         frame.override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
         drawn
     }
+}
+
+/// What of `rects`, relative to an element whose top is the output row
+/// `top`, lies on or below the row `ceiling`.
+fn under(
+    rects: &[Rectangle<i32, Physical>],
+    ceiling: Option<i32>,
+    top: i32,
+) -> Vec<Rectangle<i32, Physical>> {
+    let cut_at = ceiling.map_or(0, |ceiling| (ceiling - top).max(0));
+    rects
+        .iter()
+        .filter_map(|rect| {
+            let mut rect = *rect;
+            let cut = (cut_at - rect.loc.y).max(0);
+            rect.loc.y += cut;
+            rect.size.h -= cut;
+            (rect.size.h > 0).then_some(rect)
+        })
+        .collect()
 }
 
 /// Most output scales whose shadow templates are kept at once.
@@ -465,6 +678,7 @@ impl ShadowBuffer {
                     element,
                     clip: None,
                     shadow: true,
+                    ceiling: None,
                 })
             })
             .collect()
@@ -474,6 +688,18 @@ impl ShadowBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_above_the_ceiling_is_drawn() {
+        let rect = |y, h| Rectangle::<i32, Physical>::new((3, y).into(), (10, h).into());
+        let rects = [rect(0, 20), rect(30, 20), rect(0, 5)];
+        assert_eq!(under(&rects, None, -10), rects);
+        // The element starts 10 rows above the output, the ceiling 40 below
+        // its top: rows from 40 of the element on are left.
+        assert_eq!(under(&rects, Some(30), -10), [rect(40, 10)]);
+        // An element below the ceiling loses nothing.
+        assert_eq!(under(&rects, Some(30), 100), rects);
+    }
 
     #[test]
     fn the_clip_splices_into_texture_programs_before_their_output() {

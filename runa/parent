@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The screen time a parent allows, and the lock once it is up, in a headless session with a password
-# of its own. Tries to get past the limit.
+# The apps a parent blocks, the screen time they allow, and the lock once it is up, in a headless
+# session with a password of its own. Tries to get past the limit.
 #
 # Usage: runa/parent GTK_BIN_DIR RUNA_BINARY
 #
 # AccountsService, malcontent's timer and polkit are the stand-ins the GTK shell is proven with
 # (scripts/lib), on a system bus of their own. The clock of the screen time is a file. The compositor
-# checks the password with PAM, as in runa/locks. Takes a minute and a half.
+# checks the password with PAM, as in runa/locks. Takes two minutes.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,7 +16,7 @@ wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || tr
 matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
 [ -n "$wrapper" ] && [ -n "$matrix" ] || { echo "runa/parent needs libpam-wrapper" >&2; exit 2; }
 work=$(mktemp -d)
-mkdir -p "$work/bin" "$work/services" "$work/share/glib-2.0/schemas"
+mkdir -p "$work/bin" "$work/services" "$work/share/glib-2.0/schemas" "$work/share/applications"
 ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
 ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
 random() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
@@ -90,10 +90,11 @@ started+=($!)
 check "malcontent's stand-in is there" grep -q ready "$work/malcontent.log"
 check "polkit's stand-in is there" grep -q ready "$work/stubs.log"
 system() { gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" "$@"; }
-# parent METHOD VALUE: what a parent, or malcontent, does.
+# parent METHOD VALUE...: what a parent, or malcontent, does.
 parent() {
+    local method=$1; shift
     system --dest org.tuna.Proof.Malcontent --object-path /org/tuna/Proof/Malcontent \
-        --method "org.tuna.Proof.Malcontent.$1" "$2" >/dev/null || fail "$1 $2"
+        --method "org.tuna.Proof.Malcontent.$method" "$@" >/dev/null || fail "$method $*"
 }
 # begin NAME ACTION MESSAGE: polkit asks.
 begin() {
@@ -113,14 +114,52 @@ installed org.gnome.desktop.bedtime ||
     cp "$root/tests/settings/gnome52-bedtime.gschema.xml" "$work/share/glib-2.0/schemas"
 glib-compile-schemas "$work/share/glib-2.0/schemas"
 export XDG_DATA_DIRS="$work/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# app NAME PROGRAM [LINE]
+app() {
+    printf '[Desktop Entry]\nType=Application\nName=Proof %s\nExec=%s\n%s\n' "$1" "$2" "${3:-}" \
+        >"$work/share/applications/proof-${1,,}.desktop"
+}
+app Racing /usr/bin/true
+app Chess /usr/bin/env X-Flatpak=org.tuna.proof.Chess
+app Paint /usr/bin/id
 export TUNA_WELLBEING_CLOCK=$work/clock
 at() { echo "$1" >"$work/clock.new"; mv "$work/clock.new" "$work/clock"; }
 now=$(date +%s) up=$(($(date +%s) + 600))
 at "$now"
 export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
+export TUNA_PROOF_SWIPE_INPUT=$work/touch.json
+# Nobody may read the list of blocked apps yet.
+parent HideAppFilter true
 LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services \
     agent start --bin-dir "$work/bin" >/dev/null 2>&1
 session=$(agent status | "$python" -c "import json, sys; print(json.load(sys.stdin)['dir'])")
+
+# Blocked apps.
+check "the shell asks which apps are blocked" grep -q "AppFilter.Get" "$calls"
+agent run gsettings set org.gnome.shell favorite-apps "['proof-racing.desktop']"
+agent click "toggle button:Activities" >/dev/null
+check "the overview opens" shows 'button "Show Apps"'
+stays "no app is offered before the answer" hides "Proof Racing"
+parent HideAppFilter false
+check "then the pinned one is" shows "Proof Racing"
+parent SetAppFilter false "['/usr/bin/true', 'app/org.tuna.proof.Chess/x86_64/stable']"
+check "a blocked app leaves the dash at once" hides "Proof Racing"
+agent click "toggle button:Show Apps" >/dev/null
+check "the app grid has the others" shows "Proof Paint"
+hides "Proof Racing" && hides "Proof Chess" || fail "but not the blocked ones"
+echo "ok: but not the blocked ones"
+agent type proof >/dev/null
+check "a search is on" shows 'button "Clear search"'
+check "it still finds the others" shows "Proof Paint"
+hides "Proof Racing" && hides "Proof Chess" || fail "and not the blocked ones"
+echo "ok: and not the blocked ones"
+parent HideAppFilter true
+stays "they stay blocked while the list can't be read" hides "Proof Chess"
+parent HideAppFilter false
+parent SetAppFilter false "[]"
+check "an app that is allowed again is found at once" shows "Proof Chess"
+agent key Escape >/dev/null; agent key Escape >/dev/null; agent key Escape >/dev/null
+check "the overview closes" hides 'button "Show Apps"'
 
 # Limits that are off.
 check "the shell asks what a parent allows" grep -q "SessionLimits.Get LimitType" "$calls"
@@ -220,6 +259,32 @@ agent key Escape >/dev/null
 check "Escape says no" hides "Extend the screen time"
 wait "$again" && fail "polkit hears of no"
 stays "and the session stays locked" kept
+# With nothing but a finger on the on-screen keyboard, whose digits are on another level.
+fingers=$(random | tr 0-9 g-p)
+echo "$fingers" >"$work/expected"
+finger() { "$python" "$root/runa/finger" "$name" "$work/touch.json" "$@" || fail "a finger reaches $*"; }
+agent run gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+stays "the shield has no on-screen keyboard" hides "Hide Keyboard"
+begin touch "$extend" "Extend the screen time"
+touch=$asked
+check "a parent's question has one" shows "Hide Keyboard"
+sleep 1
+finger "button:Hide Keyboard"
+check "it can be put away" hides "Hide Keyboard"
+finger "password text:Password"
+check "a press on the field brings it back" shows "Hide Keyboard"
+sleep 1
+keys=()
+for ((i = 0; i < ${#fingers}; i++)); do keys+=("button:${fingers:i:1}"); done
+finger "${keys[@]}"
+stays "what is typed on it isn't read out" hides "$fingers"
+finger button:Enter
+check "the parent's password is right on it too" hides "Extend the screen time"
+wait "$touch" || fail "polkit hears of it"
+stays "which alone doesn't unlock either" kept
+[ "$(tail -n 1 "$work/received.log")" = "$fingers" ] || fail "polkit's helper got just that"
+echo "ok: polkit's helper got just that"
+agent run gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
 parent AnswerExtension 0
 stays "a parent's no changes nothing" kept
 check "the shield stays" shows "Screen Time Limit Reached"
@@ -259,5 +324,5 @@ parent SetLimitType 0
 check "without limits it ends" released
 state locked true || fail "but the session stays locked"
 echo "ok: but the session stays locked"
-! grep -qaF -e "$right" -e "$parents" "$TUNA_AGENT_HOME/$name/session.log" || fail "no password in the log"
+! grep -qaF -e "$right" -e "$parents" -e "$fingers" "$TUNA_AGENT_HOME/$name/session.log" || fail "no password in the log"
 echo "ok: no password in the log"

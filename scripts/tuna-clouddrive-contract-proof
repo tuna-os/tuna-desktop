@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# tuna-clouddrive-contract-proof — org.tuna.CloudDrive1 on a private bus (#1977,
+# ADR 0020), and the G-CLOUDDRIVE-* lines it proves, for the desktop-proofs job.
+#
+# Writes $RUNNER_TEMP/clouddrive/{*.log,assertions.txt}.
+# The body of the step in ci.yml, kept here because GitHub stops running a
+# workflow file that grows too large (docs/testing/ci-lanes.md).
+set -e
+
+mkdir -p "$RUNNER_TEMP/clouddrive"
+if cargo test --locked -p tuna-clouddrive --test contract -- --exact \
+  a_placeholder_is_online_only_over_the_bus \
+  pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus \
+  a_two_sided_change_keeps_both_files_and_signals_over_the_bus \
+  a_pin_survives_a_service_restart_over_the_bus \
+  a_new_local_file_is_uploaded_and_synced_over_the_bus \
+  a_web_address_is_returned_without_a_download_over_the_bus \
+  a_gvfs_location_of_the_account_has_the_web_address_over_the_bus \
+  the_versions_of_a_file_are_listed_without_a_download_over_the_bus \
+  a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
+  the_files_menu_opens_and_copies_the_web_address_over_the_bus \
+  the_files_menu_opens_and_copies_the_web_address_of_a_gvfs_location_over_the_bus \
+  a_stand_in_opens_in_the_browser_over_the_bus \
+  a_stand_in_that_cannot_be_opened_is_told_without_naming_it_over_the_bus \
+  the_files_menu_lists_and_restores_versions_over_the_bus \
+  the_files_menu_lists_shares_over_the_bus \
+  the_files_menu_sends_a_file_into_a_drive_over_the_bus \
+  the_files_menu_keeps_a_file_and_frees_its_space_over_the_bus \
+  the_files_emblems_follow_the_state_over_the_bus \
+  a_webdav_drive_syncs_over_the_bus \
+  the_versions_of_a_webdav_file_are_listed_over_the_bus \
+  the_shares_of_a_webdav_file_are_listed_over_the_bus \
+  a_refused_listing_of_shares_is_named_over_the_bus \
+  the_overall_status_and_pause_are_served_over_the_bus \
+  a_scheduled_sync_runs_without_a_call_over_the_bus \
+  syncing_pauses_by_itself_on_a_metered_connection_and_in_power_saver_mode_over_the_bus \
+  a_nextcloud_account_gets_a_synced_folder_over_the_bus \
+  an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus \
+  the_service_process_syncs_an_account_and_goes_on_after_a_restart_over_the_bus \
+  a_second_service_process_fails_before_it_reads_an_account_or_makes_a_folder \
+  the_service_process_ends_successfully_with_the_session_bus \
+  the_service_process_pauses_by_itself_if_there_is_a_system_bus \
+  an_engine_error_text_never_reaches_the_bus \
+  a_version_is_restored_over_the_bus \
+  a_webdav_version_is_restored_over_the_bus \
+  held_files_are_listed_and_upload_once_accepted_over_the_bus \
+  a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus \
+  an_account_switched_off_or_removed_tells_what_was_left_unsynced_over_the_bus \
+  the_share_ids_of_a_webdav_file_are_listed_over_the_bus \
+  recipients_of_a_webdav_drive_are_found_over_the_bus \
+  a_recipient_search_counts_only_what_is_searched_for_over_the_bus \
+  a_valid_share_request_ends_in_no_confirmation_over_the_bus \
+  share_requests_that_break_a_rule_are_refused_over_the_bus \
+  a_checked_prompter_is_shown_what_the_server_says_and_nothing_is_sent_over_the_bus \
+  only_a_checked_and_declared_prompter_is_asked_over_the_bus \
+  every_way_a_dialog_closes_is_followed_by_busy_over_the_bus \
+  three_dialogs_without_a_yes_pause_share_changes_for_ten_minutes_over_the_bus \
+  closing_the_drive_closes_the_dialog_over_the_bus \
+  a_caller_that_leaves_before_the_dialog_gets_none_over_the_bus \
+  after_a_yes_what_changed_on_the_server_is_changed_over_the_bus \
+  after_a_yes_what_cannot_be_read_is_offline_or_failed_over_the_bus \
+  after_a_yes_an_unchanged_request_ends_in_no_confirmation_over_the_bus \
+  after_a_yes_the_request_stays_unfinished_and_counts_as_confirmed_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+  && grep -q '^test result: ok. 52 passed' "$RUNNER_TEMP/clouddrive/test.log" \
+  && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
+  && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
+  && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
+  && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/schedule.log" \
+  && cargo test --locked -p tuna-clouddrive --test sync -- --exact \
+  a_sync_of_an_unchanged_tree_asks_for_no_revision_of_any_file \
+  a_sync_of_online_only_files_asks_for_no_revision_of_any_file \
+  a_sync_of_web_only_files_asks_for_no_revision_of_any_file \
+  sync_changed_uploads_only_the_files_named_and_lists_nothing \
+  sync_changed_refuses_the_clashes_that_sync_refuses \
+  sync_changed_leaves_held_files_and_says_that_a_sync_must_deal_with_them \
+  sync_changed_reports_a_failure_and_does_nothing_while_paused > "$RUNNER_TEMP/clouddrive/requests.log" 2>&1 \
+  && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/requests.log" \
+  && cargo test --locked -p tuna-clouddrive --lib service::confirm:: > "$RUNNER_TEMP/clouddrive/confirm.log" 2>&1 \
+  && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
+  && cargo test --locked -p tuna-clouddrive --lib drive::outcome:: > "$RUNNER_TEMP/clouddrive/outcome.log" 2>&1 \
+  && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/clouddrive/outcome.log" \
+  && cargo test --locked -p tuna-clouddrive --test webdav -- --exact \
+  a_webdav_share_is_read_by_its_id \
+  only_the_apis_own_answer_says_that_a_webdav_share_is_gone \
+  a_webdav_share_id_that_is_not_digits_is_refused_without_a_request > "$RUNNER_TEMP/clouddrive/share-read.log" 2>&1 \
+  && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/clouddrive/share-read.log" \
+  && cargo test --locked -p tuna-clouddrive --test contract -- --exact \
+  a_confirmed_change_is_sent_once_with_only_what_the_dialog_showed_over_the_bus \
+  a_new_public_link_is_only_offered_by_the_prompter_over_the_bus \
+  a_link_offer_without_a_reply_keeps_the_request_unfinished_and_removes_the_link_over_the_bus \
+  a_public_link_is_never_changed_to_edit_over_the_bus \
+  a_refused_change_is_failed_only_if_nothing_changed_over_the_bus \
+  a_change_without_a_clear_answer_or_check_is_to_be_checked_over_the_bus \
+  a_request_that_cannot_leave_is_offline_over_the_bus \
+  only_a_new_share_that_grants_more_than_confirmed_is_removed_over_the_bus \
+  nothing_is_sent_without_a_yes_and_a_share_as_shown_over_the_bus \
+  a_caller_that_leaves_stops_nothing_once_the_request_is_sent_over_the_bus \
+  a_drive_that_closes_stops_nothing_once_the_request_is_sent_over_the_bus \
+  a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus \
+  a_share_the_account_made_or_of_its_own_file_is_sent_over_the_bus \
+  without_a_checked_prompter_and_its_own_reply_nothing_is_sent_with_sending_on_over_the_bus \
+  every_way_a_dialog_closes_is_followed_by_busy_with_sending_on_over_the_bus \
+  a_file_replaced_after_the_last_read_gets_its_new_share_removed_over_the_bus \
+  a_restarted_service_does_not_send_a_request_again_over_the_bus \
+  no_link_or_name_is_returned_stored_or_written_with_sending_on_over_the_bus \
+  the_service_process_asks_no_program_that_is_not_genuine_over_the_bus > "$RUNNER_TEMP/clouddrive/share-send.log" 2>&1 \
+  && grep -q '^test result: ok. 19 passed' "$RUNNER_TEMP/clouddrive/share-send.log"; then
+  cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/requests.log" "$RUNNER_TEMP/clouddrive/confirm.log" "$RUNNER_TEMP/clouddrive/outcome.log" "$RUNNER_TEMP/clouddrive/share-read.log" "$RUNNER_TEMP/clouddrive/share-send.log"
+  printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-RESTART pass A pin survives a service restart and follows a remote update without a conflict copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-GVFS-URL pass GetLocationWebUrl returns the web address of a file at the GVfs URI of the drive account, without a download, and refuses another account, server or provider and unsafe paths; the Files plugin offers Open in Browser and Copy Link there' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-VERSIONS pass ListVersions returns the earlier versions of an online-only item, newest first, without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-SHARES pass ListShares returns the shares of a file on a WebDAV test server shaped like Nextcloud with one GET and without a link or token, downloads nothing, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-SHARE-IDS pass ListShareIds returns the id, label, creator and creation time of each share of a file on a WebDAV test server shaped like Nextcloud, with only reading requests and without a link or token' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-RECIPIENTS pass FindRecipients returns the people and groups of a WebDAV test server shaped like Nextcloud with one GET, and refuses a query of one character, padded with a space or not, without a request' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-SHARE-REQUESTS pass On a WebDAV test server shaped like Nextcloud, every request to create, change or remove a share is refused, at the latest with NoConfirmation, with only reading requests, so nothing is changed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-SHARE-CONFIRM pass With a stand-in compositor and prompter, the service asks only a checked prompter that the shell declared, shows it what its records and a WebDAV test server say, answers Busy while waiting and after dialogs, and with sending turned off by the test changes nothing even after a yes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-SHARE-RECHECK pass After a yes from a stand-in prompter, the service reads a WebDAV test server again and answers Changed for what differs, Offline or Failed for what it cannot read, and NoConfirmation otherwise, with only reading requests' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-SHARE-OUTCOMES pass The decision logic for what follows a sent share change and the read of one share by its id from a WebDAV test server shaped like Nextcloud only: nothing is sent, and no call creates, changes or removes a share' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-SHARE-SEND pass The shipped service sends a share change that a yes has confirmed, and sends nothing when a test turns sending off: with a stand-in compositor and prompter, one confirmed request goes to a WebDAV test server, is checked, a new share that grants more or a link that is not offered is removed, and Warn is called where the share is to be checked' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without downloading it; only its stand-in is on disk' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-WEB-OPEN pass tuna-clouddrive open gives the web address of a web-only item, named by its stand-in file, to gio open without a download, and on failure shows a fixed notification' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-FILES-VERSIONS pass The Files plugin lists the versions of a file and, once confirmed, restores one, and a file with unsynced changes is refused and left as it was' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-FILES-SHARES pass The Files plugin gets the shares of a file over D-Bus without a download, says that others may still have access also when the list is empty, and names a file that cannot be shared' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-FILES-SEND pass The Files plugin copies a local file into a cloud folder, leaves the source, refuses a name the drive has only online, and the next sync uploads the copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-FILES-PIN pass The Files plugin, run outside a running Nautilus with a stand-in for the mount check, keeps a file on this device and then frees its space over D-Bus, offers no Keep for files that are kept, and names the refusal for an unsynced edit; for several selected files it calls once per file, a refused one does not stop the others, and one notification tells of it' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-FILES-EMBLEMS pass The Files plugin gives each local file of a cloud folder the emblem of its state from GetState, none outside, and asks again after ItemStateChanged' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-WEBDAV pass Pin downloads from and uploads to a WebDAV test server, and the item is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-VERSIONS pass ListVersions returns the earlier versions of a file on a WebDAV test server shaped like Nextcloud, newest first and without the current one, and sends only PROPFIND' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-RESTORE pass RestoreVersion restores an earlier version of a file and updates its local copy, and refuses unsynced changes and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-RESTORE pass RestoreVersion restores a version on a WebDAV test server shaped like Nextcloud, and the local copy follows' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-STATUS pass GetStatus and SetPaused answer during a transfer, and StatusChanged tells each change once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-SCHEDULE pass The service uploads a new file by itself and signals it as synced, syncs nothing while paused, and syncs when resumed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-AUTO-PAUSE pass The service pauses by itself on a metered connection and in power-saver mode, gives the reason, can be overridden until the reason ends, and syncs again without a call' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT pass A Nextcloud account in a stand-in for Online Accounts gets a synced folder, which keeps an unsynced edit while Files is switched off and uploads it afterwards' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT-LIVE pass Without a service restart, an account switched on in a stand-in for Online Accounts gets a synced folder, which is not listed while Files is switched off, keeps an edit made then, and uploads it once Files is on again' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-SERVICE pass The built service process gives an account in a stand-in for Online Accounts a folder synced with a WebDAV test server, goes on with it after a restart, pauses on a metered connection, ends with the session bus, and refuses to run twice' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-HELD pass ListHeld lists the held files after a sync, AcceptLocalFiles uploads them and keeps both versions of a differing one, and a refused call uploads nothing' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-CLOSED-UNSYNCED pass Removing an account or switching its Files off in a stand-in for Online Accounts signals how many files of its folder are not known to be on the server, or that this cannot be told, deletes nothing, and says nothing when a drive closes for another reason' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-WATCH pass A file saved or moved into a drive folder, also in a new subfolder, is uploaded to the mock remote long before the timer, but not while paused or backing off, and what a sync writes itself starts no further sync' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+  printf '%s\n' 'G-CLOUDDRIVE-SYNC-REQUESTS pass A sync asks the remote for the revision of no file that is as it was listed or last synced, whether it is online-only, web-only or downloaded, a save after a long sync is uploaded within seconds and not after twenty times its duration, a sync of the files that changed lists nothing and refuses the clashes that a full sync does, and a save of a held file lists it as held at once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+else
+  cat "$RUNNER_TEMP/clouddrive/test.log"
+  cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/requests.log" "$RUNNER_TEMP/clouddrive/confirm.log" || true
+  exit 1
+fi

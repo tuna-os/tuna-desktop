@@ -107,6 +107,26 @@ impl Snapshot {
     }
 }
 
+/// The windows the user moved to another workspace between `before` and
+/// `after`: those `WindowMovedToWorkspace` is about.
+fn moved_windows(before: &Snapshot, after: &Snapshot) -> Vec<u64> {
+    // Another number of workspaces moves windows by itself.
+    if before.fixed_workspaces != after.fixed_workspaces {
+        return Vec::new();
+    }
+    let (was, is) = (before.places(), after.places());
+    is.into_iter()
+        .filter(|(window, (now, _))| {
+            was.get(window).is_some_and(|&(then, _)| {
+                // To or from another output is no move to another workspace.
+                then != *now && then != EVERY_WORKSPACE && *now != EVERY_WORKSPACE
+            })
+        })
+        .map(|(window, _)| window)
+        .filter(|window| before.sent_moves.get(window) == after.sent_moves.get(window))
+        .collect()
+}
+
 /// What the user did between `before` and `after`; `None` is after scroll
 /// mode was left. Each kind of event is there at most once.
 pub fn between(before: &Snapshot, after: Option<&Snapshot>) -> Vec<LayoutEvent> {
@@ -123,24 +143,16 @@ pub fn between(before: &Snapshot, after: Option<&Snapshot>) -> Vec<LayoutEvent> 
         events.push(LayoutEvent::WindowOpened);
     }
 
-    // The windows in a column both times, by whether they changed workspace.
-    let (stayed, moved): (Vec<u64>, Vec<u64>) = is
-        .keys()
-        .copied()
-        .filter(|window| was.contains_key(window))
-        .partition(|window| was[window].0 == is[window].0);
+    // The windows in a column both times that stayed on their workspace.
     // One a rule sent to another output, on the same workspace, changed
     // the columns by itself.
-    let stayed: Vec<u64> = stayed
-        .into_iter()
+    let stayed: Vec<u64> = is
+        .keys()
+        .copied()
+        .filter(|window| was.get(window).is_some_and(|at| at.0 == is[window].0))
         .filter(|window| before.sent_moves.get(window) == after.sent_moves.get(window))
         .collect();
-    let moved: Vec<u64> = moved
-        .into_iter()
-        .filter(|window| before.sent_moves.get(window) == after.sent_moves.get(window))
-        // To or from another output is no move to another workspace.
-        .filter(|window| was[window].0 != EVERY_WORKSPACE && is[window].0 != EVERY_WORKSPACE)
-        .collect();
+    let moved = moved_windows(before, after);
     if !moved.is_empty() {
         events.push(LayoutEvent::WindowMovedToWorkspace);
     }
@@ -278,12 +290,15 @@ pub struct LayoutEvents {
     slide_told: bool,
     /// The screen's edge sliding the view under a held window was reported.
     drag_told: bool,
+    /// The windows the last snapshot found moved, until taken.
+    moved: Vec<u64>,
 }
 
 impl LayoutEvents {
     /// The events since the last snapshot; `now` is `None` outside scroll
     /// mode. The first snapshot has none.
     pub fn observe(&mut self, now: Option<Snapshot>) -> Vec<LayoutEvent> {
+        self.moved.clear();
         let Some(last) = self.last.as_ref() else {
             self.last = now;
             return Vec::new();
@@ -309,6 +324,9 @@ impl LayoutEvents {
             }
         }
         let mut events = between(last, now.as_ref());
+        if let Some(now) = now.as_ref() {
+            self.moved = moved_windows(last, now);
+        }
         // A swipe or a held key slides the view tick after tick, and it
         // still settles after they let go.
         if !last.sliding {
@@ -325,6 +343,12 @@ impl LayoutEvents {
         }
         self.last = now;
         events
+    }
+
+    /// The windows the last [`Self::observe`] reported moved to another
+    /// workspace (`WindowMovedToWorkspace`), once.
+    pub fn take_moved(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.moved)
     }
 
     /// Forget the last snapshot: what changes before the next one is not
@@ -862,6 +886,37 @@ mod tests {
         let closed = with(layout(&[&[&[2], &[3]]], 2), |s| s.focused = None);
         assert_eq!(events.observe(Some(closed)), []);
         assert_eq!(events.observe(Some(layout(&[&[&[2], &[3]]], 3))), []);
+    }
+
+    /// A moved window's id is there exactly when `WindowMovedToWorkspace` is.
+    #[test]
+    fn moved_windows_are_taken_once_with_their_event() {
+        let before = layout(&[&[&[1], &[2]], &[&[3]]], 1);
+        let after = layout(&[&[&[1]], &[&[3], &[2]]], 1);
+        let mut events = LayoutEvents::default();
+        events.observe(Some(before.clone()));
+        let grabbed = with(after.clone(), |s| s.grabbed = true);
+        assert_eq!(events.observe(Some(grabbed)), []);
+        assert_eq!(events.take_moved(), [0; 0]);
+        assert!(events
+            .observe(Some(after.clone()))
+            .contains(&E::WindowMovedToWorkspace));
+        assert_eq!(events.take_moved(), [2]);
+        assert_eq!(events.take_moved(), [0; 0]);
+        // Not taken in time, it is not sent later.
+        events.observe(Some(before.clone()));
+        events.observe(Some(before.clone()));
+        assert_eq!(events.take_moved(), [0; 0]);
+        // Behind the lock screen nothing moves.
+        events.reset();
+        events.observe(Some(after.clone()));
+        assert_eq!(events.take_moved(), [0; 0]);
+        // Nor when a rule sent it there.
+        let sent = with(before, |s| {
+            s.sent_moves.insert(2, 1);
+        });
+        events.observe(Some(sent));
+        assert_eq!(events.take_moved(), [0; 0]);
     }
 
     #[test]

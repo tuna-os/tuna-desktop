@@ -111,7 +111,7 @@ impl WindowManager {
         let Some(window) = self.windows.get(&id) else {
             return true;
         };
-        if !on_active(id) || self.hidden_by_minimize().contains(&id) {
+        if !on_active(id) || self.hidden_windows().contains(&id) {
             return true;
         }
         let Some(shown) = self.shown_in(id, window.geometry) else {
@@ -254,6 +254,8 @@ mod tests {
 
     use crate::{windows::FocusRing, TestCompositor};
 
+    const ACCENT: [f32; 3] = [0.2, 0.4, 0.8];
+
     /// A client that only makes a surface.
     #[derive(Default)]
     struct Client {
@@ -350,29 +352,29 @@ mod tests {
         for (keyboard, calm) in [(None, ACTIVE), (Some(menu), INACTIVE)] {
             let seat = comp.state.seat.get_keyboard().unwrap();
             seat.set_focus(&mut comp.state, keyboard, SERIAL_COUNTER.next_serial());
-            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+            assert_eq!(manager.focus_ring_color(&comp.state, ACCENT), calm);
 
             manager.attention.urgent.insert(focused);
-            assert_eq!(manager.focus_ring_color(&comp.state), URGENT);
+            assert_eq!(manager.focus_ring_color(&comp.state, ACCENT), URGENT);
             manager.attention.urgent.remove(&focused);
-            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+            assert_eq!(manager.focus_ring_color(&comp.state, ACCENT), calm);
 
             manager.attention.demands.insert(focused);
-            assert_eq!(manager.focus_ring_color(&comp.state), URGENT);
+            assert_eq!(manager.focus_ring_color(&comp.state, ACCENT), URGENT);
             manager.unset_demands_attention(focused);
-            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+            assert_eq!(manager.focus_ring_color(&comp.state, ACCENT), calm);
 
             // Another window's flags leave the ring alone.
             manager.attention.urgent.insert(other);
             manager.attention.demands.insert(other);
-            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+            assert_eq!(manager.focus_ring_color(&comp.state, ACCENT), calm);
 
             // Until strip navigation selects it and the ring moves there.
             manager.strip_preview = vec![other];
             assert_eq!(manager.strip_selected(), Some(other));
-            assert_eq!(manager.focus_ring_color(&comp.state), URGENT);
+            assert_eq!(manager.focus_ring_color(&comp.state, ACCENT), URGENT);
             manager.forget_attention(other);
-            assert_eq!(manager.focus_ring_color(&comp.state), calm);
+            assert_eq!(manager.focus_ring_color(&comp.state, ACCENT), calm);
             manager.strip_preview.clear();
         }
     }

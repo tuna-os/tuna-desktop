@@ -4,7 +4,7 @@ Every keyboard shortcut a GNOME 51 user on Dakota (Bluefin) expects, and
 what Tuna Desktop does with it. The reference is GNOME 51.1's own session
 (gnome-shell 51.1, mutter 51.1, gsettings-desktop-schemas 51.0), dumped
 key by key into
-[`crates/shell-gtk/src/testdata/gnome51-keybinding-defaults.txt`](../crates/shell-gtk/src/testdata/gnome51-keybinding-defaults.txt),
+[`crates/shell-common/src/testdata/gnome51-keybinding-defaults.txt`](../crates/shell-common/src/testdata/gnome51-keybinding-defaults.txt),
 plus Dakota's overrides: `zz0-bluefin-modifications.gschema.override`
 (projectbluefin/common) and the dconf keyfiles in
 `/etc/dconf/db/distro.d/` (`02-bluefin-keybindings`,
@@ -96,7 +96,8 @@ them back: on himachal (Utah → Ohio) Tiling Shell had left `maximize`,
 the originals in `/org/gnome/shell/extensions/tilingshell/overridden-settings`.
 
 At session start, before grabbing anything, the shell restores them once
-(`crates/shell-gtk/src/extension_restore.rs`):
+(`crates/shell-common/src/extension_restore.rs`, which Runa Tuna runs too, checked by
+`runa/requests`):
 
 - Sources: Tiling Shell's `overridden-settings` (`{schema: {key:
   "gvariant"}}`); PaperWM's `restore-keybinds` (`{key: {bind, schema_id}}`)

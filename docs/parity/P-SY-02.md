@@ -17,7 +17,7 @@
 - cargo:outputs_returning_rearranged_after_a_full_unplug_take_their_windows_home
 - cargo:maximizing_without_outputs_waits_for_an_output
 - cargo:output_plugged_while_locked_shows_only_its_own_lock_surface
-- cargo:lock_screens_follow_monitors_changed
+- runa:lock_screens_follow_monitors_changed
 - cargo:update_devices_keeps_adds_and_removes_by_mutters_monitor_id
 - cargo:colord_devices_follow_hotplug_and_a_replug_keeps_the_device_id
 - cargo:monitor_casts_stop_when_their_monitor_is_unplugged
@@ -32,6 +32,8 @@
 - cargo:closed_lid_switches_the_panel_off_only_beside_another_monitor
 - cargo:closed_lid_layouts_configure_the_external_monitors_alone
 - proof:D-LID-DOCKED
+- proof:S-RUNA-MONITORS
+- proof:S-RUNA-DOCKS
 
 **Evidence:**
 
@@ -41,3 +43,5 @@ virtio-gpu hotplug, rotation and unplug in the Marlin VM (V-INTROSPECT-SCREEN);
 GNOME 51 draws its panel on the primary monitor only, as Tuna Desktop does (V-MULTI-OUTPUT checks one top bar on the primary output and none on the added one, and a GTK window fullscreened on the added output fills it and survives its unplug on the remaining output).
 Mutter's `lid-is-closed` (#1363): with another monitor connected, closing a laptop lid (libinput's lid switch) switches the built-in panel off and configures the rest as a hotplug does, keyed without the panel (`meta_create_monitors_config_key_for_current_state`, `meta_monitors_config_new`), and opening it brings back the layout from before;
 the panel alone stays lit (D-LID-DOCKED on two vkms connectors, A marked built-in, a uinput lid switch, kernel readback)
+In a headless Runa session: the bar and the on-screen display move when their monitor is unplugged and go back with it (S-RUNA-MONITORS, `runa/monitors`).
+In a headless Runa session: the docks and the space they reserve follow two monitors that are unplugged in turn (S-RUNA-DOCKS, `runa/docks`).

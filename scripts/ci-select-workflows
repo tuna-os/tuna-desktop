@@ -10,8 +10,8 @@ workflow run and one required check. These workflows used to trigger on
 pull_request themselves, outside the gate: a red one blocked nothing and
 a green pull request could still look broken. baseline.yml (the GNOME 51
 reference capture) is not a check of the pull request and runs on its
-schedule and on dispatch only. ci.yml runs coverage and visual-capture in
-the merge group and the others on the pull request (ratchet on both).
+schedule and on dispatch only. ci.yml runs coverage, visual-capture and
+runa in the merge group and the others on the pull request (ratchet on both).
 
 WORKFLOWS keeps each workflow's former `pull_request.paths` filter, in
 GitHub's glob syntax (`*` stops at `/`, `**` does not). None means every
@@ -63,7 +63,7 @@ WORKFLOWS = {
         "crates/shell-control-schema/**",
         "crates/extension/**",
         "crates/ipp/**",
-        "crates/shell-gtk/src/extensions/registry.rs",
+        "crates/shell-common/src/extensions/registry.rs",
         ".github/workflows/fuzz.yml",
     ],
     "bench": [
@@ -83,8 +83,15 @@ WORKFLOWS = {
     ],
     "runa": ["runa/**", "crates/**", "Cargo.lock", "rust-toolchain.toml",
              "scripts/lib/runa-parity-tests.py",
+             "scripts/lib/runa-gpu-tests.py",
              "scripts/lib/tuna-consent-stubs.py",
+             # The routing that runa/consent asks the real frontend with (ADR 0034).
+             "share/xdg-desktop-portal/portals/tuna.portal",
+             "packaging/marlin/tuna-portals.conf",
              "scripts/lib/tuna-matrix-stubs.py",
+             # What Runa's transition tests embed (P-AN-07).
+             "tests/gnome-reference/overview-transitions-reference.json",
+             "tests/gnome-reference/overview-dash-reference.json",
              ".github/workflows/runa-gpu.yml"],
 }
 

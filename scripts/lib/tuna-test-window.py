@@ -17,7 +17,9 @@ replaces the list's 150px minimum height, for a window that must shrink
 further than that allows. TUNA_TEST_SCROLL_LOG=FILE appends
 "scroll DX DY" for every scroll the window receives.
 TUNA_TEST_CLICK_LOG=FILE appends "click" for every button press it
-receives. With TUNA_TEST_DRAG=LOG
+receives. TUNA_TEST_INPUT_LOG=FILE appends "key press CODE" and "key
+release CODE" (GTK hardware keycodes, evdev + 8), "button press N" and
+"button release N", and "motion X Y" for the pointer entering or moving. With TUNA_TEST_DRAG=LOG
 the big label starts a real GTK drag of its text and takes a drop of it,
 each step (drag-begin, drag-end, drag-cancel, drop) appended to LOG.
 TUNA_TEST_REQUESTS=FILE polls FILE for {"generation": N, "request": R}
@@ -247,6 +249,35 @@ def build(loop):
 
         clicks.connect("pressed", clicked)
         win.add_controller(clicks)
+    if input_log := os.environ.get("TUNA_TEST_INPUT_LOG"):
+        def heard(line):
+            with open(input_log, "a") as log:
+                log.write(line + "\n")
+
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", lambda _c, _v, code, _m: heard(f"key press {code}") or False)
+        keys.connect("key-released", lambda _c, _v, code, _m: heard(f"key release {code}"))
+        win.add_controller(keys)
+        buttons = Gtk.EventControllerLegacy()
+        buttons.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def button(controller, _event):
+            # PyGObject hands the handler None: a GdkEvent is no GObject.
+            event = controller.get_current_event()
+            kind = event.get_event_type()
+            if kind in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE):
+                what = "press" if kind == Gdk.EventType.BUTTON_PRESS else "release"
+                heard(f"button {what} {event.get_button()}")
+            return False
+
+        buttons.connect("event", button)
+        win.add_controller(buttons)
+        pointer = Gtk.EventControllerMotion()
+        pointer.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        pointer.connect("enter", lambda _c, x, y: heard(f"motion {x} {y}"))
+        pointer.connect("motion", lambda _c, x, y: heard(f"motion {x} {y}"))
+        win.add_controller(pointer)
     win.present()
     if request_path := os.environ.get("TUNA_TEST_REQUESTS"):
         handled = [-1]

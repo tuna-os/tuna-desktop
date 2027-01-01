@@ -111,9 +111,24 @@ Stack trace of thread 47210:            ← main thread, waiting on the rasteriz
 
 ## Tuna's handling
 
-GTK's dma-buf use and llvmpipe's threading stay unchanged, since changing
-either would change the rendering path of every app under test. The
-`native-core-apps` media leg records a Snapshot crash only if it has this
+When OpenGL is software, the shell starts Snapshot, and no other application,
+with `GDK_DISABLE=gl`, `GSK_RENDERER=vulkan` and `GDK_VULKAN_DISABLE=dmabuf`
+(`crates/shell-control-schema/src/gl.rs` `app_environment`), unless
+`GDK_DISABLE` is already set. GTK then maps each camera frame itself, and
+nothing is imported into llvmpipe. lavapipe draws it; with cairo Camera
+lagged so much in run 52779885230 that one reading of its accessibility tree
+took 4 to 5 s. Without `GDK_VULKAN_DISABLE=dmabuf`, lavapipe refuses each
+frame (`VK_ERROR_INVALID_EXTERNAL_HANDLE`), a file descriptor leaks each time,
+and Snapshot dies with "Too many open files" (run 52831907495). Relaunching was not enough: in run 52735604201 (Mesa 26.3.3) four
+of the leg's camera starts crashed, two of them in one step.
+
+`GDK_DISABLE=dmabuf` does not work: `gtk4paintablesink` 0.15.4 still builds
+a dma-buf texture for the frame, GDK refuses it, and the pipeline stops on
+the first frame. In run 52762909345 Snapshot had no camera picture that way.
+A Snapshot started by something other than the shell, such as D-Bus
+activation or a terminal, does not get the setting.
+
+The `native-core-apps` media leg still records a Snapshot crash only if it has this
 exact signature: SIGSEGV, rip in an anonymous `r-x` mapping, the
 fault inside a camera buffer plane in the hole its `munmap` left, the main
 thread in `gdk_texture_downloader_download_into` inside libgallium. It then

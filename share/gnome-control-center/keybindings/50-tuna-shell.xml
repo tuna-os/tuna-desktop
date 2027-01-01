@@ -14,4 +14,6 @@
   <KeyListEntry name="toggle-tiled-bottom-left" description="Tile window to bottom left"/>
   <KeyListEntry name="toggle-tiled-bottom-right" description="Tile window to bottom right"/>
   <KeyListEntry name="toggle-mosaic-float" description="Float window above the mosaic"/>
+  <KeyListEntry name="toggle-floating-layer" description="Hide or show the floating windows"/>
+  <KeyListEntry name="toggle-recent-floating-window" description="Hide or recall a floating window"/>
 </KeyListEntries>

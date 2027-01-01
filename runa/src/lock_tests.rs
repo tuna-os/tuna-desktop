@@ -7,13 +7,16 @@ use rune::edit::{Key, KeyEvent};
 use tuna_auth_prompt::{Ask, Choice};
 use tuna_shell_control::AuthService;
 
+use crate::direction::Mirrored;
 use crate::indicators::{Place, Status};
 use crate::lock::LockScreen;
 use crate::lock_notices::{LockNotice, wakes};
 use crate::lock_notifications::MediaAction;
 use crate::notices::{Icon, Player};
-use crate::session::{Access, Cmd, Dialog, LockView, PowerAction, Session};
-use crate::tests::{Surface, Typed, asked, lock_screen, locked};
+use crate::session::{Access, Cmd, Dialog, LockView, PowerAction, Prompt, Session};
+use crate::tests::{
+    Surface, Typed, asked, asks, authentication, lock_screen, locked, prompt_dialog,
+};
 
 fn stepped(ask: Ask) -> LockView {
     LockView {
@@ -435,6 +438,13 @@ fn touched(view: LockView) -> Session {
     s
 }
 
+/// The last key of a row: Backspace, Enter, and in the fourth the one that hides the keyboard.
+fn last_of(s: &Surface<LockScreen>, row: usize) -> String {
+    let mut all = (0..14).rev().map(|i| format!("default-{row}-{i}"));
+    let last = all.find(|key| s.runtime.find(key).is_some());
+    last.expect("a row of keys")
+}
+
 #[test]
 fn the_keyboard_on_the_screen_types_the_password() {
     let mut s = lock_screen(LockView::default());
@@ -459,9 +469,8 @@ fn the_keyboard_on_the_screen_types_the_password() {
 fn the_keyboard_on_the_screen_comes_back_with_a_click_on_the_field() {
     let mut s = lock_screen(LockView::default());
     turn(&mut s, touched(asked()));
-    let last = (0..9).rev().map(|i| format!("default-3-{i}"));
-    let hide = last.into_iter().find(|key| s.runtime.find(key).is_some());
-    s.click(&hide.expect("a key that hides it"));
+    let hide = last_of(&s, 3);
+    s.click(&hide);
     let shown = |s: &Surface<LockScreen>| s.read().contains("Hide Keyboard");
     assert!(!shown(&s));
     s.press(Key::Text("a".into()));
@@ -471,6 +480,54 @@ fn the_keyboard_on_the_screen_comes_back_with_a_click_on_the_field() {
     s.click("submit");
     s.click("answer");
     assert!(shown(&s));
+}
+
+/// Over the shield, or over the user's own question.
+#[test]
+fn the_keyboard_on_the_screen_types_a_parents_password() {
+    let asks = |id, limit| {
+        touched(LockView {
+            limit,
+            approval: Some(authentication(id)),
+            ..asked()
+        })
+    };
+    let answer = |text: &str| vec![Typed::Prompt(3, vec![text.into()], false)];
+    let mut s = lock_screen(LockView::default());
+    // What was typed for the user's question stays there.
+    turn(&mut s, touched(asked()));
+    s.click("default-0-2");
+    turn(&mut s, asks(3, false));
+    s.commands();
+    assert_eq!(s.click("default-0-0"), [], "nothing goes elsewhere");
+    s.click("default-0-1");
+    assert!(!s.read().contains("qw"));
+    let (ok, keys) = (s.drawn("ok").unwrap(), s.drawn("lock-keys").unwrap());
+    assert!(ok[1] + ok[3] <= keys[1], "{ok:?} is under {keys:?}");
+    assert_eq!(s.click_to_answer("ok"), answer("qw"));
+    // Another try, with the key that is Enter, and one that deletes.
+    turn(&mut s, asks(4, true));
+    turn(&mut s, asks(3, true));
+    s.click("default-0-0");
+    s.press(Key::Text("x".into()));
+    s.click(&last_of(&s, 0));
+    let enter = last_of(&s, 1);
+    assert_eq!(s.click_to_answer(&enter), answer("q"));
+    // Hidden, it leaves the keys with the question.
+    let hide = last_of(&s, 3);
+    s.click(&hide);
+    assert!(!s.read().contains("Hide Keyboard"));
+    s.press(Key::Text("a".into()));
+    assert!(!s.read().contains("Hide Keyboard"));
+    s.click("field-0");
+    assert!(s.read().contains("Hide Keyboard"));
+    assert_eq!(s.click_to_answer("ok"), answer("a"));
+    // The shield has none.
+    s.turn(touched(LockView {
+        limit: true,
+        ..asked()
+    }));
+    assert!(!s.runtime.state.keys.shown());
 }
 
 #[test]
@@ -603,4 +660,119 @@ fn a_wheel_turns_between_the_clock_and_the_question() {
     s.follow(asked());
     assert_eq!(s.wheel(-40.0), []);
     assert_eq!(s.wheel(40.0), [Cmd::ShowClock]);
+}
+
+/// Where these are in a language that is read from the left, and in one that is read from the
+/// right.
+fn both<T: 'static>(make: impl Fn() -> Surface<T>, keys: &[&str]) -> [Vec<[f32; 4]>; 2] {
+    let places = || -> Vec<_> {
+        let surface = make();
+        let at = |key: &&str| surface.drawn(key).unwrap_or_else(|| panic!("no {key}"));
+        keys.iter().map(at).collect()
+    };
+    let plain = places();
+    let _mirrored = Mirrored::new();
+    [plain, places()]
+}
+
+/// Checks that each is where a mirror shows it, on a screen 1280 points wide.
+fn mirrored<T: 'static>(make: impl Fn() -> Surface<T>, keys: &[&str]) {
+    let [plain, there] = both(make, keys);
+    for ((key, a), b) in keys.iter().zip(plain).zip(there) {
+        let back = [1280.0 - b[0] - b[2], b[1], b[2], b[3]];
+        // Words are not equally wide to a fraction of a point.
+        let same = a.iter().zip(back).all(|(a, b)| (a - b).abs() <= 1.0);
+        assert!(same, "{key}: {a:?} {b:?}");
+    }
+}
+
+/// The question with all that can be around it.
+fn full() -> LockView {
+    LockView {
+        back: true,
+        ways: vec![AuthService::Password, AuthService::Smartcard],
+        other_user: true,
+        fingerprint: true,
+        power: vec![PowerAction::Suspend],
+        notices: vec![notice("Mail", 2, None)],
+        ..asked()
+    }
+}
+
+#[test]
+fn the_lock_screen_is_mirrored() {
+    let shown = |menu: Option<&'static str>| {
+        move || {
+            let mut s = lock_screen(full());
+            let session = Session {
+                reveal: true,
+                ..locked(full())
+            };
+            turn(&mut s, session);
+            if let Some(menu) = menu {
+                s.click(menu);
+            }
+            s
+        }
+    };
+    let keys = [
+        "back",
+        "answer",
+        "eye",
+        "submit",
+        "other-user",
+        "ways",
+        "lock-power",
+        "beside",
+        "lock-notices",
+    ];
+    mirrored(shown(None), &keys);
+    mirrored(shown(Some("ways")), &["ways-menu", "way-0"]);
+    mirrored(shown(Some("lock-power")), &["power-menu", "power-suspend"]);
+    // Reading starts at the right: the way back is there, and the bar and the corner end at the left.
+    let [_, there] = both(shown(None), &["back", "submit", "ways", "lock-power"]);
+    assert!(there[0][0] > there[1][0], "{there:?}");
+    assert!(there[2][0] < 100.0 && there[3][0] < 100.0, "{there:?}");
+}
+
+#[test]
+fn the_keyboard_on_the_screen_is_not_mirrored() {
+    let make = || {
+        let mut s = lock_screen(LockView::default());
+        turn(&mut s, touched(asked()));
+        s
+    };
+    let [plain, there] = both(make, &["default-0-0", "default-0-1", "default-3-0"]);
+    assert_eq!(plain, there);
+    // It types what it shows.
+    let _mirrored = Mirrored::new();
+    let mut s = make();
+    s.click("default-0-0");
+    s.click("default-0-1");
+    s.commands();
+    assert_eq!(s.click_to_answer("submit"), unlocks("qw"));
+}
+
+#[test]
+fn a_question_for_a_password_is_mirrored() {
+    let question = || Prompt {
+        check: Some(("Remember Password".into(), false)),
+        ..authentication(3)
+    };
+    let dialog = || prompt_dialog(asks(question()));
+    mirrored(
+        dialog,
+        &["dialog", "field-0", "eye-0", "check", "cancel", "ok"],
+    );
+    let [_, there] = both(dialog, &["cancel", "ok", "field-0", "eye-0"]);
+    assert!(there[0][0] > there[1][0], "{there:?}");
+    assert!(there[2][0] > there[3][0], "{there:?}");
+
+    let approval = || {
+        lock_screen(LockView {
+            approval: Some(authentication(3)),
+            ..asked()
+        })
+    };
+    mirrored(approval, &["field-0", "cancel", "ok"]);
 }

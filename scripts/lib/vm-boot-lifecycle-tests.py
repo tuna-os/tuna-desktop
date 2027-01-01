@@ -950,6 +950,20 @@ class FixtureLoginSession(unittest.TestCase):
                              "/usr/libexec/tuna-vm-shell-focus", generator):
                     self.assertIn(path, executable)
 
+    def test_both_fixtures_install_the_helpers_the_desktop_gates_name(self):
+        # #3818: the published lifecycle runs V-SETTINGS-BLUETOOTH too, so its
+        # fixture needs the gate's emulated controller.
+        named = set(re.findall(r'^[A-Z_]+ = "(/usr/libexec/tuna-[^"]+)"$',
+                               self.fixture("tuna-vm-desktop-gates"), re.M))
+        emulator = "/usr/libexec/tuna-vm-bt-emulator"
+        self.assertIn(emulator, named)
+        for name in ("Containerfile", "Containerfile.published"):
+            with self.subTest(fixture=name):
+                containerfile = self.fixture(name)
+                installed = set(re.findall(r"^COPY (?:--\S+ )*\S+ (\S+)$", containerfile, re.M))
+                self.assertLessEqual(named, installed)
+                self.assertIn(emulator, containerfile.split("chmod 0755", 1)[1].split("&&", 1)[0].split())
+
     def test_both_fixtures_install_everything_the_app_integration_boot_names(self):
         # #404: the picker, sandbox, shortcuts and IME gates run on the
         # published image too, from CI fixtures alone.
@@ -1221,8 +1235,12 @@ class TunaLoginScreen(unittest.TestCase):
     GDM_51_DROP_IN = b"[Unit]\nRequires=gnome-session-basic-services.target\nRequires=org.gnome.Shell@gdm.service"
     UNIT = "0::/user.slice/user-{uid}.slice/user@{uid}.service/session.slice/{unit}\n"
 
-    def probe(self, processes):
-        """Run the lifecycle's greeter_processes on a scratch /proc."""
+    def probe(self, processes, forked=(), lasts=0):
+        """Run the lifecycle's greeter_processes on a scratch /proc. The
+        `forked` ones are listed for the first `lasts` seconds only."""
+        now = [0.0]
+        clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+        lasting, processes = processes, [*processes, *forked]
         uid = os.getuid()
         with tempfile.TemporaryDirectory() as directory:
             proc = Path(directory)
@@ -1236,12 +1254,13 @@ class TunaLoginScreen(unittest.TestCase):
             def fake_call(*args, check=True):
                 if args[:2] != ("pgrep", "-u") or args[3] != "-x" or args[2] != str(uid):
                     raise AssertionError(f"unexpected probe: {args}")
-                return "".join(f"{pid}\n" for pid, comm, *_ in processes if comm == args[4])
+                listed = processes if now[0] < lasts else lasting
+                return "".join(f"{pid}\n" for pid, comm, *_ in listed if comm == args[4])
             import pathlib as real_pathlib
             fake_pathlib = SimpleNamespace(Path=lambda path: proc / str(path).removeprefix("/proc/")
                                            if str(path).startswith("/proc/") else real_pathlib.Path(path))
             scope = lifecycle_scope("greeter_process", "greeter_processes", "COMPOSITOR_COMM", "COMPOSITOR",
-                                    "GREETER", PREFIX="tuna", call=fake_call)
+                                    "GREETER", PREFIX="tuna", call=fake_call, time=clock)
             scope["pathlib"] = fake_pathlib
             found = scope["greeter_processes"]([str(uid)])
         session = {"Id": "c1", "User": str(uid), "Class": "greeter",
@@ -1281,6 +1300,16 @@ class TunaLoginScreen(unittest.TestCase):
         self.assertIsNone(page("tuna-greeter: greeter page users", kind="gnome-shell"))
         self.assertIsNone(page("tuna-greeter: greeter page users", pids=()))
         self.assertEqual(asked, [])
+
+    def test_a_compositors_child_before_its_exec_is_not_a_second_compositor(self):
+        """Run 52944432753: "runs 2 tuna-compositor --greeter, not one"."""
+        fork = [(930, "tuna-compositor", ["/usr/bin/tuna-compositor", "--greeter"], 901, "tuna-greeter.service")]
+        ok, detail = lane.greeter_tuna_ok(self.probe(self.TUNA, fork, lasts=0.1))
+        self.assertTrue(ok, detail)
+        # One that stays is a second compositor.
+        ok, detail = lane.greeter_tuna_ok(self.probe(self.TUNA, fork, lasts=60))
+        self.assertFalse(ok)
+        self.assertIn("runs 2 tuna-compositor", detail)
 
     def test_gnome_shell_greeter_is_ready_but_not_tuna(self):
         greeter = self.probe([(700, "gnome-shell", ["/usr/bin/gnome-shell", "--mode=gdm"], 650,

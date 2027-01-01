@@ -107,7 +107,7 @@ run by itself, so labelling never cancels a run in progress.
 | `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
 | `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate, pr-gate and ratchet (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
-| GitHub-hosted, always | arch-package, nix-package, fedora-package, aur-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose), clouddrive-mount (`ubuntu-24.04`) |
+| GitHub-hosted, always | arch-package, nix-package, fedora-package, aur-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose), clouddrive-mount (`ubuntu-24.04`), runa-switcher (`ubuntu-26.04`) |
 
 Why the always-hosted lanes stay hosted:
 
@@ -399,8 +399,9 @@ download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 
 Ruleset 28229332 requires `ci-gate`. On a pull request or merge group, the
 check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes`,
-`check` and `ratchet`, and all must succeed (a pull request that does not
-select Ratchet skips it). It runs on `&runner-light`, and so does Ratchet.
+`check`, `ratchet` and `runa-tests`, and all must succeed (a pull request that
+does not select Ratchet skips it, and `runa-tests` runs only in a merge group
+that touches Runa). It runs on `&runner-light`, and so does Ratchet.
 The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
 those events. On push, schedule and dispatch it reports as `ci-gate`,
 where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
@@ -441,10 +442,12 @@ and quick settings and unlocks through PAM (`G-LOCK-WITH-MENU-OPEN`),
 then `G-SHELL-STABLE`. It restores the `gtk-shell` job's cargo cache and
 uses its apt steps (YAML anchors), so it builds only the workspace crates.
 
-A group also calls `coverage` and `visual-capture`, on GitHub-hosted
+A group also calls `coverage`, `visual-capture` and `runa`, on GitHub-hosted
 runners, when its diff selects them
 ([why](testing/ci-lanes.md#where-coverage-and-visual-capture-run)). The
-required `ci-gate` does not wait for them.
+required `ci-gate` does not wait for them. It does wait for `runa-tests`, on
+a GitHub-hosted runner too, when the diff touches Runa
+([why](testing/ci-lanes.md#runas-unit-tests-in-the-merge-group)).
 
 Outside `ci`, `actions-security.yml` reports `lockfile` and `zizmor` on
 each group and each pull request, on GitHub-hosted runners.
@@ -580,6 +583,59 @@ To see what past reruns recovered, run the workflow with its `report` input
 `2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
 [Why ci-gate looked flaky](testing/ci-lanes.md#why-ci-gate-looked-flaky).
 
+### Measurement after the change
+
+The `ci` workflow of tuna-os/tuna-desktop in two tuna-os/ci rerun-audit
+reports ([#2112](https://github.com/tuna-os/tuna-desktop/issues/2112)):
+before is [run 50565464170](https://github.com/tuna-os/ci/actions/runs/50565464170)
+(7 days to 2026-12-20), after is
+[run 52460900393](https://github.com/tuna-os/ci/actions/runs/52460900393)
+(2026-12-29).
+
+**The after report is partial for tuna-desktop.** It says the slices for
+2026-12-23, 24, 25 and 26 hit the 1000-run API cap and were truncated. Its
+numbers are therefore only what it did see, shown as "at least", not totals.
+
+| `ci` workflow | Before | After |
+| --- | --- | --- |
+| Runs | 909 | partial: at least 2689 |
+| Reruns | 28 | partial: at least 24 |
+| Deterministic-red reruns | 12, 464.9 job-min | partial: at least 12, 464.0 job-min |
+| Flake-recovered reruns | 10, 204.1 job-min | partial: at least 9, 68.8 job-min |
+| Dispatch-retries | 2 (both failed), 1147.6 job-min | partial: at least 2 (both failed), 1457.7 job-min |
+| Rerun and dispatch-retry job-min/day | 259.5 | partial: at least 284.4 |
+
+Job-min/day is the sum of the three job-min figures above (1816.6 before,
+1990.5 after) divided by 7. It is not all of CI's job-min.
+
+The after report does not state its start or end. The division by 7 assumes
+the same length as the before window. It reaches back to 2026-12-22 or
+earlier: it lists run 51195802899, which is older than the
+[report of 2026-12-22](testing/ci-lanes.md#why-ci-gate-looked-flaky). So it
+includes time before `ci-gate` left the quarantine list
+([#2362](https://github.com/tuna-os/tuna-desktop/pull/2362), 2026-12-23), and
+may include time before the classifier merged
+([#2249](https://github.com/tuna-os/tuna-desktop/pull/2249), 2026-12-22 08:43
+UTC).
+
+- **Deterministic-red reruns near 0: not met.** The report lists at least 12.
+- **Lower job-min/day: not met.** The partial after figure is already higher
+  than the before figure. This depends on the assumed 7 days: a window longer
+  than 7.67 days would reverse it for the minutes seen.
+
+None of the 12 listed deterministic-red reruns was triggered by the automatic
+sweep (`github-actions[bot]`). All 12 came from other accounts:
+
+- `hanthor`, manual (9): 52441052559, 52432470660, 52429475071, 52410229471,
+  52380419912, 52380089530, 52102656085, 51600302454, 51195802899.
+- `hanthor-hive-agent[bot]`, which the report marks as automatic (3):
+  51610315662, 51603852238, 51599160209.
+
+The [report of 2026-12-28](https://github.com/tuna-os/ci/actions/runs/52408784355),
+a cross-check over a different window and truncated on the same four days,
+shows at least 16 deterministic-red reruns (309.8 job-min), 9 flake-recovered
+(96.2) and 4 dispatch-retries, all failed (2580.1).
+
 ## Measuring the push battery
 
 [`scripts/tuna-push-battery-report`](../scripts/tuna-push-battery-report)
@@ -630,6 +686,65 @@ A longer range needs a token with a larger budget of its own, such as yours:
 GH_TOKEN=$(gh auth token) scripts/tuna-push-battery-report \
   --since 2026-12-22 --until 2026-12-28 --max-requests 4500 --out /tmp/push-battery
 ```
+
+### Result, 2026-12-30: the window stays at 3 hours
+
+[Run 52675216894](https://github.com/tuna-os/tuna-desktop/actions/runs/52675216894) measured 2026-12-27 to 2026-12-29 and stopped
+at the 500-request cap. What it read spans main commits from 12-28 20:15 to
+12-29 22:32 UTC, not the whole range.
+
+| Runs | Count | Hosted runner-minutes | Self-hosted runner-minutes |
+| --- | ---: | ---: | ---: |
+| full | 9 | 5915.6 | 0.0 |
+| light | 33 | 1046.6 | 0.0 |
+
+Another 80 push runs never started a job. No minutes had an unknown runner.
+
+| Failed job in a full run | Count |
+| --- | ---: |
+| already failing in the previous full run | 98 |
+| failed before merge | 0 |
+| passed before merge | 1 |
+| not run before merge | 21 |
+| unknown (incomplete data) | 9 |
+
+The 22 push-only catches (those passed or not run before merge), by full run:
+
+| Full run | Caught only there |
+| --- | --- |
+| [52434755067](https://github.com/tuna-os/tuna-desktop/actions/runs/52434755067) | `drm-smoke`, `gtk-shell-shard (1)`, `gtk-shell-shard (3)`, `journey-shard (1)`, `journey-shard (3)`, `marlin-vm-smartcard`, `native-reference-context`, `native-tuna-reference` |
+| [52462193900](https://github.com/tuna-os/tuna-desktop/actions/runs/52462193900) | `fedora-package`, `journey-package`, `nix-package`, `orca-speech` |
+| [52489452305](https://github.com/tuna-os/tuna-desktop/actions/runs/52489452305) | `check-scripts` (passed before merge), `native-reference-context`, `native-tuna-reference` |
+| [52528486929](https://github.com/tuna-os/tuna-desktop/actions/runs/52528486929) | `hotplug` |
+| [52562236774](https://github.com/tuna-os/tuna-desktop/actions/runs/52562236774) | `journey-shard (1)`, `journey-shard (3)`, `journey-shard (4)` |
+| [52595053401](https://github.com/tuna-os/tuna-desktop/actions/runs/52595053401) | `drm-smoke`, `native-gnome51-reference`, `package-proofs` |
+
+At least two are real regressions, each with its cause among the covered commits
+and a later fix on main:
+
+- `nix-package` in 52462193900: 3b50ad53b moved jxl-oxide to a git pin without
+  the hashes Nix needs; 28efbde33 added them.
+- `drm-smoke` in 52595053401: f9b4f1470 changed how the smoke script loads vkms
+  without updating its test double; 45cc6d3b7 updated it.
+
+The logs of the other catches were not read, so they are not counted as evidence
+either way.
+
+Cancelled after starting, cause unknown: one, `marlin-vm` in
+[52408529772](https://github.com/tuna-os/tuna-desktop/actions/runs/52408529772).
+
+Incomplete, as the report lists it:
+
+- 39 push runs in the range were not read, the oldest ones.
+- [52379053771](https://github.com/tuna-os/tuna-desktop/actions/runs/52379053771): no known previous full run.
+- [52434755067](https://github.com/tuna-os/tuna-desktop/actions/runs/52434755067): `marlin-vm` cannot be judged: an earlier run of
+  it did not finish or could not be read.
+- Reading stopped at the cap of 500 requests.
+
+**Decision:** `CI_PUSH_BATTERY_WINDOW_HOURS` keeps its default of 3 hours. The
+data is enough for this: eight of the nine full runs have their failures
+classified, apart from one job each in two of them, and the unread older runs
+cannot undo the two regressions above.
 
 ## Measuring evidence uploads
 
@@ -807,6 +922,13 @@ started after 2026-12-28T01:30Z all failed or were cancelled in the boot step
 (`push`, `schedule` and `workflow_dispatch` on `main`; not every run since then
 was read). Several ran 85 to 90 min against the 90-minute job timeout, and run
 52408529772 was cancelled at 90.2 min.
+
+**2026-12-31: the limit is 110 min.** The green lifecycle jobs of runs
+51942162437, 52103470749, 52870109357, 52911900527 and 52969015499 took 78 to
+87 min of the 90. Run 53014343063 was cancelled at 90 min in the fifth boot,
+after 71.6 min of the boot step, with no gate failed. The limit only stops a
+hung job; the lane's own waits are unchanged. Making the job shorter is still
+open, as below.
 
 **Decision: nothing moves yet.** Only the boot step is large enough to be worth
 splitting. It is one `tuna-vm-lane` command that boots five times and records the

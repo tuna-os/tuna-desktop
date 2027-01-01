@@ -104,7 +104,7 @@ FAKES = (
 
 # What a program that poses as the shell serves.
 IMPOSTOR = (
-    ("org.tuna.Shell.Access", "/org/freedesktop/portal/desktop", FAKES[1][2]),
+    ("org.freedesktop.impl.portal.desktop.tuna", "/org/freedesktop/portal/desktop", FAKES[1][2]),
     ("org.tuna.Shell.Identity", "/org/tuna/Shell/Identity", """
       <node><interface name="org.tuna.Shell.Identity1">
         <method name="ListShellNames"><arg type="as" direction="out"/></method>

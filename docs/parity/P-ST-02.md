@@ -21,33 +21,34 @@
 - proof:G-WELLBEING-ACTION-DELAY
 - proof:G-WELLBEING-ACTION-SKIP
 - proof:G-WELLBEING-NEGATIVE
-- cargo:history_round_trip_matches_gnome_field_names
-- cargo:disabling_history_deletes_the_file_and_stops_recording
-- cargo:limit_warns_at_exactly_ten_minutes_then_reaches_then_clears_next_day
-- cargo:limit_at_or_under_ten_minutes_gets_no_warning
-- cargo:turning_the_limit_off_removes_the_notice
-- cargo:dispatch_posts_limit_notices_with_gnome_strings_and_tracks_grayscale
-- cargo:bedtime_warns_reaches_and_lifts_across_day_boundary
-- cargo:bedtime_and_daily_limit_use_earliest_deadline
-- cargo:bedtime_after_midnight_belongs_to_current_wellbeing_day
-- cargo:bedtime_toggle_and_time_change_lift_reached_state
+- runa:history_round_trip_matches_gnome_field_names
+- runa:disabling_history_deletes_the_file_and_stops_recording
+- runa:limit_warns_at_exactly_ten_minutes_then_reaches_then_clears_next_day
+- runa:limit_at_or_under_ten_minutes_gets_no_warning
+- runa:turning_the_limit_off_removes_the_notice
+- runa:dispatch_posts_limit_notices_with_gnome_strings_and_tracks_grayscale
+- runa:bedtime_warns_reaches_and_lifts_across_day_boundary
+- runa:bedtime_and_daily_limit_use_earliest_deadline
+- runa:bedtime_after_midnight_belongs_to_current_wellbeing_day
+- runa:bedtime_toggle_and_time_change_lift_reached_state
 - cargo:bedtime_missing_keys_fall_back_to_defaults
-- cargo:break_notices_update_the_resident_in_place
+- runa:break_notices_update_the_resident_in_place
 - cargo:scripted_day_warns_reaches_and_resets
-- cargo:break_upcoming_countdown_and_take_cycle
-- cargo:break_flows_from_due_through_overdue
-- cargo:delay_and_skip_push_the_due_time
-- cargo:idle_break_fades_completes_and_sounds
+- runa:break_upcoming_countdown_and_take_cycle
+- runa:break_flows_from_due_through_overdue
+- runa:delay_and_skip_push_the_due_time
+- runa:idle_break_fades_completes_and_sounds
 - cargo:break_service_public_flow
-- cargo:movement_break_upcoming_then_due_with_gnome_strings
-- cargo:movement_break_completes_after_five_minutes_idle
-- cargo:movement_break_cut_short_does_not_count_as_taken
+- runa:movement_break_upcoming_then_due_with_gnome_strings
+- runa:movement_break_completes_after_five_minutes_idle
+- runa:movement_break_cut_short_does_not_count_as_taken
 - cargo:entry_exit_and_motion_policy_match_effects
 - cargo:wellbeing_effects_are_atomic_bounded_and_strictly_decoded
+- proof:S-RUNA-WELLBEING
 
 **Evidence:**
 
-GTK main runs the wellbeing consumers (`crates/shell-gtk/src/wellbeing.rs`): the GNOME-format `$XDG_DATA_HOME/gnome-shell/session-active-history.json`, the daily-limit warning/reached as one resident `Urgency.HIGH` notification updated in place (GNOME's `TimeLimitsNotificationSource`), the warning posted only at exactly 600 s left (so a limit of 10 min or less gets none) and the notification removed when the limit is turned off, history is disabled or over 10 min remain again (day rollover);
+GTK main runs the wellbeing consumers (`crates/shell-common/src/wellbeing.rs`): the GNOME-format `$XDG_DATA_HOME/gnome-shell/session-active-history.json`, the daily-limit warning/reached as one resident `Urgency.HIGH` notification updated in place (GNOME's `TimeLimitsNotificationSource`), the warning posted only at exactly 600 s left (so a limit of 10 min or less gets none) and the notification removed when the limit is turned off, history is disabled or over 10 min remain again (day rollover);
 bedtime limits (GNOME 52 candidate `gnome-shell !4140`, `org.gnome.desktop.bedtime` in `tests/settings/gnome52-bedtime.gschema.xml`, guarded by `has_key` so older images keep defaults) combine with the daily limit by taking the earliest deadline, post `Bedtime in 10 Minutes` and `Time for bed` with grayscale and lift at the 03:00 rollover or when disabled (unit-tested plus controlled-clock nested gate `G-WELLBEING-BEDTIME`, #1640);
 eyesight and movement scheduling with a countdown OSD, upcoming/due/overdue/in-progress notices as one resident notification updated in place with Take/Delay/Skip (GNOME's `BreakNotificationSource`), `Urgency.HIGH` with the break type's notify toggle on and `LOW` (list only, no banner) with it off, removed when the break completes or reminders are disabled;
 lock-screen and completion sound;

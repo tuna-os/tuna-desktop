@@ -28,13 +28,14 @@ and plans under `.spektacular/` are historical records, not current state
 | The shell-control wire version and its rules | `ProtocolVersion::CURRENT` in [`crates/shell-control-schema/src/lib.rs`](../crates/shell-control-schema/src/lib.rs); rules in [api-stability.md](api-stability.md#shell-control-protocol-tuna-shell-control) |
 | Wayland globals Tuna Desktop advertises | [protocols.md](protocols.md) |
 | Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
+| What fingers on a touchscreen do, beside GNOME and niri | [touch.md](touch.md) |
 | Every environment variable | [environment.md](environment.md) |
 | Which GSettings keys are honoured | [settings-map.md](settings-map.md), [settings-desktop-inventory.md](settings-desktop-inventory.md) |
 | A dock (Dash to Dock) or shell blur (Blur my Shell) | [dock-and-blur.md](dock-and-blur.md) |
 | Cutting or recovering a release | [release.md](release.md), [release-rollback.md](release-rollback.md) |
 | Performance budgets and the regression gate | [perf/README.md](perf/README.md#regression-gate-315), [`perf/budgets.json`](perf/budgets.json) |
 | Trust boundaries and security release gates | [security-model.md](security-model.md); report vulnerabilities per [SECURITY.md](../SECURITY.md) |
-| The proof of concept on Rune (Runa Tuna) | [rfc/0001-runa-tuna.md](rfc/0001-runa-tuna.md), [spec/runa/](spec/runa/README.md), [../runa/README.md](../runa/README.md) |
+| The shell, drawn with Rune (Runa Tuna) | [rfc/0001-runa-tuna.md](rfc/0001-runa-tuna.md), [spec/runa/](spec/runa/README.md), [../runa/README.md](../runa/README.md) |
 | The experiment in the Blood language | [rfc/0002-tuna-on-blood.md](rfc/0002-tuna-on-blood.md) |
 | Why something was decided | [adr/README.md](adr/README.md) |
 | Session logs and diagnostics | [session-operations.md](session-operations.md), [troubleshooting.md](troubleshooting.md) |
@@ -98,6 +99,8 @@ and plans under `.spektacular/` are historical records, not current state
   [parity and frame cost](testing/parity-and-performance.md).
 - [agent-testing.md](agent-testing.md) — drive a headless session from an
   agent or a script: snapshots, clicks by name, screenshots, MCP, Playwright.
+- [agent-screens.md](agent-screens.md) — the sandbox for apps and commands on
+  an agent screen (ADR 0035): what is built, what it isolates, how to try it.
 - [test-strategy.md](test-strategy.md) — verification layers and required
   journeys. Read when deciding how a requirement is proved.
 - [requirements.md](requirements.md) — parent requirements R1–R16 used for
@@ -320,9 +323,9 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0009](adr/0009-performance-regression-budgets.md) — GNOME-relative
   performance budgets with a ratchet. Decided.
 - [0010](adr/0010-same-uid-trusted-identity.md) — trusted shell, lock and
-  portal identity under one UID. Proposed.
+  portal identity under one UID. Accepted for v1.
 - [0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) — lock/auth and
-  capture grant lifecycle. Proposed.
+  capture grant lifecycle. Accepted for v1.
 - [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
   panel applet contract. Proposed.
 - [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
@@ -352,19 +355,17 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
   password and consent dialogs in Runa, the proof of concept on Rune: shared
   service code, refusal where a dialog is missing, and where passwords may go.
-  Accepted as the design; the first version is in `runa/`, not the default shell. In the
-  owner's security review all five dialogs stay; real login sessions and real
-  credentials are not approved.
+  Accepted as the design; the first version is in `runa/`. In the
+  owner's security review all five dialogs stay; on
+  2026-12-29 the owner approved real passwords in real login sessions.
 - [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
   own lock screen; the compositor keeps the lock and PAM, and the session
   stays locked if Rune cannot draw. Accepted; an agent
   reviewed it for security, and what it found is fixed.
 - [0026](adr/0026-shell-control-named-features.md) — new shell-control
   messages are named features in their own files, not protocol minors.
-- [0027](adr/0027-rune-shell.md) — the shell moves to Rune: Runa replaces the
-  GTK shell once its password handling, accessibility, coverage and performance
-  conditions hold. Decided. Until then the GTK shell is deprecated and takes
-  fixes only.
+- [0027](adr/0027-rune-shell.md) — the shell is Runa, drawn with Rune. The GTK
+  shell is deprecated. Decided 2026-12-26, in effect.
 - [0028](adr/0028-remote-assistance-consent-and-view-only.md) — remote help
   consent and view-only: a prompt that names the helper, then the ScreenCast
   portal, and frames over the paired connection. Accepted on the maintainer's
@@ -380,20 +381,24 @@ format. Architecture decisions are recorded there, not in other documents.
   code changes.
 - [0034](adr/0034-shell-access-backend.md) — the shell as the
   `impl.portal.Access` backend for all permissions, so the question follows
-  Dark Style. Accepted, ruled on the maintainer's behalf; nothing is
-  implemented yet (#3589).
+  Dark Style. Accepted, ruled on the maintainer's behalf, and implemented
+  (#3589).
 - [0031](adr/0031-kms-overlay-planes.md) — KMS overlay planes for
   non-fullscreen clients extend the `GbmBufferedSurface` path, not
   `DrmCompositor`. Accepted for the first slice; the commit is not built.
 - [0030](adr/0030-remote-assistance-control.md) — remote help control: a
   second consent, then keys and pointer through the RemoteDesktop portal.
-  Accepted on the maintainer's behalf, not an independent audit; steps 1 and
-  2a (the messages and the control consent) are built, and no input is
-  delivered.
+  Accepted on the maintainer's behalf, not an independent audit; steps 1 to 4
+  (the messages, the control consent, the input path and both apps' control
+  UI) are built, and the input path's gate has passed in CI. Control has not
+  been tested with the apps against the real `tuna-assisted`.
+- [0037](adr/0037-remote-assistance-internet-use.md) — remote help over the
+  internet: plain iroh, a pasted invitation and a relay the person sets.
+  Proposed; no internet use is built.
 - [0035](adr/0035-agent-screens.md) — agent screens, an opt-in headless
   desktop for coding agents with sandboxed apps and a viewer in the Agents
-  app. Accepted for the design; not implemented, and waits for Runa to be
-  the default shell (#3651).
+  app. Accepted for the design; only the [sandbox](agent-screens.md) is built,
+  off by default and in no package.
 - [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
   shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 

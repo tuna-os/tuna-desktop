@@ -14,18 +14,18 @@
 - cargo:missing_or_malformed_store_data_asks_and_never_grants
 - cargo:each_request_is_answered_once_and_superseded_ones_never
 - cargo:only_remembered_answers_for_known_apps_are_saved
-- cargo:automount_mounts_a_hotplugged_volume_with_the_mount_operation
-- cargo:automount_refuses_inactive_inhibited_mounted_and_locked
-- cargo:unlock_mounts_waiting_volumes_without_autorun
-- cargo:autorun_follows_the_first_content_types_setting
-- cargo:autorun_never_and_unallowed_mounts_do_nothing
-- cargo:wrong_passphrases_ask_again_other_failures_do_not
-- cargo:sniffer_counts_a_real_directory_tree
-- cargo:interface_matches_gtks_mount_operation_handler
-- cargo:unlock_returns_the_gvfs_detail_keys
-- cargo:cancel_aborts_and_a_choice_returns_its_index
-- cargo:a_replaced_or_closed_call_is_unhandled_not_aborted
-- cargo:busy_apps_are_listed_once_in_the_callers_order
+- runa:automount_mounts_a_hotplugged_volume_with_the_mount_operation
+- runa:automount_refuses_inactive_inhibited_mounted_and_locked
+- runa:unlock_mounts_waiting_volumes_without_autorun
+- runa:autorun_follows_the_first_content_types_setting
+- runa:autorun_never_and_unallowed_mounts_do_nothing
+- runa:wrong_passphrases_ask_again_other_failures_do_not
+- runa:sniffer_counts_a_real_directory_tree
+- runa:interface_matches_gtks_mount_operation_handler
+- runa:unlock_returns_the_gvfs_detail_keys
+- runa:cancel_aborts_and_a_choice_returns_its_index
+- runa:a_replaced_or_closed_call_is_unhandled_not_aborted
+- runa:busy_apps_are_listed_once_in_the_callers_order
 - cargo:a_process_is_named_by_the_unit_that_holds_it
 - cargo:a_gio_launch_names_only_the_process_it_started
 - proof:G-MOUNT-HANDLER
@@ -45,6 +45,8 @@
 - proof:V-REMOVABLE-MEDIA
 - proof:V-MOUNT-HANDLER
 - proof:V-ENCRYPTED-MEDIA
+- proof:S-RUNA-PROMPTS
+- proof:S-RUNA-NOTICES
 
 **Evidence:**
 
@@ -62,9 +64,11 @@ the shipped (2026-10-15) build missed the chord's Activated, while this candidat
 The candidate sideloaded on the published image (`bootc usroverlay`) mounts a hotplugged removable volume and posts the "connected" notification whose Open with Files action opens it, mounts silently under `autorun-never`, leaves the volume unmounted while an automount inhibitor is held, defers a lock-time plug to unlock without autorun, and re-asks a wrong LUKS2 passphrase in the same dialog;
 Settings > Default Apps switching changes `xdg-mime` and the shell's open path follows it.
 On the source-built Marlin image, hotplugged FAT-formatted emulated USB sticks mount and offer Open with Files, mount silently under `autorun-never`, stay unmounted with `automount` off, and wait for the unlock when plugged in while locked (V-REMOVABLE-MEDIA, emulated USB only).
-GNOME Settings' per-app list was empty on the published image (libmalcontent without the malcontent package). The packaging change merged in tuna-os/tunaOS#6144 (first Marlin tags `tuna-20261101` and `gnome-20261106`), and `packaging/marlin/Containerfile` installs `malcontent` in both branches for the source-built preview image; V-SETTINGS-APPS installs the visible `org.tuna.VmApps` Flatpak app on the source-built Marlin image, opens `gnome-control-center applications`, verifies native and Flatpak apps are listed without empty/error placeholders, opens its Permissions page without `App is not sandboxed`, and toggles, verifies against `org.freedesktop.impl.portal.PermissionStore`, and restores both `Run in Background` and `Notifications` ([vm-proofs.md](../testing/vm-proofs.md); no restart persistence or sound/camera/microphone/location).
+GNOME Settings' per-app list was empty on the published image (libmalcontent without the malcontent package). The packaging change merged in tuna-os/tunaOS#6144 (first Marlin tags `tuna-20261101` and `gnome-20261106`), and `packaging/marlin/Containerfile` installs `malcontent` in both branches for the source-built preview image; V-SETTINGS-APPS installs the visible `org.tuna.VmApps` Flatpak app on the source-built Marlin image, opens `gnome-control-center applications`, verifies native and Flatpak apps are listed without empty/error placeholders, opens its Permissions page without `App is not sandboxed`, and toggles, verifies against `org.freedesktop.impl.portal.PermissionStore`, and restores both `Run in Background` and `Notifications` ([vm-proofs.md](../testing/vm-proofs.md); no sound/camera/microphone/location).
 Main run 52562236774 (commit dd6479521; the run as a whole failed on V-CLOUDDRIVE-MOUNT and V-CAPTURE-SCREENCAST) passed V-SETTINGS-APPS, with both switches toggled and restored against PermissionStore and no cleanup failure. That was the source-built Marlin image, so it does not meet the published-image check that tuna-os/tunaos#6122 waits for.
-V-SETTINGS-APPS has since gained a negative control: RequestBackground from inside the app's Flatpak sandbox must be refused with its `background` entry at `no` and granted at `yes`. This control has not yet run in CI.
+V-SETTINGS-APPS has since gained a negative control: RequestBackground from inside the app's Flatpak sandbox must be refused with its `background` entry at `no` and granted at `yes`. It ran in main runs, including 52769660712, and failed with `TypeError: Tuple mismatches value's number of elements (sbsas)` in the test's own restore helper, before `RequestBackground` was called. The helper's `SetPermission` signature is now `(sbssas)`.
+With that fix the negative control passed: `marlin-vm-integration` and its `App-integration boot` step succeeded in main push run 52950808288 (commit c363e127e, job 163962252624), and `scripts/tuna-vm-lane` exits non-zero when any gate, V-SETTINGS-APPS included, fails. That was the source-built Marlin image, not a published image, so it does not meet the published-image check that tuna-os/tunaos#6122 waits for.
+V-SETTINGS-APPS now also turns both switches off with real clicks, closes GNOME Settings, restarts `xdg-permission-store` and reopens the app's page: both switches must still be off, PermissionStore must hold `no` for both, and Settings and the store must be new processes. This covers a restart of Settings and the permission store, not a reboot or a new login, and this new part has not yet passed in a VM.
 The shell also owns `org.gtk.MountOperationHandler` (`mount_handler.rs`: AskPassword, AskQuestion, ShowProcesses, Close, re-ask and update in the same dialog, a replaced or closed call answered unhandled as GNOME does).
 ShowProcesses names the apps holding the volume, found from GLib's launch record or the process's systemd app unit; GNOME matches the pid of an app's windows instead, so a helper process is listed here under its app and not there.
 In the nested session a D-Bus client drives all four methods through the real dialogs (G-MOUNT-HANDLER, MOUNT-PROCESSES);
@@ -77,4 +81,5 @@ V-MOUNT-HANDLER failed twice over: the image had no `lsof`, so the dialog named 
 V-ENCRYPTED-MEDIA opened the passphrase dialog with the stick locked, but the clicks on Unlock and on Cancel landed above the buttons: the dialog did not ask again and was still open after Cancel.
 The clicks missed because GTK's AT-SPI extents leave out every ancestor's CSS padding. The mount dialogs now space their card with margins, and MOUNT-BUTTON-EXTENTS checks on real GTK that each button's accessible extents lie on the drawn button. Both gates passed in the `marlin-vm-integration` job of main run 51697866030 (commit caea43ee).
 Runa Tuna runs the same files under dialogs of its own; `runa/prompts` drives the handler in a session.
-Remaining: passing the `V-SETTINGS-APPS` negative control in CI plus runtime enforcement beyond that one portal answer, restart persistence, native-app controls and the other Apps controls (sound/camera/microphone/location), a sandboxed caller of the mount handler, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))
+Remaining: passing the `V-SETTINGS-APPS` restart persistence check in a VM, persistence across a reboot or a new login, runtime enforcement beyond that one portal answer, native-app controls and the other Apps controls (sound/camera/microphone/location), a sandboxed caller of the mount handler, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))
+In a headless Runa session: a drive that is plugged in is mounted and announced, and an encrypted one asks for its passphrase again after a wrong one (S-RUNA-NOTICES, `runa/notices`).

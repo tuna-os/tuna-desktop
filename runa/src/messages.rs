@@ -23,7 +23,6 @@ pub const LEFT: Duration = Duration::from_millis(200);
 const AWAY: u64 = 1000;
 /// How long it stays once they are back.
 const BACK: Duration = Duration::from_secs(2);
-const ASK_AGAIN: Duration = Duration::from_millis(500);
 
 /// The lengths a source icon and a message's own picture are drawn at.
 const SOURCE: u32 = 16;
@@ -57,7 +56,11 @@ pub fn notice(
         (None, None) => None,
     };
     let actions = n.actions();
-    let replies = |id: &str| id == INLINE_REPLY && n.gtk().is_none();
+    let replies = |id: &str| match n.gtk() {
+        Some(gtk) => gtk.takes_reply(id),
+        None => id == INLINE_REPLY,
+    };
+    // One field is all a banner has: buttons for more replies are left out.
     let reply = actions.iter().find(|a| replies(&a.id));
     let others = actions
         .iter()
@@ -81,8 +84,8 @@ pub fn notice(
         actions: shown,
         has_default: actions.iter().any(|a| a.id == "default"),
         reply: reply.map(|a| match a.label.as_str() {
-            "" => "Reply".to_owned(),
-            label => label.to_owned(),
+            "" => (a.id.clone(), "Reply".to_owned()),
+            label => (a.id.clone(), label.to_owned()),
         }),
         expanded: center.banner_opens_expanded(n.id),
     }
@@ -177,28 +180,53 @@ pub fn players_where(
 }
 
 /// Waits until somebody is there to read a banner, and says how long it stays then. An error
-/// counts as somebody.
+/// counts as somebody. It sleeps until the compositor tells of them, as GNOME's message tray does:
+/// nobody may come before the morning (#1542).
 pub async fn someone_there(bus: &gio::DBusConnection) -> Duration {
-    let mut time = BANNER_TIME;
-    loop {
-        let name = "org.gnome.Mutter.IdleMonitor";
-        let idle = bus.call_future(
-            Some(name),
-            "/org/gnome/Mutter/IdleMonitor/Core",
-            name,
-            "GetIdletime",
+    const NAME: &str = "org.gnome.Mutter.IdleMonitor";
+    const CORE: &str = "/org/gnome/Mutter/IdleMonitor/Core";
+    let ask = |method, reply| {
+        bus.call_future(
+            Some(NAME),
+            CORE,
+            NAME,
+            method,
             None,
-            glib::VariantTy::new("(t)").ok(),
+            glib::VariantTy::new(reply).ok(),
             gio::DBusCallFlags::NO_AUTO_START,
             1000,
-        );
-        let idle = idle.await.ok().and_then(|v| v.get::<(u64,)>());
-        if idle.is_none_or(|(ms,)| ms <= AWAY) {
-            return time;
-        }
-        time = BACK;
-        glib::timeout_future(ASK_AGAIN).await;
+        )
+    };
+    let away = async || {
+        let idle = ask("GetIdletime", "(t)").await.ok();
+        idle.and_then(|v| v.get::<(u64,)>())
+            .is_some_and(|(ms,)| ms > AWAY)
+    };
+    if !away().await {
+        return BANNER_TIME;
     }
+    let (fired, watches) = async_channel::unbounded::<u32>();
+    let _hears = bus.subscribe_to_signal(
+        Some(NAME),
+        Some(NAME),
+        Some("WatchFired"),
+        Some(CORE),
+        None,
+        gio::DBusSignalFlags::NONE,
+        move |signal| {
+            if let Some((id,)) = signal.parameters.get() {
+                let _ = fired.try_send(id);
+            }
+        },
+    );
+    let watch = ask("AddUserActiveWatch", "(u)").await.ok();
+    if let Some((id,)) = watch.and_then(|v| v.get::<(u32,)>())
+        // They may have come back before there was a watch.
+        && away().await
+    {
+        while watches.recv().await.is_ok_and(|other| other != id) {}
+    }
+    BACK
 }
 
 /// Runs `changed` whenever a setting for the notifications of a listed app changes. The settings
@@ -231,7 +259,9 @@ pub fn watch_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tuna_shell_host::notifications::{Incoming, NotificationAction};
+    use std::cell::{Cell, RefCell};
+    use std::time::Instant;
+    use tuna_shell_host::notifications::{GtkButton, GtkOrigin, Incoming, NotificationAction};
 
     fn arrive(center: &mut NotificationCenter, title: &str, urgency: Urgency) -> u64 {
         let action = |id: &str, label: &str| NotificationAction {
@@ -325,10 +355,48 @@ mod tests {
         assert_eq!((n.app.as_str(), n.source.as_str()), ("chat", "chat"));
         assert_eq!(n.body.text, "a bold word");
         assert_eq!(n.actions, [("mute".to_owned(), "Mute".to_owned())]);
-        assert_eq!(n.reply.as_deref(), Some("Answer"));
+        assert_eq!(n.reply, Some((INLINE_REPLY.into(), "Answer".into())));
         assert!(n.has_default && n.expanded);
         // What it says stays out of logs.
         assert!(!format!("{n:?}").contains("Ada"));
+    }
+
+    #[test]
+    fn a_gtk_button_for_a_reply_is_answered_in_place() {
+        let sent = |buttons: &[(&str, bool)]| {
+            let actions = buttons.iter().enumerate();
+            let actions = actions.map(|(at, (label, _))| NotificationAction {
+                id: format!("button-{at}"),
+                label: (*label).into(),
+            });
+            let origins = buttons.iter().map(|(_, reply)| GtkButton {
+                action: "app.reply".into(),
+                reply: *reply,
+                ..Default::default()
+            });
+            let mut center = NotificationCenter::new();
+            center.deliver(Incoming {
+                title: "Ada".into(),
+                actions: actions.collect(),
+                gtk: Some(GtkOrigin {
+                    app_id: "org.example.Chat".into(),
+                    id: "room-7:1".into(),
+                    buttons: origins.collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            notice(&center.history()[0], &center, &Rc::default(), |_| false)
+        };
+        let n = sent(&[("Mute", false), ("Answer", true), ("Again", true)]);
+        assert_eq!(n.reply, Some(("button-1".into(), "Answer".into())));
+        // Pressed as plain ones, they would tell the app of a reply without its text.
+        let mute = [("button-0".to_owned(), "Mute".to_owned())];
+        assert_eq!((&n.actions[..], &n.listed[..]), (&mute[..], &mute[..]));
+        // It may come without a name.
+        let n = sent(&[("", true)]);
+        assert_eq!(n.reply, Some(("button-0".into(), "Reply".into())));
+        assert_eq!(sent(&[("Reply", false)]).reply, None);
     }
 
     #[test]
@@ -352,5 +420,96 @@ mod tests {
         // Nor does one that was used.
         center.invoke_action(id, "take").unwrap();
         assert!(listed(&center, &["take"]).is_empty());
+    }
+
+    const MONITOR: &str = r#"<node><interface name="org.gnome.Mutter.IdleMonitor">
+        <method name="GetIdletime"><arg type="t" direction="out"/></method>
+        <method name="AddUserActiveWatch"><arg type="u" direction="out"/></method>
+        <signal name="WatchFired"><arg type="u"/></signal>
+    </interface></node>"#;
+
+    #[test]
+    fn a_banner_waits_for_the_user_without_asking_again() {
+        const NAME: &str = "org.gnome.Mutter.IdleMonitor";
+        const CORE: &str = "/org/gnome/Mutter/IdleMonitor/Core";
+        let bus = crate::programs::test_bus::Bus::new();
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let connect = || {
+                    let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                        | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
+                    gio::DBusConnection::for_address_sync(
+                        &bus.1,
+                        flags,
+                        None,
+                        gio::Cancellable::NONE,
+                    )
+                    .unwrap()
+                };
+                let (compositor, shell) = (connect(), connect());
+                let idle = Rc::new(Cell::new(0u64));
+                let asked = Rc::new(RefCell::new(Vec::new()));
+                let info = gio::DBusNodeInfo::for_xml(MONITOR).unwrap();
+                let info = info.lookup_interface(NAME).unwrap();
+                let (ms, calls) = (idle.clone(), asked.clone());
+                let _object = compositor
+                    .register_object(CORE, &info)
+                    .method_call(move |_, _, _, _, method, _, call| {
+                        calls.borrow_mut().push(method.to_owned());
+                        call.return_value(Some(&match method {
+                            "GetIdletime" => (ms.get(),).to_variant(),
+                            _ => (7u32,).to_variant(),
+                        }));
+                    })
+                    .build()
+                    .unwrap();
+                let owned = Rc::new(Cell::new(false));
+                let has = owned.clone();
+                let _name = gio::bus_own_name_on_connection(
+                    &compositor,
+                    NAME,
+                    gio::BusNameOwnerFlags::NONE,
+                    move |_, _| has.set(true),
+                    |_, _| {},
+                );
+                let turn = |time: Duration, done: &dyn Fn() -> bool| {
+                    let end = Instant::now() + time;
+                    while !done() && Instant::now() < end {
+                        context.iteration(false);
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    done()
+                };
+                assert!(turn(Duration::from_secs(10), &|| owned.get()));
+                let wait = || {
+                    let stays = Rc::new(Cell::new(None));
+                    let (says, shell) = (stays.clone(), shell.clone());
+                    context.spawn_local(async move { says.set(Some(someone_there(&shell).await)) });
+                    stays
+                };
+
+                let stays = wait();
+                assert!(turn(Duration::from_secs(10), &|| stays.get().is_some()));
+                assert_eq!(stays.get(), Some(BANNER_TIME), "they are there");
+
+                asked.borrow_mut().clear();
+                idle.set(60_000);
+                let stays = wait();
+                assert!(turn(Duration::from_secs(10), &|| asked.borrow().len() == 3));
+                let fire = |id: u32| {
+                    compositor
+                        .emit_signal(None, CORE, NAME, "WatchFired", Some(&(id,).to_variant()))
+                        .unwrap();
+                };
+                fire(6);
+                assert!(!turn(Duration::from_millis(700), &|| stays.get().is_some()));
+                let once = ["GetIdletime", "AddUserActiveWatch", "GetIdletime"];
+                assert_eq!(*asked.borrow(), once, "it sleeps");
+                fire(7);
+                assert!(turn(Duration::from_secs(10), &|| stays.get().is_some()));
+                assert_eq!(stays.get(), Some(BACK));
+            })
+            .unwrap();
     }
 }

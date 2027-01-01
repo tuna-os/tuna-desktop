@@ -145,6 +145,9 @@ impl Panel {
     }
 }
 
+/// How long the map takes to come and to go.
+pub const MAP_FADE: f32 = 0.15;
+
 /// How far the map is from the top of the screen.
 pub fn map_top() -> f32 {
     crate::panel::panel_height() + MAP_MARGIN
@@ -197,12 +200,9 @@ pub fn map_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
         (l.view.0 as f32, l.view.1 as f32),
     );
     // In a page: what leaves it fades out.
-    // With animations off it gets no transition at all.
-    let pill = match shell::look().still {
-        true => pill,
-        false => shell::fading(pill),
-    };
-    el().w_full().h_full().child(pill)
+    el().w_full()
+        .h_full()
+        .child(shell::fading_for(pill, MAP_FADE))
 }
 
 #[cfg(test)]
@@ -355,19 +355,23 @@ mod tests {
         Surface::new(popup, map_view, size, s)
     }
 
-    /// Shows or hides the map and counts the frames it keeps moving.
-    fn moves(ui: &mut Surface<Popup>, shown: bool) -> u32 {
+    fn show(ui: &mut Surface<Popup>, shown: bool) {
         ui.runtime.update(|p, tx| {
             p.shown = shown;
-            tx.animated();
+            crate::surfaces::change(tx);
         });
         ui.runtime.frame(0.0);
-        let mut frames = 0;
-        while frames < 120 && ui.runtime.frame(1.0 / 60.0) {
-            frames += 1;
-        }
-        assert_eq!(ui.runtime.find("strip-map").is_some(), shown);
-        frames
+    }
+
+    /// How opaque the map is drawn, if it is.
+    fn opacity(ui: &Surface<Popup>) -> Option<f32> {
+        let mut all = ui.runtime.elements().into_iter();
+        all.find(|e| e.key.as_deref() == Some("strip-map"))
+            .map(|e| e.opacity)
+    }
+
+    fn part_way(opacity: Option<f32>) -> bool {
+        opacity.is_some_and(|o| o > 0.0 && o < 1.0)
     }
 
     #[test]
@@ -375,8 +379,8 @@ mod tests {
         assert!(mapped(false).runtime.find("strip-map").is_none());
     }
 
-    /// Reduced Motion keeps the fade; with animations off there is none. How long it takes,
-    /// slowed down or not, is `Moving`'s and `shell::tween`'s.
+    /// Reduced Motion keeps the fade; with animations off there is none. The slow-down
+    /// factor is `shell::tween`'s.
     #[test]
     fn the_map_fades_as_the_motion_policy_has_it() {
         for (fades_only, still) in [(false, false), (true, false), (false, true)] {
@@ -385,36 +389,47 @@ mod tests {
                 still,
                 ..Default::default()
             });
+            let case = format!("fades_only {fades_only}, still {still}");
             let mut ui = mapped(false);
-            // 100 ms is some six frames; a jump settles in one.
             for shown in [true, false] {
-                let frames = moves(&mut ui, shown);
-                assert_eq!(frames > 2, !still, "{shown} {fades_only} {still}: {frames}");
+                show(&mut ui, shown);
+                ui.runtime.frame(1.0 / 60.0);
+                let first = opacity(&ui);
+                if still {
+                    assert_eq!(first, shown.then_some(1.0), "{shown}, {case}");
+                } else {
+                    assert!(part_way(first), "{shown}, {case}: {first:?}");
+                    // Longer than GNOME's 100 ms for a dialog.
+                    ui.runtime.frame(0.1);
+                    let late = opacity(&ui);
+                    assert!(part_way(late), "{shown}, {case}: {late:?}");
+                }
+                ui.settle();
+                assert_eq!(opacity(&ui), shown.then_some(1.0), "{shown}, {case}");
+            }
+            if still {
+                continue;
             }
             // Super again before it is gone.
-            moves(&mut ui, true);
-            ui.runtime.update(|p, tx| {
-                p.shown = false;
-                tx.animated();
-            });
-            ui.runtime.frame(0.0);
-            ui.runtime.frame(1.0 / 60.0);
-            ui.runtime.update(|p, tx| {
-                p.shown = true;
-                tx.animated();
-            });
+            show(&mut ui, true);
             ui.settle();
-            assert!(ui.runtime.find("strip-map").is_some());
+            show(&mut ui, false);
+            ui.runtime.frame(0.05);
+            let going = opacity(&ui);
+            assert!(part_way(going), "{case}: {going:?}");
+            show(&mut ui, true);
+            ui.settle();
+            assert_eq!(opacity(&ui), Some(1.0), "{case}");
         }
         shell::set_look(shell::Look::default());
     }
 
-    /// They stand in a column, as in the overview then.
+    /// They stand in a column, as in the overview then, at the side where its thumbnails are.
     #[test]
     fn the_workspace_popup_is_upright() {
         let mut s = scrolling();
         s.workspace_popup = Some((1, 12));
-        let size = popups::workspace_size(true);
+        let size = popups::workspace_place(true).size;
         let popup = |session, cmds| Popup {
             session,
             cmds,
@@ -425,10 +440,59 @@ mod tests {
         let all = ui.runtime.elements();
         let of = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
         let [x, y, w, h] = of("workspace-switcher").unwrap().rect;
-        assert_eq!((x + w / 2.0, w), (size.0 / 2.0, 58.0));
-        assert_eq!((y + h, h), (size.1, 12.0 * 44.0 - 12.0 + 38.0));
+        assert_eq!((x, w), (12.0, 58.0));
+        assert_eq!(size.0, x + w + 12.0);
+        assert_eq!((y + h / 2.0, h), (size.1 / 2.0, 12.0 * 44.0 - 12.0 + 38.0));
         let (first, second) = (of("slot-0").unwrap().rect, of("slot-1").unwrap().rect);
         assert_eq!((second[0], second[1]), (first[0], first[1] + 44.0));
+    }
+
+    #[test]
+    fn the_upright_popup_is_at_the_side_of_the_monitor() {
+        use crate::direction::FORCED;
+        use rune::ScreenEdge;
+
+        for (rtl, side) in [(false, ScreenEdge::Right), (true, ScreenEdge::Left)] {
+            FORCED.set(Some(rtl));
+            let place = popups::workspace_place(true);
+            assert_eq!((place.edge, place.margin), (side, 0.0), "rtl {rtl}");
+            let row = popups::workspace_place(false);
+            assert_eq!(
+                (row.edge, row.margin, row.size),
+                (ScreenEdge::Bottom, popups::OSD_MARGIN, popups::osd_size())
+            );
+        }
+        FORCED.set(None);
+    }
+
+    /// Large text makes the row's pill higher, and its surface with it, in the same layout.
+    #[test]
+    fn the_workspace_popups_surface_grows_with_the_text() {
+        let last = std::cell::Cell::new(popups::workspace_place(false));
+        assert_eq!(popups::workspace_moved(&last, false), None);
+        shell::set_look(shell::Look {
+            text_scale: 3.0,
+            ..Default::default()
+        });
+        let at = popups::workspace_moved(&last, false).expect("a new size");
+        let mut s = scrolling();
+        s.strip.stacked = false;
+        s.workspace_popup = Some((1, 4));
+        let popup = |session, cmds| Popup {
+            session,
+            cmds,
+            shown: true,
+            alt: false,
+        };
+        let ui = Surface::new(popup, popups::workspace_view, at.size, s);
+        let all = ui.runtime.elements();
+        let pill = all
+            .iter()
+            .find(|e| e.key.as_deref() == Some("workspace-switcher"));
+        let [_, y, _, h] = pill.unwrap().rect;
+        assert!(y >= 0.0 && y + h <= at.size.1, "{y} {h} {:?}", at.size);
+        assert_eq!(popups::workspace_moved(&last, false), None);
+        shell::set_look(shell::Look::default());
     }
 
     fn ui_cmds() -> crate::session::Cmds {

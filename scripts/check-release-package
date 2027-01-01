@@ -32,6 +32,8 @@ CONTENTS="$(dpkg-deb -c "$PKG" 2>/dev/null)"
 for path in \
     usr/bin/tuna-compositor \
     usr/bin/tuna-session \
+    usr/bin/runa-tuna \
+    usr/bin/tuna-settings \
     usr/bin/tuna-shell-gtk \
     usr/bin/tuna-ibus-bridge \
     usr/bin/tuna-wallpaper-svg \
@@ -44,6 +46,8 @@ for path in \
     usr/share/dbus-1/services/org.tunaos.Assist1.service \
     usr/bin/tuna-assist-app \
     usr/share/applications/org.tunaos.AssistApp.desktop \
+    usr/share/applications/org.tunaos.Settings.desktop \
+    usr/share/polkit-1/actions/org.tunaos.settings.disk.policy \
     usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg \
     usr/lib/systemd/user/tuna-clouddrive.service \
     usr/share/tuna-desktop/examples/tuna-clouddrive/placeholders.conf \
@@ -159,7 +163,7 @@ DROP_IN="$(find "$DIR" -name 'tuna-clouddrive.service.d' -o -name 'placeholders.
 ACTIVATION="$(grep -rlE '^(Name=org[.]tuna[.]CloudDrive|SystemdService=tuna-clouddrive[.]service)[[:space:]]*$' \
     "$DIR/usr/share/dbus-1" || true)"
 [ -z "$ACTIVATION" ] || fail "the package must not activate org.tuna.CloudDrive over D-Bus"
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive tuna-assisted tuna-assist-app; do
+for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive tuna-assisted tuna-assist-app; do
     [ -f "$DIR/usr/bin/$bin" ] && [ ! -L "$DIR/usr/bin/$bin" ] && [ -x "$DIR/usr/bin/$bin" ] || fail "invalid executable $bin"
     (ulimit -f 8; timeout 10 "$DIR/usr/bin/$bin" --version) >"$DIR/version-output" || fail "$bin version command failed"
     printf '%s\n' "$bin $SEMVER" >"$DIR/version-expected"
@@ -193,7 +197,7 @@ grep -Fq '<exec>/usr/libexec/tuna-dictation-engine --ibus</exec>' "$DIR/usr/shar
     || fail "tuna-dictation.xml does not exec the packaged engine"
 
 DEPENDS="$(dpkg-deb -f "$PKG" Depends)"
-for required in 'colord' 'gnome-color-manager' 'libgtk4-layer-shell0 (>= 1.1)' 'libgtk-4-1 (>= 4.14)' 'libadwaita-1-0 (>= 1.4)' 'libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4)' 'libpam0g' 'gsettings-desktop-schemas' 'gnome-settings-daemon-common' 'python3'; do
+for required in 'colord' 'gnome-color-manager' 'libgtk4-layer-shell0 (>= 1.1)' 'libgtk-4-1 (>= 4.14)' 'libadwaita-1-0 (>= 1.4)' 'libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4)' 'libpam0g' 'libvulkan1' 'mesa-vulkan-drivers' 'gsettings-desktop-schemas' 'gnome-settings-daemon-common' 'python3'; do
     printf '%s\n' "$DEPENDS" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -Fxq "$required" || fail "missing runtime floor $required"
 done
 # GeoClue is optional for the session (the location indicator hides without

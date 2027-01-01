@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Checks that a computer without a Vulkan driver gets the GTK shell instead of no shell.
+"""Checks that Runa is the default shell, also with only the software Vulkan driver, and that a computer without any gets the GTK shell instead of no shell.
 
 Usage: runa/fallback BIN_DIR RUNA_BINARY
 
-BIN_DIR has tuna-compositor and tuna-shell-gtk. It logs in without any Vulkan driver, where Runa
-can't draw, and waits for a top bar. It then logs in as usual, where Runa has to stay.
+BIN_DIR has tuna-session, tuna-compositor and tuna-shell-gtk. It installs them and Runa side by side,
+as the packages do, and starts tuna-session without saying which shell. Without any Vulkan driver,
+where Runa can't draw, it waits for the GTK shell's top bar. With one, Runa has to be there and stay,
+and so it has to with only Mesa's lavapipe, which the packages require: what a computer has whose
+graphics card has no driver.
 """
 import os
 import shutil
@@ -40,19 +43,34 @@ def login(bins, runa, environment):
         folder = Path(folder).resolve()
         installed = folder / "installed"
         installed.mkdir()
-        for program in (bins / "tuna-shell-gtk", runa):
-            shutil.copy(program, installed)
-        (folder / "tuna-compositor").symlink_to(bins / "tuna-compositor")
-        # The session's helper starts the shell by this name.
-        start = folder / "tuna-shell-gtk"
-        start.write_text(f"#!/bin/sh\n{environment}exec {installed}/{runa.name} \"$@\"\n")
+        for program in ("tuna-session", "tuna-compositor", "tuna-shell-gtk"):
+            shutil.copy(bins / program, installed)
+        shutil.copy(runa, installed / "runa-tuna")
+        # The session's helper starts a compositor with the shell of this folder. This leaves out
+        # which one, so that tuna-session chooses.
+        (folder / "tuna-shell-gtk").symlink_to(bins / "tuna-shell-gtk")
+        start = folder / "tuna-compositor"
+        start.write_text(f"""#!/bin/bash
+unset TUNA_SHELL_BIN
+{environment}args=()
+while [ $# -gt 0 ]; do
+    if [ "$1" = --shell-bin ]; then shift 2; else args+=("$1"); shift; fi
+done
+exec {installed}/tuna-session "${{args[@]}}"
+""")
         start.chmod(0o755)
         began = time.monotonic()
         session = Session.start("runa-fallback", (1280, 800), folder)
         try:
-            return programs(installed), time.monotonic() - began
+            return programs(installed) - {"tuna-session", "tuna-compositor"}, time.monotonic() - began
         finally:
             session.stop()
+
+
+def lavapipe():
+    """The manifest of Mesa's software driver."""
+    found = sorted(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
+    return found[0] if found else sys.exit("FAILED: lavapipe is not installed")
 
 
 def main():
@@ -62,7 +80,8 @@ def main():
     failed = False
     for what, environment, shell in (
         ("without Vulkan", "export VK_DRIVER_FILES=/nonexistent\n", "tuna-shell-gtk"),
-        ("with Vulkan", "", runa.name),
+        ("with only the software driver", f"export VK_DRIVER_FILES={lavapipe()}\n", "runa-tuna"),
+        ("with Vulkan", "", "runa-tuna"),
     ):
         running, seconds = login(bins, runa, environment)
         good = running == {shell} and seconds < SLOWEST

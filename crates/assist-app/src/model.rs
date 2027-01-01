@@ -37,7 +37,12 @@ pub enum Press {
     Cancel,
     ViewOnly,
     Refuse,
+    /// "Allow control", on the second prompt.
+    AllowControl,
+    StopControl,
     End,
+    /// The helper asks for control.
+    RequestControl,
     /// Pairs with the host the helper chose, with the code they typed.
     Connect {
         id: String,
@@ -52,12 +57,20 @@ pub enum Call {
     CancelInvitation,
     Allow,
     Refuse,
+    /// The host's answer to a request for control.
+    AnswerControl(bool),
+    StopControl,
     End,
     StartBrowsing,
     StopBrowsing,
     ListHosts,
     OpenFrames,
-    Pair { id: String, code: Code },
+    RequestControl,
+    OpenInput,
+    Pair {
+        id: String,
+        code: Code,
+    },
 }
 
 /// A host that waits for a helper, as `ListHosts` gives it.
@@ -82,6 +95,8 @@ pub enum Reply {
     Hosts(Vec<Host>),
     /// `OpenFrames`' pipe.
     Frames(OwnedFd),
+    /// `OpenInput`'s pipe.
+    Input(OwnedFd),
     /// `Pair`'s result: the host's key and Matrix ID.
     Paired {
         peer_key: String,
@@ -104,6 +119,10 @@ pub enum Signal {
         reason: String,
     },
     HostsChanged(Vec<Host>),
+    ControlChanged {
+        side: String,
+        state: String,
+    },
 }
 
 /// Who asks to help, as ADR 0028 decision 2 shows them.
@@ -136,6 +155,23 @@ impl Helper {
     }
 }
 
+/// The helper's control of the host's computer (ADR 0030, decision 4). The
+/// view goes on through all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    /// No picture has been shown: the host refuses a request before that.
+    Unseen,
+    /// View only, and why if control was refused or ended.
+    Off(Option<&'static str>),
+    /// Waiting for the person at the host.
+    Requested,
+    /// Granted; the pipe for the input is awaited.
+    Opening,
+    On,
+    /// Until the service says that control has ended.
+    Stopping,
+}
+
 /// What the window shows.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub enum Screen {
@@ -155,6 +191,14 @@ pub enum Screen {
     Refusing,
     /// The person allowed viewing.
     Session(Helper),
+    /// The second prompt: the helper asks for control.
+    ControlPrompt(Helper),
+    /// The person allowed control; the system has yet to grant it.
+    AllowingControl(Helper),
+    /// Control is on.
+    Controlled(Helper),
+    /// Control is on until the service says it has stopped.
+    StoppingControl(Helper),
     Ending,
     /// The helper's search is starting.
     Searching,
@@ -167,7 +211,7 @@ pub enum Screen {
     /// Pairing with the chosen host.
     Pairing,
     /// The helper sees the host's screen.
-    Viewing(Helper),
+    Viewing(Helper, Control),
     /// The helper's search is being stopped; `Over` follows with the reason.
     Leaving(&'static str),
     /// Over, or it could not start: why, in plain words.
@@ -188,11 +232,15 @@ impl fmt::Debug for Screen {
             Self::Allowing(helper) => write!(f, "Allowing({helper:?})"),
             Self::Refusing => f.write_str("Refusing"),
             Self::Session(helper) => write!(f, "Session({helper:?})"),
+            Self::ControlPrompt(helper) => write!(f, "ControlPrompt({helper:?})"),
+            Self::AllowingControl(helper) => write!(f, "AllowingControl({helper:?})"),
+            Self::Controlled(helper) => write!(f, "Controlled({helper:?})"),
+            Self::StoppingControl(helper) => write!(f, "StoppingControl({helper:?})"),
             Self::Ending => f.write_str("Ending"),
             Self::Searching => f.write_str("Searching"),
             Self::Browsing { hosts, note } => write!(f, "Browsing({hosts:?}, {note:?})"),
             Self::Pairing => f.write_str("Pairing"),
-            Self::Viewing(host) => write!(f, "Viewing({host:?})"),
+            Self::Viewing(host, control) => write!(f, "Viewing({host:?}, {control:?})"),
             Self::Leaving(why) => write!(f, "Leaving({why:?})"),
             Self::Over(why) => write!(f, "Over({why:?})"),
             Self::Closed => f.write_str("Closed"),
@@ -218,6 +266,13 @@ pub const VIDEO_ENDED: &str = "The video of the other screen ended.";
 pub const REFUSED: &str = "You refused the request.";
 pub const CLOSED: &str = "Remote help is not working in this window. Close it and open it again.";
 pub const UNDONE: &str = "That did not work. Close this window to make sure nothing stays open.";
+
+pub const CONTROL_REFUSED: &str = "The other person did not allow control.";
+pub const CONTROL_ENDED: &str = "Control ended.";
+pub const CONTROL_UNASKED: &str = "Control could not be requested.";
+
+/// The service's answer that there was nothing to do: it did not act.
+const NOTHING_TO_DO: &str = "org.tunaos.Assist1.Error.Failed";
 
 /// Why a session ended, for `SessionEnded`'s reason.
 pub fn ending(reason: &str) -> &'static str {
@@ -249,6 +304,8 @@ pub struct Model {
     hosts: Vec<Host>,
     /// `OpenFrames`' pipe, until a session takes it.
     frames: Option<OwnedFd>,
+    /// `OpenInput`'s pipe, until the client takes it.
+    input: Option<OwnedFd>,
     /// Why the session ended before `Pair` returned.
     ended_early: Option<String>,
 }
@@ -276,6 +333,7 @@ impl Model {
             (Press::Invite, Screen::Start | Screen::Over(_)) => {
                 self.helper = false;
                 self.frames = None;
+                self.input = None;
                 self.ended_early = None;
                 (Screen::Inviting, Call::StartInvitation)
             }
@@ -283,6 +341,7 @@ impl Model {
                 self.helper = true;
                 self.hosts.clear();
                 self.frames = None;
+                self.input = None;
                 self.ended_early = None;
                 (Screen::Searching, Call::StartBrowsing)
             }
@@ -302,7 +361,35 @@ impl Model {
                 (Screen::Allowing(helper.clone()), Call::Allow)
             }
             (Press::Refuse, Screen::Prompt(_)) => (Screen::Refusing, Call::Refuse),
-            (Press::End, Screen::Session(_) | Screen::Viewing(_)) => (Screen::Ending, Call::End),
+            // The only place `AnswerControl(true)` comes from.
+            (Press::AllowControl, Screen::ControlPrompt(helper)) => (
+                Screen::AllowingControl(helper.clone()),
+                Call::AnswerControl(true),
+            ),
+            // The view goes on.
+            (Press::Refuse, Screen::ControlPrompt(helper)) => {
+                (Screen::Session(helper.clone()), Call::AnswerControl(false))
+            }
+            (Press::StopControl, Screen::Controlled(helper)) => {
+                (Screen::StoppingControl(helper.clone()), Call::StopControl)
+            }
+            // The only place `RequestControl` comes from.
+            (Press::RequestControl, Screen::Viewing(host, Control::Off(_))) => (
+                Screen::Viewing(host.clone(), Control::Requested),
+                Call::RequestControl,
+            ),
+            (Press::StopControl, Screen::Viewing(host, Control::On)) => (
+                Screen::Viewing(host.clone(), Control::Stopping),
+                Call::StopControl,
+            ),
+            (
+                Press::End,
+                Screen::Session(_)
+                | Screen::AllowingControl(_)
+                | Screen::Controlled(_)
+                | Screen::StoppingControl(_)
+                | Screen::Viewing(..),
+            ) => (Screen::Ending, Call::End),
             _ => return None,
         };
         self.screen = next;
@@ -343,7 +430,7 @@ impl Model {
                 if let Some(reason) = self.ended_early.take() {
                     return self.leave(ending(&reason));
                 }
-                self.screen = Screen::Viewing(Helper::new(&peer_key, &user_id));
+                self.screen = Screen::Viewing(Helper::new(&peer_key, &user_id), Control::Unseen);
             }
             // The search goes on, and so does the pipe: the person tries again.
             (Call::Pair { .. }, Screen::Pairing, Reply::Error(name)) => {
@@ -357,6 +444,28 @@ impl Model {
                     hosts: self.hosts.clone(),
                     note: Some(note),
                 };
+            }
+            // `Done` says only that the host was asked: the signal answers.
+            (Call::RequestControl, Screen::Viewing(host, Control::Requested), Reply::Error(_)) => {
+                self.screen = Screen::Viewing(host.clone(), Control::Off(Some(CONTROL_UNASKED)));
+            }
+            (Call::OpenInput, Screen::Viewing(host, Control::Opening), Reply::Input(input)) => {
+                self.input = Some(input);
+                self.screen = Screen::Viewing(host.clone(), Control::On);
+            }
+            (Call::OpenInput, Screen::Viewing(host, Control::Opening), Reply::Error(_)) => {
+                self.screen = Screen::Viewing(host.clone(), Control::Stopping);
+                return Some(Call::StopControl);
+            }
+            // Stopped only once the service says `ended`, unless it had
+            // nothing to stop.
+            (Call::StopControl, Screen::Viewing(host, Control::Stopping), Reply::Error(name)) => {
+                if name == NOTHING_TO_DO {
+                    self.screen = Screen::Viewing(host.clone(), Control::Off(None));
+                } else {
+                    self.screen = Screen::Ending;
+                    return Some(Call::End);
+                }
             }
             (Call::StopBrowsing, Screen::Leaving(why), Reply::Done) => {
                 self.screen = Screen::Over(why);
@@ -383,6 +492,17 @@ impl Model {
             (Call::Allow, Screen::Allowing(_), Reply::Error(_)) => {
                 self.screen = Screen::Ending;
                 return Some(Call::End);
+            }
+            // `Done` says only that the answer was taken: the signal says
+            // whether control is on.
+            (Call::AnswerControl(true), Screen::AllowingControl(helper), Reply::Error(name)) => {
+                return self.control_failed(helper.clone(), &name);
+            }
+            (Call::StopControl, Screen::StoppingControl(helper), Reply::Done) => {
+                self.screen = Screen::Session(helper.clone());
+            }
+            (Call::StopControl, Screen::StoppingControl(helper), Reply::Error(name)) => {
+                return self.control_failed(helper.clone(), &name);
             }
             (Call::Refuse, Screen::Refusing, Reply::Done) => self.screen = Screen::Over(REFUSED),
             (Call::End, Screen::Ending, Reply::Done) => self.screen = Screen::Over(ending("ended")),
@@ -414,7 +534,7 @@ impl Model {
                             self.ended_early = Some(reason);
                             None
                         }
-                        Screen::Viewing(_) | Screen::Ending => self.leave(ending(&reason)),
+                        Screen::Viewing(..) | Screen::Ending => self.leave(ending(&reason)),
                         // The pipe ended first: the signal has the real reason.
                         Screen::Leaving(VIDEO_ENDED) => {
                             self.screen = Screen::Leaving(ending(&reason));
@@ -423,6 +543,7 @@ impl Model {
                         _ => None,
                     }
                 }
+                Signal::ControlChanged { side, state } if side == "helper" => self.helped(&state),
                 _ => None,
             };
         }
@@ -440,6 +561,8 @@ impl Model {
                 self.screen = Screen::Over(ending(&reason));
             }
             Signal::SessionEnded { .. } | Signal::HostsChanged(_) => {}
+            Signal::ControlChanged { side, state } if side == "host" => self.controlled(&state),
+            Signal::ControlChanged { .. } => {}
             Signal::StateChanged {
                 state,
                 peer_key,
@@ -468,9 +591,58 @@ impl Model {
         None
     }
 
+    /// Follows the helper's control state.
+    fn helped(&mut self, state: &str) -> Option<Call> {
+        let Screen::Viewing(host, control) = &self.screen else {
+            return None;
+        };
+        let (next, call) = match (state, control) {
+            ("granted", Control::Requested) => (Control::Opening, Some(Call::OpenInput)),
+            ("refused", Control::Requested | Control::Opening | Control::On) => {
+                (Control::Off(Some(CONTROL_REFUSED)), None)
+            }
+            ("ended", Control::Opening | Control::On) => (Control::Off(Some(CONTROL_ENDED)), None),
+            ("ended", Control::Stopping) => (Control::Off(None), None),
+            _ => return None,
+        };
+        self.screen = Screen::Viewing(host.clone(), next);
+        self.input = None;
+        call
+    }
+
+    /// Follows the host's control state. A request counts only while the
+    /// helper views, and a grant only after the person's own press.
+    fn controlled(&mut self, state: &str) {
+        let next = match (state, &self.screen) {
+            ("requested", Screen::Session(helper)) => Screen::ControlPrompt(helper.clone()),
+            ("granted", Screen::AllowingControl(helper)) => Screen::Controlled(helper.clone()),
+            (
+                "refused" | "ended",
+                Screen::ControlPrompt(helper)
+                | Screen::AllowingControl(helper)
+                | Screen::Controlled(helper)
+                | Screen::StoppingControl(helper),
+            ) => Screen::Session(helper.clone()),
+            _ => return,
+        };
+        self.screen = next;
+    }
+
+    /// A control call failed. Unless the service says it did nothing, whether
+    /// the helper has control is not known: the session ends.
+    fn control_failed(&mut self, helper: Helper, name: &str) -> Option<Call> {
+        if name == NOTHING_TO_DO {
+            self.screen = Screen::Session(helper);
+            return None;
+        }
+        self.screen = Screen::Ending;
+        Some(Call::End)
+    }
+
     /// The service left the bus.
     pub fn lost(&mut self) {
         self.frames = None;
+        self.input = None;
         self.ended_early = None;
         if !matches!(self.screen, Screen::Start | Screen::Over(_)) {
             self.screen = Screen::Over(LOST);
@@ -482,7 +654,23 @@ impl Model {
     /// The pipe for the frames, once, while the helper sees the screen.
     pub fn take_frames(&mut self) -> Option<OwnedFd> {
         match self.screen {
-            Screen::Viewing(_) => self.frames.take(),
+            Screen::Viewing(..) => self.frames.take(),
+            _ => None,
+        }
+    }
+
+    /// A picture of the helper's session has been shown: control can now be
+    /// asked for.
+    pub fn pictured(&mut self) {
+        if let Screen::Viewing(_, control @ Control::Unseen) = &mut self.screen {
+            *control = Control::Off(None);
+        }
+    }
+
+    /// The pipe for the input, once, while control is on.
+    pub fn take_input(&mut self) -> Option<OwnedFd> {
+        match self.screen {
+            Screen::Viewing(_, Control::On) => self.input.take(),
             _ => None,
         }
     }
@@ -490,7 +678,7 @@ impl Model {
     /// The decoder ended, `failed` or not: the session is not worth keeping.
     pub fn viewer_ended(&mut self, failed: bool) -> Option<Call> {
         match self.screen {
-            Screen::Viewing(_) => self.leave(if failed { VIDEO_FAILED } else { VIDEO_ENDED }),
+            Screen::Viewing(..) => self.leave(if failed { VIDEO_FAILED } else { VIDEO_ENDED }),
             _ => None,
         }
     }
@@ -499,6 +687,7 @@ impl Model {
     /// `why`.
     fn leave(&mut self, why: &'static str) -> Option<Call> {
         self.frames = None;
+        self.input = None;
         self.ended_early = None;
         self.screen = Screen::Leaving(why);
         Some(Call::StopBrowsing)

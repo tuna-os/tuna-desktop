@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# tuna-scroll-settings-proof — the scroll-mode and Mosaic settings tests, and
+# the G-SCROLL-* and G-MOSAIC-* lines they prove, for the desktop-proofs job.
+#
+# Writes $RUNNER_TEMP/scroll-layout-settings/{*.log,assertions.txt}.
+# The body of the step in ci.yml, kept here because GitHub stops running a
+# workflow file that grows too large (docs/testing/ci-lanes.md).
+set -e
+
+mkdir -p "$RUNNER_TEMP/scroll-layout-settings"
+if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_apply_live_to_gap_presets_and_centering -- --exact > "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_fraction_applies_to_columns_opened_afterwards -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_insert_hint >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_move_leaves_layout >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_edge_preview >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_touch_mod_drag >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_touch_move_second_finger >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_hover_at_zero_focuses_only_whole_columns -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_applies_live_on_the_next_entry -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_compares_the_scroll_with_the_work_area_width -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_measures_the_centering_modes_target -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_view_scrolling_under_a_still_pointer_never_focuses -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_pointer_rest_respects_the_scroll_limit -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_sticky_focus_release_respects_the_scroll_limit_and_the_pointer -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_mouse_mode_keeps_focus_over_gaps_and_swipes_hold_hover_focus -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_hover_on_a_modal_parent_is_limited_like_its_dialog -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_navigation_commits_on_super_release_and_escape_cancels -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_protocol_actions >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test control hub_carries_strip_actions_and_layout_and_gates_lock_and_minor -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows strip_animation_settings >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --lib strip_window_animation_ >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows super_shift_c_centers_the_focused_column_at_once -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows -- --exact \
+    strip_lone_column_opens_centered_and_returns_to_center \
+    strip_lone_column_stays_centered_through_scrolls_and_swipes \
+    strip_lone_centered_column_resizes_under_the_pointer_from_either_edge \
+    strip_lone_column_resized_past_the_view_keeps_the_edge_under_the_pointer \
+    strip_lone_column_wider_than_the_view_shrinks_under_the_pointer > "$RUNNER_TEMP/scroll-layout-settings/lone-column.log" 2>&1 \
+  && grep -q '^test result: ok\. 5 passed' "$RUNNER_TEMP/scroll-layout-settings/lone-column.log" \
+  && cargo test --locked -p tuna-compositor --lib strip_swipe::tests::edge_snap_focuses_the_column_it_aligned -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows -- --exact \
+    client_resize::strip_window_rule_sets_the_width_of_matching_windows_only \
+    client_resize::strip_window_rule_zero_lets_only_the_matching_window_choose \
+    client_resize::strip_window_rule_matches_an_app_id_sent_before_the_first_commit \
+    client_resize::strip_window_rule_opens_matching_windows_maximized \
+    client_resize::strip_window_rule_opens_matching_windows_fullscreen \
+    client_resize::strip_window_rule_opens_by_an_app_id_sent_before_the_first_commit \
+    client_resize::strip_window_rule_and_the_state_a_client_asks_for_as_it_opens \
+    client_resize::strip_window_rule_open_states_leave_shared_columns_and_dialogs_alone \
+    client_resize::strip_window_rule_opens_on_another_workspace_without_taking_focus \
+    client_resize::strip_window_rule_opens_matching_windows_on_a_named_workspace \
+    client_resize::strip_window_rule_opens_on_a_workspace_by_a_late_title_once \
+    client_resize::strip_window_rule_workspace_wins_over_open_on_workspace \
+    client_resize::strip_window_rule_workspace_leaves_a_window_the_user_moved \
+    client_resize::strip_window_rule_workspace_combines_with_the_other_settings \
+    client_resize::strip_window_rule_workspace_leaves_a_dialog_with_its_parent \
+    client_resize::strip_window_rule_workspace_ignores_the_launch_activation \
+    client_resize::strip_window_rule_opens_floating_at_the_size_the_client_chooses \
+    client_resize::strip_window_rule_opens_floating_by_a_late_title_once \
+    client_resize::strip_window_rule_opens_floating_beside_other_opening_windows \
+    client_resize::strip_window_rule_floating_keeps_what_others_chose_meanwhile \
+    client_resize::strip_window_rule_floating_ends_with_the_name_it_matched \
+    client_resize::strip_window_rule_opens_floating_on_a_named_workspace \
+    client_resize::strip_window_rule_floating_combines_with_fullscreen \
+    client_resize::strip_window_rule_floating_wins_over_open_maximized \
+    client_resize::strip_window_rule_floating_leaves_dialogs_and_other_modes_alone \
+    client_resize::strip_window_rule_floating_leaves_a_window_the_user_toggled \
+    client_resize::strip_window_rule_opens_on_a_named_output \
+    client_resize::strip_window_rule_output_follows_the_late_name_once \
+    client_resize::strip_window_rule_output_leaves_a_shared_column_it_joined \
+    client_resize::strip_window_rule_output_combines_with_the_other_settings \
+    client_resize::strip_window_rule_output_combines_with_a_named_workspace \
+    client_resize::strip_window_rule_output_floats_on_the_named_output_later \
+    client_resize::strip_window_rule_output_comes_before_the_workspace_of_a_late_app_id \
+    client_resize::strip_window_rule_output_move_is_no_layout_event \
+    client_resize::strip_window_rule_output_floats_before_the_workspace_of_a_late_rule \
+    client_resize::strip_window_rule_output_column_stays_on_the_workspace_of_a_late_rule \
+    client_resize::strip_window_rule_output_keeps_the_focus_for_a_named_workspace_setting \
+    client_resize::strip_window_rule_output_keeps_a_maximized_floating_window_on_the_output \
+    client_resize::strip_window_rule_output_leaves_dialogs_launchers_and_gnome_mode_alone > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
+  && grep -q '^test result: ok. 39 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
+  && cargo test --locked -p tuna-compositor --test windows layout_events_ > "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" 2>&1 \
+  && grep -Eq '^test result: ok\. (2[0-9]|[3-9][0-9]) passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
+  && cargo test --locked -p tuna-compositor --test windows mosaic_events_ > "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" 2>&1 \
+  && grep -Eq '^test result: ok\. (1[6-9]|[2-9][0-9]) passed' "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" \
+  && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
+  && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
+  && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
+  && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" \
+  && TUNA_REQUIRE_STRIP_POPUP=1 cargo test --locked -p tuna-compositor --lib a_strip_columns_popups_draw_above_the_neighbouring_columns > "$RUNNER_TEMP/scroll-layout-settings/strip-popups.log" 2>&1 \
+  && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-popups.log"; then
+  cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
+  printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-MOVE-LIFT pass With move-leaves-layout on, a strip move closes the strip up and Escape restores it' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-EDGE-PREVIEW pass The pointer at a screen edge previews the fully off-screen column there, and a click focuses it and scrolls it into view' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-EDGE-DWELL pass Waiting at the edge activates its preview once per visit when enabled, and live settings turn previews and their click off and scale them' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-TOUCH-FLOAT pass A second-finger tap during a touch move switches the window between the strip and the floating layer' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-DRIFT pass A held Super+[ or Super+] keeps sliding the strip view at drift-speed until released, and Reduced Motion gives one step' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-WINDOW-ANIMATIONS pass Scroll-mode settings time window open and close, with GNOME effects as the default and Reduced Motion fades only' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-STRIP-PROTOCOL pass Control-protocol strip actions focus, move and resize columns, and the reported layout follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-STRIP-DBUS pass On a private bus, org.tuna.Shell.Strip routes its five actions and GetLayout to the event loop, and refuses callers while off or locked and sandboxed or foreign ones' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-WINDOW-RULES-FLOATING pass A window rule matched on app id or title opens windows in the floating layer above the strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-WINDOW-RULES-OUTPUT pass A window rule matched on app id or title opens windows on a connected named output'"'"'s strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-TOUR-EVENTS pass The window manager reports each scroll-mode action the tour waits for once, and nothing for closing a window, compaction, a move by a window rule, the full width a window opens with or a view that follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-MOSAIC-TOUR-EVENTS pass The window manager reports each Mosaic action the tour waits for once: a window opening, closing, not fitting or dropped after a drag, and leaving Mosaic, with nothing while locked or in scroll mode' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-LONE-CENTER pass A strip'\''s only column is centered in every focus mode but edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-POPUP-ABOVE pass A strip column'\''s menu and submenu are drawn above the neighbouring column they reach over' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+else
+  cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
+  cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
+  cat "$RUNNER_TEMP/scroll-layout-settings/lone-column.log" || true
+  cat "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" || true
+  cat "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" || true
+  cat "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" || true
+  cat "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" || true
+  cat "$RUNNER_TEMP/scroll-layout-settings/strip-popups.log" || true
+  exit 1
+fi

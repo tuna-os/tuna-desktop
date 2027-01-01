@@ -1729,6 +1729,41 @@ for fp_key in focus-mode auto-raise auto-raise-delay raise-on-click mouse-button
 done
 fp_policy '.focus_mode == "click" and .raise_on_click and .modifier == 64 and (.resize_with_right_button | not) and (.auto_raise | not)' \
     "defaults" G-FOCUS-MODIFIER "the focus policy did not return to GNOME's defaults"
+
+# focus-new-windows strict (Mutter's window_state_on_map/meta_window_show):
+# a window that is no transient of the focus window maps unfocused, below
+# the focus window (click focus with raise-on-click keeps MRU order the
+# stacking order), placed clear of it where it can be and demanding
+# attention exactly when it still overlaps it; smart focuses the next one.
+fp_test_window() {
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
+        "$1" '#26a269' >"$ARTIFACTS/window-$1.log" 2>&1 &
+    fp_pids="$fp_pids $!"
+}
+cstate '.focused != null' "focus window" || fail G-FOCUS-NEW-WINDOWS "no window held focus before the strict map"
+fp_focus="$(jq -r '.focused' "$CSTATE")"
+tuna_gsettings_set org.gnome.desktop.wm.preferences focus-new-windows strict
+fp_policy '.focus_new_windows == "strict"' "strict" G-FOCUS-NEW-WINDOWS "focus-new-windows strict never reached the compositor"
+fp_test_window "Focus Three"
+cstate '.windows | any(.app_id == "tuna-test-focus three")' "strict mapped" ||
+    fail G-FOCUS-NEW-WINDOWS "the strict window never mapped"
+fp_new="$(jq -r '.windows[] | select(.app_id == "tuna-test-focus three") | .id' "$CSTATE")"
+sleep 1
+cstate ".focused == $fp_focus and ((.stacking | indices($fp_new))[0] < (.stacking | indices($fp_focus))[0])" "strict beneath" 2 ||
+    fail G-FOCUS-NEW-WINDOWS "the strict window took focus or stacked above the focus window"
+cstate "(.windows[] | select(.id == $fp_new) | .rect) as \$a
+    | (.windows[] | select(.id == $fp_focus) | .rect) as \$b
+    | (\$a[0] < \$b[0] + \$b[2] and \$b[0] < \$a[0] + \$a[2] and \$a[1] < \$b[1] + \$b[3] and \$b[1] < \$a[1] + \$a[3]) as \$overlap
+    | (.windows[] | select(.id == $fp_new) | .demands_attention) == \$overlap" "strict attention" 2 ||
+    fail G-FOCUS-NEW-WINDOWS "the strict window's demands-attention did not follow its overlap with the focus window"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences focus-new-windows
+fp_policy '.focus_new_windows == "smart"' "smart" G-FOCUS-NEW-WINDOWS "focus-new-windows smart never reached the compositor"
+fp_test_window "Focus Four"
+cstate '.focused_app_id == "tuna-test-focus four"' "smart focused" ||
+    fail G-FOCUS-NEW-WINDOWS "with focus-new-windows smart the new window did not take focus"
+fp_four="$(jq -r '.focused' "$CSTATE")"
+cstate ".stacking[-1] == $fp_four" "smart on top" || fail G-FOCUS-NEW-WINDOWS "the smart window did not map on top"
+pass G-FOCUS-NEW-WINDOWS "focus-new-windows strict maps an unrelated window unfocused beneath the focus window, demanding attention only while overlapping it; smart focuses it on top"
 # shellcheck disable=SC2086 # the fixture pid list
 kill $fp_pids 2>/dev/null || true
 cstate '.windows | all(.app_id // "" | startswith("tuna-test-focus ") | not)' "focus windows closed" ||
@@ -2289,7 +2324,7 @@ fi
 
 # niri's scrollable tiling (Super+Shift+T): the windows become a strip of
 # columns with 16px gaps on every side, the view follows the focused
-# column (whole on screen), niri's focus ring (4px of #7fc8ff) marks it,
+# column (whole on screen), niri's focus ring (4px of the accent) marks it,
 # Super+R steps its width and Super+Left moves focus along the strip.
 strip_whole() {
     cstate '((.strip_view - .strip_offset) | fabs) < 0.1' "scroll view settled" 5 || return 1
@@ -2334,11 +2369,24 @@ $ring_px
 PIXEL
 { [ "${ring_r:-0}" -ge 200 ] && [ "${ring_g:-255}" -le 60 ] && [ "${ring_b:-255}" -le 60 ]; } ||
     fail G-SCROLL-FOCUS-RING "the 8px red ring does not show 6px left of the column (pixel $ring_px)"
+# By default the ring is in the accent (#3994), pinned to blue above; an
+# explicit colour holds through an accent change.
+if gsettings range org.gnome.desktop.interface accent-color >/dev/null 2>&1; then
+    tuna_gsettings_set org.gnome.desktop.interface accent-color red
+    sleep 1
+    cstate '.focus_ring == {"width": 8, "color": [255, 0, 0]}' "ring override" ||
+        fail G-SCROLL-FOCUS-RING "the accent replaced focus-ring-active-color: $(jq -c .focus_ring "$CSTATE")"
+    tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
+    tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
+    cstate '.focus_ring == {"width": 4, "color": [230, 45, 66]}' "accent ring" ||
+        fail G-SCROLL-FOCUS-RING "the ring did not take the red accent: $(jq -c .focus_ring "$CSTATE")"
+    tuna_gsettings_set org.gnome.desktop.interface accent-color blue
+fi
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
-cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]}' "default ring" ||
-    fail G-SCROLL-FOCUS-RING "niri's default ring did not come back: $(jq -c .focus_ring "$CSTATE")"
-pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live"
+cstate '.focus_ring == {"width": 4, "color": [53, 132, 228]}' "default ring" ||
+    fail G-SCROLL-FOCUS-RING "the accent ring did not come back: $(jq -c .focus_ring "$CSTATE")"
+pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live, which otherwise follows the accent"
 # niri's gradient (#2027): without an angle it runs down the ring, red
 # beside the column's top and blue beside its bottom.
 tuna_gsettings_set org.tuna.shell.strip focus-ring-width 8
@@ -2362,8 +2410,8 @@ echo "tuna-gtk-shell-proof: ring gradient top $gradient_top bottom $gradient_bot
     fail G-SCROLL-FOCUS-RING-GRADIENT "the ring is not blue beside the column's bottom (pixel $gradient_bottom)"
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
 tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-gradient
-cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]} and .focus_ring_gradient == null' "default ring" ||
-    fail G-SCROLL-FOCUS-RING-GRADIENT "niri's default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
+cstate '.focus_ring == {"width": 4, "color": [53, 132, 228]} and .focus_ring_gradient == null' "default ring" ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
 pass G-SCROLL-FOCUS-RING-GRADIENT "focus-ring-active-gradient runs down the ring live"
 # niri's border (#2027): 8px of red just outside the focused window, which
 # gives them up at its top and bottom; the gap stays outside them.
@@ -2618,6 +2666,45 @@ strip_whole "probe column whole after the drags" || fail G-SCROLL-FLOAT "the col
 [ "$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")" -eq "$probe_x" ] ||
     fail G-SCROLL-FLOAT "the window is not right of its parent column after the drags"
 pass G-SCROLL-FLOAT "Super+Ctrl+V floats the focused column over the strip, scrolling the strip leaves it in place, Super+Ctrl+Shift+V moves focus between them, the window menu's Tile puts it back in the strip, and a right click during a Super+drag switches it between the two"
+# PaperWM's scratch layer on the floating layer (#2012). Both keys are unbound
+# by default. While hidden, the chord into the floating layer finds nothing
+# there; shown again, the window is where it was.
+tuna_gsettings_set org.tuna.shell.keybindings toggle-floating-layer "['<Super><Ctrl>F9']"
+tuna_gsettings_set org.tuna.shell.keybindings toggle-recent-floating-window "['<Super><Ctrl>F10']"
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and .focused_strip_floating" "probe floats before it hides" ||
+    fail G-SCROLL-FLOAT-HIDE "Super+Ctrl+V did not float the focused column"
+sleep 1
+floated_rect="$(float_rect)"
+# F-key chords go through fkey_tap (keysyms: ffc6 is F9, ffc7 is F10).
+for float_tap in F9:ffc6 F10:ffc7; do
+    float_key="${float_tap%:*}"
+    fkey_tap "Super_L Control_L" "${float_tap#*:}" || fail G-SCROLL-FLOAT-HIDE "the $float_key tap failed"
+    cstate ".focused == $scroll_parent" "$float_key hides the floating window" ||
+        fail G-SCROLL-FLOAT-HIDE "$float_key did not hand focus to the strip: $(jq -c '{focused, focused_strip_floating}' "$CSTATE")"
+    xdotool key super+ctrl+shift+v
+    sleep 1
+    [ "$(jq .focused "$CSTATE")" = "$scroll_parent" ] ||
+        fail G-SCROLL-FLOAT-HIDE "the window hidden by $float_key still takes focus"
+    scrot "$ARTIFACTS/24k-scroll-float-hidden-$float_key.png" >/dev/null
+    fkey_tap "Super_L Control_L" "${float_tap#*:}" || fail G-SCROLL-FLOAT-HIDE "the second $float_key tap failed"
+    # Showing the layer leaves the focus; recalling one window takes it.
+    if [ "$float_key" = F9 ]; then
+        sleep 1
+        xdotool key super+ctrl+shift+v
+    fi
+    cstate ".focused == $scroll_probe and .focused_strip_floating" "$float_key brings the floating window back" ||
+        fail G-SCROLL-FLOAT-HIDE "$float_key did not bring the floating window back"
+    [ "$(float_rect)" = "$floated_rect" ] ||
+        fail G-SCROLL-FLOAT-HIDE "$float_key moved the floating window from $floated_rect to $(float_rect)"
+done
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and (.focused_strip_floating | not)" "probe tiled after it was hidden" ||
+    fail G-SCROLL-FLOAT-HIDE "Super+Ctrl+V did not put the window back in the strip"
+strip_whole "probe column whole after hiding" || fail G-SCROLL-FLOAT-HIDE "the column is not whole on screen"
+tuna_gsettings_reset org.tuna.shell.keybindings toggle-floating-layer
+tuna_gsettings_reset org.tuna.shell.keybindings toggle-recent-floating-window
+pass G-SCROLL-FLOAT-HIDE "the bound toggle-floating-layer and toggle-recent-floating-window keys hide the floating window, which then takes no focus, and bring it back where it was"
 scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"
@@ -2730,6 +2817,23 @@ cstate '.strip_offset == 0' "strip at its start" || fail G-SCROLL-SWIPE "the vie
 swipe_first="$(jq .focused "$CSTATE")"
 swipe_ws="$(jq .active_workspace "$CSTATE")"
 swipe_count="$(jq '.windows | length' "$CSTATE")"
+# "LEFT RIGHT" of a $3 px bar drawn in picture $1 on line $4, starting up to
+# 24 px right of $2, each 4 px in from the bar's rounded end. Fails when what
+# is drawn there is not as wide as the bar.
+bar_row() {
+    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$(($3 + 28)):1:$2:$4,format=gray" -f rawvideo - |
+        od -An -v -tu1 | tr -s ' ' '\n' | awk -v from="$2" -v width="$3" '
+            BEGIN { n = 0 }
+            $1 == "" { next }
+            $1 >= 60 && first == "" { first = n }
+            $1 >= 60 { last = n }
+            { n++ }
+            END {
+                drawn = last - first + 1
+                if (first == "" || drawn < width - 2 || drawn > width) exit 1
+                print from + first + 4, from + last - 4
+            }'
+}
 # The top bar's position bar (#2010): its name says the focused column and
 # the visible range the compositor reports, and the part in view is drawn
 # brighter than the rest of the strip. $1 is the end of the strip in view,
@@ -2742,13 +2846,20 @@ position_bar_shows() {
     a11y_until "$ARTIFACTS/a11y-scroll-position-$1.json" \
         "any(.[]; .showing and (.name | test(\"$position_pattern\")) and .bounds[2] > 0)" ||
         fail G-SCROLL-POSITION "the top bar does not show a workspace indicator matching $position_pattern"
-    # The first workspace's row: the rows are centred in the indicator.
-    read -r position_left position_right position_y <<EOF
+    # The first workspace's row: the rows are centred in the indicator. Some
+    # GTK builds leave the panel button's padding out of a widget's reported
+    # origin (close_dialog_button), so the row's ends are read off the picture
+    # there, and only its size and height are taken from the report.
+    read -r position_from position_width position_y <<EOF
 $(jq -r --arg re "$position_pattern" '[.[] | select(.showing and (.name | test($re)))][0].bounds |
-    "\(.[0] + 4 | floor) \(.[0] + .[2] - 5 | floor) \(.[1] + .[3] / 2 - 3 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
+    "\(.[0] | floor) \(.[2] | floor) \(.[1] + .[3] / 2 - 3 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
 EOF
     position_png="$ARTIFACTS/24l-scroll-position-$1.png"
     scrot -o "$position_png" >/dev/null
+    position_row="$(bar_row "$position_png" "$position_from" "$position_width" "$position_y")" ||
+        fail G-SCROLL-POSITION "no $position_width px bar is drawn at the workspace indicator ($position_from,$position_y)"
+    position_left="${position_row% *}"
+    position_right="${position_row#* }"
     read -r _ position_seen _ <<EOF
 $(px "$position_png" "$position_left" "$position_y")
 EOF
@@ -3914,7 +4025,7 @@ cstate '.mosaic.active | not' "mosaic off from quick settings" ||
     fail G-QS-WINDOW-LAYOUT "Windowed did not stop Mosaic"
 # The menu's last item opens the Extensions window's page (#2017). A
 # stand-in records how it was launched; the page itself is proved by
-# `cargo test -p tuna-shell-gtk --test extension_settings`.
+# `cargo test -p tuna-extensions-app --test extension_settings`.
 cat >"$ARTIFACTS/bin/tuna-extensions" <<EXTENSIONS
 #!/bin/sh
 printf '%s\n' "\$*" >>"$ARTIFACTS/window-layout-settings-calls"
@@ -4129,14 +4240,16 @@ cstate ".focused == $tour_moved and .strip_offset > $tour_offset" "view slid" ||
     fail G-SCROLL-TOUR "Super+] did not slide the view from $tour_offset"
 tour_step 9 "Switch to another workspace"
 tour_there="$(jq .active_workspace "$CSTATE")"
-# Down to the empty one, not up to the user's, and back for the next step.
-xdotool key super+Page_Down
-cstate ".active_workspace != $tour_there and .active_workspace != $tour_ws" "workspace switched" ||
-    fail G-SCROLL-TOUR "Super+Page_Down did not switch workspace"
-tour_step 10 "Move the window to another workspace: Super+Alt+Shift+"
+# Up to the user's, where the card asks them back before they move a window
+# of their own (#3889).
 xdotool key super+Page_Up
+cstate ".active_workspace == $tour_ws" "workspace switched" ||
+    fail G-SCROLL-TOUR "Super+Page_Up did not switch to the user's workspace $tour_ws"
+tour_step 10 "Go back to a practice window first: Super+"
+xdotool key super+Page_Down
 cstate ".active_workspace == $tour_there and .focused == $tour_moved" "back to the practice workspace" ||
-    fail G-SCROLL-TOUR "Super+Page_Up did not go back to window $tour_moved on workspace $tour_there"
+    fail G-SCROLL-TOUR "Super+Page_Down did not go back to window $tour_moved on workspace $tour_there"
+tour_step 10 "Move the window to another workspace: Super+Alt+Shift+"
 xdotool key super+shift+alt+Right
 cstate ".focused == $tour_moved and .active_workspace != $tour_there and
     (.active_workspace as \$here | any(.windows[]; .id == $tour_moved and .workspace == \$here))" "window moved to another workspace" ||
@@ -4153,7 +4266,7 @@ tour_gone "the last step" "$tour_count"
 cstate "([.windows[] | {id, workspace}] | sort_by(.id)) == $tour_places" "user windows in place" ||
     fail G-SCROLL-TOUR "the whole tour moved a user window: $tour_places then $(jq -c '[.windows[] | {id, workspace}]' "$CSTATE")"
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and opens two practice windows on an empty workspace, with one card; starting it answers the offer; Super+Return opens a third practice window and, with Super+Left, moves it on; Skip and Super+Shift+T close the practice windows, go back to Windowed and to the user's workspace and window; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts it too; by keyboard alone all 12 steps go on in turn to the end, which closes every practice window and leaves the user's windows where they were"
+pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and opens two practice windows on an empty workspace, with one card; starting it answers the offer; Super+Return opens a third practice window and, with Super+Left, moves it on; Skip and Super+Shift+T close the practice windows, go back to Windowed and to the user's workspace and window; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts it too; by keyboard alone all 12 steps go on in turn to the end, step 10 asking the user back from their own workspace first, which closes every practice window and leaves the user's windows where they were"
 sleep 1
 
 # The offer of the tour (#2015), made once, on the first switch to Scrolling.
@@ -4553,11 +4666,36 @@ PLACE
     done
     mtp_recorded_click "$1"
 }
+# Click Activities in the panel. In scroll mode the workspace rows in it are a
+# scrollbar, and only the space before them opens the overview.
+mtp_activities_click() {
+    mtp_dump="$ARTIFACTS/a11y-$mtp_gate-click.json"
+    jq -e '.session_mode == "scroll"' "$CSTATE" >/dev/null || {
+        mtp_layer_click tuna-panel Activities
+        return
+    }
+    MTP_ROWS='. as $all | [range(length) | select($all[.] | .showing and .name == "Activities" and .bounds[2] > 0)][0] as $i
+        | select($i != null)
+        | [$all[$i + 1:][] | select(.showing and .role == "slider" and (.name | startswith("Workspace ")))][0].bounds as $rows
+        | select($rows != null) | $rows[0] - $all[$i].bounds[0]'
+    a11y_until "$mtp_dump" "$MTP_ROWS" || mtp_fail "no workspace rows in Activities on screen"
+    mtp_point="$(jq -er --slurpfile state "$CSTATE" "($MTP_ROWS) as \$space"'
+        | ([$state[0].layers[] | select(.namespace == "tuna-panel") | .rect][0]) as $at
+        | "\($at[0] + $space / 2 | floor) \($at[1] + $at[3] / 2 | floor)"' "$mtp_dump")" ||
+        mtp_fail "Activities has no place on screen"
+    xdotool mousemove --window "$WID" "${mtp_point% *}" "${mtp_point#* }" click 1
+}
+# For a click on Activities that left the overview as it was: where it went
+# and the state it met (#3337).
+mtp_overview_report() {
+    printf '(clicked %s; %s)' "$mtp_point" "$(jq -c '{overview_open, session_mode,
+        panel: [.layers[] | select(.namespace == "tuna-panel") | .rect][0]}' "$CSTATE" || echo unknown)"
+}
 # Open the app $1 as the card says: Activities, then its icon in the dash.
 mtp_open_app() {
     mtp_windows="$(jq '.windows | length' "$CSTATE")"
-    mtp_layer_click tuna-panel Activities
-    cstate '.overview_open' "overview for $1" || mtp_fail "clicking Activities did not open the overview"
+    mtp_activities_click
+    cstate '.overview_open' "overview for $1" || mtp_fail "clicking Activities did not open the overview $(mtp_overview_report)"
     # Time for the dash to slide into place.
     sleep 1
     mtp_layer_click tuna-shell-dash "$1"
@@ -4742,8 +4880,8 @@ sp_under() {
 # Activities opens or closes the overview: $1 is true or false.
 sp_overview() {
     jq -e ".overview_open == $1" "$CSTATE" >/dev/null && return 0
-    mtp_layer_click tuna-panel Activities
-    cstate ".overview_open == $1" "overview open: $1" || mtp_fail "clicking Activities did not set the overview open: $1"
+    mtp_activities_click
+    cstate ".overview_open == $1" "overview open: $1" || mtp_fail "clicking Activities did not set the overview open: $1 $(mtp_overview_report)"
     # Time for the overview to settle.
     sleep 1
 }
@@ -4818,12 +4956,14 @@ read -r sp_x sp_y sp_way <<EOF2
 $(sp_edge)
 EOF2
 [ -n "$sp_way" ] || mtp_fail "neither side edge of the widened window is on screen"
-# The compositor's own resize cursor shows beside a full-width column.
+# The double click made a full-width column. Its window is not told it is
+# maximized, so it keeps its resize border and shows its own cursor there, as
+# a picture without a name or as a named shape.
 sp_cursor=e-resize
 [ "$sp_way" = 1 ] || sp_cursor=w-resize
 xdotool mousemove --window "$WID" "$sp_x" "$sp_y"
-cstate ".cursor.source == \"grab\" and .cursor.name == \"$sp_cursor\"" "resize cursor beside the column" ||
-    mtp_fail "no $sp_cursor cursor at $sp_x,$sp_y beside the column: $(jq -c .cursor "$CSTATE"); under the pointer there: $(sp_under "$sp_x" "$sp_y")"
+cstate ".cursor.source == \"client\" and (.cursor.kind == \"surface\" or .cursor.name == \"$sp_cursor\")" "resize cursor beside the column" ||
+    mtp_fail "the window shows no $sp_cursor cursor at $sp_x,$sp_y beside the column: $(jq -c .cursor "$CSTATE"); under the pointer there: $(sp_under "$sp_x" "$sp_y")"
 drag "$sp_x" "$sp_y" $((sp_x - sp_way * 200)) "$sp_y"
 cstate ".focused_rect[2] < $sp_width" "column narrowed by its edge" || {
     sp_side=right
@@ -4933,7 +5073,8 @@ sp_click "${sp_point% *}" "${sp_point#* }"
 cstate ".active_workspace == $sp_there" "workspace clicked in the overview" ||
     mtp_fail "clicking a workspace in the overview did not switch to it"
 
-sp_step 10 "Move the window to another workspace"
+# Away from the practice windows, the card asks the user back first (#3889).
+sp_step 10 "Go back to a practice window first"
 sleep 1
 sp_overview true
 sp_point="$(sp_thumbnail "$sp_here")"
@@ -4942,14 +5083,15 @@ cstate ".active_workspace == $sp_here" "back on the practice workspace" ||
     mtp_fail "clicking the practice workspace in the overview did not switch back"
 sleep 1
 sp_overview true
-# A practice window if one shows clear of the card: "id x y".
+# A practice window that shows clear of the card: "id x y". The move of any
+# other window does not complete the step.
 sp_to="$(jq -er --argjson ids "$tour_ids" --argjson w "$WIDTH" '
     [.layers[] | select(.namespace == "tuna-layout-tour") | .rect] as $cards
     | [.previews[] | select(.id as $id | $ids | index($id) | not)
         | {id, app: (.app_id // ""), x: (.rect[0] + .rect[2] / 2 | floor), y: (.rect[1] + .rect[3] / 2 | floor)}
-        | select(.x >= 4 and .x <= $w - 4)
+        | select((.app | startswith("tuna-tour-app-") | not) and .x >= 4 and .x <= $w - 4)
         | select(. as $p | all($cards[]; $p.x < .[0] or $p.x >= .[0] + .[2] or $p.y < .[1] or $p.y >= .[1] + .[3]))]
-    | sort_by(.app | startswith("tuna-tour-app-")) | .[0] // empty | "\(.id) \(.x) \(.y)"' "$CSTATE")" ||
+    | .[0] // empty | "\(.id) \(.x) \(.y)"' "$CSTATE")" ||
     mtp_fail "no preview to drag: $(jq -c .previews "$CSTATE")"
 read -r sp_id sp_x sp_y <<EOF2
 $sp_to
@@ -6245,7 +6387,7 @@ cstate '(.overview_open | not) and .overview_progress == 0 and .overview_motion.
 pass G-OVERVIEW-EASING "opening follows EASE_OUT_SINE and closing EASE_OUT_QUAD over 250 ms, sampled mid-transition, and the card clip radius is 30 x progress, scaled with the card"
 
 # GNOME 51's top panel fades between #000000 and transparent over 250 ms
-# ease-out-quad as the overview opens and closes (_panel.scss:11-18).
+# ease-in-out-quad as the overview opens and closes (_panel.scss:11-18).
 # The fade runs on the frozen proof clock (TUNA_ANIMATION_CLOCK); Reduced
 # Motion keeps it and animations off lands it at once (#499).
 motion_policy Full
@@ -6265,9 +6407,13 @@ panel_mark="$(log_mark)"
 xdotool key Super_L
 log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=full clock=manual" ||
     { real_clock; fail G-PANEL-TRANSITION "opening the overview did not start the panel's 250 ms fade"; }
-panel_after 125
-log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
-    { real_clock; fail G-PANEL-TRANSITION "125 ms into opening, panel alpha was not ease-out-quad 0.2500"; }
+# A quarter of the way tells ease-in-out from linear, which agree halfway.
+panel_after 62
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.8770" ||
+    { real_clock; fail G-PANEL-TRANSITION "62 ms into opening, panel alpha was not ease-in-out-quad 0.8770"; }
+panel_after 63
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.5000" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms into opening, panel alpha was not ease-in-out-quad 0.5000"; }
 sleep 0.3
 scrot "$ARTIFACTS/panel-trans-open-125ms.png" >/dev/null
 panel_open_mid="$(px "$ARTIFACTS/panel-trans-open-125ms.png" 300 5)"
@@ -6277,27 +6423,27 @@ log_wait "$panel_mark" "panel-fade fade settle alpha=0.0000" ||
 sleep 0.3
 scrot "$ARTIFACTS/panel-trans-open-250ms.png" >/dev/null
 panel_open_end="$(px "$ARTIFACTS/panel-trans-open-250ms.png" 300 5)"
-# Compositor overview backdrop is rgb(34, 34, 38): 125 ms ease-out-quad
-# puts black panel alpha at 0.25, so rgb is ~75% of the settled pixel.
+# Compositor overview backdrop is rgb(34, 34, 38): 125 ms ease-in-out-quad
+# puts black panel alpha at 0.5, so rgb is ~50% of the settled pixel.
 "$PY" -c '
 import sys
 mid = [int(x) for x in sys.argv[1].split()]
 end = [int(x) for x in sys.argv[2].split()]
 assert sum(end) > 60, f"settled overview panel not transparent over backdrop: {end}"
 for m, e in zip(mid, end):
-    want = e * 0.75
-    assert 0 < m < e and abs(m - want) <= 4, f"mid {mid} not 75% of {end}"
+    want = e * 0.5
+    assert 0 < m < e and abs(m - want) <= 4, f"mid {mid} not 50% of {end}"
 ' "$panel_open_mid" "$panel_open_end" ||
-    { real_clock; fail G-PANEL-TRANSITION "open pixels did not follow out-quad fade (mid='$panel_open_mid' end='$panel_open_end')"; }
+    { real_clock; fail G-PANEL-TRANSITION "open pixels did not follow in-out-quad fade (mid='$panel_open_mid' end='$panel_open_end')"; }
 
-# Closing fades back to #000000 over 250 ms ease-out-quad.
+# Closing fades back to #000000 over 250 ms ease-in-out-quad.
 panel_mark="$(log_mark)"
 xdotool key Escape
 log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.0000 to=1.0000 ms=250 motion=full clock=manual" ||
     { real_clock; fail G-PANEL-TRANSITION "closing the overview did not start the panel's 250 ms fade back"; }
 panel_after 125
-log_wait "$panel_mark" "panel-fade fade frame alpha=0.7500" ||
-    { real_clock; fail G-PANEL-TRANSITION "125 ms into closing, panel alpha was not ease-out-quad 0.7500"; }
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.5000" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms into closing, panel alpha was not ease-in-out-quad 0.5000"; }
 sleep 0.3
 scrot "$ARTIFACTS/panel-trans-close-125ms.png" >/dev/null
 panel_close_mid="$(px "$ARTIFACTS/panel-trans-close-125ms.png" 300 5)"
@@ -6314,10 +6460,10 @@ import sys
 mid = [int(x) for x in sys.argv[1].split()]
 end = [int(x) for x in sys.argv[2].split()]
 for m, e in zip(mid, end):
-    want = e * 0.25
-    assert 0 < m < e and abs(m - want) <= 4, f"close mid {mid} not 25% of {end}"
+    want = e * 0.5
+    assert 0 < m < e and abs(m - want) <= 4, f"close mid {mid} not 50% of {end}"
 ' "$panel_close_mid" "$panel_open_end" ||
-    { real_clock; fail G-PANEL-TRANSITION "close pixels did not follow out-quad fade (mid='$panel_close_mid' end='$panel_open_end')"; }
+    { real_clock; fail G-PANEL-TRANSITION "close pixels did not follow in-out-quad fade (mid='$panel_close_mid' end='$panel_open_end')"; }
 
 # Reversal mid-fade starts from the currently drawn alpha without jumping.
 panel_mark="$(log_mark)"
@@ -6325,12 +6471,12 @@ xdotool key Super_L
 log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=full clock=manual" ||
     { real_clock; fail G-PANEL-TRANSITION "second open did not start"; }
 panel_after 125
-log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
-    { real_clock; fail G-PANEL-TRANSITION "second open did not reach 0.2500"; }
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.5000" ||
+    { real_clock; fail G-PANEL-TRANSITION "second open did not reach 0.5000"; }
 panel_mark="$(log_mark)"
 xdotool key Escape
-log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.2500 to=1.0000 ms=250 motion=full clock=manual" ||
-    { real_clock; fail G-PANEL-TRANSITION "closing mid-open did not reverse from alpha=0.2500"; }
+log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.5000 to=1.0000 ms=250 motion=full clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "closing mid-open did not reverse from alpha=0.5000"; }
 panel_after 250
 log_wait "$panel_mark" "panel-fade fade settle alpha=1.0000" ||
     { real_clock; fail G-PANEL-TRANSITION "reversed close did not settle black"; }
@@ -6342,8 +6488,8 @@ xdotool key Super_L
 log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=fade-only clock=manual" ||
     { real_clock; fail G-PANEL-TRANSITION "Reduced Motion dropped the panel's 250 ms fade"; }
 panel_after 125
-log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
-    { real_clock; fail G-PANEL-TRANSITION "125 ms in under Reduced Motion, panel alpha was not 0.2500"; }
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.5000" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms in under Reduced Motion, panel alpha was not 0.5000"; }
 panel_after 125
 log_wait "$panel_mark" "panel-fade fade settle alpha=0.0000" ||
     { real_clock; fail G-PANEL-TRANSITION "under Reduced Motion the panel did not settle transparent"; }
@@ -6369,7 +6515,7 @@ motion_policy Full
 real_clock || fail G-PANEL-TRANSITION "removing the clock file did not resume real time"
 cstate '(.overview_open | not) and .overview_progress == 0' "panel transition finished closed" ||
     fail G-PANEL-TRANSITION "the overview stayed open after panel transition checks"
-pass G-PANEL-TRANSITION "panel fades between #000000 ($panel_0ms) and transparent ($panel_open_end) over 250 ms ease-out-quad (mid open=$panel_open_mid, close=$panel_close_mid), reverses smoothly, keeps fade under Reduced Motion, and is instant with animations off"
+pass G-PANEL-TRANSITION "panel fades between #000000 ($panel_0ms) and transparent ($panel_open_end) over 250 ms ease-in-out-quad (mid open=$panel_open_mid, close=$panel_close_mid), reverses smoothly, keeps fade under Reduced Motion, and is instant with animations off"
 
 # A quick upward flick opens the overview from a quarter of the way,
 # as GNOME's swipe tracker projects it, and the fingers' 3.75 px/ms (75
@@ -6700,6 +6846,10 @@ cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI c
     fail G-SCREENSHOT-INTERACTIVE-OFF "Escape left the screenshot UI open"
 pass G-SCREENSHOT-INTERACTIVE-OFF "interactive-portal off refuses the portal's interactive screenshot without showing the UI; back on, the same request shows it and Escape answers without a picture"
 
+# The notification is transient, as GNOME's is: it shows as a banner and does
+# not stay in the list.
+shot_banners="$(gsettings get org.gnome.desktop.notifications show-banners)"
+tuna_gsettings_set org.gnome.desktop.notifications show-banners true
 open_qs
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot.json" 20 \
     --press "Take Screenshot" || fail G-SCREENSHOT-BUTTON "could not press Take Screenshot"
@@ -6708,16 +6858,24 @@ until [ -n "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png'
     [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
 [ -n "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null)" ] ||
     fail G-SCREENSHOT-BUTTON "no Pictures/Screenshots/Screenshot From *.png"
-sleep 1
+a11y_until "$ARTIFACTS/a11y-shot-banner.json" 'any(.[]; .showing and .name == "Screenshot captured")' ||
+    fail G-SCREENSHOT-BUTTON "no 'Screenshot captured' banner"
+# It waits for an away user, and goes 2 s after their input.
+xdotool mousemove --window "$WID" $((WIDTH / 4)) $((HEIGHT - 60))
+a11y_until "$ARTIFACTS/a11y-shot-banner-gone.json" 'all(.[]; (.showing and .name == "Screenshot captured") | not)' 20 ||
+    fail G-SCREENSHOT-BUTTON "the 'Screenshot captured' banner did not go"
+tuna_gsettings_set org.gnome.desktop.notifications show-banners "$shot_banners"
 xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-list.json" 20 ||
     fail G-SCREENSHOT-BUTTON "accessibility dump failed"
-showing "$ARTIFACTS/a11y-shot-list.json" "Screenshot captured" ||
-    fail G-SCREENSHOT-BUTTON "no 'Screenshot captured' notification"
+showing "$ARTIFACTS/a11y-shot-list.json" "Previous month" ||
+    fail G-SCREENSHOT-BUTTON "the date menu did not open"
+! showing "$ARTIFACTS/a11y-shot-list.json" "Screenshot captured" ||
+    fail G-SCREENSHOT-BUTTON "the 'Screenshot captured' notification stayed in the list"
 xdotool key Escape
 sleep 1
-pass G-SCREENSHOT-BUTTON "the button saves to Pictures/Screenshots and notifies"
+pass G-SCREENSHOT-BUTTON "the button saves to Pictures/Screenshots and says so in a banner, which does not stay in the list"
 
 # GNOME's screenshot UI on Print: Screen, then Capture saves the whole
 # screen where GNOME does.

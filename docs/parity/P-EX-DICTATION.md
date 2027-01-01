@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, nothing on by default. Not yet: a real Hex, microphone or speech model in CI. Owner: input; tracked in [#3757](https://github.com/tuna-os/tuna-desktop/issues/3757)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-DICTATION-LISTED
@@ -17,8 +19,8 @@
 - proof:G-DICTATION-GLOBAL
 - cargo:another_source_is_remembered_for_the_way_back
 - cargo:no_focused_field_changes_nothing
-- cargo:the_dictation_keys_are_taken_only_while_dictation_is_on
-- cargo:dictation_takes_f9_and_the_dictate_key_only_while_on
+- runa:only_the_dictation_bindings_take_f9_and_only_while_dictation_is_on
+- runa:dictation_takes_f9_and_the_dictate_key_only_while_on
 - cargo:toggle_records_then_transcribes_then_commits
 - cargo:focus_out_escape_and_disable_cancel_a_recording
 - cargo:a_cancelled_transcription_never_commits
@@ -26,6 +28,7 @@
 - cargo:status_reads_the_listener_and_the_model
 - cargo:pressing_again_before_hex_records_cancels
 - cargo:serialized_properties_parse_back_unchanged
+- proof:S-RUNA-DICTATION
 
 **Evidence:**
 
@@ -33,3 +36,4 @@
 drives Hex's `dictation start` and `dictation stop --print` and commits the text, so Hex needs no portal or virtual keyboard;
 preedit "Starting…"/"Listening…"/"Transcribing…" and an `InputMode` property show the state.
 Nested proof on a private ibus-daemon with a stand-in `hex` (`scripts/tuna-dictation-proof`; [dictation.md](../dictation.md))
+In a headless Runa session: F9 records and what the stand-in server heard is typed into the app, with the real engine, IBus and bridge (S-RUNA-DICTATION, `runa/dictation`).

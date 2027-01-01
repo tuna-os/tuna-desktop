@@ -148,7 +148,7 @@ class InstalledPolicy(unittest.TestCase):
                 return ''
             if args[0] == 'git':
                 return 'a' * 40
-            if args[0].startswith('/usr/bin/tuna-'):
+            if args[0].startswith(('/usr/bin/tuna-', '/usr/bin/runa-')):
                 return Path(args[0]).name + ' 0.1.0'
             return '0.1.0'
         with patch.object(os, 'getuid', return_value=1000), patch.dict(os.environ, {}, clear=True), patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="26.04"\n'), patch.object(M, 'run', side_effect=command), patch.object(M, 'owner', return_value={'name': 'tuna-desktop', 'version': '0.1.0'}), patch.object(M, 'digest', return_value={'sha256': '0' * 64}), patch.object(M, 'bounded_json', return_value={'commit': 'b' * 40, 'pr_head': 'c' * 40, 'files': {'icon-probe': '0' * 64, 'shortcut-inhibit-client': '0' * 64, 'tuna-bell-client': '0' * 64}}):
@@ -163,7 +163,7 @@ class InstalledPolicy(unittest.TestCase):
                 return ''
             if args[0] == 'git':
                 return 'a' * 40
-            if args[0].startswith('/usr/bin/tuna-'):
+            if args[0].startswith(('/usr/bin/tuna-', '/usr/bin/runa-')):
                 return Path(args[0]).name + ' ' + reported
             return deb_version
         with patch.object(os, 'getuid', return_value=1000), patch.dict(os.environ, {}, clear=True), patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="26.04"\n'), patch.object(M, 'run', side_effect=command), patch.object(M, 'owner', return_value={'name': 'tuna-desktop', 'version': deb_version}), patch.object(M, 'digest', return_value={'sha256': '0' * 64}), patch.object(M, 'bounded_json', return_value=companion):
@@ -295,6 +295,15 @@ class PackagePolicy(unittest.TestCase):
         helper.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'packaging/marlin/tuna-geoclue-agent-policy', helper)
         helper.chmod(0o755)
+        # Tuna Settings' entry, which runa/setup fetches; no network here.
+        settings = self.stage / 'usr/share/applications/org.tunaos.Settings.desktop'
+        settings.write_text('[Desktop Entry]\nType=Application\nName=Settings\nExec=tuna-settings\nIcon=org.gnome.Settings\n')
+        settings.chmod(0o644)
+        # And what polkit asks for its Disk Encryption page.
+        policy = self.stage / 'usr/share/polkit-1/actions/org.tunaos.settings.disk.policy'
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text('<policyconfig/>\n')
+        policy.chmod(0o644)
         # The opt-in dictation engine (#1915) that the IBus component execs.
         engine = self.stage / 'usr/libexec/tuna-dictation-engine'
         engine.write_text('#!/bin/sh\nexit 0\n')
@@ -308,7 +317,7 @@ class PackagePolicy(unittest.TestCase):
         self.env = dict(os.environ, PATH=str(self.tools) + ':' + os.environ['PATH'], FIXTURE=str(self.stage))
         self.tool('dpkg-deb', '''case "$1" in
 -c) find "$FIXTURE" -type f | while read -r path; do echo "-rwxr-xr-x $path"; done ;;
--f) case "$3" in Version) echo 0.1.0 ;; Depends) echo 'libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.4), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager' ;; Recommends) echo 'geoclue-2.0, ibus, gstreamer1.0-tools, fuse3' ;; Replaces|Conflicts|Provides) echo roost ;; esac ;;  # tuna-rename: keep
+-f) case "$3" in Version) echo 0.1.0 ;; Depends) echo 'libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.4), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, libvulkan1, mesa-vulkan-drivers, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager' ;; Recommends) echo 'geoclue-2.0, ibus, gstreamer1.0-tools, fuse3' ;; Replaces|Conflicts|Provides) echo roost ;; esac ;;  # tuna-rename: keep
 -x) cp -pR "$FIXTURE/." "$3/" ;;
 --ctrl-tarfile) tar --owner=0 --group=0 -C "$FIXTURE" -cf - ./conffiles ;;
 --fsys-tarfile) tar --owner=0 --group=0 -C "$FIXTURE" -cf - ./usr ./etc ;;
@@ -325,6 +334,10 @@ esac''')
 
     def check(self):
         return subprocess.run(['sh', str(ROOT / 'scripts/check-release-package'), 'controlled.deb'], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10).returncode
+
+    def test_missing_settings_launcher_rejected(self):
+        (self.stage / 'usr/share/applications/org.tunaos.Settings.desktop').unlink()
+        self.assertNotEqual(self.check(), 0)
 
     def test_positive_controlled_tool_policy(self):
         self.assertEqual(self.check(), 0)
@@ -652,7 +665,7 @@ class ReleaseDelegatePolicy(unittest.TestCase):
                 path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
                 path.chmod(0o755)
             tool('git', 'echo v0.1.0')
-            tool('cargo', 'test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app"')
+            tool('cargo', 'test "$*" = "build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa" || test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app"')
             tool('dpkg-shlibdeps', 'exit 9' if failure == 'shlibs' else ('echo unknown' if failure == 'malformed' else 'echo "shlibs:Depends=libc6 (>= 2.36)"'))
             # tuna-rename: keep-begin
             tool('dpkg-deb', '''test "$1" = --root-owner-group
@@ -678,6 +691,8 @@ assert_mode 755 "$3/usr/bin/tuna-clouddrive"
 assert_mode 755 "$3/usr/bin/tuna-assisted"
 assert_mode 755 "$3/usr/bin/tuna-assist-app"
 assert_mode 644 "$3/usr/share/applications/org.tunaos.AssistApp.desktop"
+assert_mode 644 "$3/usr/share/applications/org.tunaos.Settings.desktop"
+assert_mode 644 "$3/usr/share/polkit-1/actions/org.tunaos.settings.disk.policy"
 for path in usr/lib/systemd/user/tuna-assisted.service usr/share/dbus-1/services/org.tunaos.Assist1.service; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
@@ -699,10 +714,22 @@ done
 for hook in preinst postinst prerm postrm config triggers; do test ! -e "$3/DEBIAN/$hook"; done
 cp "$3/DEBIAN/control" "$OUTPUT"''')
             # tuna-rename: keep-end
-            # tuna-extensions (the Extensions window) is built with
-            # tuna-shell-gtk and reports no version of its own.
+            # tuna-extensions (the Extensions window) reports no version of
+            # its own.
+            setup = root / 'runa/setup'
+            setup.parent.mkdir()
+            setup.write_text('''#!/bin/sh
+set -eu
+data=runa/.deps/rune-adwaita/apps/tuna-settings/data
+mkdir -p "$data"
+printf '%s\\n' '[Desktop Entry]' Type=Application Name=Settings Exec=tuna-settings Icon=org.gnome.Settings >"$data/org.tunaos.Settings.desktop"
+printf '<policyconfig/>\\n' >"$data/org.tunaos.settings.disk.policy"
+''')
+            setup.chmod(0o755)
             for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-extensions', 'tuna-dictation-engine'):
-                path = root / 'target/release' / name
+                # Runa is a workspace of its own, built beside the others.
+                runa = name in ('runa-tuna', 'tuna-settings')
+                path = root / ('target/runa/release' if runa else 'target/release') / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/sh\necho "' + name + ' 0.1.0"\nexit ' + str(version_exit if name == 'tuna-shell-gtk' else 0) + '\n')
                 path.chmod(0o755)
@@ -744,6 +771,10 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
             self.assertIn(field + ': roost\n', control)  # tuna-rename: keep
         depends = next(line.removeprefix('Depends: ') for line in control.splitlines() if line.startswith('Depends: ')).split(', ')
         self.assertIn('libpam0g', depends)
+        # Runa opens it by name, and draws with a driver behind it: Mesa's software
+        # one where the graphics card has none.
+        self.assertIn('libvulkan1', depends)
+        self.assertIn('mesa-vulkan-drivers', depends)
         self.assertIn('gsettings-desktop-schemas', depends)
         self.assertIn('gnome-settings-daemon-common', depends)
         self.assertNotIn('libpam0', depends)

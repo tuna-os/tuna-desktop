@@ -28,8 +28,9 @@ CRASHED = {"ActiveState": "failed", "SubState": "failed", "Result": "exit-code",
            "ExecMainCode": "1", "ExecMainStatus": "1"}
 KILLED = {"ActiveState": "inactive", "SubState": "dead", "Result": "success",
           "ExecMainCode": "2", "ExecMainStatus": "11"}
-NEVER_RAN = {"ActiveState": "inactive", "SubState": "dead", "Result": "success",
-             "ExecMainCode": "0", "ExecMainStatus": "0"}
+# systemd unloaded the inactive unit and lost how it exited.
+UNLOADED = {"ActiveState": "inactive", "SubState": "dead", "Result": "success",
+            "ExecMainCode": "0", "ExecMainStatus": "0"}
 
 
 class FakeSession:
@@ -90,13 +91,18 @@ class ObserveAfterIdleExit(unittest.TestCase):
         self.assertEqual(receipt["reactivated_after_idle_exit"]["before"], IDLE_EXIT)
         self.assertEqual(receipt["original"], {"marker": "original"})
 
+    def test_exit_history_lost_to_unloading_still_restarts_a_prepared_unit(self):
+        session, receipt = self.observe(UNLOADED)
+        self.assertTrue(session.started)
+        self.assertEqual(receipt["reactivated_after_idle_exit"]["before"], UNLOADED)
+
     def test_running_unit_is_not_restarted(self):
         session, receipt = self.observe(ACTIVE)
         self.assertFalse(session.started)
         self.assertNotIn("reactivated_after_idle_exit", receipt)
 
     def test_crash_is_not_hidden_by_a_restart(self):
-        for unit in (CRASHED, KILLED, NEVER_RAN):
+        for unit in (CRASHED, KILLED):
             with self.subTest(unit=unit):
                 with self.assertRaises(FIXTURE.FixtureError) as caught:
                     self.observe(unit)

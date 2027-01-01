@@ -20,6 +20,9 @@ Gates (assertions.txt):
                      own size, none overlapping, all inside the work area
   G-MOSAIC-FREEZE    maximizing a tiled window holds the other windows'
                      layout until it is restored
+  G-MOSAIC-EDGE-TILE  Super+Left tiles the focused window: the others are
+                     laid out in the right half, none under it; again, and
+                     they take the whole work area back (#3895)
   G-MOSAIC-OVERFLOW  a fifth, fixed-size window too big to fit even with
                      everyone shrunk floats (overflow) and the four tiled
                      windows do not move
@@ -64,6 +67,14 @@ Gates (assertions.txt):
                      gets its own size back and lies inside the work area,
                      though from its tile that size would cross the right
                      and bottom edges (#2246)
+  G-OVERLAY-MOSAIC   a window of the default org.tuna.shell.scratch
+                     overlay-windows (Quickcast's webcam bubble) is never
+                     tiled, stays above a tiled window that is clicked, and
+                     shows on the next workspace too
+  G-OVERLAY-SCROLL   in scroll mode it floats above the strip, also when
+                     another column opens
+  G-OVERLAY-SETTING  taken off overlay-windows, live, it becomes a column;
+                     matched again, by a title pattern, it floats on top
   G-MOSAIC-NEW-WORKSPACE  overflow set to new-workspace, live: the window that
                      does not fit moves alone to a new workspace with the
                      view, and returns once closing another makes room (#2177)
@@ -209,12 +220,13 @@ def request(title, kind, generation):
     os.replace(staged, path)
 
 
-def open_window(title, size, color, fixed=False, solid=False):
+def open_window(title, size, color, fixed=False, solid=False, app_id=None):
     return spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), title, color],
                  f"window-{title.lower()}",
                  {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland",
                   "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}", "TUNA_TEST_FIXED": "1" if fixed else "0",
                   "TUNA_TEST_SOLID_BACKGROUND": "1" if solid else "0",
+                  "TUNA_TEST_APP_ID": app_id or f"tuna-test-{title.lower()}",
                   "TUNA_TEST_REQUESTS": str(art / f"requests-{title.lower()}.json")})
 
 
@@ -409,6 +421,26 @@ try:
     # The client commits its restored size a moment after the layout changes.
     wait(lambda d: rects(d) == before_freeze, "restore-freeze")
     results.append("G-MOSAIC-FREEZE pass maximized coverage held the layout; restore moved no windows")
+
+    # An edge-tiled window takes its half: the others move beside it (#3895).
+    half = work[2] // 2
+    free = [work[0] + half, work[1], work[2] - half, work[3]]
+
+    def beside(d):
+        tiled_ids = d["mosaic"]["tiled"]
+        return (d["mosaic"]["work_area"] == free and not d["mosaic"]["drawn"]
+                and len(tiled_ids) == 3 and frozen_id not in tiled_ids
+                and all(inside(rects(d)[i], free) and not overlaps(rects(d)[i], rects(d)[frozen_id])
+                        for i in tiled_ids))
+
+    subprocess.run(["xdotool", "key", "super+Left"], env=env, check=True)
+    edge = wait(beside, "edge-tile")
+    screenshot("01a-edge-tiled")
+    valid_arrangement(edge, "edge-tiled")
+    subprocess.run(["xdotool", "key", "super+Left"], env=env, check=True)
+    wait(lambda d: d["mosaic"]["work_area"] == work and rects(d) == before_freeze, "edge-untile")
+    results.append(f"G-MOSAIC-EDGE-TILE pass window {frozen_id} tiled left; 3 windows laid out in {free}, "
+                   "and back over the whole work area")
 
     before = {i: rects(four)[i] for i in four["mosaic"]["tiled"]}
 
@@ -862,6 +894,79 @@ try:
     for title in list(clients):
         stop(clients.pop(title))
     wait(lambda d: not d["windows"], "off-empty")
+
+    # Overlay windows (org.tuna.shell.scratch overlay-windows), by default
+    # Quickcast's webcam bubble, matched by app id and title.
+    overlays = subprocess.check_output(["gsettings", "get", "org.tuna.shell.scratch", "overlay-windows"],
+                                       env=env, text=True).strip()
+    assert overlays == "['org.tunaos.Quickcast:Quickcast Webcam']", f"overlay-windows defaults to {overlays}"
+
+    def named(d, app):
+        return {w["app_id"]: w for w in d["windows"]}[app]
+
+    def overlaid(d):
+        """The bubble floats, on every workspace, above every other window."""
+        w = named(d, "org.tunaos.Quickcast")
+        m = d["mosaic"]
+        return (w["layout"] == "Floating" and w["on_all_workspaces"] and w["id"] in d["above"]
+                and d["stacking"][-1] == w["id"] and w["id"] not in m["tiled"] + m["overflow"])
+
+    subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "mosaic"], env=env, check=True)
+    wait(lambda d: d["mosaic"]["active"], "overlay-mosaic")
+    clients["Papa"] = open_window("Papa", (700, 500), colors[0])
+    papa = named(wait(settled(1), "overlay-papa"), "tuna-test-papa")["id"]
+    clients["Bubble"] = open_window("Quickcast Webcam", (300, 240), "#c01c28", fixed=True,
+                                    app_id="org.tunaos.Quickcast")
+    # It has a placeholder size until its client commits its own.
+    wait(lambda d: overlaid(d) and d["mosaic"]["tiled"] == [papa] and not d["mosaic"]["drawn"]
+         and named(d, "org.tunaos.Quickcast")["rect"][2] < 700, "overlay-opened")
+    # Clicking the tiled window focuses and raises it, but not past the bubble.
+    x, y = subprocess.check_output(
+        [sys.executable, str(root / "scripts/lib/tuna-focus-points.py"), str(art / "overlay-opened.json"),
+         "visible", str(papa)], text=True).split()
+    subprocess.run(["xdotool", "windowfocus", "--sync", nested], env=env, check=True)
+    subprocess.run(["xdotool", "mousemove", x, y, "click", "1"], env=env, check=True)
+    wait(lambda d: d["focused"] == papa, "overlay-papa-focused", timeout=10)
+    time.sleep(.5)
+    shown = wait(lambda d: d["focused"] == papa and overlaid(d), "overlay-above", timeout=5)
+    bubble = named(shown, "org.tunaos.Quickcast")["id"]
+    home = shown["active_workspace"]
+    screenshot("05c-overlay-mosaic")
+    chord("super+Page_Down")
+    wait(lambda d: d["active_workspace"] != home and named(d, "tuna-test-papa")["workspace"] == home
+         and overlaid(d) and named(d, "org.tunaos.Quickcast")["workspace"] == d["active_workspace"],
+         "overlay-next-workspace", timeout=10)
+    chord("super+Page_Up")
+    wait(lambda d: d["active_workspace"] == home and overlaid(d), "overlay-home", timeout=10)
+    results.append(f"G-OVERLAY-MOSAIC pass window {bubble} untiled beside tiled {papa}, above it once clicked, "
+                   "and on the next workspace")
+
+    subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "scrolling"], env=env, check=True)
+    wait(lambda d: d["session_mode"] == "scroll" and overlaid(d)
+         and named(d, "tuna-test-papa")["layout"] == "Strip", "overlay-scroll")
+    clients["Quebec"] = open_window("Quebec", (500, 400), colors[1])
+    wait(lambda d: len(d["windows"]) == 3 and named(d, "tuna-test-quebec")["layout"] == "Strip" and overlaid(d),
+         "overlay-scroll-column")
+    time.sleep(.5)
+    wait(overlaid, "overlay-scroll-stays", timeout=5)
+    screenshot("05d-overlay-scroll")
+    results.append(f"G-OVERLAY-SCROLL pass window {bubble} floats above the strip's columns, also a new one")
+
+    subprocess.run(["gsettings", "set", "org.tuna.shell.scratch", "overlay-windows", "[]"], env=env, check=True)
+
+    def released(d):
+        w = named(d, "org.tunaos.Quickcast")
+        return w["layout"] == "Strip" and not w["on_all_workspaces"] and w["id"] not in d["above"]
+    wait(released, "overlay-released", timeout=10)
+    subprocess.run(["gsettings", "set", "org.tuna.shell.scratch", "overlay-windows", "[':Quickcast W*']"],
+                   env=env, check=True)
+    wait(overlaid, "overlay-matched-again", timeout=10)
+    results.append(f"G-OVERLAY-SETTING pass window {bubble} became a column with overlay-windows [] and an "
+                   "overlay again with [':Quickcast W*']")
+    subprocess.run(["gsettings", "reset", "org.tuna.shell.scratch", "overlay-windows"], env=env, check=True)
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "overlay-empty")
     subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "mosaic"], env=env, check=True)
     wait(lambda d: d["mosaic"]["active"], "on-again")
 

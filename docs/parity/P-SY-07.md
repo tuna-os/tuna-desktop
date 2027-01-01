@@ -63,6 +63,11 @@
 - cargo:clients_register_unregister_and_leave_with_their_bus_name
 - cargo:registered_clients_are_asked_before_the_dialog_and_may_object
 - cargo:gnome_session_ctl_initializes_and_only_a_confirmed_logout_stops_clients
+- proof:V-RUNA-SUSPEND-MENU
+- proof:V-RUNA-LOGOUT
+- proof:V-RUNA-RESTART
+- proof:V-RUNA-POWER-OFF
+- proof:S-RUNA-LEAVING
 
 **Evidence:**
 
@@ -96,3 +101,5 @@ Log Out ends the compositor instead of calling logind's `Session.Terminate`: Ter
 gsd-media-keys' power key under `power-button-action` interactive reaches the dialog in the Marlin VM (V-POWER-BUTTON);
 apps' logout, user-switch and suspend inhibits through the Inhibit portal (xdg-desktop-portal-gtk, as on GNOME 51) reach the manager, are listed by the logout and power-off dialogs and hold gnome-session's weak logind inhibitor (`gsm_systemd_set_inhibitors`, `crates/compositor/src/session_system_inhibitor.rs`);
 the session restarts xdg-desktop-portal-gtk once the shell owns org.gnome.ScreenSaver, since it picks the idle-only fallback when started before (#1532)
+On the installed Marlin image: Suspend, Log Out, Restart and Power Off from Runa's power menu are carried out by the real logind, each question can be refused, and the login after either works (V-RUNA-SUSPEND-MENU, V-RUNA-LOGOUT, V-RUNA-RESTART, V-RUNA-POWER-OFF, `runa/vm/drive`).
+In a headless Runa session: the question says who else is signed in and which updates will be installed, and Cancel closes it (S-RUNA-LEAVING, `runa/leaving`).

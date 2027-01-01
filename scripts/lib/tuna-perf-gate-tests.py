@@ -100,7 +100,7 @@ def budget(max_ratio, ceiling=None, floor=1.0, enforced=True, evidence=RUN.forma
 class Attribution(unittest.TestCase):
     def test_process_names_map_to_roles(self):
         for name, role in (("tuna-compositor", "compositor"), ("gnome-shell", "compositor"),
-                           ("tuna-shell-gtk", "shell"), ("tuna-shell-host", "shell"), ("gjs", "shell"),
+                           ("tuna-shell-gtk", "shell"), ("runa-tuna", "shell"), ("tuna-shell-host", "shell"), ("gjs", "shell"),
                            ("Xwayland", "xwayland"), ("xdg-desktop-portal-gnome", "portals"),
                            ("xdg-desktop-portal", "portals"), ("gsd-color", "services"),
                            ("tuna-session", "services"), ("pipewire", "services"),

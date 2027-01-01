@@ -4,9 +4,10 @@
 # Usage:
 #   scripts/tuna-idle-wakeups-proof [--artifacts DIR] [--assertions FILE]
 #                                   [--settle SECONDS] [--seconds SECONDS]
+#                                   [--shell gtk|runa]
 #
 # Starts tuna-compositor --backend drm on the vkms card tuna-drm-smoke
-# loaded, under a private seatd and session bus, with the GTK shell as in
+# loaded (or any loaded vkms card), under a private seatd and session bus, with the GTK shell as in
 # a login, and leaves it alone. After --settle seconds (the compositor's
 # quiet fallback has backed off to no timeout by then: 0.5 + 1 + … + 32 s
 # after the last activity) it counts every thread's voluntary context
@@ -29,6 +30,11 @@
 # With TUNA_HW_CURSOR=1 (#1931, ADR 0015) both sessions must also have a
 # tuna-input thread and no refused cursor-plane call in their logs; no plane
 # need be in use. CI keeps that pass's assertions apart from the first's.
+#
+# With --shell runa the session's shell is Runa, the default (built in
+# runa/target, or TUNA_RUNA_BIN). Only the compositor is held to its budget:
+# Runa has none yet (ADR 0009), so its rate is recorded in D-IDLE-WAKEUPS-RUNA,
+# and D-ANIMATIONS-SOFTWARE, which reads the GTK shell's log, is left out.
 set -eu
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -36,6 +42,7 @@ ARTIFACTS="$ROOT/drm-smoke-artifacts/idle-wakeups"
 ASSERTIONS=""
 SETTLE=90
 SECONDS_MEASURED=60
+SHELL_KIND=gtk
 # Budgets in wakeups per second, from the fixed session on vkms (#1542):
 # the compositor measured about 0.1/s and the shell about 0.2/s (its clock's
 # minute and the screen-time tracker's 30 s check). Headroom covers a busy
@@ -48,10 +55,17 @@ while [ $# -gt 0 ]; do
         --assertions) ASSERTIONS="$2"; shift 2 ;;
         --settle) SETTLE="$2"; shift 2 ;;
         --seconds) SECONDS_MEASURED="$2"; shift 2 ;;
-        --help|-h) sed -n '2,31p' "$0"; exit 0 ;;
+        --shell) SHELL_KIND="$2"; shift 2 ;;
+        --help|-h) sed -n '2,37p' "$0"; exit 0 ;;
         *) echo "tuna-idle-wakeups-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
+ID=D-IDLE-WAKEUPS
+case "$SHELL_KIND" in
+    gtk) SHELL_NAME=tuna-shell-gtk ;;
+    runa) SHELL_NAME=runa-tuna; ID=D-IDLE-WAKEUPS-RUNA ;;
+    *) echo "tuna-idle-wakeups-proof: --shell is gtk or runa" >&2; exit 1 ;;
+esac
 mkdir -p "$ARTIFACTS"
 ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
 [ -n "$ASSERTIONS" ] || ASSERTIONS="$ARTIFACTS/assertions.txt"
@@ -100,8 +114,10 @@ done
 [ -n "$CARD" ] || fail D-IDLE-WAKEUPS "no vkms card (run scripts/tuna-drm-smoke first)"
 sudo setfacl -m "u:$(id -un):rw" "$CARD"
 BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
-for bin in tuna-compositor tuna-shell-gtk; do
-    [ -x "$BIN/$bin" ] || fail D-IDLE-WAKEUPS "missing $BIN/$bin (tuna-drm-smoke builds it)"
+SHELL_BIN="$BIN/tuna-shell-gtk"
+[ "$SHELL_KIND" != runa ] || SHELL_BIN="${TUNA_RUNA_BIN:-$ROOT/runa/target/debug/runa-tuna}"
+for bin in "$BIN/tuna-compositor" "$SHELL_BIN"; do
+    [ -x "$bin" ] || fail "$ID" "missing $bin"
 done
 
 if systemctl is-active --quiet seatd 2>/dev/null; then
@@ -162,7 +178,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_COMPOSITOR_STATE -u TUNA_FORCE_ANIMATI
     GSETTINGS_BACKEND=keyfile DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
     LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" \
     "$BIN/tuna-compositor" --backend drm --socket tuna-idle-wakeups \
-    --shell-bin "$BIN/tuna-shell-gtk" >"$LOG" 2>&1 &
+    --shell-bin "$SHELL_BIN" >"$LOG" 2>&1 &
 COMP_PID=$!
 }
 
@@ -190,19 +206,19 @@ start_session
 
 end=$(($(date +%s) + 60))
 until grep -q 'drm: output' "$LOG" 2>/dev/null; do
-    kill -0 "$COMP_PID" 2>/dev/null || fail D-IDLE-WAKEUPS "compositor exited during startup"
-    [ "$(date +%s)" -le "$end" ] || fail D-IDLE-WAKEUPS "no output lit within 60 s"
+    kill -0 "$COMP_PID" 2>/dev/null || fail "$ID" "compositor exited during startup"
+    [ "$(date +%s)" -le "$end" ] || fail "$ID" "no output lit within 60 s"
     sleep 0.5
 done
 SHELL_PID=""
 until [ -n "$SHELL_PID" ]; do
-    SHELL_PID="$(pgrep -P "$COMP_PID" -x tuna-shell-gtk || true)"
-    [ "$(date +%s)" -le "$end" ] || fail D-IDLE-WAKEUPS "the GTK shell never started"
+    SHELL_PID="$(pgrep -P "$COMP_PID" -x "$SHELL_NAME" || true)"
+    [ "$(date +%s)" -le "$end" ] || fail "$ID" "$SHELL_NAME never started"
     [ -n "$SHELL_PID" ] || sleep 0.5
 done
 sleep "$SETTLE"
-kill -0 "$COMP_PID" 2>/dev/null || fail D-IDLE-WAKEUPS "compositor exited while idle"
-kill -0 "$SHELL_PID" 2>/dev/null || fail D-IDLE-WAKEUPS "the shell exited while idle"
+kill -0 "$COMP_PID" 2>/dev/null || fail "$ID" "compositor exited while idle"
+kill -0 "$SHELL_PID" 2>/dev/null || fail "$ID" "the shell exited while idle"
 
 # "<process> <tid> <thread name> <voluntary switches>" for every thread.
 snapshot() {
@@ -219,8 +235,8 @@ snapshot() {
 snapshot >"$ARTIFACTS/before.txt"
 sleep "$SECONDS_MEASURED"
 snapshot >"$ARTIFACTS/after.txt"
-kill -0 "$COMP_PID" 2>/dev/null || fail D-IDLE-WAKEUPS "compositor exited while measured"
-hw_cursor_live D-IDLE-WAKEUPS
+kill -0 "$COMP_PID" 2>/dev/null || fail "$ID" "compositor exited while measured"
+hw_cursor_live "$ID"
 
 # A thread that started meanwhile counts from zero; one that ended counts
 # what it did before the first snapshot not at all.
@@ -240,10 +256,14 @@ compositor_rate="$(sed -n 's/^compositor_total //p' "$ARTIFACTS/threads.txt")"
 shell_rate="$(sed -n 's/^shell_total //p' "$ARTIFACTS/threads.txt")"
 over() { awk -v rate="$1" -v budget="$2" 'BEGIN { exit !(rate > budget) }'; }
 if over "$compositor_rate" "$COMPOSITOR_BUDGET"; then
-    fail D-IDLE-WAKEUPS "tuna-compositor woke $compositor_rate times/s over ${SECONDS_MEASURED} s idle (budget $COMPOSITOR_BUDGET; threads.txt)"
+    fail "$ID" "tuna-compositor woke $compositor_rate times/s over ${SECONDS_MEASURED} s idle (budget $COMPOSITOR_BUDGET; threads.txt)"
+fi
+if [ "$SHELL_KIND" = runa ]; then
+    pass "$ID" "after ${SETTLE} s settled, ${SECONDS_MEASURED} s idle: tuna-compositor $compositor_rate wakeups/s (budget $COMPOSITOR_BUDGET), runa-tuna $shell_rate wakeups/s (no budget yet), all threads"
+    exit 0
 fi
 if over "$shell_rate" "$SHELL_BUDGET"; then
-    fail D-IDLE-WAKEUPS "tuna-shell-gtk woke $shell_rate times/s over ${SECONDS_MEASURED} s idle (budget $SHELL_BUDGET; threads.txt)"
+    fail "$ID" "tuna-shell-gtk woke $shell_rate times/s over ${SECONDS_MEASURED} s idle (budget $SHELL_BUDGET; threads.txt)"
 fi
 # D-ANIMATIONS-SOFTWARE: vkms renders in software, so this default session
 # has GNOME Shell's inhibition, and TUNA_FORCE_ANIMATIONS=1 lifts it.
@@ -253,6 +273,8 @@ default_reply="$(animations_enabled)" || fail D-ANIMATIONS-SOFTWARE "AnimationsE
 default_motion="$(shell_motion)" || fail D-ANIMATIONS-SOFTWARE "the shell reported no motion policy"
 [ "$default_motion" = off ] ||
     fail D-ANIMATIONS-SOFTWARE "the default software-rendered session's shell animates at $default_motion"
+grep -q 'software rendering: blur is off' "$LOG" ||
+    fail D-ANIMATIONS-SOFTWARE "the default software-rendered session kept the shell's blur"
 kill "$COMP_PID"
 wait "$COMP_PID" 2>/dev/null || true
 COMP_PID=""

@@ -21,7 +21,8 @@ The capture also holds a three-finger touchpad swipe from the window picker
 towards the app grid ("app_grid_swipe"; synthetic events handed to GNOME's own
 swipe tracker, not a touchpad). It is kept as its BEGIN, UPDATE and END events,
 the two held frames (state and the tracker's progress, which must agree and
-increase above 1, and the card, which must shrink), the release (to state 1 over
+increase above 1, the card, which must shrink, and the search entry and dash,
+which no other direction records), the release (to state 1 over
 a duration) and the settled window picker with search hidden. A swipe that
 misses any of that is rejected.
 
@@ -65,7 +66,9 @@ SWIPE = "app-grid-swipe-return"
 SWIPE_FINGERS = 3
 SWIPE_DELTAS = [-8, -12, -24, -24, -30, -30]
 SWIPE_TIMES = [0, 100, 200, 300, 400, 500, 600, 616]
-SWIPE_REQUIRED = ("card", "app_display", "search_results")
+# The search entry and dash are measured, and required, during the swipe only.
+SWIPE_ACTORS = (*ACTORS, "search_entry", "dash")
+SWIPE_REQUIRED = ("card", "app_display", "search_results", "search_entry", "dash")
 WINDOWED = ("app-grid-show-windows", "app-grid-hide-windows")
 NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
 TITLE = "GNOME 51 overview transitions"
@@ -117,12 +120,12 @@ def distil_actor(where, record, name, required):
     }
 
 
-def distil_record(where, record, required, directory):
+def distil_record(where, record, required, directory, actors=ACTORS):
     path = directory / text(where, record, "png")
     if not path.is_file() or not path.stat().st_size:
         fail(f"{where}: frame {record['png']} is missing")
     return {"state": number(where, record, "state")} | {
-        name: distil_actor(where, record, name, required) for name in ACTORS}
+        name: distil_actor(where, record, name, required) for name in actors}
 
 
 def distil_windows(name, direction):
@@ -242,7 +245,7 @@ def distil_swipe(swipe, directory):
     for i, frame in enumerate(held):
         label = f"{where}: held frame {i}"
         progress = number(label, frame, "tracker_progress")
-        record = distil_record(label, frame, SWIPE_REQUIRED, directory)
+        record = distil_record(label, frame, SWIPE_REQUIRED, directory, SWIPE_ACTORS)
         if not math.isclose(record["state"], progress, abs_tol=1e-6):
             fail(f"{label}: state {record['state']} is not the tracker's progress {progress}")
         card = record["card"]
@@ -266,7 +269,7 @@ def distil_swipe(swipe, directory):
 
     if not swipe.get("settled"):
         fail(f"{where}: missing settled")
-    settled = distil_record(f"{where} settled", swipe["settled"], SWIPE_REQUIRED, directory)
+    settled = distil_record(f"{where} settled", swipe["settled"], SWIPE_REQUIRED, directory, SWIPE_ACTORS)
     shown = settled["search_results"]["visible"]
     if settled["state"] != 1 or shown:
         fail(f"{where}: settled at state {settled['state']} with search {'shown' if shown else 'hidden'}")

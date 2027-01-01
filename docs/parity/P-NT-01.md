@@ -24,7 +24,7 @@
 - cargo:body_markup::tests::only_web_and_mail_links_are_links
 - cargo:body_markup::tests::malformed_and_unknown_tags_are_literal
 - cargo:notify::group_tests::hostile_bodies_are_valid_pango_showing_their_plain_text
-- cargo:uninstall::tests::notices_show_markup_in_an_app_name_literally
+- runa:shared::uninstall::tests::notices_show_markup_in_an_app_name_literally
 - proof:G-NOTIFY-BLOCKED
 - proof:G-NOTIFY-EXPIRE
 - cargo:notify::timer_tests::banners_time_out_like_gnome
@@ -35,6 +35,7 @@
 - cargo:notify::timer_tests::an_updated_banner_on_screen_shows_again_in_place
 - cargo:transient::tests::an_updated_banner_pops_again_from_where_it_stands
 - proof:V-NOTIFY
+- proof:V-RUNA-NOTIFY
 
 **Evidence:**
 
@@ -45,3 +46,4 @@ recorded against GNOME 51 in `docs/gnome-parity.md`: notification banner 0.4% of
 on the installed Marlin image V-NOTIFY sends real notify-send banners and checks top-centre placement, one at a time, an action press with the pointer on the banner (GNOME 51 shows a banner's action buttons only expanded, gnome-shell 51 js/ui/messageList.js:628-649, and expands a shown banner under the pointer, js/ui/messageTray.js:977-997, :1105-1108), Delete and Escape close reasons and that low urgency never banners (`scripts/lib/vm_shell_gates.py`);
 a `Notify` body is read as the freedesktop `body-markup` subset (`b`, `i`, `u`, web and mail links; [limits](../notifications.md)), sanitized in `crates/shell-host/src/body_markup.rs`, with anything else shown as literal text;
 its `image-data` or `image-path` picture is drawn beside the text at 48 px in the banner and the list (`crates/shell-host/src/notification_image.rs`), never downloaded.
+On the installed Marlin image: The button of Runa's banner answers the app and takes the banner away (V-RUNA-NOTIFY, `runa/vm/drive`).

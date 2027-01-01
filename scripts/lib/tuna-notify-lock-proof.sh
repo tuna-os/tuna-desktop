@@ -394,6 +394,9 @@ notify_lock_proof() {
     gdbus monitor --session --dest org.gnome.ScreenSaver >"$ARTIFACTS/notify-wake-dbus.log" 2>&1 &
     nl_monitor=$!
     tuna_gsettings_set org.gnome.desktop.session idle-delay 3
+    # Earlier arrivals woke the screen (WakeUpScreen), and only real input
+    # lets it idle-blank again: move the pointer, off where it is.
+    xdotool mousemove --window "$WID" 60 100
     cstate '.locked and .idle_blank_alpha == 1' "locked screen blanked" 30 ||
         fail G-NOTIFY-WAKE "the locked screen did not blank"
     # Banners off (GNOME's NotificationsBox reads show-banners): the
@@ -537,16 +540,16 @@ notify_lock_proof() {
     xdotool key super+v
     sleep 2
     nl_shot restore-menu
-    nl_until restore-disabled '[.[] | select(.showing)] | (any(.name == "Clear") and any(.name == "Listed Summary"))' G-NOTIFY-RESTORE ||
+    nl_until restore-disabled '[.[] | select(.showing)] | (any(.name == "Clear all notifications") and any(.name == "Listed Summary"))' G-NOTIFY-RESTORE ||
         fail G-NOTIFY-RESTORE "the date menu does not list the history"
     nl_mentions "$nl_tree" "Off Again" &&
         fail G-NOTIFY-RESTORE "a disabled app's notification reached the list"
     tuna_gsettings_set "$(nl_app tuna-lock-off)" enable true
-    nl_until restored '[.[] | select(.showing)] | (any(.name == "Clear") and any(.name == "Off Again"))' G-NOTIFY-RESTORE ||
+    nl_until restored '[.[] | select(.showing)] | (any(.name == "Clear all notifications") and any(.name == "Off Again"))' G-NOTIFY-RESTORE ||
         fail G-NOTIFY-RESTORE "enabling the app did not bring its notification back to the list"
     nl_shot restored
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-restore-cleared.json" 20 \
-        --press "Clear" || fail G-NOTIFY-RESTORE "could not press Clear"
+        --press "Clear all notifications" || fail G-NOTIFY-RESTORE "could not press Clear"
     xdotool key Escape
     sleep 2
     nl_dump restored-closed G-NOTIFY-RESTORE
@@ -629,7 +632,7 @@ notify_lock_proof() {
     nl_until hover-again "$(nl_focused "Listed Banner")" G-NOTIFY-HOVER-FOCUS ||
         fail G-NOTIFY-HOVER-FOCUS "the second banner under the pointer has no keyboard focus"
     xdotool key super+v
-    nl_until hover-menu 'any(.[]; .showing and .name == "Clear")' G-NOTIFY-HOVER-FOCUS ||
+    nl_until hover-menu 'any(.[]; .showing and .name == "Clear all notifications")' G-NOTIFY-HOVER-FOCUS ||
         fail G-NOTIFY-HOVER-FOCUS "Super+V did nothing while a hovered banner had the keyboard"
     pass G-NOTIFY-HOVER-FOCUS "the pointer coming onto a shown banner gives it the keyboard focus, which it did not have before, and Super+V still opens the date menu"
     # The open menu hides the banner, so what shows is the card.
@@ -677,7 +680,7 @@ notify_lock_proof() {
         fail G-NOTIFY-LIST-ACTIVATE "Notify failed"
     sleep 1
     xdotool key super+v
-    nl_until activate-listed 'any(.[]; .showing and .name == "Clear") and any(.[]; .showing and .name == "Default Card")' G-NOTIFY-LIST-ACTIVATE ||
+    nl_until activate-listed 'any(.[]; .showing and .name == "Clear all notifications") and any(.[]; .showing and .name == "Default Card")' G-NOTIFY-LIST-ACTIVATE ||
         fail G-NOTIFY-LIST-ACTIVATE "the date menu does not list the notification"
     sleep 1
     # Control: a click on the expand button expands the card only.

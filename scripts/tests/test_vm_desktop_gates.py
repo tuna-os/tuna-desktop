@@ -576,16 +576,21 @@ class NightLightCleanup(unittest.TestCase):
                                    original if action == "gates-night-light" and args == ("get",)
                                    else fixture if action == "gates-start" else {})
             gate.state = mock.Mock(return_value={"scene": {"pointer_position": [82, 50]}})
-            gate.wait_night_light = mock.Mock(side_effect=[value, {}, {}])
-            gate.frame = mock.Mock(side_effect=[(4, 4, bytes(4 * 4 * 3)), (4, 4, bytes(4 * 4 * 3))])
+            gate.wait_night_light = mock.Mock(side_effect=[value, {}, {}, {}])
+            # The cursor is not drawn until the renderer tints it.
+            blank = (100, 100, bytes((204, 102, 51)) * 100 * 100)
+            drawn = (100, 100, bytes(100 * 100 * 3))
+            gate.frame = mock.Mock(side_effect=[blank, drawn, drawn])
             gate.move = mock.Mock()
             gate.save = mock.Mock()
             with mock.patch.object(gates, "night_light_pixel_problems", return_value=[]) as pixel_check:
                 gate.night_light()
 
         self.assertEqual(gate.wait_night_light.call_args_list,
-                         [mock.call(False, 6500), mock.call(True, 2700), mock.call(False, 6500)])
+                         [mock.call(False, 6500), mock.call(True, 6495), mock.call(True, 2700),
+                          mock.call(False, 6500)])
         self.assertIn(mock.call("gates-night-light", "set", "true", "2700"), gate.guest.call_args_list)
+        self.assertIs(pixel_check.call_args.args[0], drawn)
         regions = pixel_check.call_args.args[2]
         self.assertEqual({region["kind"] for region in regions}, {"window", "cursor"})
         self.assertEqual(gate.move.call_args_list, [mock.call(82, 50), mock.call(1200, 780)])
@@ -675,6 +680,7 @@ class BackgroundDesktop:
 
     def __init__(self, quirk=None):
         self.quirk, self.settings, self.workspace, self.sets = quirk, dict(self.ORIGINAL), 0, []
+        self.reds = 0
 
     def run(self, action, *args, timeout=30):
         if action == "gates-appearance":
@@ -706,6 +712,9 @@ class BackgroundDesktop:
             value = self.settings[key]
             return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
         first, second, shading = rgb("primary-color"), rgb("secondary-color"), self.settings["color-shading-type"]
+        if self.quirk == "crossfade" and first == RED and self.settings["picture-options"] == "none":
+            self.reds += 1
+            first = (217, 2, 6) if self.reds == 1 else first
         if self.quirk == "stuck-primary" and first == YELLOW:
             first = RED
         if self.settings["picture-options"] != "none":
@@ -753,6 +762,11 @@ class BackgroundColorsGate(unittest.TestCase):
         self.assertEqual(desktop.settings, desktop.ORIGINAL)
         self.assertEqual(desktop.workspace, 0)
         self.assertNotIn("accent-color", [key for key, _ in desktop.sets])
+
+    def test_a_first_frame_late_in_the_crossfade_is_not_the_solid_colour(self):
+        """Run 52944432753: the finished red was taken for a changed one."""
+        _, ok, detail = self.run_gate("crossfade")
+        self.assertTrue(ok, detail)
 
     def test_each_fault_fails_and_the_originals_still_come_back(self):
         for quirk, message in (("over-picture", "opaque picture"), ("secondary-in-solid", "secondary-color changed"),
@@ -2064,13 +2078,14 @@ class MultiOutput(unittest.TestCase):
                                           "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
                                           "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
                                           "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
+                                          "V-CAPTURE-CAST-MONITOR",
                                           "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI",
                                           "V-CAPTURE-SCREENSHOT-POINTER",
                                           "V-CAPTURE-SCREENCAST",
                                           "V-CAPTURE-PICK-COLOR",
                                           "V-WORKSPACES-SETTINGS", "V-MULTITASKING-SETTINGS-APPS-EDGES",
                                           "V-SETTINGS-APPS",
-                                          "V-REMOTE-LOCK",
+                                          "V-REMOTE-LOCK", "V-REMOTE-KEYSYM",
                                           "V-GLOBAL-SHORTCUTS",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS",
                                           "V-BACKGROUND-STOCK",
@@ -2728,10 +2743,14 @@ class BluetoothGuest(unittest.TestCase):
         self.adapter, self.running, self.service, self.blocked = False, False, "inactive", False
         self.no_module = self.no_adapter = self.never_exposed = self.no_hwsim = False
         self.failing = ()  # command prefixes that exit 1 and change nothing
+        self.canceled = 0  # stops of BlueZ that a client's start cancels
         self.clock = 0.0
 
         def command(*cmd, timeout=10):
             self.ran.append(cmd)
+            if cmd == ("systemctl", "stop", "bluetooth.service") and self.canceled:
+                self.canceled -= 1
+                return 1, "Job for bluetooth.service canceled."
             if any(cmd[:len(prefix)] == prefix for prefix in self.failing):
                 return 1, f"{cmd[0]}: refused"
             if cmd[0] == "modprobe" and cmd[1] == "-r":
@@ -2831,6 +2850,14 @@ class BluetoothGuest(unittest.TestCase):
                 self.failing = ()
                 self.assertEqual(self.guest.bluetooth("release", "k")["errors"], [])
                 self.assertEqual((self.loaded(), self.saved.exists()), ([], False))
+
+    def test_a_stop_of_bluez_that_a_client_cancels_is_tried_once_more(self):
+        for canceled, errors in ((1, 0), (2, 1)):
+            with self.subTest(canceled):
+                self.assertIs(self.guest.bluetooth("start", "k")["ok"], True)
+                self.canceled = canceled
+                self.assertEqual(len(self.guest.bluetooth("release", "k")["errors"]), errors)
+                self.assertEqual(self.service, "active" if errors else "inactive")
 
     def test_a_missing_adapter_is_reported_with_its_logs_and_still_released(self):
         for flag, message in (("no_module", "hci_vhci did not load"),

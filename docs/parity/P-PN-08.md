@@ -27,6 +27,7 @@
 - cargo:the_menu_position_is_local_to_the_output_it_is_on
 - cargo:background_menu_reaches_current_peers_and_is_gated_at_minor105
 - cargo:rows_open_the_background_display_and_settings_panels
+- proof:S-RUNA-WALLPAPER
 
 **Evidence:**
 
@@ -37,3 +38,5 @@ the shell opens the window menu's popup there (`crates/shell-gtk/src/background_
 The nested proof drives real clicks and a held press against a stand-in `gnome-control-center`.
 Not done: the long press is fixed at GNOME's 500 ms default, touch is unit-tested only, and there is no paired capture against GNOME 51.
 ([#1184](https://github.com/tuna-os/tuna-desktop/issues/1184))
+
+Runa Tuna opens the same menu, on the monitor that was pressed, checked in a session by `runa/wallpaper`; its rows open Tuna Settings where that is installed, else GNOME Settings.

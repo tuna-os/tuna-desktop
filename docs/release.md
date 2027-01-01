@@ -89,7 +89,8 @@ in one reviewed change.
    (`tests/protocols/marlin-gnome51-source.json` names the run that made
    the current one). `scripts/tuna-wayland-info-compare`, run by the
    G-WAYLAND-INFO stage of `scripts/tuna-gtk-shell-proof`, then fails on
-   any `match` or `min:` global Tuna does not meet.
+   a list that differs from its capture, and on any `match` or `min:` global
+   Tuna does not meet.
 2. **D-Bus interface diff.** No script does this yet. Diff the interface
    XML between the old and new release tags of mutter and gnome-shell
    (`git diff 51.0 <new tag> -- data/dbus-interfaces/` in each source tree)
@@ -374,16 +375,16 @@ its own exemptions:
 
 Only after the package checks pass does the workflow create the tag
 (`gh release create --target`) and publish the prerelease with the `.deb`.
-A failed build leaves no tag. The notes are `docs/releases/<tag>.md` when the
-candidate has one; otherwise they are generated: the pull requests merged
-since the last tag, and every parity-ledger row that is not exactly `pass`
-as a known limitation. Demo media (checklist steps 7–9) are not captured
-automatically; capture and attach them by hand when a release needs them.
+A failed build leaves no tag. The page is written as [below](#the-release-page).
+Demo media (checklist steps 7–9) are not captured automatically; capture and
+attach them by hand when a release needs them.
 
 The visual review is the one step automation cannot do. When everything
 else is green and the review is missing, the workflow keeps one open issue,
 "Release `<tag>`: visual review needed", that names the candidate commit and
-the ci run whose `gtk-shell` and `journey-shots` frames to review. Merge the
+the ci run whose `gtk-shell` and `journey-shots` frames to review. The frames
+to review are also in that run's small `visual-review-gtk-shell` and
+`visual-review-journey` artifacts. Merge the
 review (and optionally curated notes); the next run whose candidate commit
 contains it releases, and closes the issue.
 
@@ -395,6 +396,46 @@ Try it without publishing: `gh workflow run beta-release.yml -f dry_run=true`
 plans, then builds and checks the package (the last tag, as a rehearsal,
 when there is nothing new), and publishes nothing. Set the repository
 variable `TUNA_AUTO_BETA` to `off` to stop the automation.
+
+## The release page
+
+Every release's page on GitHub lists every change since the last one, with
+pictures. `scripts/tuna-changelog` writes it, in this order:
+
+1. **Highlights.** `docs/releases/<tag>.md`, from `main` or else from the
+   release's commit. Without that file, an introduction.
+2. **New and changed screens.** `beta-release.yml` has `runa.yml` take Runa's
+   screens at the release's commit (`runa/parity`, about 100 of them) and
+   compares them with those of the last release, which are attached to it as
+   `runa-screens.zip`. A new screen is shown; a changed one is shown beside
+   the old one.
+3. **Changes in pictures.** Features, fixes and speed-ups whose pull request
+   has pictures in its description, with up to two of them. To show a fix,
+   put a before-and-after picture in the description.
+4. **Full changelog.** Every feature, fix and speed-up by area, from the
+   titles of the merged pull requests. The attached `CHANGELOG.md` has the
+   changes to tests, CI and documentation too.
+5. **Known limitations.** Every parity-ledger row that is not exactly `pass`,
+   as [ADR 0008](adr/0008-v1-beta-track-and-release-scope.md) requires.
+
+A release without screens is not published: the next daily run tries again.
+
+To write highlights, put pictures in `docs/releases/<tag>/` and link them from
+the file. A picture named after a screen of `runa/parity`, such as
+`59-dock.png`, is replaced on the page by the release's own picture of it. The
+page's pictures are kept on the `release-media` branch, one folder per release;
+deleting that branch breaks the pages.
+
+To see a page before its release:
+
+```sh
+gh run download RUN --name runa-parity --dir target/screens   # a run of runa.yml
+scripts/tuna-changelog --tag v1.0.0-beta.5 --prev v1.0.0-beta.4 --sha "$(git rev-parse HEAD)" \
+  --frames target/screens --out target/release-page
+```
+
+A dry run of `beta-release.yml` with something to release uploads the page as
+the `release-page` artifact.
 
 ## Publishing to COPR and the AUR
 

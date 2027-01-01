@@ -14,14 +14,15 @@
 - proof:G-WINDOW-SWITCHER
 - proof:G-WM-REBIND
 - proof:G-PANEL-FOCUS
-- cargo:workspace_targets_resolve_like_mutter
-- cargo:gnome_51_defaults_without_the_schema
+- runa:workspace_targets_resolve_like_mutter
+- runa:gnome_51_defaults_without_the_schema
 - proof:G-FOCUS-SLOPPY
 - proof:G-FOCUS-STICKY
 - proof:G-FOCUS-AUTORAISE
 - proof:G-FOCUS-MOUSE
 - proof:G-FOCUS-RAISE-ON-CLICK
 - proof:G-FOCUS-MODIFIER
+- proof:G-FOCUS-NEW-WINDOWS
 - proof:V-FOCUS-MODES
 - proof:V-FOCUS-CLICK
 - proof:V-FOCUS-X11
@@ -30,6 +31,9 @@
 - cargo:mouse_focus_unfocuses_when_the_pointer_reaches_no_window
 - cargo:pointer_rest_focuses_only_once_the_pointer_stops
 - cargo:auto_raise_raises_after_its_delay_only_under_the_pointer
+- cargo:strict_focus_new_windows_maps_unrelated_windows_inactive_beneath_the_focus_window
+- cargo:strict_focus_new_windows_places_a_window_clear_of_the_focus_window_at_its_first_size
+- cargo:strict_focus_new_windows_denies_focus_with_no_focus_window
 - cargo:raise_on_click_off_focuses_without_raising_and_still_delivers
 - cargo:short_modifier_grab_raises_at_release_without_raise_on_click
 - cargo:activation_focus_stays_until_the_pointer_travels_fifty_pixels
@@ -48,19 +52,19 @@
 - proof:V-WM-KEYS
 - cargo:toggle_sticky_twice_ends_on_the_workspace_in_view
 - proof:G-EXT-RESTORE
-- cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults
-- cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision
+- runa:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults
+- runa:every_unregistered_wm_key_has_a_recorded_compatibility_decision
 - proof:G-SCROLL-WS-VERTICAL
-- cargo:up_and_down_workspace_keys_act_in_scroll_mode_only
-- cargo:up_and_down_workspace_keys_use_the_users_accelerators
+- runa:up_and_down_workspace_keys_act_in_scroll_mode_only
+- runa:up_and_down_workspace_keys_use_the_users_accelerators
 - cargo:show_desktop_hides_the_workspace_and_brings_it_back_in_order
 - cargo:show_desktop_keeps_hidden_windows_hidden_and_activation_ends_it
 - cargo:fullscreen_raise_and_lower_keys_follow_mutter
 - cargo:partial_maximize_and_move_to_place_use_the_work_area
 - cargo:move_to_monitor_follows_the_neighbouring_output
 - cargo:move_to_monitor_follows_vertically_stacked_outputs
-- cargo:tiling_shells_cleared_keys_come_back_once
-- cargo:a_key_the_user_changed_is_left_alone_and_recorded
+- runa:tiling_shells_cleared_keys_come_back_once
+- runa:a_key_the_user_changed_is_left_alone_and_recorded
 
 **Evidence:**
 
@@ -84,6 +88,7 @@ the per-binding table is [docs/keybinding-parity.md](../keybinding-parity.md).
 Focus policy follows Mutter 51.0 (`src/core/display.c`, `window.c`, `prefs.c`, `meta-accel-parse.c`, `compositor/meta-window-drag.c`), read live by the compositor from `org.gnome.desktop.wm.preferences` on an owned GIO thread (`crates/compositor/src/wm_preferences.rs`, decisions in `focus_policy.rs`): focus-mode sloppy/mouse focus on enter without raising (mouse also unfocuses over the desktop and shell chrome), honoring `org.gnome.mutter focus-change-on-pointer-rest` (GNOME Shell's session default on when the schema is absent) and Mutter's 50 px sticky focus after an activation;
 auto-raise after auto-raise-delay only in sloppy/mouse;
 raise-on-click false focuses clicks and client (xdg-activation) activations without raising, grabs raise only when shorter than 8 px, shell activations still raise;
+`focus-new-windows` strict gives a new window focus only when it is a transient of the focus window; any other maps unfocused, next in Alt+Tab, clear of the focus window where it fits and else just below it, demanding attention while they overlap (`window_state_on_map`, `meta_window_show`, `place.c`; G-FOCUS-NEW-WINDOWS). A launcher, which stands where GNOME has its overview, always takes focus, and the scrollable strip keeps its column order;
 mouse-button-modifier selects the move/resize/menu modifier (Mod2/Mod3/Mod5 contribute nothing, a deliberate narrowing) and resize-with-right-button swaps resize and menu.
 In the scrollable strip, sloppy and mouse focus scroll the view at most `org.tuna.shell.strip focus-follows-mouse-max-scroll` (P-WM-15), and mouse keeps focus over gaps.
 G-FOCUS-STICKY proves sticky focus with real input: a window activated by Alt+Tab keeps focus while the pointer moves 20 px on another, which takes focus without being raised once the pointer has travelled 80 px.

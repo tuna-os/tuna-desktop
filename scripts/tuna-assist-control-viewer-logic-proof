@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# tuna-assist-control-viewer-logic-proof — the helper's control logic.
+#
+# Runs the tests and writes their G-ASSIST-* lines and logs to
+# $RUNNER_TEMP/assist, for the desktop-proofs job.
+#
+# The body of the step in ci.yml, kept here because GitHub stops running a
+# workflow file that grows too large (docs/testing/ci-lanes.md).
+set -e
+
+mkdir -p "$RUNNER_TEMP/assist"
+if cargo test --locked -p tuna-assist-app --lib -- --exact \
+  input::tests::the_bytes_are_those_of_the_services_table \
+  input::tests::a_position_is_over_the_drawn_picture_and_not_the_bars \
+  input::tests::keycodes_and_buttons_map_to_evdev \
+  input::tests::nothing_is_taken_with_no_pipe \
+  input::tests::a_repeat_is_not_sent_and_a_release_is_sent_once \
+  input::tests::a_tapped_escape_is_sent_on_release \
+  input::tests::a_held_escape_is_never_sent_and_releases_what_is_held \
+  input::tests::losing_focus_releases_every_held_key_and_button_and_drops_a_held_back_escape \
+  input::tests::closing_releases_what_is_held \
+  input::tests::motion_is_coalesced_and_goes_before_a_button \
+  input::tests::scroll_adds_fractions_to_steps_and_is_clamped \
+  input::tests::a_full_pipe_drops_motion_and_scroll_but_a_key_or_button_breaks_it \
+  input::tests::a_broken_pipe_is_closed_and_said \
+  input::tests::a_key_typed_over_escape_follows_it \
+  input::tests::a_key_released_over_escape_follows_it \
+  input::tests::a_second_escape_key_does_not_replace_the_first \
+  input::tests::a_button_or_a_scroll_over_escape_follows_it \
+  input::tests::what_is_pending_goes_before_a_key_or_a_button \
+  input::tests::a_dropped_motion_is_still_to_be_sent \
+  input::tests::a_click_or_a_scroll_is_never_sent_without_its_position \
+  input::tests::a_scroll_that_could_not_go_is_not_sent_after_a_later_key \
+  input::tests::a_second_click_at_the_same_place_says_the_place_again \
+  input::tests::a_scroll_at_an_unchanged_position_says_the_position_again \
+  input::tests::a_button_released_by_the_app_is_released_at_its_position \
+  input::tests::a_release_whose_position_does_not_fit_breaks_the_pipe \
+  model::tests::only_the_request_press_asks_for_control_and_not_before_a_picture \
+  model::tests::a_grant_opens_the_input_and_control_is_on_when_its_pipe_arrives \
+  model::tests::a_refusal_and_an_end_return_to_the_view_and_control_can_be_asked_again \
+  model::tests::stopping_lasts_until_the_service_says_ended \
+  model::tests::a_control_call_of_the_helpers_that_fails_leaves_no_doubt \
+  model::tests::a_late_reply_or_signal_brings_no_control_back > "$RUNNER_TEMP/assist/control-viewer.log" 2>&1 \
+  && grep -q '^test result: ok. 31 passed' "$RUNNER_TEMP/assist/control-viewer.log" \
+  && cargo test --locked -p tuna-assist-app --test bus -- --exact \
+  input_is_opened_once_for_each_grant_and_written_to_its_pipe \
+  every_ending_closes_the_input_pipe > "$RUNNER_TEMP/assist/control-viewer-bus.log" 2>&1 \
+  && grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/assist/control-viewer-bus.log" \
+  && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s "-screen 0 1280x1024x24" env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+    cargo test --locked -p tuna-assist-app --test viewer -- --exact \
+    control_is_asked_for_shown_and_left_with_a_held_escape > "$RUNNER_TEMP/assist/control-viewer-window.log" 2>&1 \
+  && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/control-viewer-window.log"; then
+  cat "$RUNNER_TEMP"/assist/control-viewer*.log
+  printf '%s\n' 'G-ASSIST-CONTROL-VIEWER-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the helper app asks for control only on the press and after a picture, calls OpenInput once for each grant, writes the messages of the input stream to its pipe and closes it on every ending, releasing what is held; a full or broken pipe is not waited for and stops control; on an X display a held Escape is not sent and moves the focus to Stop control. No real service is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
+else
+  cat "$RUNNER_TEMP"/assist/control-viewer*.log
+  exit 1
+fi

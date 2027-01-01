@@ -87,7 +87,7 @@ v1 must never grant:
   the input path of the overview; they stay in-process and synchronous.
 
 Out-of-process search providers already exist for apps
-(`org.gnome.Shell.SearchProvider2`, `crates/shell-gtk/src/providers.rs`).
+(`org.gnome.Shell.SearchProvider2`, `crates/shell-common/src/providers.rs`).
 A Tuna extension can answer searches that start with its own prefix, with
 `add-search-provider` ([extensions](extensions.md#answering-searches)). No
 port uses it yet.
@@ -173,7 +173,7 @@ shows it:
 
 The StatusNotifier watcher runs either way, so items registered while
 the tray is hidden appear as soon as it is turned on
-(`crates/shell-gtk/src/tray_switch.rs`, proof G-TRAY-OFF).
+(`crates/shell-common/src/tray_switch.rs`, proof G-TRAY-OFF).
 
 ### Fuzzy Application Search (built-in)
 
@@ -284,10 +284,30 @@ installed unmodified as
 "Icons"). Running under another operator still shows the logo, as
 upstream's `running` doesn't depend on the operator.
 Capabilities: `add-indicator`, `add-quick-settings-toggle`,
-`send-notification`, `set-clipboard` and `supersede-tray-items`. The manifest supersedes
+`add-search-provider`, `send-notification`, `set-clipboard` and
+`supersede-tray-items`. The manifest supersedes
 `tailscale systray`'s StatusNotifier item (`Id` `tailscale`, process
 `tailscale`). Hiding it needs no change to the systray process, and the
 icon returns when the extension is off or crashes.
+
+#### Device search
+
+Typing `ts` and part of a device's name in the overview lists the tailnet's
+online devices that match (`crates/extension-ports/src/tailscale/search.rs`,
+#1911). Every word must be in the MagicDNS name or the device's own name; at
+most five are listed. Choosing one asks the file manager
+(`org.freedesktop.FileManager1.ShowFolders`) to open `sftp://<address>/`, so
+the device must run an SSH server that allows SFTP and the file manager asks
+for the sign-in. If it can't connect, the file manager says why.
+
+Not listed: offline devices, Mullvad's servers, and phones and TVs, which
+serve no SFTP. Nothing is listed while Tailscale is off.
+
+`add-search-provider` is a sensitive permission: the extension sees what is
+typed after `ts `, and nothing of any other search
+([security model](security-model.md#extension-search)). It matches the words
+against the devices it already knows and sends them nowhere. Taking the
+permission back in Extensions leaves the rest of the extension working.
 
 #### Tailnet files
 
@@ -548,10 +568,11 @@ Known gap:
 `tuna-ext-budslink`, manifest `org.tuna.extensions.BudsLink`
 (`add-panel-menu`), code `crates/extension-ports/src/budslink.rs`.
 
-- Polls BlueZ every 5 s. It holds the BudsLink service
-  (`io.github.maniacx.BudsLink`, `HoldService` renewed every 120 s) only
-  while a connected device advertises a supported UUID, and releases it
-  otherwise.
+- Reads BlueZ and the app again when one of them signals a change (a
+  device connecting, `DeviceAdded`, a device's `PropertiesChanged`), not on
+  a timer. It holds the BudsLink service (`io.github.maniacx.BudsLink`,
+  `HoldService` renewed every 120 s) only while a connected device
+  advertises a supported UUID, and releases it otherwise.
 - Only `HoldService` may D-Bus-activate the app. `ReleaseService` runs
   only after a hold succeeded, so an absent Flatpak is never started.
   This follows Ohio's startup patch.

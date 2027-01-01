@@ -1299,6 +1299,14 @@ impl Drive {
         }
     }
 
+    /// The pinned files, sorted. Reads only the records, so it does not wait
+    /// for a running operation.
+    pub fn pinned_files(&self) -> Vec<String> {
+        let records = lock(&self.records);
+        let pinned = records.iter().filter(|(_, record)| record.pinned);
+        pinned.map(|(path, _)| path.as_str().to_owned()).collect()
+    }
+
     /// Always keep on this device: syncs the file now, downloading it if
     /// needed, and keeps it downloaded. On failure the pin stays as it was.
     /// A [held](Self::local_files_held) file is refused.

@@ -25,16 +25,20 @@ def row_text(status="pass", refs="proof:G-TEST", ident="P-TEST", behavior="A rea
 
 
 class LedgerQualification(unittest.TestCase):
-    def check(self, *rows, complete=False, assertions="G-TEST pass test\n", extra=(), name="P-TEST"):
+    def check(self, *rows, complete=False, assertions="G-TEST pass test\n", extra=(), name="P-TEST",
+              runa=True):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "parity").mkdir()
             for text in rows:
                 (root / "parity" / f"{name}.md").write_text(text)
             (root / "tests").write_text("module::exists: test\n")
+            (root / "runa-tests").write_text("shared::rules::runa_has_it: test\n")
             (root / "assertions").write_text(assertions)
             argv = [sys.executable, str(SCRIPT), "check", "--ledger", str(root / "parity"),
                     "--tests", str(root / "tests"), "--assertions", str(root / "assertions")]
+            if runa:
+                argv += ["--runa-tests", str(root / "runa-tests")]
             for index, text in enumerate(extra):
                 (root / f"extra-{index}").write_text(text)
                 argv += ["--assertions", str(root / f"extra-{index}")]
@@ -87,7 +91,24 @@ class LedgerQualification(unittest.TestCase):
         for status in ("partial", "missing", "deviation", "untested", "pass (nested)"):
             result = self.check(self.row(status), complete=True)
             self.assertEqual(result.returncode, 1, status)
-            self.assertIn("v1 requires pass", result.stderr)
+            self.assertIn("v1 requires pass or an approved deviation", result.stderr)
+
+    def approved(self, value="James, 2026-12-31", **fields):
+        fields.setdefault("status", "deviation")
+        return self.row(**fields).replace("**Tests:**", f"**Approved:** {value}\n\n**Tests:**")
+
+    def test_v1_accepts_a_deviation_the_owner_approved(self):
+        result = self.check(self.approved(), complete=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Approval does not stand in for the tests.
+        self.assertEqual(self.check(self.approved(), complete=True, assertions="G-TEST fail test\n").returncode, 1)
+        self.assert_rejected(self.approved(refs=""), "approved deviation cites no test")
+
+    def test_only_the_owner_approves_and_only_a_deviation(self):
+        for value in ("", "yes", "Claude, 2026-12-31", "James", "not James, 2026-12-31"):
+            self.assert_rejected(self.approved(value), "Approved must read")
+        for status in ("pass", "pass (nested)", "partial", "missing", "untested"):
+            self.assert_rejected(self.approved(status=status), "only a deviation row can be approved")
 
     def test_incremental_check_still_accepts_known_incomplete_states(self):
         for status in ("partial", "missing", "deviation", "untested", "pass (nested)"):
@@ -99,6 +120,14 @@ class LedgerQualification(unittest.TestCase):
         self.assertEqual(self.check(self.row(), complete=True, assertions="G-TEST fail test\n").returncode, 1)
         self.assertEqual(self.check(self.row(refs=""), complete=True).returncode, 1)
         self.assertEqual(self.check(self.row(refs="cargo:gone"), complete=True).returncode, 1)
+
+    def test_runas_tests_and_the_workspaces_do_not_stand_in_for_each_other(self):
+        for ref in ("runa:runa_has_it", "runa:shared::rules::runa_has_it", "cargo:exists"):
+            self.assertEqual(self.check(self.row(refs=ref), complete=True).returncode, 0, ref)
+        self.assert_rejected(self.row(refs="runa:exists"), "P-TEST: Runa test 'exists' does not exist")
+        self.assert_rejected(self.row(refs="cargo:runa_has_it"), "P-TEST: cargo test 'runa_has_it' does not exist")
+        # A list that was never handed over proves nothing.
+        self.assert_rejected(self.row(refs="runa:runa_has_it"), "does not exist", runa=False)
 
     def test_a_citation_passes_only_with_the_lane_file_that_records_it(self):
         # A partial row's citations are checked too: a gate recorded only by
@@ -258,6 +287,21 @@ class CommittedLedger(unittest.TestCase):
         rows, _ = parity_ledger.load(ROOT / "docs/parity")
         cited = {ref for row in rows for ref in row["tests"]}
         self.assertEqual(sorted(gate for gate in gates if f"proof:{gate}" not in cited), [])
+
+    def test_every_cited_unit_test_is_in_the_tree(self):
+        """parity-ledger runs only on main, after every lane: a renamed test would break it there."""
+        def names(*roots):
+            found = set()
+            for root in roots:
+                for path in (ROOT / root).rglob("*.rs"):
+                    found.update(re.findall(r"\bfn\s+(\w+)", path.read_text(encoding="utf-8", errors="replace")))
+            return found
+        # Runa builds in the files of crates/shell-common/src, with their tests.
+        known = {"cargo": names("crates"), "runa": names("runa/src", "crates/shell-common/src")}
+        rows, _ = parity_ledger.load(ROOT / "docs/parity")
+        cited = [(row["id"], *ref.split(":", 1)) for row in rows for ref in row["tests"]]
+        self.assertEqual([f"{row}: {kind}:{name}" for row, kind, name in cited
+                          if kind in known and name.rsplit("::", 1)[-1] not in known[kind]], [])
 
     def test_living_docs_link_row_files_not_the_page(self):
         """A reference that names a row must lead to its file: the page holds no row."""

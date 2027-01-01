@@ -1,0 +1,20 @@
+# The full session restore gate (scripts/tuna-session-restore-full-proof):
+# GTK 4.24.1 and xdg-desktop-portal 1.22.1, the versions Ohio ships, built
+# with the patches in patches/ (build.sh), under the candidate compositor
+# nested on Xvfb.
+FROM quay.io/fedora/fedora:45
+RUN dnf -y --setopt=install_weak_deps=False install dnf-plugins-core \
+    && dnf -y builddep --skip-unavailable gtk4 xdg-desktop-portal \
+    && dnf -y --setopt=install_weak_deps=False install gcc meson ninja-build patch sassc curl xz libdex-devel \
+      gstreamer1-devel gstreamer1-plugins-base-devel \
+    && dnf clean all
+# The real Inhibit backend (GTK's save at logout goes through it), the
+# proof's tools, and the candidate compositor's libraries.
+RUN dnf -y --setopt=install_weak_deps=False install xdg-desktop-portal-gtk mesa-dri-drivers dbus-daemon \
+      adwaita-fonts-all adwaita-icon-theme xorg-x11-server-Xvfb xdotool procps-ng python3 python3-gobject \
+      libseat libinput libwacom libxkbcommon-x11 libXcursor libXi libX11-xcb libglvnd-egl libglvnd-gles \
+      pipewire-libs mesa-libgbm libgudev libadwaita \
+    && dnf clean all
+# The sandboxed run (run.py --flatpak).
+RUN dnf -y --setopt=install_weak_deps=False install flatpak xdg-dbus-proxy \
+    && dnf clean all

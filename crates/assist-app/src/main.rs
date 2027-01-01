@@ -31,12 +31,14 @@ fn main() -> glib::ExitCode {
         let view = View::new(press);
         app.add_window(&view.window);
         view.window.present();
+        let input = view.input();
         glib::spawn_future_local(async move {
             let connect = zbus::Connection::session();
             let drawn = view.clone();
             client::run(
                 connect,
                 presses,
+                input,
                 move |screen| view.show(screen),
                 move |picture| drawn.paint(picture),
             )

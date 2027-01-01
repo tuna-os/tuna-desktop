@@ -1,0 +1,51 @@
+{
+  "name": "gtk-session-restore",
+  "buildsystem": "meson",
+  "builddir": true,
+  "config-opts": [
+    "--libdir=lib",
+    "-Dbuildtype=debugoptimized",
+    "-Dintrospection=disabled",
+    "-Ddocumentation=false",
+    "-Dman-pages=false",
+    "-Dbuild-demos=false",
+    "-Dbuild-examples=false",
+    "-Dbuild-tests=false",
+    "-Dbuild-testsuite=false"
+  ],
+  "cleanup": [
+    "/bin/gtk4-*",
+    "/include",
+    "/lib/pkgconfig",
+    "/share/man",
+    "/share/applications",
+    "/share/metainfo",
+    "/share/icons",
+    "/share/gettext",
+    "/share/gtk-4.0"
+  ],
+  "sources": [
+    {
+      "type": "archive",
+      "url": "https://download.gnome.org/sources/gtk/4.24/gtk-4.24.1.tar.xz",
+      "sha256": "e98abe720e16129c8c0f50761dee0a2e9ae2478055e31018f6cf977fcf6513e9"
+    },
+    {
+      "type": "patch",
+      "paths": [
+        "../../patches/gtk-session-restore/0001-expression-Add-missing-type-check-and-cast-macros.patch",
+        "../../patches/gtk-session-restore/0002-Introduce-GtkRestorable.patch",
+        "../../patches/gtk-session-restore/0003-Introduce-GtkStateNode.patch",
+        "../../patches/gtk-session-restore/0004-restorable-Introduce-delegation.patch",
+        "../../patches/gtk-session-restore/0005-builder-Add-syntax-for-GtkStateNode.patch",
+        "../../patches/gtk-session-restore/0006-restorable-Warn-if-we-exceed-1MiB-in-size.patch",
+        "../../patches/gtk-session-restore/0007-application-Bring-back-sync-save-restore-API.patch",
+        "../../patches/gtk-session-restore/0008-restorable-Fix-state-collection-and-restoration-in-G.patch",
+        "../../patches/gtk-session-restore/0009-application-Save-and-restore-with-GtkRestorable.patch",
+        "../../patches/gtk-session-restore/0010-testsuite-Cover-session-save-and-restore.patch",
+        "../../patches/gtk-session-restore/0011-examples-Add-a-session-save-and-restore-demo.patch",
+        "../../patches/gtk-session-restore/0012-gtkapplication-dbus-Register-with-the-save-restore-p.patch"
+      ]
+    }
+  ]
+}

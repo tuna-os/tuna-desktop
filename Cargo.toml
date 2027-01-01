@@ -4,6 +4,7 @@ resolver = "2"
 exclude = ["runa", "third-party/reis", "third-party/smithay"]
 members = [
     "crates/agent",
+    "crates/agent-screen",
     "crates/assist",
     "crates/assist-app",
     "crates/assisted",
@@ -15,6 +16,7 @@ members = [
     "crates/crash-agent",
     "crates/extension",
     "crates/extension-ports",
+    "crates/extensions-app",
     "crates/gdm",
     "crates/greeter",
     "crates/identityd",
@@ -23,6 +25,7 @@ members = [
     "crates/dictation",
     "crates/osk",
     "crates/read-aloud",
+    "crates/restorable",
     "crates/output",
     "crates/portal-accounts",
     "crates/shell-agents",
@@ -33,6 +36,8 @@ members = [
     "crates/magnifier",
     "crates/mcp",
     "crates/wallpaper-svg",
+    "crates/transfer-app",
+    "crates/transfer-list",
     "crates/x11-frames",
 ]
 

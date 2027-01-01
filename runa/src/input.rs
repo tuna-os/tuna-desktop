@@ -13,8 +13,11 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use tuna_ibus::ibus_properties::Token;
+use tuna_osk::layout::hints;
 use tuna_osk::model::Presence;
-use tuna_osk::rules::{A11Y_APPLICATIONS_SCHEMA, SHOW_KEYBOARD, gesture_allowed, keyboard_enabled};
+use tuna_osk::rules::{
+    A11Y_APPLICATIONS_SCHEMA, PASSWORD_HINTS, SHOW_KEYBOARD, gesture_allowed, keyboard_enabled,
+};
 use tuna_osk::xkb::XkbNames;
 use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{MODE_LOCK_SCREEN, MODE_POPUP, OskGesturePhase, OskInput};
@@ -106,6 +109,8 @@ pub enum Request {
     Cancel,
     Type(Vec<Typed>),
     HideKeyboard,
+    /// A field of a question here was pressed.
+    ShowKeyboard,
     /// Picks a candidate, by its place on the page, with a button of the mouse and the modifiers.
     Candidate(u32, u32, u32),
     /// Picks a row of the input method.
@@ -190,6 +195,8 @@ pub struct Input {
     /// The sources with the input methods among them, while there are none.
     aside: RefCell<Option<Manager>>,
     presence: RefCell<Presence>,
+    /// The question with something to type that is on the screen, by its number.
+    asking: Cell<Option<u64>>,
     enabled: Cell<bool>,
     touch: Cell<bool>,
     pulled: Cell<Option<f64>>,
@@ -240,6 +247,7 @@ impl Input {
                 private: Cell::default(),
                 aside: RefCell::default(),
                 presence: RefCell::new(presence),
+                asking: Cell::default(),
                 enabled: Cell::default(),
                 touch: Cell::default(),
                 pulled: Cell::default(),
@@ -565,6 +573,29 @@ impl Input {
         (self.changed)();
     }
 
+    /// Brings the keyboard for a question here. Its fields say nothing to the compositor, for Rune
+    /// has no text input in a password's, so this stands in for what an app's field would say.
+    fn follow_question(&self, session: &Session) {
+        let prompt = session.prompt.as_ref().filter(|_| !session.locked);
+        let asking = prompt.filter(|p| p.types()).map(|p| p.id);
+        if self.asking.replace(asking) == asking {
+            return;
+        }
+        match asking {
+            Some(_) => self.open_for_question(),
+            None => self.presence(|p, now| p.focus(false, false, 0, now)),
+        }
+    }
+
+    /// At once, for the question makes room for it: later it would move under the finger.
+    fn open_for_question(&self) {
+        self.presence(|p, now| {
+            // An app that has just lost its field no longer has it hidden.
+            p.focus(true, false, 0, now);
+            p.open_now(now);
+        });
+    }
+
     fn pull(&self, phase: OskGesturePhase) {
         let (enabled, locked) = (self.enabled.get(), self.locked.get());
         let visible = self.presence.borrow().visible();
@@ -640,10 +671,17 @@ impl Input {
                 if !self.place().allows() {
                     self.completion.follow(false, self.ibus.as_deref());
                 }
-                let hints = focus.map_or(0, |f| f.hints);
-                self.presence(|p, now| p.focus(focus.is_some(), show, hints, now));
+                // The app a question is over loses its field, which says nothing of the question's.
+                if self.asking.get().is_none() {
+                    let hints = focus.map_or(0, |f| f.hints);
+                    self.presence(|p, now| p.focus(focus.is_some(), show, hints, now));
+                }
             }
-            Handled::HideInputPanel => self.presence(Presence::panel_off),
+            Handled::HideInputPanel => {
+                if self.asking.get().is_none() {
+                    self.presence(Presence::panel_off);
+                }
+            }
             Handled::OskAutoShift(shift) => {
                 self.shift.set((self.shift.get().0.wrapping_add(1), shift));
                 (self.changed)();
@@ -691,6 +729,11 @@ impl Input {
                 self.typed.borrow_mut().extend(keys);
             }
             Request::HideKeyboard => self.presence(Presence::hide_key),
+            Request::ShowKeyboard => {
+                if self.asking.get().is_some() {
+                    self.open_for_question();
+                }
+            }
             Request::Candidate(index, button, mods) => {
                 self.emit("CandidateClicked", Some((index, button, mods).to_variant()));
             }
@@ -723,6 +766,7 @@ impl Input {
     pub fn follow(&self, session: &Session, control: Option<&mut ControlClient>) -> InputState {
         self.lock(session.locked);
         self.ask_privately(session);
+        self.follow_question(session);
         let window = session.windows.iter().find(|w| w.focused);
         let holder = match session.overview {
             true => Some(Holder::Overview),
@@ -782,7 +826,14 @@ impl Input {
                 wanted: self.enabled.get(),
                 pulled: self.pulled.get(),
                 group: manager.current_xkb_id(),
-                field: self.field.get(),
+                field: match self.asking.get() {
+                    Some(_) => (
+                        PASSWORD,
+                        PASSWORD_HINTS | hints::NO_EMOJI,
+                        self.field.get().2,
+                    ),
+                    None => self.field.get(),
+                },
                 shift: self.shift.get(),
                 words,
             },
@@ -840,6 +891,111 @@ mod tests {
         let manager = without_methods(&before, &list);
         assert!(!manager.sources().iter().any(Source::is_ibus));
         manager.sources().iter().map(|s| s.id.clone()).collect()
+    }
+
+    fn asks(id: u64) -> Session {
+        let prompt = crate::session::Prompt {
+            id,
+            fields: vec![Default::default()],
+            ..Default::default()
+        };
+        Session {
+            prompt: Some(prompt),
+            ..Default::default()
+        }
+    }
+
+    /// As when a real keyboard is away and the setting is on.
+    fn keyboard() -> Rc<Input> {
+        let input = Input::start(|| ());
+        input.enabled.set(true);
+        input.presence.borrow_mut().set_enabled(true, 0);
+        input
+    }
+
+    /// Whether the keyboard is there once all that was to happen has.
+    fn comes(input: &Input) -> bool {
+        input.presence(|p, now| _ = p.tick(now + 1000));
+        input.presence.borrow().visible()
+    }
+
+    /// What the compositor says of the field with the keyboard.
+    fn field(there: bool) -> Handled {
+        let focus = there.then_some(tuna_shell_control::TextFieldFocus {
+            purpose: 0,
+            hints: 0,
+        });
+        Handled::OnScreenKeyboard {
+            focus,
+            show: there,
+            touch_auto: true,
+        }
+    }
+
+    #[test]
+    fn a_question_brings_the_keyboard_and_takes_it_along() {
+        // Only one test at a time may use GLib's main context: driving the keyboard arms
+        // timers on it, and two such tests starting together panic acquiring it.
+        let _one = crate::test_dispatch_guard();
+        let input = keyboard();
+        assert!(!comes(&input));
+        let board = input.follow(&asks(1), None).keyboard;
+        assert!(board.visible, "they come together");
+        assert_eq!(board.field.0, PASSWORD);
+        assert!(comes(&input));
+        // The app under the question loses its field.
+        input.handle(field(false));
+        input.handle(Handled::HideInputPanel);
+        assert!(comes(&input));
+        // Put away it stays away, until the field is pressed or something else is asked.
+        input.ask(Request::HideKeyboard);
+        input.follow(&asks(1), None);
+        assert!(!comes(&input));
+        input.ask(Request::ShowKeyboard);
+        assert!(comes(&input));
+        input.ask(Request::HideKeyboard);
+        input.follow(&asks(2), None);
+        assert!(comes(&input));
+        input.follow(&Session::default(), None);
+        assert!(!comes(&input));
+        input.ask(Request::ShowKeyboard);
+        assert!(!comes(&input), "there is no question");
+    }
+
+    #[test]
+    fn an_apps_keyboard_stays_for_a_question() {
+        // Only one test at a time may use GLib's main context: driving the keyboard arms
+        // timers on it, and two such tests starting together panic acquiring it.
+        let _one = crate::test_dispatch_guard();
+        let input = keyboard();
+        input.handle(field(true));
+        assert!(comes(&input));
+        // The app loses its field before or after the question is there.
+        input.handle(field(false));
+        input.follow(&asks(1), None);
+        assert!(comes(&input));
+    }
+
+    #[test]
+    fn no_keyboard_comes_where_nothing_is_typed_or_wanted() {
+        // Only one test at a time may use GLib's main context: driving the keyboard arms
+        // timers on it, and two such tests starting together panic acquiring it.
+        let _one = crate::test_dispatch_guard();
+        let input = keyboard();
+        let mut nothing = asks(1);
+        nothing.prompt.as_mut().unwrap().fields[0].fixed = true;
+        input.follow(&nothing, None);
+        assert!(!comes(&input));
+        // The lock screen has one of its own.
+        let locked = Session {
+            locked: true,
+            ..asks(2)
+        };
+        input.follow(&locked, None);
+        assert!(!comes(&input));
+        let input = Input::start(|| ());
+        input.follow(&asks(1), None);
+        assert!(!comes(&input), "a real keyboard is in use");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use glib::Variant;
 use rune::{ClipboardImage, Pixels};
 use tuna_shell_control::gsettings::settings;
 
+use crate::color_picker::Rgb;
 use crate::recording::Area;
 use crate::screenshot_rules::{ShotWindow, file_name, parse_windows};
 use crate::screenshot_screens::{ShotOutput, parse_outputs};
@@ -48,7 +49,7 @@ impl Picture {
     }
 
     /// Takes the file away, whatever is in it.
-    fn take(path: &Path) -> Option<Self> {
+    pub fn take(path: &Path) -> Option<Self> {
         let bytes = std::fs::metadata(path)
             .ok()
             .filter(|about| about.is_file() && about.len() <= BIGGEST_FILE)
@@ -151,6 +152,8 @@ pub struct Tool {
     /// This computer can record the screen, and the tool was opened for that.
     pub records: bool,
     pub record: bool,
+    /// It is open for a colour of the screen, not a picture: the size of the pointer.
+    pub pick: Option<f32>,
     /// The surface keeps the keyboard, which the clipboard needs, but shows nothing.
     pub busy: bool,
     /// What goes on the clipboard, and a number that is another one for each.
@@ -176,6 +179,8 @@ pub enum Shot {
     Area(usize, Rect, (f64, f64), bool),
     Screen(usize, bool),
     Window(usize),
+    /// This colour of the screen.
+    Color(Rgb),
     /// Records this part of the desktop, with the pointer or without, with the microphone or
     /// without, and with the webcam bubble or without.
     Record(Area, bool, bool, bool),
@@ -285,6 +290,7 @@ pub async fn take(frozen: Same<Frozen>, shot: Shot) -> Option<Taken> {
             Shot::Close
             | Shot::Copied
             | Shot::Pointer(..)
+            | Shot::Color(_)
             | Shot::Camera(..)
             | Shot::Microphone(..)
             | Shot::Record(..) => return None,
@@ -334,6 +340,19 @@ fn save(image: &ClipboardImage) -> Option<PathBuf> {
     Some(path)
 }
 
+/// What there is to say about a file that the compositor saved. As in GNOME, the picture goes to the
+/// clipboard too.
+fn saved(file: PathBuf) -> Taken {
+    let bytes = std::fs::metadata(&file)
+        .ok()
+        .filter(|about| about.is_file() && about.len() <= BIGGEST_FILE)
+        .and_then(|_| std::fs::read(&file).ok());
+    Taken {
+        image: bytes.and_then(ClipboardImage::from_png),
+        file: Some(file),
+    }
+}
+
 /// A picture of the whole screen or the focused window, with nothing to choose. The compositor
 /// saves it, unless saving is forbidden: then it goes through a private file that is gone at once.
 pub async fn shoot(bus: gio::DBusConnection, window: bool) -> Option<Taken> {
@@ -343,19 +362,13 @@ pub async fn shoot(bus: gio::DBusConnection, window: bool) -> Option<Taken> {
     });
     let into = scratch.as_deref().unwrap_or(Path::new(""));
     let into = into.to_string_lossy().into_owned();
-    let (method, args) = match window {
-        true => ("ScreenshotWindow", (true, false, true, into).to_variant()),
-        false => ("Screenshot", (false, true, into).to_variant()),
-    };
+    let (method, args) = crate::screenshot_request::direct_call(window, &into);
     let reply = ask(&bus, NAME, method, args).await;
     let done = reply.and_then(|r| r.get::<(bool, String)>());
     let done = done.filter(|(done, _)| *done);
     let Some(scratch) = scratch else {
         let (_, file) = done?;
-        return Some(Taken {
-            image: None,
-            file: Some(file.into()),
-        });
+        return gio::spawn_blocking(move || saved(file.into())).await.ok();
     };
     let read = move || Picture::take(&scratch).map(|p| (*p.image).clone());
     let image = gio::spawn_blocking(read).await.ok()?;
@@ -410,6 +423,17 @@ pub mod tests {
         assert_eq!(cut(area(1.0, 0.0, 1.0, 1.0)), ((2, 2), vec![2, 3, 6, 7]));
         // An area that reaches past the edge ends there.
         assert_eq!(cut(area(1.5, 0.5, 9.0, 9.0)), ((1, 1), vec![7]));
+    }
+
+    #[test]
+    fn a_saved_screenshot_is_also_for_the_clipboard_and_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        std::fs::write(&path, picture().image.png()).unwrap();
+        let taken = saved(path.clone());
+        assert_eq!(taken.file.as_ref(), Some(&path));
+        let image = taken.image.expect("nothing to copy");
+        assert_eq!(image.png(), std::fs::read(&path).unwrap());
     }
 
     #[test]

@@ -55,7 +55,9 @@ sudo apt install ./tuna-desktop_X.Y.Z_amd64.deb
 
 Dependencies resolve automatically on a target with the declared runtime
 packages available: GTK at least 4.14, libadwaita, gtk4-layer-shell,
-libgweather 4.4 and `python3` for the shipped GeoClue agent-policy helper. Location services
+libgweather 4.4, `mesa-vulkan-drivers` and `python3` for the shipped GeoClue
+agent-policy helper. Mesa's drivers include a software one, which draws the
+desktop, more slowly, where the graphics card has no Vulkan driver. Location services
 need `geoclue-2.0`, which the package recommends rather than requires;
 without it the session runs and hides the location indicator. After
 installing, the Tuna Desktop session is
@@ -76,7 +78,9 @@ Install the complete package list in
 matching the CI `check` job). The compositor builds its DRM and PipeWire
 features by default, so it needs the libseat, libinput, libudev, GBM, libdrm,
 PipeWire, libclang and xkbcommon development packages
-(`crates/compositor/Cargo.toml`); the GTK shell needs GTK 4, libadwaita,
+(`crates/compositor/Cargo.toml`). The shell, Runa, needs what
+[its README](../runa/README.md#run-it) lists; the deprecated GTK shell, which
+starts when Runa can't draw, needs GTK 4, libadwaita,
 gtk4-layer-shell and, for the date menu's world clocks and weather,
 libgweather 4 (`crates/shell-gtk/Cargo.toml`). Where the distribution has no gtk4-layer-shell
 package, `scripts/ci-install-gtk4-layer-shell` builds it. At run time the
@@ -86,9 +90,12 @@ nested backend additionally dlopens the EGL/Mesa display libraries
 ```sh
 cargo build --release \
   -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames
+runa/setup && cargo build --release --manifest-path runa/Cargo.toml
 ```
 
-Binaries land in `target/release/`: `tuna-compositor`, `tuna-shell-gtk`,
+Binaries land in `target/release/` below the workspace that made them. In
+Runa's: `runa-tuna` and `tuna-settings`, the settings app it opens. In the
+other: `tuna-compositor`, `tuna-shell-gtk`,
 `tuna-ibus-bridge` (built from `tuna-shell-host`), `tuna-x11-frames` (title bars for X11 windows; it needs
 GTK built with its X11 backend, `gtk4-x11.pc`), and `tuna-session` (a second
 binary target of the compositor crate).
@@ -98,18 +105,22 @@ binary target of the compositor crate).
 ```sh
 PREFIX=/usr/local
 install -Dm0755 target/release/tuna-compositor "$DESTDIR$PREFIX/bin/tuna-compositor"
+install -Dm0755 runa/target/release/runa-tuna  "$DESTDIR$PREFIX/bin/runa-tuna"
+install -Dm0755 runa/target/release/tuna-settings "$DESTDIR$PREFIX/bin/tuna-settings"
 install -Dm0755 target/release/tuna-shell-gtk  "$DESTDIR$PREFIX/bin/tuna-shell-gtk"
 install -Dm0755 target/release/tuna-ibus-bridge "$DESTDIR$PREFIX/bin/tuna-ibus-bridge"
 install -Dm0755 target/release/tuna-session   "$DESTDIR$PREFIX/bin/tuna-session"
 install -Dm0755 target/release/tuna-x11-frames "$DESTDIR$PREFIX/bin/tuna-x11-frames"
 install -Dm0644 share/wayland-sessions/tuna.desktop \
   "$DESTDIR$PREFIX/share/wayland-sessions/tuna.desktop"
+install -Dm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop \
+  "$DESTDIR$PREFIX/share/applications/org.tunaos.Settings.desktop"
 ```
 
 Keep the binaries side by side: `tuna-session` finds its
 `tuna-compositor` sibling by directory. The compositor picks its shell
-from `TUNA_SHELL_BIN` when set, then `tuna-shell-gtk` beside it, then on
-`PATH`.
+from `TUNA_SHELL_BIN` when set, then `runa-tuna` or else `tuna-shell-gtk`
+beside it, then on `PATH` in the same order.
 
 ## Logging in through GDM
 

@@ -9,6 +9,9 @@
 %global semver %{?tuna_semver}%{!?tuna_semver:1.0.0-beta.3}
 %global rpmver %(echo %{semver} | sed 's/-/~/')
 %global debug_package %{nil}
+# With no debug package, rpm strips what Fedora's default -Cdebuginfo=2 makes,
+# and Runa's fat LTO runs out of memory on it (16 GB, #3827).
+%global rustflags_debuginfo 0
 
 Name:           tuna-desktop
 Version:        %{rpmver}
@@ -29,6 +32,8 @@ Conflicts:      roost
 
 BuildRequires:  cargo
 BuildRequires:  rust
+# runa/setup fetches Rune and patches it.
+BuildRequires:  git-core
 BuildRequires:  clang-devel
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  libseat-devel
@@ -62,6 +67,10 @@ Requires:       colord
 Requires:       seatd
 Requires:       pipewire
 Requires:       libcanberra-gtk3
+# Draw Runa, the shell. The drivers include Mesa's software one, so that a
+# computer whose graphics card has none gets a desktop too.
+Requires:       vulkan-loader
+Requires:       mesa-vulkan-drivers
 # Only recommended by libcanberra since Fedora 45. Without it event sounds
 # miss the sound server and the System Sounds level in GNOME Settings.
 Requires:       libcanberra-backend-pulse
@@ -74,6 +83,8 @@ Requires:       gstreamer1-plugins-base
 Requires:       gstreamer1-plugins-good
 # Its video source, pipewiresrc.
 Requires:       pipewire-gstreamer
+# v4l2-ctl, for Settings' Webcam panel.
+Requires:       v4l-utils
 Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome
@@ -88,7 +99,7 @@ Suggests:       gdm
 
 %description
 Tuna Desktop is a GNOME-style Wayland desktop session: a Smithay
-compositor, a GTK4/libadwaita shell and a login screen, written in Rust.
+compositor, a shell drawn with Rune, and a login screen, written in Rust.
 
 %prep
 %autosetup -n tuna-desktop-%{semver}
@@ -98,16 +109,20 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud
+    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud
+# The default shell, Runa (ADR 0027), and its settings app: a workspace of its own.
+runa/setup
+cargo build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa
+install -m0755 target/runa/release/runa-tuna target/runa/release/tuna-settings target/release/
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
+for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
+for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 # The coding-agent MCP server's skill (#1914, docs/agent-tools.md); no
@@ -137,6 +152,13 @@ install -Dpm0644 share/systemd/user/tuna-initial-setup.service %{buildroot}%{_us
 install -Dpm0644 share/initial-setup/gnome-initial-setup.conf %{buildroot}%{_datadir}/tuna-desktop/initial-setup/gnome-initial-setup.conf
 install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buildroot}%{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
 # The Extensions window, its ports, manifests, schemas and icons (docs/extensions.md).
+# Without it Runa has no Settings in the app grid or quick settings, unless
+# GNOME Settings is installed. runa/setup fetched it.
+install -Dpm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop %{buildroot}%{_datadir}/applications/org.tunaos.Settings.desktop
+# What polkit asks before Settings' Disk Encryption page changes anything.
+install -Dpm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.settings.disk.policy %{buildroot}%{_datadir}/polkit-1/actions/org.tunaos.settings.disk.policy
+# Sets cameras up again as they are connected, in Runa's session.
+install -Dpm0644 runa/.deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.Camera.desktop %{buildroot}%{_sysconfdir}/xdg/autostart/org.tunaos.Settings.Camera.desktop
 install -Dpm0644 share/applications/org.tuna.Extensions.desktop %{buildroot}%{_datadir}/applications/org.tuna.Extensions.desktop
 install -Dpm0644 share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg
 install -Dpm0644 share/applications/org.tuna.CloudDrive.desktop %{buildroot}%{_datadir}/applications/org.tuna.CloudDrive.desktop
@@ -199,6 +221,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %license LICENSE
 %doc %{_docdir}/%{name}/nested-session.md
 %{_bindir}/tuna-*
+%{_bindir}/runa-tuna
 %{_datadir}/wayland-sessions/tuna.desktop
 # tuna-rename: keep-begin
 %{_datadir}/wayland-sessions/roost.desktop
@@ -206,6 +229,8 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-session.target
 %{_userunitdir}/tuna-greeter.service
 %{_userunitdir}/tuna-initial-setup.service
+%{_datadir}/applications/org.tunaos.Settings.desktop
+%{_datadir}/polkit-1/actions/org.tunaos.settings.disk.policy
 %{_datadir}/applications/org.tuna.Extensions.desktop
 %{_datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg
 %{_datadir}/applications/org.tuna.CloudDrive.desktop
@@ -245,6 +270,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-smartcard
 # tuna-rename: keep-begin
 %config(noreplace) %{_sysconfdir}/pam.d/roost-lock
+%config(noreplace) %{_sysconfdir}/xdg/autostart/org.tunaos.Settings.Camera.desktop
 # tuna-rename: keep-end
 
 %changelog

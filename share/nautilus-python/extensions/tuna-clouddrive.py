@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: Tuna OS contributors
 
 """Files: "Open in Browser", "Copy Link", "Version History" and "Sharing" for
-cloud files, "Send to Cloud Drive" for local ones, and an emblem for the sync
+cloud files, "Always Keep on This Device" and "Free Up Space" for those of a
+mounted drive, "Send to Cloud Drive" for local ones, and an emblem for the sync
 state of each file in a cloud folder.
 
 A nautilus-python extension over the cloud drive service's D-Bus interface,
@@ -19,8 +20,13 @@ Send to Cloud Drive copies local files into a chosen folder of a cloud drive,
 where a later sync of the service uploads them, unless it holds local files. It never replaces a file, leaves
 the sources where they are and shares nothing.
 
+Always Keep on This Device and Free Up Space, also for several files at once,
+show only where the drive is mounted as placeholders: without the mount, freeing a file's space removes it
+from the folder, and Files could not bring it back.
+
 The menu is built on Files's UI thread, so it only reads the lists of cloud
-folders and locations kept from when the service appeared on the bus. Every call is
+folders and locations kept from when the service appeared on the bus, and for
+a file in a cloud folder its metadata and the mount table. Every call is
 asynchronous, except the one that Send to Cloud Drive makes from its own thread
 while it copies, and none starts the service. An address, a version id or an
 error's own text is never logged or shown, a share's name is shown as plain
@@ -36,6 +42,7 @@ real GVfs mount or inside a running Nautilus.
 
 import os
 import pathlib
+import re
 import shutil
 import stat
 import sys
@@ -80,6 +87,11 @@ STATE_TIMEOUT = 10_000
 TEMPORARY_PREFIX = ".goutputstream-"
 # G_MAXINT: no timeout. RestoreVersion may download the whole file.
 RESTORE_TIMEOUT = 2**31 - 1
+# Pin may download a large file.
+PIN_TIMEOUT = 60 * 60_000
+MOUNTINFO = "/proc/self/mountinfo"
+# The type of the service's mounts (crates/clouddrive/src/mount.rs).
+MOUNT_TYPE = b"fuse.tuna-clouddrive"
 NOTIFY_TIMEOUT = 5_000
 # The emblem of each state of GetState; a folder has none.
 STATE_EMBLEMS = {
@@ -138,6 +150,38 @@ SHARE_ACCESS = {"view": "can view", "edit": "can edit"}
 SHARES_CAVEAT = ("Only shares of this file itself are listed. Others may still have "
                  "access, for example through a shared folder.")
 
+# Open and held files are both Failed on the bus.
+PIN_MESSAGES = {
+    "UnsyncedChanges": "This file has changes that are not synced yet. Sync it first.",
+    "WebOnly": "This item only exists on the web, so it cannot be kept on this device.",
+    "Offline": MESSAGES["Offline"],
+    "NotFound": MESSAGES["NotFound"],
+    "InvalidPath": "This file is not in a cloud drive.",
+    "Failed": "Something went wrong. The file may be open in an app, or the drive "
+              "may be holding it until you accept it.",
+}
+FREE_MESSAGES = {
+    **PIN_MESSAGES,
+    "UnsyncedChanges": "This file has changes that are not synced yet, so its space "
+                       "was not freed. Sync it first.",
+    "WebOnly": "This item only exists on the web, so there is no space to free.",
+    "Failed": "The space may not have been freed. The file may be open in an app, or "
+              "the drive may be holding it until you accept it.",
+}
+NO_ANSWER_MESSAGE = ("The cloud drive has not answered. It may still be working. "
+                     "Check the file later.")
+
+# For several files at once: one text whatever failed, also a lost answer, so
+# it does not say that nothing happened.
+SEVERAL_MESSAGES = {
+    "Pin": ("Could not keep every file on this device",
+            "Some of the selected files may not have been kept on this device. "
+            "Check them later and try again."),
+    "FreeUpSpace": ("Could not free up space for every file",
+                    "The space of some of the selected files may not have been freed. "
+                    "Check them later and try again."),
+}
+
 NOT_A_DRIVE_MESSAGE = "Choose a folder in a cloud drive."
 
 # What the service never uploads (crates/clouddrive/src/tree.rs): temporary
@@ -178,6 +222,29 @@ def is_local_file(path):
         return stat.S_ISREG(os.lstat(path).st_mode)
     except OSError:
         return False
+
+
+def unescape(field):
+    """A path of mountinfo, which has some bytes as \\ooo."""
+    return re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8) & 0xFF]), field)
+
+
+def is_mounted_drive(root):
+    """Whether the mount on top at root is one of the service's. False if the
+    mount table cannot be read or understood."""
+    try:
+        with open(MOUNTINFO, "rb") as table:
+            lines = table.read().splitlines()
+        point, kind = os.fsencode(root), None
+        for line in lines:
+            fields = line.split(b" ")
+            # Optional fields, as many as there are, end with a dash.
+            its_kind = fields[fields.index(b"-", 6) + 1]
+            if unescape(fields[4]) == point:
+                kind = its_kind
+    except (OSError, ValueError, IndexError):
+        return False
+    return kind == MOUNT_TYPE
 
 
 def location_uri(file_info):
@@ -413,6 +480,9 @@ class CloudDrive:
         self.folders = ()  # (name, root) of each, for the menu
         self.listed = False  # whether the roots are those of this service
         self.locations = ()  # the GVfs URI of each drive's account
+        self.pinned = None  # the files kept on this device, None while unknown
+        self.pinned_read = None  # the token of the read that counts
+        self.pinned_since = {}  # what was signalled after it was asked
         self.subscriptions = ()
         self.emblems = None  # told of changed folders and states
 
@@ -449,10 +519,21 @@ class CloudDrive:
             # No signal tells that the folders changed; the status may.
             if self.owner == owner:
                 self.read_folders()
+                self.read_pinned()
+
+        def pinned_changed(_connection, _sender, _path, _interface, _signal, params):
+            if self.owner != owner:
+                return
+            path, pinned = params.unpack()
+            self.pinned_since[path] = pinned
+            if self.pinned is not None:
+                self.apply_pinned(path, pinned)
 
         self.subscriptions = (signalled("ItemStateChanged", item_changed),
-                              signalled("StatusChanged", status_changed))
+                              signalled("StatusChanged", status_changed),
+                              signalled("PinnedChanged", pinned_changed))
         self.read_folders()
+        self.read_pinned()
         self.call("ListLocations", None, "(as)", LIST_TIMEOUT, located)
 
     def read_folders(self):
@@ -478,6 +559,27 @@ class CloudDrive:
 
         self.call("ListFolders", None, "(a(ss))", LIST_TIMEOUT, listed)
 
+    def read_pinned(self):
+        token = self.pinned_read = object()
+        self.pinned_since = {}
+
+        def listed(connection, result):
+            if self.pinned_read is not token:  # a newer read, or no service
+                return
+            try:
+                paths, = connection.call_finish(result).unpack()
+            except Exception:  # also a service that has no ListPinned
+                self.pinned = None
+                return
+            self.pinned = set(paths)
+            for path, pinned in self.pinned_since.items():
+                self.apply_pinned(path, pinned)
+
+        self.call("ListPinned", None, "(as)", LIST_TIMEOUT, listed)
+
+    def apply_pinned(self, path, pinned):
+        (self.pinned.add if pinned else self.pinned.discard)(path)
+
     def folders_changed(self, before):
         if self.emblems is not None and before != self.roots:
             self.emblems.refresh({*before, *self.roots})
@@ -490,6 +592,7 @@ class CloudDrive:
         self.subscriptions, self.owner = (), None
         self.roots, self.folders, self.locations = (), (), ()
         self.listed = False
+        self.pinned, self.pinned_read, self.pinned_since = None, None, {}
         self.folders_changed(before)
 
     def vanished(self, _connection, _name):
@@ -560,6 +663,54 @@ class CloudDrive:
                       SHARES_TIMEOUT, answered)
         except Exception as error:
             failed(error)
+
+    def keep_or_free(self, path, method, summary, messages):
+        """Call method, Pin or FreeUpSpace, on path. Never raises; a failure is
+        one notification."""
+        def failed(error=None):
+            body = failure_message(error, messages, None)
+            if body is None:  # no answer of the service's own: a timeout, say
+                notify(self.connection, "No answer from the cloud drive", NO_ANSWER_MESSAGE)
+            else:
+                notify(self.connection, summary, body)
+
+        def answered(connection, result):
+            try:
+                connection.call_finish(result)
+            except Exception as error:
+                failed(error)
+
+        try:
+            self.call(method, GLib.Variant("(s)", (path,)), "()", PIN_TIMEOUT, answered)
+        except Exception as error:
+            failed(error)
+
+    def keep_or_free_each(self, paths, method):
+        """Call method, Pin or FreeUpSpace, on each of paths, the next once the
+        last is answered: the service works on one file of a drive at a time,
+        and a waiting call would run out of time. Never raises; any failures
+        are one notification at the end."""
+        left, failures = iter(paths), []
+
+        def answered(connection, result):
+            try:
+                connection.call_finish(result)
+            except Exception:
+                failures.append(True)
+            send_next()
+
+        def send_next():
+            for path in left:
+                try:
+                    self.call(method, GLib.Variant("(s)", (path,)), "()", PIN_TIMEOUT,
+                              answered)
+                    return
+                except Exception:
+                    failures.append(True)
+            if failures:
+                notify(self.connection, *SEVERAL_MESSAGES[method])
+
+        send_next()
 
     def has_item(self, path):
         """Whether the drive knows a file or folder at path, which need not be on disk.
@@ -993,12 +1144,40 @@ def address_items(path, cloud, method="GetWebUrl"):
     ]
 
 
+def pin_items(paths, cloud):
+    """Always Keep on This Device and Free Up Space, if every one of paths is a
+    local regular file of a mounted drive. The first is left out if every one
+    is known to be kept on this device."""
+    # The mount table is read once for each root, however many files there are.
+    mounted = [root for root in cloud.roots
+               if any(is_below(root, path) for path in paths) and is_mounted_drive(root)]
+    if not all(any(is_below(root, path) for root in mounted) and is_local_file(path)
+               for path in paths):
+        return []
+    paths = tuple(paths)
+
+    def run(method, summary, messages):
+        if len(paths) == 1:
+            return lambda: cloud.keep_or_free(paths[0], method, summary, messages)
+        return lambda: cloud.keep_or_free_each(paths, method)
+
+    keep = Item("TunaCloudDrive::KeepOnDevice", "Always Keep on This Device",
+                run("Pin", "Could not keep on this device", PIN_MESSAGES))
+    free = Item("TunaCloudDrive::FreeUpSpace", "Free Up Space",
+                run("FreeUpSpace", "Could not free up space", FREE_MESSAGES))
+    if cloud.pinned is not None and cloud.pinned.issuperset(paths):
+        return [free]
+    return [keep, free]
+
+
 def items_for(paths, cloud=CLOUD):
     """The entries for a selection, given as cloud_path() of each file."""
     if not paths or any(path is None for path in paths):
         return []
     path = paths[0]
-    if len(paths) != 1 or not any(is_below(root, path) for root in cloud.roots):
+    if len(paths) != 1:
+        return pin_items(paths, cloud) or send_items(paths, cloud)
+    if not any(is_below(root, path) for root in cloud.roots):
         return send_items(paths, cloud)
     return [
         *address_items(path, cloud),
@@ -1006,6 +1185,7 @@ def items_for(paths, cloud=CLOUD):
              lambda: cloud.show_versions(path)),
         Item("TunaCloudDrive::Sharing", "Sharing\u2026",
              lambda: cloud.show_shares(path)),
+        *pin_items(paths, cloud),
     ]
 
 
@@ -1033,8 +1213,8 @@ if Nautilus is not None:
         return out
 
     class TunaCloudDriveMenuProvider(GObject.GObject, Nautilus.MenuProvider):
-        """Open in Browser / Copy Link / Version History / Sharing / Send to
-        Cloud Drive in the file menu."""
+        """Open in Browser / Copy Link / Version History / Sharing / Always Keep
+        on This Device / Free Up Space / Send to Cloud Drive in the file menu."""
 
         def __init__(self):
             super().__init__()

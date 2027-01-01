@@ -14,7 +14,8 @@ use gstreamer as gst;
 use gstreamer_app as gst_app;
 use tuna_assist_app::client;
 use tuna_assist_app::decoder::Picture;
-use tuna_assist_app::model::{self, Code, Press, Screen};
+use tuna_assist_app::input::Input;
+use tuna_assist_app::model::{self, Code, Control, Press, Screen};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 
@@ -45,6 +46,8 @@ struct Stand {
     pairs: Arc<Mutex<Vec<(String, String)>>>,
     /// Says the session ended before `Pair` returns.
     end_before_pair: bool,
+    /// The read end of each pipe that `OpenInput` gave.
+    inputs: Arc<Mutex<Vec<std::fs::File>>>,
 }
 
 impl Stand {
@@ -91,6 +94,32 @@ impl Stand {
 
     fn end(&self, #[zbus(header)] header: Header<'_>) {
         self.record("End", &header);
+    }
+
+    fn answer_control(&self, allow: bool, #[zbus(header)] header: Header<'_>) {
+        let method = if allow {
+            "AnswerControl(true)"
+        } else {
+            "AnswerControl(false)"
+        };
+        self.record(method, &header);
+    }
+
+    fn stop_control(&self, #[zbus(header)] header: Header<'_>) {
+        self.record("StopControl", &header);
+    }
+
+    fn request_control(&self, #[zbus(header)] header: Header<'_>) {
+        self.record("RequestControl", &header);
+    }
+
+    fn open_input(&self, #[zbus(header)] header: Header<'_>) -> zbus::fdo::Result<zbus::OwnedFd> {
+        self.record("OpenInput", &header);
+        let (read, write) =
+            std::io::pipe().map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
+        let read = std::fs::File::from(OwnedFd::from(read));
+        self.inputs.lock().unwrap().push(read);
+        Ok(OwnedFd::from(write).into())
     }
 
     fn start_browsing(&self, #[zbus(header)] header: Header<'_>) {
@@ -181,6 +210,7 @@ impl Drop for Bus {
 }
 
 struct App {
+    input: Input,
     press: Sender<Press>,
     screens: Receiver<Screen>,
     /// What the window is told to draw: a picture, or `None` to clear it.
@@ -214,11 +244,14 @@ impl App {
         let (press, presses) = async_channel::unbounded();
         let (show, screens) = async_channel::unbounded();
         let (paint, pictures) = async_channel::unbounded();
+        let input = Input::default();
+        let steered = input.clone();
         std::thread::spawn(move || {
             let connect = std::future::ready(Ok(connection));
             async_io::block_on(client::run(
                 connect,
                 presses,
+                steered,
                 move |screen| {
                     let _ = show.try_send(screen.clone());
                 },
@@ -228,6 +261,7 @@ impl App {
             ))
         });
         let app = Self {
+            input,
             press,
             screens,
             pictures,
@@ -404,11 +438,96 @@ fn a_bus_that_goes_away_leaves_no_button_that_does_nothing() {
         within(client::run(
             connect,
             presses,
+            Input::default(),
             |screen| shown.push(screen.clone()),
             |_| {},
         ))
         .await;
         assert_eq!(shown, [Screen::Closed]);
+    });
+}
+
+impl App {
+    async fn control(&self, state: &str) {
+        let body = ("host", state);
+        signal(&self.service, &self.name, "ControlChanged", &body).await;
+    }
+
+    /// Invites, pairs and allows viewing.
+    async fn viewed(&self) {
+        self.invite().await;
+        self.pair().await;
+        self.press(Press::ViewOnly).await;
+        assert!(matches!(self.screen().await, Screen::Allowing(_)));
+        assert!(matches!(self.screen().await, Screen::Session(_)));
+    }
+}
+
+#[test]
+fn control_is_answered_and_stopped_only_on_a_press_over_one_connection() {
+    async_io::block_on(async {
+        let app = App::start(Stand::default()).await;
+        app.viewed().await;
+        app.control("requested").await;
+        assert!(matches!(app.screen().await, Screen::ControlPrompt(_)));
+        // Long enough for a call to arrive.
+        async_io::Timer::after(Duration::from_millis(300)).await;
+        assert_eq!(app.stand.methods(), ["StartInvitation", "Allow"]);
+
+        app.press(Press::Refuse).await;
+        assert!(matches!(app.screen().await, Screen::Session(_)));
+        app.asked_for("AnswerControl(false)").await;
+
+        app.control("requested").await;
+        assert!(matches!(app.screen().await, Screen::ControlPrompt(_)));
+        app.press(Press::AllowControl).await;
+        assert!(matches!(app.screen().await, Screen::AllowingControl(_)));
+        app.asked_for("AnswerControl(true)").await;
+        app.control("granted").await;
+        assert!(matches!(app.screen().await, Screen::Controlled(_)));
+
+        app.press(Press::StopControl).await;
+        assert!(matches!(app.screen().await, Screen::StoppingControl(_)));
+        assert!(matches!(app.screen().await, Screen::Session(_)));
+        assert_eq!(
+            app.stand.methods(),
+            [
+                "StartInvitation",
+                "Allow",
+                "AnswerControl(false)",
+                "AnswerControl(true)",
+                "StopControl"
+            ]
+        );
+        let calls = app.stand.calls.lock().unwrap();
+        assert!(calls.iter().all(|(_, sender)| *sender == app.name));
+    });
+}
+
+#[test]
+fn another_connections_control_signals_bring_no_prompt() {
+    async_io::block_on(async {
+        let app = App::start(Stand::default()).await;
+        app.viewed().await;
+        let other = app.bus.connect().await;
+        signal(&other, &app.name, "ControlChanged", &("host", "requested")).await;
+        other
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "GetId",
+                &(),
+            )
+            .await
+            .unwrap();
+        let body = ("host", "ended");
+        signal(&app.service, &app.name, "SessionEnded", &body).await;
+        // The next screen is the end, not a prompt.
+        assert_eq!(app.screen().await, Screen::Over(model::ending("ended")));
+        // Nor does a late request after it: the next screen is the new one.
+        app.control("requested").await;
+        app.invite().await;
     });
 }
 
@@ -463,7 +582,10 @@ impl App {
         self.browse().await;
         self.connect("aa").await;
         assert_eq!(self.screen().await, Screen::Pairing);
-        assert!(matches!(self.screen().await, Screen::Viewing(_)));
+        assert!(matches!(
+            self.screen().await,
+            Screen::Viewing(_, Control::Unseen)
+        ));
     }
 
     async fn connect(&self, id: &str) {
@@ -573,7 +695,7 @@ fn a_session_that_ended_before_pair_returned_is_never_shown() {
                     assert_eq!(why, model::ending("ended-by-peer"));
                     break;
                 }
-                Screen::Viewing(_) => panic!("the ended session was shown"),
+                Screen::Viewing(..) => panic!("the ended session was shown"),
                 _ => {}
             }
         }
@@ -618,5 +740,128 @@ fn a_frame_that_is_refused_clears_the_picture_and_says_so() {
         app.cleared().await;
         app.asked_for("StopBrowsing").await;
         assert_eq!(app.stand.methods().last(), Some(&"StopBrowsing"));
+    });
+}
+
+impl App {
+    async fn helped(&self, state: &str) {
+        let body = ("helper", state);
+        signal(&self.service, &self.name, "ControlChanged", &body).await;
+    }
+
+    async fn control_is(&self, wanted: Control) {
+        loop {
+            if let Screen::Viewing(_, control) = self.screen().await {
+                if control == wanted {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Sees a picture, asks for control and is granted it.
+    async fn steer(&self) {
+        self.view().await;
+        self.write(&encoded(2));
+        self.control_is(Control::Off(None)).await;
+        self.press(Press::RequestControl).await;
+        self.control_is(Control::Requested).await;
+        self.asked_for("RequestControl").await;
+        self.helped("granted").await;
+        self.control_is(Control::On).await;
+    }
+
+    /// What arrives on the latest input pipe until the app closes it.
+    fn input_until_closed(&self) -> Vec<u8> {
+        use std::io::Read;
+        let mut read = self.stand.inputs.lock().unwrap().pop().expect("a pipe");
+        let (done, bytes) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            read.read_to_end(&mut all).unwrap();
+            done.send(all).unwrap();
+        });
+        bytes
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the pipe was not closed")
+    }
+
+    fn count(&self, method: &str) -> usize {
+        self.stand
+            .methods()
+            .iter()
+            .filter(|m| **m == method)
+            .count()
+    }
+}
+
+/// Key 30 down, and its release when the pipe is closed.
+const KEY_PRESSED: [u8; 6] = [0, 4, 1, 0, 30, 1];
+const KEY_RELEASED: [u8; 6] = [0, 4, 1, 0, 30, 0];
+
+#[test]
+fn input_is_opened_once_for_each_grant_and_written_to_its_pipe() {
+    async_io::block_on(async {
+        let app = App::start(helper_stand()).await;
+        app.view().await;
+        app.write(&encoded(2));
+        app.control_is(Control::Off(None)).await;
+        // View only, and a grant nobody asked for: nothing is opened.
+        app.helped("granted").await;
+        async_io::Timer::after(Duration::from_millis(300)).await;
+        assert!(!app.input.is_open());
+        assert_eq!(app.count("RequestControl") + app.count("OpenInput"), 0);
+
+        app.press(Press::RequestControl).await;
+        app.control_is(Control::Requested).await;
+        app.helped("granted").await;
+        app.control_is(Control::On).await;
+        app.helped("granted").await;
+        app.input.key_down(30, false).unwrap();
+        app.press(Press::StopControl).await;
+        app.control_is(Control::Stopping).await;
+        // Closed at once, before the service says so, with the key released.
+        assert_eq!(
+            app.input_until_closed(),
+            [KEY_PRESSED, KEY_RELEASED].concat()
+        );
+        app.asked_for("StopControl").await;
+        app.helped("ended").await;
+        app.control_is(Control::Off(None)).await;
+        assert_eq!(app.count("OpenInput"), 1);
+
+        app.press(Press::RequestControl).await;
+        app.control_is(Control::Requested).await;
+        app.helped("granted").await;
+        app.control_is(Control::On).await;
+        assert_eq!(app.count("OpenInput"), 2);
+        let calls = app.stand.calls.lock().unwrap();
+        assert!(calls.iter().all(|(_, sender)| *sender == app.name));
+    });
+}
+
+#[test]
+fn every_ending_closes_the_input_pipe() {
+    async_io::block_on(async {
+        let sent = [KEY_PRESSED, KEY_RELEASED].concat();
+        for ending in ["ended", "refused", "End", "SessionEnded", "service", "bus"] {
+            let mut app = App::start(helper_stand()).await;
+            app.steer().await;
+            app.input.key_down(30, false).unwrap();
+            match ending {
+                "End" => app.press(Press::End).await,
+                "SessionEnded" => {
+                    let body = ("helper", "lost");
+                    signal(&app.service, &app.name, "SessionEnded", &body).await;
+                }
+                "service" => {
+                    app.service.release_name(NAME).await.unwrap();
+                }
+                "bus" => app.bus.daemon.kill().unwrap(),
+                state => app.helped(state).await,
+            }
+            assert_eq!(app.input_until_closed(), sent, "{ending}");
+            assert!(!app.input.is_open(), "{ending}");
+        }
     });
 }

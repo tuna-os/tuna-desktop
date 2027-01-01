@@ -4,6 +4,10 @@ helper flow, driven through AT-SPI by its accessible names: a warning on a
 contested host, a picture when the host's frames arrive, and no picture when
 the session ends.
 
+G-ASSIST-CONTROL-VIEWER (ADR 0030 step 4b-ii): Request control, and then real
+X input (XTEST, through xdotool) over the picture, decoded from the pipe that
+OpenInput gave.
+
 The service is a stand-in org.tunaos.Assist1 served here, which sends frames
 that vp8enc made over the pipe OpenFrames gives, so this says nothing about
 the app against the real tuna-assisted.
@@ -35,6 +39,9 @@ INTERFACE = """<node><interface name="org.tunaos.Assist1">
     <arg type="s" direction="out"/><arg type="s" direction="out"/>
   </method>
   <method name="End"/>
+  <method name="RequestControl"/><method name="StopControl"/>
+  <method name="OpenInput"><arg type="h" direction="out"/></method>
+  <signal name="ControlChanged"><arg type="s"/><arg type="s"/></signal>
   <signal name="HostsChanged"><arg type="a(ssb)"/></signal>
   <signal name="SessionEnded"><arg type="s"/><arg type="s"/></signal>
 </interface></node>"""
@@ -105,6 +112,8 @@ class Service:
 
     def reset(self):
         self.calls, self.caller, self.pairs, self.pipe = [], None, [], None
+        # The read end of OpenInput's pipe, and what it has given so far.
+        self.input, self.typed, self.closed = None, b"", False
 
     def called(self, _bus, sender, _path, _interface, method, args, invocation):
         self.calls.append(method)
@@ -117,6 +126,14 @@ class Service:
             index = fds.append(read)
             os.close(read)
             invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (index,)), fds)
+        elif method == "OpenInput":
+            self.input, write = os.pipe()
+            os.set_blocking(self.input, False)
+            self.typed, self.closed = b"", False
+            fds = Gio.UnixFDList()
+            index = fds.append(write)
+            os.close(write)
+            invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (index,)), fds)
         elif method == "Pair":
             self.pairs.append(tuple(args.unpack()))
             invocation.return_value(GLib.Variant("(ss)", (KEY, MATRIX_ID)))
@@ -125,6 +142,35 @@ class Service:
 
     def send(self, frame):
         os.write(self.pipe, struct.pack(">I", len(frame)) + frame)
+
+    def control(self, state):
+        self.bus.emit_signal(self.caller, PATH, NAME, "ControlChanged",
+                             GLib.Variant("(ss)", ("helper", state)))
+
+    def messages(self):
+        """The whole input messages read so far, decoded."""
+        while not self.closed:
+            try:
+                data = os.read(self.input, 4096)
+            except BlockingIOError:
+                break
+            self.closed = not data
+            self.typed += data
+        found, rest = [], self.typed
+        while len(rest) >= 2:
+            length = struct.unpack(">H", rest[:2])[0]
+            if len(rest) < 2 + length:
+                break
+            body, rest = rest[2:2 + length], rest[2 + length:]
+            tag = body[0]
+            if tag in (1, 2):
+                code, pressed = struct.unpack(">HB", body[1:])
+                found.append(("key" if tag == 1 else "button", code, pressed))
+            elif tag == 3:
+                found.append(("motion", *struct.unpack(">HH", body[1:])))
+            else:
+                found.append(("scroll", *struct.unpack(">bb", body[1:])))
+        return found
 
     def ended(self, reason):
         # The service closes the pipe before it says why the session ended.
@@ -243,6 +289,141 @@ def called(service, calls):
     check(True, f"the service was called {calls}")
 
 
+def xdotool(*args):
+    subprocess.run(["xdotool", *args], check=True, timeout=30)
+
+
+def received(service, wanted, what):
+    try:
+        until(lambda: wanted(service.messages()), what)
+    except RuntimeError as error:
+        raise RuntimeError(f"{error}, got {service.messages()}") from error
+    check(True, f"the pipe got {what}")
+
+
+def presses(messages):
+    return [m for m in messages if m[0] in ("key", "button")]
+
+
+def locate(service, move, window):
+    """Where the picture is drawn, learnt from the positions the app sends:
+    accessible coordinates differ between GTK versions. Returns the window
+    pixel of a fraction of the picture, and checks that the bars beside it are
+    not counted."""
+    width, height = window
+
+    def sent(x, y):
+        """The position sent for the pointer at (x, y), or None off the picture."""
+        before = len(service.messages())
+        move(x, y)
+        pump(0.3)
+        new = [m for m in service.messages()[before:] if m[0] == "motion"]
+        return (new[-1][1] / 65535, new[-1][2] / 65535) if new else None
+
+    x = width / 2
+    top = next((y for y in range(height // 4, height, 16) if sent(x, y)), None)
+    check(top is not None, "the pointer over the picture is sent")
+    first, second = (x - 40, top + 24), (x + 40, top + 124)
+    a, b = sent(*first), sent(*second)
+    check(a and b, f"two places on the picture are sent: {a} {b}")
+    # The drawn size in pixels, and its corner.
+    drawn = [(second[i] - first[i]) / (b[i] - a[i]) for i in (0, 1)]
+    corner = [first[i] - a[i] * drawn[i] for i in (0, 1)]
+    check(abs(drawn[0] / drawn[1] - SIZE[0] / SIZE[1]) < 0.03,
+          f"positions are fractions of the drawn 4:3 picture: {drawn}")
+    check(abs(corner[0] + drawn[0] / 2 - width / 2) < 8,
+          f"the drawn picture is in the middle of the window: {corner} {drawn}")
+    return lambda fx, fy: (corner[0] + fx * drawn[0], corner[1] + fy * drawn[1])
+
+
+def control(service, app):
+    """Request control, input over the picture, Escape and Stop control."""
+    before = list(service.calls)
+    window = subprocess.check_output(
+        ["xdotool", "search", "--sync", "--onlyvisible", "--pid", str(app.process.pid)],
+        timeout=30, text=True).split()[0]
+    xdotool("windowfocus", "--sync", window)
+
+    def size():
+        out = subprocess.check_output(["xdotool", "getwindowgeometry", "--shell", window],
+                                      timeout=30, text=True)
+        values = dict(line.split("=", 1) for line in out.split())
+        return int(values["WIDTH"]), int(values["HEIGHT"])
+
+    def move(x, y):
+        xdotool("mousemove", "--window", window, str(round(x)), str(round(y)))
+
+    def middle():
+        width, height = size()
+        move(width / 2, height * 0.6)
+
+    middle()
+    xdotool("click", "1", "key", "a")
+    pump(0.5)
+    check(service.calls == before and service.input is None,
+          "view only asks for no control and opens no pipe")
+    app.press("Request control")
+    called(service, before + ["RequestControl"])
+    until(lambda: not app.sensitive(app.one("Waiting for the person", button=True)),
+          "the waiting button to be insensitive")
+    middle()
+    xdotool("click", "1", "key", "a")
+    pump(0.5)
+    check(service.input is None, "nothing is sent before the grant")
+
+    service.control("granted")
+    called(service, before + ["RequestControl", "OpenInput"])
+    app.says("Control status", "You are controlling the other computer")
+    app.says("Remote screen", f"{SIZE[0]} by {SIZE[1]} pixels. Control is on.")
+    # The picture, under the resting pointer, may say where it is.
+    check(presses(service.messages()) == [],
+          f"nothing typed before the grant arrives after it: {service.messages()}")
+
+    picture = locate(service, move, size())
+    move(*picture(0.5, 0.5))
+    received(service,
+             lambda m: m and m[-1][0] == "motion" and all(abs(p - 32768) < 700 for p in m[-1][1:]),
+             "the pointer's place at the middle of the picture")
+    xdotool("click", "1")
+    received(service, lambda m: presses(m) == [("button", 0x110, 1), ("button", 0x110, 0)],
+             "a press and a release of the left button")
+    xdotool("click", "5")
+    received(service, lambda m: any(e[0] == "scroll" and e[2] > 0 for e in m), "a scroll down")
+    seen = service.messages()
+    check(all(seen[i - 1][0] == "motion" for i, m in enumerate(seen)
+              if m[0] in ("button", "scroll")),
+          f"the pointer's place goes before each button and scroll: {seen}")
+    # The click gave the picture the focus.
+    expected = presses(service.messages())
+    for name, code in [("a", 30), ("Tab", 15), ("Return", 28), ("Escape", 1)]:
+        xdotool("key", name)
+        expected += [("key", code, 1), ("key", code, 0)]
+        received(service, lambda m: presses(m) == expected, f"{name} pressed and released")
+
+    # Escape held leaves the picture and is not sent; what was held is released.
+    xdotool("keydown", "Shift_L", "keydown", "Escape")
+    pump(1.6)
+    xdotool("keyup", "Escape", "keyup", "Shift_L")
+    expected += [("key", 42, 1), ("key", 42, 0)]
+    pump(0.5)
+    check(presses(service.messages()) == expected,
+          f"a held Escape sends nothing and releases Shift: {presses(service.messages())}")
+    until(lambda: app.one("Stop control", button=True).get_state_set().contains(
+        Atspi.StateType.FOCUSED), "the focus on Stop control")
+    check(True, "the focus is on Stop control")
+
+    app.press("Stop control")
+    called(service, before + ["RequestControl", "OpenInput", "StopControl"])
+    until(lambda: (service.messages(), service.closed)[1], "the input pipe to close")
+    check(True, "Stop control closed the pipe")
+    service.control("ended")
+    app.one("Request control", button=True)
+    app.says("Remote screen", f"{SIZE[0]} by {SIZE[1]} pixels. Control is off.")
+    app.gone("Control status")
+    os.close(service.input)
+    return ["RequestControl", "OpenInput", "StopControl"]
+
+
 def chosen(app, label):
     node = app.host(label)
     return node.get_state_set().contains(Atspi.StateType.CHECKED)
@@ -273,13 +454,16 @@ def viewer(service, app, made):
     app.says("Remote screen", "No picture yet.")
     for frame in made:
         service.send(frame)
-    app.says("Remote screen", f"{SIZE[0]} by {SIZE[1]} pixels.")
+    app.says("Remote screen", f"{SIZE[0]} by {SIZE[1]} pixels. Control is off.")
+
+    controlled = control(service, app)
 
     # The session ends in the service: the picture is gone, and why is said.
     service.ended("ended-by-peer")
     app.says("Assist status", "The other person ended the help session.")
     app.gone("Remote screen")
-    called(service, ["StartBrowsing", "OpenFrames", "ListHosts", "Pair", "StopBrowsing"])
+    called(service, ["StartBrowsing", "OpenFrames", "ListHosts", "Pair", *controlled,
+                     "StopBrowsing"])
     app.one("Help someone", button=True)
 
 
@@ -301,7 +485,15 @@ def main():
         "tuna-assisted), lists the hosts with none chosen and warns on a contested one, "
         "sends Pair only for the host chosen and the code typed, shows a picture when "
         "frames that vp8enc made arrive over the pipe OpenFrames gave, and shows no "
-        "picture and says why when the session ends, then stops browsing\n")
+        "picture and says why when the session ends, then stops browsing\n"
+        "G-ASSIST-CONTROL-VIEWER pass The built tuna-assist-app against the same stand-in "
+        "org.tunaos.Assist1 (not the real tuna-assisted), driven with XTEST input through "
+        "xdotool on Xvfb, asks for control only on the Request control press and sends "
+        "nothing before the grant; after it, motion, a button, scroll and keys over the "
+        "picture, Tab, Enter and a tapped Escape among them, arrive decoded on OpenInput's "
+        "pipe, with the pointer's position before each button and scroll, a held Escape sends nothing, releases what is held and moves the focus to Stop "
+        "control, and Stop control closes the pipe and keeps the picture. No input reaches a "
+        "compositor\n")
 
 
 if __name__ == "__main__":

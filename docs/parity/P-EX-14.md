@@ -6,6 +6,8 @@
 
 **Owner:** Remains: a dynamic workspace's trailing empty slot still creates the next one on a key, as before. Owner: shell; tracked in [#1726](https://github.com/tuna-os/tuna-desktop/issues/1726)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-WS-EDGE-OFF
@@ -21,7 +23,7 @@
 - cargo:a_swipe_in_the_middle_still_stops_at_its_bounds_with_the_key_on
 - cargo:a_swipe_does_not_stretch_with_the_key_off_or_reduced_motion
 - cargo:a_workspace_key_with_nowhere_to_go_notes_the_edge
-- cargo:a_workspace_key_at_an_edge_reports_it
+- runa:a_workspace_key_at_an_edge_reports_it
 - cargo:a_shell_reported_edge_is_the_next_bump
 - cargo:workspace_edge_sets_the_edge_by_sign_and_denies_zero
 - cargo:workspace_edge_follows_set_blur_effects

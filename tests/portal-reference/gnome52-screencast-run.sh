@@ -3,6 +3,10 @@ set -euo pipefail
 # xdg-desktop-portal-gnome 52 (Containerfile.gnome52) waits only for
 # PipeWireStreamAddedV2 and hands apps the node's serial (#1636).
 if [ "$(id -u)" -eq 0 ]; then
+    # The routing sends Access to the GTK shell's Tuna backend, which passes it on to the GTK
+    # backend (ADR 0034), so the dialogs answered below are still GTK's.
+    install -Dm0644 /repo/share/xdg-desktop-portal/portals/tuna.portal \
+        /usr/share/xdg-desktop-portal/portals/tuna.portal
     chown -R --no-dereference tuna-proof:tuna-proof /out
     status=0
     env -u TUNA_PORTAL52_BUS -u DBUS_SESSION_BUS_ADDRESS runuser -u tuna-proof -- "$0" || status=$?

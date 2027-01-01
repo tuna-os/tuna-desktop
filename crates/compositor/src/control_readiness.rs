@@ -70,14 +70,15 @@ pub(crate) fn drain(fd: impl AsFd) -> std::io::Result<()> {
 pub(crate) mod test_peer;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
-    fn isolated(test: &str) -> bool {
+    /// Run `test` again alone in a child process; false in that child.
+    pub(crate) fn isolated(test: &str) -> bool {
         const CHILD: &str = "TUNA_CONTROL_READINESS_CHILD";
         if std::env::var(CHILD).as_deref() == Ok(test) {
             return false;

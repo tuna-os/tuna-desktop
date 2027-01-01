@@ -2,12 +2,15 @@
 """tuna-wayland-info-compare — Tuna Desktop's Wayland globals against GNOME 51's (P-SY-06, #89).
 
 Usage:
-  scripts/tuna-wayland-info-compare TUNA_WAYLAND_INFO [--reference TSV] [--report FILE]
-                                    [--require INTERFACE ...]
+  scripts/tuna-wayland-info-compare TUNA_WAYLAND_INFO [--reference TSV]
+                                    [--reference-capture GNOME_WAYLAND_INFO]
+                                    [--report FILE] [--require INTERFACE ...]
 
 TUNA_WAYLAND_INFO is `wayland-info` output captured against a Tuna Desktop
 session. TSV (default tests/protocols/gnome51-globals.tsv) lists every
-global GNOME 51's Mutter advertises, one per line:
+global GNOME 51's Mutter advertises, one per line. GNOME_WAYLAND_INFO is the
+raw GNOME capture behind it (default: the one kept beside a TSV of
+tests/protocols, none for another TSV):
 
   <interface> <TAB> <GNOME version> <TAB> <source> <TAB> <tuna>
 
@@ -25,6 +28,11 @@ source: advertised only in setups the capture cannot reproduce).
                so its absence fails
   absent:<why> deliberately absent (GNOME parity choice or not planned)
 
+Before that comparison the TSV is checked against its capture: every
+`capture` row must be there at that version, and every global in the
+capture must have such a row. A stale list fails (exit 1) even when Tuna
+Desktop meets its floors.
+
 Fails (exit 1) when a `match` or `min:` global is missing or older than
 required, or a `cond:` global is offered older than GNOME's or is absent
 though named by --require. Known gaps that Tuna Desktop now offers are
@@ -36,6 +44,12 @@ import os
 import re
 import sys
 
+PROTOCOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests/protocols")
+# The raw GNOME captures the retained lists were made from.
+CAPTURES = {
+    "gnome51-globals.tsv": "gnome51-wayland-info.txt",
+    "marlin-gnome51-globals.tsv": "marlin-gnome-wayland-info.txt",
+}
 LINE = re.compile(r"^interface: '([A-Za-z0-9_]+)',\s+version:\s+(\d+),\s+name:\s+\d+")
 
 
@@ -51,7 +65,7 @@ def parse_wayland_info(path):
 
 
 def parse_reference(path):
-    rows = []
+    rows, seen = [], set()
     with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             line = line.rstrip("\n")
@@ -61,12 +75,40 @@ def parse_reference(path):
             if len(cells) != 4:
                 sys.exit(f"{path}:{n}: want 4 tab-separated cells, got {len(cells)}")
             name, version, source, tuna = cells
+            if name in seen:
+                sys.exit(f"{path}:{n}: duplicate interface {name}")
+            seen.add(name)
             if source not in ("capture", "source"):
                 sys.exit(f"{path}:{n}: source must be capture or source, got {source}")
             if not (tuna == "match" or tuna.split(":", 1)[0] in ("min", "gap", "cond", "absent")):
                 sys.exit(f"{path}:{n}: unknown tuna expectation {tuna}")
             rows.append((name, int(version), source, tuna))
     return rows
+
+
+def retained_capture(reference):
+    """The raw capture kept for a list of tests/protocols, else None."""
+    directory, name = os.path.split(os.path.abspath(reference))
+    if os.path.realpath(directory) != os.path.realpath(PROTOCOLS) or name not in CAPTURES:
+        return None
+    return os.path.join(PROTOCOLS, CAPTURES[name])
+
+
+def check_capture(reference, observed):
+    """Why the list is not what GNOME's own capture shows."""
+    if "wl_compositor" not in observed:
+        return ["no GNOME registry globals (missing wl_compositor)"]
+    captured = {name: version for name, version, source, _ in reference if source == "capture"}
+    failures = []
+    for name in sorted(captured.keys() | observed.keys()):
+        listed, seen = captured.get(name), observed.get(name)
+        if seen is None:
+            failures.append(f"{name}: listed as captured at v{listed}, absent from GNOME capture")
+        elif listed is None:
+            failures.append(f"{name}: GNOME capture has v{seen}, no captured reference row")
+        elif listed != seen:
+            failures.append(f"{name}: GNOME capture has v{seen}, reference lists v{listed}")
+    return failures
 
 
 def compare(tuna, reference, required=()):
@@ -113,10 +155,11 @@ def compare(tuna, reference, required=()):
 
 
 def main():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("tuna")
-    ap.add_argument("--reference", default=os.path.join(root, "tests/protocols/gnome51-globals.tsv"))
+    ap.add_argument("--reference", default=os.path.join(PROTOCOLS, "gnome51-globals.tsv"))
+    ap.add_argument("--reference-capture", metavar="GNOME_WAYLAND_INFO",
+                    help="the raw GNOME capture the reference was made from")
     ap.add_argument("--report")
     ap.add_argument("--require", action="append", default=[], metavar="INTERFACE",
                     help="a cond: global this session must offer (repeatable)")
@@ -129,8 +172,16 @@ def main():
     tuna = parse_wayland_info(a.tuna)
     if "wl_compositor" not in tuna:
         sys.exit(f"tuna-wayland-info-compare: no globals in {a.tuna}")
+    out, stale = ["Tuna Desktop against GNOME 51 Wayland globals"], []
+    capture = a.reference_capture or retained_capture(a.reference)
+    if capture:
+        observed = parse_wayland_info(capture)
+        stale = [f"reference {os.path.basename(capture)}: {problem}" for problem in check_capture(reference, observed)]
+        if not stale:
+            out.append(f"Reference {os.path.basename(capture)}: {len(observed)} captured globals verified")
     failures, notes, lines, extras = compare(tuna, reference, a.require)
-    out = ["Tuna Desktop against GNOME 51 Wayland globals", *lines]
+    failures = stale + failures
+    out += lines
     if extras:
         out.append("Tuna Desktop only: " + ", ".join(f"{n} v{tuna[n]}" for n in extras))
     out += [f"NOTE {n}" for n in notes]

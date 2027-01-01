@@ -192,6 +192,102 @@ impl WindowState {
     }
 }
 
+/// Where a window stood in scroll mode: in the floating layer above the
+/// strip, or in one of its columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripState {
+    Floating,
+    Column(StripPlace),
+}
+
+/// A window's place in the strip of its output and workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StripPlace {
+    /// The column's position, left to right.
+    pub column: u32,
+    /// The window's position in the column, top to bottom.
+    pub tile: u32,
+    /// How many windows the column held.
+    pub tiles: u32,
+    pub tabbed: bool,
+    pub fullscreen: bool,
+    /// Work-area fraction the column opened with, in millionths.
+    pub proportion: u32,
+    pub preset: Option<u32>,
+    pub fixed: Option<i32>,
+    pub full: bool,
+    pub height: StripHeight,
+}
+
+/// A window's height in its column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripHeight {
+    /// A share of the free height, the weight in thousandths.
+    Auto(u32),
+    Fixed(i32),
+}
+
+/// More columns or tiles than any strip has; bounds what a stored file
+/// can ask for.
+const MAX_STRIP_INDEX: u64 = 1024;
+
+fn strip_value(strip: &StripState) -> Value {
+    let StripState::Column(place) = strip else {
+        return json!("floating");
+    };
+    let mut out = Map::new();
+    out.insert("column".into(), json!(place.column));
+    out.insert("tile".into(), json!(place.tile));
+    out.insert("tiles".into(), json!(place.tiles));
+    out.insert("tabbed".into(), json!(place.tabbed));
+    out.insert("fullscreen".into(), json!(place.fullscreen));
+    out.insert("proportion".into(), json!(place.proportion));
+    out.insert("full".into(), json!(place.full));
+    if let Some(preset) = place.preset {
+        out.insert("preset".into(), json!(preset));
+    }
+    if let Some(fixed) = place.fixed {
+        out.insert("width".into(), json!(fixed));
+    }
+    match place.height {
+        StripHeight::Auto(weight) => out.insert("weight".into(), json!(weight)),
+        StripHeight::Fixed(height) => out.insert("height".into(), json!(height)),
+    };
+    Value::Object(out)
+}
+
+fn strip_from(value: &Value) -> Option<StripState> {
+    if value.as_str() == Some("floating") {
+        return Some(StripState::Floating);
+    }
+    let number = |key: &str, max: u64| value.get(key).and_then(Value::as_u64).filter(|n| *n <= max);
+    let index = |key: &str| number(key, MAX_STRIP_INDEX).map(|n| n as u32);
+    let size = |key: &str| {
+        number(key, MAX_COORDINATE as u64)
+            .filter(|n| *n > 0)
+            .map(|n| n as i32)
+    };
+    let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+    Some(StripState::Column(StripPlace {
+        column: index("column")?,
+        tile: index("tile")?,
+        tiles: index("tiles")?,
+        tabbed: flag("tabbed"),
+        fullscreen: flag("fullscreen"),
+        proportion: number("proportion", 1_000_000).filter(|n| *n > 0)? as u32,
+        preset: index("preset"),
+        fixed: size("width"),
+        full: flag("full"),
+        height: size("height").map(StripHeight::Fixed).unwrap_or_else(|| {
+            StripHeight::Auto(
+                number("weight", 1_000_000)
+                    .filter(|n| *n > 0)
+                    .unwrap_or(1000) as u32,
+            )
+        }),
+    }))
+}
+
 /// What a session remembers of one toplevel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToplevelState {
@@ -208,6 +304,11 @@ pub struct ToplevelState {
     pub workspace: i32,
     /// Name of the output it was on.
     pub output: Option<String>,
+    /// Where that output stood in the layout. Mutter has no such field.
+    pub output_loc: Option<(i32, i32)>,
+    /// Its place in scroll mode; `None` outside it. Mutter has no such
+    /// field and skips it.
+    pub strip: Option<StripState>,
 }
 
 impl Default for ToplevelState {
@@ -219,6 +320,8 @@ impl Default for ToplevelState {
             minimized: false,
             workspace: -1,
             output: None,
+            output_loc: None,
+            strip: None,
         }
     }
 }
@@ -256,6 +359,19 @@ fn rect_from(value: &Value) -> Option<Rectangle<i32, Logical>> {
         .then(|| Rectangle::new((out[0], out[1]).into(), (out[2], out[3]).into()))
 }
 
+fn loc_from(value: &Value) -> Option<(i32, i32)> {
+    let coordinate = |cell: &Value| {
+        let n = cell.as_i64()?;
+        (-MAX_COORDINATE..=MAX_COORDINATE)
+            .contains(&n)
+            .then_some(n as i32)
+    };
+    let [x, y] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    Some((coordinate(x)?, coordinate(y)?))
+}
+
 pub(crate) fn toplevel_from(value: &Value) -> ToplevelState {
     // Like Mutter's parser, every field is optional and a field of the
     // wrong type is skipped, never the whole toplevel.
@@ -282,6 +398,8 @@ pub(crate) fn toplevel_from(value: &Value) -> ToplevelState {
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty() && name.len() <= 256)
             .map(str::to_owned),
+        output_loc: value.get("output-loc").and_then(loc_from),
+        strip: value.get("strip").and_then(strip_from),
     }
 }
 
@@ -298,6 +416,12 @@ pub(crate) fn toplevel_value(state: &ToplevelState) -> Value {
     out.insert("workspace".into(), json!(state.workspace));
     if let Some(output) = &state.output {
         out.insert("output".into(), json!(output));
+    }
+    if let Some((x, y)) = state.output_loc {
+        out.insert("output-loc".into(), json!([x, y]));
+    }
+    if let Some(strip) = &state.strip {
+        out.insert("strip".into(), strip_value(strip));
     }
     Value::Object(out)
 }
@@ -838,6 +962,27 @@ pub(crate) fn output_at(
             && cy >= entry.loc.1
             && cy < entry.loc.1 + entry.size.h
     })
+}
+
+/// A restored floating rectangle on its saved output, wherever that stands
+/// now: monitors are rearranged, and a panel gone from the left moves the
+/// rest. Kept as saved without the output or its old place.
+pub(crate) fn follow_output(
+    outputs: &[OutputEntry],
+    rect: Rectangle<i32, Logical>,
+    saved: &ToplevelState,
+) -> Rectangle<i32, Logical> {
+    let (Some(name), Some((x, y))) = (&saved.output, saved.output_loc) else {
+        return rect;
+    };
+    let Some(output) = outputs.iter().find(|entry| entry.name == *name) else {
+        return rect;
+    };
+    let loc = (
+        rect.loc.x.saturating_add(output.loc.0.saturating_sub(x)),
+        rect.loc.y.saturating_add(output.loc.1.saturating_sub(y)),
+    );
+    Rectangle::new(loc.into(), rect.size)
 }
 
 /// A restored floating rectangle, kept where it was when an output still
@@ -1472,6 +1617,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_place_in_the_strip_survives_the_file_and_bad_ones_are_dropped() {
+        let column = StripPlace {
+            column: 2,
+            tile: 1,
+            tiles: 3,
+            tabbed: true,
+            fullscreen: false,
+            proportion: 333_333,
+            preset: Some(1),
+            fixed: Some(720),
+            full: false,
+            height: StripHeight::Fixed(300),
+        };
+        for strip in [
+            StripState::Floating,
+            StripState::Column(column),
+            StripState::Column(StripPlace {
+                preset: None,
+                fixed: None,
+                height: StripHeight::Auto(2500),
+                ..column
+            }),
+        ] {
+            let state = ToplevelState {
+                strip: Some(strip),
+                ..floating()
+            };
+            assert_eq!(toplevel_from(&toplevel_value(&state)), state);
+        }
+        for bad in [
+            json!("tiled"),
+            json!({"column": 0, "tile": 0, "tiles": 1}),
+            json!({"column": 99999, "tile": 0, "tiles": 1, "proportion": 500000}),
+            json!({"column": 0, "tile": 0, "tiles": 1, "proportion": 0}),
+        ] {
+            assert_eq!(strip_from(&bad), None, "{bad}");
+        }
+    }
+
     fn floating() -> ToplevelState {
         ToplevelState {
             state: WindowState::Floating,
@@ -1479,7 +1664,9 @@ mod tests {
             tiled_rect: None,
             minimized: false,
             workspace: 1,
+            strip: None,
             output: Some("DP-1".into()),
+            output_loc: Some((0, -40)),
         }
     }
 
@@ -1494,7 +1681,9 @@ mod tests {
             tiled_rect: Some(rect(0, 32, 1280, 768)),
             minimized: true,
             workspace: 0,
+            strip: None,
             output: None,
+            output_loc: None,
         };
         assert!(store.record("a", "aux", maximized.clone(), 8));
         let text = store.to_json();
@@ -1510,6 +1699,7 @@ mod tests {
         assert_eq!(main["is-minimized"], false);
         assert_eq!(main["workspace"], 1);
         assert_eq!(main["output"], "DP-1");
+        assert_eq!(main["output-loc"], json!([0, -40]));
         assert_eq!(session["toplevels"]["aux"]["state"], 2);
         assert_eq!(
             session["toplevels"]["aux"]["tiled-rect"],

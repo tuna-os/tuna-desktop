@@ -1,10 +1,11 @@
 # Runa Tuna: lock screen
 
-Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
-([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
-Rune is allowed with test credentials only, in nested and headless sessions
-([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)) and in a virtual machine that is thrown
-away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
+Built, the default by the owner's decision of 2026-12-26 ([ADR 0027](../../adr/0027-rune-shell.md#the-switch)), and reviewed for security by an agent on 2026-12-25
+([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). The owner approved
+real passwords in real login sessions on 2026-12-29
+([sign-off](../../adr/0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29)). The tests still use test credentials only,
+in nested and headless sessions and in a virtual
+machine that is thrown away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 ## Who does what
 
@@ -63,8 +64,11 @@ while it waits.
 ## On an installed system
 
 `runa/vm/drive` uses Runa on an installed Tuna system in a virtual machine, with the real GDM, PAM,
-logind, polkit, malcontent, fprintd and Orca. The workflow "Runa in a VM" runs it when the lock screen
-or the prompts change. The accounts exist only there, with random passwords. While locked:
+logind, polkit, malcontent, fprintd and Orca. The `marlin-vm-runa` leg of `ci.yml` runs it, and the
+parity ledger reads its result. It first uses the rest of the desktop: the top bar, the overview, the
+search, the app grid, the menus, notifications and workspaces, and at the end it logs out, restarts
+and powers off. Each step is a `V-RUNA-*` line in its `assertions.txt`. The accounts exist only there,
+with random passwords. While locked:
 
 - a wrong password is refused, and the right one is taken by GDM's own worker
 - Runa is killed, comes back locked, and unlocks
@@ -72,6 +76,9 @@ or the prompts change. The accounts exist only there, with random passwords. Whi
 - a finger unlocks through GDM and pam_fprintd, and another finger doesn't
 - Switch User goes to GDM and back into the same session
 - no password is in the journal or in any program's arguments
+
+`runa/vm/drive --smartcard`, on the `marlin-vm-smartcard-runa` leg, unlocks with a real sssd and an
+emulated smart card: a wrong PIN stays locked, and the card's PIN unlocks.
 
 The lid and the fingerprint reader are made up there, and there is one account more, but nobody logs
 in with it. Losing the GPU while locked is only tried on a made-up card (`runa/card`). None of this has
@@ -98,7 +105,7 @@ and also while no shell runs (`runa/locks`).
 ## The time a parent allows
 
 With malcontent's limits for a child's account the session locks when the time is up
-(`crates/shell-gtk/src/malcontent.rs` and `wellbeing.rs`, the GTK shell's files). The compositor is
+(`crates/shell-common/src/malcontent.rs` and `wellbeing.rs`, the GTK shell's files). The compositor is
 told, and unlocks for nobody until it hears that the limit has ended. Losing malcontent, or the shell,
 doesn't end it. A shell that has just started tells the compositor nothing before it knows better.
 
@@ -110,8 +117,8 @@ malcontent ask a parent for more time, and malcontent asks polkit. That one ques
 ends when malcontent says so, and then the password is asked for as always.
 
 `runa/parent` tries it with stand-ins for malcontent, AccountsService and polkit: the right password,
-Enter, a shell that is killed, malcontent gone, the child's own password for the parent's, and a
-parent's no. `runa/vm/drive` has the real malcontent lock the session when the time is up, and a
+Enter, a shell that is killed, malcontent gone, the child's own password for the parent's, a parent
+who types on the on-screen keyboard, and a parent's no. `runa/vm/drive` has the real malcontent lock the session when the time is up, and a
 parent give more through the real polkit.
 
 ## After a crash
@@ -140,7 +147,8 @@ under two minutes, and no password could unlock the session.
 - **Caps Lock** warns under a masked field.
 - **The on-screen keyboard**, with its setting or on a touch screen. The lock screen draws it and it
   edits the lock screen's field directly: the compositor and IBus hear of nothing, and there are no
-  suggestions, no emoji.
+  suggestions, no emoji. While a parent is asked for more time it edits that question's field
+  instead, and its language key goes to the next layout, as the menu is out of reach.
 
 Where it differs from the GTK shell:
 
@@ -161,7 +169,5 @@ Where it differs from the GTK shell:
   the lock screen for both shells?
 - What happens without a Vulkan driver? Rune can't draw then: the session stays locked, and
   nothing on the screen can unlock it.
-- How does this relate to [ADR 0010](../../adr/0010-same-uid-trusted-identity.md) and
-  [ADR 0011](../../adr/0011-lock-auth-and-capture-grant-lifecycle.md), which are both still open?
 
 Passwords for other programs are in [prompts.md](prompts.md).

@@ -1456,10 +1456,11 @@ class PublicOrcaNavigation(unittest.TestCase):
                     execute()
                 self.assertNotIn(("V-ORCA-SHELL-LOGOUT", True), events)
 
-    def calendar_gate(self, speech_fails=None, stuck=False, restarted=False):
+    def calendar_gate(self, speech_fails=None, stuck=False, restarted=False, before=()):
         file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
         tree = ast.parse(file.read_text())
-        names = ("public_focus", "running_session", "open_calendar", "focus_next_month", "close_calendar")
+        names = ("public_focus", "running_session", "count_calendar_tabs", "open_calendar",
+                 "focus_next_month", "close_calendar")
         helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names]
         gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
                     and ast.unparse(n.finalbody[0]) == "close_calendar()")
@@ -1471,10 +1472,11 @@ class PublicOrcaNavigation(unittest.TestCase):
         events, clock, shown = [], iter(range(1000)), {"focus": None, "inventories": 0}
         def keys(*chord):
             events.append(chord)
+            stops = [*before, "Previous month", "Next month"]
             if chord == ("meta_l", "v"):
-                shown["focus"] = "Previous month"
+                shown["focus"] = stops[0]
             elif chord == ("tab",):
-                shown["focus"] = "Next month"
+                shown["focus"] = stops[stops.index(shown["focus"]) + 1]
             elif chord == ("esc",) and not stuck:
                 shown["focus"] = None
         def run(action, *arguments):
@@ -1511,9 +1513,26 @@ class PublicOrcaNavigation(unittest.TestCase):
         events, execute = self.calendar_gate()
         execute()
         self.assertEqual(events, [
+            ("meta_l", "v"), ("esc",),
             ("orca-calendar", "previous month"), ("meta_l", "v"),
             ("orca-calendar-next", "next month"), ("tab",), ("esc",),
             "restore", ("V-ORCA-SHELL-CALENDAR", True)])
+
+    def test_calendar_gate_tabs_past_the_message_list_in_one_go(self):
+        events, execute = self.calendar_gate(before=("a notification", "Clear"))
+        execute()
+        self.assertEqual(events, [
+            ("meta_l", "v"), ("tab",), ("tab",), ("esc",),
+            ("orca-calendar", "previous month"), ("meta_l", "v"), ("tab",), ("tab",),
+            ("orca-calendar-next", "next month"), ("tab",), ("esc",),
+            "restore", ("V-ORCA-SHELL-CALENDAR", True)])
+
+    def test_calendar_gate_fails_when_previous_month_is_out_of_reach(self):
+        events, execute = self.calendar_gate(before=[f"notification {n}" for n in range(13)])
+        with self.assertRaisesRegex(RuntimeError, "physical keyboard focus"):
+            execute()
+        self.assertEqual(events[-1], ("esc",))
+        self.assertNotIn(("orca-calendar", "previous month"), events)
 
     def test_calendar_gate_escapes_after_either_failed_capture(self):
         for capture in ("orca-calendar", "orca-calendar-next"):
@@ -1548,6 +1567,96 @@ class PublicOrcaNavigation(unittest.TestCase):
         self.assertIsNone(module.public_node("07", "push button", True, True, False))
         self.assertIsNone(module.public_node("March 2026", "push button", True, True, False))
         self.assertIsNone(module.public_node("Next month", "push button", False, True, False))
+
+    def switcher_gate(self, order=("input", "disks"), speech_fails=False, restarted=False,
+                      new_reader=False, steals_focus=False):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        names = ("running_session", "switcher_key", "release_switcher", "await_focused",
+                 "focus_disks", "select_disks")
+        helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names]
+        gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
+                    and ast.unparse(n.finalbody[0]) == "release_switcher()"
+                    and "orca-switcher" in ast.unparse(n))
+        parent = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and gate in n.body)
+        start = next(i for i, n in enumerate(parent.body)
+                     if ast.unparse(n).startswith("switcher_held = "))
+        end = next(i for i, n in enumerate(parent.body)
+                   if ast.unparse(n).startswith("record('V-ORCA-SHELL-SWITCHER'"))
+        events, clock = [], iter(tick / 10 for tick in range(10000))
+        # Most recently used first, as the compositor orders its switcher.
+        windows, keyboard, inventories = list(order), {"alt": False, "tabs": 0}, [0]
+        def cmd(command, **arguments):
+            (event,) = arguments["events"]
+            name, down = event["data"]["key"]["data"], event["data"]["down"]
+            events.append((name, down))
+            if name == "alt":
+                if not down and keyboard["tabs"]:
+                    windows.insert(0, windows.pop(keyboard["tabs"] % len(windows)))
+                keyboard.update(alt=down, tabs=0)
+            elif down and keyboard["alt"]:
+                keyboard["tabs"] += 1
+        def run(action, *arguments):
+            if action == "orca-read":
+                return "other" if new_reader else "reader"
+            inventories[0] += 1
+            captured = any(event == "captured" for event in events)
+            return {"session": {"Id": "3"}, "state": {"focused": windows[0]}, "processes": [
+                {"executable": "tuna-shell-gtk", "pid": 9,
+                 "start_ticks": 2 if restarted and captured else 1}]}
+        def public_capture(label, expected, action):
+            events.append((label, expected))
+            events.append(("receipt", action()))
+            if steals_focus:
+                windows.insert(0, windows.pop(windows.index("disks")))
+            events.append("captured")
+            if speech_fails:
+                raise RuntimeError("no speech")
+        def restore_input():
+            windows.insert(0, windows.pop(windows.index("input")))
+            events.append("restore")
+        scope = {"public_capture": public_capture, "agent": SimpleNamespace(run=run),
+                 "qmp": SimpleNamespace(cmd=cmd),
+                 "time": SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda seconds: None),
+                 "same_reader": lambda actual: actual == "reader",
+                 "disks_window": "disks", "input_window": "input", "restore_input": restore_input,
+                 "record": lambda name, ok, detail: events.append((name, ok))}
+        code = compile(ast.Module(body=helpers + parent.body[start:end + 1], type_ignores=[]),
+                       str(file), "exec")
+        return events, lambda: exec(code, scope)
+
+    SWITCHER_CAPTURE = [("orca-switcher", "disks"), ("alt", True), ("tab", True), ("tab", False),
+                        ("receipt", {"focused_window": "input"}), "captured", ("alt", False)]
+
+    def test_switcher_gate_holds_alt_through_the_capture_and_restores_input(self):
+        events, execute = self.switcher_gate()
+        execute()
+        self.assertEqual(events[events.index(("orca-switcher", "disks")):],
+                         self.SWITCHER_CAPTURE + ["restore", ("V-ORCA-SHELL-SWITCHER", True)])
+
+    def test_switcher_gate_selects_disks_whatever_order_earlier_gates_left(self):
+        for order in (("input", "files", "disks"), ("files", "monitor", "input", "disks"),
+                      ("disks", "input", "files")):
+            events, execute = self.switcher_gate(order=order)
+            with self.subTest(order=order):
+                execute()
+                self.assertEqual(events[-1], ("V-ORCA-SHELL-SWITCHER", True))
+
+    def test_switcher_gate_releases_alt_after_a_failed_capture(self):
+        events, execute = self.switcher_gate(speech_fails=True)
+        with self.assertRaisesRegex(RuntimeError, "no speech"):
+            execute()
+        self.assertEqual(events[events.index(("orca-switcher", "disks")):], self.SWITCHER_CAPTURE)
+
+    def test_switcher_gate_fails_when_focus_moves_or_the_session_or_reader_changes(self):
+        for arguments, message in (({"steals_focus": True}, "while Alt was held"),
+                                   ({"restarted": True}, "disturbed"), ({"new_reader": True}, "disturbed")):
+            events, execute = self.switcher_gate(**arguments)
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    execute()
+                self.assertIn(("alt", False), events)
+                self.assertNotIn(("V-ORCA-SHELL-SWITCHER", True), events)
 
     def panel_gate(self, speech_fails=None, stuck=False, restarted=False):
         file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
@@ -2700,3 +2809,121 @@ class OrcaSettingsSwitch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OrcaPersistGate(unittest.TestCase):
+    """V-ORCA-PERSIST against a fake guest that restarts. No VM."""
+
+    class Machine(OrcaSettingsSwitch.Machine):
+        def __init__(self, fault=None):
+            super().__init__(fault)
+            self.boot, self.poisoned = 1, False
+
+        def reboot(self):
+            self.log.append(("reboot",))
+            self.settings, self.pid = False, 0
+            if self.fault != "same-boot":
+                self.boot += 1
+            if self.fault == "key-lost":
+                self.enabled = False
+            elif self.enabled and self.fault != "no-autostart":
+                self.turn(True)
+
+        def run(self, action, *args, timeout=30):
+            if self.poisoned:
+                raise OSError("guest agent connection is unusable")
+            if self.fault == "hang-observe" and action == "gates-orca-settings" and args[0] == "tree":
+                self.fault, self.poisoned = None, True
+                raise TimeoutError("the probe hung")
+            if action == "greeter":
+                return {"boot_id": f"boot-{self.boot}"}
+            actual = super().run(action, *args, timeout=timeout)
+            if action != "orca-read":
+                return actual
+            ready = bool(actual["owner"]) and not (self.fault == "foreign-reader" and self.boot == 2)
+            return {**actual, "package": "orca 51.2-1", "ready": ready,
+                    "state": "active" if actual["pid"] else "disabled"}
+
+    def drive(self, fault=None, restart=True):
+        import vm_orca_persist
+        import vm_orca_settings
+        machine, results = self.Machine(fault), []
+
+        def await_orca(agent, enabled, observations):
+            return lane.wait_for_orca_state(agent, enabled, observations, timeout=0.05)
+
+        def await_reaped(agent, identity):
+            agent.await_reaped(identity)
+        with tempfile.TemporaryDirectory() as out, \
+                patch.object(vm_orca_settings, "SETTLE", 0), patch.object(vm_orca_settings, "POLL", 0), \
+                patch.object(vm_orca_settings, "TIMEOUT", 0.05), patch.object(lane.time, "sleep"):
+            gate = vm_orca_persist.OrcaPersist(out, lambda *row: results.append(row), machine,
+                                               await_orca, await_reaped)
+            gate.before(machine)
+            if machine.poisoned:
+                machine.poisoned = False  # the lane's new connection
+                gate.recover(machine)
+            if restart:
+                machine.reboot()
+                gate.after(machine)
+            else:
+                gate.recover(machine)
+            gate.finish()
+            gate.finish()
+            report = json.loads((Path(out) / "orca-persist.json").read_text())
+        self.assertEqual([row[0] for row in results], ["V-ORCA-PERSIST"])
+        return results[0][1], results[0][2], machine, report
+
+    def assert_off(self, machine):
+        self.assertFalse(machine.enabled)
+        self.assertEqual(machine.pid, 0)
+        self.assertFalse(machine.settings)
+        self.assertNotIn(("orca-on",), machine.log)
+
+    def test_the_switch_survives_the_restart_and_the_new_session_starts_orca_by_itself(self):
+        ok, detail, machine, report = self.drive()
+        self.assertTrue(ok, detail)
+        self.assertIn("boot-1 -> boot-2", detail)
+        self.assertEqual((report["stored"]["boot_id"], report["restarted"]["boot_id"]), ("boot-1", "boot-2"))
+        self.assertNotEqual(report["stored"]["reader"]["pid"], report["restarted"]["reader"]["pid"])
+        after = machine.log[machine.log.index(("reboot",)) + 1:]
+        self.assertFalse([entry for entry in after if entry[0] in ("key", "open", "orca-on")], after)
+        self.assertEqual(after.count(("orca-reset",)), 1)
+        self.assert_off(machine)
+
+    def test_each_fault_fails_with_its_reason_and_leaves_the_reader_off(self):
+        for fault, message in (("stray-orca", "screen reader is not off"),
+                               ("dead-switch", "did not control"),
+                               ("key-lost", "the key is not on"),
+                               ("no-autostart", "did not control"),
+                               ("foreign-reader", "did not control"),
+                               ("same-boot", "boot ID did not change"),
+                               ("hang-observe", "TimeoutError")):
+            with self.subTest(fault=fault):
+                ok, detail, machine, _ = self.drive(fault)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                self.assert_off(machine)
+
+    def test_a_reader_an_earlier_gate_left_on_is_reset_before_the_gate_starts(self):
+        ok, detail, machine, _ = self.drive("already-on")
+        self.assertTrue(ok, detail)
+        self.assertLess(machine.log.index(("orca-reset",)), machine.log.index(("open",)))
+        self.assert_off(machine)
+
+    def test_a_reader_that_will_not_stop_fails_the_gate_without_raising(self):
+        ok, detail, _, report = self.drive("off-keeps-reader")
+        self.assertFalse(ok)
+        self.assertIn("not turned off", detail)
+        self.assertTrue(report["errors"])
+
+    def test_a_restart_that_never_happens_turns_the_reader_off(self):
+        ok, detail, machine, _ = self.drive(restart=False)
+        self.assertFalse(ok)
+        self.assertIn("never observed", detail)
+        self.assert_off(machine)
+
+    def test_the_lane_fails_it_unreached(self):
+        source = Path(lane.__file__).read_text()
+        self.assertRegex(source, r"from vm_orca_persist import GATE as ORCA_PERSIST_GATE\n\s+"
+                                 r"results\.setdefault\(ORCA_PERSIST_GATE,")

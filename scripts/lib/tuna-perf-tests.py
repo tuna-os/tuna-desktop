@@ -1535,5 +1535,44 @@ class HardwareCursorTookEffect(unittest.TestCase):
         source = (ROOT / "scripts/tuna-vm-perf").read_text()
         self.assertEqual(source.count("require_input_thread(agent, args.desktop, args.meta)"), 1)
 
+
+class RunaTookEffect(unittest.TestCase):
+    def shell(self, processes):
+        """{pid: (executable, parent)} as the guest's /proc."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for pid, (name, parent) in processes.items():
+                (root / str(pid)).mkdir()
+                (root / str(pid) / "exe").symlink_to("/usr/bin/" + name)
+                (root / str(pid) / "stat").write_text(f"{pid} (a) name) S {parent} 1 1\n")
+            real_path = phase.Path
+            with patch.object(phase, "tuna_process", return_value={"pid": 700}), \
+                 patch.object(phase, "Path", side_effect=lambda path: root if path == "/proc" else real_path(path)):
+                return phase.tuna_shell()
+
+    def test_probe_names_the_compositors_own_shell(self):
+        others = {1: ("systemd", 0), 700: ("tuna-compositor", 1), 702: ("tuna-ibus-bridge", 700)}
+        for name in ("runa-tuna", "tuna-shell-gtk"):
+            self.assertEqual(self.shell({**others, 701: (name, 700)}), name)
+        for more in ({}, {701: ("runa-tuna", 1)}, {701: ("runa-tuna", 700), 703: ("tuna-shell-gtk", 700)}):
+            with self.subTest(more=more), self.assertRaisesRegex(RuntimeError, "expected one shell"):
+                self.shell({**others, **more})
+
+    def test_only_a_runa_run_is_probed_and_the_gtk_shell_fails_it(self):
+        on = ["observer_runa=true"]
+        for desktop, meta, probed in (("tuna", on, True), ("tuna", ["observer_runa=false"], False),
+                                      ("tuna", [], False), ("gnome", on, False)):
+            with self.subTest(desktop=desktop, meta=meta), \
+                 patch.object(host, "guest_probe", return_value={"shell": "runa-tuna"}) as probe:
+                host.require_runa("agent", desktop, meta)
+                self.assertEqual([call.args for call in probe.call_args_list],
+                                 [("agent", "tuna-shell")] if probed else [])
+        with patch.object(host, "guest_probe", return_value={"shell": "tuna-shell-gtk"}):
+            with self.assertRaisesRegex(RuntimeError, "drawn by tuna-shell-gtk"):
+                host.require_runa("agent", "tuna", on)
+        source = (ROOT / "scripts/tuna-vm-perf").read_text()
+        self.assertEqual(source.count("require_runa(agent, args.desktop, args.meta)"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,10 @@ set -euo pipefail
 if [ "$(id -u)" -eq 0 ]; then
     # Root prepares the bind-mounted evidence directory, then the complete
     # desktop/portal journey runs as the same ordinary user as Nautilus.
+    # The routing sends Access to the GTK shell's Tuna backend, which passes it on to the GTK
+    # backend (ADR 0034), so the dialogs answered below are still GTK's.
+    install -Dm0644 /repo/share/xdg-desktop-portal/portals/tuna.portal \
+        /usr/share/xdg-desktop-portal/portals/tuna.portal
     chown -R --no-dereference tuna-proof:tuna-proof /out
     # The color picker's lock journey unlocks again, through the real PAM
     # stack: the fixture user's password is "portalproof" (SHA-512 crypt).
@@ -65,7 +69,7 @@ env -u WAYLAND_DISPLAY /candidate/usr/bin/tuna-compositor --backend winit --sock
 end=$((SECONDS + 30))
 until [ -S "$XDG_RUNTIME_DIR/portal-proof" ] && [ -s "$TUNA_COMPOSITOR_STATE" ]; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for the compositor socket and state file' >&2; exit 1; }; sleep .1; done
 export WAYLAND_DISPLAY=portal-proof GDK_BACKEND=wayland
-python3 /repo/scripts/lib/tuna-test-window.py 'Portal Proof' '#3584e4' >/out/window.log 2>&1 &
+python3 /repo/scripts/lib/tuna-test-window.py 'Portal Proof' '#18b967' >/out/window.log 2>&1 &
 python3 /repo/scripts/lib/tuna-a11y-dump.py tuna-shell-gtk /out/a11y-shell.json 30
 sleep 1
 python3 /repo/scripts/lib/tuna-capture-security-client.py > /out/untrusted-denial.log
@@ -150,6 +154,30 @@ for decision in cancel grant disconnect; do
     wait "$client"
 done
 [ -s /out/grant.png ] && [ -s /out/disconnect.png ] && [ ! -f /out/cancel.png ]
+# One window, picked by title in the genuine window picker while the green
+# Portal Proof window stays open beside it. A shared window's app exiting ends
+# the cast: the portal closes the caller's session (#590).
+window_title='Portal Window Source'
+python3 /repo/scripts/lib/tuna-test-window.py "$window_title" '#d824a1' >/out/window-source.log 2>&1 & window_pid=$!
+python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/window-cancel.png cancel --window >/out/window-cancel.log 2>&1 & client=$!
+python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-window-cancel.json cancel --kind screencast
+wait "$client"
+[ ! -e /out/window-cancel.png ]
+python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/window-grant.png window-close --window >/out/window-grant.log 2>&1 & client=$!
+python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-window-grant.json grant --kind screencast --window-title "$window_title"
+end=$((SECONDS + 30))
+until [ -s /out/window-grant.active ] && jq -e '.capture_streams == 1' "$TUNA_COMPOSITOR_STATE" >/dev/null; do
+    [ "$SECONDS" -lt "$end" ] || { cat /out/window-grant.log; echo 'timed out waiting for the active window capture stream' >&2; exit 1; }
+    sleep .1
+done
+python3 /repo/tests/portal-reference/window_frame.py /out/window-grant.png > /out/window-frame.json
+kill "$window_pid"
+touch /out/window-grant.revoke
+# The window's app went by this SIGTERM, not on its own before it.
+status=0
+wait "$window_pid" || status=$?
+[ "$status" -eq 143 ]
+wait "$client"
 # Losing the trusted backend process revokes the compositor grant itself.
 python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/backend-disconnect.png backend-disconnect >/out/backend-disconnect.log 2>&1 & client=$!
 python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-backend-disconnect.json grant
@@ -208,7 +236,10 @@ pw-dump > /out/locked-pipewire.json
 jq -e 'all(.[]; .type != "PipeWire:Interface:Node" or (.info.props["node.name"] // "" | contains("tuna-screen-cast") | not))' /out/locked-pipewire.json >/dev/null
 printf '%s\n' 'GNOME51 genuine portal: Screenshot Access Deny/Allow/readable1280x800PNG and authenticated locked false-result completion with empty URI/unchanged images; untrusted/spoof denial, ScreenCast picker Cancel, Share/FD/frame, foreign owner rejection, Close and client/backend-disconnect/node removal, active external stream revoked on lock, locked denial' > /out/assertions.txt
 # The GTK3 journey above runs under set -e: reaching here means all of it passed.
-printf '%s\n' 'V-GTK3-PORTAL pass GTK3 app FileChooser opens, is parented to the app window and returns a file through the real GNOME/Nautilus portal (six live journeys, revoked-handle negative)' >> /out/assertions.txt
-printf '%s\n' 'V-PORTAL-INTERACTIVE pass an interactive Screenshot request through the installed GNOME 51 portal opens the screenshot UI: Escape returns no URI or file, a dragged area returns exactly the pixels on screen there, a lock closes the waiting UI without a picture and a locked session returns nothing' >> /out/assertions.txt
+{
+    printf '%s\n' 'V-GTK3-PORTAL pass GTK3 app FileChooser opens, is parented to the app window and returns a file through the real GNOME/Nautilus portal (six live journeys, revoked-handle negative)'
+    printf '%s\n' 'V-PORTAL-INTERACTIVE pass an interactive Screenshot request through the installed GNOME 51 portal opens the screenshot UI: Escape returns no URI or file, a dragged area returns exactly the pixels on screen there, a lock closes the waiting UI without a picture and a locked session returns nothing'
+    printf '%s\n' 'V-PORTAL-WINDOW-CAST pass a window-only ScreenCast request through the installed GNOME 51 portal: Cancel answers response 1 without a stream; the window picked by title is shared as exactly one window stream whose decoded frame shows that window and not the other one; when its app exits, the caller hears Session.Closed and the PipeWire node goes'
+} >> /out/assertions.txt
 [ -z "$(find "$XDG_RUNTIME_DIR/tuna-screenshot-outputs" -mindepth 1)" ] || { echo 'pictures of the screen left behind' >&2; exit 1; }
 printf '%s\n' 'V-PORTAL-PICK-COLOR pass PickColor through the installed GNOME 51 portal answers nothing before a click; a click returns the color the screen had at that point (two points, within 1/255), Escape gives response 1 without a color, a lock closes the picker without a color, a locked session shows no picker, and no picture of the screen is left behind' >> /out/assertions.txt

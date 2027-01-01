@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition; the extension is off by default and inert until an endpoint is set. API v1 cannot colour the label, so the icon carries the state. Not yet: a nested proof lane. Owner: extension ports; tracked in [#1898](https://github.com/tuna-os/tuna-desktop/issues/1898)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - cargo:parses_the_captured_readings
@@ -16,6 +18,7 @@
 - cargo:a_down_server_shows_old_readings_then_hides
 - cargo:the_broker_accepts_the_menu
 - cargo:loop_publishes_refreshes_and_hides_when_unset
+- proof:S-RUNA-MARKS
 
 **Evidence:**
 
@@ -24,3 +27,4 @@
 Polled every 60 s off the event thread;
 stale readings stay 15 minutes while the server is down, then the button hides.
 Unit-tested against a captured fixture and a stand-in server through a broker session
+In a headless Runa session: the meter shows what a stand-in for `ccleft serve` has left, Refresh asks again, and without a server it goes (S-RUNA-MARKS, `runa/marks`).

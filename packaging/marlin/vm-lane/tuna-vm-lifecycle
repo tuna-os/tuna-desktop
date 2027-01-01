@@ -906,6 +906,11 @@ SSSD_UNLOCK_CONF = SSSD_CONFIG / "sssd.conf"
 SSSD_CA_DB = SSSD_CONFIG / "pki/sssd_auth_ca_db.pem"
 SSSD_LOG_DIR = pathlib.Path("/var/log/sssd")
 SSSD_LOG_TAIL = 128 * 1024
+# QEMU's usb-ccid reader advertises a PIN pad it cannot run. OpenSC then calls
+# the token's login a "protected authentication path", sssd asks no PIN and
+# C_Login fails. The unlock leg turns the PIN pad off so the PIN typed at the
+# lock screen reaches the card, and smartcard-unlock-stop puts the file back.
+OPENSC_CONF = pathlib.Path("/etc/opensc.conf")
 TUNA_VM_DIR = pathlib.Path("/usr/share/tuna-vm")
 # V-LOCK-KEYRING (#366): the login keyring as the installed gdm-password
 # service, pam_gnome_keyring.so and gnome-keyring-daemon leave it. The gate
@@ -1832,7 +1837,11 @@ def smartcard_unlock_start(ca_b64):
     tested_package = tested_file.read_text().strip() if tested_file.is_file() else shipped_package
     was_sssd_active = call("systemctl", "is-active", "sssd.service", check=False) == "active"
     previous = call("dconf", "read", SMARTCARD_KEY, user=True)
-    SSSD_UNLOCK_STATE.write_text(json.dumps({"value": previous, "was_sssd_active": was_sssd_active}))
+    opensc = OPENSC_CONF.read_text() if OPENSC_CONF.exists() else None
+    SSSD_UNLOCK_STATE.write_text(json.dumps(
+        {"value": previous, "was_sssd_active": was_sssd_active, "opensc": opensc}))
+    OPENSC_CONF.write_text("app default {\n    reader_driver pcsc {\n        enable_pinpad = false;\n    }\n}\n")
+    os.chmod(OPENSC_CONF, 0o644)  # p11_child reads it as the sssd user
     SSSD_UNLOCK_CONF.parent.mkdir(parents=True, exist_ok=True)
     SSSD_CA_DB.parent.mkdir(parents=True, exist_ok=True)
     SSSD_CA_DB.write_text(ca_pem)
@@ -1919,6 +1928,10 @@ def smartcard_unlock_stop():
             saved = json.loads(SSSD_UNLOCK_STATE.read_text())
             value = saved["value"]
             was_active = bool(saved.get("was_sssd_active"))
+            if saved["opensc"] is None:
+                OPENSC_CONF.unlink(missing_ok=True)
+            else:
+                OPENSC_CONF.write_text(saved["opensc"])
             call("dconf", *(("write", SMARTCARD_KEY, value) if value else ("reset", SMARTCARD_KEY)), user=True)
             left = call("dconf", "read", SMARTCARD_KEY, user=True)
             if left != value:
@@ -4358,6 +4371,35 @@ SOAK_FILES = ("provenance.json", "samples.jsonl", "report.json", "presentation.j
 SOAK_CHUNK = 384 * 1024
 
 
+# The fixture asks for the GTK shell (tuna-vm-shell.conf), which the lane's
+# gates drive. The soak measures what a login gets without that: a file of the
+# same name in /etc, linked to /dev/null, masks it (environment.d(5)).
+SOAK_SHELL_MASK = pathlib.Path("/etc/environment.d/90-tuna-vm-shell.conf")
+
+
+def soak_default_shell():
+    """At the greeter, before the user manager starts, on a throwaway snapshot."""
+    SOAK_SHELL_MASK.parent.mkdir(parents=True, exist_ok=True)
+    SOAK_SHELL_MASK.unlink(missing_ok=True)
+    SOAK_SHELL_MASK.symlink_to("/dev/null")
+    return {"masked": True}
+
+
+def soak_shell():
+    """The names of the shells the session user runs."""
+    names = set()
+    for path in pathlib.Path("/proc").glob("[0-9]*"):
+        try:
+            if path.stat().st_uid != OWNER.pw_uid:
+                continue
+            name = pathlib.Path(os.readlink(path / "exe")).name
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            continue
+        if name in ("runa-tuna", "tuna-shell-gtk"):
+            names.add(name)
+    return {"shells": sorted(names)}
+
+
 def soak_start(seconds, warmup, interval, revision):
     if SOAK_OUT.exists():
         raise RuntimeError("soak output directory must be fresh")
@@ -4679,7 +4721,17 @@ def greeter_processes(uids):
                 found.append(process)
         return found
     shells = [p for uid in uids for p in find(uid, "gnome-shell")]
-    compositors = [p for uid in uids for p in find(uid, COMPOSITOR_COMM) if "--greeter" in p["argv"][1:]]
+
+    def find_compositors():
+        return [p for uid in uids for p in find(uid, COMPOSITOR_COMM) if "--greeter" in p["argv"][1:]]
+    compositors = find_compositors()
+    # Between fork and exec a child of the compositor still has its name and
+    # arguments. One that stays is a second compositor and is reported.
+    deadline = time.monotonic() + 2
+    while ({p["ppid"] for p in compositors} & {p["pid"] for p in compositors}
+           and time.monotonic() < deadline):
+        time.sleep(0.05)
+        compositors = find_compositors()
     clients = [p for uid in uids for p in find(uid, GREETER)]
     kind = GREETER if compositors else ("gnome-shell" if shells else None)
     ui = clients if kind == GREETER else shells
@@ -4989,6 +5041,10 @@ def main():
             # traceback text itself never leaves the guest.
             print(json.dumps({"inventory_error": inventory_error(error)}))
             raise SystemExit(1) from None
+    elif action == "soak-default-shell":
+        result = soak_default_shell()
+    elif action == "soak-shell":
+        result = soak_shell()
     elif action == "soak-start":
         if len(sys.argv) != 6:
             raise ValueError("soak-start takes seconds, warmup, interval and source revision")

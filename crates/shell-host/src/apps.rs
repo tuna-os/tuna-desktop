@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 use freedesktop_desktop_entry::{DesktopEntry as CrateEntry, Iter};
 
+use tuna_shell_control::gl;
+
 use crate::search::{SearchProvider, SearchResult};
 
 /// Locales retained from desktop entries (a fixed English fallback list:
@@ -259,13 +261,47 @@ pub fn discover(dirs: &[PathBuf]) -> Vec<AppEntry> {
     discover_with_unlisted(dirs).0
 }
 
+/// What parental controls can name an app by, besides its program: what
+/// libmalcontent reads of its desktop file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilterKeys {
+    /// `MimeType`.
+    pub content_types: Vec<String>,
+    /// `X-Flatpak`, and the ids in `X-Flatpak-RenamedFrom` it had before.
+    pub flatpaks: Vec<String>,
+}
+
+fn filter_keys(entry: &CrateEntry) -> FilterKeys {
+    let renamed = entry
+        .desktop_entry("X-Flatpak-RenamedFrom")
+        .unwrap_or_default()
+        .split(';')
+        .map(str::trim)
+        .map(|id| id.strip_suffix(".desktop").unwrap_or(id));
+    let owned = |names: &mut dyn Iterator<Item = &str>| {
+        names
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    FilterKeys {
+        content_types: owned(&mut entry.mime_type().unwrap_or_default().into_iter()),
+        flatpaks: owned(&mut entry.desktop_entry("X-Flatpak").into_iter().chain(renamed)),
+    }
+}
+
 /// [`discover`]'s entries, and those `NoDisplay` or `OnlyShowIn`/
 /// `NotShowIn` keep off the overview: their windows still belong to them.
-fn discover_with_unlisted(dirs: &[PathBuf]) -> (Vec<AppEntry>, Vec<AppEntry>) {
+/// And the former's [`FilterKeys`], for those that have any.
+fn discover_with_unlisted(
+    dirs: &[PathBuf],
+) -> (Vec<AppEntry>, Vec<AppEntry>, HashMap<String, FilterKeys>) {
     let locales: Vec<String> = LOCALES.iter().map(|s| s.to_string()).collect();
     let desktops = current_desktops();
     let mut seen = std::collections::HashSet::new();
     let (mut listed, mut unlisted) = (Vec::new(), Vec::new());
+    let mut keys = HashMap::new();
     for entry in Iter::new(dirs.iter().cloned())
         .entries(Some(&locales))
         .filter(|entry| seen.insert(entry.id().to_owned()))
@@ -273,10 +309,14 @@ fn discover_with_unlisted(dirs: &[PathBuf]) -> (Vec<AppEntry>, Vec<AppEntry>) {
         let list =
             !entry.no_display() && shown_in(entry.only_show_in(), entry.not_show_in(), &desktops);
         if let Some(app) = from_crate_entry_for_launch(&entry, true) {
+            let of = filter_keys(&entry);
+            if list && of != FilterKeys::default() {
+                keys.insert(app.app_id.clone(), of);
+            }
             if list { &mut listed } else { &mut unlisted }.push(app);
         }
     }
-    (listed, unlisted)
+    (listed, unlisted, keys)
 }
 
 /// `XDG_CURRENT_DESKTOP`'s names, in order.
@@ -426,15 +466,22 @@ pub struct AppProvider {
     haystacks: Vec<String>,
     /// Installed apps the overview leaves out, for their windows.
     unlisted: Vec<AppEntry>,
+    filter_keys: HashMap<String, FilterKeys>,
 }
 
 impl AppProvider {
     /// Provider over already-discovered entries.
     pub fn new(apps: Vec<AppEntry>) -> Self {
+        Self::with_unlisted(apps, Vec::new())
+    }
+
+    /// The same, and apps that are installed and not to be offered.
+    pub fn with_unlisted(apps: Vec<AppEntry>, unlisted: Vec<AppEntry>) -> Self {
         Self {
             haystacks: haystacks(&apps),
             apps,
-            unlisted: Vec::new(),
+            unlisted,
+            filter_keys: HashMap::new(),
         }
     }
 
@@ -445,12 +492,16 @@ impl AppProvider {
 
     /// Provider over the entries under `dirs`.
     pub fn in_dirs(dirs: &[PathBuf]) -> Self {
-        let (apps, unlisted) = discover_with_unlisted(dirs);
+        let (apps, unlisted, filter_keys) = discover_with_unlisted(dirs);
         Self {
-            haystacks: haystacks(&apps),
-            apps,
-            unlisted,
+            filter_keys,
+            ..Self::with_unlisted(apps, unlisted)
         }
+    }
+
+    /// What parental controls can name a listed app by, if anything.
+    pub fn filter_keys(&self, app_id: &str) -> Option<&FilterKeys> {
+        self.filter_keys.get(app_id)
     }
 
     /// Current entries (discovery snapshot).
@@ -763,6 +814,13 @@ fn spawn(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty Exec argv"))?;
     let mut command = application_command(program);
     apply_launch_directory(&mut command);
+    let software_gl = std::env::var_os(gl::SOFTWARE_GL_ENV).is_some_and(|value| value == "1");
+    let chosen = std::env::var_os(gl::GDK_DISABLE_ENV).is_some();
+    command.envs(
+        gl::app_environment(app_id, software_gl, chosen)
+            .iter()
+            .copied(),
+    );
     let child = command
         .args(args)
         .envs(environment.iter().map(|(k, v)| (k, v)))
@@ -1287,6 +1345,20 @@ Type=Application
         let mut tracker = LaunchTracker::new();
         assert!(tracker.launch(&entry).is_err());
         assert!(tracker.is_empty(), "failed spawns track nothing");
+    }
+
+    #[test]
+    fn filter_keys_are_what_libmalcontent_reads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let head = "[Desktop Entry]\nName=Chess\nExec=/bin/true\nType=Application\n";
+        let more = "MimeType=text/html;application/x-chess;\nX-Flatpak= org.new.Chess \nX-Flatpak-RenamedFrom=chess.desktop; org.old.Chess.desktop;\n";
+        write_entry(dir.path(), "chess.desktop", &format!("{head}{more}"));
+        write_entry(dir.path(), "plain.desktop", head);
+        let apps = AppProvider::in_dirs(&[dir.path().to_owned()]);
+        let keys = apps.filter_keys("chess").expect("it has some");
+        assert_eq!(keys.content_types, ["text/html", "application/x-chess"]);
+        assert_eq!(keys.flatpaks, ["org.new.Chess", "chess", "org.old.Chess"]);
+        assert_eq!(apps.filter_keys("plain"), None);
     }
 
     fn new_window_entry(body: &str) -> AppEntry {

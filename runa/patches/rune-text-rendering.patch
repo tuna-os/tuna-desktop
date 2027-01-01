@@ -1,0 +1,59 @@
+diff --git a/crates/rune-runtime/src/runtime.rs b/crates/rune-runtime/src/runtime.rs
+index b540a28a..735ac058 100644
+--- a/crates/rune-runtime/src/runtime.rs
++++ b/crates/rune-runtime/src/runtime.rs
+@@ -81,6 +81,7 @@ use core_prefix::runtime_core_fields;
+ #[doc(hidden)] pub mod elements;
+ #[doc(hidden)] pub mod event_log;
+ #[doc(hidden)] pub mod font_families;
++pub mod text_rendering;
+ #[doc(hidden)] pub mod frame;
+ #[doc(hidden)] pub mod hooks;
+ #[cfg(feature = "hot")]
+diff --git a/crates/rune-runtime/src/runtime/frame/step.rs b/crates/rune-runtime/src/runtime/frame/step.rs
+index e5b188fd..8f8034f3 100644
+--- a/crates/rune-runtime/src/runtime/frame/step.rs
++++ b/crates/rune-runtime/src/runtime/frame/step.rs
+@@ -42,6 +42,7 @@ impl RuntimeCore {
+         let mut live_woke = self.take_live_wake();
+         // Another window may have switched the font families since this one's last frame.
+         self.follow_font_families();
++        self.follow_text_rendering();
+         // Sync live page URL in case a programmatic `web::push_url` / `replace_url` ran reentrantly.
+         self.sync_live_page_url();
+         hooks::virtual_frame_begins(&mut self.commit.virtuals);
+diff --git a/crates/rune-runtime/src/runtime/text_rendering.rs b/crates/rune-runtime/src/runtime/text_rendering.rs
+new file mode 100644
+index 00000000..18b33490
+--- /dev/null
++++ b/crates/rune-runtime/src/runtime/text_rendering.rs
+@@ -0,0 +1,29 @@
++//! How text is rasterised in every window and overlay, chosen while the app runs: a desktop's
++//! font settings.
++
++use super::*;
++use crate::text::{FontSmoothing, SubpixelOrder};
++
++type Rendering = (FontSmoothing, Option<SubpixelOrder>);
++
++static CHOSEN: std::sync::Mutex<Option<Rendering>> = std::sync::Mutex::new(None);
++
++/// Rasterise in `mode` in every runtime, and in those made later, from their next frame. Call it
++/// on any thread; it wakes none of them. `order` is for the subpixel modes; None leaves the
++/// detected one.
++pub fn choose(mode: FontSmoothing, order: Option<SubpixelOrder>) {
++    *CHOSEN.lock().unwrap() = Some((mode, order));
++}
++
++impl RuntimeCore {
++    pub(crate) fn follow_text_rendering(&mut self) {
++        let chosen = *CHOSEN.lock().unwrap();
++        if let Some((mode, order)) = chosen {
++            // Both cost nothing when this runtime already draws so.
++            if let Some(order) = order {
++                self.set_subpixel_order(order);
++            }
++            self.set_font_smoothing(mode);
++        }
++    }
++}

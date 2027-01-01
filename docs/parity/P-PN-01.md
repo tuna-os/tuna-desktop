@@ -25,6 +25,9 @@
 - cargo:placement_follows_the_upstream_extension
 - proof:V-PANEL-LAYOUT
 - proof:V-PANEL-STATUS-CLICK
+- proof:V-RUNA-PANEL
+- proof:V-RUNA-PANEL-FULLSCREEN
+- proof:S-RUNA-MIRRORED
 
 **Evidence:**
 
@@ -36,3 +39,5 @@ in the nested session the bar's accessible tree reads Activities, the clock, the
 on the installed Marlin image V-PANEL-LAYOUT runs the same accessible-tree and QMP hover-pill layout checks at 100% and 125% fractional scale in the `marlin-vm` C.UTF-8 LTR session and restores 100% (`scripts/lib/vm_shell_gates.py`, `scripts/lib/tuna-panel-dash-check.py`);
 there V-PANEL-STATUS-CLICK clicks across the system menu with the tablet and requires every click to open Quick Settings (#1994);
 RTL remains nested-only (G-PANEL-LAYOUT-RTL)
+On the installed Marlin image: Runa's bar is black over the desktop with its three parts, and opens no menu under a full-screen app (V-RUNA-PANEL, V-RUNA-PANEL-FULLSCREEN, `runa/vm/drive`).
+In a headless Runa session: the bar and its menus are mirrored for a right-to-left language and are pressed where they are drawn (S-RUNA-MIRRORED, `runa/mirrored`).

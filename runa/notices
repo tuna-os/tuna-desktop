@@ -4,7 +4,8 @@
 # Usage: runa/notices GTK_BIN_DIR RUNA_BINARY
 #
 # The welcome and its tour, a network with a login page, removable drives, a window that is ready,
-# a volume that isn't allowed any more, and the size of the user's font. Takes a minute.
+# an app and a screen reader that don't start, a volume that isn't allowed any more, and the size of the user's font.
+# Takes a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 # The welcome isn't for root. This is another user for the programs in here.
@@ -12,7 +13,9 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 dir=$(mktemp -d)
 mkdir "$dir/bin"
-ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+# With the screen reader, which a session in a window has only when asked.
+printf '#!/bin/sh\nexec "%s" --screen-reader "$@"\n' "$(realpath "$1")/tuna-compositor" >"$dir/bin/tuna-compositor"
+chmod +x "$dir/bin/tuna-compositor"
 ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
 name=runa-notices-$$
 for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
@@ -112,6 +115,47 @@ check "and nothing is asked any more" hides "Enter a passphrase"
 hides "“Other Stick” connected" || fail "a locked drive is offered"
 drive Unplug
 
+# In the dock, with what isn't mounted when that is asked for. The user mounts them.
+opened() { [ "$(grep -cF "Proof Files $dir/drive" "$dir/log")" = "$1" ]; }
+in_dock() { shows "button \"$1\""; }
+not_in_dock() { hides "button \"$1\""; }
+agent run gsettings set org.gnome.desktop.media-handling automount false
+agent run gsettings set org.tuna.shell.dock dock-fixed true
+agent run gsettings set org.tuna.shell.dock enabled true
+check "the dock is there" in_dock Trash
+drive Plug "Dock Stick" false
+sleep 1
+not_in_dock "Dock Stick" || fail "a drive that isn't mounted isn't in the dock"
+echo "ok: a drive that isn't mounted isn't in the dock"
+agent run gsettings set org.tuna.shell.dock show-mounts-only-mounted false
+check "with that setting off it is" in_dock "Dock Stick"
+! logged "mounted Dock Stick" || fail "that alone doesn't mount it"
+agent click "button:Dock Stick" >/dev/null
+check "a click mounts it" logged "mounted Dock Stick"
+check "and opens it" opened 2
+check "GNOME tells of one that it didn't mount by itself too" shows "“Dock Stick” connected"
+check "it stays in the dock" in_dock "Dock Stick"
+agent click "button:Dock Stick" >/dev/null
+check "where a click opens it again" opened 3
+drive Unplug
+check "until it is unplugged" not_in_dock "Dock Stick"
+drive Plug "Dock Safe" true
+check "an encrypted one is there too" in_dock "Dock Safe"
+agent click "button:Dock Safe" >/dev/null
+check "and asks for its passphrase" shows "Enter a passphrase"
+agent key Escape >/dev/null
+check "without which it stays locked" logged "refused Dock Safe"
+agent click "button:Dock Safe" >/dev/null
+check "a click asks again" shows "Enter a passphrase"
+agent type "the wrong one" >/dev/null; agent key Return >/dev/null
+check "and again after a wrong one" shows "Sorry, that didn’t work. Please try again."
+agent type "opens the stick" >/dev/null; agent key Return >/dev/null
+check "the right one opens it" opened 4
+drive Unplug
+check "and it goes" not_in_dock "Dock Safe"
+agent run gsettings reset org.tuna.shell.dock show-mounts-only-mounted
+agent run gsettings set org.tuna.shell.dock enabled false
+
 requests=$dir/requests
 mkdir -p "$dir/share/applications"
 printf '[Desktop Entry]\nName=Ready App\nIcon=preferences-system\nExec=true\nType=Application\n' \
@@ -137,6 +181,18 @@ agent click 640,85 >/dev/null
 check "a click goes to it" in_front org.tuna.Ready
 check "and takes the notification away" hides "“Long Task” is ready"
 
+# As xdg-desktop-portal-gnome passes on a chat app's message.
+agent run "$python" "$root/scripts/lib/tuna-gtk-notify-portal51.py" add-reply \
+    org.tuna.Ready chat-1 "Grace writes" "$dir/replies" >/dev/null 2>&1 &
+children+=($!)
+check "an app's message can be answered" shows 'button "Reply"'
+agent click button:Reply >/dev/null
+check "in a field" shows 'button "Send"'
+! grep -q '"action"' "$dir/replies" || fail "the app heard of an answer before there was one"
+agent type "on my way" >/dev/null; agent key Return >/dev/null
+check "the app gets the text" grep -q '"action": "reply", "parameter": \["thread-7", .*"on my way"\]' "$dir/replies"
+check "and the banner goes" hides 'button "Send"'
+
 notify() {
     agent run gdbus call --session --dest org.freedesktop.Notifications \
         --object-path /org/freedesktop/Notifications \
@@ -158,6 +214,38 @@ check "the list opens" shows 'button "Next month"'
 check "with the one that stays" shows Radio
 check "and without the other" hides Ada
 agent key Escape >/dev/null
+
+told() {
+    check "the user hears that it didn't start" shows "Failed to launch “Proof Broken”"
+    check "and why" shows "No such file or directory"
+    check "over the desktop" hides '[id=search]'
+    # It stays while the pointer is on it.
+    agent hover 100,700 >/dev/null
+    check "until the banner goes" hides "Failed to launch"
+}
+agent key super >/dev/null
+check "the overview opens" shows '[id=search]'
+agent type "Proof Broken" >/dev/null
+check "it finds an app whose program is gone" shows '[id=app-org.tuna.ProofBroken]'
+agent key Return >/dev/null
+told
+agent key super+a >/dev/null
+check "the app grid has it too" shows '[id=app-org.tuna.ProofBroken]'
+sleep 1
+agent click "Proof Broken" --button right >/dev/null
+check "with what its menu offers" shows 'menu item "Try Again"'
+agent click "Try Again" >/dev/null
+told
+
+reader() { agent run gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled "$1"; }
+if [ -e /usr/bin/orca ]; then
+    echo "not checked: a screen reader that can't start, as Orca is installed"
+else
+    reader true
+    check "the user hears that the screen reader can't start" shows "Screen Reader unavailable"
+    reader false
+    check "until it is turned off" hides "Screen Reader unavailable"
+fi
 
 sound() { agent run gsettings set org.gnome.desktop.sound allow-volume-above-100-percent "$1"; }
 volume() { local all; all=$(agent run wpctl get-volume @DEFAULT_AUDIO_SINK@) && grep -q "$1" <<<"$all"; }

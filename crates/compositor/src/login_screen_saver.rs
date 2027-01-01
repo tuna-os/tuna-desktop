@@ -49,7 +49,7 @@
 //! It replaces an instance that is still bailing out (gnome-shell's
 //! service allows replacement), and its owning the name completes an
 //! activation already pending. A user session's shell serves the name
-//! itself (`shell-gtk/src/screensaver.rs`).
+//! itself (`shell-common/src/screensaver.rs`).
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};

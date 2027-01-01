@@ -14,6 +14,7 @@ use tuna_shell_control::{
     OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE,
     SHARE_PROMPT_NAMESPACE, STRIP_MINIMAP_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
     SWITCHER_THUMBNAILS_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    close_dialog_namespace,
 };
 
 use crate::a11y;
@@ -40,6 +41,7 @@ use crate::parts;
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::read_aloud;
+use crate::resize_popup::ResizeSurface;
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck, Swipe};
 use crate::share_prompt::{self, ShareUi};
 use crate::sheet::{self, Sheet};
@@ -165,6 +167,15 @@ impl Content for Sheet {
     }
 }
 
+/// A change that moves, or a jump with animations off. Rune fades whatever comes and goes in a
+/// moving change, the parts within a [`shell::fading`] one too.
+pub fn change(tx: &mut rune::Tx) {
+    match shell::look().still {
+        true => tx.instant(),
+        false => tx.animated(),
+    }
+}
+
 impl<T: Content> Moving<T> {
     pub fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
         Self {
@@ -189,14 +200,14 @@ impl<T: Content> Moving<T> {
             // The first frame has nothing in it: what is in that doesn't move.
             self.handle.after_presented(|content, _, tx| {
                 *content.shown() = true;
-                tx.animated();
+                change(tx);
             });
             return true;
         }
         self.handle.release_keys();
         self.handle.update(|content, tx| {
             *content.shown() = false;
-            tx.animated();
+            change(tx);
         });
         let (handle, leaving) = (self.handle.clone(), self.leaving.clone());
         let hide = move || {
@@ -210,6 +221,12 @@ impl<T: Content> Moving<T> {
         let timer = glib::timeout_add_local_once(self.time.get(), hide);
         *self.leaving.lock().unwrap_or_else(PoisonError::into_inner) = Some(timer);
         false
+    }
+
+    /// Whether its content is still going away.
+    pub fn leaves(&self) -> bool {
+        let leaving = self.leaving.lock().unwrap_or_else(PoisonError::into_inner);
+        leaving.is_some()
     }
 
     /// Forgets that it was to be hidden.
@@ -322,7 +339,7 @@ impl Dock {
             self.dash.handle.set_display(on.target.clone());
             self.strip.handle.set_display(on.target.clone());
         }
-        let place = dash::layout_on(s, &on, 0);
+        let place = dash::layout_on(s, &on, 0, false);
         let prefs = s.dock.as_ref().map(|d| d.prefs).filter(|_| dock.is_some());
         // Over the overview it is there at once.
         let fades = dock.is_some() && !open;
@@ -418,46 +435,80 @@ fn display(connector: Option<&str>, all: Vec<Display>) -> DisplayTarget {
     id.map_or(DisplayTarget::Primary, DisplayTarget::Id)
 }
 
+/// A surface over a window that doesn't answer.
+struct OverStuck {
+    /// The window it is over.
+    of: Cell<Option<u64>>,
+    /// The window it was last named for. It still is while it goes away.
+    named: Cell<Option<u64>>,
+    surface: Moving<Warning>,
+}
+
+/// Which free surface a window that stopped answering gets, of the window each was named for and
+/// whether it is still going away. Its own if it has one: the compositor knows one for each window.
+/// Else one that is off the screen, so that none is cut short.
+fn pick(window: u64, free: impl Iterator<Item = (usize, Option<u64>, bool)>) -> Option<usize> {
+    free.min_by_key(|(_, named, leaving)| (*named != Some(window), *leaving))
+        .map(|(i, ..)| i)
+}
+
 /// Has each window that doesn't answer keep the surface it got first.
-fn warn(surfaces: &[(Cell<Option<u64>>, Moving<Warning>)], s: &Arc<Session>) {
+fn warn(surfaces: &[OverStuck], s: &Arc<Session>) {
     let all: &[Stuck] = if s.locked { &[] } else { &s.stuck };
-    let has = |window| surfaces.iter().any(|(of, _)| of.get() == Some(window));
-    let mut new = all.iter().filter(|w| !has(w.window)).collect::<Vec<_>>();
-    for (of, surface) in surfaces {
-        let mut now = all.iter().find(|w| of.get() == Some(w.window));
-        // One that has just lost its window goes away first.
-        if of.get().is_none() {
-            now = (!new.is_empty()).then(|| new.remove(0));
-        }
-        of.set(now.map(|w| w.window));
-        if let Some(Stuck {
-            window,
-            at,
-            monitor,
-            ..
-        }) = now
-        {
-            let (handle, monitor) = (surface.handle.clone(), monitor.clone());
-            let (window, next) = (*window, s.clone());
-            // On the thread that knows the displays.
-            surface.handle.update(move |w: &mut Warning, _| {
-                (w.window, w.session) = (window, next);
-                handle.set_display(display(monitor.as_deref(), displays()));
-            });
-            let [x, y, width, height] = *at;
-            surface.handle.resize((width, height));
-            let at = OverlayPlacement::Rect {
-                x,
-                y,
-                width,
-                height,
-            };
-            surface.handle.set_placement(Some(at));
+    for own in surfaces {
+        let gone = |window| all.iter().all(|w| w.window != window);
+        if own.of.get().is_some_and(gone) {
+            own.of.set(None);
+            own.surface.set(false);
         }
         if s.locked {
-            surface.drop_now();
+            own.surface.drop_now();
         }
-        surface.set(now.is_some());
+    }
+    for stuck in all {
+        let window = stuck.window;
+        let has = surfaces.iter().find(|o| o.of.get() == Some(window));
+        let own = has.or_else(|| {
+            let free = surfaces.iter().enumerate();
+            let free = free.filter(|(_, o)| o.of.get().is_none());
+            let i = pick(
+                window,
+                free.map(|(i, o)| (i, o.named.get(), o.surface.leaves())),
+            )?;
+            Some(&surfaces[i])
+        });
+        let Some(own) = own else { continue };
+        let surface = &own.surface;
+        own.of.set(Some(window));
+        if own.named.replace(Some(window)) != Some(window) {
+            // The compositor stacks it with this window, and gives it the keyboard with it.
+            surface
+                .handle
+                .set_wayland_namespace(close_dialog_namespace(window));
+        }
+        let (handle, monitor) = (surface.handle.clone(), stuck.monitor.clone());
+        let next = s.clone();
+        // On the thread that knows the displays.
+        surface.handle.update(move |w: &mut Warning, _| {
+            (w.window, w.session) = (window, next);
+            handle.set_display(display(monitor.as_deref(), displays()));
+        });
+        let [x, y, width, height] = stuck.at;
+        surface.handle.resize((width, height));
+        surface.handle.set_placement(Some(OverlayPlacement::Rect {
+            x,
+            y,
+            width,
+            height,
+        }));
+        surface.set(true);
+        // As in GNOME, Return is its default button with no click first, and Escape is Wait.
+        if has.is_none() {
+            let button = dialogs::default_button(&stuck.dialog);
+            surface
+                .handle
+                .update(move |_: &mut Warning, tx| tx.focus_when_shown(button, true));
+        }
     }
 }
 
@@ -523,6 +574,7 @@ pub fn run() {
 
     let locker = Locker::new(&mut app, &cmds);
     let labels = Labels::new(&mut app);
+    let resizing = ResizeSurface::new(&mut app);
     let pie = pie::Surface::new(&mut app);
     let keys = || OverlayOptions {
         keys: KeyPolicy::Exclusive,
@@ -681,7 +733,7 @@ pub fn run() {
             .exclusive_zone(ExclusiveZone::Ignore),
             popup(),
         ),
-        shell::FADE,
+        columns::MAP_FADE,
     );
     let start = match direction::right_to_left() {
         true => ScreenEdge::Right,
@@ -731,7 +783,8 @@ pub fn run() {
         ),
         shell::UNFOLD,
     );
-    // Over a window, which keeps the keyboard until the dialog is clicked.
+    // Over a window, whose number `warn` adds to its name. The compositor gives it the keyboard while
+    // its window has the focus, as it takes that on demand.
     let mut warning = || {
         Moving::new(
             app.overlay(
@@ -757,7 +810,11 @@ pub fn run() {
         )
     };
     let stuck: Vec<_> = (0..WARNINGS)
-        .map(|_| (Cell::new(None::<u64>), warning()))
+        .map(|_| OverStuck {
+            of: Cell::new(None),
+            named: Cell::new(None),
+            surface: warning(),
+        })
         .collect();
     let run = Moving::new(
         app.overlay(
@@ -913,8 +970,8 @@ pub fn run() {
     a11y::name(&dialog.handle, "Dialog");
     a11y::name(&window_menu.handle, "Window Menu");
     a11y::name(&aid.handle, "Keyboard Accessibility");
-    for (_, warning) in &stuck {
-        a11y::name(&warning.handle, "Not Responding");
+    for own in &stuck {
+        a11y::name(&own.surface.handle, "Not Responding");
     }
     a11y::name(&run.handle, trs("Run a Command"));
     a11y::name(&prompt.handle, "Authentication");
@@ -987,8 +1044,8 @@ pub fn run() {
             }
             Tell::Dash(over) => {
                 let handle = dash.clone();
-                dash.update(move |d: &mut Dash, _| {
-                    d.over = over;
+                dash.update(move |d: &mut Dash, tx| {
+                    d.aim(over, tx);
                     handle.resize(d.size());
                 });
             }
@@ -1003,18 +1060,20 @@ pub fn run() {
     let glazed = Cell::new(shell::Glass::NONE);
     // The monitor that the on-screen display was last put on, if not on the primary one.
     let osd_monitor = RefCell::new(None);
+    let menu_monitor = RefCell::new(None);
     let fonts = RefCell::new(adw::FONTS.0.to_owned());
+    let text_rendering = Cell::new(None);
     let said = RefCell::new(None);
     let toured = RefCell::new(None);
     let practised = RefCell::new(Vec::new());
     let greeted = RefCell::new(None);
     let greets = cmds.clone();
     let sheet_on = RefCell::new(DisplayTarget::Primary);
-    let stacked = Cell::new(popups::osd_size());
+    let popup_at = Cell::new(popups::workspace_place(false));
     // Which part of the overview gets the keyboard as soon as it is there.
     let asked_for = Cell::new(0);
     let going = Cell::new(None::<Place>);
-    let on_banner = Cell::new(false);
+    let (on_banner, on_dock) = (Cell::new(false), Cell::new((false, 0)));
     let focused = Cell::new(0);
     let swiped = Cell::new(Swipe::default());
     let pulling = Cell::new(None::<(f32, Option<f32>)>);
@@ -1043,9 +1102,10 @@ pub fn run() {
             map.handle.place(ScreenEdge::Top, columns::map_top());
             tour.handle.resize(layout_guide::size());
         }
-        let size = popups::workspace_size(s.strip.stacked);
-        if stacked.replace(size) != size {
-            workspace.handle.resize(size);
+        // After the look: large text makes a row of dots higher.
+        if let Some(at) = popups::workspace_moved(&popup_at, s.strip.stacked) {
+            workspace.handle.place(at.edge, at.margin);
+            workspace.handle.resize(at.size);
         }
         if glazed.replace(s.glass) != s.glass {
             let glass = s.glass;
@@ -1055,6 +1115,11 @@ pub fn run() {
             let fonts = s.fonts.clone();
             // For all surfaces.
             bar.update(move |_, tx| tx.set_font_families(fonts, adw::FONTS.1));
+        }
+        if text_rendering.replace(Some(s.text_rendering)) != Some(s.text_rendering) {
+            // For all surfaces (patches/rune-text-rendering.patch). Not in an update of the bar's:
+            // a surface that drew before it would keep the old words until something else changed.
+            s.text_rendering.apply();
         }
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;
@@ -1109,7 +1174,7 @@ pub fn run() {
         }
         grid.set(grid_on);
         let pickable = open && !s.searching && !s.previews.is_empty();
-        previews.set(pickable);
+        previews.set(overview::drawn_over_previews(&s));
         if asked_for.replace(s.go_to.0) != s.go_to.0 {
             going.set(s.go_to.1);
         }
@@ -1208,11 +1273,24 @@ pub fn run() {
 
         locker.set(&s);
         labels.set(&s);
+        resizing.set(&s);
         pie.set(&s);
         input.set(&s);
         let over = open || brought;
         dash.set(&s, docks.first(), over);
         further(&others, &s, docks.get(1..).unwrap_or_default(), over);
+        let has = s.dock.as_ref().map_or((false, 0), |d| (d.keys, d.left));
+        let keys = !docks.is_empty() && has.0;
+        if on_dock.replace((keys, has.1)) != (keys, has.1) {
+            let dash = &dash.dash.handle;
+            if keys {
+                dash.request_keys();
+                dash.update(|d, tx| d.enter(tx));
+            } else if !open {
+                dash.release_keys();
+                dash.update(|_, tx| tx.blur());
+            }
+        }
         let there = match going.get() {
             Some(Place::Dash) => true,
             Some(Place::Grid) => s.app_grid && !s.searching,
@@ -1222,16 +1300,21 @@ pub fn run() {
             going.set(None);
             nav.go(place, At::First);
         }
-        if !(open || docks.iter().any(|d| d.shown)) || s.launcher.menu.is_some() {
+        if !(open || docks.iter().any(|d| d.shown)) || s.launcher.anchor().is_some() {
             dash_name::show(&label, None);
         }
 
-        let (folder, menu) = (&s.launcher.folder, &s.launcher.menu);
+        let (folder, menu) = (&s.launcher.folder, s.launcher.anchor());
+        let previews = s.launcher.previews.is_some();
         let sheets = (open || !docks.is_empty()) && (folder.is_some() || menu.is_some());
         if sheets {
             let next = s.clone();
             sheet.handle.update(move |v: &mut Sheet, tx| {
-                tx.animated();
+                // The compositor's pictures don't slide when a window comes or goes.
+                match previews {
+                    true => tx.instant(),
+                    false => tx.animated(),
+                }
                 if let Some(key) = v.set(next) {
                     tx.focus_when_shown(key, true);
                 }
@@ -1248,6 +1331,7 @@ pub fn run() {
             sheet.handle.resize(on.size);
             sheet.time.set(Duration::from_secs_f32(match folder {
                 Some(_) => shell::time(shell::FOLDER),
+                None if previews => shell::time(shell::FADE),
                 None => shell::time(shell::UNFOLD),
             }));
         }
@@ -1337,7 +1421,7 @@ pub fn run() {
             }
             popup.set(on);
         }
-        let toured_now = on && s.layout_tour.is_some();
+        let toured_now = on && layout_guide::shown(s.layout_tour.as_ref(), s.overview);
         if toured_now {
             let next = s.clone();
             tour.handle.update(move |v: &mut Popup, _| v.session = next);
@@ -1389,7 +1473,17 @@ pub fn run() {
             }
         }
         dialog.handle.resize(s.screen);
-        window_menu.handle.resize(s.screen);
+        if let Some(menu) = &s.window_menu {
+            window_menu.handle.resize(dialogs::menu_screen(&s, menu));
+            let monitor = menu.monitor.as_ref().map(|(name, _)| name.clone());
+            if menu_monitor.replace(monitor.clone()) != monitor {
+                let handle = window_menu.handle.clone();
+                // On the thread that knows the displays.
+                window_menu.handle.update(move |_: &mut Popup, _| {
+                    handle.set_display(display(monitor.as_deref(), displays()));
+                });
+            }
+        }
         // Another question must not find the keys on the button for the last one.
         let asks = s.dialog.as_ref().map(|d| d.cancel.clone());
         let other = asked.replace(asks.clone()) != asks;
@@ -1658,5 +1752,16 @@ mod tests {
         assert_eq!(display(Some("HDMI-A-1"), all()), second);
         assert_eq!(display(Some("DP-9"), all()), DisplayTarget::Primary);
         assert_eq!(display(None, all()), DisplayTarget::Primary);
+    }
+
+    #[test]
+    fn a_window_that_hangs_again_gets_the_question_that_is_going_away() {
+        let free = [(0, None, false), (2, Some(7), true), (3, Some(8), false)];
+        assert_eq!(pick(7, free.into_iter()), Some(2));
+        assert_eq!(pick(8, free.into_iter()), Some(3));
+        // Another window has one that is off the screen, if there is any.
+        assert_eq!(pick(9, free[1..].iter().copied()), Some(3));
+        assert_eq!(pick(9, free[1..2].iter().copied()), Some(2));
+        assert_eq!(pick(9, [].into_iter()), None);
     }
 }

@@ -1,0 +1,57 @@
+The watch for a screen reader sleeps when the bus says that it has no AT-SPI status, until that service
+starts. It used to connect again every 30 seconds for as long as the session ran, which kept an idle
+desktop waking.
+
+diff --git a/crates/rune-host/src/a11y_host/unix.rs b/crates/rune-host/src/a11y_host/unix.rs
+index 252d96d..74b7596 100644
+--- a/crates/rune-host/src/a11y_host/unix.rs
++++ b/crates/rune-host/src/a11y_host/unix.rs
+@@ -262,6 +262,10 @@ impl Adapter {
+     static WATCH_STARTED: AtomicBool = AtomicBool::new(false);
+     static LINKS: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
+ 
++    /// How long a bus that answered that it has no AT-SPI status is left alone, unless the service
++    /// starts meanwhile.
++    const UNAVAILABLE_RECHECK: Duration = Duration::from_secs(300);
++
+     #[doc(hidden)] pub fn screen_reader_active() -> bool {
+         SCREEN_READER.load(Ordering::Acquire)
+     }
+@@ -360,6 +364,15 @@ impl Adapter {
+                 return None;
+             }
+         };
++        // Before the read too: the service may start right after it.
++        let owner = conn.subscribe(
++            MatchRule::signal()
++                .sender("org.freedesktop.DBus")
++                .interface("org.freedesktop.DBus")
++                .member("NameOwnerChanged")
++                .arg(0, A11Y_BUS_DEST),
++            RPC_TIMEOUT,
++        );
+         let initial = conn.call::<_, Value>(
+             Some(A11Y_BUS_DEST),
+             A11Y_BUS_PATH,
+@@ -368,9 +381,18 @@ impl Adapter {
+             &(A11Y_STATUS_IFACE, SCREEN_READER_PROP),
+             RPC_TIMEOUT,
+         );
+-        let Ok(value) = initial else {
+-            conn.close();
+-            return None;
++        let value = match initial {
++            Ok(value) => value,
++            Err(error) => {
++                // The bus works, but the service can't be started or has no such property. Trying
++                // again soon gives the same answer, so sleep until the service comes or goes.
++                if let (Error::MethodError { .. }, Ok(owner)) = (error, owner) {
++                    store_and_wake(false);
++                    let _ = conn.wait_signal(owner, Some(UNAVAILABLE_RECHECK), None);
++                }
++                conn.close();
++                return None;
++            }
+         };
+         store_and_wake(decode_screen_reader_reply(&value));
+         Some((conn, changes))

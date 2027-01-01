@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,228 @@ Activities
 \u25cf
 \u25cf
 """
+
+
+def silent_move(frame, x, y, contains="False", window="MOUSE REVIEW: Window at (-1, -1) is None"):
+    """Orca's debug lines for a pointer move, as run 52769660712 logged them."""
+    lines = ["vvvvv PROCESS POINTER-MOVED EVENT vvvvv",
+             f"14:34:30.310766 - AXComponent:  [frame: '{frame}' (0x7f283cb1f680)]  "
+             f"contains point {x}, {y}: {contains}"]
+    if window:
+        lines.append(f"14:34:30.310851 - {window}")
+    return lines + ["TOTAL PROCESSING TIME: 0.0014", "^^^^^ PROCESS POINTER-MOVED EVENT ^^^^^"]
+
+
+class MouseBlocked(unittest.TestCase):
+    def blocked(self, lines, frame="Top Bar", x=36, y=16, margin=0, skip=0):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "debug.log"
+            if lines is not None:
+                log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(ROOT / "scripts/lib/tuna-orca-speech.py"), "mouse-blocked",
+                 str(log), str(skip), frame, str(x), str(y), str(margin)],
+                capture_output=True, encoding="utf-8").returncode
+
+    def test_the_frame_refusing_the_point_it_holds_is_blocked(self):
+        self.assertEqual(self.blocked(silent_move("Top Bar", 36, 16)), 0)
+        # A window's surface also holds its client-side shadow.
+        self.assertEqual(self.blocked(silent_move("Gamma", 263, 178), "Gamma", 240, 160, 64), 0)
+
+    def test_every_other_silence_is_not_blocked(self):
+        move = silent_move("Top Bar", 36, 16)
+        for name, lines in (
+                ("missing log", None),
+                ("empty log", []),
+                ("no pointer event", move[1:]),
+                ("no contains query", [move[0], *move[2:]]),
+                ("contains True", silent_move("Top Bar", 36, 16, contains="True")),
+                ("contains True later", move + silent_move("Top Bar", 36, 16, contains="True")),
+                ("another frame", silent_move("Gamma", 36, 16)),
+                ("another x", silent_move("Top Bar", 37, 16)),
+                ("another y", silent_move("Top Bar", 36, 15)),
+                ("window found", silent_move("Top Bar", 36, 16, window=None)),
+                ("None in another event", silent_move("Top Bar", 36, 16, window=None)
+                    + [move[0], move[2], move[-1]])):
+            with self.subTest(name):
+                self.assertEqual(self.blocked(lines), 1)
+
+    def test_a_point_outside_the_shadow_is_not_blocked(self):
+        for x, y in ((239, 160), (240, 159), (305, 160), (240, 225)):
+            with self.subTest((x, y)):
+                self.assertEqual(self.blocked(silent_move("Gamma", x, y), "Gamma", 240, 160, 64), 1)
+
+    def test_only_the_lines_after_the_skipped_ones_count(self):
+        move = silent_move("Top Bar", 36, 16)
+        self.assertEqual(self.blocked(move, skip=len(move)), 1)
+
+
+class FakeAtspi:
+    """The Atspi calls probe_contains makes, over FakeNode trees."""
+
+    class Role:
+        APPLICATION = "application"
+
+    class CoordType:
+        WINDOW = "window"
+
+    class Accessible:
+        get_application = staticmethod(lambda node: node.app_node)
+        get_parent = staticmethod(lambda node: node.parent)
+        get_role = staticmethod(lambda node: node.role)
+        get_role_name = staticmethod(lambda node: node.role)
+        get_name = staticmethod(lambda node: node.name)
+        get_process_id = staticmethod(lambda node: node.app_node.pid)
+        get_child_count = staticmethod(lambda node: node.children)
+        get_toolkit_name = staticmethod(lambda node: "GTK")
+        get_toolkit_version = staticmethod(lambda node: "4.22.4")
+        clear_cache_single = staticmethod(lambda node: setattr(node, "name", node.fresh_name))
+        get_index_in_parent = staticmethod(lambda node: 0)
+        get_state_set = staticmethod(lambda node: mock.Mock(
+            get_states=lambda: [mock.Mock(value_nick=state) for state in node.states]))
+
+    class Component:
+        get_extents = staticmethod(lambda node, coords: node.extents)
+
+
+class FakeNode:
+    def __init__(self, role, name, parent=None, **extra):
+        self.role, self.name, self.parent = role, name, parent
+        self.app_node = parent.app_node if parent else self
+        self.__dict__.update(extra)
+
+
+def fake_window():
+    app = FakeNode("application", "tuna-shell-gtk", pid=82428, children=1)
+    return FakeNode("frame", "", app, path="/org/a11y/atspi/accessible/7",
+                    app=mock.Mock(bus_name=":1.42"),
+                    extents=mock.Mock(x=0, y=0, width=1280, height=32),
+                    fresh_name="Top Bar", states=["showing", "visible"])
+
+
+class ContainsProbe(unittest.TestCase):
+    def probe(self, obj, result=False):
+        class Component:
+            object_contains_point = staticmethod(lambda obj, x, y: result)
+
+        lines = []
+        m.probe_contains(Component, FakeAtspi, lines.append)
+        self.assertIs(Component.object_contains_point(obj, 36, 16), result)
+        return lines
+
+    def test_a_refusing_object_is_read_again_without_the_cache(self):
+        window = fake_window()
+        line, fresh = self.probe(window)
+        self.assertIn("object frame ''", line)
+        for part in ("CONTAINS PROBE FRESH: ", "frame 'Top Bar'", "child index 0",
+                     "states showing,visible", "extents 0,0 1280x32", "path /org/a11y/atspi/accessible/7"):
+            self.assertIn(part, fresh)
+        self.assertEqual(len(self.probe(fake_window(), result=True)), 1)
+
+    def test_each_answer_names_its_application_and_window(self):
+        window = fake_window()
+        button = FakeNode("button", "Activities", window, path="/b", app=window.app,
+                          extents=window.extents, fresh_name="Activities", states=[])
+        for obj, role in ((button, "button"), (window, "frame")):
+            line, _ = self.probe(obj)
+            for part in ("CONTAINS PROBE: point 36, 16: False", "application 'tuna-shell-gtk'",
+                         "pid 82428", "toolkit GTK 4.22.4", "1 children", f"object {role}",
+                         "window frame ''", "extents 0,0 1280x32", "bus :1.42"):
+                self.assertIn(part, line)
+
+    def test_what_cannot_be_read_does_not_change_the_answer(self):
+        (line,) = self.probe(object(), result=True)
+        self.assertIn("point 36, 16: True", line)
+        self.assertIn("<AttributeError>", line)
+
+    def test_a_silent_move_records_every_answer_in_full(self):
+        answers = [f"14:34:30.3 - CONTAINS PROBE: point 36, 16: False; {n} {'x' * 300} end{n}"
+                   for n in range(10)]
+        with tempfile.TemporaryDirectory() as tmp:
+            debug, out = Path(tmp) / "debug.log", Path(tmp) / "failure.json"
+            debug.write_text("\n".join(answers) + "\n", encoding="utf-8")
+            said = io.StringIO()
+            with redirect_stdout(said):
+                m.mouse_record("none", "none", str(debug), "0", "36", "16", str(out))
+            self.assertEqual(json.loads(out.read_text())["orca_debug"], answers)
+        for n in range(10):
+            self.assertIn(f"end{n}", said.getvalue())
+
+    def test_the_restarted_orca_logs_through_the_probe(self):
+        proof = (ROOT / "scripts/tuna-orca-speech-proof").read_text(encoding="utf-8")
+        body = re.search(r'cat >"\$mouse_customizations" <<PY\n(.*?)\nPY\n', proof, re.S)[1]
+        lines = []
+
+        class Component:
+            object_contains_point = staticmethod(lambda obj, x, y: False)
+
+        debug = mock.Mock(print_message=lambda level, line, timestamp: lines.append(line))
+        modules = {"orca": mock.Mock(debug=debug),
+                   "orca.ax_component": mock.Mock(AXComponent=Component),
+                   "gi": mock.Mock(), "gi.repository": mock.Mock(Atspi=FakeAtspi)}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, modules), \
+                mock.patch.object(sys, "dont_write_bytecode", True):
+            body = body.replace("$MOUSE_DEBUG", f"{tmp}/debug.log").replace(
+                "$LIB", str(ROOT / "scripts/lib/tuna-orca-speech.py"))
+            scope = {}
+            exec(body, scope)
+            scope["debug"].debugFile.close()
+        Component.object_contains_point(fake_window(), 36, 16)
+        self.assertIn("application 'tuna-shell-gtk'", "".join(lines))
+
+
+def cache_item(path, parent, index, name):
+    """One org.a11y.atspi.Cache.GetItems entry, as GTK sends it."""
+    return ((":1.19", path), (":1.19", "/root"), (":1.19", parent), index, 0, [], name, 23, "", [0, 0])
+
+
+def fake_a11y_bus(dest, path, interface, method, signature=None, *args):
+    """The a11y bus: the registry, and a shell whose second child cannot be named."""
+    if method == "GetItems":
+        return ([cache_item("/root", "/null", -1, "tuna-shell-gtk"),
+                 cache_item("/a", "/root", 0, "Top Bar"),
+                 cache_item("/hidden", "/root", 0, ""),
+                 cache_item("/box", "/hidden", 0, ""),
+                 cache_item("/label", "/box", 0, "Volume")],)
+    if method == "GetChildren":
+        if dest == "org.a11y.atspi.Registry":
+            return ([(":1.7", "/other"), (":1.19", "/root")],)
+        return ([(":1.19", "/a")],)
+    if method == "GetConnectionUnixProcessID":
+        return ({":1.7": 1, ":1.19": 777}[args[0]],)
+    if method == "Get":
+        if args[1] == "ChildCount":
+            return (2,)
+        if path == "/b":
+            raise RuntimeError("gone")
+        return ("Top Bar",)
+    if method == "GetChildAtIndex":
+        return ((":1.19", ["/a", "/b"][args[0]]),)
+    return {"GetRoleName": ("frame",), "GetState": ([1 << 25 | 1 << 30, 0],),
+            "GetExtents": ((0, 0, 1280, 32),)}[method]
+
+
+class ShellChildren(unittest.TestCase):
+    def test_both_child_lists_are_read_and_a_failed_field_is_recorded(self):
+        (app,) = m.shell_children(fake_a11y_bus, 777)
+        self.assertEqual((app["bus"], app["child_count"]), (":1.19", 2))
+        first = {"bus": ":1.19", "path": "/a", "name": "Top Bar", "role": "frame",
+                 "states": ["showing", "visible"], "extents": [0, 0, 1280, 32]}
+        self.assertEqual(app["children_list"], [first])
+        self.assertEqual(app["child_at_index"][0], first)
+        self.assertEqual(app["child_at_index"][1]["name"], "<RuntimeError: gone>")
+        self.assertEqual(app["child_at_index"][1]["role"], "frame")
+
+    def test_the_cache_shows_an_unlisted_toplevel_sharing_the_top_bars_index(self):
+        (app,) = m.shell_children(fake_a11y_bus, 777)
+        extents = [0, 0, 1280, 32]
+        self.assertEqual(app["cache_toplevels"], [
+            {"path": "/a", "index": 0, "name": "Top Bar", "listed": True,
+             "extents": extents, "inside": []},
+            # Not listed by GetChildren; its label says which window it is.
+            {"path": "/hidden", "index": 0, "name": "", "listed": False,
+             "extents": extents, "inside": ["Volume"]},
+        ])
 
 
 class Sections(unittest.TestCase):
@@ -591,7 +814,7 @@ class Failures(unittest.TestCase):
                      shell_child="777", showing=True, gsettings_set=0, reads_back=None,
                      no_reload=False, hup=0, reader_after=None, reader_dies=False,
                      stuck_on=False, restarts=True, listens=True, focus_after="org.tuna.ProbeGamma",
-                     startup_value=None, extra=""):
+                     startup_value=None, debug=None, extra=""):
         """Run G-ORCA-SPEECH-MOUSE-REVIEW with scripted CSTATE, a11y dump and Orca.
 
         The Orca stands for 50.3: `gsettings set` only stores the value, which
@@ -599,10 +822,13 @@ class Failures(unittest.TestCase):
         loses the reload). A process survives one SIGHUP; the second kills it
         without a word. A reload takes the focused Gamma button as already
         under the pointer, so it is not read until another item was; a startup
-        has no focus yet. Super+Alt+S stops the reader and starts the next."""
+        has no focus yet. Super+Alt+S stops the reader and starts the next.
+        `debug` maps a target to the lines the reader logs, saying nothing,
+        when the pointer moves there with mouse review on."""
         start = self.PROOF.index("# ---- G-ORCA-SPEECH-MOUSE-REVIEW")
         block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
-        gamma_lines = ["Gamma", "frame", "Gamma button", "button."] if gamma is None else gamma
+        # Orca 50.3 reads the button's label, without a role (run 52975965579).
+        gamma_lines = ["Gamma", "Gamma", "Gamma button"] if gamma is None else gamma
         act_lines = ["Top Bar", "frame", "Activities", "toggle button not pressed."] if activities is None else activities
         panel = [0, 0, 1280, 32] if panel_rect is None else panel_rect
         cstate_doc = json.dumps({
@@ -619,6 +845,18 @@ class Failures(unittest.TestCase):
         ])
         loaded = startup_value or '"$(cat "$ARTIFACTS/mr-stored")"'
         after = f'jq \'{reader_after}\' "$CSTATE" >"$CSTATE.new" && mv "$CSTATE.new" "$CSTATE"' if reader_after else ":"
+        debug = debug or {}
+        if "activities" in debug:
+            act_lines = []
+        if "gamma" in debug:
+            gamma_lines = []
+
+        def log(item):
+            if item not in debug:
+                return ":"
+            lines = " ".join(shlex.quote(line) for line in debug[item])
+            return ('[ "$(cat "$ARTIFACTS/mr-live" 2>/dev/null)" != true ] || '
+                    f'printf "%s\\n" {lines} >>"$ARTIFACTS/orca-mouse-debug.log"')
         setup = (
             'ROOT="$ARTIFACTS/root"\n'
             'mkdir -p "$ROOT/scripts/lib"\n'
@@ -630,6 +868,7 @@ class Failures(unittest.TestCase):
             f'open(sys.argv[2], "w", encoding="utf-8").write({tree_doc!r})\n'
             'PYDUMP\n'
             'COMPOSITOR_PID=555; WID=999; READER_PID=4242\n'
+            'DATA_PRIV="$ARTIFACTS/data"\n'
             'echo 4242 >"$ARTIFACTS/reader"; echo true >"$ARTIFACTS/enabled"\n'
             'state() { jq "$@" "$CSTATE" >"$CSTATE.new" && mv "$CSTATE.new" "$CSTATE"; }\n'
             'cstate() { jq -e "$1" "$CSTATE" >/dev/null; }\n'
@@ -669,6 +908,7 @@ class Failures(unittest.TestCase):
             f'    [ {int(restarts)} = 1 ] || return 0\n'
             '    echo 5151 >"$ARTIFACTS/reader"\n'
             f'    echo {loaded} >"$ARTIFACTS/mr-live"\n'
+            '    cp "$DATA_PRIV/orca/orca-customizations.py" "$ARTIFACTS/loaded.py" 2>/dev/null || :\n'
             '    echo nothing >"$ARTIFACTS/mr-item"\n'
             f'    state \'.screen_reader_state = "active" | .screen_reader_pid = 5151 | .focused_app_id = "{focus_after}"\'\n'
             '  fi\n'
@@ -689,8 +929,8 @@ class Failures(unittest.TestCase):
             f'  "key --clearmodifiers Insert+h") [ {int(listens)} = 0 ] || echo "Entering learn mode." >>"$SPOKEN"; return 0 ;;\n'
             '  "key --clearmodifiers Escape") echo "Exiting learn mode." >>"$SPOKEN"; return 0 ;;\n'
             '  esac\n'
-            f'  if [ "$4" = 640 ] && [ "$5" = 416 ]; then hover gamma {" ".join(map(repr, gamma_lines))}; fi\n'
-            f'  if [ "$4" = {panel[0] + 34} ] && [ "$5" = {panel[1] + 16} ]; then hover activities {" ".join(map(repr, act_lines))}; fi\n'
+            f'  if [ "$4" = 640 ] && [ "$5" = 416 ]; then hover gamma {" ".join(map(repr, gamma_lines))}; {log("gamma")}; fi\n'
+            f'  if [ "$4" = {panel[0] + 34} ] && [ "$5" = {panel[1] + 16} ]; then hover activities {" ".join(map(repr, act_lines))}; {log("activities")}; fi\n'
             '}\n'
         )
         functions = "".join(self.function(name) for name in ("mark", "step", "said", "gone", "new_reader", "ask"))
@@ -713,9 +953,11 @@ class Failures(unittest.TestCase):
         status, err, assertions, actions = self.mouse_review(panel_rect=[100, 20, 1280, 32])
         self.assertEqual((status, assertions.splitlines()), (
             0,
-            ["G-ORCA-SPEECH-MOUSE-REVIEW pass mouse review read Gamma ('Gamma button', 'button.') "
+            ["G-ORCA-SPEECH-MOUSE-REVIEW pass mouse review read Gamma's button ('Gamma button') "
              "and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator, "
-             "and the same moves with mouse review off spoke neither"],
+             "and the same moves with mouse review off spoke neither",
+             "G-ORCA-MOUSE-REVIEW-DELIVERY pass mouse review's two moves: Activities on tuna-shell-gtk's "
+             "top bar spoken, Gamma's button spoken; the same moves with mouse review off spoke neither"],
         ), err)
         park = "xdotool:mousemove --window 999 10 400"
         moves = ["xdotool:mousemove --window 999 134 36", "xdotool:mousemove --window 999 640 416"]
@@ -780,8 +1022,9 @@ class Failures(unittest.TestCase):
 
     def test_the_mouse_review_gate_requires_each_spoken_line(self):
         for kwargs, missing in (
-                ({"gamma": ["Gamma button"]}, "'button.'"),
-                ({"gamma": ["button."]}, "'Gamma button'"),
+                # The window title alone does not read the button under the pointer.
+                ({"gamma": ["Gamma"]}, "'Gamma button'"),
+                ({"gamma": ["Gamma", "Gamma", "button."]}, "'Gamma button'"),
                 ({"activities": ["Activities"]}, "'toggle button not pressed.'"),
                 ({"activities": ["toggle button not pressed."]}, "'Activities'")):
             with self.subTest(kwargs):
@@ -790,11 +1033,114 @@ class Failures(unittest.TestCase):
                 self.assertTrue(assertions.startswith("G-ORCA-SPEECH-MOUSE-REVIEW fail "), assertions)
                 self.assertIn(missing, assertions)
 
+    def test_a_move_gtk_contains_blocks_passes_delivery_but_not_speech(self):
+        activities = silent_move("Top Bar", 34, 16)
+        # The window's surface starts its client-side shadow left of and above focused_rect.
+        gamma = silent_move("Gamma", 263, 178)
+        for debug, outcomes in (
+                ({"activities": activities, "gamma": gamma},
+                 ("blocked by GTK Contains", "blocked by GTK Contains")),
+                ({"activities": activities}, ("blocked by GTK Contains", "spoken")),
+                ({"gamma": gamma}, ("spoken", "blocked by GTK Contains"))):
+            with self.subTest(outcomes):
+                status, err, assertions, actions = self.mouse_review(debug=debug, panel_rect=[100, 20, 1280, 32])
+                self.assertEqual((status, assertions.splitlines()), (0, [
+                    "G-ORCA-MOUSE-REVIEW-DELIVERY pass mouse review's two moves: Activities on "
+                    f"tuna-shell-gtk's top bar {outcomes[0]}, Gamma's button {outcomes[1]}; "
+                    "the same moves with mouse review off spoke neither"]), err)
+                # Both targets were tried, and the controls after them.
+                self.assertEqual(actions.count("xdotool:mousemove --window 999 640 416"), 3)
+                self.assertEqual(actions.count("kill:-HUP 5151"), 1)
+
+    def test_any_other_silence_fails_the_mouse_review_gate(self):
+        for debug, step in (
+                ({"activities": []}, "mouse-activities"),
+                ({"activities": silent_move("Top Bar", 34, 16, contains="True")}, "mouse-activities"),
+                ({"activities": silent_move("Top Bar", 35, 16)}, "mouse-activities"),
+                ({"activities": silent_move("Top Bar", 34, 16),
+                  "gamma": silent_move("Top Bar", 240, 160)}, "mouse-gamma")):
+            with self.subTest(debug):
+                status, err, assertions, _ = self.mouse_review(debug=debug, extra=(
+                    'fail() { [ ! -s "$ARTIFACTS/mouse-review-failure.json" ] || echo RECORDED >&2; '
+                    'echo "$1 fail $2" >>"$ASSERTIONS"; exit 1; }'))
+                self.assertEqual(status, 1, err)
+                self.assertTrue(assertions.startswith(f"G-ORCA-SPEECH-MOUSE-REVIEW fail after '{step}'"),
+                                assertions)
+                self.assertIn("RECORDED", err)
+
+    def test_only_the_restarted_reader_logs_orca_debug(self):
+        status, err, _, _ = self.mouse_review(extra=(
+            'said() { [ "$2" != mouse-reload ] || {\n'
+            '  [ ! -e "$DATA_PRIV/orca/orca-customizations.py" ] && echo REMOVED >&2\n'
+            '  mkdir "$ARTIFACTS/fake" "$ARTIFACTS/fake/orca"\n'
+            '  : >"$ARTIFACTS/fake/orca/__init__.py"\n'
+            '  printf "LEVEL_INFO = 800\\ndebugLevel = 900\\ndebugFile = None\\n" >"$ARTIFACTS/fake/orca/debug.py"\n'
+            f'  PYTHONPATH="$ARTIFACTS/fake" "{sys.executable}" -c \'import runpy, sys; runpy.run_path(sys.argv[1]); \'\\\n'
+            '\'from orca import debug; print("DEBUG", debug.debugLevel, debug.debugFile.name, file=sys.stderr)\' "$ARTIFACTS/loaded.py"\n'
+            '}; }'))
+        self.assertEqual(status, 0, err)
+        self.assertIn("REMOVED", err)
+        self.assertRegex(err, r"DEBUG 800 \S+/orca-mouse-debug\.log")
+
+    def test_a_silent_mouse_review_records_what_orca_was_asked_and_did(self):
+        state = ('.session_mode = "gnome" | .pointer_position = [34, 16] | .pointer_focus = "tuna-panel"')
+        for step, silent in (("mouse-activities", {"activities": []}), ("mouse-gamma", {"gamma": []})):
+            with self.subTest(step):
+                status, err, assertions, _ = self.mouse_review(**silent, extra=(
+                    f"state '{state}'\n"
+                    'echo "MOUSE REVIEW: from before the mark" >"$ARTIFACTS/orca-mouse-debug.log"\n'
+                    f'mark() {{ echo "=== $1" >>"$SPOKEN"; [ "$1" != {step} ] || '
+                    'printf "%s\\n" "vvvvv PROCESS POINTER-MOVED EVENT vvvvv" "unrelated" '
+                    '"AXComponent: [frame] contains point 34, 16: False" >>"$ARTIFACTS/orca-mouse-debug.log"; }\n'
+                    'fail() { cat "$ARTIFACTS/mouse-review-failure.json" >&2; echo >&2; '
+                    'echo "$1 fail $2" >>"$ASSERTIONS"; exit 1; }'))
+                self.assertEqual(status, 1, err)
+                self.assertIn(f"after '{step}' Orca never said", assertions)
+                record = json.loads(next(line for line in err.splitlines() if line.startswith('{"point"')))
+                self.assertEqual(record["session_mode"], "gnome")
+                self.assertEqual(record["pointer_position"], [34, 16])
+                self.assertEqual(record["pointer_focus"], "tuna-panel")
+                self.assertEqual(record["panel_rect"], [0, 0, 1280, 32])
+                self.assertEqual(record["shell_layers"], [{"namespace": "tuna-panel", "rect": [0, 0, 1280, 32]}])
+                self.assertIn("mouse-review-children.json", assertions)
+                self.assertEqual(record["activities"][0]["bounds"], [4, 2, 60, 28])
+                self.assertEqual(record["orca_debug"], [
+                    "vvvvv PROCESS POINTER-MOVED EVENT vvvvv",
+                    "AXComponent: [frame] contains point 34, 16: False"])
+                for part in ("Activities [4, 2, 60, 28]", "tuna-panel [0, 0, 1280, 32]", "session gnome",
+                             "contains point 34, 16: False", "mouse-review-failure.json"):
+                    self.assertIn(part, assertions)
+                self.assertNotIn("from before the mark", assertions)
+
+    def test_the_mouse_review_record_names_the_children_under_the_pointer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "state").write_text(json.dumps(
+                {"layers": [{"namespace": "tuna-panel", "rect": [100, 20, 1280, 32]}]}), encoding="utf-8")
+            node = lambda depth, role, name, bounds: {
+                "depth": depth, "role": role, "name": name, "showing": True, "bounds": bounds}
+            (tmp / "tree").write_text(json.dumps([
+                node(4, "toggle button", "Activities", [3, 3, 66, 26]),
+                node(5, "panel", "", [6, 12, 42, 8]),
+                node(6, "panel", "", [6, 12, 29, 8]),
+                node(4, "button", "Date and Time", [0, 0, 1280, 32])]), encoding="utf-8")
+            done = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/lib/tuna-orca-speech.py"), "mouse-record",
+                 str(tmp / "state"), str(tmp / "tree"), str(tmp / "absent"), "0", "136", "36",
+                 str(tmp / "out")], capture_output=True, encoding="utf-8", check=True)
+            self.assertIn("under the pointer: panel [6, 12, 42, 8];", done.stdout)
+            self.assertIn("Orca logged nothing about the pointer", done.stdout)
+            self.assertEqual(len(json.loads((tmp / "out").read_text(encoding="utf-8"))["activities"]), 3)
+
     def test_the_mouse_review_gate_is_documented_and_cited_partial(self):
         header = self.PROOF[:self.PROOF.index("\nset -eu")]
         self.assertIn("G-ORCA-SPEECH-MOUSE-REVIEW", header)
+        self.assertIn("G-ORCA-MOUSE-REVIEW-DELIVERY", header)
         ledger = (ROOT / "docs/parity/P-A11Y-06.md").read_text(encoding="utf-8")
+        self.assertIn("\n- proof:G-ORCA-MOUSE-REVIEW-DELIVERY\n", ledger)
+        # Both targets must be spoken: orca-speech installs the patched GTK 4 (#3898).
         self.assertIn("\n- proof:G-ORCA-SPEECH-MOUSE-REVIEW\n", ledger)
+        self.assertIn("4.22.4+ds-0ubuntu0.2+tuna1", ledger)
         self.assertIn("\n**Status:** partial\n", ledger)
 
 

@@ -155,7 +155,7 @@ impl Entry {
         style: TextStyle,
         find: impl for<'a> Fn(&'a mut S) -> Option<&'a mut Entry> + 'static,
     ) -> El {
-        match self {
+        let input = match self {
             Self::Secret(e) => {
                 secret_input(e, style).on_secret_edit_opt(move |s: &mut S| match find(s)? {
                     Self::Secret(e) => Some(e),
@@ -168,7 +168,10 @@ impl Entry {
                     Self::Plain(e) => Some(e),
                     Self::Secret(_) => None,
                 }),
-        }
+        };
+        // What can be read goes the way it is written, as in GTK: `pass!` isn't shown as `!pass`.
+        // What is masked says nothing of that.
+        input.dir(Direction::Auto)
     }
 }
 

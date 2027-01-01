@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# The menu of the wallpaper, the blur behind the bar, the overview's dash and Alt+Tab, the size of a
+# window that is resized, and a transparent bar and dock with the blur on and off, in a headless
+# session with Runa.
+#
+# Usage: runa/wallpaper GTK_BIN_DIR RUNA_BINARY
+#
+# A right click and a long press open GNOME's menu, whose rows open Settings. Takes a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir -p "$dir/bin" "$dir/path"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-wallpaper-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+# Settings, which only says what it was asked for.
+printf '#!/bin/sh\necho "[$*]" >>"%s"\n' "$dir/settings" >"$dir/path/tuna-settings"
+chmod +x "$dir/path/tuna-settings"
+export PATH="$dir/path:$PATH"
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() {
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+trap stop EXIT
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; agent state >&2; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+# The commands write all they have to say before they are searched, or `pipefail` sees them fail.
+has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
+shows() { has "$1" agent snapshot; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
+asked() { [ "$(tail -n 1 "$dir/settings" 2>/dev/null)" = "$1" ]; }
+# is EXPRESSION: of `s`, what the compositor says of itself, and `blur(NAME)`, whether what is behind
+# a surface of that name is blurred, and `source(NAME)`, how: `static` or `live`.
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+is() {
+    "$python" - "$state" "$1" <<'END'
+import json, sys
+s = json.load(open(sys.argv[1]))
+def blur(name):
+    return any(l["namespace"] == name and l["blur_region"] for l in s["layers"])
+def source(name):
+    return next((l["blur_source"] for l in s["layers"] if l["namespace"] == name and l["blur_region"]), None)
+def up(name):
+    return any(l["namespace"] == name for l in s["layers"])
+sys.exit(not eval(sys.argv[2]))
+END
+}
+
+agent start --bin-dir "$dir/bin" >/dev/null
+check "the shell is there" shows 'button "Activities"'
+agent click 500,400 --button right >/dev/null
+check "a right click on the wallpaper opens a menu" shows 'menu item "Change Background…"'
+agent click "menu item:Change Background…" >/dev/null
+check "which opens the background's settings" asked "[background]"
+check "and closes" hides 'menu item "Change Background…"'
+agent click 500,400 --button right >/dev/null
+check "it opens again" shows 'menu item "Display Settings"'
+agent click "menu item:Display Settings" >/dev/null
+check "and opens the displays' settings" asked "[display]"
+agent click 500,400 --button right >/dev/null
+check "and again" shows 'menu item "Settings"'
+agent click "menu item:Settings" >/dev/null
+check "and opens Settings" asked "[]"
+agent click 500,400 --button right >/dev/null
+check "once more" shows 'menu item "Settings"'
+agent key Escape >/dev/null
+check "Escape closes it" hides 'menu item "Settings"'
+
+agent run gsettings set org.tuna.shell.blur enabled true
+check "the bar is blurred" is 'blur("tuna-panel")'
+agent key super >/dev/null
+check "the dash is, in the overview" is 's["overview_open"] and blur("tuna-shell-dash")'
+agent key super >/dev/null
+check "the overview closes" is 'not s["overview_open"]'
+
+check "there is an X server for old programs" is 's["x11_display"]'
+display=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1]))["x11_display"])' "$state")
+agent run env GDK_BACKEND=x11 DISPLAY="$display" "$python" "$root/tests/blur-reference/x11-grid-client.py" >"$dir/grid.log" 2>&1 &
+check "a window with a grid is there" is 'any(w["x11_window_id"] for w in s["windows"])'
+sleep 1
+agent click 640,400 >/dev/null
+check "and has the keyboard" is 's["focused"]'
+agent key alt+F8 >/dev/null
+agent hover 900,500 >/dev/null
+agent hover 1000,560 >/dev/null
+check "its size shows while it is resized" is 's["resize_popup"] and blur("tuna-resize-popup")'
+agent click 1000,560 >/dev/null
+check "and no longer" is 'not s["resize_popup"] and not blur("tuna-resize-popup")'
+
+# Alt+Tab, while Alt is held.
+switcher() {
+    agent run xdotool keydown alt >/dev/null
+    agent run xdotool key Tab >/dev/null
+    check "$1" is "$2"
+    agent run xdotool keyup alt >/dev/null
+    check "and goes" is 'not up("tuna-shell-switcher")'
+}
+switcher "the window switcher is blurred" 'blur("tuna-shell-switcher")'
+check "with no blur left behind" is 'not blur("tuna-shell-switcher")'
+popup=org.tuna.shell.blur-my-shell.popup
+agent run gsettings set "$popup" blur-switchers false
+sleep 1
+switcher "it isn't with its own switch off" 'up("tuna-shell-switcher") and not blur("tuna-shell-switcher")'
+
+# Tuna's `transparent` keys: the bar stays blurred next to windows, and bar and dock blur what is
+# really behind them, not the wallpaper's copy.
+agent run gsettings set org.tuna.shell.dock dock-fixed true
+agent run gsettings set org.tuna.shell.dock enabled true
+check "the dock is blurred" is 'blur("tuna-shell-dash")'
+agent key super+Up >/dev/null
+check "a maximized window makes the bar opaque" is 'not blur("tuna-panel")'
+agent run gsettings set org.tuna.shell.panel transparent true
+check "a transparent bar stays blurred next to it, live" is 'source("tuna-panel") == "live"'
+agent run gsettings set org.tuna.shell.dock transparent true
+check "a transparent dock blurs live" is 'source("tuna-shell-dash") == "live"'
+agent run gsettings set org.tuna.shell.panel transparent false
+check "and the bar is opaque again without its key" is 'not blur("tuna-panel")'
+
+# Without a blur the keys leave nothing behind the bar and the dock.
+# pixel X,Y: the colour of the screen there.
+pixel() {
+    agent screenshot "$dir/screen.png" >/dev/null
+    "$python" - "$dir/screen.png" "$1" <<'END'
+import sys, gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
+x, y = map(int, sys.argv[2].split(","))
+i = y * p.get_rowstride() + x * p.get_n_channels()
+print(*p.get_pixels()[i:i + 3])
+END
+}
+pixel_is() { [ "$(pixel "$1")" = "$2" ]; }
+pixel_isnt() { local now; now=$(pixel "$1") && [ "$now" != "$2" ]; }
+# A place in each with nothing on it: the bar's between Activities and the clock, and the dock's
+# just inside its start, which its blur tells.
+bar_at=300,4
+dock_at=$("$python" - "$state" <<'END'
+import json, sys
+layers = json.load(open(sys.argv[1]))["layers"]
+l = next(l for l in layers if l["namespace"] == "tuna-shell-dash" and l["blur_region"])
+rects = l["blur_region"]
+left = min(r[0] for r in rects)
+top, bottom = min(r[1] for r in rects), max(r[1] + r[3] for r in rects)
+print(f'{l["rect"][0] + left + 5},{l["rect"][1] + (top + bottom) // 2}')
+END
+)
+agent run gsettings set org.tuna.shell.dock transparent false
+agent run gsettings set org.tuna.shell.blur enabled false
+check "with the blur off the bar is black" pixel_is "$bar_at" "0 0 0"
+check "and the dock opaque" pixel_is "$dock_at" "56 56 59"
+agent run gsettings set org.tuna.shell.panel transparent true
+check "a transparent bar has no background, live" pixel_isnt "$bar_at" "0 0 0"
+check "and no blur" is 'not blur("tuna-panel")'
+agent run gsettings set org.tuna.shell.dock transparent true
+check "nor has a transparent dock" pixel_isnt "$dock_at" "56 56 59"
+check "and no blur either" is 'not blur("tuna-shell-dash")'
+
+grep -q "no crashes" <<<"$(agent logs --problems)" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

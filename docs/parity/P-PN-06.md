@@ -9,8 +9,9 @@
 **Tests:**
 
 - proof:G-QS-POWER-LAST
-- cargo:power_mode_click_returns_to_the_last_non_balanced_profile
-- cargo:power_mode_follows_gnome_51
+- runa:power_mode_click_returns_to_the_last_non_balanced_profile
+- runa:power_mode_follows_gnome_51
+- proof:S-RUNA-CONTROLS
 
 **Evidence:**
 
@@ -19,3 +20,4 @@ The nested proof picks Performance through the daemon, clicks the tile to Balanc
 settings key in `docs/settings-map.md`.
 Against the stub power-profiles-daemon, not a real one.
 ([#1197](https://github.com/tuna-os/tuna-desktop/issues/1197))
+In a headless Runa session: a power mode is chosen and the button names it (S-RUNA-CONTROLS, `runa/controls`).

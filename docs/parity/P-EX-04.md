@@ -27,13 +27,13 @@
 - cargo:max_items_and_max_age_drop_the_oldest
 - cargo:clipboard_history_is_bounded
 - cargo:clipboard_item_debug_never_shows_the_text
-- cargo:the_clipboard_history_key_is_bound_only_when_given
+- runa:the_clipboard_history_key_is_bound_only_when_given
 - cargo:sensitive_max_age_never_outlasts_max_age
 - cargo:images_are_recorded_with_thumbnails_and_stay_bounded
 - cargo:editing_an_entry_replaces_its_bytes_and_guards_privacy
 - cargo:clipboard_thumbnail_scales_preserving_aspect_and_rejects_garbage
-- cargo:indicator_flash_only_fires_for_new_copies_while_enabled
-- cargo:search_also_matches_picture_kind_name
+- runa:indicator_flash_only_fires_for_new_copies_while_enabled
+- runa:search_also_matches_picture_kind_name
 - cargo:systemd_scope_parses_launcher_escaped_and_v1_units
 - cargo:caller_app_id_prefers_flatpak_info_and_falls_back_to_systemd_scope
 - cargo:caller_app_id_rejects_mismatched_pidfd
@@ -42,14 +42,15 @@
 - cargo:grant_logic_enforces_identity_prompts_once_and_supports_revocation
 - cargo:private_bus_refuses_real_unidentified_caller_with_not_allowed
 - cargo:private_bus_integration_covers_grants_methods_errors_and_signals
-- cargo:prompt_title_uses_app_name_and_expected_question
-- cargo:display_name_reads_desktop_entry_or_falls_back_to_app_id
+- runa:prompt_title_uses_app_name_and_expected_question
+- runa:display_name_reads_desktop_entry_or_falls_back_to_app_id
 - cargo:choices_map_allow_deny_escape_and_close
 - cargo:pending_answers_once
 - cargo:clipboard_consent_follows_set_overview_blur_and_bounds_clients
 - cargo:closing_the_prompt_unanswered_records_nothing
 - cargo:verdicts_are_saved_to_the_launcher_clipboard_keys
 - cargo:dbus_serves_text_only_while_the_shell_keeps_images_and_edits
+- proof:S-RUNA-DEFAULTS
 
 **Evidence:**
 
@@ -60,3 +61,4 @@ wire 0.80 `ClipboardHistory`, `PrepareEdit`, `Edit` and `ClipThumbnail`;
 wire 0.82 `ClipboardConsent` / `SetClipboardHistoryClients`;
 shell `crates/shell-gtk/src/clipboard.rs` and `clipboard_consent.rs` (Edit sub-view, 600 ms `clipboard-flash` CSS class gated by motion policy, picture thumbnails);
 `org.tuna.shell.clipboard` (off by default, Ohio turns it on).
+In a headless Runa session: Super+V lists the copies, a secret one stays masked until it is asked for, and a stranger gets none (S-RUNA-DEFAULTS, `runa/defaults`).

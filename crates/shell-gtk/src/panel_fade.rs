@@ -1,7 +1,9 @@
 //! GNOME 51's top-panel background fade (`_panel.scss:11-18`): the bar
 //! eases between `#000000` on the desktop and `transparent` in the
 //! overview (or `#070708` under an open folder dialog's shade) over
-//! 250 ms (`ANIMATION_TIME`, ease-out-quad).
+//! 250 ms (`ANIMATION_TIME`). It is an St CSS transition, so it eases
+//! in and out quadratically (`st-theme-node-transition.c`, gnome-shell
+//! 51.0).
 //!
 //! Time comes from [`crate::anim_clock`] so frozen-clock proofs sample
 //! exact delays, and the transition follows [`crate::motion::current`]:
@@ -38,7 +40,7 @@ pub fn target_color(overview: bool, shaded: bool) -> [f64; 4] {
     }
 }
 
-/// Premultiplied RGBA ease-out-quad tween on [`crate::anim_clock`].
+/// Premultiplied RGBA ease-in-out-quad tween on [`crate::anim_clock`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColorTween {
     pub from: [f64; 4],
@@ -80,7 +82,7 @@ impl ColorTween {
         if t >= 1.0 {
             return (self.to, true);
         }
-        let k = Curve::OutQuad.at(t);
+        let k = Curve::InOutQuad.at(t);
         let a = lerp(self.from[3], self.to[3], k);
         if a <= 0.0 {
             ([0.0, 0.0, 0.0, 0.0], false)
@@ -315,20 +317,22 @@ mod tests {
     }
 
     #[test]
-    fn panel_fades_between_black_and_transparent_over_250_ms_out_quad() {
+    fn panel_fades_between_black_and_transparent_over_250_ms_in_out_quad() {
         let full = Motion::from_gnome(true, false, 1.0);
         let open = ColorTween::new(DESKTOP_BG, OVERVIEW_BG, ms(0), full, true);
         assert_eq!(open.at(ms(0)), (DESKTOP_BG, false));
+        assert!(close(open.at(Duration::from_micros(62_500)).0[3], 0.875));
+        assert!(close(open.at(Duration::from_micros(187_500)).0[3], 0.125));
         let (mid, done) = open.at(ms(125));
         assert!(!done);
         assert!(close(mid[0], 0.0) && close(mid[1], 0.0) && close(mid[2], 0.0));
-        assert!(close(mid[3], 0.25), "alpha at 125ms: {}", mid[3]);
+        assert!(close(mid[3], 0.5), "alpha at 125ms: {}", mid[3]);
         assert_eq!(open.at(ms(250)), (OVERVIEW_BG, true));
 
         let back = ColorTween::new(OVERVIEW_BG, DESKTOP_BG, ms(250), full, true);
         let (mid, done) = back.at(ms(375));
         assert!(!done);
-        assert!(close(mid[3], 0.75), "close alpha at 125ms: {}", mid[3]);
+        assert!(close(mid[3], 0.5), "close alpha at 125ms: {}", mid[3]);
         assert_eq!(back.at(ms(500)), (DESKTOP_BG, true));
     }
 
@@ -340,7 +344,7 @@ mod tests {
         let back = ColorTween::new(drawn, DESKTOP_BG, ms(125), full, true);
         assert_eq!(back.at(ms(125)), (drawn, false));
         let (mid, _) = back.at(ms(250));
-        assert!(close(mid[3], 0.25 + 0.75 * 0.75), "{}", mid[3]);
+        assert!(close(mid[3], 0.75), "{}", mid[3]);
         assert_eq!(back.at(ms(375)), (DESKTOP_BG, true));
     }
 
@@ -350,7 +354,7 @@ mod tests {
         let shade = ColorTween::new(OVERVIEW_BG, SHADED_BG, ms(0), full, true);
         let (mid, done) = shade.at(ms(125));
         assert!(!done);
-        assert!(close(mid[3], 0.75));
+        assert!(close(mid[3], 0.5));
         assert!(close(mid[0], SHADED_BG[0]));
         assert!(close(mid[2], SHADED_BG[2]));
         assert_eq!(shade.at(ms(250)), (SHADED_BG, true));
@@ -361,7 +365,7 @@ mod tests {
         let reduced = Motion::from_gnome(true, true, 1.0);
         let tween = ColorTween::new(DESKTOP_BG, OVERVIEW_BG, ms(0), reduced, true);
         assert_eq!(tween.duration_ms, 250.0);
-        assert!(close(tween.at(ms(125)).0[3], 0.25));
+        assert!(close(tween.at(ms(125)).0[3], 0.5));
 
         let off = Motion::from_gnome(false, false, 1.0);
         let instant = ColorTween::new(DESKTOP_BG, OVERVIEW_BG, ms(0), off, true);
@@ -370,7 +374,7 @@ mod tests {
         let slow = Motion::from_gnome(true, false, 2.0);
         let stretched = ColorTween::new(DESKTOP_BG, OVERVIEW_BG, ms(0), slow, true);
         assert_eq!(stretched.duration_ms, 500.0);
-        assert!(close(stretched.at(ms(250)).0[3], 0.25));
+        assert!(close(stretched.at(ms(250)).0[3], 0.5));
         assert_eq!(stretched.at(ms(500)), (OVERVIEW_BG, true));
     }
 }

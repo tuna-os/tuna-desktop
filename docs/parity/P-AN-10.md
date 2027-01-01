@@ -23,6 +23,9 @@
 - proof:G-SCREENSHOT-FLASH-AREA
 - proof:G-SCREENSHOT-FLASH-POLICY
 - proof:G-SCREENSHOT-FLASH-DENIED
+- cargo:screenshot_request::tests::a_direct_screenshot_asks_for_no_flash
+- runa:shared::screenshot_request::tests::a_direct_screenshot_asks_for_no_flash
+- proof:G-RUNA-SCREENSHOT-COPY
 - proof:G-LOCK-SLIDE
 - proof:G-STARTUP-REVEAL
 - proof:G-WALLPAPER-CROSSFADE
@@ -39,16 +42,16 @@
 - cargo:lock_curtain::tests::pages_trade_places_like_unlock_dialog_51
 - cargo:lock_curtain::tests::reduced_motion_keeps_only_the_fade
 - cargo:lock_curtain::tests::crossfade_is_300_ms_ease_out_quad_from_the_current_value
-- cargo:lock_curtain_rules::tests::a_drag_moves_nothing_until_16_px_then_follows_each_event
-- cargo:lock_curtain_rules::tests::pan_velocity_is_clutters_last_150_ms
-- cargo:lock_curtain_rules::tests::slow_releases_settle_on_the_nearer_page
-- cargo:lock_curtain_rules::tests::a_flick_reaches_the_other_page_from_a_short_drag
-- cargo:lock_curtain_rules::tests::a_cancelled_swipe_returns_to_where_it_began
-- cargo:lock_curtain_rules::tests::touchpad_releases_use_the_touchpad_thresholds
-- cargo:lock_curtain_rules::tests::touchpad_history_is_gnomes_event_history
+- runa:shared::lock_curtain_rules::tests::a_drag_moves_nothing_until_16_px_then_follows_each_event
+- runa:shared::lock_curtain_rules::tests::pan_velocity_is_clutters_last_150_ms
+- runa:shared::lock_curtain_rules::tests::slow_releases_settle_on_the_nearer_page
+- runa:shared::lock_curtain_rules::tests::a_flick_reaches_the_other_page_from_a_short_drag
+- runa:shared::lock_curtain_rules::tests::a_cancelled_swipe_returns_to_where_it_began
+- runa:shared::lock_curtain_rules::tests::touchpad_releases_use_the_touchpad_thresholds
+- runa:shared::lock_curtain_rules::tests::touchpad_history_is_gnomes_event_history
 - cargo:lock_curtain::tests::touchpad_swipe_follows_gnomes_three_finger_gesture
 - cargo:lock_curtain::tests::touchpad_scroll_follows_and_the_stop_ends_it
-- cargo:lock_curtain_rules::tests::the_hint_follows_touch_mode
+- runa:shared::lock_curtain_rules::tests::the_hint_follows_touch_mode
 - cargo:lock_curtain::tests::the_hint_fades_in_on_clutters_default_ease_and_hides_at_once
 - cargo:lock_curtain::gtk_curtain_tests::actual_gtk_curtain_pages_follow_progress_and_policy
 - cargo:anim_clock::tests::a_file_freezes_steps_and_releases_the_clock
@@ -58,8 +61,8 @@
 - cargo:transitions::tests::the_lock_screen_is_shown_only_once_the_curtain_lands
 - cargo:hub_broadcasts_lock_screen_shown_and_hands_newcomers_the_value
 - cargo:control::tests::lock_screen_shown_needs_the_lock_and_its_own_landing
-- cargo:screensaver::tests::active_follows_the_shown_lock_screen
-- cargo:screensaver::tests::every_confirmed_unlock_wakes_the_screen_first
+- runa:shared::screensaver::tests::active_follows_the_shown_lock_screen
+- runa:shared::screensaver::tests::every_confirmed_unlock_wakes_the_screen_first
 - cargo:transitions::tests::a_manual_lock_beats_then_fades_to_black_before_going_active
 - cargo:transitions::tests::input_during_the_beat_is_ignored_and_during_the_fade_cancels_active
 - cargo:transitions::tests::the_beat_is_never_adjusted_and_the_fade_follows_the_motion_policy
@@ -110,6 +113,7 @@ G-LOCK-CURTAIN-HINT samples 0/150/300 ms on the frozen clock under full motion a
 The shell samples the compositor's proof clock, so G-LOCK-CURTAIN-CLOCK/-POLICY check frames at exact delays and G-LOCK-CURTAIN-DRAG drives real xdotool drags, a flick and a PAM unlock.
 Screenshot methods pass their flash request to an output-only white fade (`crates/compositor/src/screenshot_flash.rs`);
 G-SCREENSHOT-FLASH-CLOCK compares its output pixels at 0/125/250/375/500 ms on the frozen clock with the opacities GNOME 51 drew and checks that the saved PNG has no flash in it, G-SCREENSHOT-FLASH-AREA that `FlashArea` stays in its rectangle, G-SCREENSHOT-FLASH-POLICY Reduced Motion (fade kept), animations off and slow-down factor 2 applied live, and G-SCREENSHOT-FLASH-DENIED that an unrelated caller or a failed capture draws none ([proof](../testing/screenshot-flash-proof.md)).
+The shells' direct screenshot keys (whole screen and focused window) ask for no flash (#3964), so no white covers the screen: both shells build the call with `direct_call` (`crates/shell-common/src/screenshot_request.rs`), whose unit test `a_direct_screenshot_asks_for_no_flash` checks the arguments, and G-RUNA-SCREENSHOT-COPY takes both with animation time frozen, where an asked-for flash would stay on screen, and compares screen pixels inside the window and on the desktop.
 Wallpaper replacement crossfades over 1000 ms ease-out quad (background.js:119,897-900; `crates/compositor/src/wallpaper.rs`), the hot corner draws ripples.js's three rings, and the startup cover and monitor-change transition (layout.js:21-28 timings, `ScreenTransition`) run in `transitions.rs`;
 their gates pass on main CI.
 The unlock dialog's three other parts ([#1454](https://github.com/tuna-os/tuna-desktop/issues/1454)): the notifications box lists unseen notifications and media players (P-NT-03, P-NT-04; G-NOTIFY-LOCK, G-NOTIFY-LOCK-PUSH, G-NOTIFY-LOCK-MEDIA);
@@ -127,7 +131,8 @@ pointer and touch input lights the manual lightbox off and still reaches the loc
 `org.gnome.ScreenSaver.Lock` returns once the fade ends, not as the curtain lands, and after 5 s if input stopped the fade;
 Tuna starts in the overview like GNOME (snapped open when `--startup-overview` starts the session), and only a session started that way (`tuna-session`'s `--startup-overview`) plays overviewControls.js:798-860 `runStartupAnimation` (controls fade in over 500 ms, search falls, dash rises after 500 ms, ease-out-quad; timeline in `crates/shell-gtk/src/startup_animation.rs`, played by `crates/shell-gtk/src/overview.rs` on the search and dash layer surfaces' margins and content opacity; a Dash to Dock dock only fades) on top of the compositor's black cover fade;
 `scripts/tuna-startup-animation-proof` (`scripts/lib/startup_anim_proof.py`) proves it nested on the frozen clock with layer geometry and `scrot` pixels at 0/250/500/750/1000 ms (`G-STARTUP-ANIM-CLOCK`), checks that closing/reopening and desktop-first sessions never play it (`G-STARTUP-ANIM-ONESHOT`), and checks Reduced Motion, animations off, slow-down factor 2 and Dash to Dock (`G-STARTUP-ANIM-POLICY`, [#1452](https://github.com/tuna-os/tuna-desktop/issues/1452));
-the uiGroup 0.75 scale is still not drawn;
+layout.js's uiGroup zoom from 0.75 isn't missing here: `_prepareStartupAnimation` sets it only for a session mode without an overview (gnome-shell 51.0, layout.js:764-773), and a user's session has one;
+whether GNOME zooms where Dash to Dock's `disable-overview-on-startup` starts on the desktop is not checked, and Tuna only fades there;
 the screenshot flash, wallpaper crossfade and hot-corner ripples are paired with GNOME Shell 51.2 (`tests/gnome-reference/desktop-motion-reference.json`, recorded by `.github/workflows/gnome-motion-reference.yml` in run 51550053887):
 the cargo tests `*_the_gnome_51_capture` compare duration, delay and easing mode, the flash's area and opacity, the outgoing wallpaper's opacity and each ring's scale and opacity at every sampled time (opacity within GNOME's 8-bit step, scale within 0.001), and G-SCREENSHOT-FLASH-CLOCK compares output pixels, for the flash only;
 the capture showed the second and third rings up to 1.6/255 more opaque here than in GNOME, which truncates their starting opacity to 8 bits before easing, so `ripple_ring` now does too;

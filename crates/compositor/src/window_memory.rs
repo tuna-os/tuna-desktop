@@ -8,9 +8,14 @@
 //! window that appears as the entry it matches says. What was inside a
 //! window is the app's business.
 //!
-//! `org.tuna.desktop.session restore-windows` turns it on, along with
-//! GNOME's `org.gnome.desktop.session save-restore`. The list is
+//! On by default: `org.tuna.desktop.session restore-windows` or GNOME's
+//! `org.gnome.desktop.session save-restore` turns it off. The list is
 //! `$XDG_STATE_HOME/tuna/windows.json`.
+//!
+//! An app that takes the session down must not do so at every login:
+//! `windows.opening` stands beside the list from the moment the apps are
+//! started until they have been up for [`SETTLE`] or the session ends in
+//! order, and a login that finds it starts none of them.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +37,10 @@ const MOST: usize = 64;
 /// Set from the moment the end of the session is asked for: apps closing
 /// from then on were open, and stay in the list.
 static ENDING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn ending() -> bool {
+    ENDING.load(Ordering::Relaxed)
+}
 
 pub(crate) fn set_ending(ending: bool) {
     ENDING.store(ending, Ordering::Relaxed);
@@ -131,6 +140,92 @@ pub(crate) fn saved_apps() -> Vec<String> {
     apps_of(&parse(&text.unwrap_or_default()))
 }
 
+/// `windows.opening` beside the list at `path`.
+fn opening_mark(path: &Path) -> PathBuf {
+    path.with_file_name("windows.opening")
+}
+
+/// Whether to start the saved apps at this login. Not when the last login
+/// that did ended before they had settled; the one after this tries again.
+pub(crate) fn may_open() -> bool {
+    path().is_some_and(|path| may_open_at(&path))
+}
+
+fn may_open_at(list: &Path) -> bool {
+    let mark = opening_mark(list);
+    match std::fs::remove_file(&mark) {
+        Ok(()) => false,
+        // Unable to leave the mark: a crash could not be told next time.
+        Err(_) => write(&mark, "").is_ok(),
+    }
+}
+
+/// Whether `app_id`'s desktop file is one to start: not one that menus
+/// hide, such as a prompt or a portal's dialog.
+pub(crate) fn openable(app_id: &str) -> bool {
+    crate::app_restore::desktop_file(app_id)
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .is_some_and(|entry| shown(&entry))
+}
+
+fn shown(entry: &str) -> bool {
+    entry_value(entry, "NoDisplay") != Some("true") && entry_value(entry, "Hidden") != Some("true")
+}
+
+/// A key of a desktop file's main group.
+fn entry_value<'a>(entry: &'a str, key: &str) -> Option<&'a str> {
+    entry
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.split_once('='))
+        .find(|(k, _)| k.trim_end() == key)
+        .map(|(_, v)| v.trim_start())
+}
+
+/// Whether the session's autostart starts `app_id` anyway: starting it here
+/// too would open it twice. Its windows are put back all the same.
+pub(crate) fn autostarted(app_id: &str) -> bool {
+    let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let desktops: Vec<&str> = desktops.split(':').collect();
+    autostarted_in(&config_dirs(), app_id, &desktops)
+}
+
+/// The user's configuration directory, then the system's.
+fn config_dirs() -> Vec<PathBuf> {
+    let absolute = |dir: PathBuf| dir.is_absolute().then_some(dir);
+    let user = std::env::var_os("XDG_CONFIG_HOME")
+        .and_then(|dir| absolute(dir.into()))
+        .or_else(|| Some(absolute(std::env::var_os("HOME")?.into())?.join(".config")));
+    let system = std::env::var("XDG_CONFIG_DIRS")
+        .ok()
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/etc/xdg".to_owned());
+    user.into_iter()
+        .chain(system.split(':').filter_map(|dir| absolute(dir.into())))
+        .collect()
+}
+
+/// The Autostart specification: the first `autostart/<app_id>.desktop` of
+/// `dirs` counts, unless it is hidden, switched off or for other desktops.
+fn autostarted_in(dirs: &[PathBuf], app_id: &str, desktops: &[&str]) -> bool {
+    let name = format!("{app_id}.desktop");
+    let Some(entry) = dirs
+        .iter()
+        .find_map(|dir| std::fs::read_to_string(dir.join("autostart").join(&name)).ok())
+    else {
+        return false;
+    };
+    let value = |key: &str| entry_value(&entry, key);
+    let names_us = |list: &str| list.split(';').any(|name| desktops.contains(&name));
+    value("Hidden") != Some("true")
+        && value("X-GNOME-Autostart-enabled") != Some("false")
+        && value("OnlyShowIn").is_none_or(names_us)
+        && !value("NotShowIn").is_some_and(names_us)
+}
+
 /// The list, and what of the last session's is still to be placed.
 #[derive(Debug)]
 pub(crate) struct Memory {
@@ -139,6 +234,10 @@ pub(crate) struct Memory {
     settled: Instant,
     due: Instant,
     written: String,
+    /// The session is ending and the list holds how it stood.
+    last: bool,
+    /// The reopened apps are up: [`opening_mark`] is gone.
+    opened: bool,
 }
 
 impl Memory {
@@ -165,6 +264,15 @@ impl Memory {
             settled,
             due: now,
             written,
+            last: false,
+            opened: false,
+        }
+    }
+
+    /// The apps reopened at login did no harm.
+    fn note_opened(&mut self) {
+        if !std::mem::replace(&mut self.opened, true) {
+            let _ = std::fs::remove_file(opening_mark(&self.path));
         }
     }
 
@@ -204,7 +312,27 @@ impl Memory {
             return false;
         }
         self.due = now + INTERVAL;
-        !ending && (now >= self.settled || self.pending.is_empty())
+        if now >= self.settled {
+            self.note_opened();
+        }
+        if ending {
+            return false;
+        }
+        self.last = false;
+        self.complete(now)
+    }
+
+    /// Whether the open windows are all there are: none is still awaited.
+    fn complete(&self, now: Instant) -> bool {
+        now >= self.settled || self.pending.is_empty()
+    }
+
+    /// Whether the open windows are to be gathered for the last time, as the
+    /// first one closes with the session or the compositor exits. Once only:
+    /// what closes afterwards was open.
+    pub(crate) fn finish(&mut self, now: Instant) -> bool {
+        self.note_opened();
+        !std::mem::replace(&mut self.last, true) && self.complete(now)
     }
 
     pub(crate) fn write(&mut self, windows: &[Remembered]) {
@@ -273,7 +401,81 @@ mod tests {
         assert!(memory.due_unless(now + INTERVAL, false));
         // A logout under way freezes the list.
         assert!(!memory.due_unless(now + INTERVAL * 2, true));
+        // What changed since the last look is kept too, once.
+        assert!(memory.finish(now + INTERVAL * 2));
+        assert!(!memory.finish(now + INTERVAL * 2));
+        // The logout was cancelled: the list goes on, and can end again.
+        assert!(memory.due_unless(now + INTERVAL * 3, false));
+        assert!(memory.finish(now + INTERVAL * 3));
         let mut late = Memory::load(dir.path().join("windows.json"), now);
+        assert!(!late.finish(now), "windows still awaited are not dropped");
         assert_eq!(late.take("a", "one", now + SETTLE), None);
+    }
+
+    #[test]
+    fn apps_that_took_the_session_down_are_not_opened_at_the_next_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("tuna/windows.json");
+        let now = Instant::now();
+        // The first login opens them and the session dies at once.
+        assert!(may_open_at(&list));
+        assert!(!may_open_at(&list), "the login after a crash opens none");
+        // That session lasted: the next login opens them again.
+        assert!(may_open_at(&list));
+        Memory::load(list.clone(), now).write(&[window("a", "one", 0)]);
+        let mut memory = Memory::load(list.clone(), now);
+        memory.due_unless(now, false);
+        assert!(opening_mark(&list).exists(), "not settled yet");
+        memory.due_unless(now + SETTLE, false);
+        assert!(!opening_mark(&list).exists());
+        // An early but orderly logout is no crash.
+        assert!(may_open_at(&list));
+        Memory::load(list.clone(), now).finish(now);
+        assert!(may_open_at(&list));
+    }
+
+    #[test]
+    fn prompts_and_other_hidden_entries_are_not_opened() {
+        assert!(shown("[Desktop Entry]\nName=Files\n"));
+        assert!(!shown("[Desktop Entry]\nName=Prompt\nNoDisplay=true\n"));
+        assert!(!shown("[Desktop Entry]\nHidden=true\n"));
+        assert!(shown(
+            "[Desktop Entry]\nName=A\n[Desktop Action b]\nNoDisplay=true\n"
+        ));
+    }
+
+    #[test]
+    fn an_app_that_autostart_opens_is_not_opened_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = [dir.path().join("user"), dir.path().join("system")];
+        for d in &dirs {
+            std::fs::create_dir_all(d.join("autostart")).unwrap();
+        }
+        let write = |at: usize, body: &str| {
+            std::fs::write(
+                dirs[at].join("autostart/a.desktop"),
+                format!("[Desktop Entry]\n{body}\n[Desktop Action x]\nHidden=true\n"),
+            )
+            .unwrap();
+        };
+        let starts = || autostarted_in(&dirs, "a", &["Tuna", "GNOME"]);
+        assert!(!starts());
+        write(1, "Exec=a");
+        assert!(starts());
+        assert!(!autostarted_in(&dirs, "b", &["Tuna"]));
+        write(1, "OnlyShowIn=GNOME;");
+        assert!(starts());
+        write(1, "OnlyShowIn=KDE;");
+        assert!(!starts());
+        write(1, "NotShowIn=Tuna;");
+        assert!(!starts());
+        // The user's entry replaces the system's.
+        write(0, "Hidden=true");
+        write(1, "Exec=a");
+        assert!(!starts());
+        write(0, "X-GNOME-Autostart-enabled=false");
+        assert!(!starts());
+        write(0, "Exec=a --background");
+        assert!(starts());
     }
 }

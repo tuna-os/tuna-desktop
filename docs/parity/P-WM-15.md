@@ -16,6 +16,7 @@
 - proof:G-SCROLL-FOCUS-RING
 - cargo:focus_ring_width_changes_the_drawn_ring
 - cargo:focus_ring_colors_change_and_damage_the_drawn_ring
+- cargo:focus_ring_follows_the_accent_unless_overridden
 - proof:G-SCROLL-FOCUS-RING-GRADIENT
 - cargo:focus_ring_gradient_keys_parse_strictly
 - cargo:focus_ring_gradient_runs_along_its_angle
@@ -59,14 +60,20 @@
 - cargo:super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved
 - cargo:super_shift_c_centers_the_focused_column_at_once
 - cargo:centering_nicks_round_trip
+- proof:G-SCROLL-LONE-CENTER
+- cargo:strip_lone_column_opens_centered_and_returns_to_center
+- cargo:strip_lone_column_stays_centered_through_scrolls_and_swipes
+- cargo:strip_lone_centered_column_resizes_under_the_pointer_from_either_edge
+- cargo:strip_lone_column_resized_past_the_view_keeps_the_edge_under_the_pointer
+- cargo:strip_lone_column_wider_than_the_view_shrinks_under_the_pointer
 - proof:G-SCROLL-FOCUS-EDGE
 - cargo:edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge
 - cargo:edge_snap_focuses_the_column_it_aligned
 - cargo:a_stale_read_does_not_undo_a_focus_mode_cycle
 - cargo:focus_mode_writes_are_read_back_live
-- cargo:strip_focus_mode::tests::every_focus_mode_has_its_own_icon_and_tooltip
-- cargo:strip_focus_mode::tests::focus_mode_indicator_shows_only_in_scroll_mode
-- cargo:strip_focus_mode::tests::focus_mode_indicator_reads_both_keys
+- runa:shared::strip_focus_mode::tests::every_focus_mode_has_its_own_icon_and_tooltip
+- runa:shared::strip_focus_mode::tests::focus_mode_indicator_shows_only_in_scroll_mode
+- runa:shared::strip_focus_mode::tests::focus_mode_indicator_reads_both_keys
 - cargo:strip_hover_never_focuses_in_click_mode
 - cargo:strip_hover_at_zero_focuses_only_whole_columns
 - cargo:strip_hover_limit_applies_live_on_the_next_entry
@@ -122,6 +129,7 @@ layout and gesture snap points follow centering mode, and the default width (or,
 With sloppy or mouse focus, hovering focuses a window only if showing its column scrolls the view by at most the live `focus-follows-mouse-max-scroll` (0 by default).
 `edge` (PaperWM's edge focus mode) keeps the focused column at the nearer edge of the work area, also after a swipe.
 Super+Shift+C cycles the centering mode, applies it at once and writes it back, and a top-panel icon shows it in scroll mode (also asserted by scripts/tuna-scroll-proof).
+The focus ring's active colour follows GNOME's accent, live, unless `focus-ring-active-color` or `focus-ring-active-gradient` overrides it.
 `selection-border-radius` stays one setting for the selection's four corners, where PaperWM sets the top and bottom apart:
 a decision, not an open gap ([ruling on #2027](https://github.com/tuna-os/tuna-desktop/issues/2027#issuecomment-7979102149)).
 The nested proof verifies a live layout change;

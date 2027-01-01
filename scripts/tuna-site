@@ -698,7 +698,7 @@ def runa_is_default():
 def shell_status(default):
     if default:
         return ("Runa Tuna is the shell that starts by default. The GTK shell is deprecated and starts only where "
-                "Runa can't draw, as on a machine without a Vulkan driver.")
+                "Runa can't draw.")
     return ("Runa Tuna is on main and gets every new feature, but installed images still start the older GTK shell "
             f"until the switch ({gh(3661, 'pull')}) is merged.")
 
@@ -1010,8 +1010,8 @@ def render_different(ctx):
         "every reconnect, and a slow shell disconnected rather than waited for "
         f"({doc('docs/adr/0002-shell-control-ipc-envelope.md', 'ADR 0002')}, "
         f"{doc('crates/shell-control-schema/src/lib.rs', 'crates/shell-control-schema')}).</p>"
-        "<p>The package installs seven executables: <code>tuna-session</code>, <code>tuna-compositor</code>, "
-        "<code>tuna-shell-gtk</code>, the IBus bridge <code>tuna-ibus-bridge</code>, the X11 title-bar helper "
+        "<p>The package installs these executables among others: <code>tuna-session</code>, <code>tuna-compositor</code>, <code>runa-tuna</code>, "
+        "the deprecated GTK shell <code>tuna-shell-gtk</code>, the IBus bridge <code>tuna-ibus-bridge</code>, the X11 title-bar helper "
         "<code>tuna-x11-frames</code>, the single-use SVG wallpaper decoder <code>tuna-wallpaper-svg</code>, and the "
         f"login screen <code>tuna-greeter</code> ({doc('packaging/arch/PKGBUILD', 'PKGBUILD')}). At the login screen GDM's daemon runs "
         "<code>tuna-compositor --greeter</code> with <code>tuna-greeter</code>, Tuna's own GTK 4 login screen, in "
@@ -1289,25 +1289,29 @@ def render_runa(ctx):
     lead = ("Runa draws with the GPU, so it is measured against the GTK shell on real hardware. The benchmarks "
             "against GNOME further down are the GTK shell's, in virtual machines on software rendering.")
     if not report:
-        return section("runa", "Runa against the GTK shell, on a real GPU", lead,
+        return section("runa", "Runa against the GTK shell and GNOME, on a real GPU", lead,
                        missing(missing_reason(ctx["sources"], "runa-gpu-report")))
     devices = ", ".join(f"{d[0]} ({d[1]})" for d in report["devices"] if d[2]) or "no real GPU reported"
     rows = []
     for r in report["results"]:
         overview, frames = r.get("overview") or {}, r.get("frames") or {}
+        opening = frames.get("opening") or {}
         cells = (f"{fmt(r.get('scale'), 0)}×", fmt(r.get("ready"), 2), fmt(r.get("shell_mib"), 0),
                  fmt(overview.get("shell_cpu"), 2), fmt(overview.get("compositor_cpu"), 2),
-                 fmt(frames.get("median")), fmt(frames.get("p95")), fmt(frames.get("late")))
-        name = {"gtk": "GTK", "runa": "Runa"}.get(r.get("shell"), str(r.get("shell")))
+                 fmt(frames.get("median")), fmt(frames.get("p95")), fmt(frames.get("late")),
+                 fmt(opening.get("pause")))
+        name = {"gtk": "GTK", "runa": "Runa", "gnome": f"GNOME {r.get('version', '')}".strip()}.get(r.get("shell"), str(r.get("shell")))
         rows.append(f'<tr><th scope="row">{e(name)}</th>' + "".join(f"<td>{e(c)}</td>" for c in cells) + "</tr>")
     head = "".join(f'<th scope="col">{e(h)}</th>' for h in (
         "Shell", "Scale", "Ready, s", "Shell memory, MiB", "Shell CPU, overview, s", "Compositor CPU, overview, s",
-        "Frame median, ms", "Frame p95, ms", "Late frames, %"))
+        "Frame median, ms", "Frame p95, ms", "Late frames, %",
+        "Longest pause while the overview opens, ms"))
     body = (f'<p>Hardware: {e(devices)}. Source: {run_label(record)}. Lower is better in every column.</p>'
             f'<div class="table-scroll"><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
             '<p class="note">One run on a machine that also does other work, so single numbers move. CPU is over '
-            f'ten openings and closings of the overview. Method: {doc("docs/spec/runa/gpu.md", "gpu.md")}.</p>')
-    return section("runa", "Runa against the GTK shell, on a real GPU", lead, body)
+            'ten openings and closings of the overview. GNOME Shell is its own compositor, so its CPU time and '
+            f'memory are those of both. Method: {doc("docs/spec/runa/gpu.md", "gpu.md")}.</p>')
+    return section("runa", "Runa against the GTK shell and GNOME, on a real GPU", lead, body)
 
 
 def gpu_report(data):

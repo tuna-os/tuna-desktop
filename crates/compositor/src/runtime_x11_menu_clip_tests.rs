@@ -331,6 +331,12 @@ impl Menu {
             manager.pointer_button(&mut session.state, 0x110, true, 1);
             manager.pointer_button(&mut session.state, 0x110, false, 1);
             columns.push(column(&mut session, &mut manager));
+            // A strip's only column is centred now, so the window above
+            // sits in the middle of the secondary and the menu's cut-off
+            // part falls on the bare desktop instead of on a window. A
+            // second column keeps the first at the strip's start, where
+            // these tests need a window under the cut-off part.
+            column(&mut session, &mut manager);
         }
         let shown = |manager: &WindowManager, at: i32| {
             manager

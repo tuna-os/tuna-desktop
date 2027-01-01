@@ -26,6 +26,11 @@
  ],
  "gcr_send": {
   "secret": "gcr says hi",
-  "exchange": "[sx-aes-1]\npublic=7l1UL3t8xvjw7/X9zYJZg+oNBt4puWG7S4Zxp5Fe/PaQHmBnj0lL7ols15TDQOz1j+u8s+WBCmnJjHCyqZVgb08qWfeen0qJsto/oCz+6DT6T1HZNakS1Td7yLZI29dXoQJrA2/ihaVbKHqyO5KCrLlXdyM5OVYzDlP1UaEAZ5nMl7ZF/LKr1Is6hP8ExnXhVcdNxkQiY96W2fxay/KFn6JIG/OmPlltsCxgS6OnNTAB0aSP5X0jubCWwZTUAjVo\nsecret=9ut41ecJk2K+WJ8zWgJ7fA==\niv=J1ShFl5nY40yobs+FJpTgg==\n"
+  "exchange": "[sx-aes-1]\npublic=mNqQ/joHRnBa6ECjXdvznOShi3WjqIEckuUTUFjzIYd2OrcpvHVPxT4xPGO0ATgZILe9bW+3IZ+Fk/T0s8sDdwNqSQeUhffVJFF56A4ZrlDX17/2hZexUbRHdObFCubDNYwLVhTZweNj85Ak2V303+Lp2LqkCLfwEPDU+UZ00pk3KQrAjPk/TKQ+wq/m8w6FlDxx2dfhLTMVdfTIl7pEBMa8fZBZ5gRLLXkG6R/+R60Xhl34TPnRRXhb+ypOoy8O\nsecret=TzoI8vQ+RgznVb84jyqUkw==\niv=x3vU9UQEVN9r2s/jc7p5zQ==\n"
+ },
+ "gcr_send_short": {
+  "private": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fee",
+  "secret": "gcr says hi",
+  "exchange": "[sx-aes-1]\npublic=4YbOBAAWKD2lvDyIuB8a9wkSEOiS61gXlKi+/3eLke1CLR7R0S641q0bGxrZ1niEimfZd79gUNkKPZCKG+35A5Qi59gZghDLay2JPx300OMkwwaIWaea+r9xXXueEfWKqLJRcrzZd9I8eT6LqT9Ks4S1DM9rFS6VKn4fQilD4OSWlxGi+64Tl/Hdp26JVMR84dfxxM68te6Bx3g+n8cvl5X5v+o4JlEx86ZSyKQtnj/XK55veRZ6M8+4hdPzdfdt\nsecret=QP/x7cKTTX5fRfYO/WHJVg==\niv=wid80GG/t0visfza77zTZg==\n"
  }
 }

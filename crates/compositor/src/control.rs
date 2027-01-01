@@ -36,6 +36,8 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use tuna_shell_control::features::floating_windows::FloatingWindows;
+use tuna_shell_control::features::overview_preview_glide::{OverviewPreviewGlide, PreviewGlide};
 use tuna_shell_control::features::overview_preview_opacities::OverviewPreviewOpacities;
 
 use tuna_shell_control::{
@@ -373,6 +375,9 @@ pub struct Session<'a> {
     parental_lock: Option<bool>,
     /// The latest accelerator grabs the shell sent, until drained.
     accelerators: Option<Vec<tuna_shell_control::AcceleratorGrab>>,
+    /// Presses and releases (`true`) of the grabs, `(action, time, mode,
+    /// released)`, that this shell has not been sent yet.
+    accelerator_events: Vec<(u32, u32, u32, bool)>,
     /// Window-menu actions the shell asked for, until drained.
     window_actions: Vec<(u64, tuna_shell_control::WindowAction)>,
     /// Strip actions the shell asked for, until drained.
@@ -555,6 +560,7 @@ impl<'a> Session<'a> {
             idle_timeout: None,
             parental_lock: None,
             accelerators: None,
+            accelerator_events: Vec::new(),
             window_actions: Vec::new(),
             strip_actions: Vec::new(),
             strip: std::rc::Rc::default(),
@@ -866,6 +872,20 @@ impl<'a> Session<'a> {
         }
         self.conn
             .write_frame(&Message::AcceleratorDeactivated { action, time, mode })
+    }
+
+    /// Send the presses and releases that wait. Also called before new grabs
+    /// are acknowledged: the shell forgets the old ones with that answer, and
+    /// would drop a key pressed under them that arrives after it.
+    fn send_accelerator_events(&mut self) -> Result<(), ControlError> {
+        for (action, time, mode, released) in std::mem::take(&mut self.accelerator_events) {
+            if released {
+                self.send_accelerator_deactivated(action, time, mode)?;
+            } else {
+                self.send_accelerator(action, time, mode)?;
+            }
+        }
+        Ok(())
     }
 
     /// Send what GNOME's on-screen keyboard follows (#349). Peers older
@@ -2203,6 +2223,7 @@ impl<'a> Session<'a> {
                         })
                         .collect(),
                 );
+                self.send_accelerator_events()?;
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -2224,6 +2245,7 @@ impl<'a> Session<'a> {
                 }
                 // Decoding already bounded the list and its flags.
                 self.accelerators = Some(grabs);
+                self.send_accelerator_events()?;
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -3006,8 +3028,6 @@ pub struct ControlHub {
     /// clears them when its popup's fade ends; a shell that goes away
     /// first takes them with it, as GNOME's clones die with its popup.
     switcher_thumbnails_owner: Option<u64>,
-    /// Accelerator presses waiting for the next poll.
-    accelerator_queue: Vec<(u32, u32, u32, bool)>,
     /// Window-menu requests waiting for the next poll.
     menu_queue: Vec<Message>,
     /// The close dialogs shown now (their latest `ShowCloseDialog`), so a
@@ -3106,6 +3126,8 @@ pub struct ControlHub {
     feature_states: std::collections::BTreeMap<&'static str, FeatureBody>,
     feature_states_sent: std::collections::BTreeMap<&'static str, FeatureBody>,
     preview_opacities: OverviewPreviewOpacities,
+    floating_windows: FloatingWindows,
+    preview_glide: OverviewPreviewGlide,
     /// What acts on each feature command, shared with the sessions.
     feature_handlers: FeatureHandlers,
     /// Peer admission rule (#30); the runtime narrows it to the
@@ -3179,7 +3201,6 @@ impl ControlHub {
             switcher_queue: Vec::new(),
             dock_pressure_queue: Vec::new(),
             switcher_thumbnails_owner: None,
-            accelerator_queue: Vec::new(),
             menu_queue: Vec::new(),
             close_dialogs: std::collections::BTreeMap::new(),
             osk: OskBroadcast::default(),
@@ -3203,6 +3224,8 @@ impl ControlHub {
             feature_states: Default::default(),
             feature_states_sent: Default::default(),
             preview_opacities: Default::default(),
+            floating_windows: Default::default(),
+            preview_glide: Default::default(),
             feature_handlers: Default::default(),
             resize_popup: None,
             resize_popup_sent: None,
@@ -3430,7 +3453,10 @@ impl ControlHub {
             "clipboard_reveals" => !self.clipboard_reveals.is_empty(),
             "remote_access" => self.remote_access != self.remote_access_sent,
             "monitor_switch" => self.monitor_switch_sent != Some(self.monitor_switch),
-            "accelerator_queue" => !self.accelerator_queue.is_empty(),
+            "accelerator_queue" => self
+                .sessions
+                .iter()
+                .any(|session| !session.accelerator_events.is_empty()),
             "menu_queue" => !self.menu_queue.is_empty(),
             "feature_states" => self.feature_states != self.feature_states_sent,
             "session_deltas" => self.sessions.iter().any(|s| s.owes_deltas(model)),
@@ -3890,9 +3916,37 @@ impl ControlHub {
         }
     }
 
+    /// The floating layer's windows as the shell's state
+    /// (`floating_windows`): encoded only when they change.
+    pub fn set_floating_windows(&mut self, value: FloatingWindows) {
+        if value != self.floating_windows && self.set_feature_state(&value).is_ok() {
+            self.floating_windows = value;
+        }
+    }
+
     /// What [`ControlHub::set_overview_preview_opacity`] last held.
     pub fn overview_preview_opacities(&self) -> &OverviewPreviewOpacities {
         &self.preview_opacities
+    }
+
+    /// The overview preview gliding back to its slot, if any, as the
+    /// shell's state (`overview_preview_glide`): encoded only when it
+    /// changes. One the wire refuses counts as none.
+    pub fn set_overview_preview_glide(&mut self, glide: Option<PreviewGlide>) {
+        let value = OverviewPreviewGlide { glide };
+        let value = if value.is_valid() {
+            value
+        } else {
+            OverviewPreviewGlide::default()
+        };
+        if value != self.preview_glide && self.set_feature_state(&value).is_ok() {
+            self.preview_glide = value;
+        }
+    }
+
+    /// What [`ControlHub::set_overview_preview_glide`] last held.
+    pub fn overview_preview_glide(&self) -> Option<PreviewGlide> {
+        self.preview_glide.glide
     }
 
     /// Send a named feature's payload once, to each shell that lists `F`
@@ -3942,18 +3996,26 @@ impl ControlHub {
 
     /// Report a grabbed accelerator's press to the shell on the next poll.
     pub fn queue_accelerator(&mut self, action: u32, time: u32, mode: u32) {
-        self.accelerator_queue.push((action, time, mode, false));
+        self.queue_accelerator_event((action, time, mode, false));
     }
 
     /// Report a `GRAB_TRIGGER_RELEASE` grab's release on the next poll.
     pub fn queue_accelerator_deactivated(&mut self, action: u32, time: u32, mode: u32) {
-        self.accelerator_queue.push((action, time, mode, true));
+        self.queue_accelerator_event((action, time, mode, true));
+    }
+
+    fn queue_accelerator_event(&mut self, event: (u32, u32, u32, bool)) {
+        for session in &mut self.sessions {
+            session.accelerator_events.push(event);
+        }
     }
 
     /// Drop queued presses and releases that the shell has not been
     /// sent yet (a lock boundary invalidates them).
     pub fn cancel_pending_accelerators(&mut self) {
-        self.accelerator_queue.clear();
+        for session in &mut self.sessions {
+            session.accelerator_events.clear();
+        }
     }
 
     /// Queue one Alt-Tab drive event; the next [`poll`](Self::poll)
@@ -4588,14 +4650,8 @@ impl ControlHub {
         }
         // Accelerator presses go to every live session once (the shell
         // signals the grabbing D-Bus caller).
-        for (action, time, mode, released) in std::mem::take(&mut self.accelerator_queue) {
-            for session in &mut self.sessions {
-                let _ = if released {
-                    session.send_accelerator_deactivated(action, time, mode)
-                } else {
-                    session.send_accelerator(action, time, mode)
-                };
-            }
+        for session in &mut self.sessions {
+            let _ = session.send_accelerator_events();
         }
         if self.feature_states != self.feature_states_sent {
             let mut all_sent = true;
@@ -4807,6 +4863,13 @@ mod readiness_tests {
     #[test]
     fn partial_buffer_and_unread_kernel_bytes_rewake_without_a_new_write() {
         use std::os::fd::AsRawFd;
+
+        // A sibling test's fork would keep the closed socket's interest alive.
+        if crate::control_readiness::tests::isolated(
+            "control::readiness_tests::partial_buffer_and_unread_kernel_bytes_rewake_without_a_new_write",
+        ) {
+            return;
+        }
 
         for old_edge in [true, false] {
             let (receiver, mut sender) = UnixStream::pair().unwrap();

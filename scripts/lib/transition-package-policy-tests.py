@@ -28,7 +28,7 @@ _spec = importlib.util.spec_from_file_location('transition_policy', ROOT / 'scri
 M = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(M)
 # Expectations are maintained here, never imported from the policy under test.
-BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk',
+BINS = ('tuna-compositor', 'tuna-session', 'runa-tuna', 'tuna-settings', 'tuna-shell-gtk',
         'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter',
         'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app')
 GREETER_UNIT = 'usr/lib/systemd/user/tuna-greeter.service'
@@ -40,6 +40,19 @@ IDENTITY_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Identity1.service'
 ASSIST_UNIT = 'usr/lib/systemd/user/tuna-assisted.service'
 ASSIST_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Assist1.service'
 ASSIST_ENTRY = 'usr/share/applications/org.tunaos.AssistApp.desktop'
+SETTINGS_ENTRY = 'usr/share/applications/org.tunaos.Settings.desktop'
+SETTINGS_POLICY = 'usr/share/polkit-1/actions/org.tunaos.settings.disk.policy'
+SETTINGS_TEXT = '[Desktop Entry]\nType=Application\nName=Settings\nExec=tuna-settings\nIcon=org.gnome.Settings\nCategories=Settings;\n'
+# runa/setup, which fetches that entry, without the network.
+RUNA_SETUP_STUB = f'''#!/bin/sh
+set -eu
+data=runa/.deps/rune-adwaita/apps/tuna-settings/data
+mkdir -p "$data"
+cat >"$data/org.tunaos.Settings.desktop" <<'EOF'
+{SETTINGS_TEXT}EOF
+echo '<policyconfig/>' >"$data/org.tunaos.settings.disk.policy"
+printf '%s\\n' '[Desktop Entry]' Type=Application 'Exec=tuna-settings camera-watch' >"$data/org.tunaos.Settings.Camera.desktop"
+'''
 EXTENSIONS_ICON = 'usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg'
 CLOUDDRIVE_UNIT = 'usr/lib/systemd/user/tuna-clouddrive.service'
 CLOUDDRIVE_ENTRY = 'usr/share/applications/org.tuna.CloudDrive.desktop'
@@ -159,6 +172,8 @@ int main(int argc, char **argv) {
                            (ASSIST_UNIT, (ROOT / 'share/systemd/user/tuna-assisted.service').read_text()),
                            (ASSIST_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Assist1.service').read_text()),
                            (ASSIST_ENTRY, (ROOT / 'share/applications/org.tunaos.AssistApp.desktop').read_text()),
+                           (SETTINGS_ENTRY, SETTINGS_TEXT),
+                           (SETTINGS_POLICY, '<policyconfig/>\n'),
                            (EXTENSIONS_ICON, (ROOT / 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg').read_text()),
                            (CLOUDDRIVE_UNIT, (ROOT / 'share/systemd/user/tuna-clouddrive.service').read_text()),
                            (CLOUDDRIVE_ENTRY, (ROOT / 'share/applications/org.tuna.CloudDrive.desktop').read_text()),
@@ -179,7 +194,7 @@ Version: 0.1.0~beta.1
 Architecture: amd64
 Maintainer: Tuna fixture <fixture@example.invalid>
 Description: disposable archive policy fixture
-Depends: libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.4), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager
+Depends: libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.4), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, libvulkan1, mesa-vulkan-drivers, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager
 Recommends: geoclue-2.0, fuse3
 Replaces: roost
 Conflicts: roost
@@ -250,9 +265,13 @@ Provides: roost
         work = self.root / 'release-builder'
         target = work / 'target/release'
         target.mkdir(parents=True)
-        # tuna-extensions (the Extensions window) comes with tuna-shell-gtk.
+        runa = work / 'target/runa/release'
+        runa.mkdir(parents=True)
         for name in (*BINS, 'tuna-extensions', 'tuna-dictation-engine'):
-            shutil.copyfile(self.elf, target / name)
+            shutil.copyfile(self.elf, (runa if name in ('runa-tuna', 'tuna-settings') else target) / name)
+        (work / 'runa').mkdir()
+        (work / 'runa/setup').write_text(RUNA_SETUP_STUB)
+        (work / 'runa/setup').chmod(0o755)
         # The actual builder reads checked-in assets and cursor validation;
         # only its output, build fixtures and staging roots are disposable.
         for name in ('share', 'packaging', 'scripts'):
@@ -260,13 +279,13 @@ Provides: roost
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
-            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app'
+            'cargo': '''test "$*" = 'build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa' || test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app'
 test "$TUNA_VERSION" = '0.1.0-beta.1'
 ''',
             'git': '''test "$*" = 'describe --tags --exact-match --match v[0-9]* HEAD'
 printf '%s\\n' v0.1.0-beta.1
 ''',
-            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-clouddrive -eusr/bin/tuna-assisted -eusr/bin/tuna-assist-app -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
+            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/runa-tuna -eusr/bin/tuna-settings -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-clouddrive -eusr/bin/tuna-assisted -eusr/bin/tuna-assist-app -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
 printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
 ''',
         }
@@ -302,6 +321,9 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         self.assertEqual({name for name in data if 'roost' in name.lower()}, {OLD_SESSION, OLD_PAM})
         for name in BINS:
             self.assertEqual(data['usr/bin/' + name][1][:4], b'\x7fELF')
+            # The fixture has a symbol table, and the package must not.
+            self.assertNotIn(b'.symtab\0', data['usr/bin/' + name][1])
+        self.assertIn(b'.symtab\0', self.elf.read_bytes())
         # The login screen ships inactive (#1164): the unit and the drop-in
         # as checked in, nothing under GDM's gnome-login drop-in directory.
         for name, source in ((GREETER_UNIT, 'share/systemd/user/tuna-greeter.service'),
@@ -326,6 +348,9 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
             item, body = data[name]
             self.assertEqual((item.mode, item.uid, item.gid), (0o644, 0, 0))
             self.assertEqual(body, (ROOT / source).read_bytes())
+        item, body = data[SETTINGS_ENTRY]
+        self.assertEqual((item.mode, item.uid, item.gid), (0o644, 0, 0))
+        self.assertEqual(body, SETTINGS_TEXT.encode())
         self.assertFalse([name for name in data if 'gnome-session@' in name])
         # The identity service (#1547) is D-Bus activated, never enabled.
         item, _ = data['usr/bin/tuna-identityd']
@@ -561,6 +586,12 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
             M.archive_index(raw, 'data')
 
     def test_actual_arch_package_stages_regular_bridge_and_declares_exact_backup(self):
+        source = self.root / 'arch-source'
+        source.mkdir()
+        for entry in ROOT.iterdir():
+            if entry.name != 'runa':
+                (source / entry.name).symlink_to(entry)
+        subprocess.run(['sh', '-c', RUNA_SETUP_STUB], cwd=source, check=True)
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
         for name in (*BINS, 'tuna-extensions', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent',
@@ -573,7 +604,7 @@ printf '%s\n' "${backup[@]}"
 test -z "${install:-}"
 package
 ''', 'fixture', str(ROOT / 'packaging/arch/PKGBUILD')],
-            env=dict(os.environ, TUNA_LOCAL_SRC=str(ROOT), CARGO_TARGET_DIR=str(target.parent),
+            env=dict(os.environ, TUNA_LOCAL_SRC=str(source), CARGO_TARGET_DIR=str(target.parent),
                      pkgdir=str(stage), srcdir=str(self.root)), text=True, capture_output=True, timeout=30, umask=0o002)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(),
@@ -583,6 +614,7 @@ package
             self.assertEqual((stage / name).stat().st_mode & 0o7777, 0o755, name)
         self.assertEqual({str(path.relative_to(stage)) for path in stage.rglob('*') if 'roost' in path.name.lower()},
                          {OLD_SESSION, OLD_PAM})
+        self.assertEqual((stage / SETTINGS_ENTRY).read_text(), SETTINGS_TEXT)
         for name in (OLD_SESSION, OLD_PAM, PAM, FP_PAM):
             path = stage / name
             self.assertTrue(path.is_file())

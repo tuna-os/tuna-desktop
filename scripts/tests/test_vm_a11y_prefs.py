@@ -701,7 +701,9 @@ class Wiring(unittest.TestCase):
         # Both members render in software, where Tuna too would turn its
         # animations off and the pair would FAIL on motion (#1542).
         image = (GUEST.parent / "Containerfile.reference").read_text()
-        self.assertRegex(image, r"echo TUNA_FORCE_ANIMATIONS=1 \\\n\s+"
+        # It compares the GTK shell, which the package no longer starts by default.
+        self.assertRegex(image, r"printf '%s\\n' TUNA_FORCE_ANIMATIONS=1 "
+                                r"TUNA_SHELL_BIN=/usr/bin/tuna-shell-gtk \\\n\s+"
                                 r"> /usr/lib/environment\.d/90-tuna-vm-reference\.conf")
 
     def test_the_ledger_row_stays_partial_and_cites_no_pair_run(self):

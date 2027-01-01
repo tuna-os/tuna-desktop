@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Checks that Runa's question over a window that doesn't answer is part of that window, in a headless
+# session: it takes Escape and Enter with no click, and a window over the hung one covers it.
+#
+# Usage: runa/stuck GTK_BIN_DIR RUNA_BINARY [ASSERTIONS]
+#
+# ASSERTIONS gets the line the parity ledger reads. SHOTS, a directory, gets pictures.
+# Takes about a minute.
+set -euo pipefail
+[ $# = 2 ] || [ $# = 3 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-stuck-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+# A stopped process hears no other signal.
+stop() {
+    for pid in "${stopped[@]}"; do kill -KILL "$pid" 2>/dev/null || true; done
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+stopped=()
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() {
+    echo "FAIL: $1" >&2
+    cat "$state" >&2 || true
+    shot failed || true
+    agent logs >&2 || true
+    exit 1
+}
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1; shift
+    for _ in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+# value EXPRESSION: of `s`, what the compositor says of itself, where `rect` has the place of each
+# app's window and `asks` those of the questions.
+value() {
+    "$python" -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+rect = {w["app_id"].removeprefix("tuna-test-"): w["rect"] for w in s["windows"]}
+asks = [l["rect"] for l in s["layers"] if l["namespace"] == "tuna-close-dialog"]
+print(eval(sys.argv[2]))' "$state" "$1"
+}
+has() { [ "$(value "$1")" = True ]; }
+shot() { [ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/$1.png" >/dev/null; }
+# window TITLE SIZE COLOR: opens it; `pid` is its process. The log says which window a click reached.
+window() {
+    (exec "$python" "$root/scripts/tuna-agent" run --name "$name" env "TUNA_TEST_SIZE=$2" \
+        TUNA_TEST_SOLID_BACKGROUND=1 "TUNA_TEST_CLICK_LOG=$dir/$1.clicks" \
+        "$python" "$root/scripts/lib/tuna-test-window.py" "$1" "$3" >/dev/null 2>&1) &
+    pid=$!
+    check "$1 opens" has "s['focused_app_id'] == 'tuna-test-${1,,}'"
+    sleep 0.5
+}
+# hang PID APP COUNT: stops it, and moves the pointer over it until COUNT questions show.
+hang() {
+    stopped+=("$1")
+    kill -STOP "$1"
+    for step in $(seq 20); do
+        agent hover "$(value "'%d,%d' % (rect['$2'][0] + 20 + $((step % 5 * 3)), rect['$2'][1] + 200)")" >/dev/null
+        sleep 0.5
+        has "len(asks) == $3" && break
+    done
+    check "$2 hangs and gets its question" has "len(asks) == $3 and rect['$2'] in asks"
+    # It comes with a motion.
+    sleep 0.7
+}
+hangs() { grep -q '^State:[[:space:]]*T' "/proc/$1/status"; }
+ended() { ! grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$1/status" 2>/dev/null; }
+# pixel X,Y: its colour, as three numbers.
+pixel() {
+    agent screenshot "$dir/screen.png" >/dev/null
+    "$python" -c 'import sys, gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
+x, y = map(int, sys.argv[2].split(","))
+i = y * p.get_rowstride() + x * p.get_n_channels()
+print(*p.get_pixels()[i:i + 3])' "$dir/screen.png" "$1"
+}
+green() {
+    local r g b
+    read -r r g b <<<"$(pixel "$1")"
+    [ $((r - 42)) -le 8 ] && [ $((42 - r)) -le 8 ] && [ $((g - 157)) -le 8 ] &&
+        [ $((157 - g)) -le 8 ] && [ $((b - 58)) -le 8 ] && [ $((58 - b)) -le 8 ]
+}
+
+agent start --bin-dir "$dir/bin" >/dev/null
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+
+window Hung 640x420 '#1a5fb4'
+hung=$pid
+hang "$hung" hung 1
+shot asked
+agent key Escape >/dev/null
+check "Escape with no click is Wait" has "asks == []"
+hangs "$hung" && has "'hung' in rect" || fail "Escape did not leave the app as it was"
+check "the question comes again while the app hangs" has "asks == [rect['hung']]"
+sleep 0.7
+
+window Cover 1000x660 '#2a9d3a'
+cover=$pid
+has "asks == [rect['hung']]" || fail "the question went when a window covered its own"
+has "(lambda c, h: c[0] < h[0] and c[1] < h[1] and c[0] + c[2] > h[0] + h[2] and c[1] + c[3] > h[1] + h[3])(rect['cover'], rect['hung'])" ||
+    fail "the window to cover it is not over all of it"
+shot covered
+# In the shade, left of the card, and on the card, left of its buttons.
+check "a window over the hung one covers the shade" green "$(value "'%d,%d' % (rect['hung'][0] + 12, rect['hung'][1] + 300)")"
+check "and the card" green "$(value "'%d,%d' % (rect['hung'][0] + 104, rect['hung'][1] + 270)")"
+# On its Wait button.
+agent click --pointer "$(value "'%d,%d' % (rect['hung'][0] + 425, rect['hung'][1] + 268)")" >/dev/null
+check "a click there is that window's" test -s "$dir/Cover.clicks"
+has "asks == [rect['hung']] and s['focused_app_id'] == 'tuna-test-cover'" ||
+    fail "a click on the window above reached the question"
+kill "$cover"
+check "the hung window has the focus again" has "s['focused_app_id'] == 'tuna-test-hung'"
+
+window Second 700x460 '#e5a50a'
+second=$pid
+hang "$second" second 2
+shot two
+agent key Return >/dev/null
+check "Enter with no click is Force Quit" ended "$second"
+check "of the window in front alone" has "'second' not in rect and asks == [rect['hung']]"
+hangs "$hung" || fail "Enter reached the other app too"
+check "the first has the focus" has "s['focused_app_id'] == 'tuna-test-hung'"
+sleep 0.5
+agent key Return >/dev/null
+check "and its question takes Enter then" ended "$hung"
+check "each question goes with its window" has "rect == {} and asks == []"
+
+if [ $# = 3 ]; then
+    printf '%s\n' "G-RUNA-STUCK pass Runa's question over a window held with SIGSTOP takes the keyboard with that window: Escape with no click is Wait, and it comes back; a larger window over the hung one covers the question and gets the click on it; with two hung windows Enter force quits the one in front alone, then the other" >>"$3"
+fi

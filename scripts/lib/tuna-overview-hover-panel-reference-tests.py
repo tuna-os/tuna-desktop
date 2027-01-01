@@ -21,6 +21,22 @@ NAMES = ["hover-enter", "hover-leave", "hover-enter-portrait", "hover-leave-port
          "hover-enter-square", "hover-leave-square"]
 
 
+PANEL = ["panel-overview-show", "panel-overview-hide"]
+
+
+def synthetic_panel():
+    """A made-up linear fade of 5000 ms, sampled every 100 ms for 6000 ms."""
+    def direction(name, start, end):
+        def at(t):
+            return [round(start + (end - start) * min(t / 5000, 1))] * 3
+
+        return {"name": name, "from": at(0), "to": at(5000),
+                "samples": [{"t_ms": t, "color": at(t)} for t in range(10, 6000, 100)]}
+
+    return {"slow_down_factor": 20, "backdrop": [204, 204, 204], "point": [320, 16],
+            "directions": [direction(PANEL[0], 0, 204), direction(PANEL[1], 204, 0)]}
+
+
 def synthetic_capture():
     """Made-up linear motion."""
     def direction(name, start, end, width=300, height=200):
@@ -45,7 +61,7 @@ def synthetic_capture():
             "settled": {"png": f"{name}-settled.png", **at(1)},
         }
 
-    return {"gnome_shell": "synthetic, not GNOME output", "monitor": "1280x800",
+    return {"gnome_shell": "synthetic, not GNOME output", "monitor": "1280x800", "panel": synthetic_panel(),
             "directions": [direction("hover-enter", 0, 255), direction("hover-leave", 255, 0),
                            direction("hover-enter-portrait", 0, 255, 200, 300),
                            direction("hover-leave-portrait", 255, 0, 200, 300),
@@ -120,9 +136,89 @@ class OverviewHoverPanelReference(unittest.TestCase):
         self.assertEqual(json.loads(last.removeprefix(REFERENCE)), reference)
         self.assertEqual(json.loads(fenced), reference)
         (title, identity), *rest = self.notices(done)
-        self.assertEqual([title, *(t for t, _ in rest)],
-                         [TITLE, *(f"{TITLE}: {name}" for name in NAMES)])
-        self.assertEqual(json.loads(identity) | {"directions": [json.loads(t) for _, t in rest]}, reference)
+        titles = [t.split(" (")[0] for t, _ in rest]
+        self.assertEqual([title, *dict.fromkeys(titles)],
+                         [TITLE, *(f"{TITLE}: {name}" for name in NAMES + ["panel"])])
+        joined = ["".join(text for t, text in zip(titles, (x for _, x in rest)) if t == name)
+                  for name in dict.fromkeys(titles)]
+        self.assertEqual(json.loads(identity) | {"directions": [json.loads(t) for t in joined[:-1]],
+                                                 "panel": json.loads(joined[-1])}, reference)
+
+    def test_the_panel_series_is_published_as_columns(self):
+        done, reference = self.distil(synthetic_capture())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        panel = reference["panel"]
+        self.assertEqual((panel["slow_down_factor"], panel["backdrop"], panel["point"]),
+                         (20, [204, 204, 204], [320, 16]))
+        self.assertEqual([d["name"] for d in panel["directions"]], PANEL)
+        show = panel["directions"][0]
+        self.assertEqual((show["from"], show["to"]), ([0, 0, 0], [204, 204, 204]))
+        self.assertEqual((show["t_ms"][:2], show["color"][-1]), ([10, 110], [204, 204, 204]))
+        self.assertEqual(len(show["t_ms"]), len(show["color"]))
+
+    def test_one_byte_level_against_the_fade_is_allowed(self):
+        capture = synthetic_capture()
+        samples = capture["panel"]["directions"][0]["samples"]
+        samples[20]["color"] = [c - 1 for c in samples[19]["color"]]
+        done, _ = self.distil(capture)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_bad_panel_series_is_rejected_and_the_hover_is_kept(self):
+        def samples(panel, i=0):
+            return panel["directions"][i]["samples"]
+
+        def flat(panel):
+            for s in samples(panel):
+                s["color"] = [0, 0, 0]
+
+        def jump(panel):
+            for s in samples(panel):
+                s["color"] = [0, 0, 0] if s["t_ms"] < 2500 else [204, 204, 204]
+
+        def back(panel):
+            samples(panel)[30]["color"] = [c - 2 for c in samples(panel)[29]["color"]]
+
+        for message, change in (
+                ("panel capture failed: fake boom", lambda p: p.update(error="fake boom")),
+                ("panel: slow_down_factor is too small", lambda p: p.update(slow_down_factor=1)),
+                ("panel: the backdrop is not light", lambda p: p.update(backdrop=[20, 20, 20])),
+                ("panel: directions are", lambda p: p["directions"].pop()),
+                ("panel-overview-show: the samples never move", flat),
+                ("panel-overview-show: too few samples in the middle of the fade", jump),
+                ("panel-overview-show: too few samples", lambda p: samples(p).__delitem__(slice(10, None))),
+                ("panel-overview-hide: the samples end before the transition does",
+                 lambda p: samples(p, 1).__delitem__(slice(40, None))),
+                ("panel-overview-show: the samples start late",
+                 lambda p: samples(p).__delitem__(slice(0, 20))),
+                ("panel-overview-show: sample times do not increase",
+                 lambda p: samples(p)[5].update(t_ms=samples(p)[4]["t_ms"])),
+                ("panel-overview-show: the value moves against the fade", back),
+                ("panel-overview-show: the last sample is not the settled value",
+                 lambda p: [s.update(color=[min(c, 190) for c in s["color"]]) for s in samples(p)]),
+                ("panel-overview-show: the overview end is not the backdrop",
+                 lambda p: p["directions"][0].update(to=[100, 100, 100])),
+                ("panel-overview-hide: the desktop end is too close to the backdrop",
+                 lambda p: p["directions"][1].update(to=[150, 150, 150])),
+                ("panel-overview-show: missing from", lambda p: p["directions"][0].pop("from")),
+                ("panel is malformed", lambda p: p["directions"][0].pop("samples"))):
+            with self.subTest(message=message):
+                capture = synthetic_capture()
+                change(capture["panel"])
+                self.assert_panel_rejected(capture, message)
+        capture = synthetic_capture()
+        del capture["panel"]
+        self.assert_panel_rejected(capture, "capture is missing panel")
+
+    def assert_panel_rejected(self, capture, message):
+        done, reference = self.distil(capture, "--publish", actions=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(message, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual([d["name"] for d in reference["directions"]], NAMES)
+        self.assertNotIn("panel", reference)
+        self.assertNotIn(f"{TITLE}: panel", [t for t, _ in self.notices(done)])
+        last = done.stdout.splitlines()[-1]
+        self.assertEqual(json.loads(last.removeprefix(RAW)), capture)
 
     def test_each_direction_keeps_how_it_was_triggered(self):
         capture = synthetic_capture()

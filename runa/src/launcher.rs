@@ -3,7 +3,7 @@
 //! writes a [`View`] into the session; `grid.rs`, `sheet.rs` and `results.rs` draw it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gio::prelude::*;
@@ -16,6 +16,7 @@ use crate::app_menu::{self, Anchor, Command, Facts, Menu};
 use crate::folders::{self, FolderWatch};
 use crate::live_apps::LiveApps;
 use crate::logic;
+use crate::notify::NotifyUi;
 use crate::providers;
 use crate::removal::Removal;
 use crate::results::{Finder, Program, Section};
@@ -65,6 +66,8 @@ pub struct View {
     /// The folder that is open.
     pub folder: Option<String>,
     pub menu: Option<Menu>,
+    /// The windows of an app, beside its icon in the dock.
+    pub previews: Option<crate::dock_previews::Open>,
     pub results: Same<Vec<Section>>,
     /// Apps can be pinned to the dash.
     pub pins: bool,
@@ -73,6 +76,12 @@ pub struct View {
 }
 
 impl View {
+    /// Where the open menu is, of whichever kind.
+    pub fn anchor(&self) -> Option<&Anchor> {
+        let menu = self.menu.as_ref().map(|m| &m.at);
+        menu.or(self.previews.as_ref().map(|p| &p.at))
+    }
+
     pub fn folder(&self, id: &str) -> Option<&Folder> {
         self.pages.iter().flatten().find_map(|item| match item {
             Item::Folder(folder) if folder.id == id => Some(folder),
@@ -95,6 +104,11 @@ pub enum Do {
     /// Opens the menu of an app.
     Menu(String, Anchor),
     CloseMenu,
+    ClosePreviews,
+    /// Goes to a window of that menu, and closes it.
+    Preview(u64),
+    /// The windows in the menu with this id are scrolled to here.
+    PreviewsScrolled(u32, [f32; 2]),
     /// A row of the open menu.
     Choose(Command),
     /// Goes to a window.
@@ -286,13 +300,25 @@ impl Launcher {
     }
 
     /// Takes the installed apps and their window classes.
-    pub fn set_apps(&mut self, entries: Vec<AppEntry>, classes: HashMap<String, String>) {
+    pub fn set_apps(
+        &mut self,
+        entries: Vec<AppEntry>,
+        classes: HashMap<String, String>,
+        blocked: &HashSet<String>,
+    ) {
         folders::ensure_defaults(&entries);
         self.classes = classes;
-        self.apps.set(entries);
+        self.software.set(apps::desktop_file_exists(SOFTWARE));
+        self.offer(entries, blocked);
+    }
+
+    /// Takes the installed apps and which of them a parent has blocked.
+    pub fn offer(&mut self, entries: Vec<AppEntry>, blocked: &HashSet<String>) {
+        let is_blocked = |e: &AppEntry| blocked.contains(&e.app_id);
+        let (blocked, offered) = entries.into_iter().partition(is_blocked);
+        self.apps.set(offered, blocked);
         self.stale.set(true);
         self.finder.reload();
-        self.software.set(apps::desktop_file_exists(SOFTWARE));
     }
 
     pub fn connect(&mut self, bus: &gio::DBusConnection) {
@@ -360,6 +386,7 @@ impl Launcher {
         what: Do,
         session: &mut Session,
         control: Option<&mut ControlClient>,
+        own: &NotifyUi,
     ) -> bool {
         let view = &mut session.launcher;
         match what {
@@ -376,9 +403,12 @@ impl Launcher {
                 session.launcher.menu = (!rows.is_empty()).then_some(Menu { app, rows, at });
             }
             Do::CloseMenu => view.menu = None,
+            Do::ClosePreviews => view.previews = None,
+            // These need the dock.
+            Do::Preview(_) | Do::PreviewsScrolled(..) => {}
             Do::Choose(command) => {
                 if let Some(menu) = view.menu.take() {
-                    return self.choose(&menu.app, command, session, control);
+                    return self.choose(&menu.app, command, session, control, own);
                 }
             }
             Do::Raise(window) => {
@@ -449,7 +479,8 @@ impl Launcher {
 
     fn facts(&self, app: &str, session: &Session) -> Facts {
         let apps = self.apps.get();
-        let entry = apps.entry(app);
+        // A blocked one can still be running.
+        let entry = apps.installed(app);
         let mut windows: Vec<(u64, String)> = session
             .windows
             .iter()
@@ -470,7 +501,7 @@ impl Launcher {
                 .is_some_and(|e| windows.is_empty() || e.can_open_new_window()),
             actions: menu.actions.into_iter().map(|a| (a.id, a.name)).collect(),
             favorite: entry
-                .filter(|_| self.favorites.writable())
+                .filter(|e| self.favorites.writable() && apps.entry(&e.app_id).is_some())
                 .map(|e| self.favorites.is_favorite(&desktop_id(&e.app_id))),
             dual_gpu: self.gpus.has_dual_gpu(),
             prefers_other_gpu: menu.prefers_non_default_gpu,
@@ -489,8 +520,10 @@ impl Launcher {
         command: Command,
         session: &Session,
         mut control: Option<&mut ControlClient>,
+        own: &NotifyUi,
     ) -> bool {
-        let entry = self.apps.get().entry(app).cloned();
+        let entry = self.apps.get().installed(app).cloned();
+        let name = entry.as_ref().map(|e| e.name.clone());
         let started = match (command, entry) {
             (Command::Raise(window), _) => {
                 if let Some(control) = control {
@@ -547,6 +580,7 @@ impl Launcher {
         };
         if let Err(e) = started {
             eprintln!("runa-tuna: {app} did not start: {e}");
+            own.launch_failed(name.as_deref().unwrap_or(app), &e);
         }
         true
     }

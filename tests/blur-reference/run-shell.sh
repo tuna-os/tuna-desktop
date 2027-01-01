@@ -55,6 +55,7 @@ set -eu
 OUT="${OUT:-/out}"
 BREF="${BREF:-/bref}"
 CANDIDATE="${CANDIDATE:-/candidate}"
+# What it looks for is what the GTK shell writes and draws. `runa/wallpaper` checks Runa.
 COMPOSITOR="$CANDIDATE/usr/bin/tuna-compositor"
 export DISPLAY="${DISPLAY:-:98}" GSK_RENDERER=gl GDK_BACKEND=wayland
 export HOME="$OUT/shell-home" XDG_RUNTIME_DIR="$OUT/shell-runtime"
@@ -119,6 +120,7 @@ rm -f "$TUNA_COMPOSITOR_STATE"
 # WAYLAND_DEBUG reaches the shell the compositor starts beside it; the
 # compositor itself is the Wayland server and an X11 client here.
 WAYLAND_DEBUG=client "$COMPOSITOR" --backend winit --width 1920 --height 1200 --scale 1 \
+    --shell-bin "$CANDIDATE/usr/bin/tuna-shell-gtk" \
     --socket tuna-shell-blur >"$OUT/shell-compositor.log" 2>&1 &
 pids="$pids $!"
 wid=""
@@ -165,8 +167,9 @@ gsettings set org.tuna.shell.blur enabled true
 # The bar's blur is static by default, once the wallpaper's copy is ready.
 wait_for "$PANEL | .blur_region != null and .blur_source == \"static\"" "on: the bar's blur is static"
 capture on
-# There the dash's is live: its backdrop is not the wallpaper.
-overview overview "($DASH | .blur_region != null and .blur_source == \"live\") and ($PANEL | .blur_region == null)"
+# The dash asks for no blur of its own there: Blur my Shell's component style,
+# the default, tints it over a backdrop the compositor has blurred already.
+overview overview "($DASH | .blur_region == null) and ($PANEL | .blur_region == null)"
 wait_for "$PANEL | .blur_region != null"
 WAYLAND_DISPLAY=tuna-shell-blur python3 "$BREF/blur-client.py" stripes >"$OUT/shell-window.log" 2>&1 &
 client=$!
@@ -181,14 +184,15 @@ capture on-again
 # Blur my Shell's overview component styles: the search entry light, dark,
 # then GNOME's own with the override off. The pointer stays off the entry.
 BMS_OVERVIEW=org.tuna.shell.blur-my-shell.overview
-STYLED="($DASH | .blur_region != null) and ([.layers[] | select(.namespace == \"tuna-shell-overview\")] | length == 1)"
+STYLED="($DASH | .blur_region == null) and ([.layers[] | select(.namespace == \"tuna-shell-overview\")] | length == 1)"
 xdotool mousemove --window "$wid" 20 600
 gsettings set "$BMS_OVERVIEW" style-components 0
 overview overview-style-light "$STYLED"
 gsettings set "$BMS_OVERVIEW" style-components 1
 overview overview-style-dark "$STYLED"
 gsettings set "$BMS_OVERVIEW" override-overview-component-style false
-overview overview-style-off "$STYLED"
+# Without the style the dash blurs again, live: its backdrop is not the wallpaper.
+overview overview-style-off "($DASH | .blur_region != null and .blur_source == \"live\") and ($PANEL | .blur_region == null)"
 gsettings reset "$BMS_OVERVIEW" style-components
 gsettings reset "$BMS_OVERVIEW" override-overview-component-style
 wait_for "$PANEL | .blur_region != null" "overview-style: the bar is blurred again"

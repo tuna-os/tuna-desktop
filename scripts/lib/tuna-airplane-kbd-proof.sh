@@ -1,6 +1,6 @@
 # Sourced by tuna-gtk-shell-proof: the --airplane-kbd-only slice, GNOME
 # 51's Airplane Mode and keyboard backlight toggles (P-PN-05, #1038;
-# crates/shell-gtk/src/rfkill.rs and kbd_backlight.rs). Emulated: no
+# crates/shell-common/src/rfkill.rs and kbd_backlight.rs). Emulated: no
 # radio or backlight exists in the nested session, so
 # scripts/lib/tuna-gsd-rfkill-kbd-stub.py stands in for gsd-rfkill and
 # for gsd-power's keyboard interface, which fronts UPower's KbdBacklight

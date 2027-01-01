@@ -88,13 +88,25 @@ switch is off.
 | `running-indicator-style` | `DEFAULT` and `DOT`: GNOME's one dot; `DOTS`, `SQUARES`, `DASHES`: one mark per window up to four; `SEGMENTED`: a bar split per window; `SOLID`: one bar. `CILIORA`, `METRO` and `BINARY` draw as `DOTS`. Marks sit on the dock's screen-edge side |
 | `show-trash` | Trash after the apps (full or empty icon, live); it opens `trash:///` in the file manager |
 | `show-mounts`, `show-mounts-network` | Mounted volumes the user can unmount or eject, live; network ones only with `show-mounts-network`. They open in the file manager |
-| `show-mounts-only-mounted` | Read; volumes that are not mounted are never shown yet |
+| `show-mounts-only-mounted` | Runa: off, volumes that can be mounted show too, network ones only with `show-mounts-network`; a click mounts one, asking for its passphrase where it has one, and opens it (`runa/notices`). The GTK shell reads it and never shows them |
 | `disable-overview-on-startup` | Honoured by the compositor at login: with the dock on (either way above), the session starts on the desktop instead of GNOME's startup overview (`crates/compositor/src/dock_startup.rs`) |
+
+### With the keyboard
+
+Runa: Ctrl+Alt+Tab (GNOME's `switch-panels`) lists the dock after the
+windows and the top bar, as Dash to Dock does, so Ctrl+Alt+Shift+Tab goes
+straight to it. A hidden dock comes and stays while it has the keyboard.
+Tab and the arrows along it go from one icon to the next, Tab around the
+end; Enter or Space presses one. Escape, a click on a window or another
+window coming to the front gives the keyboard back. With several docks it
+is the primary monitor's, or the first. Super+D stays GNOME's: it shows
+the desktop. The GTK shell lists no dock. `runa/accessible` tries it.
 
 ### Window previews
 
 The `*previews` click actions open Dash to Dock's window-preview menu
-(`crates/shell-gtk/src/dock_previews.rs`) beside the app's icon, toward the
+(`runa/src/dock_previews.rs`, and `crates/shell-gtk/src/dock_previews.rs` in
+the GTK shell) beside the app's icon, toward the
 inside of the screen, on any monitor's dock:
 
 - `previews`: a plain click on an app with one window, or with one that
@@ -247,7 +259,7 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `popup blur-quick-settings` | `quick-settings` (and `popup blur`) |
 | `popup blur`, `blur-menus`, `blur-calendar`, `blur-notifications`, `blur-osds`, `blur-switchers`, `blur-dialogs`, `blur-behind-dialogs`, `blur-candidates`, `blur-keyboard`, `blur-screenshot`, `blur-resize-popups` | `popups`: each pop-up is blurred while `popups`, the extension's `popup blur` and its own `blur-*` switch are all on. Includes the IBus candidate popup, on-screen keyboard, the screenshot UI's panel and the resize popup (a window's columns and rows while it is resized; as in GNOME only an X11 window with resize increments, such as xterm's, has one). `blur-behind-dialogs` blurs the whole dimmed screen behind the shell's modal dialogs, `blur-dialogs` their cards, each with the other off too; Tuna has no separate `pipeline_backdrop`, so the backdrop is blurred with the pop-ups' own look (the popup pipeline, or the root `sigma` and `brightness`). `blur-switchers` covers every switcher list, the window switcher's included (Blur my Shell has no separate switcher vignette to draw) |
 | `popup screenshot-corner-radius` | The corner radius of the screenshot UI's panel while it is blurred, 32 by default and drawn between 0 and 84 (half its height); unblurred, the panel keeps GNOME's 32. Except in screencast mode the screenshot UI paints the frozen screen in its own window, so GTK blurs that picture there, not the compositor: the panel's look does not follow the popup pipeline (nor the root `sigma` and `brightness`), and its tint stays at 80% whatever the brightness, to keep white text at 4.5:1 |
-| `panel blur`, `dash-to-dock blur`, `appfolder blur`, `overview blur` | Read at the extension's paths with Tuna's keys: a part is blurred when both are on (`crates/shell-gtk/src/blur_my_shell.rs`) |
+| `panel blur`, `dash-to-dock blur`, `appfolder blur`, `overview blur` | Read at the extension's paths with Tuna's keys: a part is blurred when both are on (`crates/shell-common/src/blur_my_shell.rs`) |
 | `dash-to-dock style-dash-to-dock` | 0 (transparent): the dock keeps only the tint its running dots need for 3:1. Other styles keep the dash's tint |
 | `sigma`, `brightness` | Honoured, as `org.tuna.shell.blur-my-shell` at the extension's root path with its key names and types, for the shell's own surfaces (bar, dash and dock, quick settings and menus) and the windows of `applications`: the blur radius is twice `sigma` (at most 200), and the blurred backdrop is multiplied by `brightness`. Tuna's defaults differ: `sigma` 12 and `brightness` 1 are Mutter's own blur (Blur my Shell's are 30 and 0.6), as the shell's tints already darken it. Apps that ask for a region themselves keep Mutter's look |
 | `pipelines`, per-part `pipeline`, `pipeline-auto-mode`, `pipeline-light`, `pipeline-dark` | Read: with any pipelines set (Blur my Shell 2), each part's blur radius and brightness come from the first blur effect (`dual_kawase_blur` or a gaussian) of its own pipeline, the light or dark one by `color-scheme` as GNOME picks the shell style; the overview and the lock screen use their own too. A pipeline that is gone is `pipeline_default`. The root `sigma` and `brightness` are then not read, as the extension ignores them. The panel, dash-to-dock, popup, appfolder and applications parts each draw with their own configured pipeline (`SetBlurPartStyle`, control 0.86): the compositor classes shell layer surfaces by namespace (`BlurPart::of_namespace`: the bar, the dash and dock, the app folder dialog, and every other surface and the bar's pop-ups as popups) and blurs the `applications` windows as their own part; the top bar's pipeline is also sent with `SetBlurStyle`, the fallback look of a part never sent. `refraction` is drawn as [Effects](#effects) says. Not drawn, by decision: `wave` ([Effects](#effects) says why) |
@@ -258,6 +270,14 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `overview override-overview-component-style`, `style-components` | Honoured while the shell blur is on, the overview is blurred and open, and high contrast is off: the search entry, the dash (its highlights, running dots, separator and drag placeholder) and the app grid's folders turn light (0), dark (1), transparent (2) or follow `color-scheme` (3, the default, and any other value: light with `prefer-light`, else dark), live. A dash that is transparent (`style-dash-to-dock` 0) or not blurred (`dash` or `dash-to-dock blur` false) keeps its own look. The light style also darkens the focus and urgent rings so they show. The looks are Tuna's own, with text at 4.5:1 or better over the worst backdrop. A deliberate difference: transparent is the thinnest dark tint that still passes, never a clear fill, which would not keep white text readable over white |
 | `power-saver` | Honoured, as `org.tuna.shell.blur-my-shell power-saver`, on by default as in Blur my Shell: while the power profile is Power Saver (power-profiles-daemon's `ActiveProfile`) nothing is blurred: the shell's own surfaces, the windows of `applications` and the overview, and the lock screen keeps GNOME's own look. The blur comes back live with another profile, or with the key false |
 | `panel static-blur`, `dash-to-dock static-blur` | Honoured, on by default as in Blur my Shell: the bar, or the dock, shows the wallpaper blurred once and cached, so windows under or beside it do not show through and nothing is blurred again each frame. False blurs the live scene, as Mutter does; each key applies live. See [Static blur](#static-blur) for when the blur is live anyway. Every other part (pop-ups, app folders, `applications`) is always live |
+
+A hardware session that renders in software (no graphics card: llvmpipe,
+softpipe) blurs nothing either, as if Blur my Shell were off: every blur there
+is computed on the CPU, and was most of what opening the overview cost. The
+overview has GNOME's flat backdrop and the bar is opaque. The compositor logs
+`software rendering: blur is off` and tells its shell; `TUNA_FORCE_BLUR=1` in
+the compositor's environment keeps the blur. Nested sessions, and sessions on
+a GPU, blur as the settings say.
 
 The shell sends the windows to blur behind with `SetBlurWindows`
 (control protocol 0.71); the compositor gives each matching toplevel a
@@ -338,6 +358,29 @@ and that removing it restores the look.
 Follow-up work is tracked in ledger row
 [P-EX-02](parity/P-EX-02.md).
 
+### Transparent top bar and dock
+
+Two Tuna keys, both false by default, make a part transparent (Runa only;
+the GTK shell ignores them):
+
+| Key | Part |
+|---|---|
+| `org.tuna.shell.panel transparent` | The top bar |
+| `org.tuna.shell.dock transparent` | The dock and the overview's dash, which are one part |
+
+They apply live. While that part is blurred it is clear glass: no tint over
+its blur. A transparent part blurs the live scene whatever its `static-blur`
+says, and the transparent bar stays blurred next to windows whatever
+`panel-opaque-near-windows` says. While the part is not blurred (the shell
+blur off, the part's blur switch off, or the Power Saver profile) it has no
+background and no tint, and asks for no blur. A transparent dash also keeps
+its own look under the overview's component styles. High contrast keeps both
+opaque. With no tint, nothing guarantees the contrast of the white text and
+dots over a bright backdrop. The bar keeps its reserved strip, so only the
+wallpaper is ever behind it.
+
+The Blur page of the Extensions app has both switches.
+
 ### Static blur
 
 The shell sends both `static-blur` keys as the named control feature
@@ -355,7 +398,9 @@ and grain belong to the live blur. The blur is live, never missing, while:
 
 - there is no picture, or it is still being decoded or blurred: after a new
   wallpaper, a new `sigma` or `brightness`, and each step of an animated one;
-- the overview is open, whose backdrop is not the desktop's wallpaper;
+- the overview is open, whose backdrop is not the desktop's wallpaper (the bar
+  has no blur there; it keeps its copy for the frame or two until the shell has
+  taken its blur away);
 - the part's brightness is above 1;
 - the part's pipeline has a colour, noise, luminosity or refraction effect,
   which only the live blur's shader draws;

@@ -29,10 +29,10 @@
 - proof:G-IME-ESCAPE
 - proof:G-IME-SHELL-ESCAPE
 - proof:G-IME-XIM
-- cargo:a_serialized_lookup_table_is_read_like_libibus
-- cargo:the_page_holds_the_cursor_with_gnome_index_labels
-- cargo:later_pages_and_labels_and_horizontal_tables
-- cargo:the_popup_sits_under_the_cursor_and_stays_on_the_monitor
+- runa:a_serialized_lookup_table_is_read_like_libibus
+- runa:the_page_holds_the_cursor_with_gnome_index_labels
+- runa:later_pages_and_labels_and_horizontal_tables
+- runa:the_popup_sits_under_the_cursor_and_stays_on_the_monitor
 - cargo:the_popup_is_placed_where_gnome_51_placed_it
 - cargo:the_popup_is_styled_like_gnome_51s
 - cargo:actual_gtk_candidate_rows_are_laid_out_like_gnome_51s
@@ -58,6 +58,8 @@
 - proof:G-IBUS-OWNER-UNIT
 - proof:G-IBUS-OWNER-UNIT-END
 - proof:V-IME
+- proof:S-RUNA-METHODS
+- proof:S-RUNA-AIDS
 
 **Evidence:**
 
@@ -79,3 +81,5 @@ the popup was compared with a GNOME 51.2 capture (`gnome-reference-capture` run 
 unit tests hold its place under the caret, padding, border width, radii, colours and font to the measured figures, a GTK test the real popup's row and label positions and the index text at the top of its row (the `gtk-shell` job runs it under Xvfb), and G-IME-CANDIDATES the live rows' height and pitch to the padding plus the label's height;
 the panel also consumes IBus engine properties as GNOME 51's `keyboard.js` does (`crates/shell-gtk/src/ibus_property_menu.rs`, `crates/ibus/src/ibus_properties.rs`): toggles, radio groups, submenus and actions with hidden/disabled state, an InputMode symbol on the indicator, provenance-pinned daemon peers and actions retired on engine/context/owner/lock changes (G-IME-PROPERTIES, G-IME-PROPERTIES-LIFECYCLE; [scope](../testing/ibus-properties.md));
 the installed-image gate V-IME (`marlin-vm-integration`, source-built Marlin image) requires that real QEMU keys and clicks compose, delete around the cursor, move the caret with the window and choose a candidate in a GTK 4 entry through the image's own IBus daemon and bridge ([docs/testing.md](../testing.md#marlin-vm-lane))
+In a headless Runa session: an input method composes in an app's field and in the overview's search (S-RUNA-METHODS, `runa/methods`).
+In a headless Runa session: the menu of an input method of IBus's own daemon shows in the bar (S-RUNA-AIDS, `runa/aids`).

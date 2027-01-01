@@ -11,7 +11,7 @@
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.frames.total.mean": {
       "max_ratio": 1.0,
@@ -19,7 +19,7 @@
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.idle.desktop.mean": {
       "max_ratio": 1.0,
@@ -27,15 +27,15 @@
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.idle.desktop.p95": {
-      "max_ratio": 2.3,
+      "max_ratio": 1.0,
       "ceiling": 3,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.idle.total.mean": {
       "max_ratio": 1.0,
@@ -43,127 +43,128 @@
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.idle.total.p95": {
-      "max_ratio": 2.3,
+      "max_ratio": 1.15,
       "ceiling": 5,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.notifications.desktop.mean": {
-      "max_ratio": 3.25,
+      "max_ratio": 1.0,
       "ceiling": null,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.notifications.total.mean": {
-      "max_ratio": 2.15,
+      "max_ratio": 1.0,
       "ceiling": 75,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.overview.desktop.mean": {
-      "max_ratio": 1.6,
+      "max_ratio": 1.08,
       "ceiling": null,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.overview.total.mean": {
-      "max_ratio": 1.45,
+      "max_ratio": 1.0,
       "ceiling": 80,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.settle.desktop.mean": {
-      "max_ratio": 2.75,
+      "max_ratio": 1.0,
       "ceiling": null,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.settle.total.mean": {
-      "max_ratio": 1.75,
+      "max_ratio": 1.0,
       "ceiling": 70,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.typing.desktop.mean": {
-      "max_ratio": 1.75,
+      "max_ratio": 1.0,
       "ceiling": null,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905620405"
     },
     "cpu.typing.total.mean": {
-      "max_ratio": 1.35,
+      "max_ratio": 1.0,
       "ceiling": 70,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905620405"
     },
     "cpu.whole.total.p50": {
-      "max_ratio": 1.85,
+      "max_ratio": 1.0,
       "ceiling": 65,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.window_cycling.desktop.mean": {
-      "max_ratio": 1.65,
+      "max_ratio": 1.0,
       "ceiling": null,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.window_cycling.total.mean": {
-      "max_ratio": 1.45,
+      "max_ratio": 1.0,
       "ceiling": null,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "cpu.workspaces.desktop.mean": {
-      "max_ratio": 1.35,
+      "max_ratio": 1.0,
       "ceiling": null,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905620405"
     },
     "cpu.workspaces.total.mean": {
-      "max_ratio": 1.35,
+      "max_ratio": 1.0,
       "ceiling": 75,
       "floor": 1.0,
       "unit": "% of one core",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "frame_pacing.interval_ms.p95": {
-      "max_ratio": 1.0,
+      "max_ratio": 1.15,
       "ceiling": 16,
       "floor": 0,
       "unit": "ms",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022",
+      "adr": "docs/adr/0038-runa-performance-budgets.md"
     },
     "frame_pacing.interval_ms.p99": {
       "max_ratio": 1.0,
@@ -171,15 +172,15 @@
       "floor": 0,
       "unit": "ms",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "overview.response_ms.p50": {
-      "max_ratio": 1.15,
+      "max_ratio": 1.13,
       "ceiling": 500,
       "floor": 0,
       "unit": "ms",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "overview.response_ms.p95": {
       "max_ratio": 1.0,
@@ -187,7 +188,7 @@
       "floor": 0,
       "unit": "ms",
       "enforced": true,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/38910158684"
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022"
     },
     "pss.idle.desktop.p50": {
       "max_ratio": 1.0,
@@ -195,7 +196,7 @@
       "floor": 0,
       "unit": "MiB",
       "enforced": false,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/42807208426",
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022",
       "note": "Provisional (ADR 0009): reported, never a pass or a failure. max_ratio is the v1 target, not a calibrated budget; the evidence run is the first whose stock samples were replayed through this metric."
     },
     "pss.idle.total.p50": {
@@ -204,7 +205,7 @@
       "floor": 0,
       "unit": "MiB",
       "enforced": false,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/42807208426",
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905272022",
       "note": "Provisional (ADR 0009): reported, never a pass or a failure. max_ratio is the v1 target, not a calibrated budget; the evidence run is the first whose stock samples were replayed through this metric."
     },
     "pss.whole.desktop.p50": {
@@ -213,7 +214,7 @@
       "floor": 0,
       "unit": "MiB",
       "enforced": false,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/42807208426",
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905620405",
       "note": "Provisional (ADR 0009): reported, never a pass or a failure. max_ratio is the v1 target, not a calibrated budget; the evidence run is the first whose stock samples were replayed through this metric."
     },
     "pss.whole.total.p50": {
@@ -222,7 +223,7 @@
       "floor": 0,
       "unit": "MiB",
       "enforced": false,
-      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/42807208426",
+      "evidence": "https://github.com/tuna-os/tuna-desktop/actions/runs/52905620405",
       "note": "Provisional (ADR 0009): reported, never a pass or a failure. max_ratio is the v1 target, not a calibrated budget; the evidence run is the first whose stock samples were replayed through this metric."
     }
   },

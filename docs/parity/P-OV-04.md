@@ -27,17 +27,18 @@
 - proof:G-SYSTEM-ACTIONS-SEARCH
 - proof:G-SEARCH-NO-RESULTS
 - cargo:no_results_is_said_only_once_a_query_has_found_nothing
-- cargo:keywords_find_the_actions_gnome_does
-- cargo:an_unavailable_action_is_not_found
+- runa:keywords_find_the_actions_gnome_does
+- runa:an_unavailable_action_is_not_found
 - proof:G-APP-INSTALLED
-- cargo:selection_follows_gnome_settings
-- cargo:a_provider_installed_later_is_found_on_the_next_discovery
+- runa:selection_follows_gnome_settings
+- runa:a_provider_installed_later_is_found_on_the_next_discovery
 - cargo:typing_in_app_grid_hides_grid_and_clearing_restores_it
 - cargo:mid_fade_out_grid_hides_on_search_and_stays_hidden_without_show_apps
+- proof:V-RUNA-SEARCH
 
 **Evidence:**
 
-app search plus GNOME Shell D-Bus search providers with their settings keys (`crates/shell-gtk/src/providers.rs`);
+app search plus GNOME Shell D-Bus search providers with their settings keys (`crates/shell-common/src/providers.rs`);
 app results as GNOME's 145px tiles with the top hit highlighted under the focused entry, recorded against GNOME 51 in `docs/gnome-parity.md`: overview search 0.3% off.
 on the installed Marlin image the J-SEARCH-COMPOSE-* gates type queries through QMP against fixture SearchProvider2 services and check source order, caps, deduplication, a hanging and a failed provider, activation routing and cancellation (`scripts/lib/vm_search_gates.py`).
 The FlatPark builds of Letters, Tables and Decks have their own report-only leg, `marlin-vm-suite-search` (`scripts/lib/vm_suite_search.py`, #1756); its first run, [51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699), started no provider because the journey lacked the opt-in that Flatpak's `DefaultDisabled` requires (a Flatpak-installed provider stays off in the overview until it is switched on in Settings > Search, or an image ships a default for `enabled`).
@@ -50,3 +51,4 @@ Corral step IDs are not `tuna-ledger` inputs, so they are cited here rather than
 System actions (`system_actions.rs`, shared with Runa) have GNOME 51's titles, icons and keywords, in its translations, and show after the apps while the power menu, the lock button, Switch User and Auto Rotate offer them. G-SYSTEM-ACTIONS-SEARCH types `screenshot`, sees Take a Screenshot and opens the screenshot UI with Return once the overview is gone.
 
 A query that finds nothing says GNOME Shell's "No results.", once every search provider has answered (`search_status.rs`); G-SEARCH-NO-RESULTS types one, clears it and checks the message is gone.
+On the installed Marlin image: In Runa's search a typed name finds an installed app and Enter opens it (V-RUNA-SEARCH, `runa/vm/drive`).
