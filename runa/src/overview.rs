@@ -47,10 +47,9 @@ pub fn search_size(s: &Session) -> (f32, f32) {
     if !s.searching {
         return (width, entry_height());
     }
-    let most = s.screen.1
-        - crate::panel::panel_height()
-        - dash::layout(&Session::default(), false).at[3]
-        - 12.0;
+    // The dash at full size: a shrunk one is lower and leaves this room too.
+    let (_, dash) = DashLook::default().size(0, false);
+    let most = s.screen.1 - crate::panel::panel_height() - dash - dash::MARGIN;
     let all = results_height() + results::height(&s.launcher.results);
     (width, all.min(most).max(results_height()))
 }
