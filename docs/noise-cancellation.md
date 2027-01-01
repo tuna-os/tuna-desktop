@@ -58,7 +58,7 @@ them and puts them beside the plugin.
 ## Checking it
 
 ```sh
-TUNA_MIC_MODEL=FOLDER/dpdfnet2_48khz_hr.f32 cargo test --release -p tuna-mic-dsp -- --include-ignored
+TUNA_MIC_MODEL=FOLDER/dpdfnet2_48khz_hr.f32 cargo test --release -p tuna-mic-dsp
 runa/microphones target/debug runa/target/debug/runa-tuna
 ```
 

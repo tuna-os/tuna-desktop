@@ -9,7 +9,6 @@ description = "Microphone noise suppression for Tuna Desktop, as a LADSPA plugin
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-libc = "0.2"
 # RNNoise, for CPUs that can't run DPDFNet; without its command line tool.
 nnnoiseless = { version = "0.5.2", default-features = false }
 realfft = "3.5"
