@@ -767,6 +767,8 @@ function load({searches = Infinity, resizable = true} = {}) {
     card.get_transformed_size = () => [3 / controls._stateAdjustment.value, 4 / controls._stateAdjustment.value];
     const workspace = new Actor({children: [card]});
     const neighbourCard = new Actor({style: 'workspace-background'});
+    // It moves as the active card shrinks.
+    neighbourCard.get_transformed_position = () => [10 * controls._stateAdjustment.value, 2];
     const neighbour = new Actor({children: [neighbourCard]});
     const windows = [];
     const clients = [];
@@ -1036,12 +1038,13 @@ const neighbours = fake.saved().directions.slice(8);
 assert.deepEqual(neighbours.map(d => d.name), ['app-grid-show-neighbour', 'app-grid-hide-neighbour']);
 for (const direction of neighbours) {
     assert.deepEqual(direction.windows, showWindows.windows);
-    assert.deepEqual(direction.neighbour_window, {id: 18, frame: [1040, 80, 480, 320], workspace: 1});
+    assert.deepEqual(direction.neighbour_window, {id: 18, frame: [40, 80, 480, 320], workspace: 1});
     for (const record of [...direction.samples, direction.settled]) {
         assert.deepEqual(record.previews.map(p => p.id), [19, 20]);
         assert.deepEqual(record.neighbour.previews.map(p => p.id), [18]);
-        assert.deepEqual(record.neighbour.card.rect.slice(0, 2), [1, 2]);
+        assert.equal(record.neighbour.card.rect[1], 2);
     }
+    assert(new Set(direction.samples.map(s => s.neighbour.card.rect[0])).size > 1);
 }
 assert(!('neighbour' in showWindows.samples[0]) && !('neighbour_window' in showWindows));
 assert.deepEqual(fade.slice(0, 9), [0, 0, 0, 30, 80, 130, 180, 280, 300]);

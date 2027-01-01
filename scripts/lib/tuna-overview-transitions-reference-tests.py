@@ -67,11 +67,12 @@ def synthetic_capture():
 
     def neighbouring(name, state):
         result = windowed(name, state)
-        for record in (*result["samples"], result["settled"]):
+        for record, progress in ((*((s, s["t_ms"] / GRID[-1]) for s in result["samples"]), (result["settled"], 1))):
             record["neighbour"] = {
-                "card": {"visible": True, "opacity": 255, "paint_opacity": 255, "rect": [1300, 100, 900, 500]},
+                "card": {"visible": True, "opacity": 255, "paint_opacity": 255,
+                         "rect": [1300 - 100 * progress, 100, 900, 500]},
                 "previews": [{"id": NEIGHBOUR["id"], "visible": True, "opacity": 255, "paint_opacity": 255,
-                              "rect": [1400, 200, 300, 200]}]}
+                              "rect": [1400 - 100 * progress, 200, 300, 200]}]}
         return result | {"neighbour_window": dict(NEIGHBOUR)}
 
     return {
@@ -192,10 +193,11 @@ class OverviewTransitionsReference(unittest.TestCase):
         self.assertEqual(neighbour["windows"], WINDOWS)
         self.assertEqual([p["id"] for p in neighbour["previews"]], [11, 12])
         self.assertEqual(neighbour["neighbour"]["window"], NEIGHBOUR)
-        self.assertEqual(neighbour["neighbour"]["card"]["rect"], [[1300, 100, 900, 500]] * 9)
+        self.assertEqual([r[0] for r in neighbour["neighbour"]["card"]["rect"][:2]], [1300, 1290])
+        self.assertEqual([r[0] for r in neighbour["neighbour"]["previews"][0]["rect"][:2]], [1400, 1390])
         self.assertEqual([p["id"] for p in neighbour["neighbour"]["previews"]], [13])
         self.assertEqual(neighbour["neighbour"]["previews"][0]["paint_opacity"], [255] * 9)
-        self.assertEqual(neighbour["settled"]["neighbour"]["previews"][0]["rect"], [1400, 200, 300, 200])
+        self.assertEqual(neighbour["settled"]["neighbour"]["previews"][0]["rect"], [1300, 200, 300, 200])
         self.assertNotIn("neighbour", windowed)
         show = directions["app-grid-show"]
         self.assertEqual(show["transitions"], synthetic_capture()["directions"][0]["transitions"])
@@ -351,7 +353,18 @@ class OverviewTransitionsReference(unittest.TestCase):
         def sample(d, i=0):
             return d[8]["samples"][i]["neighbour"]
 
+        def still(index, actor):
+            def change(d):
+                for s in d[index]["samples"]:
+                    neighbour = s["neighbour"]
+                    (neighbour["card"] if actor == "card" else neighbour["previews"][0])["rect"] = [1, 2, 3, 4]
+            return change
+
         for message, change in (
+                (f"{show}: neighbour: card never moves", still(8, "card")),
+                (f"{hide}: neighbour: card never moves", still(9, "card")),
+                (f"{show}: neighbour: preview 13 never moves", still(8, "preview")),
+                (f"{hide}: neighbour: preview 13 never moves", still(9, "preview")),
                 (f"{show}: missing neighbour_window", lambda d: d[8].pop("neighbour_window")),
                 (f"{show}: neighbour: window 13: missing frame", lambda d: d[8]["neighbour_window"].pop("frame")),
                 (f"{show}: neighbour: window 13: on workspace 0, not 1",

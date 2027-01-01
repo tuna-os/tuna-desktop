@@ -19,7 +19,8 @@ moves is rejected, so a partial capture cannot become the measured reference.
 It is shown and hidden a third time with one more window on the second
 workspace ("-neighbour"): those directions keep what the "-windows" ones do and,
 under "neighbour", that window, its workspace's card and its preview, both of
-which every sample and the settled record must have.
+which every sample and the settled record must have. That card or preview never
+moving is rejected too.
 
 The capture also holds a three-finger touchpad swipe from the window picker
 towards the app grid ("app_grid_swipe"; synthetic events handed to GNOME's own
@@ -206,6 +207,10 @@ def distil_neighbour(where, record, ident):
     return {"card": card, "previews": distil_previews(where, neighbour, [ident])}
 
 
+def never_moves(rects):
+    return len({tuple(rect) for rect in rects}) == 1
+
+
 def preview_columns(records):
     """For each preview, one list per value with an entry per sample."""
     return [{"id": first["id"]} | {f: [r[i][f] for r in records] for f in first if f != "id"}
@@ -262,7 +267,7 @@ def distil_direction(direction, directory):
     ids = [w["id"] for w in windows]
     previews = preview_columns([distil_previews(f"{name} at {s['t_ms']} ms", s, ids) for s in direction["samples"]])
     for preview in previews:
-        if len({tuple(rect) for rect in preview["rect"]}) == 1:
+        if never_moves(preview["rect"]):
             fail(f"{name}: preview {preview['id']} never moves")
     settled["previews"] = distil_previews(f"{name} settled", direction["settled"], ids)
     result |= {"windows": windows, "previews": previews}
@@ -272,11 +277,14 @@ def distil_direction(direction, directory):
     window = distil_neighbour_window(name, direction, ids)
     records = [distil_neighbour(f"{name} at {s['t_ms']} ms", s, window["id"]) for s in direction["samples"]]
     settled["neighbour"] = distil_neighbour(f"{name} settled", direction["settled"], window["id"])
-    return result | {"neighbour": {
-        "window": window,
-        "card": {f: [r["card"][f] for r in records] for f in records[0]["card"]},
-        "previews": preview_columns([r["previews"] for r in records]),
-    }}
+    card = {f: [r["card"][f] for r in records] for f in records[0]["card"]}
+    if never_moves(card["rect"]):
+        fail(f"{name}: neighbour: card never moves")
+    neighbours = preview_columns([r["previews"] for r in records])
+    for preview in neighbours:
+        if never_moves(preview["rect"]):
+            fail(f"{name}: neighbour: preview {preview['id']} never moves")
+    return result | {"neighbour": {"window": window, "card": card, "previews": neighbours}}
 
 
 def distil_release(release, held_progress, directory):
@@ -417,8 +425,8 @@ def messages(value):
 def publish(reference):
     if os.environ.get("GITHUB_ACTIONS") == "true":
         identity = {k: v for k, v in reference.items() if k not in ("directions", "app_grid_swipe")}
-        # GitHub keeps ten notices of a step, so what is not committed yet goes first:
-        # the swipe, then the neighbouring window's directions.
+        # GitHub keeps ten notices of a step and drops the rest, so the swipe goes
+        # first, then the neighbouring window's directions, not captured yet.
         directions = sorted(reference["directions"], key=lambda d: d["name"] not in NEIGHBOURING)
         for title, value in ((TITLE, identity), (SWIPE_TITLE, reference["app_grid_swipe"]),
                              *((f"{TITLE}: {d['name']}", d) for d in directions)):

@@ -439,14 +439,15 @@ const windows = () => global.get_window_actors().map(a => a.meta_window)
     .filter(w => w.get_title()?.startsWith('Lifecycle'));
 
 // Opens one more window at the given frame size and returns it.
-async function openWindow([width, height]) {
+// `column` places it, 500 px a step from the left; by default after the others.
+async function openWindow([width, height], column = windows().length) {
     const before = windows();
     spawnClient(before.length);
     await waitFor(`window ${before.length + 1}`, () => windows().length > before.length);
     await Scripting.sleep(500);
     const window = windows().find(w => !before.includes(w));
     // The client opens every window at one size.
-    window.move_resize_frame(false, 40 + 500 * before.length, 80, width, height);
+    window.move_resize_frame(false, 40 + 500 * column, 80, width, height);
     await waitFor(`window ${before.length + 1} at ${width}x${height}`, () => {
         const frame = window.get_frame_rect();
         return frame.width === width && frame.height === height;
@@ -501,7 +502,8 @@ async function settledPreviews(lists, lengths) {
 async function neighbourFixture() {
     Main.overview.hide();
     await waitFor('the overview to close', () => !Main.overview.visible);
-    const window = await openWindow(NEIGHBOUR_SIZE);
+    // Alone on its workspace, so at the left: a third column is off the monitor.
+    const window = await openWindow(NEIGHBOUR_SIZE, 0);
     window.change_workspace_by_index(1, false);
     await waitFor('the window on the second workspace', () => window.get_workspace().index() === 1);
     const active = global.workspace_manager.get_active_workspace_index();
