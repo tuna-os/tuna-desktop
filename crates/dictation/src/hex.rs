@@ -6,8 +6,10 @@
 //! Commands run on one thread in the order they were asked for, so a cancel
 //! asked while a recording is still starting lands after it started.
 
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -17,7 +19,16 @@ pub const APP_ID: &str = "io.github.anomalyco.Hex";
 const NO_SPEECH: i32 = 4;
 /// How long a freshly launched Hex gets to start listening.
 const LAUNCH_WAIT: Duration = Duration::from_secs(30);
+/// How long Hex gets to load a model it has before it listens.
+const LOAD_WAIT: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_millis(250);
+const DOWNLOAD_POLL: Duration = Duration::from_secs(2);
+/// A Hex command that takes longer than this is killed.
+const COMMAND_WAIT: Duration = Duration::from_secs(30);
+/// `stop --print` answers only once the speech is transcribed.
+const TRANSCRIBE_WAIT: Duration = Duration::from_secs(120);
+/// Counts the transcriptions given up on.
+static ABANDONED: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -43,17 +54,86 @@ impl std::fmt::Display for Error {
 }
 
 /// What `status --json` says about a running Hex.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub listening: bool,
+    /// The listener's state in Hex's words, such as "Stopped".
+    pub listener: String,
     pub model_installed: bool,
+    /// Hex is downloading or loading a model.
+    pub preparing: bool,
+    /// Why Hex's last download or load failed.
+    pub error: Option<String>,
 }
 
 pub fn parse_status(json: &str) -> Option<Status> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let text = |pointer| value.pointer(pointer).and_then(|v| v.as_str());
     Some(Status {
         listening: value.pointer("/listener/running")?.as_bool()?,
+        listener: text("/listener/status").unwrap_or_default().to_owned(),
         model_installed: value.pointer("/model/installed")?.as_bool()?,
+        preparing: text("/model/preparing").is_some(),
+        error: text("/model/error").map(str::to_owned),
+    })
+}
+
+/// Why a Hex that has its model still does not listen.
+fn not_listening(listener: &str) -> Error {
+    Error::Failed(match listener {
+        "Stopped" => "listening is off in Hex. Open Hex and turn it on".into(),
+        "No microphone" => "Hex found no microphone".into(),
+        _ => "Hex did not start listening".into(),
+    })
+}
+
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        let _ = sender.send(bytes);
+    });
+    receiver
+}
+
+/// `command`'s output; it is killed after `limit`, or once `abandoned`.
+fn output_within(
+    mut command: Command,
+    limit: Duration,
+    abandoned: impl Fn() -> bool,
+) -> Result<Output, Error> {
+    let failed = |e: std::io::Error| Error::Failed(format!("could not run Hex: {e}"));
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(failed)? {
+            break status;
+        }
+        if Instant::now() >= deadline || abandoned() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::Failed("Hex did not answer".into()));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // Not joined: a process Hex left behind may hold a pipe open.
+    let read = |pipe: mpsc::Receiver<Vec<u8>>| {
+        pipe.recv_timeout(Duration::from_secs(1))
+            .unwrap_or_default()
+    };
+    Ok(Output {
+        status,
+        stdout: read(stdout),
+        stderr: read(stderr),
     })
 }
 
@@ -63,38 +143,52 @@ fn on_path(program: &str) -> bool {
     })
 }
 
-/// How to run Hex, if it is installed.
-struct Hex(Vec<&'static str>);
+/// How to run Hex, if it is installed, and how long to wait for it.
+struct Hex {
+    command: Vec<String>,
+    command_wait: Duration,
+    launch_wait: Duration,
+    load_wait: Duration,
+}
 
 impl Hex {
+    fn new(command: &[&str]) -> Self {
+        Self {
+            command: command.iter().map(|&part| part.to_owned()).collect(),
+            command_wait: COMMAND_WAIT,
+            launch_wait: LAUNCH_WAIT,
+            load_wait: LOAD_WAIT,
+        }
+    }
+
     fn find() -> Result<Self, Error> {
         if on_path("hex") {
-            return Ok(Self(vec!["hex"]));
+            return Ok(Self::new(&["hex"]));
         }
+        let mut info = Command::new("flatpak");
+        info.args(["info", APP_ID]).stdin(Stdio::null());
         let installed = on_path("flatpak")
-            && Command::new("flatpak")
-                .args(["info", APP_ID])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
+            && output_within(info, COMMAND_WAIT, || false)?
+                .status
+                .success();
         if installed {
-            Ok(Self(vec!["flatpak", "run", APP_ID]))
+            Ok(Self::new(&["flatpak", "run", APP_ID]))
         } else {
             Err(Error::NotInstalled)
         }
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(self.0[0]);
-        command.args(&self.0[1..]).args(args).stdin(Stdio::null());
+        let mut command = Command::new(&self.command[0]);
+        command
+            .args(&self.command[1..])
+            .args(args)
+            .stdin(Stdio::null());
         command
     }
 
     fn output(&self, args: &[&str]) -> Result<Output, Error> {
-        self.command(args)
-            .output()
-            .map_err(|e| Error::Failed(format!("could not run Hex: {e}")))
+        output_within(self.command(args), self.command_wait, || false)
     }
 
     fn run(&self, args: &[&str]) -> Result<(), Error> {
@@ -112,30 +206,116 @@ impl Hex {
         Ok(parse_status(&String::from_utf8_lossy(&output.stdout)))
     }
 
+    fn running_status(&self) -> Result<Status, Error> {
+        self.status()?
+            .ok_or_else(|| Error::Failed("Hex quit".into()))
+    }
+
     /// Start Hex without its window if it isn't running, and wait until it
-    /// listens.
+    /// answers. It does not listen before it has a speech model.
     fn launch(&self) -> Result<Status, Error> {
-        let mut status = self.status()?;
-        if status.is_none() {
-            // Its own process group, so it outlives the input method.
-            let mut command = self.command(&["app", "--hidden"]);
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-            std::os::unix::process::CommandExt::process_group(&mut command, 0);
-            let mut child = command
-                .spawn()
-                .map_err(|e| Error::Failed(format!("could not start Hex: {e}")))?;
-            std::thread::spawn(move || child.wait());
+        if let Some(status) = self.status()? {
+            return Ok(status);
         }
+        // Its own process group, so it outlives the input method.
+        let mut command = self.command(&["app", "--hidden"]);
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command
+            .spawn()
+            .map_err(|e| Error::Failed(format!("could not start Hex: {e}")))?;
+        std::thread::spawn(move || child.wait());
         let started = Instant::now();
         loop {
-            match status {
-                Some(status) if status.listening => return Ok(status),
-                _ if started.elapsed() >= LAUNCH_WAIT => {
-                    return Err(Error::Failed("Hex did not start listening".into()))
-                }
-                _ => std::thread::sleep(POLL),
+            if let Some(status) = self.status()? {
+                return Ok(status);
             }
-            status = self.status()?;
+            if started.elapsed() >= self.launch_wait {
+                return Err(Error::Failed("Hex did not start".into()));
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Wait for a Hex that has its model to listen, longer while it loads it.
+    fn listen(&self, mut status: Status) -> Result<(), Error> {
+        let started = Instant::now();
+        loop {
+            if status.listening {
+                return Ok(());
+            }
+            let wait = if status.preparing {
+                self.load_wait
+            } else {
+                self.launch_wait
+            };
+            if started.elapsed() >= wait {
+                return Err(not_listening(&status.listener));
+            }
+            std::thread::sleep(POLL);
+            status = self.running_status()?;
+        }
+    }
+
+    fn start(&self) -> Result<(), Error> {
+        let status = self.launch()?;
+        if !status.model_installed {
+            return Err(Error::NoModel);
+        }
+        self.listen(status)?;
+        self.run(&["dictation", "start"]).inspect_err(|_| {
+            // A start that timed out may still begin to record.
+            let _ = self.run(&["dictation", "cancel"]);
+        })
+    }
+
+    /// Download the speech model, unless Hex is already at it, and wait.
+    fn download(&self) -> Result<(), Error> {
+        let mut asked = false;
+        let mut idle = 0;
+        loop {
+            let status = self.running_status()?;
+            if status.model_installed {
+                return Ok(());
+            }
+            if status.preparing {
+                idle = 0;
+            } else if !asked {
+                self.run(&["model", "install"])?;
+                asked = true;
+            } else {
+                // Twice, in case Hex had not begun at the first look.
+                idle += 1;
+                if idle == 2 {
+                    return Err(Error::Failed(
+                        status
+                            .error
+                            .unwrap_or_else(|| "the speech model was not downloaded".into()),
+                    ));
+                }
+            }
+            std::thread::sleep(DOWNLOAD_POLL);
+        }
+    }
+
+    fn prepare(&self) -> Result<bool, Error> {
+        let downloaded = !self.launch()?.model_installed;
+        if downloaded {
+            self.download()?;
+        }
+        self.listen(self.running_status()?)?;
+        Ok(downloaded)
+    }
+
+    fn stop(&self, abandoned: impl Fn() -> bool) -> Result<String, Error> {
+        let command = self.command(&["dictation", "stop", "--print"]);
+        let output = output_within(command, TRANSCRIBE_WAIT, abandoned)?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        } else if output.status.code() == Some(NO_SPEECH) {
+            Ok(String::new())
+        } else {
+            Err(failure(&output))
         }
     }
 }
@@ -151,44 +331,30 @@ fn failure(output: &Output) -> Error {
 
 /// Start recording.
 pub fn start() -> Result<(), Error> {
-    let hex = Hex::find()?;
-    if !hex.launch()?.model_installed {
-        return Err(Error::NoModel);
-    }
-    hex.run(&["dictation", "start"])
+    Hex::find()?.start()
 }
 
-/// Stop recording and return what was said, empty for silence.
-pub fn stop() -> Result<String, Error> {
-    let output = Hex::find()?.output(&["dictation", "stop", "--print"])?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    } else if output.status.code() == Some(NO_SPEECH) {
-        Ok(String::new())
-    } else {
-        Err(failure(&output))
-    }
+/// The job that stops the recording and returns what was said, empty for
+/// silence. [`abandon`] makes it give up.
+pub fn stopper() -> impl FnOnce() -> Result<String, Error> {
+    let before = ABANDONED.load(Ordering::Acquire);
+    move || Hex::find()?.stop(|| ABANDONED.load(Ordering::Acquire) != before)
+}
+
+/// Nobody wants the transcript any more: don't keep later commands waiting.
+pub fn abandon() {
+    ABANDONED.fetch_add(1, Ordering::AcqRel);
 }
 
 pub fn cancel() -> Result<(), Error> {
     Hex::find()?.run(&["dictation", "cancel"])
 }
 
-/// Everything dictation needs before the first key press: Hex running and its
-/// speech model downloaded. `Ok(true)` when something had to be downloaded.
+/// Everything dictation needs before the first key press: Hex running, its
+/// speech model downloaded, and listening. `Ok(true)` when something had to
+/// be downloaded.
 pub fn prepare() -> Result<bool, Error> {
-    let hex = Hex::find()?;
-    if hex.launch()?.model_installed {
-        return Ok(false);
-    }
-    hex.run(&["model", "install"])?;
-    loop {
-        match hex.status()? {
-            Some(status) if status.model_installed => return Ok(true),
-            Some(_) => std::thread::sleep(Duration::from_secs(2)),
-            None => return Err(Error::Failed("Hex quit while downloading".into())),
-        }
-    }
+    Hex::find()?.prepare()
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -213,6 +379,108 @@ pub fn queue<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> mps
 mod tests {
     use super::*;
 
+    /// The proofs' stand-in `hex` in a directory of its own, in the state the
+    /// `flags` files there put it in.
+    struct StandIn(std::path::PathBuf);
+
+    impl StandIn {
+        fn new(name: &str, flags: &[&str]) -> Self {
+            let dir = std::env::temp_dir().join(format!("tuna-hex-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            // A link: running a file just written can fail with ETXTBSY.
+            std::os::unix::fs::symlink(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/lib/tuna-dictation-hex"),
+                dir.join("hex"),
+            )
+            .unwrap();
+            for flag in flags {
+                std::fs::write(dir.join(flag), "").unwrap();
+            }
+            Self(dir)
+        }
+
+        fn hex(&self) -> Hex {
+            Hex {
+                // Generous: a loaded runner starts Python slowly.
+                launch_wait: Duration::from_secs(10),
+                load_wait: Duration::from_secs(10),
+                ..Hex::new(&[self.0.join("hex").to_str().unwrap()])
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(self.0.join("calls"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_fresh_hex_is_launched_and_gets_its_model() {
+        let fresh = StandIn::new("fresh", &["not-running", "no-model"]);
+        assert_eq!(fresh.hex().prepare(), Ok(true));
+        assert_eq!(fresh.calls(), ["app --hidden", "model install"]);
+        assert_eq!(fresh.hex().prepare(), Ok(false));
+    }
+
+    #[test]
+    fn a_key_press_without_a_model_says_so_and_records_nothing() {
+        let fresh = StandIn::new("press", &["no-model"]);
+        assert_eq!(fresh.hex().start(), Err(Error::NoModel));
+        assert!(fresh.calls().is_empty(), "{:?}", fresh.calls());
+    }
+
+    #[test]
+    fn a_failed_download_is_an_error_and_can_be_tried_again() {
+        let offline = StandIn::new("offline", &["no-model", "fail-download"]);
+        let error = Err(Error::Failed("network is unreachable".into()));
+        assert_eq!(offline.hex().prepare(), error);
+        std::fs::remove_file(offline.0.join("fail-download")).unwrap();
+        assert_eq!(offline.hex().prepare(), Ok(true));
+    }
+
+    #[test]
+    fn a_hex_with_listening_off_is_named_as_such() {
+        let off = StandIn::new("off", &["not-listening"]);
+        let hex = Hex {
+            launch_wait: Duration::from_secs(1),
+            ..off.hex()
+        };
+        let error = Err(not_listening("Stopped"));
+        assert_eq!(hex.start(), error);
+        assert_eq!(hex.prepare().map(drop), error);
+    }
+
+    #[test]
+    fn a_command_that_hangs_is_killed() {
+        let stuck = StandIn::new("stuck", &["hang"]);
+        let hex = Hex {
+            command_wait: Duration::from_millis(300),
+            ..stuck.hex()
+        };
+        let error = Err(Error::Failed("Hex did not answer".into()));
+        assert_eq!(hex.start(), error);
+        assert_eq!(hex.run(&["dictation", "cancel"]), error);
+    }
+
+    #[test]
+    fn an_abandoned_transcription_stops_waiting() {
+        let slow = StandIn::new("slow", &["hold"]);
+        let started = Instant::now();
+        let given_up = || started.elapsed() > Duration::from_millis(300);
+        assert!(slow.hex().stop(given_up).is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
     #[test]
     fn status_reads_the_listener_and_the_model() {
         let json = r#"{"listener":{"running":true},"model":{"installed":false}}"#;
@@ -220,7 +488,10 @@ mod tests {
             parse_status(json),
             Some(Status {
                 listening: true,
-                model_installed: false
+                listener: String::new(),
+                model_installed: false,
+                preparing: false,
+                error: None,
             })
         );
         assert_eq!(parse_status(""), None);

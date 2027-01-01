@@ -16,6 +16,11 @@
 - proof:G-DICTATION-PROPERTIES
 - proof:G-DICTATION-CANCEL
 - proof:G-DICTATION-SETUP
+- proof:G-DICTATION-PREPARE
+- proof:G-DICTATION-RETRY
+- cargo:a_fresh_hex_is_launched_and_gets_its_model
+- cargo:a_failed_download_is_an_error_and_can_be_tried_again
+- cargo:a_command_that_hangs_is_killed
 - proof:G-DICTATION-GLOBAL
 - cargo:another_source_is_remembered_for_the_way_back
 - cargo:no_focused_field_changes_nothing
@@ -36,4 +41,4 @@
 drives Hex's `dictation start` and `dictation stop --print` and commits the text, so Hex needs no portal or virtual keyboard;
 preedit "Starting…"/"Listening…"/"Transcribing…" and an `InputMode` property show the state.
 Nested proof on a private ibus-daemon with a stand-in `hex` (`scripts/tuna-dictation-proof`; [dictation.md](../dictation.md))
-In a headless Runa session: F9 records and what the stand-in server heard is typed into the app, with the real engine, IBus and bridge (S-RUNA-DICTATION, `runa/dictation`).
+In a headless Runa session: F9 records and what the stand-in `hex` answers is typed into the app, with the real engine, IBus and bridge (S-RUNA-DICTATION, `runa/dictation`).

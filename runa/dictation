@@ -130,8 +130,12 @@ f9
 sleep 2
 times start 3 || fail "F9 is the app's while dictation is off"
 echo "ok: F9 is the app's while dictation is off"
+# A fresh install: Hex not running, its model not downloaded.
+touch "$hex/not-running" "$hex/no-model"
 agent run gsettings set org.tuna.dictation enabled true
-sleep 1
+prepared() { [ ! -e "$hex/no-model" ] && grep -qx "app --hidden" "$hex/calls"; }
+check "turning dictation on starts Hex and downloads its model" prepared
+sleep 3
 f9
 check "with dictation on, F9 listens without the input source" times start 4
 using tuna-dictation || fail "it borrows the input source"

@@ -577,7 +577,9 @@ gtk-shell	dictation/assertions.txt	G-DICTATION-COMMIT
 gtk-shell	dictation/assertions.txt	G-DICTATION-GLOBAL
 gtk-shell	dictation/assertions.txt	G-DICTATION-KEYS
 gtk-shell	dictation/assertions.txt	G-DICTATION-LISTED
+gtk-shell	dictation/assertions.txt	G-DICTATION-PREPARE
 gtk-shell	dictation/assertions.txt	G-DICTATION-PROPERTIES
+gtk-shell	dictation/assertions.txt	G-DICTATION-RETRY
 gtk-shell	dictation/assertions.txt	G-DICTATION-SETUP
 gtk-shell	dnd-overview/assertions.txt	G-DND-ACTIVITIES
 gtk-shell	dnd-overview/assertions.txt	G-DND-ACTIVITIES-CLOSE

@@ -1164,7 +1164,10 @@ listed (G-DICTATION-LISTED) and that ordinary keys pass through
 (G-DICTATION-COMMIT). The properties must follow the state
 (G-DICTATION-PROPERTIES), focus-out must cancel the recording
 (G-DICTATION-CANCEL), and with no speech model nothing is recorded while it
-is downloaded (G-DICTATION-SETUP). From another input source,
+is downloaded (G-DICTATION-SETUP). `tuna-dictation-engine --prepare` must
+start a Hex that is not running and download its model
+(G-DICTATION-PREPARE), and try a failed download again
+(G-DICTATION-RETRY). From another input source,
 `tuna-dictation-engine --toggle` (what the shells' dictate key runs) must
 do nothing while `enabled` is off, and with it on must listen, commit the
 text and give the input source back, and change nothing without a focused

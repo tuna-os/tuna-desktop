@@ -194,6 +194,46 @@ def main():
              f"no speech model: told={told}, downloaded={downloaded}, "
              f"nothing recorded={calls(START) == starts}")
 
+        # G-DICTATION-PREPARE: `--prepare`, what the shell runs when dictation
+        # is on, from a Hex that is not running and has no model.
+        def flag(name, on=True):
+            if on:
+                open(os.path.join(HEX, name), "w").close()
+            elif os.path.exists(os.path.join(HEX, name)):
+                os.remove(os.path.join(HEX, name))
+
+        def missing(name):
+            return not os.path.exists(os.path.join(HEX, name))
+
+        prepare = [os.environ["TUNA_DICTATION_ENGINE"], "--prepare"]
+        settings(enabled=True)
+        flag("not-running")
+        flag("no-model")
+        before = len(calls())
+        done = subprocess.run(prepare, timeout=60).returncode == 0
+        asked = calls()[before:]
+        gate("G-DICTATION-PREPARE",
+             done and asked == ["app --hidden", "model install"] and missing("no-model"),
+             f"--prepare starts Hex and downloads its model: exit ok={done}, asked={asked}")
+
+        # A download that fails is tried again (after 30 s).
+        flag("no-model")
+        flag("fail-download")
+        installs = calls("model install")
+        child = subprocess.Popen(prepare)
+        failed = pump(20, lambda: not missing("download-error"))
+        flag("fail-download", False)
+        retried = pump(60, lambda: calls("model install") >= installs + 2
+                       and missing("no-model"))
+        try:
+            done = child.wait(20) == 0
+        except subprocess.TimeoutExpired:
+            child.kill()
+            done = False
+        gate("G-DICTATION-RETRY", failed and retried and done,
+             f"a failed download is tried again: failed={failed}, downloaded={retried}, "
+             f"exit ok={done}")
+
         # G-DICTATION-GLOBAL: the dictation key from another input source.
         settings()
         other = "xkb:us::eng"

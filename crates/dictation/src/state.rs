@@ -139,10 +139,10 @@ impl Machine {
                     Properties,
                 ]
             }
-            // The request runs to completion; its answer is dropped.
-            (State::Transcribing(_), Event::Cancel | Event::FocusOut | Event::Disable) => {
+            // Its answer is dropped, and the wait for it ends.
+            (State::Transcribing(session), Event::Cancel | Event::FocusOut | Event::Disable) => {
                 self.state = State::Idle;
-                vec![HidePreedit, Properties]
+                vec![DiscardRecording(session), HidePreedit, Properties]
             }
             (State::Transcribing(session), Event::Transcribed(n, result)) if n == session => {
                 self.state = State::Idle;
@@ -155,7 +155,7 @@ impl Machine {
                 actions.push(Properties);
                 actions
             }
-            // A second toggle while the server works is ignored; Escape
+            // A second toggle while Hex works is ignored; Escape
             // cancels. Stale session results and idle cancels do nothing.
             _ => vec![],
         }
@@ -270,7 +270,10 @@ mod tests {
             let mut m = Machine::default();
             record(&mut m);
             m.handle(Event::Toggle);
-            assert_eq!(m.handle(cancel.clone()), [HidePreedit, Properties]);
+            assert_eq!(
+                m.handle(cancel.clone()),
+                [DiscardRecording(1), HidePreedit, Properties]
+            );
             // The answer arrives later, maybe while another field has focus.
             assert_eq!(m.handle(Event::Transcribed(1, Ok("late".into()))), []);
             assert_eq!(m.state(), State::Idle);

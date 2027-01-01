@@ -93,8 +93,6 @@ Recommends:     gnome-keyring
 # --placeholders, opt-in) need it, and the service runs without it.
 Recommends:     fuse3
 Suggests:       orca
-# pw-record for the opt-in Dictation input source (#1915).
-Suggests:       pipewire-utils
 Suggests:       gdm
 
 %description

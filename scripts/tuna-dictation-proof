@@ -15,6 +15,9 @@
 #                        the recording and commits nothing.
 #   G-DICTATION-SETUP    With no speech model yet, nothing is recorded, the
 #                        person is told, and the model is downloaded.
+#   G-DICTATION-PREPARE  `--prepare` starts a Hex that is not running and
+#                        downloads its missing model.
+#   G-DICTATION-RETRY    A download that fails is tried again.
 #   G-DICTATION-KEYS     Keys other than F9 pass through to the app.
 #   G-DICTATION-PROPERTIES The engine registers its properties and the
 #                        Start/Stop item follows the state.

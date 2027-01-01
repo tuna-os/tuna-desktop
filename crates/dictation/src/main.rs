@@ -254,6 +254,7 @@ fn perform(engine: &Shared, action: Action) -> Option<Event> {
         Action::Transcribe(session) => transcribe(engine, session),
         Action::DiscardRecording(_) => {
             engine.borrow_mut().stop_limit();
+            hex::abandon();
             drop(hex::queue(hex::cancel));
         }
         Action::Preedit(preedit) => {
@@ -348,7 +349,7 @@ fn limit(engine: &Shared, session: u64) {
 fn transcribe(engine: &Shared, session: u64) {
     engine.borrow_mut().stop_limit();
     let weak = Rc::downgrade(engine);
-    when_answered(hex::queue(hex::stop), move |answer| {
+    when_answered(hex::queue(hex::stopper()), move |answer| {
         let result = match answer {
             Some(result) => result.map_err(|e| e.to_string()),
             None => Err("Dictation failed".into()),
