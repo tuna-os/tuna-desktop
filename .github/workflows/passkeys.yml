@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   # Weekly, because Flathub's browsers change without us.
   schedule:
-    - cron: '23 4 * * 2'
+    - cron: '49 4 * * 2'
   # Pull requests: ci.yml calls this workflow behind ci-gate when the
   # change touches the paths scripts/ci-select-workflows lists for it.
   workflow_call:
@@ -25,8 +25,6 @@ jobs:
     timeout-minutes: 75
     env:
       PYTHONDONTWRITEBYTECODE: "1"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7.0.1
         with:

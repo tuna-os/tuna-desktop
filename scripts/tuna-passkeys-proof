@@ -443,6 +443,9 @@ class Proof:
     def online_account(self, place, *_):
         """Settings adds a Nextcloud account, whose sign-in page is the site."""
         self.places[place] = {}
+        # firefox-alone took the add-on out of the install they share.
+        distribution = self.args.firefox / "distribution"
+        self.addon(distribution, distribution, True)
         keyring = subprocess.run(
             ["gnome-keyring-daemon", "--daemonize", "--unlock", "--components=secrets"],
             env=self.env, input="passkeys", capture_output=True, text=True, timeout=20, check=False)
