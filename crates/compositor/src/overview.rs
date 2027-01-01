@@ -346,6 +346,9 @@ pub struct OverviewLayout {
     /// spreads them: whatever a drag or a hover does to their previews
     /// (see [`spread_in_box`]).
     pub windows: Vec<SpreadWindow>,
+    /// The windows on a window picker row's neighbouring cards, each with
+    /// its workspace: their previews are spread on those cards too.
+    pub beside: Vec<(u32, SpreadWindow)>,
 }
 
 impl OverviewLayout {
@@ -363,18 +366,35 @@ impl OverviewLayout {
     /// and those wholly above it left out.
     pub fn drawn_previews(&self) -> Vec<Preview> {
         let ceiling = self.ceiling();
+        // A picker slot may reach into the margin round a neighbouring
+        // card, which GNOME does not clip.
+        let picker = self.axis == WorkspaceAxis::Row && self.look.grid <= 0.0;
+        let margin = Point::from((PICKER_PAD_X, PICKER_PAD_Y));
         self.previews
             .iter()
+            .map(|preview| {
+                let beside = |clip| self.cards.iter().any(|c| !c.active && c.rect == clip);
+                match preview.clip {
+                    Some(clip) if picker && !preview.active && beside(clip) => Preview {
+                        clip: Some(Rectangle::new(
+                            clip.loc - margin,
+                            clip.size + (margin + margin).to_size(),
+                        )),
+                        ..*preview
+                    },
+                    _ => *preview,
+                }
+            })
             .filter_map(|preview| {
                 let (Some(top), Some(mut clip)) = (ceiling, preview.clip) else {
-                    return Some(*preview);
+                    return Some(preview);
                 };
                 let cut = (top - clip.loc.y).max(0);
                 clip.loc.y += cut;
                 clip.size.h -= cut;
                 (clip.size.h > 0).then_some(Preview {
                     clip: Some(clip),
-                    ..*preview
+                    ..preview
                 })
             })
             .collect()
@@ -1324,6 +1344,50 @@ fn strip_room(e: f64, work_h: i32) -> f64 {
     room(e) / room(1.0)
 }
 
+/// GNOME spreads a neighbouring workspace's windows as the active one's
+/// and then scales the workspace by [`INACTIVE_SCALE`] about its centre
+/// (workspacesView.js `_updateWorkspacesState`). Its workspace lies one
+/// pitch from the `active` card, on the side `card` is drawn: taken from
+/// `active`, as `card`'s rounded rect is up to a pixel off. Each window's
+/// rect and scale come back as drawn.
+fn beside_slots(
+    active: Rectangle<i32, Logical>,
+    card: Rectangle<i32, Logical>,
+    output: Rectangle<i32, Logical>,
+    work_area: Rectangle<i32, Logical>,
+    windows: &[(u64, Rectangle<i32, Logical>)],
+) -> Vec<(u64, Rectangle<f64, Logical>, f64)> {
+    let side =
+        f64::from((2 * card.loc.x + card.size.w - 2 * active.loc.x - active.size.w).signum());
+    let pitch = row_pitch(active.size.h, output.size.w, work_area.size.h);
+    let full = active.size.to_f64();
+    let active = active.to_f64();
+    let centre =
+        active.loc + full.downscale(2.0).to_point() + Point::from((side * f64::from(pitch), 0.0));
+    let loc: Point<i32, Logical> = (centre - full.downscale(2.0).to_point()).to_i32_round();
+    let pad = Point::from((PICKER_PAD_X, PICKER_PAD_Y));
+    let picker = Rectangle::new(loc - pad, full.to_i32_round() + (pad + pad).to_size());
+    window_slots_along(
+        work_area,
+        output.size.h,
+        picker,
+        windows,
+        PREVIEW_SPACING,
+        WorkspaceAxis::Row,
+    )
+    .into_iter()
+    .filter_map(|(id, slot, scale)| {
+        let (_, window) = windows.iter().find(|w| w.0 == id)?;
+        let exact = Rectangle::new(slot.loc.to_f64(), window.size.to_f64().upscale(scale));
+        let exact = Rectangle::new(
+            centre + (exact.loc - centre).upscale(INACTIVE_SCALE),
+            exact.size.upscale(INACTIVE_SCALE),
+        );
+        Some((id, exact, scale * INACTIVE_SCALE))
+    })
+    .collect()
+}
+
 /// [`blend`] for the thumbnails strip appearing or going, `ms` in, as the
 /// GNOME 51 capture draws it (run 53140392834):
 /// - the strip eases 250 ms `EASE_OUT_QUAD` (`expand-fraction`): the
@@ -1408,6 +1472,68 @@ fn blend_strip_shown(from: &OverviewLayout, to: &OverviewLayout, ms: f64) -> Ove
                 None if arrival > 0.0 => t.alpha,
                 None => 0.0,
             };
+        }
+    }
+
+    // A neighbouring card's previews go the same way, on that card.
+    if let (Some((output, work_area)), WorkspaceAxis::Row) = (to.area, to.axis) {
+        let card_of = |l: &OverviewLayout, workspace| {
+            let card = l.cards.iter().find(|c| c.workspace == workspace);
+            card.filter(|c| !c.active).map(|c| c.rect)
+        };
+        let allocated = ease_out_quad(ms / THUMBNAIL_MS);
+        let arrival = ease_out_cubic(ms / NEW_PREVIEW_MS);
+        for end in to.cards.iter().filter(|c| !c.active) {
+            let workspace = end.workspace;
+            let Some(card) = card_of(&out, workspace) else {
+                continue;
+            };
+            let sizes: Vec<_> = (to.beside.iter())
+                .filter(|(ws, _)| *ws == workspace)
+                .map(|(_, w)| (w.id, w.geometry))
+                .collect();
+            let (Some(active_now), Some(active_end)) = (active(&out), active(to)) else {
+                continue;
+            };
+            let now = beside_slots(active_now, card, output, work_area, &sizes);
+            let rest = beside_slots(active_end, end.rect, output, work_area, &sizes);
+            let start = card_of(from, workspace);
+            for preview in out.previews.iter_mut().filter(|p| !p.active) {
+                let id = preview.id;
+                let on = |v: &&Preview, card| !v.active && v.id == id && v.clip == Some(card);
+                let (Some(t), Some((_, now, scale)), Some((_, rest, rest_scale))) = (
+                    to.previews.iter().find(|v| on(v, end.rect)),
+                    now.iter().find(|s| s.0 == id),
+                    rest.iter().find(|s| s.0 == id),
+                ) else {
+                    continue;
+                };
+                let k = scale / rest_scale;
+                let center = |r: Rectangle<f64, Logical>| r.loc + r.size.downscale(2.0).to_point();
+                let size = t.exact.size.upscale(k);
+                let at = center(t.exact) + (center(*now) - center(*rest));
+                let target = Rectangle::new(at - size.downscale(2.0).to_point(), size);
+                let old = start
+                    .and_then(|start| Some((start, from.previews.iter().find(|v| on(v, start))?)));
+                (preview.exact, preview.scale, preview.alpha) = match old {
+                    Some((start, o)) => {
+                        let mut was = o.exact;
+                        was.loc += (card.loc - start.loc).to_f64();
+                        (
+                            lerp_exact(was, target, allocated),
+                            o.scale + (t.scale * k - o.scale) * allocated,
+                            o.alpha + (t.alpha - o.alpha) * allocated as f32,
+                        )
+                    }
+                    None => (
+                        scale_exact_about_center(target, arrival),
+                        t.scale * k * arrival,
+                        if arrival > 0.0 { t.alpha } else { 0.0 },
+                    ),
+                };
+                preview.rect = preview.exact.to_i32_round();
+                preview.clip = Some(card);
+            }
         }
     }
 
@@ -1891,6 +2017,11 @@ fn blend_arriving(
                     // picker: what was cut comes into view, not at once.
                     (Some(a), None) if t.active => {
                         to.area.map(|(output, _)| lerp_rect(a, output, p))
+                    }
+                    // A workspace swipe taking the active card away:
+                    // its card closes in on the window as it goes.
+                    (None, Some(b)) if o.active && !strip => {
+                        to.area.map(|(output, _)| lerp_rect(output, b, p))
                     }
                     _ => t.clip,
                 },
@@ -3334,8 +3465,11 @@ pub fn transition(
             .map_or(work_area, |c| c.rect),
     );
     let row = CardRow::new(layout, p, output, work_area);
-    let neighbor = |card: &WorkspaceCard| {
-        if let Some(row) = &row {
+    // Only a window picker row at rest spreads a neighbour's windows.
+    let spread = layout.axis == WorkspaceAxis::Row && layout.look.grid <= 0.0;
+    let closed_row = CardRow::new(layout, 0.0, output, work_area);
+    let neighbor_at = |card: &WorkspaceCard, row: &Option<CardRow>, p: f64| {
+        if let Some(row) = row {
             return row.card(card.rect);
         }
         let at = along(card.rect);
@@ -3355,6 +3489,7 @@ pub fn transition(
         let start = scale_exact_about_center(start.to_f64(), INACTIVE_SCALE);
         lerp_exact(start, card.rect.to_f64(), p).to_i32_round()
     };
+    let neighbor = |card: &WorkspaceCard| neighbor_at(card, &row, p);
     let mut out = OverviewLayout {
         output_width: layout.output_width,
         area: layout.area,
@@ -3427,6 +3562,32 @@ pub fn transition(
             } else {
                 (neighbor(owner), preview.alpha)
             };
+            // A neighbour's picker preview glides from the window's
+            // place on its card to its slot, as the active card's do.
+            let window = windows.iter().find(|w| w.id == preview.id);
+            if let (true, false, Some(window)) = (spread, thumbnail, window) {
+                let start = neighbor_at(owner, &closed_row, 0.0).to_f64();
+                let k = start.size.w / f64::from(work_area.size.w.max(1));
+                let drawn = window.drawn.to_f64();
+                let desktop = Rectangle::new(
+                    start.loc + (drawn.loc - work_area.loc.to_f64()).upscale(k),
+                    drawn.size.upscale(k),
+                );
+                let exact = lerp_exact(desktop, preview.exact, p);
+                out.previews.push(Preview {
+                    rect: exact.to_i32_round(),
+                    exact,
+                    scale: exact.size.w / f64::from(window.geometry.size.w.max(1)),
+                    clip: Some(to),
+                    alpha: if window.shown {
+                        alpha
+                    } else {
+                        alpha * p as f32
+                    },
+                    ..*preview
+                });
+                continue;
+            }
             let k = f64::from(to.size.w) / f64::from(owner.rect.size.w.max(1));
             let carry = |r: Rectangle<f64, Logical>| {
                 Rectangle::new(
@@ -3560,11 +3721,7 @@ fn card_rect(
         // workspace's width is the work area's aspect of its height (the
         // card and its margin), floored: 961 at 1280x800, not the card
         // plus 40.
-        WorkspaceAxis::Row => {
-            let aspect = f64::from(output.size.w) / f64::from(work_h);
-            let workspace = (f64::from(h + 2 * PICKER_PAD_Y) * aspect).floor() as i32;
-            (offset * (workspace + WORKSPACE_SPACING), 0)
-        }
+        WorkspaceAxis::Row => (offset * row_pitch(h, output.size.w, work_h), 0),
         WorkspaceAxis::Column => (0, offset * (h + 2 * PICKER_PAD_Y + WORKSPACE_SPACING)),
     };
     let (cx, cy) = (
@@ -3583,6 +3740,14 @@ fn card_rect(
             .into(),
         (sw as i32, sh as i32).into(),
     )
+}
+
+/// From one resting card's centre to the next's in a row of cards `h`
+/// tall: GNOME's workspace (the card and its margins at the work area's
+/// aspect, floored) and its spacing.
+fn row_pitch(h: i32, output_w: i32, work_h: i32) -> i32 {
+    let aspect = f64::from(output_w) / f64::from(work_h);
+    (f64::from(h + 2 * PICKER_PAD_Y) * aspect).floor() as i32 + WORKSPACE_SPACING
 }
 
 /// Workspaces as the overview shows them: the model's, plus GNOME's
@@ -3990,19 +4155,49 @@ pub fn layout_directed(
             settled: rect.size,
             leaving: false,
         });
+        // The window picker's row spreads them; a column (scroll mode)
+        // leaves them in place.
+        let slots = (axis == WorkspaceAxis::Row).then(|| {
+            let sizes: Vec<_> = (windows.iter())
+                .filter(|w| w.workspace == workspace)
+                .map(|w| (w.id, w.geometry))
+                .collect();
+            beside_slots(active_card, rect, output, workarea, &sizes)
+        });
         for w in windows.iter().filter(|w| w.workspace == workspace) {
             let geometry = w.in_miniature();
-            let x = rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
-            let y = rect.loc.y
-                + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
-            let size = (
-                (f64::from(geometry.size.w) * scale).round() as i32,
-                (f64::from(geometry.size.h) * scale).round() as i32,
-            );
+            let (drawn, exact, scale) = if let Some(slots) = &slots {
+                out.beside.push((
+                    workspace,
+                    SpreadWindow {
+                        id: w.id,
+                        geometry: w.geometry,
+                        place: geometry,
+                    },
+                ));
+                let Some((_, exact, scale)) = slots.iter().find(|s| s.0 == w.id) else {
+                    continue;
+                };
+                (exact.to_i32_round(), *exact, *scale)
+            } else {
+                let x =
+                    rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
+                let y = rect.loc.y
+                    + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
+                let size = (
+                    (f64::from(geometry.size.w) * scale).round() as i32,
+                    (f64::from(geometry.size.h) * scale).round() as i32,
+                );
+                (
+                    Rectangle::new((x, y).into(), size.into()),
+                    in_card(rect, geometry, output, work_top, (scale, scale)),
+                    scale,
+                )
+            };
             out.previews.push(Preview {
                 id: w.id,
-                rect: Rectangle::new((x, y).into(), size.into()),
-                exact: in_card(rect, geometry, output, work_top, (scale, scale)),
+                rect: drawn,
+                exact,
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -6292,7 +6487,7 @@ mod tests {
     /// window keeps its place on the card, either direction, right to left
     /// too.
     #[test]
-    fn app_grid_swap_keeps_clipped_windows_in_place_on_their_cards() {
+    fn app_grid_swap_carries_clipped_windows_with_their_cards() {
         let windows = [win(1, 1, 320, 182, 640, 420)];
         for rtl in [false, true] {
             let arrangement = Arrangement {
@@ -6317,10 +6512,12 @@ mod tests {
                     preview.exact.size.w / f64::from(card.size.w),
                 )
             };
-            let rest = placed(&picker);
             for (from, to) in [(&picker, &grid), (&grid, &picker)] {
                 for p in [0.25, 0.5, 0.75] {
                     let mut scene = blend(from, to, p);
+                    // From its picker slot to its place in the grid, and
+                    // wherever that is on the card, shaping keeps it there.
+                    let rest = placed(&scene);
                     shape_app_grid(&mut scene, from, to, p);
                     let got = placed(&scene);
                     for (got, rest) in [(got.0, rest.0), (got.1, rest.1), (got.2, rest.2)] {
@@ -6449,6 +6646,59 @@ mod tests {
                 assert!((preview.exact.loc.x - x).abs() < 1.5, "{preview:?}");
                 assert!((preview.exact.loc.y - y).abs() < 1.0, "{preview:?}");
                 assert!((preview.exact.size.w - 640.0 * INACTIVE_SCALE).abs() < 1.5);
+            }
+        }
+    }
+
+    #[test]
+    fn a_neighbouring_cards_window_is_spread_in_a_picker_slot() {
+        let windows = [win(1, 0, 320, 182, 640, 420), win(2, 1, 100, 50, 500, 350)];
+        let open = layout(output(), 32, &[0, 1], 0, &windows);
+        let card = |l: &OverviewLayout, w| *l.cards.iter().find(|c| c.workspace == w).unwrap();
+        let of = |l: &OverviewLayout, id| *l.previews.iter().rfind(|p| p.id == id).unwrap();
+        let near = |a: Rectangle<f64, Logical>, b: Rectangle<f64, Logical>, what: &str| {
+            let off = (a.loc.x - b.loc.x).abs().max((a.loc.y - b.loc.y).abs());
+            let off = off.max((a.size.w - b.size.w).abs());
+            assert!(
+                off.max((a.size.h - b.size.h).abs()) <= 1.5,
+                "{what}: {a:?} {b:?}"
+            );
+        };
+        // One window: centred on its card at GNOME's cap, then at 0.94.
+        let (neighbour, rest) = (card(&open, 1).rect.to_f64(), of(&open, 2));
+        let size = Size::<f64, Logical>::from((500.0, 350.0)).upscale(0.95 * INACTIVE_SCALE);
+        let centred = neighbour.loc + (neighbour.size.to_point() - size.to_point()).downscale(2.0);
+        near(rest.exact, Rectangle::new(centred, size), "at rest");
+        assert!(!rest.active && rest.clip == Some(card(&open, 1).rect));
+
+        // The open and close transition glides it from its desktop place.
+        let closed = transition(&open, 1e-9, output(), 32, &windows);
+        let half = transition(&open, 0.5, output(), 32, &windows);
+        near(
+            of(&half, 2).exact,
+            lerp_exact(of(&closed, 2).exact, rest.exact, 0.5),
+            "half open",
+        );
+
+        // A held workspace swipe carries it to the active slot and the
+        // leaving window to its neighbour slot, neither jumping nor cut.
+        let next = layout(output(), 32, &[0, 1], 1, &windows);
+        for (from, to) in [(&open, &next), (&next, &open)] {
+            for id in [1, 2] {
+                for (t, end) in [(1e-6, from), (1.0 - 1e-6, to)] {
+                    near(of(&blend(from, to, t), id).exact, of(end, id).exact, "end");
+                }
+                for t in [0.001, 0.25, 0.5, 0.75, 0.999] {
+                    let scene = blend(from, to, t);
+                    let p = of(&scene, id);
+                    let drawn = scene.drawn_previews();
+                    let clip = drawn.iter().rfind(|p| p.id == id).unwrap().clip;
+                    assert!(
+                        clip.is_none_or(|c| c.to_f64().contains_rect(p.exact)),
+                        "{id} at {t}: {:?} cut by {clip:?}",
+                        p.exact
+                    );
+                }
             }
         }
     }
@@ -8361,6 +8611,22 @@ mod tests {
                 .any(|(a, b)| (a - b).abs() > 1.5);
             assert!(!off, "{what}: {ours:?}, GNOME {:?}", [x, y, w, h]);
         };
+        // The moved window on the other workspace, appearing only.
+        const MOVED: [[f64; 4]; 13] = [
+            [1624.5313, 384.2656, 0.0, 0.0],
+            [1482.6133, 318.1641, 217.8945, 152.7539],
+            [1389.5039, 279.5859, 350.0547, 245.4063],
+            [1344.5664, 259.4609, 417.9258, 292.9883],
+            [1330.0977, 251.3984, 442.9258, 310.5195],
+            [1328.3086, 250.3906, 446.5, 313.0195],
+            [1328.3086, 250.3906, 446.5, 313.0195],
+            [1328.3086, 250.3906, 446.5, 313.0195],
+            [1328.3086, 250.3906, 446.5, 313.0195],
+            [1328.3086, 250.3906, 446.5, 313.0195],
+            [1328.3086, 250.3906, 446.5, 313.0195],
+            [1328.3086, 250.3906, 446.5, 313.0195],
+            [1328.3086, 250.3906, 446.5, 313.0195],
+        ];
         let mut motion = OverviewMotion::default();
         opened(&mut motion);
         motion.step_scene(0.0, &bare, cues(false, false), None, AWAY);
@@ -8395,6 +8661,13 @@ mod tests {
                 let moved = |p: &&Preview| p.id == 1 && !on_strip(&scene, p);
                 let copies: Vec<_> = scene.previews.iter().filter(moved).collect();
                 assert!(copies.len() <= 1, "{at}: {copies:?}");
+                if name == "strip-appear" {
+                    let beside = scene.cards.iter().find(|c| !c.active).unwrap();
+                    let p = copies[0];
+                    assert_eq!(p.clip, Some(beside.rect), "{at}");
+                    close(p.exact, MOVED[i], &format!("{at} moved window"));
+                    assert!(p.alpha == 1.0 || MOVED[i][2] == 0.0, "{at}: {p:?}");
+                }
                 let shown: Vec<_> = scene.previews.iter().filter(|p| p.clip.is_none()).collect();
                 assert_eq!(shown.len(), previews.len(), "{at}: {shown:?}");
                 for (id, gnome) in &previews {
