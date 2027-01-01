@@ -36,6 +36,8 @@ sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 from tuna_agent.session import Session, wait_for  # noqa: E402
 
 SIZE = (1280, 800)
+# The GTK shell's dash has GNOME's 64 pixel icons, which Runa has only on wider monitors (#4079).
+os.environ["RUNA_DASH_ICON"] = "64"
 CORNER = (SIZE[0] - 4, SIZE[1] - 4)
 CLOCK = (SIZE[0] // 2, 16)
 SYSTEM = (SIZE[0] - 30, 16)

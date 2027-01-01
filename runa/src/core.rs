@@ -426,6 +426,9 @@ fn run(
     let core = Rc::new(RefCell::new(Core {
         session: Session {
             connected: control.is_some(),
+            dash_icon: std::env::var("RUNA_DASH_ICON")
+                .ok()
+                .and_then(|v| v.parse().ok()),
             dates: Same::new(read_dates(calendar.as_ref())),
             ..Default::default()
         },

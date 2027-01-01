@@ -30,6 +30,7 @@
 - cargo:icons_of_a_content_wide_dash_sit_in_the_centered_surface
 - runa:show_apps_icon_is_nine_dots_at_dock_sizes
 - runa:dash::tests::the_built_in_dash_shrinks_to_fit_its_monitor
+- runa:dash::tests::the_built_in_dash_has_smaller_icons_on_monitors_up_to_1366_wide
 - runa:drag::tests::room_for_a_dragged_app_does_not_shrink_the_dash_from_under_it
 - proof:S-RUNA-DOCKS
 
@@ -46,5 +47,6 @@ a drop on Show Apps, which reads "Unpin", unpins;
 a drop anywhere else changes nothing, as in GNOME 51 (G-DASH-PIN-DND).
 The old `tuna-shell/favorites.json` pins are imported once into `favorite-apps` when the shell starts with the key unset, and left in place for the legacy shell (G-FAVORITES-IMPORT).
 The dash icon's menu is the app menu of P-OV-05 (G-APP-MENU);
-dash.js `_adjustIconSize`: Runa's dash steps its icons down through 64, 48, 32, 24, 22 and 16 px until it fits the monitor's width with room for a dragged app, which is kept free also while nothing is dragged so that a drag does not change the size (`room_for_a_dragged_app_does_not_shrink_the_dash_from_under_it`), and scrolls when even 16 px icons don't fit (`the_built_in_dash_shrinks_to_fit_its_monitor`; 20 pinned apps on 1280x800 under headless sway, S-RUNA-DOCKS);
+Unlike GNOME, Runa's built-in dash starts at 32 px icons on a monitor up to 1366 wide, and at 64 px above that; a dock keeps the size its settings ask for (`the_built_in_dash_has_smaller_icons_on_monitors_up_to_1366_wide`; 1280x800 and 1600x900 under headless sway, S-RUNA-DOCKS);
+dash.js `_adjustIconSize`: Runa's dash steps its icons down through 64, 48, 32, 24, 22 and 16 px until it fits the monitor's width with room for a dragged app, which is kept free also while nothing is dragged so that a drag does not change the size (`room_for_a_dragged_app_does_not_shrink_the_dash_from_under_it`), and scrolls when even 16 px icons don't fit (`the_built_in_dash_shrinks_to_fit_its_monitor`; 26 pinned apps on 1280x800 under headless sway, S-RUNA-DOCKS);
 Runa's Show Apps picture is nine separate dots covering under a quarter of its box, at 16, 48 and 64 px as Rune covers it (`show_apps_icon_is_nine_dots_at_dock_sizes`, `runa/src/tests/show_apps.rs`) and at 48 px and 1x as drawn in the default auto-hiding dock under headless sway, at rest, hovered and checked (`runa/docks`); both run in `runa-gpu.yml`, outside the ledger's test list (#3727)

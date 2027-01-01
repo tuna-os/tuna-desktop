@@ -70,6 +70,11 @@ pub fn layout_on(s: &Session, on: &Spot, more: usize, room: bool) -> Layout {
         // The room for a dragged app is as wide as an icon, not as an item.
         let long = |look: &DashLook| look.size(count + more, line.is_some()).0;
         let mut look = DashLook::default();
+        // GNOME's full size is too big for HD screens and smaller ones (#4079).
+        if width > 0.0 && width <= 1366.0 {
+            look.icon = 32.0;
+        }
+        look.icon = s.dash_icon.unwrap_or(look.icon);
         for size in dock::ICON_SIZES.iter().rev().map(|&size| size as f32) {
             // The room counts even while there is none: icons that shrank only for it would take
             // the dash away from under the pointer that drags the app.
@@ -660,6 +665,28 @@ mod tests {
         let l = layout(&dock(ScreenEdge::Left, |p| p.show_apps = false), false);
         assert_eq!((l.start(), l.at[3]), (10.0, 157.0));
         assert!(l.has([5.0, l.at[1] + 4.0]) && !l.has([100.0, l.at[1] + 4.0]));
+    }
+
+    #[test]
+    fn the_built_in_dash_has_smaller_icons_on_monitors_up_to_1366_wide() {
+        let mut s = crate::tests::session();
+        s.dash_icon = None;
+        for (width, icon) in [(1280.0, 32.0), (1366.0, 32.0), (1367.0, 64.0)] {
+            s.screen = (width, 768.0);
+            assert_eq!(layout(&s, false).look.icon, icon, "{width}");
+        }
+        // A dock keeps the size its settings ask for.
+        let prefs = dock::Prefs::default();
+        let asked = prefs.icon as f32;
+        s.screen = (1366.0, 768.0);
+        s.dock = Some(dock::View {
+            prefs,
+            places: Default::default(),
+            docks: Vec::new(),
+            keys: false,
+            left: 0,
+        });
+        assert_eq!(layout(&s, false).look.icon, asked);
     }
 
     #[test]
