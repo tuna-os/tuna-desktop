@@ -17,6 +17,7 @@ use glib::variant::ObjectPath;
 
 use tuna_shell_control::gsettings::settings;
 
+use crate::audio_filter::{self, Filters};
 use crate::audio_state::{AudioState, Output, Snapshot};
 use crate::commands::settings_panel;
 use crate::extras::Extra;
@@ -32,7 +33,7 @@ use crate::shortcuts::Change;
 use crate::sound_feedback::{self, Stream};
 use crate::words::{fill, ntr, ptr, ptrs, tr, trs, trs_or};
 use crate::wwan::{self, WwanDevice};
-use crate::{audio_devices, mobile};
+use crate::{audio_devices, mic_tuning, mobile, speaker_tuning};
 
 // What the shared files look for here.
 pub use crate::light::{BrightnessStep, raise_legacy_backlight};
@@ -162,6 +163,13 @@ pub struct Services {
     brightness: Slide,
     /// The microphone, camera and sound switches of Settings. Set once this exists.
     privacy: OnceCell<Rc<Enforcer>>,
+    /// What sound goes through on its way to a device.
+    filters: Filters,
+    /// The compressor's plugin, when it is installed.
+    speaker_library: OnceCell<Option<PathBuf>>,
+    microphone_library: OnceCell<Option<PathBuf>>,
+    /// The filters of microphones, by name.
+    microphone_filters: RefCell<Vec<String>>,
     /// Looks for networks again. There while the Wi-Fi menu is open, which needs every access point.
     wifi_scan: RefCell<Option<glib::SourceId>>,
 }
@@ -194,6 +202,10 @@ impl Services {
             microphone: Slide::default(),
             brightness: Slide::default(),
             privacy: OnceCell::new(),
+            filters: Filters::default(),
+            speaker_library: OnceCell::new(),
+            microphone_library: OnceCell::new(),
+            microphone_filters: RefCell::default(),
             wifi_scan: RefCell::default(),
         });
         services.privacy.get_or_init(|| {
@@ -241,7 +253,81 @@ impl Services {
                 }
             });
         }
+        if let Some(devices) = &services.devices {
+            let s = Rc::downgrade(&services);
+            devices.connect_changed(Some(speaker_tuning::KEY), move |_, _| {
+                s.upgrade().iter().for_each(|s| s.tune_speakers());
+            });
+            let s = Rc::downgrade(&services);
+            devices.connect_changed(Some(mic_tuning::KEY), move |_, _| {
+                s.upgrade().iter().for_each(|s| s.tune_microphones());
+            });
+        }
         services
+    }
+
+    /// Has small built-in speakers play through the compressor, and nothing else.
+    fn tune_speakers(&self) {
+        let key = speaker_tuning::KEY;
+        let on = self.devices.as_ref().is_some_and(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key(key))
+                && s.boolean(key)
+        });
+        let state = self.state.borrow();
+        let speakers = on.then(|| speaker_tuning::speakers(&state.audio)).flatten();
+        let library = || audio_filter::library(speaker_tuning::LIBRARY);
+        let config = speakers.as_ref().and_then(|s| {
+            let library = self.speaker_library.get_or_init(library).as_ref()?;
+            Some(speaker_tuning::config(library, &s.name))
+        });
+        let name = speaker_tuning::NODE;
+        self.filters.keep(name, config);
+        let (Some(speakers), Some(node)) = (speakers, state.audio.node_named(name)) else {
+            return;
+        };
+        let param = speaker_tuning::ceiling_param;
+        let first = param(speaker_tuning::first_ceiling());
+        let new = param(speakers.ceiling);
+        if let Some(new) = self.filters.change(name, node, new, &first) {
+            glib::spawn_future_local(async move {
+                finish(&["pw-cli", "set-param", &node.to_string(), "Props", &new]).await
+            });
+        }
+    }
+
+    /// Has each chosen microphone that is connected heard through its own noise filter.
+    fn tune_microphones(&self) {
+        let key = mic_tuning::KEY;
+        let chosen = self.devices.as_ref().filter(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key(key))
+        });
+        let chosen: Vec<String> = chosen.map_or_else(Vec::new, |s| {
+            s.strv(key).iter().map(ToString::to_string).collect()
+        });
+        let state = self.state.borrow();
+        let microphones = if chosen.is_empty() {
+            Vec::new()
+        } else {
+            state.audio.microphones()
+        };
+        let library = || audio_filter::library(mic_tuning::LIBRARY);
+        let mut names = Vec::new();
+        for mic in mic_tuning::wanted(&microphones, &chosen) {
+            let Some(library) = self.microphone_library.get_or_init(library) else {
+                break;
+            };
+            let name = mic_tuning::filter_name(mic);
+            self.filters
+                .keep(&name, Some(mic_tuning::config(library, mic)));
+            names.push(name);
+        }
+        for old in self.microphone_filters.replace(names.clone()) {
+            if !names.contains(&old) {
+                self.filters.keep(&old, None);
+            }
+        }
     }
 
     fn wifi_menu_open(&self) -> bool {
@@ -1474,6 +1560,8 @@ async fn listen_to_audio(s: Rc<Services>) {
     loop {
         let started = Instant::now();
         follow_pipewire(&s, &mut heard).await;
+        // They lost PipeWire too.
+        s.filters.clear();
         delay = next_pipewire_restart(delay, started.elapsed());
         let had = {
             let state = &mut *s.state.borrow_mut();
@@ -1531,6 +1619,8 @@ async fn follow_pipewire(s: &Rc<Services>, heard: &mut bool) -> Option<()> {
             }
         };
         s.privacy.get().into_iter().for_each(|p| p.enforce());
+        s.tune_speakers();
+        s.tune_microphones();
         if new {
             // Only once: other programs may be louder, as in GNOME.
             if !*heard && s.state.borrow().sound.sink.is_some() {

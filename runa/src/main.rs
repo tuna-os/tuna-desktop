@@ -63,7 +63,6 @@ mod shared {
     pub mod lock_curtain_rules;
     pub mod logic;
     pub mod magnifier_sync;
-    pub mod mic_tuning;
     #[cfg_attr(test, allow(unused_imports))]
     pub mod malcontent;
     pub mod malcontent_usage;
@@ -136,7 +135,7 @@ use shared::{
     folders, gradia, hotplug_sniffer, i18n, ibus_lookup, idle_lock, input_aid_rules,
     introspect_forward, kbd_backlight, keybindings, launcher_entries, layout_mode, layout_tour,
     live_settings, location, lock_curtain_rules, logic, magnifier_sync, malcontent,
-    malcontent_usage, mic_tuning, monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram,
+    malcontent_usage, monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram,
     pad_osd_dbus, printers, privacy, privacy_enforcer, providers, quick_layout,
     remote_access_rules, removable_media, rfkill, run_completion, screencast_recorder,
     screencast_sources, screensaver, screenshot_request, screenshot_rules, screenshot_screens,
@@ -154,6 +153,7 @@ mod app_filter;
 mod app_icons;
 mod app_menu;
 mod attention;
+mod audio_filter;
 mod auth;
 mod background;
 mod banner;
@@ -315,6 +315,7 @@ mod lock_notifications {
     }
 }
 mod messages;
+mod mic_tuning;
 mod mobile;
 mod monitors;
 mod motion;
@@ -354,6 +355,7 @@ mod sharing;
 mod sheet;
 mod shield;
 mod shortcuts;
+mod speaker_tuning;
 mod speech_search;
 mod spot;
 mod strip;

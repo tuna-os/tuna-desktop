@@ -114,10 +114,11 @@ class SourceRpm(unittest.TestCase):
         self.git("init", "-q", ".")
         self.git("add", ".")
         self.git("commit", "-q", "-m", "x")
-        # The model downloader, without the network.
-        model = self.repo / "scripts/tuna-dictation-model"
-        model.write_text('#!/bin/sh\n[ "$1" = --download ] && touch "$2/model.gz"\n')
-        model.chmod(0o755)
+        # The model downloaders, without the network.
+        for name, file in (("tuna-dictation-model", "model.gz"), ("tuna-mic-model", "model.f32")):
+            model = self.repo / "scripts" / name
+            model.write_text(f'#!/bin/sh\n[ "$1" = --download ] && touch "$2/{file}"\n')
+            model.chmod(0o755)
         self.git("add", ".")
         self.git("commit", "-q", "-m", "model stub")
         stub = self.tmp / "bin/rpmbuild"
@@ -144,7 +145,7 @@ class SourceRpm(unittest.TestCase):
         self.assertEqual([path.name for path in built], ["tuna-desktop-stub.src.rpm"])
         with tarfile.open(built[0]) as srpm:
             source = f"tuna-desktop-{semver}.tar.gz"
-            self.assertEqual(sorted(srpm.getnames()), ["model.gz", "spec", source])
+            self.assertEqual(sorted(srpm.getnames()), ["model.f32", "model.gz", "spec", source])
             self.assertIn(f"\n%global semver {semver}\n", srpm.extractfile("spec").read().decode())
             with tarfile.open(fileobj=srpm.extractfile(source)) as tree:
                 self.assertIn(f"tuna-desktop-{semver}/packaging/copr/tuna-desktop.spec", tree.getnames())

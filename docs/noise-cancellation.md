@@ -12,7 +12,7 @@ noise removed, dictation included.
 - For each chosen microphone that is connected, Runa runs a PipeWire
   filter-chain with the LADSPA plugin of
   [`crates/mic-dsp`](../crates/mic-dsp/src/lib.rs). The configuration comes from
-  [`mic_tuning.rs`](../crates/shell-common/src/mic_tuning.rs).
+  [`mic_tuning.rs`](../runa/src/mic_tuning.rs).
 - The filter is a WirePlumber
   [smart filter](https://pipewire.pages.freedesktop.org/wireplumber/policies/smart_filters.html),
   which needs WirePlumber 0.5: apps still see and choose the real microphone,

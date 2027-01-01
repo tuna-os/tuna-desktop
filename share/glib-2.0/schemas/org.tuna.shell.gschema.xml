@@ -2291,6 +2291,15 @@
         removed from before apps hear them.
       </description>
     </key>
+    <key name="compress-built-in-speakers" type="b">
+      <default>false</default>
+      <summary>Louder built-in speakers</summary>
+      <description>
+        Whether sound on a laptop's own speakers goes through a compressor,
+        which makes quiet sound louder without clipping loud sound. Other
+        outputs, and speakers that have a tuning already, are left alone.
+      </description>
+    </key>
     <key name="migrated" type="b">
       <default>false</default>
       <summary>Extension settings imported</summary>

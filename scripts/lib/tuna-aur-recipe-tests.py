@@ -80,7 +80,7 @@ class AurRecipe(unittest.TestCase):
 
     def test_source_is_the_untagged_repository(self):
         recipe = self.recipe()
-        # The repository, then the dictation model both recipes fetch.
+        # The repository, then the models both recipes fetch.
         model = self.array(RECIPE, "noextract")
         sources = self.array(recipe, "source")
         self.assertEqual(sources[0], UPSTREAM)
@@ -103,6 +103,19 @@ class AurRecipe(unittest.TestCase):
         for name, digest in sums.items():
             self.assertIn(digest, arch)
             self.assertIn(f"/{name}.gz", spec)
+
+    def test_the_recipes_name_the_noise_model_the_script_checks(self):
+        script = (ROOT / "scripts/tuna-mic-model").read_text()
+        commit, digest = (re.search(rf"^{key}=([0-9a-f]+)$", script, re.MULTILINE)[1]
+                          for key in ("commit", "sum"))
+        arch = RECIPE.read_text()
+        self.assertIn(digest, arch)
+        self.assertIn(commit, arch)
+        self.assertIn(commit, (ROOT / "packaging/copr/tuna-desktop.spec").read_text())
+        flake = (ROOT / "flake.nix").read_text()
+        self.assertIn(commit, flake)
+        self.assertIn(digest, flake)
+        self.assertIn(commit, (ROOT / "third-party/dpdfnet/README.md").read_text())
 
     def test_source_url_can_be_overridden(self):
         recipe = self.recipe("--source-url", "file:///srv/tuna#commit=abc123")
