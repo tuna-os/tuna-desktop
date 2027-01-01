@@ -41,3 +41,10 @@ The fresh session starts in the overview, as a login does: the dialog holds the 
 G-WELCOME-LARGE-TEXT starts the shell at text scale 1.0 and again at 1.25 (Large Text) and compares the accessible heights of the title, description and buttons (#3590).
 V-WELCOME-DIALOG repeats the keyboard on the installed image's first login (#3584): Tab, Up and Down, then Return, or Escape on the app-integration boot.
 Runa Tuna offers the same from the same rules (`crates/shell-common/src/welcome_offers.rs`), checked in a session by `runa/welcome`, which also holds it back while a stand-in owns GNOME Initial Setup's bus name, or has a window with Tuna Setup's app id, with the overview closed (#3585, #3983).
+On an installed Ohio VM, the `Tuna Setup proof` job of [ohio run 53161615860](https://github.com/tuna-os/ohio/actions/runs/53161615860) passed on ohio `testing` at `d342bb160c1274a38560bd229fff9201906731bd` (tuna-os/ohio#679).
+The job asserts that Online Accounts and AI Assistant are each offered once and can be skipped.
+It asserts that the welcome appears afterwards without account or agent prompts, that Escape closes it, and that it does not return at the next login.
+It asserts that `default-agent` is empty and no account was added.
+The workflow run failed overall, because of the separate session restore proof in `Plain E2E stable`.
+Its `tuna-setup-proof` artifact holds screenshots only and expires on 2027-01-15.
+The installed image's digest is not in the artifact; it is only in that job's step summary (`Image:` line).

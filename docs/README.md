@@ -30,6 +30,7 @@ and plans under `.spektacular/` are historical records, not current state
 | Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
 | What fingers on a touchscreen do, beside GNOME and niri | [touch.md](touch.md) |
 | Noise cancellation for microphones | [noise-cancellation.md](noise-cancellation.md) |
+| Passkeys in browsers, and password managers beside them | [passkeys.md](passkeys.md) |
 | Every environment variable | [environment.md](environment.md) |
 | Which GSettings keys are honoured | [settings-map.md](settings-map.md), [settings-desktop-inventory.md](settings-desktop-inventory.md) |
 | A dock (Dash to Dock) or shell blur (Blur my Shell) | [dock-and-blur.md](dock-and-blur.md) |

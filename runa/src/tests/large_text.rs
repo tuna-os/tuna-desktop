@@ -1,7 +1,7 @@
 //! Runa's dialogs on a 1920x1080 screen at a text scale of 1 and of 1.5: the text grows, the card
 //! stays on the screen, and all of every label and button is in it.
 
-use rune::ElementInfo;
+use rune::{ElementInfo, Env, Runtime, TextStyle, col, text};
 
 use super::*;
 use crate::session::{Files, RunCommand};
@@ -50,6 +50,40 @@ fn words(all: &[ElementInfo]) -> Vec<(String, f32, bool)> {
         .collect()
 }
 
+/// A field's input is as high as its own line, whatever holds it: the box that is drawn is its
+/// parent, and this is the room in that.
+fn room(all: &[ElementInfo], field: &ElementInfo) -> [f32; 4] {
+    let entry = &all[field.parent.expect("a field is in an entry")];
+    let [x, y, w, h] = entry.rect;
+    let [left, top, right, bottom] = entry.inset;
+    [x + left, y + top, w - left - right, h - top - bottom]
+}
+
+/// A field's label is only drawn as its placeholder, which is not among the elements' texts: all of
+/// it has to fit on one line, as wide as the input and no higher than the entry.
+fn label_fits(what: &str, label: &str, all: &[ElementInfo], field: &ElementInfo) {
+    let style = field.text_style.as_ref().expect("a field has a font");
+    let words = (label.to_owned(), style.size, style.weight);
+    let line = |s: &(String, f32, f32), _: &mut Cx<_>| {
+        let words = text(s.0.clone()).font(TextStyle::new(s.1, s.2));
+        col().items_start().child(words.nowrap().key("line"))
+    };
+    let mut one = Runtime::new(words, line, (1e6, 1e3), Env::new(true, 1.0));
+    one.frame(0.0);
+    let ([_, _, long, high], _) = one.presented("line").unwrap();
+    let [_, _, w, _] = field.rect;
+    let [left, _, right, _] = field.inset;
+    assert!(
+        long <= w - left - right + HAIR,
+        "{what}: {label:?}, {long} wide, is cut: {field:?}"
+    );
+    let [.., tall] = room(all, field);
+    assert!(
+        high <= tall + HAIR,
+        "{what}: {label:?}, {high} high, is cut in {tall}: {field:?}"
+    );
+}
+
 /// Checks one dialog as it is drawn, with the buttons that answer it.
 fn check(what: &str, all: &[ElementInfo], answers: &[&str]) {
     let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
@@ -77,6 +111,14 @@ fn check(what: &str, all: &[ElementInfo], answers: &[&str]) {
             );
             assert!(inside(e.rect, e.visible), "{what}: clipped: {e:?}");
         }
+    }
+    // What is typed in a field is all in its entry.
+    let fields = |e: &&ElementInfo| !e.exiting && e.role == "textbox";
+    for e in all.iter().filter(fields) {
+        assert!(
+            inside(e.rect, room(all, e)),
+            "{what}: cut by its entry: {e:?}"
+        );
     }
     // Buttons, check boxes, options and fields. Those that don't scroll are all in sight.
     for e in all.iter().filter(|e| !e.exiting && e.focusable) {
@@ -347,9 +389,16 @@ fn prompted(what: &str, answers: &[&str], prompt: impl Fn() -> Prompt) {
             ui
         };
         let s = on_screen(asks(prompt()));
-        Surface::new(make, prompt::view, SCREEN, s)
+        let all = Surface::new(make, prompt::view, SCREEN, s)
             .runtime
-            .elements()
+            .elements();
+        for (i, asked) in prompt().fields.iter().enumerate() {
+            let key = format!("field-{i}");
+            let field = all.iter().find(|e| key_of(e) == Some(&key));
+            let field = field.unwrap_or_else(|| panic!("{what}: there is no {key}"));
+            label_fits(what, &asked.label, &all, field);
+        }
+        all
     });
 }
 

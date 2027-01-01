@@ -159,9 +159,9 @@ The manifest records host GTK **4.14.5**, private display/session/accessibility 
 
 Checked: end-session (busy applications, other users, updates and low battery, with and without the boot menu), held files, uninstall (with the choice about app data), display change, permission, keyboard aid, a portal's question (with choices, and with buttons side by side and stacked), the stuck-window warning, Run a Command (with and without an error), the polkit, keyring, Wi-Fi password, mount password and busy-volume prompts, and the welcome dialog.
 
-For each, the text grows, the card stays on the screen, and every label is inside the card and neither cut nor wider or higher than its box. Content of a scrolled list or scrolled middle may go on above and below; the answer buttons are outside it and in sight.
+For each, the text grows, the card stays on the screen, and every label is inside the card and neither cut nor wider or higher than its box. A password or PIM field's label, drawn as its placeholder, is measured on one line: it is no wider than the input and no higher than the entry box around it. The input of every text field, Run a Command's included, is inside its entry box. Content of a scrolled list or scrolled middle may go on above and below; the answer buttons are outside it and in sight.
 
-Not checked: VPN prompts, the screen-sharing, audio device and Matrix setup dialogs, the layout tour's cards, the welcome window once set aside, the lock screen's question and end-session dialog, and scrollbars at large text. An app name or busy reason too long for its one-line list row is cut, at either text size.
+Not checked by this file: VPN prompts, the cloud drive share confirmation, link offer and warning (`share_prompt.rs`), the audio device and Matrix setup dialogs, the layout tour's cards, the welcome window once set aside, the lock screen's question and end-session dialog, and scrollbars at large text. The share cards have their own test (`names_are_shown_in_full_or_nothing_is`): the text of the confirmation, link offer and warning is uncut and inside the card at text scales 1, 1.25 and 2, but that test does not put the cards on a 1920x1080 screen. An app name or busy reason too long for its one-line list row is cut, at either text size.
 
 ## Focus indication and the accessibility menu in the running shell (#351)
 

@@ -1,0 +1,15 @@
+[package]
+name = "tuna-passkeys"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Native messaging host that hands a browser's passkey requests to credentialsd (docs/passkeys.md)"
+
+[[bin]]
+name = "tuna-passkey-host"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+zbus.workspace = true
+futures-lite = "2"

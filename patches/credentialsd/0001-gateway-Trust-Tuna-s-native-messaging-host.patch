@@ -1,0 +1,41 @@
+From 678d9eebd79f84785edb8f207919393b360c5055 Mon Sep 17 00:00:00 2001
+From: James Reilly <jreilly1821@gmail.com>
+Date: Fri, 1 Jan 2027 17:15:25 +0000
+Subject: [PATCH] gateway: Trust Tuna's native messaging host
+
+Browsers reach credentialsd through the add-on until they use the Credential
+portal, which no xdg-desktop-portal release has yet. The add-on's native
+messaging host is a program outside any sandbox, so it can call credentialsd
+itself. It is recognised like the portal: by its executable, in the same
+mount namespace, which only root can replace.
+
+Upstream-Status: Not-applicable [Tuna's path; drop once browsers use a released Credential portal]
+---
+ credentialsd/src/gateway/mod.rs | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/credentialsd/src/gateway/mod.rs b/credentialsd/src/gateway/mod.rs
+index 5bc3e0e..e04842a 100644
+--- a/credentialsd/src/gateway/mod.rs
++++ b/credentialsd/src/gateway/mod.rs
+@@ -283,6 +283,9 @@ async fn should_trust_app_id(connection: &Connection, pidfd: BorrowedFd<'_>) ->
+         PathBuf::from("/usr/libexec/xdg-desktop-portal"),
+         PathBuf::from("/usr/local/lib/xdg-desktop-portal"),
+         PathBuf::from("/usr/local/libexec/xdg-desktop-portal"),
++        // Tuna Desktop's native messaging host, which asks for browsers that
++        // use the add-on while the portal is unreleased.
++        PathBuf::from("/usr/libexec/tuna-passkey-host"),
+     ];
+     if let Some(trusted_callers_env) = trusted_client_override(TRUSTED_CALLERS_ENV) {
+         let custom_paths = trusted_callers_env
+@@ -379,6 +382,7 @@ fn check_origin_from_app(
+             "org.gnome.Epiphany.Canary",
+             "org.gnome.Eolie",
+             "com.igalia.wig",
++            "org.tunaos.PasskeyHost",
+         ];
+         let mut privileged = trusted_clients.contains(&app_id.as_ref());
+         if !privileged
+-- 
+2.43.0
+
