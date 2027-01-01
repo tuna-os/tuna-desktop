@@ -1510,6 +1510,14 @@ pub fn logind_session_is_ours() -> bool {
         || std::env::var(crate::runtime::SESSION_KIND_ENV).is_ok_and(|kind| kind == "hardware")
 }
 
+/// Whether to follow logind from the start. [`logind_session_is_ours`]
+/// answers no until the hardware session is published, which is after this
+/// manager is up: asked only once here, it left every `systemctl reboot`
+/// looking like a crash.
+fn follows_logind(hardware: bool) -> bool {
+    hardware || logind_session_is_ours()
+}
+
 /// `SD_LOGIND_SKIP_INHIBITORS`, gnome-session's suspend flag.
 const SD_LOGIND_SKIP_INHIBITORS: u64 = 1 << 4;
 
@@ -2238,12 +2246,19 @@ const RELAUNCH_SPACING: Duration = Duration::from_millis(500);
 /// (`gio launch`, `GDesktopAppInfo`, as gnome-session relaunches through
 /// `g_desktop_app_info_launch_uris_as_manager`), on this compositor's
 /// display. The app registers again and gets reason `restore`.
+///
+/// Each gets an `app-*.scope` of its own, as what the shell launches does.
+/// The portals read the app id from it: an app that opens its display
+/// before it has an id (every PyGObject one) is nameless to them without,
+/// and then cannot register with the SaveRestore portal.
 fn relaunch(instances: Vec<(String, String)>, wayland_display: String) {
     let _ = std::thread::Builder::new()
         .name("tuna-app-relaunch".into())
         .spawn(move || {
+            let scoped = std::fs::read_to_string("/proc/self/cgroup")
+                .is_ok_and(|cgroup| tuna_extension::scope::in_session_slice(&cgroup));
             std::thread::sleep(RELAUNCH_DELAY);
-            for (app_id, instance) in instances {
+            for (index, (app_id, instance)) in instances.into_iter().enumerate() {
                 let Some(desktop) = crate::app_restore::desktop_file(&app_id) else {
                     eprintln!(
                         "tuna-compositor: session manager: {app_id} ({instance}) has no desktop file any more; not relaunched"
@@ -2251,18 +2266,50 @@ fn relaunch(instances: Vec<(String, String)>, wayland_display: String) {
                     continue;
                 };
                 eprintln!("tuna-compositor: session manager: relaunching {app_id} ({instance})");
-                let status = std::process::Command::new("gio")
-                    .arg("launch")
-                    .arg(&desktop)
-                    .env("WAYLAND_DISPLAY", &wayland_display)
-                    .stdin(std::process::Stdio::null())
-                    .status();
+                let launch = |scope: Option<String>| {
+                    relaunch_command(scope.as_deref(), &desktop)
+                        .env("WAYLAND_DISPLAY", &wayland_display)
+                        .stdin(std::process::Stdio::null())
+                        .status()
+                };
+                let mut status = launch(scoped.then(|| relaunch_scope(&app_id, index)));
+                if scoped && !status.as_ref().is_ok_and(|s| s.success()) {
+                    // No user manager to ask: as before, in this one's cgroup.
+                    status = launch(None);
+                }
                 if !status.as_ref().is_ok_and(|s| s.success()) {
                     eprintln!("tuna-compositor: session manager: relaunching {app_id} failed: {status:?}");
                 }
                 std::thread::sleep(RELAUNCH_SPACING);
             }
         });
+}
+
+/// The scope of the `index`th app relaunched at this login, named as the
+/// shell names its launches (`app_scope::scope_name` in `tuna-shell-host`).
+fn relaunch_scope(app_id: &str, index: usize) -> String {
+    format!(
+        "app-gnome-{}-{}r{index}.scope",
+        tuna_extension::scope::escape(app_id),
+        std::process::id()
+    )
+}
+
+/// `gio launch` of `desktop`, started inside `scope`: the app is in it from
+/// its first instruction, so no portal sees it outside.
+fn relaunch_command(scope: Option<&str>, desktop: &std::path::Path) -> std::process::Command {
+    let mut command = match scope {
+        Some(scope) => {
+            let mut command = std::process::Command::new("systemd-run");
+            command
+                .args(["--user", "--scope", "--quiet", "--collect"])
+                .args(["--slice=app.slice", "--unit", scope, "--", "gio"]);
+            command
+        }
+        None => std::process::Command::new("gio"),
+    };
+    command.arg("launch").arg(desktop);
+    command
 }
 
 /// Start the apps whose windows the last session remembered
@@ -2297,8 +2344,9 @@ pub(crate) fn reopen_windows(wayland_display: &str) {
 /// manager already owns the name (a nested run inside GNOME) the service
 /// stays off and nothing is ever inhibited here. Apps the last session
 /// saved are relaunched on `wayland_display` when the `app-restore`
-/// switch is on.
-pub fn start(wayland_display: &str) -> Share {
+/// switch is on. `hardware` is whether this is the session on the hardware,
+/// whose logind session is its own.
+pub fn start(wayland_display: &str, hardware: bool) -> Share {
     let wayland_display = wayland_display.to_owned();
     let share = Share::default();
     let served = share.clone();
@@ -2355,11 +2403,16 @@ pub fn start(wayland_display: &str) -> Share {
                             relaunch(instances, wayland_display);
                         }
                     }
-                    if logind_session_is_ours() {
+                    if follows_logind(hardware) {
                         let session = conn.clone();
                         zruntime::spawn(async move {
-                            let system = zbus::Connection::system().await?;
-                            save_before_logind_acts(session, system, restore).await
+                            let followed = async {
+                                let system = zbus::Connection::system().await?;
+                                save_before_logind_acts(session, system, restore).await
+                            };
+                            if let Err(e) = followed.await {
+                                eprintln!("tuna-compositor: session manager: a restart logind is asked for directly will look like a crash: {e}");
+                            }
                         })
                         .detach();
                     }
@@ -4086,6 +4139,38 @@ mod tests {
         log_out("ConfirmedLogout");
         wait_until("the fourth logout", || ended() == 4);
         assert!(asked.elapsed() < save_restore_portal::SAVE_TIMEOUT / 2);
+    }
+
+    #[test]
+    fn the_hardware_session_follows_logind_before_it_is_published() {
+        assert!(!crate::session_services::hardware_session());
+        assert!(follows_logind(true));
+    }
+
+    #[test]
+    fn a_relaunched_app_starts_in_a_scope_that_names_it() {
+        let scope = relaunch_scope("org.example.My-App", 1);
+        let pid = std::process::id();
+        assert_eq!(
+            scope,
+            format!("app-gnome-org.example.My\\x2dApp-{pid}r1.scope")
+        );
+        let words = |command: std::process::Command| {
+            std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let desktop = std::path::Path::new("/a/b.desktop");
+        assert_eq!(
+            words(relaunch_command(None, desktop)),
+            "gio launch /a/b.desktop"
+        );
+        assert_eq!(
+            words(relaunch_command(Some(&scope), desktop)),
+            format!("systemd-run --user --scope --quiet --collect --slice=app.slice --unit {scope} -- gio launch /a/b.desktop")
+        );
     }
 
     /// logind's `Inhibit`: held while the pipe's write end is open.
