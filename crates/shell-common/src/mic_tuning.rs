@@ -9,18 +9,13 @@
 
 use serde_json::{json, Value};
 
+use crate::audio_state::Microphone;
+
 pub const KEY: &str = "noise-cancelled-inputs";
 
 /// The LADSPA plugin's file and label (`crates/mic-dsp`).
 pub const PLUGIN: &str = "libtuna_mic_dsp.so";
 pub const LABEL: &str = "tuna_noise_suppressor";
-
-/// A connected microphone: PipeWire's `node.name` and what people call it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Microphone {
-    pub node_name: String,
-    pub description: String,
-}
 
 /// The connected microphones to clean, once each.
 pub fn wanted<'a>(connected: &'a [Microphone], chosen: &[String]) -> Vec<&'a Microphone> {

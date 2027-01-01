@@ -34,6 +34,14 @@ pub struct Output {
     pub selected: bool,
 }
 
+/// A connected microphone: PipeWire's `node.name`, which stays the same
+/// between sessions, and what people call it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Microphone {
+    pub node_name: String,
+    pub description: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub recording: bool,
@@ -275,6 +283,25 @@ impl AudioState {
                         .is_some_and(|node| self.is_camera_node(node))
                 })
         })
+    }
+
+    /// The microphones and other sources that are connected. A filter's own
+    /// node is an `Audio/Source/Internal`, so it is none of them.
+    pub fn microphones(&self) -> Vec<Microphone> {
+        let sources = self.objects.values().filter_map(|object| {
+            let props = &object["info"]["props"];
+            let class = props["media.class"].as_str()?;
+            if class != "Audio/Source" && class != "Audio/Source/Virtual" {
+                return None;
+            }
+            let node_name = props["node.name"].as_str().filter(|n| !n.is_empty())?;
+            let description = props["node.description"].as_str().unwrap_or(node_name);
+            Some(Microphone {
+                node_name: node_name.to_owned(),
+                description: description.to_owned(),
+            })
+        });
+        sources.collect()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -572,6 +599,28 @@ fn node_level(node: &Value) -> Option<(f64, bool)> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn microphones_are_sources_and_not_their_filters() {
+        let mut audio = AudioState::default();
+        let node = |id: u64, class: &str, name: &str| {
+            serde_json::json!({"id": id, "info": {"props": {
+                "media.class": class, "node.name": name, "node.description": "Desk"}}})
+        };
+        let graph = serde_json::json!([
+            node(1, "Audio/Source", "usb"),
+            node(2, "Audio/Source/Internal", "tuna-noise-cancel.usb"),
+            node(3, "Audio/Sink", "speakers"),
+            node(4, "Audio/Source", ""),
+        ]);
+        audio.feed(graph.to_string().as_bytes()).unwrap();
+        let found = audio.microphones();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].node_name.as_str(), found[0].description.as_str()),
+            ("usb", "Desk")
+        );
+    }
+
     #[test]
     fn amplified_backend_level_is_not_silently_truncated() {
         let node = json!({"info":{"params":{"Props":[{"channelVolumes":[1.728],"mute":false}]}}});
