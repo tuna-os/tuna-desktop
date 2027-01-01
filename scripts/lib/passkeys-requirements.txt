@@ -1,0 +1,4 @@
+# The website of scripts/tuna-passkeys-proof and the client of
+# scripts/tests/test_security_key.py. cryptography comes from Ubuntu.
+fido2==2.3.0 \
+    --hash=sha256:5fccd1751dcee50a27c2d437c5469b92eaaabc85611a7b63eb51e605247014ad

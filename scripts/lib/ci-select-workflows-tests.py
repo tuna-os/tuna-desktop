@@ -106,7 +106,7 @@ class Selection(unittest.TestCase):
         self.assertIn(stand_in, triggers(load("runa-gpu.yml"))["push"]["paths"])
 
     def test_a_rust_release_runs_the_workflows_that_build_with_it(self):
-        self.assertEqual(m.select(["rust-toolchain.toml"]), ["ratchet", "coverage", "visual-capture", "stress", "runa"])
+        self.assertEqual(m.select(["rust-toolchain.toml"]), ["ratchet", "coverage", "visual-capture", "stress", "runa", "passkeys"])
 
     def test_the_selector_edit_runs_every_workflow(self):
         self.assertEqual(m.select(["scripts/ci-select-workflows"]), list(m.WORKFLOWS))
