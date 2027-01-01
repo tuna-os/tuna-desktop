@@ -71,7 +71,7 @@ with wave.open(sys.argv[1], "wb") as f:
     f.setparams((1, 2, 48000, 0, "NONE", ""))
     f.writeframes(b"".join(struct.pack("<h", int(random.gauss(0, 600))) for _ in range(48000 * 12)))
 P
-cp "$root/scripts/lib/tuna-dictation-speech.wav" "$dir/voice.wav"
+cp "$root/runa/microphones-voice.wav" "$dir/voice.wav"
 # measure SOUND: the level in dB of what is recorded from each microphone while it plays, without the
 # first second.
 measure() {

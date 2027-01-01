@@ -176,6 +176,7 @@ impl Engine {
         if let Some(session) = &self.session {
             feedback::osd(session, preedit.text());
         }
+        feedback::cue(preedit);
     }
 
     fn aux(&self, text: &str, visible: bool) {

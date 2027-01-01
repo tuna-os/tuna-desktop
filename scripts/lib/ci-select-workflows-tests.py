@@ -667,5 +667,25 @@ class WorkflowSize(unittest.TestCase):
         self.assertIn("scripts/check-workflow-size", [step.get("run") for step in steps])
 
 
+class RunaScriptInputs(unittest.TestCase):
+    """The repository files a runa/ script reads through its $root."""
+
+    def inputs(self):
+        for script in sorted((ROOT / "runa").iterdir()):
+            if script.is_file() and not script.suffix:
+                for path in re.findall(r'\$root/([\w.-]+(?:/[\w.-]+)+)', script.read_text()):
+                    if not path.startswith(("target/", "runa/target/", "runa/.deps/")):
+                        yield script.name, path
+
+    def test_they_exist(self):
+        missing = [(s, p) for s, p in self.inputs() if not (ROOT / p).exists()]
+        self.assertEqual(missing, [])
+
+    def test_the_microphones_voice_selects_the_workflow_that_plays_it(self):
+        voices = [p for s, p in self.inputs() if s == "microphones" and p.endswith(".wav")]
+        self.assertEqual(len(voices), 1)
+        self.assertTrue(m.matches(voices[0], m.WORKFLOWS["runa"]), voices)
+
+
 if __name__ == "__main__":
     unittest.main()

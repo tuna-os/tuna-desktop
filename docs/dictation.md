@@ -55,6 +55,10 @@ text is never typed somewhere you did not start it. A recording stops after
 five minutes. Errors appear on the shell's OSD, in the input method's
 auxiliary text and in the journal.
 
+With event sounds on, the sound theme plays `message-new-instant` as
+"Listening…" appears. Hex plays its own sounds as you stop (its
+`sound_effects` setting).
+
 **F9 conflicts.** The grab takes plain F9 from every application. Files,
 Calendar, Disks, Image Viewer, Text Editor, Papers and File Roller bind it;
 change the dictation key if you use those.
