@@ -69,6 +69,7 @@ SETTINGS_APPS_APP = "org.tuna.VmApps"
 SETTINGS_APPS_ENTRIES = {
     "background": ("background", "background"),
     "notifications": ("notifications", "notification"),
+    "camera": ("devices", "camera"),
 }
 # V-IME: the nested proof's IBus engine (scripts/lib/tuna-ibus-test-engine.py)
 # and the installed programs it composes through.
@@ -2767,7 +2768,7 @@ def parse_settings_apps_permission(raw):
     return value
 
 
-def user_settings_apps_store(action="get", background=None, notifications=None):
+def user_settings_apps_store(action="get", background=None, notifications=None, camera=None):
     """Session user: read or restore the PermissionStore entries backed by
     GNOME Settings > Apps for SETTINGS_APPS_APP."""
     from gi.repository import Gio, GLib
@@ -2788,7 +2789,9 @@ def user_settings_apps_store(action="get", background=None, notifications=None):
         return list(found[SETTINGS_APPS_APP]) if SETTINGS_APPS_APP in found else None
 
     if action == "restore":
-        for key, raw in (("background", background), ("notifications", notifications)):
+        for key, raw in (("background", background), ("notifications", notifications), ("camera", camera)):
+            if key == "camera" and raw is None:  # not asked to restore it
+                continue
             entry = SETTINGS_APPS_ENTRIES[key]
             value = parse_settings_apps_permission(raw)
             if value is None:
@@ -2801,28 +2804,37 @@ def user_settings_apps_store(action="get", background=None, notifications=None):
 
     return {"app": SETTINGS_APPS_APP,
             "background": read_entry(SETTINGS_APPS_ENTRIES["background"]),
-            "notifications": read_entry(SETTINGS_APPS_ENTRIES["notifications"])}
+            "notifications": read_entry(SETTINGS_APPS_ENTRIES["notifications"]),
+            "camera": read_entry(SETTINGS_APPS_ENTRIES["camera"])}
 
 
 def settings_apps_store(action, *args):
     if action == "get" and not args:
         return consent_permissions("user-settings-apps-store", "get")
-    if action == "restore" and len(args) == 2:
-        parse_settings_apps_permission(args[0])
-        parse_settings_apps_permission(args[1])
-        return consent_permissions("user-settings-apps-store", "restore", args[0], args[1])
+    if action == "restore" and len(args) in (2, 3):
+        for arg in args:
+            parse_settings_apps_permission(arg)
+        return consent_permissions("user-settings-apps-store", "restore", *args)
     raise ValueError("unknown settings-apps store request")
 
 
-def settings_apps_background():
-    """One RequestBackground call from inside SETTINGS_APPS_APP's Flatpak
-    sandbox, and the portal's answer as the client printed it."""
-    ran = as_user("flatpak", "run", "--command=tuna-vm-shortcuts-client", SETTINGS_APPS_APP, "--background",
+def settings_apps_portal_call(what):
+    """One portal call from inside SETTINGS_APPS_APP's Flatpak sandbox, and
+    the portal's answer as the client printed it."""
+    ran = as_user("flatpak", "run", "--command=tuna-vm-shortcuts-client", SETTINGS_APPS_APP, f"--{what}",
                   check=False, timeout=40)
     lines = ran.stdout.strip().splitlines()
     if not lines:
-        raise RuntimeError(f"the sandboxed background caller said nothing: {ran.stderr.strip()[-500:]}")
+        raise RuntimeError(f"the sandboxed {what} caller said nothing: {ran.stderr.strip()[-500:]}")
     return json.loads(lines[-1])
+
+
+def settings_apps_background():
+    return settings_apps_portal_call("background")
+
+
+def settings_apps_camera():
+    return settings_apps_portal_call("camera")
 
 
 def settings_apps_identity():
@@ -3900,7 +3912,7 @@ def main():
     if len(sys.argv) == 2 and sys.argv[1] == "user-settings-apps-owner":
         print(json.dumps(user_owners({"store": "org.freedesktop.impl.portal.PermissionStore"})))
         return
-    if len(sys.argv) in (3, 5) and sys.argv[1] == "user-settings-apps-store":
+    if len(sys.argv) in (3, 5, 6) and sys.argv[1] == "user-settings-apps-store":
         print(json.dumps(user_settings_apps_store(*sys.argv[2:])))
         return
     if len(sys.argv) == 3 and sys.argv[1] in ("user-media-settings", "user-media-state"):
@@ -4043,6 +4055,8 @@ def main():
         result = settings_apps_restart_store()
     elif action == "app-settings-apps-background":
         result = settings_apps_background()
+    elif action == "app-settings-apps-camera":
+        result = settings_apps_camera()
     elif action.startswith("app-client-"):
         result = held_client(action.removeprefix("app-client-"), *sys.argv[2:])
     elif action.startswith("app-media-"):

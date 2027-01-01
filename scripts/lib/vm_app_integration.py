@@ -65,6 +65,8 @@ SETTINGS_APPS_TOGGLES = (
     ("background", "Run in Background", "Allow activity when the app is closed"),
     ("notifications", "Notifications", "Show system notifications"),
 )
+# Shown only when the store has an entry for the app (cc-applications-panel.c).
+SETTINGS_APPS_CAMERA = ("camera", "Camera", "Take pictures with the camera")
 SETTINGS_APPS_REGISTER_TIMEOUT = 30
 SETTINGS_APPS_TIMEOUT = 30
 SETTINGS_APPS_TAB_LIMIT = 120
@@ -5512,6 +5514,42 @@ class Lane:
                 raise AppError(f"with the background store at {value!r}, RequestBackground answered "
                                f"Response {response}, background={background}")
 
+    def settings_apps_camera(self, evidence):
+        """The Camera switch writes its PermissionStore entry, and the portal
+        enforces that entry on a call from the app's own sandbox. The caller
+        restores the original entries."""
+        key, title, subtitle = SETTINGS_APPS_CAMERA
+        record = evidence["camera"] = {"toggles": {}, "control": {}}
+        store = self.app("app-settings-apps-store", "get")
+        others = [serialize_settings_apps_store_value(store[name], name)
+                  for name in ("background", "notifications")]
+
+        def set_entry(value):
+            return self.app("app-settings-apps-store", "restore", *others, json.dumps([value]))
+
+        # Settings reads the store when it opens the page, so seed, then reopen.
+        self.app("wm-settings", "close", self.settings_key)
+        record["seeded"] = set_entry("yes")
+        self.settings_key = secrets.token_hex(8)
+        self.open_settings_apps_page(evidence)
+        _, node, _ = self.settings_apps_bring(
+            lambda nodes: apps_switch_row(nodes, title, subtitle), title, f"the {title!r} switch")
+        if not node["checked"]:
+            raise AppError(f"with the {key} store at 'yes', the {title!r} switch is off")
+        self.frame("settings-apps-camera.png")
+        self.toggle_apps_permission(key, title, subtitle, record)
+        for value, response in (("no", 1), ("yes", 0)):
+            seeded = set_entry(value)
+            reply = self.app("app-settings-apps-camera")
+            record["control"][value] = {"store": seeded, "reply": reply}
+            if reply.get("event") != "camera":
+                raise AppError(f"AccessCamera got no answer: {reply.get('error')}")
+            if reply.get("sandboxed") is not True:
+                raise AppError("AccessCamera was not called from inside a Flatpak sandbox")
+            if reply.get("response") != response:
+                raise AppError(f"with the camera store at {value!r}, AccessCamera answered "
+                               f"Response {reply.get('response')}")
+
     def open_settings_apps_page(self, evidence, list_frame=None):
         """Open Settings > Apps and click through to the Flatpak app's page;
         returns that page's nodes."""
@@ -5617,6 +5655,7 @@ class Lane:
                 raise AppError(f"Settings > Apps did not toggle {', '.join(missing)}")
             self.settings_apps_background_control(evidence)
             self.settings_apps_persistence(evidence)
+            self.settings_apps_camera(evidence)
             evidence.pop("last_tree", None)  # kept only for a failed run
         except errors as error:
             failures.append(f"{type(error).__name__}: {error}")
@@ -5631,7 +5670,8 @@ class Lane:
                 def restore_store():
                     bg_arg = serialize_settings_apps_store_value(original_store["background"], "background")
                     notif_arg = serialize_settings_apps_store_value(original_store["notifications"], "notifications")
-                    return self.app("app-settings-apps-store", "restore", bg_arg, notif_arg)
+                    camera_arg = serialize_settings_apps_store_value(original_store["camera"], "camera")
+                    return self.app("app-settings-apps-store", "restore", bg_arg, notif_arg, camera_arg)
                 steps.append(restore_store)
             for step in steps:
                 try:

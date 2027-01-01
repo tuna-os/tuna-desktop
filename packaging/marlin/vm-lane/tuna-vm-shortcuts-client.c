@@ -13,6 +13,10 @@
  *
  * V-SETTINGS-APPS's caller (#361): asks org.freedesktop.portal.Background once
  * to run in the background, prints the Response as one JSON line and exits.
+ *
+ *   tuna-vm-shortcuts-client --camera
+ *
+ * The same for org.freedesktop.portal.Camera.AccessCamera.
  * Original code. */
 #include <gio/gio.h>
 #include <glib-unix.h>
@@ -145,19 +149,25 @@ static void subscribe(const char *path, const char *interface, GDBusSignalCallba
                                        data, NULL);
 }
 
-static void on_background(GDBusConnection *connection, const char *sender, const char *path, const char *interface,
-                          const char *name, GVariant *parameters, gpointer loop) {
+struct once {
+    const char *event;
+    GMainLoop *loop;
+};
+
+static void on_once(GDBusConnection *connection, const char *sender, const char *path, const char *interface,
+                    const char *name, GVariant *parameters, gpointer data) {
     (void)connection, (void)sender, (void)path, (void)interface, (void)name;
     guint32 response;
     g_autoptr(GVariant) results = NULL;
     gboolean background;
+    const struct once *once = data;
     g_variant_get(parameters, "(u@a{sv})", &response, &results);
-    printf("{\"event\": \"background\", \"sandboxed\": %s, \"response\": %u",
+    printf("{\"event\": \"%s\", \"sandboxed\": %s, \"response\": %u", once->event,
            g_file_test("/.flatpak-info", G_FILE_TEST_EXISTS) ? "true" : "false", response);
     if (g_variant_lookup(results, "background", "b", &background))
         printf(", \"background\": %s", background ? "true" : "false");
     printf("}\n");
-    g_main_loop_quit(loop);
+    g_main_loop_quit(once->loop);
 }
 
 static gboolean unanswered(gpointer data) {
@@ -167,19 +177,26 @@ static gboolean unanswered(gpointer data) {
     exit(1);
 }
 
-static int request_background(void) {
+/* One call that answers with a Request Response. */
+static int request_once(gboolean camera) {
     g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
-    g_autofree char *request = request_path("background");
-    subscribe(request, "org.freedesktop.portal.Request", on_background, loop);
+    struct once once = {camera ? "camera" : "background", loop};
+    g_autofree char *request = request_path(once.event);
+    subscribe(request, "org.freedesktop.portal.Request", on_once, &once);
     GVariantBuilder options;
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
-    g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string("background"));
+    g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(once.event));
+    const char *method = camera ? "AccessCamera" : "RequestBackground";
+    GVariant *arguments = camera ? g_variant_new("(a{sv})", &options) : g_variant_new("(sa{sv})", "", &options);
     g_autoptr(GError) error = NULL;
-    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
-        bus, BUS_NAME, OBJECT, "org.freedesktop.portal.Background", "RequestBackground",
-        g_variant_new("(sa{sv})", "", &options), NULL, G_DBUS_CALL_FLAGS_NONE, 25000, NULL, &error);
+    g_autoptr(GVariant) reply =
+        camera ? g_dbus_connection_call_sync(bus, BUS_NAME, OBJECT, "org.freedesktop.portal.Camera", "AccessCamera",
+                                             arguments, NULL, G_DBUS_CALL_FLAGS_NONE, 25000, NULL, &error)
+               : g_dbus_connection_call_sync(bus, BUS_NAME, OBJECT, "org.freedesktop.portal.Background",
+                                             "RequestBackground", arguments, NULL, G_DBUS_CALL_FLAGS_NONE, 25000,
+                                             NULL, &error);
     if (!reply) {
-        refused("RequestBackground", error);
+        refused(method, error);
         return 1;
     }
     g_timeout_add_seconds(20, unanswered, NULL);
@@ -189,7 +206,8 @@ static int request_background(void) {
 
 int main(int argc, char **argv) {
     gboolean background = argc == 2 && g_str_equal(argv[1], "--background");
-    if (argc != 3 && !background) {
+    gboolean camera = argc == 2 && g_str_equal(argv[1], "--camera");
+    if (argc != 3 && !background && !camera) {
         fprintf(stderr, "usage: tuna-vm-shortcuts-client NONCE TRIGGER\n");
         return 2;
     }
@@ -200,8 +218,8 @@ int main(int argc, char **argv) {
         refused("connect", error);
         return 1;
     }
-    if (background)
-        return request_background();
+    if (background || camera)
+        return request_once(camera);
     trigger = argv[2];
     g_autofree char *create = request_path("create"), *bind = request_path("bind");
     subscribe(create, "org.freedesktop.portal.Request", on_response, GINT_TO_POINTER(FALSE));

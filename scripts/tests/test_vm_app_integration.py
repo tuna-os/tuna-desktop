@@ -7232,6 +7232,8 @@ class SettingsAppsGuest:
         self.frames = []
         self.store = (dict(initial_store) if initial_store is not None
                       else {'background': None, 'notifications': None})
+        self.camera = None
+        self.camera_asked = []
         self.ui_override = {}
         self.restores = []
         self.portal_asked = []
@@ -7275,6 +7277,8 @@ class SettingsAppsGuest:
             if self.page and node['role'] == 'switch':
                 title = node['name'].replace('_', '')
                 key = {'Run in Background': 'background', 'Notifications': 'notifications'}.get(title)
+                if title == 'Camera' and self.broken != 'camera store dead':
+                    self.camera = ['no'] if self.camera == ['yes'] else ['yes']
                 if key is None:
                     return
                 if self.broken == f'{key} store dead':
@@ -7336,6 +7340,12 @@ class SettingsAppsGuest:
                       item('label', subtitle, 3, top + 16),
                       item('switch', '', 3, top, checked=checked)]
             top += 60
+        # GNOME Settings shows Camera only when the store has an entry for the app.
+        if self.camera is not None and self.broken != 'no camera row':
+            checked = self.camera != ['no'] and self.broken != 'camera switch starts off'
+            nodes += [item('switch', 'C_amera', 2, top, checked=checked),
+                      item('label', 'C_amera', 3, top),
+                      item('label', 'Take pictures with the camera', 3, top + 16)]
         return nodes
 
     def run(self, action, *args, timeout=60):
@@ -7344,13 +7354,25 @@ class SettingsAppsGuest:
             return {'installed': app.SETTINGS_APPS_ID, 'metadata': ['[Application]', f'name={app.SETTINGS_APPS_ID}']}
         if action == 'app-settings-apps-store':
             if args[0] == 'get':
-                return {'app': app.SETTINGS_APPS_ID, **self.store}
+                return {'app': app.SETTINGS_APPS_ID, **self.store, 'camera': self.camera}
             if args[0] == 'restore':
                 self.restores.append(args[1:])
                 bg, notif = json.loads(args[1]), json.loads(args[2])
+                if len(args) == 4:
+                    self.camera = json.loads(args[3])
                 self.store['background'] = bg
                 self.store['notifications'] = notif
-                return {'app': app.SETTINGS_APPS_ID, **self.store}
+                return {'app': app.SETTINGS_APPS_ID, **self.store, 'camera': self.camera}
+        if action == 'app-settings-apps-camera':
+            self.camera_asked.append(self.camera)
+            if self.broken == 'camera portal unanswered':
+                return {'event': 'refused', 'stage': 'Response', 'error': 'no Response from the portal'}
+            response = 1 if self.camera == ['no'] else 0
+            if self.broken == 'camera granted despite no':
+                response = 0
+            if self.broken == 'camera denied despite yes':
+                response = 1
+            return {'event': 'camera', 'sandboxed': self.broken != 'camera host caller', 'response': response}
         if action == 'app-settings-apps-background':
             self.portal_asked.append(self.store['background'])
             if self.broken == 'portal unanswered':
@@ -7514,7 +7536,7 @@ class SettingsApps(unittest.TestCase):
     def test_settings_apps_switches_persist_across_settings_and_store_restarts(self):
         failures, evidence, guest = self.drive(scrolled=False)
         self.assertEqual(failures, [])
-        self.assertEqual((guest.opens, guest.store_restarts), (2, 1))
+        self.assertEqual((guest.opens, guest.store_restarts), (3, 1))
         record = evidence['persistence']
         for when in ('before', 'after'):
             self.assertEqual(record[when]['store']['background'], ['no'])
@@ -7540,6 +7562,70 @@ class SettingsApps(unittest.TestCase):
                     failures, _, guest = self.drive(broken=broken, scrolled=False, initial_store=initial)
                     self.assertIn(snippet, '; '.join(failures))
                     self.assertEqual(guest.store, initial)
+
+    def test_settings_apps_camera_switch_and_portal_follow_the_store(self):
+        for initial in (None, ['no'], ['ask']):
+            with self.subTest(initial=initial):
+                guest = SettingsAppsGuest(scrolled=False)
+                guest.camera = initial
+                with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+                    lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+                    self.assertEqual(lane.run_settings_apps(), [])
+                    lane.close()
+                    record = json.loads((Path(out) / 'app-integration/settings-apps.json').read_text())['camera']
+                toggle = record['toggles']['camera']
+                self.assertTrue(toggle['initial_checked'])
+                self.assertEqual(toggle['toggled']['camera'], ['no'])
+                self.assertEqual(toggle['restored']['camera'], ['yes'])
+                self.assertEqual(guest.camera_asked, [['no'], ['yes']])
+                self.assertEqual(record['control']['no']['reply']['response'], 1)
+                self.assertEqual(record['control']['yes']['reply']['response'], 0)
+                self.assertIn('settings-apps-camera.png', guest.frames)
+                self.assertEqual(guest.camera, initial)
+                self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_settings_apps_camera_fails_and_restores(self):
+        for broken, snippet in (
+                ('no camera row', "'Camera' switch"),
+                ('camera switch starts off', "'Camera' switch is off"),
+                ('camera store dead', "toggling 'Camera'"),
+                ('camera granted despite no', "camera store at 'no'"),
+                ('camera denied despite yes', "camera store at 'yes'"),
+                ('camera portal unanswered', 'no Response from the portal'),
+                ('camera host caller', 'Flatpak sandbox'),
+        ):
+            for initial in (None, ['ask']):
+                with self.subTest(broken=broken, initial=initial):
+                    guest = SettingsAppsGuest(broken=broken, scrolled=False)
+                    guest.camera = initial
+                    with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+                        lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+                        failures = lane.run_settings_apps()
+                        lane.close()
+                    self.assertIn(snippet, '; '.join(failures))
+                    self.assertEqual(guest.camera, initial)
+                    self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_guest_camera_request_runs_inside_the_apps_sandbox(self):
+        probe = CaptureLock.probe(self)
+        calls = []
+
+        def as_user(*command, **options):
+            calls.append(command)
+            return mock.Mock(stdout='{"event": "camera", "sandboxed": true, "response": 1}\n',
+                             stderr='', returncode=0)
+
+        with mock.patch.dict(probe, {'as_user': as_user}):
+            self.assertEqual(probe['settings_apps_camera']()['response'], 1)
+        self.assertEqual(calls, [('flatpak', 'run', '--command=tuna-vm-shortcuts-client',
+                                  app.SETTINGS_APPS_ID, '--camera')])
+        with mock.patch.dict(probe, {'consent_permissions': lambda *cmd: {'cmd': cmd}}):
+            self.assertEqual(probe['settings_apps_store']('restore', 'null', 'null', '["no"]'),
+                             {'cmd': ('user-settings-apps-store', 'restore', 'null', 'null', '["no"]')})
+            with self.assertRaises(ValueError):
+                probe['settings_apps_store']('restore', 'null', 'null', 'no')
+        client = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane/tuna-vm-shortcuts-client.c'
+        self.assertIn('"org.freedesktop.portal.Camera", "AccessCamera"', client.read_text())
 
     def test_guest_settings_apps_identity_and_store_restart(self):
         probe = CaptureLock.probe(self)
@@ -7634,6 +7720,11 @@ class SettingsApps(unittest.TestCase):
         with mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository),
                                            'gi.repository': repository}):
             probe['user_settings_apps_store']('restore', '["no"]', 'null')
+            restored = len(calls)
+            probe['user_settings_apps_store']('restore', 'null', 'null', '["no"]')
+        self.assertIn(('SetPermission', '(sbssas)',
+                       ('devices', True, 'camera', app.SETTINGS_APPS_ID, ['no'])), calls[restored:])
+        del calls[restored:]
 
         self.assertEqual(calls[:3], [
             ('SetPermission', '(sbssas)',
@@ -7643,7 +7734,8 @@ class SettingsApps(unittest.TestCase):
              ('notifications', 'notification', app.SETTINGS_APPS_ID)),
         ])
         self.assertEqual(calls[3:], [('Lookup', '(ss)', ('background', 'background')),
-                                     ('Lookup', '(ss)', ('notifications', 'notification'))])
+                                     ('Lookup', '(ss)', ('notifications', 'notification')),
+                                     ('Lookup', '(ss)', ('devices', 'camera'))])
 
 
 if __name__ == '__main__':
