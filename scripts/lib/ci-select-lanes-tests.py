@@ -1252,6 +1252,11 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
+        # #4014: G-RESTORE-TRANSFER and G-RESTORE-ASSIST.
+        for path in ("crates/transfer-app/src/restore.rs", "crates/assist-app/src/main.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('session-restore-gtk', pr(path, run=run))
 
     def test_the_assist_host_app_runs_the_lanes_that_prove_and_package_it(self):
         # #1825, ADR 0028 step 5: G-ASSIST-HOST-APP-LOGIC runs in
