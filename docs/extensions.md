@@ -213,7 +213,7 @@ send none, even for additions they have.
 | `system-status` | `subscribe` and `unsubscribe`, and the `status` event ([System status](#system-status)) | #2485 |
 | `search-provider` | The `search` and `activate-result` events, and `search-results` ([Answering searches](#answering-searches)) | #1911 |
 | `tone` | `tone` on `set-indicator`, `set-panel-menu` and `set-toggle` | #2496 |
-| `copy-secret` | `copy-secret` ([Copying a secret](#copying-a-secret)) | #PRNUM |
+| `copy-secret` | `copy-secret` ([Copying a secret](#copying-a-secret)) | #4105 |
 
 A new addition appends its name to `FEATURES` in
 `crates/extension/src/protocol.rs` and its row here; a unit test compares
