@@ -12,6 +12,8 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 CREDENTIALSD=e6a1c980ac84880be46de3b3f6600a868c34fe11
+# v0.20.4, the oldest credentialsd accepts; Ubuntu 26.04 has 0.19.
+BLUEPRINT=31b62c24a72c1670d2d93dcdf2d130f1ae12778e
 PROXY=6ed8dc156702494471e7dab4c03b9bdbe48d4573
 FIREFOX_VERSION=162.0
 FIREFOX_SHA256=
@@ -46,6 +48,10 @@ case ${1:?usage: ci-passkeys-setup key|service|install|browsers [DIR]} in
   service)
     out=$(realpath -m "${2:?}") build=$(mktemp -d)
     trap 'rm -rf "$build"' EXIT
+    fetch_commit https://github.com/GNOME/blueprint-compiler "$BLUEPRINT" "$build/blueprint"
+    meson setup "$build/b" "$build/blueprint" --prefix="$build/tools"
+    meson install -C "$build/b"
+    export PATH=$build/tools/bin:$PATH
     fetch_commit https://github.com/linux-credentials/credentialsd "$CREDENTIALSD" "$build/credentialsd"
     for patch in "$root"/patches/credentialsd/*.patch; do
       git -C "$build/credentialsd" apply "$patch"
