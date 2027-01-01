@@ -65,6 +65,19 @@ impl Fixture {
         fs::read_to_string(self.dir.path().join("store.json")).unwrap()
     }
 
+    /// A folder in the store's place, so that it cannot be saved.
+    fn break_store(&self) {
+        let store = self.dir.path().join("store.json");
+        fs::rename(&store, store.with_extension("kept")).unwrap();
+        fs::create_dir(&store).unwrap();
+    }
+
+    fn mend_store(&self) {
+        let store = self.dir.path().join("store.json");
+        fs::remove_dir(&store).unwrap();
+        fs::rename(store.with_extension("kept"), &store).unwrap();
+    }
+
     fn pin(&self, path: &str) -> Result<(), DriveError> {
         self.drive().pin(path, &|_| {})
     }
@@ -227,13 +240,18 @@ fn a_held_file_in_a_pinned_folder_is_left_alone() {
     assert_eq!(remote.read("d/only.txt"), None);
     assert_eq!(drive.pinned(), ["d", "d/e/b.txt"]);
     assert_eq!(fs::read_dir(root.join("d")).unwrap().count(), 3);
-    // A later listing does not pin a held file either.
+    // A later listing does not pin a held file either, also a new record's.
+    remote.write("d/only.txt", "theirs");
     drive.refresh(&|_| {}).unwrap();
     assert_eq!(drive.pinned(), ["d", "d/e/b.txt"]);
+    // One found to be the remote's is kept by the same sync.
+    fs::write(root.join("d/a.txt"), "one").unwrap();
+    drive.sync(&|_| {}).unwrap();
+    assert_eq!(drive.pinned(), ["d", "d/a.txt", "d/e/b.txt"]);
     // Once the hold is lifted, the file is kept like the others.
     drive.accept_local_files().unwrap();
     assert!(drive.sync(&|_| {}).unwrap().failed.is_empty());
-    assert!(drive.pinned().contains(&"d/a.txt".to_owned()));
+    assert!(drive.pinned().contains(&"d/only.txt".to_owned()));
 }
 
 #[test]
@@ -324,14 +342,45 @@ fn a_drive_closed_while_freeing_a_folder_keeps_the_rest() {
 
 #[test]
 fn a_web_only_item_skipped_by_a_folder_pin_is_kept_once_it_has_bytes() {
-    let mut f = Fixture::new(FILES);
+    for restart in [false, true] {
+        let mut f = Fixture::new(FILES);
+        f.remote.set_web_only("d/a.txt");
+        f.pin("d").unwrap();
+        f.sync();
+        assert_eq!(f.pinned(), ["d", "d/e/b.txt"]);
+        if restart {
+            f.restart();
+        }
+        f.remote.write("d/a.txt", "real");
+        f.sync();
+        assert_eq!(f.read("d/a.txt"), "real", "restart: {restart}");
+        assert_eq!(f.pinned(), ["d", "d/a.txt", "d/e/b.txt"]);
+    }
+}
+
+#[test]
+fn pinning_a_folder_again_also_keeps_a_freed_file_that_is_web_only_now() {
+    let f = Fixture::new(FILES);
+    f.pin("d").unwrap();
+    f.free("d/a.txt").unwrap();
     f.remote.set_web_only("d/a.txt");
     f.pin("d").unwrap();
-    f.restart();
     f.remote.write("d/a.txt", "real");
     f.sync();
     assert_eq!(f.read("d/a.txt"), "real");
     assert_eq!(f.pinned(), ["d", "d/a.txt", "d/e/b.txt"]);
+}
+
+#[test]
+fn a_drive_closed_while_listing_pins_nothing() {
+    let f = Arc::new(Fixture::new(FILES));
+    let stored = f.stored();
+    let closer = Arc::downgrade(&f);
+    f.remote
+        .during_next_list(move || closer.upgrade().unwrap().drive().close());
+    assert!(f.pin("d").is_err());
+    assert!(f.pinned().is_empty());
+    assert_eq!(f.stored(), stored);
 }
 
 #[test]
@@ -346,6 +395,21 @@ fn a_freed_file_stays_freed_after_it_is_opened() {
     // Pinning the folder again keeps it.
     f.pin("d").unwrap();
     assert_eq!(f.pinned(), ["d", "d/a.txt", "d/e/b.txt"]);
+}
+
+#[test]
+fn a_pin_that_is_not_saved_leaves_a_freed_file_freed() {
+    for pinned_again in ["d/a.txt", "d"] {
+        let f = Fixture::new(FILES);
+        f.pin("d").unwrap();
+        f.free("d/a.txt").unwrap();
+        f.break_store();
+        assert!(f.pin(pinned_again).is_err(), "{pinned_again}");
+        assert_eq!(f.pinned(), ["d", "d/e/b.txt"], "{pinned_again}");
+        f.mend_store();
+        f.sync();
+        assert_eq!(f.pinned(), ["d", "d/e/b.txt"], "{pinned_again}");
+    }
 }
 
 #[test]

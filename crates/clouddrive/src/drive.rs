@@ -1375,11 +1375,13 @@ impl Drive {
         if self.is_folder(&path) {
             return self.pin_folder(&mut store, &path, sink);
         }
-        let set = |pinned| {
+        // Both flags, so that a failure restores both.
+        let set = |(pinned, freed)| {
             let mut records = lock(&self.records);
             let record = records.get_mut(&path)?;
-            record.freed &= !pinned;
-            Some(std::mem::replace(&mut record.pinned, pinned))
+            let old = (record.pinned, record.freed);
+            (record.pinned, record.freed) = (pinned, freed);
+            Some(old)
         };
         let mut before = None;
         let result = self.saving(&mut store, || {
@@ -1388,7 +1390,7 @@ impl Drive {
             }
             self.sync_item(&path, true, sink)?;
             // No record: the remote deleted it.
-            before = Some(set(true).ok_or(DriveError::NotFound)?);
+            before = Some(set((true, false)).ok_or(DriveError::NotFound)?);
             self.unhide(&path);
             self.save_numbers();
             Ok(())
@@ -1562,7 +1564,6 @@ impl Drive {
     /// held, not one that the person freed.
     fn take_folder_pin(&self, path: &RelPath) {
         if !self.under_folder_pin(path)
-            || self.is_stand_in(path)
             || (self.holds(path) && !matches!(self.tree.digest(path), Ok(None)))
         {
             return;
@@ -1617,7 +1618,6 @@ impl Drive {
                 Err(DriveError::Local(error)) if error.kind() == io::ErrorKind::NotADirectory => {
                     if let Some(record) = lock(&self.records).get_mut(&path) {
                         record.pinned = false;
-                        record.freed = true;
                     }
                 }
                 Err(error) => {

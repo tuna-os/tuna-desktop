@@ -27,6 +27,10 @@
 - cargo:a_drive_closed_while_freeing_a_folder_keeps_the_rest
 - cargo:a_web_only_item_skipped_by_a_folder_pin_is_kept_once_it_has_bytes
 - cargo:a_freed_file_stays_freed_after_it_is_opened
+- cargo:a_pin_that_is_not_saved_leaves_a_freed_file_freed
+- cargo:pinning_a_folder_again_also_keeps_a_freed_file_that_is_web_only_now
+- cargo:a_drive_closed_while_listing_pins_nothing
+- cargo:an_account_switched_off_while_a_folder_is_kept_downloads_no_more
 - proof:G-CLOUDDRIVE-CONFLICT
 - proof:G-CLOUDDRIVE-RESTART
 - proof:G-CLOUDDRIVE-NEWFILE

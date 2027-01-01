@@ -285,6 +285,33 @@ fn an_account_removed_during_a_transfer_keeps_its_files_and_signals_no_more() {
 }
 
 #[test]
+fn an_account_switched_off_while_a_folder_is_kept_downloads_no_more() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[("d/a.txt", "one"), ("d/b.txt", "two")]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let _running = machine.run(ONCE, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    // A folder on disk can be pinned before anything was listed.
+    std::fs::create_dir(machine.home.join("Nextcloud/d")).unwrap();
+
+    server.hold_gets("d/a.txt", LIMIT);
+    let client = machine.client.clone();
+    let folder = format!("{}/d", machine.root("Nextcloud"));
+    let pin = std::thread::spawn(move || call::<_, ()>(&client, "Pin", &(folder,)));
+    wait_until("the download", || server.waiting_gets("d/a.txt") == 1);
+    goa.switch_files("a", false);
+    machine.wait_for_folders(&[]);
+    server.release_gets("d/a.txt");
+
+    assert!(pin.join().unwrap().is_err());
+    let second = server.requests();
+    let second = second
+        .iter()
+        .filter(|r| r.starts_with("GET") && r.ends_with("d/b.txt"));
+    assert_eq!(second.count(), 0);
+}
+
+#[test]
 fn unsynced_files_are_counted_after_the_running_transfer() {
     let machine = Machine::new();
     let servers = [DavServer::with(&[]), DavServer::with(&[])];
