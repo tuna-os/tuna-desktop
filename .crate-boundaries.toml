@@ -115,8 +115,10 @@ forbidden."""
 name = "remote-assist-app"
 crates = ["tuna-assist-app"]
 forbid = ["@workspace", "@compositor-stack", "@wire", "@media", "@kms"]
+allow = ["tuna-restorable"]
 reason = """The host's app for attended help (#1825, ADR 0028 step 5a) is a GTK/libadwaita client
-of org.tunaos.Assist1 and nothing else: it links no other workspace crate, so it cannot reach the
+of org.tunaos.Assist1 and nothing else: beside tuna-restorable, which only opens its window again
+after a logout, it links no other workspace crate, so it cannot reach the
 pairing, the session or the screen except through the service. It decodes the helper's video with
 GStreamer (ADR 0028 step 6b)."""
 
@@ -132,7 +134,7 @@ toolkit, IPC or other workspace crate."""
 name = "transfer-app"
 crates = ["tuna-transfer-app"]
 forbid = ["@workspace", "@compositor-stack", "@dbus", "@wire", "@media", "@kms"]
-allow = ["tuna-transfer-list"]
+allow = ["tuna-transfer-list", "tuna-restorable"]
 reason = """The app that saves and applies a transfer list (#3569, ADR 0036) is a GTK/libadwaita client
 of GSettings and the flatpak command, and takes every value from tuna-transfer-list, which checks it."""
 

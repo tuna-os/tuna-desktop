@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::audio_state::{AudioState, number};
+
 const RESTART_FIRST: Duration = Duration::from_secs(2);
 const RESTART_LAST: Duration = Duration::from_secs(300);
 
@@ -49,6 +51,40 @@ pub fn library(name: &str) -> Option<PathBuf> {
     ]
     .into_iter()
     .find_map(|path| path.canonicalize().ok())
+}
+
+/// What filters need to know of the graph. The GTK shell shares the rest.
+impl AudioState {
+    pub fn objects(&self) -> impl Iterator<Item = &Value> {
+        self.objects.values()
+    }
+
+    /// The id of the node with this name.
+    pub fn node_named(&self, name: &str) -> Option<u64> {
+        let mut all = self.objects.iter();
+        all.find(|(_, o)| o["info"]["props"]["node.name"] == name)
+            .map(|(id, _)| *id)
+    }
+
+    /// The node that sound goes to unless an app says otherwise.
+    pub fn default_sink(&self) -> Option<&Value> {
+        let name = self.default_name("default.audio.sink")?;
+        self.objects().find(|o| {
+            let props = &o["info"]["props"];
+            props["media.class"] == "Audio/Sink" && props["node.name"] == name
+        })
+    }
+
+    /// The device of an output node, and the port of it that is in use.
+    pub fn route_in_use(&self, node: &Value) -> Option<(&Value, &Value)> {
+        let (device, index, profile_device) = self.active_route(node)?;
+        let device = self.objects.get(&device)?;
+        let routes = device["info"]["params"]["Route"].as_array()?;
+        let route = routes.iter().find(|r| {
+            number(&r["index"]) == Some(index) && number(&r["device"]) == Some(profile_device)
+        })?;
+        Some((device, route))
+    }
 }
 
 struct Filter {

@@ -1,7 +1,8 @@
 //! The LADSPA 1.1 interface, which PipeWire's filter-chain loads plugins
 //! through. Written out here, as the whole of it is two structs.
 
-use std::ffi::{c_char, c_int, c_ulong, c_void};
+use std::cell::Cell;
+use std::ffi::{c_int, c_ulong};
 use std::ptr::null_mut;
 
 use crate::{Settings, Speaker};
@@ -30,7 +31,20 @@ const STARTS_MIDDLE: c_int = 0xC0;
 /// The plugin never waits or allocates in `run`.
 const HARD_RT_CAPABLE: c_int = 4;
 
-type Handle = *mut c_void;
+/// A C string with room to spare, so that all of them are one type.
+type Text = [u8; 24];
+
+const fn text(s: &str) -> Text {
+    let mut text = [0; 24];
+    let mut i = 0;
+    // The last byte stays zero: a longer name doesn't compile.
+    while i < s.len() {
+        assert!(i < 23);
+        text[i] = s.as_bytes()[i];
+        i += 1;
+    }
+    text
+}
 
 #[repr(C)]
 struct RangeHint {
@@ -39,46 +53,41 @@ struct RangeHint {
     upper: f32,
 }
 
+/// What C knows as pointers are references and boxes here. They have the same
+/// layout, and null is `None`.
 #[repr(C)]
 pub struct Descriptor {
     unique_id: c_ulong,
-    label: *const c_char,
+    label: &'static Text,
     properties: c_int,
-    name: *const c_char,
-    maker: *const c_char,
-    copyright: *const c_char,
+    name: &'static Text,
+    maker: &'static Text,
+    copyright: &'static Text,
     port_count: c_ulong,
-    port_descriptors: *const c_int,
-    port_names: *const *const c_char,
-    port_range_hints: *const RangeHint,
-    implementation_data: *mut c_void,
-    instantiate: Option<unsafe extern "C" fn(*const Descriptor, c_ulong) -> Handle>,
-    connect_port: Option<unsafe extern "C" fn(Handle, c_ulong, *mut f32)>,
-    activate: Option<unsafe extern "C" fn(Handle)>,
-    run: Option<unsafe extern "C" fn(Handle, c_ulong)>,
-    run_adding: Option<unsafe extern "C" fn(Handle, c_ulong)>,
-    set_run_adding_gain: Option<unsafe extern "C" fn(Handle, f32)>,
-    deactivate: Option<unsafe extern "C" fn(Handle)>,
-    cleanup: Option<unsafe extern "C" fn(Handle)>,
+    port_descriptors: &'static [c_int; PORTS],
+    port_names: &'static [&'static Text; PORTS],
+    port_range_hints: &'static [RangeHint; PORTS],
+    implementation_data: Option<&'static c_int>,
+    instantiate: extern "C" fn(Option<&Descriptor>, c_ulong) -> Option<Box<Instance>>,
+    connect_port: extern "C" fn(Option<&mut Instance>, c_ulong, *mut f32),
+    activate: Option<extern "C" fn(Option<&mut Instance>)>,
+    run: unsafe extern "C" fn(Option<&mut Instance>, c_ulong),
+    run_adding: Option<unsafe extern "C" fn(Option<&mut Instance>, c_ulong)>,
+    set_run_adding_gain: Option<extern "C" fn(Option<&mut Instance>, f32)>,
+    deactivate: Option<extern "C" fn(Option<&mut Instance>)>,
+    cleanup: extern "C" fn(Option<Box<Instance>>),
 }
 
-// SAFETY: it only points to constants, which nobody writes to.
-unsafe impl Sync for Descriptor {}
-
-struct Names([*const c_char; PORTS]);
-// SAFETY: as above.
-unsafe impl Sync for Names {}
-
-static NAMES: Names = Names([
-    c"In L".as_ptr(),
-    c"In R".as_ptr(),
-    c"Out L".as_ptr(),
-    c"Out R".as_ptr(),
-    c"Boost (dB)".as_ptr(),
-    c"Ceiling".as_ptr(),
-    c"Low cut (Hz)".as_ptr(),
-    c"latency".as_ptr(),
-]);
+static NAMES: [&Text; PORTS] = [
+    &text("In L"),
+    &text("In R"),
+    &text("Out L"),
+    &text("Out R"),
+    &text("Boost (dB)"),
+    &text("Ceiling"),
+    &text("Low cut (Hz)"),
+    &text("latency"),
+];
 
 static KINDS: [c_int; PORTS] = [
     INPUT | AUDIO,
@@ -125,26 +134,27 @@ static HINTS: [RangeHint; PORTS] = [
 static DESCRIPTOR: Descriptor = Descriptor {
     // Below 1000: not registered. Hosts that matter go by the label.
     unique_id: 717,
-    label: c"tuna_speaker".as_ptr(),
+    label: &text(LABEL),
     properties: HARD_RT_CAPABLE,
-    name: c"Tuna speaker compressor".as_ptr(),
-    maker: c"Tuna Desktop".as_ptr(),
-    copyright: c"GPL-3.0-or-later".as_ptr(),
+    name: &text("Tuna speaker compressor"),
+    maker: &text("Tuna Desktop"),
+    copyright: &text("GPL-3.0-or-later"),
     port_count: PORTS as c_ulong,
-    port_descriptors: KINDS.as_ptr(),
-    port_names: NAMES.0.as_ptr(),
-    port_range_hints: HINTS.as_ptr(),
-    implementation_data: null_mut(),
-    instantiate: Some(instantiate),
-    connect_port: Some(connect_port),
+    port_descriptors: &KINDS,
+    port_names: &NAMES,
+    port_range_hints: &HINTS,
+    implementation_data: None,
+    instantiate,
+    connect_port,
     activate: Some(activate),
-    run: Some(run),
+    run,
     run_adding: None,
     set_run_adding_gain: None,
     deactivate: None,
-    cleanup: Some(cleanup),
+    cleanup,
 };
 
+/// One running copy of the plugin: what the host holds a handle to.
 struct Instance {
     rate: f32,
     speaker: Speaker,
@@ -153,79 +163,76 @@ struct Instance {
 
 /// The entry point of every LADSPA library: its plugins by number.
 #[no_mangle]
-pub extern "C" fn ladspa_descriptor(index: c_ulong) -> *const Descriptor {
-    match index {
-        0 => &DESCRIPTOR,
-        _ => std::ptr::null(),
-    }
+pub extern "C" fn ladspa_descriptor(index: c_ulong) -> Option<&'static Descriptor> {
+    (index == 0).then_some(&DESCRIPTOR)
 }
 
-unsafe extern "C" fn instantiate(_: *const Descriptor, rate: c_ulong) -> Handle {
+extern "C" fn instantiate(_: Option<&Descriptor>, rate: c_ulong) -> Option<Box<Instance>> {
     // Outside of these the filters make no sense.
     if !(8_000..=768_000).contains(&rate) {
-        return null_mut();
+        return None;
     }
     let rate = rate as f32;
-    Box::into_raw(Box::new(Instance {
+    Some(Box::new(Instance {
         rate,
         speaker: Speaker::new(rate),
         ports: [null_mut(); PORTS],
     }))
-    .cast()
 }
 
-/// # Safety
-/// `handle` is from [`instantiate`], and `data` is valid whenever `run` is called.
-unsafe extern "C" fn connect_port(handle: Handle, port: c_ulong, data: *mut f32) {
-    let instance = unsafe { &mut *handle.cast::<Instance>() };
-    if let Some(slot) = instance.ports.get_mut(port as usize) {
+extern "C" fn connect_port(instance: Option<&mut Instance>, port: c_ulong, data: *mut f32) {
+    if let Some(slot) = instance.and_then(|i| i.ports.get_mut(port as usize)) {
         *slot = data;
     }
 }
 
-/// # Safety
-/// `handle` is from [`instantiate`].
-unsafe extern "C" fn activate(handle: Handle) {
-    let instance = unsafe { &mut *handle.cast::<Instance>() };
+extern "C" fn activate(instance: Option<&mut Instance>) {
     // LADSPA: nothing is left of what was played before.
-    instance.speaker = Speaker::new(instance.rate);
+    if let Some(instance) = instance {
+        instance.speaker = Speaker::new(instance.rate);
+    }
 }
 
 /// # Safety
-/// `handle` is from [`instantiate`]. Each port is null or connected: audio ports to `count`
-/// samples, others to one. An output may be the same memory as an input.
-unsafe extern "C" fn run(handle: Handle, count: c_ulong) {
-    let Instance { speaker, ports, .. } = unsafe { &mut *handle.cast::<Instance>() };
-    // A port the host left out reads as no number, which `set` replaces.
-    let control = |port: usize| match ports[port] {
-        p if p.is_null() => f32::NAN,
-        p => unsafe { *p },
+/// Each port is null or connected: audio ports to `count` samples, others to
+/// one. An output may be the same memory as an input.
+unsafe extern "C" fn run(instance: Option<&mut Instance>, count: c_ulong) {
+    let Some(Instance { speaker, ports, .. }) = instance else {
+        return;
     };
+    // Nothing for a port that the host left out. Cells, as ports may share memory.
+    let memory = |port: usize, len: usize| -> &[Cell<f32>] {
+        match ports[port].cast::<Cell<f32>>() {
+            p if p.is_null() => &[],
+            // SAFETY: the host's promise above. `Cell<f32>` is laid out as `f32`.
+            p => unsafe { std::slice::from_raw_parts(p, len) },
+        }
+    };
+    // No number if it isn't there, which `set` replaces.
+    let control = |port| memory(port, 1).first().map_or(f32::NAN, Cell::get);
     speaker.set(Settings {
         boost_db: control(BOOST),
         ceiling: control(CEILING),
         low_cut_hz: control(LOW_CUT),
     });
-    if !ports[LATENCY].is_null() {
-        unsafe { *ports[LATENCY] = speaker.latency() as f32 };
+    if let Some(latency) = memory(LATENCY, 1).first() {
+        latency.set(speaker.latency() as f32);
     }
-    for i in 0..count as usize {
-        let sample = IN.map(|port| match ports[port] {
-            p if p.is_null() => 0.0,
-            p => unsafe { *p.add(i) },
-        });
-        for (port, sample) in OUT.into_iter().zip(speaker.process(sample)) {
-            if !ports[port].is_null() {
-                unsafe { *ports[port].add(i) = sample };
+    let count = count as usize;
+    let input = IN.map(|port| memory(port, count));
+    let output = OUT.map(|port| memory(port, count));
+    for i in 0..count {
+        let sample = input.map(|side| side.get(i).map_or(0.0, Cell::get));
+        for (side, sample) in output.into_iter().zip(speaker.process(sample)) {
+            if let Some(slot) = side.get(i) {
+                slot.set(sample);
             }
         }
     }
 }
 
-/// # Safety
-/// `handle` is from [`instantiate`], and is not used again.
-unsafe extern "C" fn cleanup(handle: Handle) {
-    drop(unsafe { Box::from_raw(handle.cast::<Instance>()) });
+extern "C" fn cleanup(instance: Option<Box<Instance>>) {
+    drop(instance);
 }
 
 #[cfg(test)]
@@ -235,29 +242,29 @@ mod tests {
 
     #[test]
     fn a_host_finds_one_plugin_and_runs_it_in_place() {
-        assert!(ladspa_descriptor(1).is_null());
-        let d = unsafe { &*ladspa_descriptor(0) };
-        assert_eq!(unsafe { CStr::from_ptr(d.label) }.to_str(), Ok(LABEL));
-        assert!(unsafe { d.instantiate.unwrap()(d, 1) }.is_null());
-        let handle = unsafe { d.instantiate.unwrap()(d, 48_000) };
+        assert!(ladspa_descriptor(1).is_none());
+        let d = ladspa_descriptor(0).unwrap();
+        let label = CStr::from_bytes_until_nul(d.label).unwrap();
+        assert_eq!(label.to_str(), Ok(LABEL));
+        assert!((d.instantiate)(Some(d), 1).is_none());
+        let mut plugin = (d.instantiate)(Some(d), 48_000);
         let mut sound: [Vec<f32>; 2] =
             [1.0, 0.5].map(|a| (0..4800).map(|i| a * (i as f32 * 0.13).sin()).collect());
         let (mut boost, mut ceiling, mut latency) = (9.0, 0.25, 0.0);
-        unsafe {
-            let connect = d.connect_port.unwrap();
-            for (side, samples) in sound.iter_mut().enumerate() {
-                connect(handle, IN[side] as c_ulong, samples.as_mut_ptr());
-                connect(handle, OUT[side] as c_ulong, samples.as_mut_ptr());
-            }
-            connect(handle, BOOST as c_ulong, &mut boost);
-            connect(handle, CEILING as c_ulong, &mut ceiling);
-            connect(handle, LATENCY as c_ulong, &mut latency);
-            // Not there: ignored.
-            connect(handle, 99, null_mut());
-            d.activate.unwrap()(handle);
-            d.run.unwrap()(handle, 4800);
-            d.cleanup.unwrap()(handle);
+        let mut connect = |port, data| (d.connect_port)(plugin.as_deref_mut(), port, data);
+        for (side, samples) in sound.iter_mut().enumerate() {
+            let samples = samples.as_mut_ptr();
+            connect(IN[side] as c_ulong, samples);
+            connect(OUT[side] as c_ulong, samples);
         }
+        connect(BOOST as c_ulong, &mut boost);
+        connect(CEILING as c_ulong, &mut ceiling);
+        connect(LATENCY as c_ulong, &mut latency);
+        // Not there: ignored.
+        connect(99, null_mut());
+        d.activate.unwrap()(plugin.as_deref_mut());
+        unsafe { (d.run)(plugin.as_deref_mut(), 4800) };
+        (d.cleanup)(plugin);
         assert_eq!(latency, 144.0);
         let peak = |s: &[f32]| s.iter().fold(0f32, |p, s| p.max(s.abs()));
         let peaks = [peak(&sound[0]), peak(&sound[1])];

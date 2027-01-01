@@ -9,7 +9,8 @@ const MAX_STATE: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct AudioState {
-    objects: BTreeMap<u64, Value>,
+    /// Every object of the graph by its id, as pw-dump describes it.
+    pub(crate) objects: BTreeMap<u64, Value>,
     pending: Vec<u8>,
     state_bytes: usize,
     authoritative: bool,
@@ -141,7 +142,7 @@ impl AudioState {
         Ok(changed)
     }
 
-    fn default_name(&self, key: &str) -> Option<String> {
+    pub(crate) fn default_name(&self, key: &str) -> Option<String> {
         self.objects
             .values()
             .filter(|o| o["props"]["metadata.name"] == "default")
@@ -155,42 +156,6 @@ impl AudioState {
                 };
                 value["name"].as_str().map(str::to_owned)
             })
-    }
-
-    /// Every object of the graph, as pw-dump describes it.
-    #[allow(dead_code)] // Runa's filters; the GTK shell has none.
-    pub fn objects(&self) -> impl Iterator<Item = &Value> {
-        self.objects.values()
-    }
-
-    /// The id of the node with this name.
-    #[allow(dead_code)] // As above.
-    pub fn node_named(&self, name: &str) -> Option<u64> {
-        let mut all = self.objects.iter();
-        all.find(|(_, o)| o["info"]["props"]["node.name"] == name)
-            .map(|(id, _)| *id)
-    }
-
-    /// The node that sound goes to unless an app says otherwise.
-    #[allow(dead_code)] // As above.
-    pub fn default_sink(&self) -> Option<&Value> {
-        let name = self.default_name("default.audio.sink")?;
-        self.objects.values().find(|o| {
-            let props = &o["info"]["props"];
-            props["media.class"] == "Audio/Sink" && props["node.name"] == name
-        })
-    }
-
-    /// The device of an output node, and the port of it that is in use.
-    #[allow(dead_code)] // As above.
-    pub fn route_in_use(&self, node: &Value) -> Option<(&Value, &Value)> {
-        let (device, index, profile_device) = self.active_route(node)?;
-        let device = self.objects.get(&device)?;
-        let routes = device["info"]["params"]["Route"].as_array()?;
-        let route = routes.iter().find(|r| {
-            number(&r["index"]) == Some(index) && number(&r["device"]) == Some(profile_device)
-        })?;
-        Some((device, route))
     }
 
     /// Whether a stream plays to a node, itself or through a filter: a pair
@@ -421,7 +386,7 @@ impl AudioState {
     }
 
     /// The active route behind a node: its device, index and profile device.
-    fn active_route(&self, node: &Value) -> Option<(u64, u64, u64)> {
+    pub(crate) fn active_route(&self, node: &Value) -> Option<(u64, u64, u64)> {
         let props = &node["info"]["props"];
         let device = number(&props["device.id"])?;
         let profile_device = number(&props["card.profile.device"])?;
@@ -585,7 +550,7 @@ fn node_running(node: &Value) -> Option<bool> {
         _ => None,
     }
 }
-fn number(v: &Value) -> Option<u64> {
+pub(crate) fn number(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
 }
 /// A node's linear channel volumes; None when any is unknown.

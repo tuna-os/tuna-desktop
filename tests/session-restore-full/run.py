@@ -2,7 +2,7 @@
 """Full session restore, inside the session-restore-full container.
 
 Usage: run.py --out DIR --compositor PATH --prefix PREFIX --share DIR --portals-conf FILE
-              (--extensions PATH | --flatpak [--flatpak-app DIR])
+              (--extensions PATH --transfer PATH --assist PATH | --flatpak [--flatpak-app DIR])
 
 Each login is a new private session bus and a new tuna-compositor, nested
 on Xvfb in the scrolling layout, on the same home: state survives only on
@@ -28,6 +28,13 @@ arranges its four windows.
                       its search service is neither relaunched nor changes
                       what was saved, and a window opened from a search after
                       a crash recovers that page
+  G-RESTORE-TRANSFER  tuna-transfer-app, reviewing a list, is relaunched after
+                      logout and login on the review of the same file, and has
+                      applied nothing
+  G-RESTORE-ASSIST    tuna-assist-app, holding an invitation and a consent
+                      after a code was typed into it, is relaunched after
+                      logout and login with its window only: no state file has
+                      any of them, and it asks its service for nothing
 
 With --flatpak the app is a Flatpak that bundles the patched GTK, on a
 runtime with no patches, and the gates are G-RESTORE-FLATPAK-PORTAL,
@@ -58,11 +65,15 @@ WIDTH, HEIGHT = 1280, 800
 SOCKET = "tuna-restore-full"
 APP = "org.gtk.SessionRestoreExample"
 EXTENSIONS_APP = "org.tuna.Extensions"
+TRANSFER_APP = "org.tunaos.TransferApp"
+ASSIST_APP = "org.tunaos.AssistApp"
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--compositor", type=Path, required=True)
 parser.add_argument("--extensions", type=Path)
+parser.add_argument("--transfer", type=Path)
+parser.add_argument("--assist", type=Path)
 parser.add_argument("--prefix", type=Path, required=True)
 parser.add_argument("--share", type=Path, required=True)
 parser.add_argument("--portals-conf", type=Path, required=True)
@@ -70,14 +81,15 @@ parser.add_argument("--flatpak", action="store_true")
 parser.add_argument("--flatpak-app", type=Path)
 parser.add_argument("--home", type=Path, help="the user's home (default: in --out; in /home with --flatpak)")
 args = parser.parse_args()
-if not args.flatpak and not args.extensions:
-    parser.error("--extensions is required without --flatpak")
+if not args.flatpak and not (args.extensions and args.transfer and args.assist):
+    parser.error("--extensions, --transfer and --assist are required without --flatpak")
 out = args.out
 # A Flatpak's home holds its repository: kept out of the artifacts, and out
 # of /tmp and /var, which the sandbox replaces.
 home = args.home or (Path("/home/tuna-restore") if args.flatpak else out / "home")
 prefix_gates = "G-RESTORE-FLATPAK" if args.flatpak else "G-RESTORE"
-GATES = ["PORTAL", "LOGOUT", "CRASH", "SLOW-SAVE", "ISOLATION" if args.flatpak else "EXTENSIONS"]
+GATES = ["PORTAL", "LOGOUT", "CRASH", "SLOW-SAVE",
+         *(["ISOLATION"] if args.flatpak else ["EXTENSIONS", "TRANSFER", "ASSIST"])]
 INTRUDER = "org.tuna.SessionRestoreIntruder"
 RUNTIME = "org.tuna.SessionRestore.Platform"
 shutil.rmtree(home, ignore_errors=True)
@@ -135,12 +147,16 @@ else:
     desktop_file.write_text(
         f"[Desktop Entry]\nType=Application\nName=Session Restore Demo\nExec={demo}\nTerminal=false\n")
 
-# The same binary that runs on stock GTK, loading the patched one. Not part of
+# The same binaries that run on stock GTK, loading the patched one. Not part of
 # the Flatpak run.
-extensions = f"/usr/bin/env LD_LIBRARY_PATH={args.prefix}/lib64 {args.extensions}"
+patched = f"/usr/bin/env LD_LIBRARY_PATH={args.prefix}/lib64"
+extensions = f"{patched} {args.extensions}"
 if not args.flatpak:
-    (data / "applications" / f"{EXTENSIONS_APP}.desktop").write_text(
-        f"[Desktop Entry]\nType=Application\nName=Extensions\nExec={extensions}\nTerminal=false\n")
+    for app, name, command in ((EXTENSIONS_APP, "Extensions", extensions),
+                               (TRANSFER_APP, "Transfer", f"{patched} {args.transfer} %f"),
+                               (ASSIST_APP, "Remote Help", f"{patched} {args.assist}")):
+        (data / "applications" / f"{app}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName={name}\nExec={command}\nTerminal=false\n")
 
 
 def flatpak_runtime(work, repo):
@@ -308,13 +324,45 @@ def extensions_states():
     return {f.name: f.read_bytes() for f in state_home.glob(f"{EXTENSIONS_APP}@*.state")}
 
 
-def saved_page():
-    files = list(state_home.glob(f"{EXTENSIONS_APP}@*.state"))
-    check(len(files) == 1, f"one Extensions state file: {files}")
+def saved_state_of(app):
+    """The app's own state and its one window's, as its state file has them."""
+    files = list(state_home.glob(f"{app}@*.state"))
+    check(len(files) == 1, f"one state file of {app}: {files}")
     raw = GLib.Bytes.new(files[0].read_bytes())
     doc = GLib.Variant.new_from_bytes(GLib.VariantType("(a{sv}a{sv}a(a{sv}a{sv}))"), raw, False).unpack()
-    check(len(doc[2]) == 1, f"one saved Extensions window: {doc}")
-    return doc[2][0][1].get("page")
+    check(len(doc[2]) == 1, f"one saved window of {app}: {doc}")
+    return doc[1], doc[2][0][1]
+
+
+def saved_page():
+    return saved_state_of(EXTENSIONS_APP)[1].get("page")
+
+
+def forget():
+    """Nothing of the earlier gates comes back at the next login."""
+    for directory in (state_home, data / "tuna"):
+        shutil.rmtree(directory, ignore_errors=True)
+    state_home.mkdir()
+
+
+def app_window(app, number, label):
+    """Waits for the relaunch of `app` at login `number`, and its one window."""
+    wait(lambda: f"relaunching {app}" in log_of(f"compositor-{number}"), f"{label} is relaunched", 15)
+    wait(lambda: len(windows(app)) == 1, f"one {label} window", 30)
+    time.sleep(3)
+    check(len(windows(app)) == 1, f"one {label} window: {windows(app)}")
+
+
+def focus_of(app):
+    wait(lambda: read(state).get("focused") in [w["id"] for w in windows(app)], f"{app} has the focus")
+
+
+def assist_stub(number):
+    """The stand-in service of this login, and what it was asked."""
+    name = f"assist-stub-{number}"
+    spawn(["/usr/bin/python3", "-I", str(Path(__file__).parent / "assist-stub.py")], name)
+    wait(lambda: "ready" in log_of(name), "the stand-in service")
+    return lambda: log_of(name).splitlines()[1:]
 
 
 def search_call(method, *values):
@@ -386,7 +434,8 @@ def login(number):
     return core, daemon
 
 
-def extensions_pids():
+def pids_of(*binaries):
+    names = [str(binary).encode() for binary in binaries if binary]
     pids = []
     for proc in Path("/proc").iterdir():
         if proc.name.isdigit():
@@ -394,14 +443,22 @@ def extensions_pids():
                 cmdline = (proc / "cmdline").read_bytes().split(b"\0")
             except OSError:
                 continue
-            if cmdline and cmdline[0] == str(args.extensions).encode():
+            if cmdline and cmdline[0] in names:
                 pids.append(int(proc.name))
     return pids
 
 
+def extensions_pids():
+    return pids_of(args.extensions)
+
+
+def app_pids():
+    return client_pids() + pids_of(args.extensions, args.transfer, args.assist)
+
+
 def end_processes(daemon):
     """Logind ends what is left of a session: its bus and all on it."""
-    for pid in client_pids() + extensions_pids():
+    for pid in app_pids():
         os.kill(pid, signal.SIGKILL)
     daemon.terminate()
     daemon.wait(timeout=10)
@@ -664,6 +721,98 @@ try:
         results["EXTENSIONS"] = ("relaunched at login with its window at the same size, on the Dock's page; "
                                  "a search alone left that state as it was, and the window a search "
                                  "opened after a crash recovered it")
+
+        # --- The transfer app: the review of an opened list.
+        forget()
+        transfer_list = home / "transfer-list.json"
+        transfer_list.write_text(json.dumps({
+            "format": "org.tunaos.TransferList", "version": 1,
+            "settings": [{"schema": "org.gnome.desktop.interface", "key": "color-scheme",
+                          "value": "prefer-dark"}]}))
+        review = {"page": "review", "file": str(transfer_list)}
+        scheme = ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"]
+        unapplied = run(scheme)
+        core, daemon = login(11)
+        time.sleep(3)
+        spawn(["gio", "launch", str(data / "applications" / f"{TRANSFER_APP}.desktop"), str(transfer_list)],
+              "transfer-1", {"WAYLAND_DISPLAY": SOCKET})
+        wait(lambda: len(windows(TRANSFER_APP)) == 1, "the Transfer window")
+        time.sleep(3)
+        logout(core, daemon)
+        saved = saved_state_of(TRANSFER_APP)[1]
+        check(saved == review, f"the logout saved {saved}")
+
+        core, daemon = login(12)
+        app_window(TRANSFER_APP, 12, "Transfer")
+        # Saving again writes the page now shown.
+        logout(core, daemon)
+        saved = saved_state_of(TRANSFER_APP)[1]
+        check(saved == review, f"the restored window shows {saved}")
+        check(run(scheme) == unapplied, f"a restore applied the list: {run(scheme)}")
+        results["TRANSFER"] = ("relaunched at login on the review of the same list file, with nothing of "
+                               "the list applied")
+
+        # --- Remote help: an invitation, a typed code and a consent, none kept.
+        forget()
+        typed_code = "TYPEDCODE7391"
+        core, daemon = login(13)
+        time.sleep(3)
+        calls = assist_stub(13)
+        spawn(["gio", "launch", str(data / "applications" / f"{ASSIST_APP}.desktop")], "assist-1",
+              {"WAYLAND_DISPLAY": SOCKET})
+        wait(lambda: len(windows(ASSIST_APP)) == 1, "the Remote help window")
+        time.sleep(2)
+        focus_of(ASSIST_APP)
+        # Start has the focus on "Invite a helper": "Help someone" is next.
+        key("Tab", "space")
+        wait(lambda: "ListHosts" in calls(), "the hosts are listed")
+        time.sleep(1)
+        # Browsing has the focus on Cancel: back past the entry to the host.
+        key("shift+Tab", "shift+Tab", "space", "Tab")
+        type_text(typed_code)
+        key("Return")
+        wait(lambda: any(c.startswith("Pair ") and c.endswith(typed_code) for c in calls()),
+             "the typed code reaches the app")
+        time.sleep(1)
+        # Back to Browsing, refused: Cancel, then invite.
+        key("space")
+        wait(lambda: "StopBrowsing" in calls(), "the search is stopped")
+        time.sleep(1)
+        key("space")
+        wait(lambda: "StartInvitation" in calls(), "an invitation")
+        # The prompt follows, with the focus on Refuse, and holds "View only"
+        # back for a second.
+        time.sleep(3)
+        key("shift+Tab", "space")
+        wait(lambda: "Allow" in calls(), "the person's consent")
+        time.sleep(2)
+        logout(core, daemon)
+
+        def nothing_kept():
+            global_state, window_state = saved_state_of(ASSIST_APP)
+            check(global_state == {} and window_state == {},
+                  f"Remote help saved {global_state} {window_state}")
+            secrets = (typed_code, "RESTORE-CODE-7391", "restore-label-otter", "restore-host-id",
+                       "restore-host-heron", "5eed" * 4, "@restore-helper")
+            # The consent is to this helper: their name and key stand for it.
+            files = [f for f in home.rglob("*") if f.is_file()]
+            for file in files:
+                content = file.read_bytes()
+                found = [s for s in secrets if s.encode() in content]
+                check(not found, f"{file} holds {found}")
+            return [str(f.relative_to(home)) for f in files]
+
+        receipt["steps"].append({"assist": {"state files": nothing_kept()}})
+
+        core, daemon = login(14)
+        calls = assist_stub(14)
+        app_window(ASSIST_APP, 14, "Remote help")
+        check(not calls(), f"the restored window asked for {calls()}")
+        logout(core, daemon)
+        nothing_kept()
+        results["ASSIST"] = ("relaunched at login with its window only: after a typed code, an invitation and "
+                             "a consent no state file held any of them, and the restored window asked its "
+                             "service (a stand-in) for nothing")
     success = True
 except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
     receipt["failure"] = str(error)
@@ -675,7 +824,7 @@ except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired
     except (OSError, ValueError, KeyError):
         pass
 finally:
-    for pid in client_pids() + extensions_pids():
+    for pid in app_pids():
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
