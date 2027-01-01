@@ -6115,7 +6115,8 @@ jobs:
       # V-WORKSPACES-SETTINGS: GNOME Settings' Multitasking page worked by keys,
       # V-MULTITASKING-SETTINGS-APPS-EDGES: its App Switching and Window Resize,
       # V-SETTINGS-APPS: GNOME Settings' Apps page listing native and Flatpak
-      # apps and toggling Run in Background and Notifications in PermissionStore,
+      # apps and toggling Run in Background, Notifications and Camera in
+      # PermissionStore, with the Background and Camera portals enforcing them,
       # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
       # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
       # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);
