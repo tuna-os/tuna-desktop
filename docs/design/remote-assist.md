@@ -345,9 +345,13 @@ requires.
    measures there a hostile peer's probes (19 datagrams to each offered address from the host, 22
    from the helper, off the subnet too) and a 150 ms round trip (the sessions lasted, and 4 Mbit/s
    of synthetic video arrived at about 3.4 Mbit/s). Step 3's security review
-   is recorded in ADR 0037. It is an agent's, not an independent audit by a person. The measured
-   probes exceed the bounds that question 5's recommendation depends on. ADR 0037 questions 4 to 7
-   are not decided. Internet use is not built.
+   is recorded in ADR 0037, with a known-vulnerability check (`cargo audit` and OSV: none found for
+   the iroh, mDNS and CPace crates). It is an agent's, not an independent audit by a person. The
+   internet endpoint refuses new connections after 16 that never sent message 1, and accepts 8
+   offered addresses instead of 32. The measured probes still exceed the bounds that question 5's
+   recommendation depends on: iroh cannot lower the 9 probes a round or keep them off non-global
+   addresses, so ADR 0037 names the iroh change, and the proof judges the counts. Questions 4 to 7
+   are not decided and belong to the owner. Internet use is not built.
 5. **Files and diagnostics, if asked for.** p2panda-blobs is the
    candidate here. This is the only slice that needs it.
 

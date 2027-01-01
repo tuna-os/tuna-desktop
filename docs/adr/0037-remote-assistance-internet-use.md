@@ -3,7 +3,7 @@
 - Status: Proposed, not accepted as a whole. Questions 1 to 3 are accepted with
   the proposed answers for delivery step 2 only, by an agent's ruling on the
   maintainer's behalf, not an independent audit. Questions 4 to 7 are not
-  decided. Step 2's library is built, and step 3's is being built to get its
+  decided: they belong to the owner. Step 2's library is built, and step 3's is being built to get its
   measurements ([step 3a](#step-3a-what-is-built)), and has an agent's
   [security review](#security-review-of-step-3); internet use is not
   built
@@ -277,9 +277,10 @@ A frame with no place waiting is dropped, as in the service. Three runs:
 - Not measured: loss, jitter, a bandwidth limit, longer sessions, real encoder output with its
   keyframes, and real routers.
 
-Not done: an independent audit by a person, a known-vulnerability check of the crates, and what the
-[security review](#security-review-of-step-3) lists as not checked. Questions 4 to 7 are not
-decided. Internet use is not built.
+Not done: an independent audit by a person, and what the
+[security review](#security-review-of-step-3) lists as not checked. The known-vulnerability check
+is [done](#known-vulnerability-check), by an agent. Questions 4 to 7 are not decided, and belong to
+the owner. Internet use is not built.
 
 ### Security review of step 3
 
@@ -312,7 +313,8 @@ paths named here were read.
    `iroh-dns` are held only by `Cargo.lock` in a normal build. `curve25519-dalek` is required as
    5.1.0 or later for the CPace crates, and 5.1.1 is locked. A 4.1.4 copy is also in the build,
    through `p2panda-core`'s `ed25519-dalek` 2, not through CPace. The draft's ristretto255 vector
-   test was run and passed. **No vulnerability database was consulted.**
+   test was run and passed. The [known-vulnerability check](#known-vulnerability-check) was run
+   later, and found none for these crates.
 
 **Fixed**
 
@@ -329,12 +331,18 @@ Before the code is proved, a peer needs the host's endpoint key, which the relay
 - At most 4 connections without a message 1 at a time, each for at most 10 s, with one
   bidirectional stream, no other streams or datagrams, and messages of at most 1 KiB. iroh's default
   receive windows still apply.
-- There is no limit on how many such connections follow one another in the invitation's 10 minutes.
-  So such a peer can keep all 4 places and deny pairing, and **the probe counts below are per
-  connection, not per invitation**.
+- **Fixed after this review:** the host used to have no limit on how many such connections follow
+  one another in the invitation's 10 minutes, so that a peer could keep all 4 places and deny
+  pairing. On the internet path the host now counts the connections that end without message 1 and
+  refuses new ones after 16 (`MAX_UNSTARTED_TOTAL` in `host.rs`), until the invitation ends. The
+  limit is the invitation's: a right helper is refused too after it, so a peer can still deny
+  pairing, but only by spending the invitation, not by holding places for 10 minutes. The LAN path
+  has none, and its values and timings are unchanged. A test (`connections_that_never_start_are_
+  refused_once_an_invitation_has_served_enough`) failed without the limit. **The probe counts below
+  are per connection, so at most 16 connections' worth per invitation now.**
 - A run counts against the 5 attempts only with the right invitation identifier.
-- It can offer up to 32 addresses for NAT traversal, and the other side probes them, off the subnet
-  too.
+- It could offer up to 32 addresses for NAT traversal, and the other side probes them, off the
+  subnet too. The internet endpoint now accepts 8 (see Question 5).
 
 After the code is proved, the peer has a session on any path: silence limit 1.5 s, lifetime
 60 minutes, 20 control messages a second. Nothing in this code refuses `control-request`, and the
@@ -343,7 +351,35 @@ returned host can still be told to announce on the LAN. Step 4 must do both (dec
 **Question 5.** Step 3c measured **more probes than the ADR 0023 bounds that the recommendation
 depends on: 19 and 22 datagrams per address against 10 and 18**, addresses off the subnet included.
 So the proposed condition for "yes" is not met as written, and the alternative this record states
-is an iroh change before step 4. The question stays undecided.
+is an iroh change before step 4. The question stays undecided. What iroh 1.7.0's public API can
+and cannot do (read from the source in the cargo registry, not run):
+
+- **Candidate addresses: can be lowered, to 8.** The default is `MAX_QNT_ADDRESSES = 32`
+  (`iroh/src/socket.rs`), set in `QuicTransportConfigBuilder::new` and changed by
+  `QuicTransportConfigBuilder::max_remote_nat_traversal_addresses` (`iroh/src/endpoint/quic.rs`),
+  which ignores values under `MAX_MULTIPATH_PATHS = 8`. The internet endpoint now sets 8
+  (`MAX_PROBED_ADDRESSES` in `internet_path.rs`), so a hostile peer has at most 8 addresses probed
+  rather than 32. The LAN endpoint is unchanged. The proof offers 4, so it does not measure this.
+- **Probes per address: cannot be lowered.** A round sends up to `MAX_NAT_PROBE_ATTEMPTS = 9`
+  probes to each address (`noq-proto/src/n0_nat_traversal.rs`, line 32, `pub(crate)`, with the
+  backoff in `State::retry_delay`), and iroh starts a round again whenever the candidates change
+  (`RemoteStateActor::do_holepunching` in `iroh/src/socket/remote_map/remote_state.rs`). Neither
+  has a setting. The measured 19 and 22 are at least three rounds.
+- **Non-global addresses: cannot be kept off.** iroh 1.7.0 has no filter on the addresses that a
+  peer offers: `grep` finds no `is_global`, `is_private` or similar test in
+  `iroh/src/socket/remote_map/`, and `ProbeState` is set for every accepted address in
+  `noq-proto/src/n0_nat_traversal.rs` (the remote address table, about lines 560 to 575 and 810
+  to 820, and `next_probe_addr`). `Endpoint` has no hook for it.
+
+**The iroh change before step 4** that this question names, so that it is written down and not
+patched here: in `noq-proto` 1.7.0, `n0_nat_traversal.rs`, make `MAX_NAT_PROBE_ATTEMPTS`
+configurable through `TransportConfig` (for the bounds, 3 or fewer rounds of 3, or fewer than 9 an
+address in all), and skip, in the functions that add a remote address (`add_remote_address` and
+the table code near the lines above) or in `next_probe_addr`, any address that is not global
+unless a setting allows it; then expose both in iroh's `QuicTransportConfigBuilder`. Until then the
+proof (`scripts/tuna-assist-internet-nat-proof`) **judges** each canary's count against 10 (host)
+and 18 (helper) and fails above the measured 19 and 22, so a rise is refused and the miss is
+printed as `over-bound`. Its ceilings are to be removed when the change lands.
 
 **What the proof does not show** (recorded, not changed)
 
@@ -355,8 +391,8 @@ is an iroh change before step 4. The question stays undecided.
 - The direct case's count of datagrams between the NATs could be met by probes alone. That the
   session took the path rests on the role tests reading the selected path. The handshake check
   covers only datagrams between the two NAT addresses.
-- The probe counts, the delayed session's rate and whether it lasted, and the datagrams to private
-  addresses are printed and not judged. The hostile peers use iroh, not their own QUIC code.
+- The delayed session's rate and whether it lasted, and the datagrams to private addresses, are
+  printed and not judged. The probe counts are now judged, against the ceilings of Question 5. The hostile peers use iroh, not their own QUIC code.
 - The proof was not run for this review (the machine lacked `ip`, `nft` and `tcpdump`).
 
 **For step 4**, besides the two above: never `Debug`-print an iroh `Endpoint`, endpoint builder or
@@ -365,6 +401,30 @@ a secret in the URL's path or query can reach the log.
 
 A run over real home networks with a relay someone set up is manual evidence for the same dated
 directory. The simulated NATs do not show how often hole punching works.
+
+### Known-vulnerability check
+
+Run by an agent on 2027-01-01, on the workspace `Cargo.lock` at this commit. It is not an
+independent audit by a person, and it does not decide questions 4 to 7. A known-vulnerability
+check finds only what has been reported: it does not show that the crates are free of flaws.
+
+- **`cargo audit` 0.23.0** (installed from crates.io), RustSec advisory database commit
+  `2323c63f77d3` of 2027-01-01 (1,728 advisories), against 940 crates. Result: **no
+  vulnerabilities**, and 14 warnings (unmaintained or unsound): `atomic-polyfill`, `cgmath`
+  (two), `chrono`, `paste` and `heapless` 0.7.17 (eight). None is an `iroh`, `swarm-discovery`,
+  `pakery` or `curve25519-dalek` crate. The repository's `.cargo/audit.toml` still ignores
+  RUSTSEC-2026-0620, for `curve25519-dalek` 4.1.x. Its advisory lists 4.1.4 as patched, so with
+  4.1.4 locked that ignore is no longer needed. It is left alone here.
+- **OSV** (`api.osv.dev`, `/v1/querybatch`, crates.io, on the same day), each the version in
+  `Cargo.lock`: `iroh` 1.7.0, `iroh-relay` 1.7.0, `iroh-base` 1.7.0, `iroh-dns` 1.7.0,
+  `iroh-mdns-address-lookup` 0.6.1, `swarm-discovery` 0.6.6, `pakery-core` 0.6.2, `pakery-cpace`
+  0.6.2, `pakery-crypto` 0.6.2, `curve25519-dalek` 5.1.1 and `curve25519-dalek` 4.1.4: **no
+  advisory for any of them.** The API does not report a database version.
+- RUSTSEC-2026-0620 (AVX-512) is fixed in 4.1.4 and 5.1.0 and later. 5.1.1 and 4.1.4 are the
+  locked versions, so it does not apply. The requirement of 5.1.0 or later for the CPace crates
+  stands.
+- Not done: the vectors were not run again, and crates that are not named above (`noq`,
+  `noq-proto`, `rustls`, the relay's) were covered only by `cargo audit`.
 
 ## What must be decided to accept this
 
@@ -379,8 +439,8 @@ on the maintainer's behalf, not an independent audit. Questions 4, 5, 6 and 7 ar
 | 1 | p2panda-net or plain iroh? | Plain iroh. Look at p2panda-net again if help ever needs contacts that persist |
 | 2 | Is a long pasted or scanned invitation acceptable, with no rendezvous server? | Yes. A short spoken code over the internet needs a server that someone runs |
 | 3 | Must both sides set the same relay? | Yes. An invitation never chooses which server the helper's machine contacts |
-| 4 | Are the unaudited CPace crates acceptable beyond the LAN? | Yes, for attended help, with the pins kept and the vectors and known vulnerabilities checked again in step 3's review. The host runs the exchange only for a caller that names the invitation identifier |
-| 5 | Are NAT traversal probes to any address acceptable, with the path check gone? | Decide on step 3's measurements. The recommendation is yes if the probes stay within the bounds above; otherwise iroh needs a change before step 4 |
+| 4 | Are the unaudited CPace crates acceptable beyond the LAN? | Yes, for attended help, with the pins kept and the vectors and known vulnerabilities checked again in step 3's review. The host runs the exchange only for a caller that names the invitation identifier. *Ready for the owner: the known-vulnerability check is [done](#known-vulnerability-check) and found none; the vectors passed in step 3's review and are not run again; the cap on pre-proof connections is built. Not decided, and an agent's work, not an audit.* |
+| 5 | Are NAT traversal probes to any address acceptable, with the path check gone? | Decide on step 3's measurements. The recommendation is yes if the probes stay within the bounds above; otherwise iroh needs a change before step 4. *Ready for the owner: the probes exceed the bounds (19 and 22 against 10 and 18); iroh's API can lower the offered addresses to 8, now set, but not the 9 probes a round or non-global addresses, so the [named iroh change](#security-review-of-step-3) is the alternative. The proof judges the counts. Not decided* |
 | 6 | May remote input reach unlocked shell prompts over the internet? | Not decided here, and not assumed. Ship view only. Control needs its own ruling: either accept the risk for attended internet use, or first make the prompts refuse remote input, with its own gate *(to verify that the compositor can tell this input from other remote desktop input)* |
 | 7 | Is an agent's security review enough for each step? | Yes for view only, recorded as not an independent audit. Ask for an audit by a person before control over the internet |
 

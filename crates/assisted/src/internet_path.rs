@@ -20,11 +20,18 @@ use tokio::time::timeout;
 use tuna_assist::{Invitation, Paired, Role};
 
 use crate::helper;
-use crate::host::{HostError, PairingHost};
+use crate::host::{HostError, PairingHost, MAX_UNSTARTED_TOTAL};
 use crate::internet::{InternetInvitation, Relay, RelaySetting};
 use crate::session::{Session, Timing, SESSION_ALPN};
 use crate::signer::IdentitySigner;
 use crate::wire::{self, RunError, PAIRING_ALPN};
+
+/// How many addresses a peer may offer for NAT traversal, down from iroh's 32.
+/// 8 is the least iroh accepts (`QuicTransportConfigBuilder::
+/// max_remote_nat_traversal_addresses` ignores less). It bounds how many
+/// addresses a hostile peer can have probed. It does not bound the probes to
+/// each: the 9 a round are a constant of noq-proto (ADR 0037, question 5).
+const MAX_PROBED_ADDRESSES: u8 = 8;
 
 /// How long a host is given to reach its relay.
 const ONLINE: Duration = Duration::from_secs(10);
@@ -61,7 +68,11 @@ async fn host_on<S: IdentitySigner + 'static>(
     builder: Builder,
 ) -> Result<PairingHost<S>, HostError> {
     // No local subnets: the peer is off them by intent.
-    PairingHost::with(invitation, signer, online(builder), None).await
+    let mut host = PairingHost::with(invitation, signer, online(builder), None).await?;
+    // Any peer with the endpoint key can connect from anywhere, so the
+    // connections that never start a run are counted.
+    host.limit_unstarted_total(MAX_UNSTARTED_TOTAL);
+    Ok(host)
 }
 
 async fn join_on(
@@ -108,7 +119,10 @@ fn builder(setting: &RelaySetting, alpns: Vec<Vec<u8>>) -> Result<(&Relay, Build
         .with_system_defaults()
         .disable_fallback()
         .build();
-    let builder = wire::builder(alpns)
+    let transport = wire::transport_builder()
+        .max_remote_nat_traversal_addresses(MAX_PROBED_ADDRESSES)
+        .build();
+    let builder = wire::builder_with(alpns, transport)
         .relay_mode(RelayMode::Custom(config.into()))
         .net_report_config(report)
         .dns_resolver(resolver);
