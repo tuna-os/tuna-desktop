@@ -2743,10 +2743,14 @@ class BluetoothGuest(unittest.TestCase):
         self.adapter, self.running, self.service, self.blocked = False, False, "inactive", False
         self.no_module = self.no_adapter = self.never_exposed = self.no_hwsim = False
         self.failing = ()  # command prefixes that exit 1 and change nothing
+        self.canceled = 0  # stops of BlueZ that a client's start cancels
         self.clock = 0.0
 
         def command(*cmd, timeout=10):
             self.ran.append(cmd)
+            if cmd == ("systemctl", "stop", "bluetooth.service") and self.canceled:
+                self.canceled -= 1
+                return 1, "Job for bluetooth.service canceled."
             if any(cmd[:len(prefix)] == prefix for prefix in self.failing):
                 return 1, f"{cmd[0]}: refused"
             if cmd[0] == "modprobe" and cmd[1] == "-r":
@@ -2846,6 +2850,14 @@ class BluetoothGuest(unittest.TestCase):
                 self.failing = ()
                 self.assertEqual(self.guest.bluetooth("release", "k")["errors"], [])
                 self.assertEqual((self.loaded(), self.saved.exists()), ([], False))
+
+    def test_a_stop_of_bluez_that_a_client_cancels_is_tried_once_more(self):
+        for canceled, errors in ((1, 0), (2, 1)):
+            with self.subTest(canceled):
+                self.assertIs(self.guest.bluetooth("start", "k")["ok"], True)
+                self.canceled = canceled
+                self.assertEqual(len(self.guest.bluetooth("release", "k")["errors"]), errors)
+                self.assertEqual(self.service, "active" if errors else "inactive")
 
     def test_a_missing_adapter_is_reported_with_its_logs_and_still_released(self):
         for flag, message in (("no_module", "hci_vhci did not load"),
