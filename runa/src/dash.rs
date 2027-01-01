@@ -65,6 +65,8 @@ pub fn layout_on(s: &Session, on: &Spot, more: usize, room: bool) -> Layout {
     let count = apps + places + usize::from(show_apps);
     let Some(prefs) = s.dock.as_ref().map(|d| d.prefs) else {
         // As GNOME does, its icons get smaller until it fits the monitor.
+        // Before the screen's size is known, there is nothing to fit.
+        let most = if width > 0.0 { width } else { f32::INFINITY };
         let long = |look: &DashLook| {
             let (length, _) = look.size(count + more, line.is_some());
             // The room is as wide as an icon, not as an item.
@@ -72,14 +74,14 @@ pub fn layout_on(s: &Session, on: &Spot, more: usize, room: bool) -> Layout {
         };
         let mut look = DashLook::default();
         for size in dock::ICON_SIZES.iter().rev().map(|&size| size as f32) {
-            if long(&look) > width && size < look.icon {
+            if long(&look) > most && size < look.icon {
                 look.icon = size;
             }
         }
         let length = long(&look);
         let (_, thick) = look.size(0, false);
         // With too many for the smallest ones, it scrolls.
-        let shown = length.min(width);
+        let shown = length.min(most);
         let left = ((width - shown) / 2.0).floor();
         return Layout {
             look,
@@ -682,5 +684,9 @@ mod tests {
             (16.0, 0.0, 1366.0, 1366.0)
         );
         assert!(l.length > 1366.0);
+        // Before the screen's size is known, nothing says it is too long.
+        s.screen = (0.0, 0.0);
+        let l = layout(&s, false);
+        assert_eq!((l.look.icon, l.at[2]), (64.0, l.length));
     }
 }
