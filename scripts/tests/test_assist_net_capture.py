@@ -220,7 +220,12 @@ class Probes(unittest.TestCase):
     def test_probes_to_the_subnet_are_counted_and_allowed(self):
         violations, reached = self.judge()
         self.assertEqual(violations, [])
-        self.assertEqual(reached, {ON: capture.Reached(2, 2.0, 5.5), OFF: capture.Reached()})
+        self.assertEqual(reached, {ON: capture.Reached(2, 2.0, 5.5, {1}), OFF: capture.Reached()})
+
+    def test_the_size_of_each_datagram_to_a_canary_is_recorded(self):
+        longer = udp(HOST, ON[0], (4000, ON[1]), b"x" * 35)
+        _, reached = self.judge((6.0, longer))
+        self.assertEqual(reached[ON].sizes, {1, 35})
 
     def test_a_probe_off_the_subnet_is_refused(self):
         violations, reached = self.judge((3.0, udp(HOST, OFF[0], (4000, OFF[1]))))

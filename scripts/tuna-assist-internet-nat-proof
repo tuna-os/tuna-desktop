@@ -6,13 +6,21 @@ The role tests of tuna-assisted (internet_path/tests/nat.rs), which do nothing
 without the environment set here, run as a relay, a host and a helper. The host and the helper are each on a private
 subnet behind a NAT router of its own. Both routers and the relay meet at a
 bridge, and everything on it is captured. No namespace has a link to the
-machine's own network. Two cases:
+machine's own network. The cases:
 
 - relay: UDP between the two NATs is dropped at each router. A wrong code is
   refused, then a pairing and session work through the relay.
 - direct: the session moves to a path between the two NAT addresses.
+- hostile-helper and hostile-host: a peer that never proves a code offers the
+  real side canary addresses. What the real side sends them is counted on its
+  router's link to it, and recorded, not judged against a bound. A datagram
+  the script itself sends off the subnet shows that the capture would see one.
+- delay-relay and delay-direct: the two paths with a round trip of 150 ms
+  added, and synthetic video at the encoder's rate. Whether the session lasts
+  and what rate arrives are printed, not judged.
 
-It needs what scripts/tuna-assist-net-proof needs, without D-Bus, and nft:
+It needs what scripts/tuna-assist-net-proof needs, without D-Bus, nft, and tc
+with the netem qdisc:
 
     cargo test --locked -p tuna-assisted --lib --no-run   # prints the binary
     sudo scripts/tuna-assist-internet-nat-proof --test-binary BINARY --artifacts out
@@ -43,7 +51,7 @@ def load(name, module):
 net = load("tuna-assist-net-proof", "assist_net_proof")
 capture = net.capture
 
-TOOLS = ("ip", "nft", "tcpdump", "unshare", "nsenter", "mount")
+TOOLS = ("ip", "nft", "tc", "tcpdump", "unshare", "nsenter", "mount")
 Address = ipaddress.IPv4Address
 # Documentation addresses (TEST-NET-2) for the public side.
 GATEWAY, HOST_NAT, HELPER_NAT, RELAY = (
@@ -55,7 +63,20 @@ SIDES = {
 }
 HTTPS_PORT, QUIC_PORT = 443, 7842  # As in nat.rs.
 SESSION_ALPN = b"org.tunaos.assist.session/1"
-CASES = ("relay", "direct")
+# Each hostile case: the real side that is offered the canaries.
+HOSTILE = {"hostile-helper": "host", "hostile-host": "helper"}
+# Each delayed case: the path it takes.
+DELAYED = {"delay-relay": "relay", "delay-direct": "direct"}
+CASES = ("relay", "direct", *HOSTILE, *DELAYED)
+# One way, on what leaves each router: 150 ms of round trip between the host
+# and the helper, through the relay and on the direct path alike.
+DELAY = "75ms"
+# Behind the victim's NAT: a public documentation address and a private one.
+OFF_CANARIES = ((Address("10.99.0.9"), 41002), (Address("203.0.113.9"), 41003))
+# Where the script sends a datagram of its own from the victim's machine.
+SEEN_CONTROL = (Address("203.0.113.200"), 41009)
+# How long the capture goes on once the victim has given the hostile peer up.
+AFTER_HOSTILE = 5.0
 # A home router: it translates what leaves, and takes nothing in that it did
 # not ask for. Without the drop in `input`, a probe that arrives before the
 # hole is open would take the port that the hole needs.
@@ -160,46 +181,139 @@ def said(lines, word):
             return rest
 
 
+def environment_of(work, path):
+    """What makes the environment of a role of a case."""
+    def environment(**more):
+        # Nothing of the runner's environment: no proxy or name of its own.
+        values = {"DIR": work, "CASE": path, "RELAY": RELAY, **more}
+        return {"PATH": os.environ["PATH"], "HOME": str(work),
+                **{f"TUNA_ASSIST_NAT_{key}": str(value) for key, value in values.items()}}
+    return environment
+
+
+def topology(path, work):
+    """The relay's machine, and each side's machine and router."""
+    relay = Namespace("relay")
+    on_bridge(relay, "relay", "eth0", RELAY)
+    return relay, {name: side(name, path, work) for name in SIDES}
+
+
+def stop(relay):
+    relay.process.stdin.write("stop\n")
+    relay.process.stdin.close()
+    finished(relay, "relay")
+
+
 def finished(lines, name):
     net.check(lines.process.wait(timeout=30) == 0, f"the {name}'s test passed")
+
+
+def hostile_case(case, binary, artifacts):
+    work = bridge()
+    out = artifacts / case
+    out.mkdir(exist_ok=True)
+    name = HOSTILE[case]
+    attacker_name = "helper" if name == "host" else "host"
+    # Nothing between the NATs is dropped: the worst case for the victim.
+    relay_machine, sides = topology("direct", work)
+    (victim_machine, router), attacker_machine = sides[name], sides[attacker_name][0]
+    own, inside, _ = SIDES[name]
+    # Another machine of the victim's subnet. The router holds its address, so
+    # that ARP is answered and the datagrams are seen.
+    bystander = inside + 8
+    router.run("ip", "addr", "add", f"{bystander}/24", "dev", "lan")
+    on = ((inside, 41000), (bystander, 41001))
+    canaries = " ".join(f"{ip}:{port}" for ip, port in (*on, *OFF_CANARIES))
+    environment = environment_of(work, "direct")
+
+    def body():
+        relay = role(relay_machine, "relay", binary, out, environment())
+        said(relay, "ready")
+        victim_machine.run(sys.executable, "-I", "-c",
+                           "import socket; socket.socket(type=socket.SOCK_DGRAM)"
+                           f".sendto(bytes(35), ('{SEEN_CONTROL[0]}', {SEEN_CONTROL[1]}))")
+        if name == "host":
+            victim = role(victim_machine, "victim_host", binary, out, environment())
+            invitation = said(victim, "invitation")
+            hostile = role(attacker_machine, "hostile_helper", binary, out,
+                           environment(INVITATION=invitation, CANARIES=canaries))
+            said(hostile, "offered")
+        else:
+            hostile = role(attacker_machine, "hostile_host", binary, out,
+                           environment(CANARIES=canaries))
+            invitation = said(hostile, "invitation")
+            victim = role(victim_machine, "victim_helper", binary, out,
+                          environment(INVITATION=invitation))
+            said(hostile, "offered")
+            said(victim, "closed")
+        said(hostile, "closed")
+        time.sleep(AFTER_HOSTILE)
+        if name == "host":
+            victim.process.stdin.close()
+        finished(victim, name)
+        finished(hostile, f"hostile {attacker_name}")
+        stop(relay)
+
+    _, packets = net.captured(f"{case}/capture", artifacts, body, "lan", router.enter)
+    # The victim has a default route, so every canary must have been sent to:
+    # the control of the LAN proof.
+    violations, reached = capture.analyze_probes(
+        packets, own, ipaddress.IPv4Network(f"{inside}/24", strict=False),
+        on, (*OFF_CANARIES, SEEN_CONTROL), control=True)
+    for canary, seen in reached.items():
+        span = seen.last - seen.first if seen.packets else 0.0
+        what = "the script's own control" if canary == SEEN_CONTROL else "a canary"
+        print(f"measured: {case}: {canary[0]}:{canary[1]}, {what}, was sent "
+              f"{seen.packets} datagrams of {sorted(seen.sizes)} bytes over {span:.2f} s",
+              flush=True)
+    for violation in dict.fromkeys(violations):
+        print(f"violation: {violation}", flush=True)
+    net.check(not violations, f"{case}: the {name} probed every canary, on its subnet and "
+              "off it, before the code was proved, and the capture saw it")
 
 
 def nat_case(case, binary, artifacts):
     work = bridge()
     out = artifacts / case
     out.mkdir(exist_ok=True)
+    delayed = case in DELAYED
+    case_path = DELAYED.get(case, case)
 
     def body():
-        relay_machine = Namespace("relay")
-        on_bridge(relay_machine, "relay", "eth0", RELAY)
-        sides = {name: side(name, case, work) for name in SIDES}
-
-        def environment(**more):
-            # Nothing of the runner's environment: no proxy or name of its own.
-            values = {"DIR": work, "CASE": case, "RELAY": RELAY, **more}
-            return {"PATH": os.environ["PATH"], "HOME": str(work),
-                    **{f"TUNA_ASSIST_NAT_{key}": str(value) for key, value in values.items()}}
+        relay_machine, sides = topology(case_path, work)
+        environment = environment_of(work, case_path)
+        more = {}
+        if delayed:
+            more = {"STREAM": 1}
+            for _, router in sides.values():
+                router.run("tc", "qdisc", "add", "dev", "wan", "root", "netem",
+                           "delay", DELAY)
 
         relay = role(relay_machine, "relay", binary, out, environment())
         said(relay, "ready")
-        host = role(sides["host"][0], "host", binary, out, environment(PEER=HELPER_NAT))
+        host = role(sides["host"][0], "host", binary, out,
+                    environment(PEER=HELPER_NAT, **more))
         invitation, wrong = said(host, "invitation"), said(host, "wrong")
         helper = role(sides["helper"][0], "helper", binary, out,
-                      environment(PEER=HOST_NAT, INVITATION=invitation, WRONG=wrong))
-        if case == "relay":
+                      environment(PEER=HOST_NAT, INVITATION=invitation, WRONG=wrong, **more))
+        if case_path == "relay":
             said(helper, "refused")
             net.check(True, "a wrong code is refused")
         for lines, name in ((host, "host"), (helper, "helper")):
             said(lines, "paired")
             path = said(lines, "path")
-            net.check(path.split()[0] == case, f"the {name}'s path is {path}")
+            net.check(path.split()[0] == case_path, f"the {name}'s path is {path}")
+        if delayed:
+            for lines, name, words in ((host, "host", ("rtt", "queued")),
+                                       (helper, "helper", ("video",)),
+                                       (host, "host", ("session",))):
+                for word in words:
+                    print(f"measured: {case}: {name}: {word} {said(lines, word)}", flush=True)
         for lines, name in ((host, "host"), (helper, "helper")):
             said(lines, "ended")
             finished(lines, name)
-        relay.process.stdin.write("stop\n")
-        relay.process.stdin.close()
-        finished(relay, "relay")
-        if case == "relay":
+        stop(relay)
+        if case_path == "relay":
             for name, (_, router) in sides.items():
                 listed = subprocess.run(
                     [*router.enter, "nft", "list", "chain", "ip", "filter", "forward"],
@@ -207,6 +321,10 @@ def nat_case(case, binary, artifacts):
                 net.check("counter packets 0 " not in listed,
                           f"the {name}'s router dropped UDP meant for the other NAT")
 
+    if delayed:
+        # Not captured: what the captures show is the cases above.
+        body()
+        return
     _, packets = net.captured(f"{case}/capture", artifacts, body)
     violations = capture.analyze_nat(packets, capture.NatConfig(
         RELAY, HTTPS_PORT, QUIC_PORT, GATEWAY, (HOST_NAT, HELPER_NAT),
@@ -259,7 +377,8 @@ def main():
     if [name for _, name in socket.if_nameindex()] != ["lo"]:
         sys.exit("--inside is for this script's own use")
     try:
-        nat_case(options.inside, binary, artifacts)
+        run_case = hostile_case if options.inside in HOSTILE else nat_case
+        run_case(options.inside, binary, artifacts)
     except (net.Failed, OSError, subprocess.SubprocessError, capture.Malformed) as failure:
         print(f"FAILED: {failure}", file=sys.stderr)
         return 1
