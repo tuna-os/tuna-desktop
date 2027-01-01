@@ -233,14 +233,20 @@ fn serve(address: &str, name: &'static str, seen: &Arc<Mutex<Seen>>) -> Connecti
                         let answer = {
                             let mut seen = seen.lock().unwrap();
                             seen.confirms.push(values);
-                            seen.answers.pop_front().unwrap_or(Answer::No)
+                            let answer = seen.answers.pop_front().unwrap_or(Answer::No);
+                            // Under the same lock: a test that sees the
+                            // `Confirm` may say yes at once.
+                            if matches!(answer, Answer::Later) {
+                                seen.later = Some(call.clone());
+                            }
+                            answer
                         };
                         let error = "org.tuna.Shell.SharePrompter1.Error";
                         match answer {
                             Answer::Yes => own.reply(&header, &true).await.unwrap(),
                             Answer::No => own.reply(&header, &false).await.unwrap(),
                             Answer::Never => open = Some(call.clone()),
-                            Answer::Later => seen.lock().unwrap().later = Some(call.clone()),
+                            Answer::Later => {}
                             Answer::Busy => {
                                 let name = format!("{error}.Busy");
                                 own.reply_error(&header, name, &"busy").await.unwrap();
