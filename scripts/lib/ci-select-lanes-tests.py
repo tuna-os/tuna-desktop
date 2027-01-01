@@ -624,6 +624,9 @@ class Selection(unittest.TestCase):
             self.assertIn("session-restore-gtk", pr(path), path)
         self.assertNotIn("session-restore-gtk", pr("crates/compositor/src/occlusion.rs", run=0))
         self.assertEqual(pr("scripts/tuna-orca-speech-proof"), ["orca-speech"])
+        # PR 4039 broke the lock screen's speech and its checks never ran it.
+        for run in (0, 4):
+            self.assertIn("orca-speech", pr("crates/shell-gtk/src/accessibility.rs", run=run))
         self.assertEqual(pr("scripts/lib/tuna-orca-speech.py"), ["orca-speech"])
         # The VM lane's host-side gate modules, their guest probes and V-TRAY's fixture.
         for path in ("scripts/lib/vm_app_integration.py", "scripts/lib/vm_desktop_gates.py",
