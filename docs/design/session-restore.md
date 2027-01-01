@@ -11,8 +11,9 @@ only the window-placement half, and no stock GNOME 51 app uses it. The
 app-relaunch half is postponed to GNOME 52 or later. Tuna already ships
 the window-placement half (P-SY-08), proven with a real GTK app (a pinned
 GTK 4.23.2 build, nested, #1631) and across logout and reboot of the
-installed image (#1632). What is left is to prove it on multi-output
-hardware and with a stock GTK 4.26 app, harden it, and get ready for the
+installed image (#1632). Two outputs are proven on virtual
+ones (#4017). What is left is to prove it on real hardware with several
+monitors and with a stock GTK 4.26 app, harden it, and get ready for the
 relaunch half so Tuna can turn it on the day those apps ask for it.
 
 Labels used below: **shipped** (in a stable release), **merged** (on a
@@ -47,7 +48,7 @@ user runs), **proposed** (an open merge request, draft or discussion),
   reports `RestoreSupported` false. The ledger row
   [P-SY-08](../parity/P-SY-08.md) is **pass** for GNOME 51 parity. A
   pinned GTK 4.23.2 app (nested) and the installed logout and reboot path
-  are proven; multi-output hardware and a stock GTK 4.26 app are later,
+  are proven; real hardware with several monitors (#4017) and a stock GTK 4.26 app are later,
   unproven scope.
 - **Recommendation:** finish and prove the compositor half now (slices 1
   to 3, about 1.5 weeks). Build the relaunch half behind an off switch
@@ -373,7 +374,8 @@ since #840, as Mutter 51 does, and on purpose differs in a few places:
   toplevels each.
   - Data newer than format version 1 restores nothing.
   - A field with the wrong type is skipped, not the whole toplevel.
-  - A rectangle that no output shows any more is moved onto one.
+  - A window returns to its saved output while that is connected, and is
+    otherwise moved wholly onto a connected one (matching rule 4).
 - Unlike Mutter 51, `already_added`, `invalid_reason` and `rename` are
   honoured.
 - `crates/compositor/src/session_manager.rs` reports `RestoreSupported`
@@ -383,12 +385,15 @@ since #840, as Mutter 51 does, and on purpose differs in a few places:
   G-SESSION-RESTORE, -STATE, -OPTIN, -ORDER, -CRASH) and `crates/compositor/tests/xdg_session.rs`.
   The client in those proofs is Tuna's own Rust example
   (`crates/compositor/examples/tuna-session-restore-client.rs`), not GTK.
+  `scripts/tuna-session-restore-outputs-proof` (hotplug lane,
+  G-SESSION-RESTORE-OUTPUTS-*) covers two vkms outputs: both, one
+  missing, the primary changed and another scale.
   `scripts/tuna-session-restore-gtk-proof` (G-SESSION-RESTORE-GTK*) uses
   a real GTK 4.23.2 app, and the `session-restore-journey` workflow
   covers logout and reboot of the installed session. The same script
   drives a Qt 6.12 app (G-SESSION-RESTORE-QT).
-- Not proven: multi-output hardware and a stock GTK 4.26 app. Those are
-  the gaps in #338.
+- Not proven: real hardware with several monitors (#4017) and a stock
+  GTK 4.26 app.
 
 ## Design
 
@@ -434,7 +439,9 @@ synced, then renamed over the old one, in a `0700` directory
 4. Output: the saved output name, if that output is connected. The
    rectangle moves with it when it stands elsewhere now. If not,
    the output that holds most of the saved rectangle. If none does, the
-   primary output; the rectangle is moved onto it.
+   primary output. The rectangle is kept as saved when the saved output
+   still shows its centre; otherwise it is moved wholly into the chosen
+   output's work area, shrinking to fit.
 5. Workspace: the saved index, if it exists. Under dynamic workspaces, a
    larger index goes to the last non-empty workspace plus one, as when a
    window is moved there. Check this against Mutter's behaviour before
@@ -692,8 +699,8 @@ for GNOME 51 parity: the ledger row cites their assertions. Slices 4 and
 5 go beyond GNOME 51 and keep their own ledger notes until GNOME enables
 the feature.
 
-Multi-output restore on real hardware stays a hardware-qualification
-item (#4017), not a slice.
+Restore with several monitors on real hardware is still unproven
+(#4017); it needs a person and is not a slice.
 
 ## Risks
 
@@ -789,6 +796,38 @@ Implementation notes for slice 4, where it narrows the design above:
 - The store is sealed when an end of the session is asked for (before
   the dialog), for logout, power off and restart alike, and unsealed on
   cancel.
+
+## Login time with ten apps coming back
+
+**Nested results, not an installed image or hardware.**
+`scripts/tuna-restore-login-time-proof` (G-RESTORE-LOGIN-TIME, runa-switcher
+job) runs the compositor and Runa on Xvfb with `restore-windows` and
+`save-restore` on, and times a login with nothing saved and one that brings
+ten saved apps back. Times are from compositor start. "Usable" is the first
+popover opened by a click on the top bar's clock.
+
+Five runs on 2026-12-31, in a 2-CPU container with software rendering and
+debug builds, after an untimed login that fills the caches:
+
+| Seconds, median (range) of 5 | Nothing saved | Ten apps |
+|---|---|---|
+| Usable desktop | 0.48 (0.45 to 0.51) | 0.45 (0.44 to 0.55) |
+| Tenth window placed | | 6.65 (6.63 to 6.68) |
+
+- The ten apps made no measurable difference to the time to a usable
+  desktop. The first relaunch waits 2 s after login, so the desktop is
+  usable before any app starts. Responsiveness while they start was not
+  measured.
+- About 6.5 s of the 6.65 s is deliberate pacing: the 2 s delay and 0.5 s
+  between apps.
+- The apps are one-window Wayland test clients that start almost at once.
+  Real apps will take longer and compete for the CPU and disk.
+- A nested compositor keeps windows only with `TUNA_RESTORE_WINDOWS=1`, so
+  the proof sets it as well as the two keys. It does not show that the keys
+  alone turn restore on in an installed session.
+
+Each CI run records its own times in `restore-login-time.json` in the
+`runa-switcher` artifact. No time has a limit.
 
 ## Sources
 

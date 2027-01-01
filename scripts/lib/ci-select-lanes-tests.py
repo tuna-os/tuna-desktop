@@ -58,6 +58,14 @@ def pr(*changed, run=0, size=2):
 
 
 class Selection(unittest.TestCase):
+    def test_the_restore_login_time_proof_runs_where_it_is_timed(self):
+        for path in ("scripts/tuna-restore-login-time-proof", "scripts/lib/restore_login_time.py"):
+            with self.subTest(path=path):
+                self.assertEqual(pr(path), ["desktop-proofs"])
+        # Its client is also the one of the gtk-shell restore proof.
+        self.assertEqual(pr("crates/compositor/examples/tuna-session-restore-client.rs"),
+                         ["hotplug", "desktop-proofs", "gtk-shell"])
+
     def test_the_animation_policys_files_run_their_drm_gate(self):
         # D-ANIMATIONS-SOFTWARE (#1542), whatever the rotation picked.
         for path in ("crates/shell-control-schema/src/motion.rs",
@@ -623,6 +631,12 @@ class Selection(unittest.TestCase):
                      "share/glib-2.0/schemas/org.tuna.shell.gschema.xml"):
             self.assertIn("session-restore-gtk", pr(path), path)
         self.assertNotIn("session-restore-gtk", pr("crates/compositor/src/occlusion.rs", run=0))
+        # G-SESSION-RESTORE-OUTPUTS-* (#4017): the compositor's side and the
+        # proof's client, which the nested proof in gtk-shell uses too.
+        self.assertIn("hotplug", pr("crates/compositor/src/xdg_session.rs", run=0))
+        client = pr("crates/compositor/examples/tuna-session-restore-client.rs", run=0)
+        self.assertTrue({"hotplug", "gtk-shell"} <= set(client), client)
+        self.assertEqual(pr("scripts/tuna-session-restore-outputs-proof"), ["hotplug"])
         self.assertEqual(pr("scripts/tuna-orca-speech-proof"), ["orca-speech"])
         self.assertEqual(pr("scripts/lib/tuna-orca-speech.py"), ["orca-speech"])
         # The VM lane's host-side gate modules, their guest probes and V-TRAY's fixture.

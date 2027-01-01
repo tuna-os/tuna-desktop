@@ -2,12 +2,14 @@
 //! a plain Wayland client with two toplevels, `main` and `aux`, in an
 //! xdg-session-management session, as an app that opts in does.
 //!
-//! Usage: `tuna-session-restore-client --report FILE [--session ID | --no-session]`
+//! Usage: `tuna-session-restore-client --report FILE [--session ID | --no-session]
+//! [--app-id ID] [--single]`
 //!
 //! Without `--session` it opens a new session and adds both toplevels;
 //! with it, it reopens that session and asks to restore both before their
 //! first commit; `--no-session` maps the same windows without any session
-//! (the opt-out case). Pressing the left button moves a window (the
+//! (the opt-out case). `--app-id` names the app and `--single` maps `main`
+//! alone (`scripts/tuna-restore-login-time-proof`). Pressing the left button moves a window (the
 //! header-bar drag of a client-side decorated app), within 24 px of its
 //! bottom-right corner resizes it. A close request (Alt+F4) destroys that
 //! window and leaves the other open. FILE gets every protocol event in
@@ -352,11 +354,15 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut report = None;
     let mut mode = Mode::New;
+    let mut app_id = String::from("org.tuna.SessionRestoreProof");
+    let mut names: &[&str] = &NAMES;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--report" => report = args.next().map(PathBuf::from),
             "--session" => mode = Mode::Restore(args.next().expect("--session ID")),
             "--no-session" => mode = Mode::Plain,
+            "--app-id" => app_id = args.next().expect("--app-id ID"),
+            "--single" => names = &NAMES[..1],
             other => panic!("unknown argument {other}"),
         }
     }
@@ -389,7 +395,7 @@ fn main() {
         ),
     };
     let mut handles = Vec::new();
-    for (index, name) in NAMES.iter().enumerate() {
+    for (index, name) in names.iter().enumerate() {
         let surface = peer
             .compositor
             .as_ref()
@@ -401,7 +407,7 @@ fn main() {
             .expect("xdg_wm_base")
             .get_xdg_surface(&surface, &qh, index);
         let toplevel = xdg.get_toplevel(&qh, index);
-        toplevel.set_app_id("org.tuna.SessionRestoreProof".into());
+        toplevel.set_app_id(app_id.clone());
         toplevel.set_title(format!("Session {name}"));
         if let Some(session) = &session {
             handles.push(match mode {

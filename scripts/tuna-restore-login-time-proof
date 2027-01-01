@@ -1,0 +1,306 @@
+#!/usr/bin/python3
+"""Time from login to a usable desktop, with ten apps coming back and with none.
+
+Usage: scripts/tuna-restore-login-time-proof --artifacts DIR --shell FILE [--bin-dir DIR]
+
+Runs the real tuna-compositor and the shell given (runa-tuna) nested on a
+private Xvfb display with software rendering, twice on one home, each login
+with its own session bus, and times both. restore-windows and save-restore are on; a nested
+compositor keeps windows only with TUNA_RESTORE_WINDOWS=1, which is set too.
+An untimed login first fills the caches, so that neither timed one is the
+first. The first timed login has nothing saved; after it is timed, ten apps are opened
+and each dragged to its own place, and the compositor saves the list. The
+second login relaunches them. The apps are one-window Wayland clients
+(crates/compositor/examples/tuna-session-restore-client.rs) with no window
+session of their own, so these are the times of the smallest apps there are.
+
+Both times start when the compositor is started. The desktop is usable when
+the shell's top bar is mapped and a click on its clock has been answered by
+a popover. The tenth window is placed when all ten
+are back at their saved geometry.
+
+  G-RESTORE-LOGIN-TIME  all ten saved windows come back where they were, and
+                        both logins' times are recorded (in receipt.json);
+                        no time has a limit
+
+Without --bin-dir the compositor and client are built into the Cargo target
+directory first. Assertions go to DIR/assertions.txt for the parity ledger.
+"""
+import argparse
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+if not os.environ.get("TUNA_PROOF_SESSION"):
+    # One owned session (#1082): nothing this run starts outlives it.
+    session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
+    os.execv(session, [session, "--", sys.executable, *sys.argv])
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import restore_login_time as gate  # noqa: E402
+
+WIDTH, HEIGHT = 1280, 800
+SOCKET = "tuna-restore-login-time"
+APPS = [f"org.tuna.RestoreTime{i}" for i in range(gate.APPS)]
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--artifacts", type=Path, required=True)
+parser.add_argument("--shell", type=Path, required=True)
+parser.add_argument("--bin-dir", type=Path)
+args = parser.parse_args()
+art = args.artifacts.resolve()
+art.mkdir(parents=True, exist_ok=True)
+for stale in ("assertions.txt", "receipt.json"):
+    (art / stale).unlink(missing_ok=True)
+
+if args.bin_dir:
+    bins = args.bin_dir.resolve()
+else:
+    subprocess.run(["cargo", "build", "--quiet", "-p", "tuna-compositor", "--bin", "tuna-compositor",
+                    "--example", "tuna-session-restore-client"], cwd=ROOT, check=True)
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+    bins = (target if target.is_absolute() else ROOT / target) / "debug"
+compositor_bin = bins / "tuna-compositor"
+client_bin = bins / "examples" / "tuna-session-restore-client"
+shell_bin = args.shell.resolve()
+for binary in (compositor_bin, client_bin, shell_bin):
+    assert binary.is_file(), f"missing {binary}"
+
+# Unix socket paths cap at 108 bytes (SUN_LEN).
+runtime = Path(tempfile.mkdtemp(prefix="tuna-restore-time.", dir="/tmp"))
+home = art / "home"
+shutil.rmtree(home, ignore_errors=True)
+data, state_home, config, schemas = home / "data", home / "state", home / "config", home / "schemas"
+for directory in (data / "applications", state_home, config, schemas):
+    directory.mkdir(parents=True)
+for source in (ROOT / "share/glib-2.0/schemas").glob("*.gschema.xml"):
+    shutil.copy(source, schemas)
+subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
+store = state_home / "tuna" / "windows.json"
+state = art / "state.json"
+
+env = {k: v for k, v in os.environ.items()
+       if k not in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS")}
+env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), PIPEWIRE_RUNTIME_DIR=str(runtime),
+           XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(data), XDG_STATE_HOME=str(state_home),
+           XDG_CACHE_HOME=str(home / "cache"), GSETTINGS_BACKEND="keyfile", GSETTINGS_SCHEMA_DIR=str(schemas),
+           XDG_DATA_DIRS=f"{ROOT / 'share'}:{os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'}",
+           XDG_CURRENT_DESKTOP="Tuna:GNOME", XDG_SESSION_TYPE="wayland", LIBGL_ALWAYS_SOFTWARE="1",
+           TUNA_XWAYLAND="0", TUNA_COMPOSITOR_STATE=str(state))
+
+# gio launches these; the second login starts them from the saved list.
+for app in APPS:
+    (data / "applications" / f"{app}.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName={app}\nTerminal=false\n"
+        f"Exec={client_bin} --report {art / f'{app}.json'} --no-session --single --app-id {app}\n")
+
+children, logs = [], []
+receipt = {"scope": "nested compositor on Xvfb, software rendering; not an installed image or hardware",
+           "shell": shell_bin.name, "logins": {}}
+
+
+def spawn(argv, name, extra=None, **kw):
+    log = (art / f"{name}.log").open("wb")
+    logs.append(log)
+    proc = subprocess.Popen(argv, env=env | (extra or {}), stdout=log, stderr=log, start_new_session=True, **kw)
+    children.append(proc)
+    return proc
+
+
+def wait(check, label, seconds=60):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            result = check()
+            if result:
+                return result
+        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
+            pass
+        time.sleep(0.02)
+    raise AssertionError(f"timed out: {label}; see {art}")
+
+
+def run(argv):
+    return subprocess.check_output(argv, env=env, text=True, stderr=subprocess.STDOUT, timeout=10).strip()
+
+
+def read_state():
+    try:
+        return json.loads(state.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def app_windows():
+    return {w["app_id"]: w["rect"] for w in read_state().get("windows", []) if w.get("app_id") in APPS}
+
+
+def top_bar():
+    """The shell's top bar as the compositor has it mapped, or None."""
+    return next((layer for layer in read_state().get("layers", []) if layer["namespace"] == "tuna-panel"), None)
+
+
+def click_clock(window):
+    run(["xdotool", "mousemove", "--window", window, str(WIDTH // 2), "16", "click", "1"])
+
+
+def login(name, saved=None):
+    """Start a session and time it; with `saved`, until those windows are back too."""
+    bus = runtime / f"bus-{name}"
+    daemon = spawn(["dbus-daemon", "--session", "--nofork", f"--address=unix:path={bus}"], f"bus-{name}")
+    wait(bus.exists, "session bus")
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    run(["gsettings", "set", "org.tuna.desktop.session", "restore-windows", "true"])
+    run(["gsettings", "set", "org.gnome.desktop.session", "save-restore", "true"])
+    # No welcome dialog; the key's schema is GNOME Shell's, which need not be installed.
+    subprocess.run(["gsettings", "set", "org.gnome.shell", "welcome-dialog-last-shown-version", "999"],
+                   env=env, capture_output=True, timeout=10)
+    state.unlink(missing_ok=True)
+    times = receipt["logins"].setdefault(name, {})
+    started = time.monotonic()
+    core = spawn([str(compositor_bin), "--backend", "winit", "--width", str(WIDTH), "--height", str(HEIGHT),
+                  "--socket", SOCKET, "--shell-bin", str(shell_bin)], f"compositor-{name}",
+                 {"TUNA_RESTORE_WINDOWS": "1"})
+    window = None
+    clicked = 0.0
+
+    def measured():
+        nonlocal window, clicked
+        assert core.poll() is None, f"the compositor exited; see {art}"
+        now = time.monotonic()
+        if saved and "tenth_window_seconds" not in times:
+            back = app_windows()
+            if all(back.get(app) == rect for app, rect in saved.items()):
+                times["tenth_window_seconds"] = round(now - started, 3)
+                times["windows"] = back
+        if "usable_seconds" not in times and (bar := top_bar()):
+            if bar["popups"]:
+                times["usable_seconds"] = round(now - started, 3)
+            elif now - clicked > 0.1:
+                if window is None:
+                    window = run(["xdotool", "search", "--pid", str(core.pid), "--name", "Smithay"]).splitlines()[0]
+                    run(["xdotool", "windowfocus", "--sync", window])
+                clicked = now
+                click_clock(window)
+        return "usable_seconds" in times and (not saved or "tenth_window_seconds" in times)
+
+    try:
+        wait(measured, f"{name}: usable desktop" + (" with its windows" if saved else ""), 90)
+    finally:
+        if saved and "windows" not in times:
+            times["windows"] = app_windows()
+    # A click on the bare desktop dismisses the popover.
+    run(["xdotool", "mousemove", "--window", window, str(WIDTH - 20), str(HEIGHT - 20), "click", "1"])
+    wait(lambda: not top_bar()["popups"], "the clock's popover closes", 10)
+    return core, daemon, window
+
+
+def pointer(window, *argv):
+    run(["xdotool", "mousemove", "--window", window, *map(str, argv)])
+    time.sleep(0.15)
+
+
+def drag(window, app, target):
+    """Drag the app's window by its header to `target`; False if it did not move there."""
+    x, y = app_windows()[app][:2]
+    pointer(window, x + 20, y + 20)
+    run(["xdotool", "mousedown", "1"])
+    time.sleep(0.15)
+    pointer(window, (x + target[0]) // 2 + 20, (y + target[1]) // 2 + 20)
+    pointer(window, target[0] + 20, target[1] + 20)
+    run(["xdotool", "mouseup", "1"])
+    try:
+        return wait(lambda: app_windows()[app][:2] == list(target), f"{app} dragged to {target}", 3)
+    except AssertionError:
+        return False
+
+
+def arrange(window):
+    """Open the ten apps one by one, each dragged to its own place."""
+    for index, app in enumerate(APPS):
+        # A window that maps under a resting pointer may miss the first press.
+        pointer(window, WIDTH - 5, HEIGHT - 5)
+        spawn([str(client_bin), "--report", str(art / f"{app}.json"), "--no-session", "--single",
+               "--app-id", app], app, {"WAYLAND_DISPLAY": SOCKET})
+        wait(lambda: app in app_windows(), f"{app} mapped")
+        time.sleep(0.5)
+        target = (10 + index % 5 * 200, 60 + index // 5 * 320)
+        assert any(drag(window, app, target) for _ in range(3)), f"{app} was not dragged to {target}; see {art}"
+
+
+def saved_rects():
+    windows = json.loads(store.read_text())["windows"]
+    return {w["app-id"]: w["window"]["floating-rect"] for w in windows if w["app-id"] in APPS}
+
+
+def stop(proc):
+    proc.send_signal(signal.SIGTERM)
+    proc.wait(timeout=15)
+
+
+failure = None
+try:
+    r, w = os.pipe()
+    spawn([str(ROOT / "scripts/lib/tuna-xvfb"), "-displayfd", str(w), "-screen", "0", f"{WIDTH}x{HEIGHT}x24",
+           "-nolisten", "tcp", "-noreset"], "xvfb", pass_fds=(w,))
+    os.close(w)
+    number = b""
+    deadline = time.monotonic() + 10
+    while not number.endswith(b"\n"):
+        assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], "Xvfb readiness timeout"
+        chunk = os.read(r, 32)
+        assert chunk, "Xvfb closed before readiness"
+        number += chunk
+    os.close(r)
+    env["DISPLAY"] = ":" + number.decode().strip()
+
+    # Fills the font, icon and shader caches, so that neither timed login is the first.
+    core, daemon, _ = login("warm_up")
+    stop(core)
+    stop(daemon)
+    del receipt["logins"]["warm_up"]
+    core, daemon, window = login("nothing_saved")
+    assert not store.exists() or not saved_rects(), "something was saved before the first login"
+    arrange(window)
+    arranged = app_windows()
+    wait(lambda: saved_rects() == arranged, "the ten windows are saved", 20)
+    stop(core)
+    stop(daemon)
+    receipt["saved"] = saved_rects()
+    core, daemon, _ = login("ten_apps", receipt["saved"])
+    stop(core)
+    stop(daemon)
+except (AssertionError, subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
+    failure = str(error)
+finally:
+    for proc in reversed(children):
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    for log in logs:
+        log.close()
+    shutil.rmtree(runtime, ignore_errors=True)
+
+problems = ([failure] if failure else []) + gate.problems(receipt)
+receipt["problems"] = problems
+(art / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+verdict = ("fail " + "; ".join(problems).replace("\n", " ") if problems else
+           "pass nested: with restore-windows and save-restore on, all ten saved windows come back where they "
+           "were, and the receipt records the time to a usable desktop with nothing saved and with ten apps, "
+           "and the time to the tenth window")
+(art / "assertions.txt").write_text(f"G-RESTORE-LOGIN-TIME {verdict}\n")
+for name, times in receipt["logins"].items():
+    print(name, {k: v for k, v in times.items() if k.endswith("seconds")})
+print(f"restore login time proof {'failed: ' + '; '.join(problems) if problems else 'passed'}: {art}")
+sys.exit(1 if problems else 0)
