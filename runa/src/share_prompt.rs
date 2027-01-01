@@ -1082,11 +1082,11 @@ mod tests {
     }
 
     /// The text of every line, and that all of it is inside the card.
-    fn whole(content: &DialogContent) {
+    fn whole(content: &DialogContent, asks: bool) {
         let card = Card {
             id: 1,
             content: content.clone(),
-            asks: true,
+            asks,
         };
         let look = |card: &Card, _: &mut Cx<Card>| col().items_center().child(plain(card));
         let mut rt = Runtime::new(card, look, (4000.0, 4000.0), Env::new(true, 1.0));
@@ -1115,8 +1115,11 @@ mod tests {
         }
         let has = |text: &str| assert!(shown.iter().any(|t| t == text), "{text} in {shown:?}");
         has(content.title);
-        has(content.confirm);
-        has(CANCEL);
+        // A warning has only the one button.
+        if !content.confirm.is_empty() {
+            has(content.confirm);
+        }
+        has(if asks { CANCEL } else { CLOSE });
         for line in &content.lines {
             match line {
                 Line::Text(text) => has(text),
@@ -1135,9 +1138,12 @@ mod tests {
                 text_scale: scale,
                 ..Default::default()
             });
-            whole(&content());
-            whole(&change(20, 100));
-            whole(&change(1, 2048));
+            whole(&content(), true);
+            whole(&change(20, 100), true);
+            whole(&change(1, 2048), true);
+            for notice in notices() {
+                whole(&notice, false);
+            }
         }
         shell::set_look(Default::default());
         let board = Board::default();
@@ -1175,7 +1181,7 @@ mod tests {
         let name = "<b>plan</b> &amp; [x](https://x.example)";
         let mut content = content();
         content.lines.push(Line::Field("File", name.into()));
-        whole(&content);
+        whole(&content, true);
     }
 
     #[test]
