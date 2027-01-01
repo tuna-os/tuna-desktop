@@ -227,7 +227,7 @@ fn autostarted_in(dirs: &[PathBuf], app_id: &str, desktops: &[&str]) -> bool {
     let value = |key: &str| entry_value(&entry, key);
     let names_us = |list: &str| list.split(';').any(|name| desktops.contains(&name));
     value("Type") == Some("Application")
-        && value("Exec").is_some()
+        && value("Exec").is_some_and(|exec| !exec.is_empty())
         && value("TryExec").is_none_or(program_exists)
         && value("Hidden") != Some("true")
         && value("X-systemd-skip") != Some("true")
@@ -450,7 +450,12 @@ mod tests {
             entry(user.path(), &format!("{app}\n{keys}"));
             assert!(!starts(), "{keys}");
         }
-        for keys in ["Exec=a", "Type=Link\nExec=a", "Type=Application"] {
+        for keys in [
+            "Exec=a",
+            "Type=Link\nExec=a",
+            "Type=Application",
+            "Type=Application\nExec=",
+        ] {
             entry(user.path(), keys);
             assert!(!starts(), "{keys}");
         }
