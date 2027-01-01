@@ -143,7 +143,8 @@ SOUND_GATES_ONLY = ["arch-package", "marlin-vm"]
 # required native automatic-timezone leg, the required native DEV virgl
 # colour leg (P-DS-03), the required explicit-sync dual-GPU virgl leg
 # (P-SY-09), and the required Runa leg, which uses the package's default shell
-# (runa/vm/drive, V-RUNA-*); the others drive the deprecated GTK shell.
+# (runa/vm/drive, V-RUNA-*), and the required Runa smart-card leg
+# (runa/vm/drive --smartcard); the others drive the deprecated GTK shell.
 # The primary lifecycle leg runs the V-ORCA-* gates against the
 # image's own Arch Orca 51, and the ledger reads them from
 # `marlin-vm/assertions.txt`, as it reads the app-integration gates from
@@ -160,6 +161,7 @@ VM_PRIMARY = [
     {"profile": "colour", "artifact": "native-colour"},
     {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
     {"profile": "runa", "artifact": "marlin-vm-runa"},
+    {"profile": "smartcard-runa", "artifact": "marlin-vm-smartcard-runa"},
 ]
 VM_REFERENCES = [
     {"profile": "gnome-reference", "session": "gnome", "artifact": "native-gnome51-reference"},
@@ -237,11 +239,11 @@ CODE_OWNED = [
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
-    ("crates/shell-gtk/src/dock_outputs.rs", ["hotplug", "gtk-shell"]),
+    ("crates/shell-common/src/dock_outputs.rs", ["hotplug", "gtk-shell"]),
     # Its window-preview menu (G-DOCK-PREVIEWS).
     ("crates/shell-gtk/src/dock_previews.rs", ["gtk-shell"]),
     # Switch User… locks first (G-SWITCH-USER-LOCK, scripts/tuna-lock-auth-proof).
-    ("crates/shell-gtk/src/user_switch.rs", ["gtk-shell"]),
+    ("crates/shell-common/src/user_switch.rs", ["gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
@@ -298,8 +300,8 @@ CODE_OWNED = [
     ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
     # V-STOCK-SOUND-* (#1733, #2441): the shell slider and the alert players
     # following stock Settings.
-    ("crates/shell-gtk/src/audio_state.rs", ["portal-security"]),
-    ("crates/shell-gtk/src/sound_feedback.rs", ["portal-security"]),
+    ("crates/shell-common/src/audio_state.rs", ["portal-security"]),
+    ("crates/shell-common/src/sound_feedback.rs", ["portal-security"]),
     # V-STOCK-SOUND-ALERT (#2365): the bell asking for the alert chosen there.
     ("crates/compositor/src/bell.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-sound-proof.py", ["portal-security"]),
@@ -310,7 +312,7 @@ CODE_OWNED = [
     ("scripts/lib/tuna-stock-screen-reader-proof.py", ["portal-security"]),
     # V-STOCK-CUSTOM-SHORTCUTS (#346): stock Settings inhibits the shell's
     # shortcuts while it reads a chord.
-    ("crates/shell-gtk/src/shortcut_consent.rs", ["portal-security"]),
+    ("crates/shell-common/src/shortcut_consent.rs", ["portal-security"]),
     ("crates/shell-gtk/src/consent_window.rs", ["portal-security"]),
     ("crates/shell-agents/src/shortcut_consent.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-custom-shortcuts-proof.py", ["portal-security"]),
@@ -377,8 +379,8 @@ CODE_OWNED = [
     ("crates/compositor/src/windows/toplevel_drag.rs", ["blur-parity", "hotplug"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
-    ("crates/shell-gtk/src/blur_state.rs", ["blur-parity"]),
-    ("crates/shell-gtk/src/blur_my_shell.rs", ["blur-parity"]),
+    ("crates/shell-common/src/blur_state.rs", ["blur-parity"]),
+    ("crates/shell-common/src/blur_my_shell.rs", ["blur-parity"]),
     ("crates/shell-gtk/src/resize_popup.rs", ["blur-parity"]),
     ("crates/compositor/src/windows/resize_popup.rs", ["blur-parity"]),
     # The profile the blur's power-saver key follows, and its daemon there
@@ -390,22 +392,29 @@ CODE_OWNED = [
     # (#3383) in drm-smoke, under the DRM backend.
     ("crates/shell-gtk/src/share_prompter.rs", ["orca-speech", "drm-smoke"]),
     ("crates/shell-gtk/src/share_prompter/*", ["orca-speech", "drm-smoke"]),
+    ("crates/shell-common/src/share_prompter/*", ["orca-speech", "drm-smoke"]),
     ("crates/shell-host/src/share_prompt.rs", ["orca-speech", "drm-smoke"]),
     ("crates/shell-host/src/share_prompt/*", ["orca-speech", "drm-smoke"]),
     ("crates/compositor/src/shell_identity_dbus.rs", ["drm-smoke"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
-    # Window sessions: only session-restore-gtk drives them from a real GTK
-    # app (#1631).
-    ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk"]),
+    # Window sessions: session-restore-gtk drives them from a real GTK
+    # app (#1631), hotplug on two outputs
+    # (G-SESSION-RESTORE-OUTPUTS-*, #4017).
+    ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk", "hotplug"]),
+    # G-RESTORE-EXTENSIONS: what tuna-extensions saves and restores (#4014).
+    ("crates/extensions-app/*", ["session-restore-gtk"]),
     # App relaunch (#1634): its store, the session manager serving it and
     # the switch's schema run G-APP-RESTORE* there too.
     ("crates/compositor/src/app_restore.rs", ["session-restore-gtk"]),
+    ("crates/compositor/src/window_memory.rs", ["session-restore-gtk"]),
     ("crates/compositor/src/session_manager.rs", ["session-restore-gtk"]),
     ("crates/compositor/src/session_manager/save_restore_portal.rs", ["session-restore-gtk"]),
     ("share/glib-2.0/schemas/*", ["session-restore-gtk"]),
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # G-ORCA-SPEECH-OUTSIDE-OFF (#3918) runs only in orca-speech.
+    ("crates/shell-gtk/src/orca.rs", ["orca-speech"]),
     # The reader-only PointerLocator (G-ORCA-SPEECH-POINTER-DENIED), served
     # beside the KeyboardMonitor.
     ("crates/compositor/src/a11y_keyboard.rs", ["orca-speech"]),
@@ -418,7 +427,7 @@ CODE_OWNED = [
     # The dialogs G-ORCA-SPEECH-DIALOG and -DIALOG-SECRET read.
     ("crates/shell-gtk/src/run_dialog.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/power.rs", ["orca-speech"]),
-    ("crates/shell-gtk/src/end_session.rs", ["orca-speech"]),
+    ("crates/shell-common/src/end_session.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/keyring_dialog.rs", ["orca-speech"]),
     # The keyring prompter's service (G-KEYRING-*): gtk-shell and the
     # installed journey drive it, and its dialog is read by orca-speech.
@@ -502,9 +511,9 @@ OWNED = [
     ("crates/extension/src/broker_process.rs", ["gtk-shell"]),
     # Its opt-in wiring into the session: G-EXTENSION-BROKER-SHELL.
     ("crates/compositor/src/extension_broker.rs", ["gtk-shell"]),
-    ("crates/shell-gtk/src/extensions/remote.rs", ["gtk-shell"]),
+    ("crates/shell-common/src/extensions/remote.rs", ["gtk-shell"]),
     # What both shells do with extensions; G-EXTENSIONS and the ports' gates.
-    ("crates/shell-gtk/src/extensions/host.rs", ["gtk-shell"]),
+    ("crates/shell-common/src/extensions/host.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     # What read-system-status tells extensions: G-SYSTEM-STATUS.
     ("crates/extension/src/system_status.rs", ["gtk-shell"]),
@@ -983,16 +992,30 @@ OWNED = [
     # The host's app for attended help (step 5): G-ASSIST-HOST-APP-LOGIC in
     # desktop-proofs, the G-ASSIST-HOST-APP journey in gtk-shell, and the
     # packages build and install it.
-    ("crates/assist-app/*", ["journey", "arch-package", "desktop-proofs", "gtk-shell"]),
+    # G-RESTORE-ASSIST (#4014) in session-restore-gtk.
+    ("crates/assist-app/*", ["journey", "arch-package", "desktop-proofs", "gtk-shell",
+                             "session-restore-gtk"]),
     ("scripts/tuna-assist-host-app-proof", ["gtk-shell"]),
+    # runa/speakers plays through it in the merge queue (runa-gpu.yml), not in a lane.
+    ("crates/speaker-dsp/*", ["arch-package"]),
     # The new-computer transfer list and its app (#3569): G-TRANSFER-LIST and
     # G-TRANSFER-APP. The packages build and install the app.
+    # Apps' saved state: only session-restore-gtk has a GTK that saves it
+    # (G-RESTORE-EXTENSIONS, -TRANSFER, -ASSIST); the packages build it into
+    # tuna-extensions and tuna-assist-app, and desktop-proofs tests the apps.
+    ("crates/restorable/*", ["journey", "arch-package", "gtk-shell", "desktop-proofs",
+                             "session-restore-gtk"]),
+    # runa/microphones records through it there, as runa/speakers plays.
+    ("crates/mic-dsp/*", ["arch-package"]),
+    ("third-party/dpdfnet/*", ["arch-package"]),
+    ("scripts/tuna-mic-model", ["journey", "aur-package", "fedora-package", *PACKAGE_CONSUMERS]),
     ("crates/transfer-list/*", ["journey", "arch-package", "desktop-proofs"]),
-    ("crates/transfer-app/*", ["journey", "arch-package", "desktop-proofs"]),
+    # G-RESTORE-TRANSFER (#4014): the saved page.
+    ("crates/transfer-app/*", ["journey", "arch-package", "desktop-proofs", "session-restore-gtk"]),
     ("share/applications/org.tunaos.TransferApp.desktop", ["journey", "arch-package"]),
     ("share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg", ["journey", "arch-package"]),
     ("scripts/tuna-transfer-list-proof", ["desktop-proofs"]),
-    ("scripts/tuna-assist-viewer-proof", ["gtk-shell"]),
+    ("scripts/tuna-assist-viewer-proof", ["desktop-proofs", "gtk-shell"]),
     ("share/applications/org.tunaos.AssistApp.desktop", ["journey", "arch-package"]),
     ("share/systemd/user/tuna-assisted.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Assist1.service", ["journey", "arch-package"]),
@@ -1002,6 +1025,18 @@ OWNED = [
     # Their proof on an isolated network (step 3c-i, G-ASSIST-NET-*), its
     # capture rules and the rules' tests.
     ("scripts/tuna-assist-net-proof", ["desktop-proofs"]),
+    # The bodies of desktop-proofs steps.
+    # G-ASSIST-APPS-JOINED. It loads tuna-assist-net-proof and
+    # tuna-assist-viewer-proof, so the latter runs its lane too.
+    ("scripts/tuna-assist-apps-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-control-service-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-control-viewer-logic-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-control-wire-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-host-logic-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-lan-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-service-session-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-session-proof", ["desktop-proofs"]),
+    ("scripts/tuna-assist-viewer-logic-proof", ["desktop-proofs"]),
     # The network for the two installed services' test (G-ASSIST-INSTALLED-SIGN).
     ("scripts/tuna-assist-installed-netns", ["desktop-proofs"]),
     ("scripts/lib/tuna_assist_net_capture.py", ["desktop-proofs"]),
@@ -1045,9 +1080,21 @@ OWNED = [
     ("scripts/tuna-agent-screen-proof", ["desktop-proofs"]),
     # G-RUNA-DOCK-PREVIEWS, run by the same job.
     ("runa/previews", ["desktop-proofs"]),
+    # G-RUNA-EXTENSION-SEARCH, run by the same job, and what it sources.
+    ("runa/extensions", ["desktop-proofs"]),
+    ("runa/data/extension-tree.sh", ["desktop-proofs"]),
     # G-RUNA-STUCK, run by the same job.
     ("runa/stuck", ["desktop-proofs"]),
-    # The agent-driven session, its proof and the MCP server it drives live.
+    # G-RUNA-WINDOW-MENU, run by the same job.
+    ("runa/window-menu", ["desktop-proofs"]),
+    # G-RUNA-SCREENSHOT-COPY, run by the same job.
+    ("runa/screenshot-copy", ["desktop-proofs"]),
+    # G-RESTORE-LOGIN-TIME (#4019), run by the same job.
+    ("scripts/tuna-restore-login-time-proof", ["desktop-proofs"]),
+    ("scripts/lib/restore_login_time.py", ["desktop-proofs"]),
+    # The nested tuna-session-restore-proof (gtk-shell) and
+    # G-SESSION-RESTORE-OUTPUTS-* on vkms (hotplug) use the client too.
+    ("crates/compositor/examples/tuna-session-restore-client.rs", ["desktop-proofs", "gtk-shell", "hotplug"]),    # The agent-driven session, its proof and the MCP server it drives live.
     ("scripts/tuna-agent*", ["desktop-proofs"]),
     # readout.py also reads the login screen's entry (G-GREETER-ENTRY-DOTS).
     ("scripts/lib/tuna_agent/readout.py", ["desktop-proofs", "gtk-shell"]),
@@ -1081,7 +1128,7 @@ OWNED = [
     # installed portal, which only portal-security runs (#590).
     ("crates/compositor/src/screenshot.rs",
      ["drm-smoke", "gtk-shell", "marlin-vm", "portal-security"]),
-    ("crates/shell-gtk/src/screenshot_request.rs", [*CORE, "portal-security"]),
+    ("crates/shell-common/src/screenshot_request.rs", [*CORE, "portal-security"]),
     # V-PORTAL-PICK-COLOR: the portal's color picker, proven there too, and
     # on the booted image by V-CAPTURE-PICK-COLOR.
     ("crates/shell-gtk/src/color_picker.rs", [*CORE, "portal-security", "marlin-vm"]),
@@ -1112,8 +1159,8 @@ OWNED = [
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
     # D-SCREENSHOT-WINDOWS-MULTI proves the per-monitor window selectors.
     ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke", "portal-security"]),
-    ("crates/shell-gtk/src/screenshot_rules.rs", [*CORE, "drm-smoke", "portal-security"]),
-    ("crates/shell-gtk/src/screenshot_screens.rs", [*CORE, "drm-smoke"]),
+    ("crates/shell-common/src/screenshot_rules.rs", [*CORE, "drm-smoke", "portal-security"]),
+    ("crates/shell-common/src/screenshot_screens.rs", [*CORE, "drm-smoke"]),
     ("scripts/lib/colord-startup.sh", ["drm-smoke"]),
     # D-TOUCH, D-ORIENT and G-AUTOROTATE's emulated touchscreen, GTK touch
     # client, mock iio-sensor-proxy and GNOME touchscreen schema (P-DS-04).
@@ -1159,6 +1206,7 @@ OWNED = [
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),
     ("scripts/tuna-hotplug-stress", ["hotplug"]),
+    ("scripts/tuna-session-restore-outputs-proof", ["hotplug"]),
     # Also the churn lane's (scripts/tuna-stress, nested stress workflow).
     ("scripts/lib/tuna_process_metrics.py", ["hotplug"]),
     ("scripts/lib/tuna_display_state_watch.py", ["hotplug"]),
@@ -1198,6 +1246,8 @@ OWNED = [
     ("scripts/tuna-session-restore-full-proof", ["session-restore-gtk"]),
     ("tests/session-restore-full/*", ["session-restore-gtk"]),
     ("patches/gtk-session-restore/*", ["session-restore-gtk"]),
+    # The same patched GTK as a flatpak-builder module.
+    ("packaging/flatpak/*", ["session-restore-gtk"]),
     ("patches/xdg-desktop-portal-save-restore/*", ["session-restore-gtk"]),
     # aur-package builds the AUR recipe scripts/tuna-aur-recipe derives from it (#1365).
     ("packaging/arch/*", [*PACKAGE_CONSUMERS, "aur-package"]),
@@ -1211,6 +1261,9 @@ OWNED = [
     (".copr/*", ["fedora-package"]),
     ("scripts/tuna-copr-srpm", ["fedora-package"]),
     ("docs/nested-session.md", ["arch-package"]),
+    # The portal routing is also what desktop-proofs asks the real frontend
+    # with (G-ACCESS-GTK-*, ADR 0034).
+    ("packaging/marlin/tuna-portals.conf", ["desktop-proofs", "marlin-image", "marlin-vm"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
@@ -1320,6 +1373,10 @@ NO_LANE = [
     # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
     # check job runs its tests (#2112).
     "scripts/tuna-ci-rerun",
+    # The release's plan and its page (beta-release.yml): the check job runs
+    # their tests.
+    "scripts/tuna-beta-plan",
+    "scripts/tuna-changelog",
     # The read-only push battery report (push-battery-report.yml): the check
     # job runs its tests (#3672).
     "scripts/tuna-push-battery-report",

@@ -348,6 +348,39 @@ pub struct OverviewLayout {
     pub windows: Vec<SpreadWindow>,
 }
 
+impl OverviewLayout {
+    /// Where a scroll-mode column's workspaces stop: the bottom of the top
+    /// bar, which is transparent in the overview, so the workspace above
+    /// would run through its clock (#3884). A row's neighbours never reach
+    /// the bar.
+    pub fn ceiling(&self) -> Option<i32> {
+        self.area
+            .filter(|_| self.axis == WorkspaceAxis::Column)
+            .map(|(_, work_area)| work_area.loc.y)
+    }
+
+    /// The previews as drawn: miniatures are cut at the [`Self::ceiling`],
+    /// and those wholly above it left out.
+    pub fn drawn_previews(&self) -> Vec<Preview> {
+        let ceiling = self.ceiling();
+        self.previews
+            .iter()
+            .filter_map(|preview| {
+                let (Some(top), Some(mut clip)) = (ceiling, preview.clip) else {
+                    return Some(*preview);
+                };
+                let cut = (top - clip.loc.y).max(0);
+                clip.loc.y += cut;
+                clip.size.h -= cut;
+                (clip.size.h > 0).then_some(Preview {
+                    clip: Some(clip),
+                    ..*preview
+                })
+            })
+            .collect()
+    }
+}
+
 /// A window the window picker spreads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpreadWindow {
@@ -1257,14 +1290,19 @@ fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlo
 
 /// [`blend`] with the thumbnails and their miniatures left out, for
 /// [`draw_strip`] to add.
-fn blend_beside_strip(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayout {
+fn blend_beside_strip(
+    from: &OverviewLayout,
+    to: &OverviewLayout,
+    p: f64,
+    arrival: f64,
+) -> OverviewLayout {
     let without = |layout: &OverviewLayout| {
         let mut rest = layout.clone();
         rest.previews.retain(|p| !on_strip(layout, p));
         rest.thumbnails.clear();
         rest
     };
-    let mut scene = blend(&without(from), &without(to), p);
+    let mut scene = blend_arriving(&without(from), &without(to), p, arrival);
     scene.output_width = to.output_width;
     scene
 }
@@ -1272,6 +1310,9 @@ fn blend_beside_strip(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> Ove
 /// GNOME's `BACKGROUND_MARGIN` (shell-workspace-background.c): what the
 /// window picker's card leaves free above and below in its workspace box.
 const BACKGROUND_MARGIN: f64 = 12.0;
+/// How near the next whole pixel a card's top on the way to the app grid
+/// is taken as that pixel.
+const TOP_SNAP: f64 = 0.05;
 
 /// Shape the cards of a `scene` [`blend`]ed `p` of the way from `from` to
 /// `to`, the window picker and the app grid in either order, as GNOME 51
@@ -1567,8 +1608,40 @@ fn widened(
 /// `_doAddWindow`; a new thumbnail widens out of nothing; anything else
 /// fades in); what only `from` had leaves the same way in reverse.
 pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayout {
+    blend_arriving(from, to, p, p)
+}
+
+/// [`blend`] with a new window's preview scaled in `arrival` of the way,
+/// which may ease on its own curve.
+fn blend_arriving(
+    from: &OverviewLayout,
+    to: &OverviewLayout,
+    p: f64,
+    arrival: f64,
+) -> OverviewLayout {
+    let arriving = |t: &Preview| Preview {
+        rect: scale_about_center(t.rect, arrival),
+        exact: scale_exact_about_center(t.exact, arrival),
+        scale: t.scale * arrival,
+        alpha: if arrival > 0.0 { t.alpha } else { 0.0 },
+        ..*t
+    };
     if p >= 1.0 {
-        return to.clone();
+        // The rest has landed; a new preview may still be scaling in.
+        let mut out = to.clone();
+        if arrival < 1.0 {
+            for t in out.previews.iter_mut().filter(|t| t.active) {
+                let strip = in_thumbnail(to, t);
+                if !from
+                    .previews
+                    .iter()
+                    .any(|o| o.id == t.id && in_thumbnail(from, o) == strip)
+                {
+                    *t = arriving(t);
+                }
+            }
+        }
+        return out;
     }
     let p = p.max(0.0);
     let a = p as f32;
@@ -1676,13 +1749,7 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
                 },
                 ..*t
             },
-            None if t.active => Preview {
-                rect: scale_about_center(t.rect, p),
-                exact: scale_exact_about_center(t.exact, p),
-                scale: t.scale * p,
-                alpha: if p > 0.0 { t.alpha } else { 0.0 },
-                ..*t
-            },
+            None if t.active => arriving(t),
             None => Preview {
                 alpha: t.alpha * a,
                 ..*t
@@ -1702,6 +1769,9 @@ pub enum MorphCause {
     Workspace,
     /// The thumbnails strip appeared or went (200 ms).
     Thumbnails,
+    /// The strip appeared with a new window's preview, which scales in
+    /// over its own 250 ms while the rest takes the strip's 200.
+    ThumbnailArrival,
     /// Thumbnails were added to or removed from the strip: two chained
     /// 200 ms eases, timed by [`StripSlot::at`].
     ThumbnailChange,
@@ -1717,6 +1787,8 @@ impl MorphCause {
             MorphCause::AppGrid => (SIDE_CONTROLS_MS, Curve::EaseOutSine),
             MorphCause::Workspace => (WORKSPACE_SCROLL_MS, Curve::EaseOutCubic),
             MorphCause::Thumbnails => (THUMBNAIL_MS, Curve::EaseOutQuad),
+            // Time itself: the preview and the rest ease on their own.
+            MorphCause::ThumbnailArrival => (NEW_PREVIEW_MS, Curve::Linear),
             // Time itself: each of its two steps eases on its own.
             MorphCause::ThumbnailChange => (2.0 * THUMBNAIL_MS, Curve::Linear),
             MorphCause::Windows => (NEW_PREVIEW_MS, Curve::EaseOutQuad),
@@ -1728,7 +1800,9 @@ impl MorphCause {
         match self {
             MorphCause::AppGrid => "app-grid",
             MorphCause::Workspace => "workspace",
-            MorphCause::Thumbnails | MorphCause::ThumbnailChange => "thumbnails",
+            MorphCause::Thumbnails | MorphCause::ThumbnailArrival | MorphCause::ThumbnailChange => {
+                "thumbnails"
+            }
             MorphCause::Windows => "windows",
             MorphCause::SnapBack => "snap-back",
         }
@@ -2500,6 +2574,16 @@ impl OverviewMotion {
                 .filter(|_| !swiped)
                 .and_then(|old| old.cause(&shape))
         });
+        // A window arriving as the strip first appears keeps its own curve.
+        let cause = match (cause, &self.shape) {
+            (Some(MorphCause::Thumbnails), Some(old))
+                if old.thumbnails.is_empty()
+                    && shape.previews.iter().any(|id| !old.previews.contains(id)) =>
+            {
+                Some(MorphCause::ThumbnailArrival)
+            }
+            _ => cause,
+        };
         // Whether the thumbnails changed, and if so whether the strip stays.
         let strip_change = self
             .shape
@@ -2720,13 +2804,25 @@ impl OverviewMotion {
         if let Some((from, tween, cause)) = &self.morph {
             // Beside a changing strip the rest takes a 200 ms ease.
             let p = match cause {
+                MorphCause::ThumbnailArrival => {
+                    ease_out_quad(tween.time() * NEW_PREVIEW_MS / THUMBNAIL_MS)
+                }
                 MorphCause::ThumbnailChange => ease_out_quad(tween.value() * 2.0),
                 _ => tween.value(),
             };
+            // GNOME scales a new window's preview in on its own curve,
+            // whatever the thumbnails do beside it.
+            let arrival = match cause {
+                MorphCause::Windows | MorphCause::ThumbnailArrival => ease_out_cubic(tween.time()),
+                MorphCause::ThumbnailChange => {
+                    ease_out_cubic(tween.time() * 2.0 * THUMBNAIL_MS / NEW_PREVIEW_MS)
+                }
+                _ => p,
+            };
             let mut drawn = if strip.is_some() {
-                blend_beside_strip(from, &scene, p)
+                blend_beside_strip(from, &scene, p, arrival)
             } else {
-                blend(from, &scene, p)
+                blend_arriving(from, &scene, p, arrival)
             };
             if *cause == MorphCause::AppGrid {
                 shape_app_grid(&mut drawn, from, &scene, p);
@@ -2734,7 +2830,7 @@ impl OverviewMotion {
             scene = drawn;
         } else if strip.is_some() {
             // At 1, `blend` returns its target: only the strip is taken out.
-            scene = blend_beside_strip(&scene, &scene, 1.0);
+            scene = blend_beside_strip(&scene, &scene, 1.0, 1.0);
         }
         if let Some((to, slots, ms)) = strip {
             draw_strip(&mut scene, &to, slots, ms);
@@ -3009,7 +3105,9 @@ impl CardRow {
             (card_w, card_h).into(),
         );
         let mut card = scale_exact_about_center(card, k);
-        card.loc.y = card.loc.y.floor();
+        // Down to the whole pixel, but for a top all but on the next one: the
+        // card nearly at rest is drawn at rest, as GNOME's 107.98 is.
+        card.loc.y = (card.loc.y + TOP_SNAP).floor();
         card
     }
 
@@ -5140,12 +5238,34 @@ mod tests {
         ),
     ];
 
+    /// The release of the same swipe, in the capture from main after
+    /// #4053 (run 53102721115, GNOME 51.2, image
+    /// 71201c39af68fb8658efe5d9ed0f2105fe280a529285ade7b156c49a06d1b546,
+    /// artifact `gnome51-overview-transitions`, not committed). Per sample
+    /// of `app_grid_swipe.release`: time since the release (ms), state,
+    /// active card `[x, y, w, h]`, and the corner radius fitted to the two
+    /// top corners of `overview-app-grid-swipe-release-*.png` (their mean;
+    /// the corners differ by at most 1 px).
+    const RELEASED_APP_GRID_SWIPE_FRAMES: [(u32, f64, [f64; 4], f64); 9] = [
+        (0, 1.4, [277.1875, 101.7188, 639.625, 384.3594], 5.05),
+        (50, 1.268, [243.707, 104.0391, 734.5859, 441.1367], 8.8),
+        (100, 1.1688, [218.7969, 105.3047, 804.4062, 483.418], 13.5),
+        (150, 1.0977, [202.2891, 106.3555, 854.4219, 512.4609], 16.75),
+        (200, 1.05, [191.0625, 107.1289, 887.875, 532.3398], 18.75),
+        (250, 1.0211, [184.1523, 106.625, 907.6953, 545.0039], 20.1),
+        (300, 1.0063, [179.7227, 107.8867, 917.5547, 551.3008], 20.85),
+        (350, 1.0008, [178.9766, 107.9844, 922.0469, 553.0391], 21.65),
+        (400, 1.0, [179.0078, 108.0, 921.9844, 553.0], 21.6),
+    ];
+
     /// A held three-finger swipe from the window picker toward the app
     /// grid (`app-grid-swipe-return`, GNOME 51.2 run 52026252748):
     /// replaying the `BEGIN`/`UPDATE`/`END` events through `TouchpadSwipe`
     /// and `OverviewMotion` matches GNOME's `tracker_progress`, active card
     /// rectangle, corner radius (within 0.75 px), shadow profile (within
     /// two 8-bit levels), and release target/duration (`1.0`, `400 ms`).
+    /// Each sampled frame of the release ([`RELEASED_APP_GRID_SWIPE_FRAMES`])
+    /// matches in state, card rectangle (0.9 px) and corner radius (0.75 px).
     #[test]
     fn an_app_grid_swipe_draws_the_card_and_releases_as_the_gnome_51_capture() {
         use crate::touchpad_swipe::{Step, TouchpadSwipe, TOUCHPAD_BASE_HEIGHT};
@@ -5282,7 +5402,38 @@ mod tests {
         let (target, duration) = released.unwrap();
         assert_eq!(target, 1.0);
         assert!((duration - 400.0).abs() <= 1.0, "release ms {duration}");
-        motion.step_progress(duration, true, FULL);
+        let mut at = 0;
+        for (time, gnome_state, gnome_rect, gnome_radius) in RELEASED_APP_GRID_SWIPE_FRAMES {
+            motion.step_progress(f64::from(time - at), true, FULL);
+            at = time;
+            let name = format!("app-grid swipe released, {time} ms");
+            let state = motion.controls_state(false);
+            assert!(
+                (state - gnome_state).abs() <= 0.001,
+                "{name}: state {state}, GNOME {gnome_state}"
+            );
+            let base = resting(&motion);
+            let scene = motion.scene(&base, None, AWAY, output(), 32, &[]);
+            let card = scene.cards.iter().find(|c| c.active).unwrap();
+            let drawn = [
+                card.rect.loc.x,
+                card.rect.loc.y,
+                card.rect.size.w,
+                card.rect.size.h,
+            ];
+            let radius = scene.card_style(card, 1.0).radius;
+            for (ours, theirs) in drawn.into_iter().zip(gnome_rect) {
+                assert!(
+                    (f64::from(ours) - theirs).abs() <= 0.9,
+                    "{name}: rect {drawn:?}, GNOME {gnome_rect:?}"
+                );
+            }
+            assert!(
+                (radius - gnome_radius).abs() <= 0.75,
+                "{name}: radius {radius}, GNOME {gnome_radius}"
+            );
+        }
+        motion.step_progress(duration - f64::from(at), true, FULL);
         assert_eq!(motion.controls_state(false), 1.0);
         let settled = resting(&motion);
         let scene = motion.scene(&settled, None, AWAY, output(), 32, &[]);
@@ -6211,6 +6362,24 @@ mod tests {
         let mut active: Vec<_> = layout.previews.iter().filter(|p| p.active).collect();
         active.sort_by_key(|p| (p.rect.loc.y, p.rect.loc.x));
         active.iter().map(|p| p.id).collect()
+    }
+
+    /// #3884: the workspace above stops below the top bar.
+    #[test]
+    fn a_columns_workspaces_stop_below_the_top_bar() {
+        let column = arranged(SessionMode::Scroll, false);
+        let above = column.cards.iter().find(|c| c.workspace == 0).unwrap().rect;
+        assert!(above.loc.y < 32, "it reaches under the bar: {above:?}");
+        assert_eq!(column.ceiling(), Some(32));
+        let drawn = column.drawn_previews();
+        assert!(drawn.iter().filter_map(|p| p.clip).all(|c| c.loc.y >= 32));
+        assert!(drawn
+            .iter()
+            .any(|p| p.clip.is_some_and(|c| c.loc.y == 32 && c.size.h > 0)));
+
+        let row = arranged(SessionMode::Gnome, false);
+        assert_eq!(row.ceiling(), None);
+        assert_eq!(row.drawn_previews().len(), row.previews.len());
     }
 
     #[test]
@@ -7352,11 +7521,212 @@ mod tests {
             .find(|p| p.id == 3 && p.active)
             .unwrap();
         let shown = mid.previews.iter().find(|p| p.id == 3 && p.active).unwrap();
-        let k = ease_out_quad(0.5);
+        let k = ease_out_cubic(0.5);
         assert!((shown.scale - target.scale * k).abs() < 1e-9);
         let center = |r: Rectangle<i32, Logical>| (r.loc.x + r.size.w / 2, r.loc.y + r.size.h / 2);
         let (a, b) = (center(shown.rect), center(target.rect));
         assert!((a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1);
+    }
+
+    /// `dash-add` of the GNOME 51.2 dash capture (run 51888072513): the
+    /// started app's `WindowPreview` scales in.
+    #[test]
+    fn a_new_preview_scales_in_as_in_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/overview-dash-reference.json"
+        ))
+        .unwrap();
+        let add = &reference["directions"][0];
+        assert_eq!(add["name"], "dash-add");
+        let scales: Vec<_> = (add["transitions"].as_array().unwrap().iter())
+            .filter(|t| t["target"] == "Gjs_ui_windowPreview_WindowPreview")
+            .collect();
+        assert_eq!(scales.len(), 2);
+        for t in &scales {
+            assert_eq!(t["mode"], "EASE_OUT_CUBIC");
+            assert_eq!(t["duration_ms"], NEW_PREVIEW_MS);
+            assert_eq!(t["delay_ms"], 0);
+        }
+
+        let windows = [win(1, 0, 320, 182, 640, 420), win(2, 0, 0, 32, 640, 420)];
+        let before = layout(output(), 32, &[0, 1], 0, &windows[..1]);
+        let after = layout(output(), 32, &[0, 1], 0, &windows);
+        let target = *after
+            .previews
+            .iter()
+            .find(|p| p.id == 2 && p.active)
+            .unwrap();
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &before, cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &after, cues(false, false), None, AWAY);
+        assert_eq!(motion.diagnostics()["morph"]["cause"], "windows");
+        let mut at = 0.0;
+        for ms in [0.0, 50.0, 125.0, 200.0, 249.0, NEW_PREVIEW_MS] {
+            motion.step_scene(ms - at, &after, cues(false, false), None, AWAY);
+            at = ms;
+            let scene = motion.scene(&after, None, AWAY, output(), 32, &windows);
+            let shown = scene.previews.iter().find(|p| p.id == 2 && p.active);
+            let shown = shown.unwrap();
+            let k = ease_out_cubic(ms / NEW_PREVIEW_MS);
+            assert!((shown.scale - target.scale * k).abs() < 1e-9, "{ms} ms");
+            assert_eq!(shown.rect, scale_about_center(target.rect, k), "{ms} ms");
+            let exact = scale_exact_about_center(target.exact, k);
+            assert_eq!(shown.exact, exact, "{ms} ms");
+        }
+        assert!(!motion.animating());
+    }
+
+    /// The `dash-add` curve of the GNOME 51.2 capture, beside a strip that
+    /// gains a thumbnail at once: GNOME's `_doAddWindow` eases the new
+    /// clone whatever the thumbnails do.
+    #[test]
+    fn a_new_preview_scales_in_beside_a_changing_strip() {
+        let w = |id, ws| win(id, ws, 320, 182, 640, 420);
+        let windows = [w(1, 0), w(3, 1), w(4, 2), w(2, 0)];
+        let before = layout(output(), 32, &[0, 1], 0, &windows[..2]);
+        let after = layout(output(), 32, &[0, 1, 2], 0, &windows);
+        assert!(!before.thumbnails.is_empty());
+        assert!(after.thumbnails.len() > before.thumbnails.len());
+        let target = *after
+            .previews
+            .iter()
+            .find(|p| p.id == 2 && p.active)
+            .unwrap();
+        for slow in [1.0, 2.0] {
+            let cues = OverviewCues {
+                motion: MotionPolicy::new(tuna_shell_control::motion::MotionLevel::Full, slow),
+                ..cues(false, false)
+            };
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &before, cues, None, AWAY);
+            motion.step_scene(0.0, &after, cues, None, AWAY);
+            let d = motion.diagnostics();
+            assert_eq!(d["morph"]["cause"], "thumbnails");
+            assert_eq!(d["morph"]["duration_ms"], 2.0 * THUMBNAIL_MS * slow);
+            let mut at = 0.0;
+            for ms in [0.0, 50.0, 125.0, 200.0, 249.0, NEW_PREVIEW_MS, 400.0] {
+                motion.step_scene((ms - at) * slow, &after, cues, None, AWAY);
+                at = ms;
+                let scene = motion.scene(&after, None, AWAY, output(), 32, &windows);
+                let shown = scene.previews.iter().find(|p| p.id == 2 && p.active);
+                let shown = shown.unwrap();
+                let k = ease_out_cubic(ms / NEW_PREVIEW_MS);
+                let at = format!("{ms} ms, slow-down {slow}");
+                assert!((shown.scale - target.scale * k).abs() < 1e-9, "{at}");
+                assert_eq!(shown.rect, scale_about_center(target.rect, k), "{at}");
+                let exact = scale_exact_about_center(target.exact, k);
+                assert_eq!(shown.exact, exact, "{at}");
+            }
+            assert!(!motion.animating());
+        }
+
+        // Replaced while the preview is still arriving: it carries on from
+        // where it is drawn.
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &before, cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &after, cues(false, false), None, AWAY);
+        motion.step_scene(125.0, &after, cues(false, false), None, AWAY);
+        let shown = |motion: &OverviewMotion, base: &OverviewLayout| {
+            let scene = motion.scene(base, None, AWAY, output(), 32, &windows);
+            *scene
+                .previews
+                .iter()
+                .find(|p| p.id == 2 && p.active)
+                .unwrap()
+        };
+        let drawn = shown(&motion, &after);
+        let back = layout(output(), 32, &[0, 1], 0, &[w(1, 0), w(3, 1), w(2, 0)]);
+        motion.step_scene(0.0, &back, cues(false, false), None, AWAY);
+        assert_eq!(shown(&motion, &back).rect, drawn.rect);
+        for _ in 0..8 {
+            motion.step_scene(50.0, &back, cues(false, false), None, AWAY);
+            let size = shown(&motion, &back).rect.size;
+            assert!(size.w >= drawn.rect.size.w && size.h >= drawn.rect.size.h);
+        }
+    }
+
+    /// The `dash-add` curve again, for an empty active workspace whose first
+    /// window brings the thumbnails strip with it (not captured: GNOME's
+    /// `_doAddWindow` eases every new clone, whatever the thumbnails do).
+    #[test]
+    fn a_new_preview_scales_in_as_the_strip_first_appears() {
+        let windows = [win(1, 0, 320, 182, 640, 420), win(2, 1, 320, 182, 640, 420)];
+        let before = layout(output(), 32, &[0, 1], 1, &windows[..1]);
+        let after = layout(output(), 32, &[0, 1], 1, &windows);
+        assert!(before.thumbnails.is_empty() && !after.thumbnails.is_empty());
+        assert!(!before.previews.iter().any(|p| p.active));
+        let target = *after
+            .previews
+            .iter()
+            .find(|p| p.id == 2 && p.active)
+            .unwrap();
+        for slow in [1.0, 2.0] {
+            let cues = OverviewCues {
+                motion: MotionPolicy::new(tuna_shell_control::motion::MotionLevel::Full, slow),
+                ..cues(false, false)
+            };
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &before, cues, None, AWAY);
+            motion.step_scene(0.0, &after, cues, None, AWAY);
+            assert_eq!(motion.diagnostics()["morph"]["cause"], "thumbnails");
+            let mut at = 0.0;
+            for ms in [0.0, 50.0, 125.0, 200.0, 249.0, NEW_PREVIEW_MS] {
+                motion.step_scene((ms - at) * slow, &after, cues, None, AWAY);
+                at = ms;
+                let scene = motion.scene(&after, None, AWAY, output(), 32, &windows);
+                let shown = scene.previews.iter().find(|p| p.id == 2 && p.active);
+                let shown = shown.unwrap();
+                let k = ease_out_cubic(ms / NEW_PREVIEW_MS);
+                let at = format!("{ms} ms, slow-down {slow}");
+                assert!((shown.scale - target.scale * k).abs() < 1e-9, "{at}");
+                assert_eq!(shown.rect, scale_about_center(target.rect, k), "{at}");
+                let exact = scale_exact_about_center(target.exact, k);
+                assert_eq!(shown.exact, exact, "{at}");
+                // The rest keeps its 200 ms ease-out-quad.
+                let rest = blend(&before, &after, ease_out_quad(ms / THUMBNAIL_MS));
+                assert_eq!(scene.cards, rest.cards, "{at}");
+                assert_eq!(scene.thumbnails, rest.thumbnails, "{at}");
+            }
+            assert!(!motion.animating());
+        }
+
+        // The strip goes again while the preview is still arriving: it
+        // carries on from where it is drawn.
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &before, cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &after, cues(false, false), None, AWAY);
+        motion.step_scene(125.0, &after, cues(false, false), None, AWAY);
+        let shown = |motion: &OverviewMotion, base: &OverviewLayout| {
+            let scene = motion.scene(base, None, AWAY, output(), 32, &windows);
+            *scene
+                .previews
+                .iter()
+                .find(|p| p.id == 2 && p.active)
+                .unwrap()
+        };
+        let drawn = shown(&motion, &after);
+        let alone = layout(output(), 32, &[1], 1, &windows[1..]);
+        assert!(alone.thumbnails.is_empty());
+        motion.step_scene(0.0, &alone, cues(false, false), None, AWAY);
+        assert_eq!(shown(&motion, &alone).rect, drawn.rect);
+        let end = *alone
+            .previews
+            .iter()
+            .find(|p| p.id == 2 && p.active)
+            .unwrap();
+        let between = |v: i32, a: i32, b: i32| v >= a.min(b) && v <= a.max(b);
+        for _ in 0..6 {
+            motion.step_scene(50.0, &alone, cues(false, false), None, AWAY);
+            let size = shown(&motion, &alone).rect.size;
+            assert!(between(size.w, drawn.rect.size.w, end.rect.size.w));
+            assert!(between(size.h, drawn.rect.size.h, end.rect.size.h));
+        }
+        assert!(!motion.animating());
     }
 
     #[test]

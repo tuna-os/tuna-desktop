@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, off by default so GNOME 51 is unchanged. Not yet: a nested or VM proof that presses the shortcut and drives a coredump through the notification action, and a Settings UI to choose the agent. Owner: shell; tracked in [#1912](https://github.com/tuna-os/tuna-desktop/issues/1912) and [#1913](https://github.com/tuna-os/tuna-desktop/issues/1913)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - cargo:the_registry_holds_the_shared_ids
@@ -34,9 +36,10 @@
 - cargo:a_flatpak_is_known_by_its_scope
 - cargo:the_state_directory_defaults_under_home
 - runa:the_open_agent_key_is_unbound_by_default_and_follows_the_schema
+- proof:S-RUNA-SCROLLING
 
 **Evidence:**
 
-`crates/agent` (registry, terminal resolution, argv), `crates/shell-gtk/src/default_agent.rs` (the shortcut), `crates/crash-agent` (`tuna-crash-agent`, `share/systemd/user/tuna-crash-agent.service`, wanted by `tuna-session.target`).
+`crates/agent` (registry, terminal resolution, argv), `crates/shell-common/src/default_agent.rs` (the shortcut), `crates/crash-agent` (`tuna-crash-agent`, `share/systemd/user/tuna-crash-agent.service`, wanted by `tuna-session.target`).
 [default-agent.md](../default-agent.md)
 Runa Tuna runs the same shortcut file, checked in a session by `runa/scrolling`.

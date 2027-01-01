@@ -256,6 +256,7 @@ where
     D: SeatHandler,
     D: CompositorHandler,
     <D as SeatHandler>::KeyboardFocus: WaylandFocus,
+    <D as SeatHandler>::PointerFocus: WaylandFocus,
     D: 'static,
 {
     fn request(
@@ -281,7 +282,7 @@ where
                 );
 
                 if let Some(ref ptr_handle) = inner.pointer {
-                    ptr_handle.wl_pointer.new_pointer(pointer);
+                    ptr_handle.new_pointer(pointer);
                 } else {
                     // we should send a protocol error... but the protocol does not allow
                     // us, so this pointer will just remain inactive ¯\_(ツ)_/¯

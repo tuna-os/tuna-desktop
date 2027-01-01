@@ -63,7 +63,7 @@ WORKFLOWS = {
         "crates/shell-control-schema/**",
         "crates/extension/**",
         "crates/ipp/**",
-        "crates/shell-gtk/src/extensions/registry.rs",
+        "crates/shell-common/src/extensions/registry.rs",
         ".github/workflows/fuzz.yml",
     ],
     "bench": [
@@ -85,7 +85,12 @@ WORKFLOWS = {
              "scripts/lib/runa-parity-tests.py",
              "scripts/lib/runa-gpu-tests.py",
              "scripts/lib/tuna-consent-stubs.py",
+             # The routing that runa/consent asks the real frontend with (ADR 0034).
+             "share/xdg-desktop-portal/portals/tuna.portal",
+             "packaging/marlin/tuna-portals.conf",
              "scripts/lib/tuna-matrix-stubs.py",
+             # runa/microphones plays through these.
+             "third-party/dpdfnet/**", "scripts/tuna-mic-model",
              # What Runa's transition tests embed (P-AN-07).
              "tests/gnome-reference/overview-transitions-reference.json",
              "tests/gnome-reference/overview-dash-reference.json",

@@ -1239,6 +1239,7 @@ Un-diffed in-tree changes (no `*-PATCH.diff` file to send yet):
 | `src/input/keyboard/mod.rs` & `src/wayland/input_method/` (`33c8dba72`, `998a44507`, `a0490142e`) | upstream candidate | Input-method `bind` filter enforcement, inert resource/child cleanup, grab-replacement guard, and `input_forward_to_focus` (issue #364). |
 | `src/backend/egl/display.rs` (`72146a2aa`) | upstream candidate | General thread-safety race fix in `EGLDisplay::new` / `DISPLAYS` / `eglTerminate`. |
 | `src/input/pointer/mod.rs` & `src/wayland/selection/data_device/` (`0460eaf1f`, `5e191a5ca`) | upstream candidate | `PointerHandle::pending_motion` and initial DnD target/surface-retention fix. |
+| `src/wayland/seat/{mod.rs,pointer.rs}` `PointerHandle::new_pointer` (#4017) | upstream candidate | A wl_pointer created while the pointer rests on its client's surface gets the enter, as `new_kbd` does for the keyboard. |
 | `src/xwayland/xserver.rs` `DISPLAY_TEST_LOCK` (`72dc867ac`) | upstream candidate | Serializes `XWaylandSockets` tests against parallel display reuse (depends on `INITIAL-API-PATCH`). |
 | `src/xwayland/xserver.rs` `XWaylandClientData::process_id` (#410) | upstream candidate | Additive accessor for the spawned server's PID, which the compositor-made socket pair's peer credentials cannot give. |
 | Unused `tracing::error` import cleanups (`3ca601f89`) | upstream candidate | Trivial warning cleanup across 6 files. |

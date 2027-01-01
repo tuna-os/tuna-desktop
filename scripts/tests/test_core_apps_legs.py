@@ -41,7 +41,7 @@ _ledger_loader.exec_module(ledger)
 COMMIT, IMAGE, PACKAGE, RUN = 'a' * 40, 'sha256:' + 'b' * 64, 'c' * 64, '4242'
 MATRIX_IDS = {'V-CORE-APPS', 'V-CORE-APPS-BASIC', 'V-CORE-APPS-DATA', 'V-CORE-APPS-MEDIA',
               'V-CORE-APPS-SYSTEM', 'V-CORE-APPS-WEB',
-              'V-CORE-APPS-CALENDAR', 'V-CORE-APPS-AUTOTZ'}
+              'V-CORE-APPS-CALENDAR', 'V-CORE-APPS-SCANNER', 'V-CORE-APPS-AUTOTZ'}
 
 
 def metadata(**changes):
@@ -136,7 +136,8 @@ class Partition(unittest.TestCase):
         for leg, share in shares.items():
             self.assertEqual(share, sorted(legs.LEGS[leg]['apps']))
         self.assertEqual({leg: len(share) for leg, share in shares.items()},
-                         {'basic': 5, 'data': 4, 'calendar': 1, 'media': 5, 'system': 6, 'web': 7})
+                         {'basic': 5, 'data': 4, 'calendar': 1, 'media': 4, 'scanner': 1, 'system': 6,
+                          'web': 7})
 
     def test_calendar_has_its_own_boot_of_the_data_domain(self):
         # Run 51881180048: Calendar alone took over 1223 of the leg's 2400 s,
@@ -145,7 +146,11 @@ class Partition(unittest.TestCase):
         self.assertEqual(legs.LEGS['data'], {'domains': ('data',), 'apps': (
             'org.gnome.Nautilus', 'org.gnome.TextEditor', 'org.gnome.Console', 'org.gnome.Contacts')})
 
-    def test_only_the_data_domain_may_run_in_two_legs(self):
+    def test_document_scanner_has_its_own_boot_of_the_media_domain(self):
+        # Run 52888136666: the media leg's 2400 s ran out inside Document Scanner.
+        self.assertEqual(legs.LEGS['scanner'], {'domains': ('media',), 'apps': ('org.gnome.SimpleScan',)})
+
+    def test_only_the_data_and_media_domains_may_run_in_two_legs(self):
         table = copy.deepcopy(legs.LEGS)
         table['media']['domains'] = ('media', 'basic')
         with self.assertRaisesRegex(ValueError, 'every native Core domain'):
@@ -170,7 +175,7 @@ class Partition(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'two legs: org.gnome.Loupe'):
             legs.owners(table)
         table = copy.deepcopy(legs.LEGS)
-        del table['media']
+        del table['media'], table['scanner']
         with self.assertRaisesRegex(ValueError, 'every native Core domain'):
             legs.owners(table)
         table = copy.deepcopy(legs.LEGS)
@@ -911,8 +916,8 @@ class Evidence(unittest.TestCase):
                 self.assertGreater(len(written), 10)
                 self.assertEqual(timeline['omitted']['files'], 199 - (len(written) - 1))
                 self.assertEqual(len(timeline['omitted']['failed_files']), timeline['omitted']['files'])
-        self.assertLessEqual(legs.EVIDENCE_MAX_FILES * len(legs.LEGS), 4800)
-        self.assertLessEqual(legs.EVIDENCE_MAX_BYTES * len(legs.LEGS), 576 * 1024 * 1024)
+        self.assertLessEqual(legs.EVIDENCE_MAX_FILES * len(legs.LEGS), 5600)
+        self.assertLessEqual(legs.EVIDENCE_MAX_BYTES * len(legs.LEGS), 672 * 1024 * 1024)
 
     def test_symlinks_and_special_files_are_refused(self):
         secret = self.root / 'outside.json'
@@ -985,7 +990,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(leg['timeout-minutes'], 60)
         # Only the lifecycle leg, with five boots and every installed gate, gets longer.
         self.assertEqual(self.jobs['marlin-vm']['timeout-minutes'],
-                         "${{ matrix.profile == 'lifecycle' && 90 || 60 }}")
+                         "${{ matrix.profile == 'lifecycle' && 110 || 60 }}")
         run = self.step(leg, "Complete this leg's original native Core applications")
         self.assertEqual(run['env'], {'CORE_LEG': '${{ matrix.leg }}'})
         self.assertIn('--profile core-apps --core-leg "$CORE_LEG" --require-kvm --boots 1', run['run'])

@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, off by default so GNOME 51's menu and captures are unchanged. The mark belongs to the window, not the app, and ends with it. Not hidden: the window's title and icon where the shell draws them (overview, window switcher). Owner: compositor and shell; tracked in [#1725](https://github.com/tuna-os/tuna-desktop/issues/1725)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-CAPEXCL-OFF

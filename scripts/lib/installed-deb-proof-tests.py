@@ -302,11 +302,28 @@ class PackagePolicy(unittest.TestCase):
         settings = self.stage / 'usr/share/applications/org.tunaos.Settings.desktop'
         settings.write_text('[Desktop Entry]\nType=Application\nName=Settings\nExec=tuna-settings\nIcon=org.gnome.Settings\n')
         settings.chmod(0o644)
+        # And what polkit asks for its Disk Encryption page.
+        policy = self.stage / 'usr/share/polkit-1/actions/org.tunaos.settings.disk.policy'
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text('<policyconfig/>\n')
+        policy.chmod(0o644)
         # The opt-in dictation engine (#1915) that the IBus component execs.
         engine = self.stage / 'usr/libexec/tuna-dictation-engine'
         engine.write_text('#!/bin/sh\nexit 0\n')
         engine.chmod(0o755)
-        # Its speech model: stand-ins, the checker only asks that they ship.
+        # The compressor for built-in speakers that Runa has PipeWire load.
+        plugin = self.stage / 'usr/libexec/tuna-audio/libtuna_speaker_dsp.so'
+        plugin.parent.mkdir()
+        plugin.write_bytes(b'')
+        plugin.chmod(0o755)
+        # Noise cancellation for microphones, its model beside it.
+        plugin = plugin.with_name('libtuna_mic_dsp.so')
+        plugin.write_bytes(b'')
+        plugin.chmod(0o755)
+        for name in ('dpdfnet2_48khz_hr.f32', 'dpdfnet2_48khz_hr.f32.LICENSE'):
+            plugin.with_name(name).write_text(name)
+            plugin.with_name(name).chmod(0o644)
+        # Dictation's speech model: stand-ins, the checker only asks that they ship.
         models = self.stage / 'usr/share/tuna-dictation/models'
         models.mkdir(parents=True)
         for name in ('en-es-it-pt.tzf', 'silero_vad.onnx', 'NOTICE'):
@@ -395,6 +412,15 @@ esac''')
                 path.write_bytes(original)
                 path.chmod(0o644)
         # tuna-rename: keep-end
+        self.assertEqual(self.check(), 0)
+
+    def test_missing_noise_cancellation_model_rejected(self):
+        # Without it the plugin quietly uses a weaker one.
+        model = self.stage / 'usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32'
+        model.unlink()
+        self.assertNotEqual(self.check(), 0)
+        model.write_text('model')
+        model.chmod(0o644)
         self.assertEqual(self.check(), 0)
 
     def test_missing_or_invalid_dictation_payload_rejected(self):
@@ -672,7 +698,7 @@ class ReleaseDelegatePolicy(unittest.TestCase):
                 path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
                 path.chmod(0o755)
             tool('git', 'echo v0.1.0')
-            tool('cargo', 'test "$*" = "build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa" || test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app"')
+            tool('cargo', 'test "$*" = "build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa" || test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-speaker-dsp -p tuna-mic-dsp"')
             tool('dpkg-shlibdeps', 'exit 9' if failure == 'shlibs' else ('echo unknown' if failure == 'malformed' else 'echo "shlibs:Depends=libc6 (>= 2.36)"'))
             # tuna-rename: keep-begin
             tool('dpkg-deb', '''test "$1" = --root-owner-group
@@ -690,6 +716,8 @@ for path in usr usr/libexec usr/share usr/share/wayland-sessions etc etc/pam.d; 
 done
 assert_mode 755 "$3/usr/libexec/tuna-geoclue-agent-policy"
 assert_mode 755 "$3/usr/libexec/tuna-dictation-engine"
+assert_mode 755 "$3/usr/libexec/tuna-audio/libtuna_speaker_dsp.so"
+assert_mode 755 "$3/usr/libexec/tuna-audio/libtuna_mic_dsp.so"
 for path in usr/share/ibus/component/tuna-dictation.xml usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
@@ -702,6 +730,7 @@ assert_mode 755 "$3/usr/bin/tuna-transfer-app"
 assert_mode 644 "$3/usr/share/applications/org.tunaos.TransferApp.desktop"
 assert_mode 644 "$3/usr/share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg"
 assert_mode 644 "$3/usr/share/applications/org.tunaos.Settings.desktop"
+assert_mode 644 "$3/usr/share/polkit-1/actions/org.tunaos.settings.disk.policy"
 for path in usr/lib/systemd/user/tuna-assisted.service usr/share/dbus-1/services/org.tunaos.Assist1.service; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
@@ -732,9 +761,10 @@ set -eu
 data=runa/.deps/rune-adwaita/apps/tuna-settings/data
 mkdir -p "$data"
 printf '%s\\n' '[Desktop Entry]' Type=Application Name=Settings Exec=tuna-settings Icon=org.gnome.Settings >"$data/org.tunaos.Settings.desktop"
+printf '<policyconfig/>\\n' >"$data/org.tunaos.settings.disk.policy"
 ''')
             setup.chmod(0o755)
-            for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-transfer-app', 'tuna-extensions', 'tuna-dictation-engine'):
+            for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-transfer-app', 'tuna-extensions', 'tuna-dictation-engine', 'libtuna_speaker_dsp.so', 'libtuna_mic_dsp.so'):
                 # Runa is a workspace of its own, built beside the others.
                 runa = name in ('runa-tuna', 'tuna-settings')
                 path = root / ('target/runa/release' if runa else 'target/release') / name
@@ -758,10 +788,11 @@ printf '%s\\n' '[Desktop Entry]' Type=Application Name=Settings Exec=tuna-settin
             checker = root / 'scripts/tuna-cursor-assets-check'
             checker.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / 'scripts/tuna-cursor-assets-check', checker)
-            # The speech model is downloaded by the real script; no network here.
-            stub = root / 'scripts/tuna-dictation-model'
-            stub.write_text('#!/bin/sh\ninstall -d -m0755 "$(dirname "$1")" "$1"\n')
-            stub.chmod(0o755)
+            # The models are downloaded by the real scripts; no network here.
+            for name in ('tuna-dictation-model', 'tuna-mic-model'):
+                stub = root / 'scripts' / name
+                stub.write_text('#!/bin/sh\ninstall -d -m0755 "$(dirname "$1")" "$1"\n')
+                stub.chmod(0o755)
             if missing_cursor:
                 theme = root / 'share/tuna-desktop/icons/Adwaita'
                 manifest = json.loads((theme / 'UPSTREAM.json').read_text())

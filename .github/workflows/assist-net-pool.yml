@@ -25,7 +25,7 @@ jobs:
     # The gtk-shell job's safeguards: no fork pull requests, and
     # CI_RUNNERS=hosted keeps it off the pool. One exception: a manual
     # dispatch with ignore_hosted_switch (never while karnataka is drained).
-    if: ${{ (vars.CI_RUNNERS != 'hosted' || (github.event_name == 'workflow_dispatch' && inputs.ignore_hosted_switch)) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ (vars.CI_RUNNERS != 'hosted' || (github.event_name == 'workflow_dispatch' && inputs.ignore_hosted_switch)) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_RUNNERS != 'opt-in' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'self-hosted')) }}
     runs-on: tuna-ci-24.04
     timeout-minutes: 45
     env:

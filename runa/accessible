@@ -35,6 +35,7 @@ line() { local all; all=$(agent snapshot) && grep -- "\[id=$1\]" <<<"$all"; }
 there() { line "$1" >/dev/null; }
 gone() { hides "[id=$1]"; }
 focused() { local all; all=$(line "$1") && grep -q "\[focused\]" <<<"$all"; }
+unfocused() { local all; all=$(line "$1") && ! grep -q "\[focused\]" <<<"$all"; }
 on() { local all; all=$(line "$1") && grep -q "\[checked\]" <<<"$all"; }
 scheme() { [ "$(agent run gsettings get org.gnome.desktop.interface color-scheme)" = "'$1'" ]; }
 
@@ -112,6 +113,72 @@ agent key alt+F2 >/dev/null
 check "a command can be typed" there command
 agent key Escape >/dev/null
 check "Escape closes that" gone command
+
+# The dock, which hides from the window but not while it has the keyboard. Escape gives that back.
+to_dock() { agent key ctrl+alt+shift+Tab >/dev/null; }
+agent run gsettings set org.gnome.shell favorite-apps "['org.gnome.Nautilus.desktop']" >/dev/null
+agent run gsettings set org.tuna.shell.dock show-trash false >/dev/null
+agent run gsettings set org.tuna.shell.dock enabled true >/dev/null
+check "there is a dock" there dash-org.gnome.Nautilus
+to_dock
+check "Ctrl+Alt+Shift+Tab goes to the dock" focused dash-org.gnome.Nautilus
+agent key Tab >/dev/null
+check "Tab goes on in it" focused show-apps
+agent key Tab >/dev/null
+check "and around" focused dash-org.gnome.Nautilus
+agent key Left >/dev/null; agent key Right >/dev/null
+check "as do the arrows, which stop at an end" focused show-apps
+agent key Escape >/dev/null
+not_focused() { ! focused "$1"; }
+check "Escape leaves it" not_focused show-apps
+to_dock
+check "it can come back" focused dash-org.gnome.Nautilus
+agent key super+s >/dev/null
+check "a shortcut works from there" there screenshot
+agent key Escape >/dev/null
+check "and its menu closes" gone screenshot
+to_dock; agent key Tab >/dev/null
+check "Show Apps has the keyboard" focused show-apps
+agent key space >/dev/null
+check "Space presses it" there search
+agent key Escape >/dev/null; agent key Escape >/dev/null
+check "the overview closes" gone search
+
+# Typing goes to the window again, whichever way the dock is left. It is behind a dock that hides.
+keys=$bins/keys
+agent run env TUNA_TEST_SIZE=1200x700 TUNA_TEST_INPUT_LOG="$keys" \
+    "$python" "$root/scripts/lib/tuna-test-window.py" Typed >/dev/null 2>&1 &
+got() { [ "$(grep -c "key press $1" "$keys")" = "$2" ]; }
+check "a window is there" shows "Typed"
+check "the dock hides from it" gone show-apps
+sleep 1
+agent key a >/dev/null
+check "the window gets what is typed" got 38 1
+to_dock
+check "the dock comes with the keyboard" focused dash-org.gnome.Nautilus
+agent key a >/dev/null
+agent key Escape >/dev/null
+check "it hides again after Escape" gone show-apps
+got 38 1 || fail "the window got what was typed in the dock"
+agent key a >/dev/null
+check "and the window gets what is typed" got 38 2
+to_dock
+check "the dock is back" focused dash-org.gnome.Nautilus
+agent click 640,300 >/dev/null
+check "a click on the window hides it too" gone show-apps
+agent key a >/dev/null
+check "and gives the keyboard back" got 38 3
+agent run gsettings set org.tuna.shell.dock enabled false >/dev/null
+# The top bar as well.
+agent key ctrl+alt+Tab >/dev/null
+check "the top bar gets the keyboard from a window" focused activities
+agent key a >/dev/null
+agent click 640,300 >/dev/null
+sleep 0.5
+agent key a >/dev/null
+check "a click on the window takes it back" got 38 4
+check "and leaves nothing marked in the bar" unfocused activities
+agent key alt+F4 >/dev/null
 
 agent click id:activities >/dev/null
 check "the overview has a search field" there search

@@ -284,6 +284,31 @@ fn the_keyboard_goes_between_the_surfaces() {
 }
 
 #[test]
+fn the_keyboard_goes_around_in_a_dock() {
+    let mut s = session();
+    s.overview = false;
+    let (prefs, on) = (dock::Prefs::default(), Spot::primary(s.screen));
+    s.dock = Some(dock::View::alone(prefs, on));
+    let mut dash = dash(s);
+    let went = listen(&dash.runtime.state.keys);
+    dash.runtime.update(|d, tx| d.enter(tx));
+    dash.settle();
+    let first = dash.focused();
+    dash.surface_key(crate::dash::key, Key::Tab, true);
+    assert_eq!(dash.focused(), "show-apps");
+    dash.surface_key(crate::dash::key, Key::Up, false);
+    dash.surface_key(crate::dash::key, Key::Text("f".into()), false);
+    assert_eq!(dash.focused(), "show-apps");
+    dash.surface_key(crate::dash::key, Key::Tab, false);
+    assert_eq!(dash.focused(), first);
+    dash.commands();
+    dash.surface_key(crate::dash::key, Key::Escape, false);
+    assert_eq!(dash.commands(), [Cmd::Dock(dock::Do::Leave)]);
+    // There is no search entry to go to.
+    assert!(went.lock().unwrap().is_empty());
+}
+
+#[test]
 fn windows_are_chosen_with_the_keyboard() {
     let preview = |window, x| tuna_shell_control::PreviewInfo {
         window,
@@ -637,11 +662,56 @@ fn the_dash_makes_room() {
     let (width, _) = dash.runtime.state.size();
     dash.runtime.update(|d, _| d.over = Some(Target::Dash(1)));
     dash.settle();
-    assert_eq!(dash.runtime.state.size().0, width + adw::shell::DASH_ITEM);
+    assert_eq!(dash.runtime.state.size().0, width + adw::shell::DASH_ICON);
     assert!(dash.runtime.find("dash-room").is_some());
     dash.runtime.update(|d, _| d.over = Some(Target::Unpin));
     dash.settle();
     assert!(dash.read().contains("Unpin"));
+}
+
+#[test]
+fn all_of_show_apps_unpins_while_the_dash_has_room_open() {
+    for extended in [None, Some(false), Some(true)] {
+        let mut s = session();
+        s.favorites = vec!["calc".into(), "editor".into()];
+        if let Some(extended) = extended {
+            let prefs = dock::Prefs {
+                extended,
+                ..dock::Prefs::default()
+            };
+            s.dock = Some(dock::View::alone(prefs, Spot::primary(s.screen)));
+        }
+        let mut dash = dash(s);
+        // A favourite is held, and the dash has made room for it.
+        let start = dash.at("dash-calc");
+        dash.drag("dash-editor", &[start]);
+        dash.settle();
+        let state = &dash.runtime.state;
+        let target = &state.drag.held.as_ref().unwrap().target;
+        assert!(matches!(target, Some(Target::Dash(_))));
+        let over = Some(Target::Dash(0));
+        dash.runtime.update(|d, tx| d.aim(over, tx));
+        dash.settle();
+        let state = &dash.runtime.state;
+        // Its surface gets as long as that, as the compositor would make it.
+        let size = state.size();
+        dash.runtime.set_viewport(size, 1.0);
+        dash.settle();
+        let state = &dash.runtime.state;
+        let held = state.drag.held.as_ref().unwrap();
+        let [x, y, width, height] = dash.drawn("show-apps").unwrap();
+        let [left, top, ..] = state.layout().at;
+        let target = |x: f32| {
+            let at = state.on().out([left + x, top + y + height / 2.0]);
+            crate::drag::dash_at(&state.session, held, at)
+        };
+        for i in 0..width as u32 {
+            let along = x + i as f32 + 0.5;
+            assert_eq!(target(along), Some(Target::Unpin), "{extended:?} at {i}");
+        }
+        // An item has 2 px at each side of what it draws.
+        assert_ne!(target(x - 3.0), Some(Target::Unpin), "{extended:?}");
+    }
 }
 
 #[test]

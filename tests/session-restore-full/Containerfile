@@ -13,5 +13,8 @@ RUN dnf -y --setopt=install_weak_deps=False install dnf-plugins-core \
 RUN dnf -y --setopt=install_weak_deps=False install xdg-desktop-portal-gtk mesa-dri-drivers dbus-daemon \
       adwaita-fonts-all adwaita-icon-theme xorg-x11-server-Xvfb xdotool procps-ng python3 python3-gobject \
       libseat libinput libwacom libxkbcommon-x11 libXcursor libXi libX11-xcb libglvnd-egl libglvnd-gles \
-      pipewire-libs mesa-libgbm libgudev \
+      pipewire-libs mesa-libgbm libgudev libadwaita \
+    && dnf clean all
+# The sandboxed run (run.py --flatpak).
+RUN dnf -y --setopt=install_weak_deps=False install flatpak xdg-dbus-proxy \
     && dnf clean all

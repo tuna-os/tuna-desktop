@@ -844,6 +844,12 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             Some((_, id)) => p.host.forward_key(id, key),
             None => key.key == Key::Escape && p.leave(tx),
         })
+        // To a window that was clicked, say. Its own menus only borrow it.
+        .on_window_focus(|p: &mut Panel, on, tx| {
+            if !on && p.open.is_none() {
+                p.leave(tx);
+            }
+        })
         .on_wheel(Panel::wheel)
         .directional_focus();
     let mut parts = BTreeMap::from([
@@ -875,7 +881,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     });
     // Over the wallpaper in the overview, black otherwise, as in GNOME.
     direction::read(bar)
-        .child(shell::panel_black(!s.overview))
+        .child(shell::panel_black(!s.overview && !s.bare.panel))
         .child(shell::panel_dim(s.overview && s.launcher.folder.is_some()))
         .child(shell::panel_side().children(left))
         .child(row().items_center().children(center))
@@ -971,7 +977,11 @@ impl MenuState {
 
     /// The menu, which moves in once its surface is there.
     pub fn unfolding(&self, menu: El) -> El {
-        let surface = direction::read(col().w_full().h_full());
+        let mut surface = direction::read(col().w_full().h_full());
+        // With animations off the card doesn't move, but Rune would fade in what it holds.
+        if shell::look().still {
+            surface = surface.instant_entrances();
+        }
         match self.shown {
             true => surface.child(shell::unfolding(menu).enter_in_instant()),
             false => surface,

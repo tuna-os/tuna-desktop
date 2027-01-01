@@ -75,6 +75,13 @@ reason = """GSettings reading is the opt-in `gio` feature for the GTK frontends;
 reads the session file without GIO."""
 
 [[rule]]
+name = "microphone-plugin"
+crates = ["tuna-mic-dsp"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """PipeWire loads the noise suppressor through LADSPA into a process of its own and runs it on
+a real-time thread; it is arithmetic only and links no desktop, IPC or PipeWire library."""
+
+[[rule]]
 name = "portal-accounts"
 crates = ["tuna-portal-accounts"]
 forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
@@ -115,8 +122,10 @@ forbidden."""
 name = "remote-assist-app"
 crates = ["tuna-assist-app"]
 forbid = ["@workspace", "@compositor-stack", "@wire", "@media", "@kms"]
+allow = ["tuna-restorable"]
 reason = """The host's app for attended help (#1825, ADR 0028 step 5a) is a GTK/libadwaita client
-of org.tunaos.Assist1 and nothing else: it links no other workspace crate, so it cannot reach the
+of org.tunaos.Assist1 and nothing else: beside tuna-restorable, which only opens its window again
+after a logout, it links no other workspace crate, so it cannot reach the
 pairing, the session or the screen except through the service. It decodes the helper's video with
 GStreamer (ADR 0028 step 6b)."""
 
@@ -132,7 +141,7 @@ toolkit, IPC or other workspace crate."""
 name = "transfer-app"
 crates = ["tuna-transfer-app"]
 forbid = ["@workspace", "@compositor-stack", "@dbus", "@wire", "@media", "@kms"]
-allow = ["tuna-transfer-list"]
+allow = ["tuna-transfer-list", "tuna-restorable"]
 reason = """The app that saves and applies a transfer list (#3569, ADR 0036) is a GTK/libadwaita client
 of GSettings and the flatpak command, and takes every value from tuna-transfer-list, which checks it."""
 
@@ -140,10 +149,17 @@ of GSettings and the flatpak command, and takes every value from tuna-transfer-l
 name = "extensions-window"
 crates = ["tuna-extensions-app"]
 forbid = ["@workspace", "@compositor-stack", "@wire", "@media", "@kms", "gtk4-layer-shell*", "gtk4-session-lock*"]
-allow = ["tuna-extension"]
+allow = ["tuna-extension", "tuna-restorable"]
 reason = """The Extensions window (docs/extensions.md) is an ordinary GTK/libadwaita app that both shells
 open: it reads manifests through tuna-extension and running state over D-Bus, so it builds and ships
 without the deprecated GTK shell (ADR 0027)."""
+
+[[rule]]
+name = "app-state"
+crates = ["tuna-restorable"]
+forbid = ["@workspace", "@compositor-stack", "@dbus", "@wire", "@media", "@kms"]
+reason = """The run-time lookup of the patched GTK's save and restore API (#4014) is shared by
+Tuna's GTK apps, so it links GTK and nothing else of Tuna's."""
 
 # --- Wire protocol ----------------------------------------------------------
 
@@ -356,6 +372,13 @@ reason = """The crash-to-agent service (#1913) is a session process that reads G
 the journal and talks to org.freedesktop.Notifications through GIO; it links the agent registry
 and no display server, toolkit, zbus, control protocol or other workspace crate."""
 
+[[rule]]
+name = "audio-plugin"
+crates = ["tuna-speaker-dsp"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """PipeWire loads the speaker compressor into its own real-time process
+(docs/speaker-compression.md), so it is sound processing and the LADSPA interface, and nothing else."""
+
 # --- Processes are leaves -----------------------------------------------------------
 
 [[rule]]
@@ -370,6 +393,8 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-extensions-app",
           "tuna-ipp",
           "tuna-read-aloud",
+          "tuna-mic-dsp",
+          "tuna-speaker-dsp",
           "tuna-shell-agents"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as

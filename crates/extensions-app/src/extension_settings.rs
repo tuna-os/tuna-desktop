@@ -643,6 +643,24 @@ pub fn builtins() -> Vec<Builtin> {
                     ),
                 ),
                 (BLUR, row("dash", "Dash and Dock", "", "Shell")),
+                (
+                    "org.tuna.shell.panel",
+                    row(
+                        "transparent",
+                        "Transparent Top Bar",
+                        "No background or tint, also next to windows",
+                        "Shell",
+                    ),
+                ),
+                (
+                    DOCK,
+                    row(
+                        "transparent",
+                        "Transparent Dock",
+                        "No background or tint on the dock and dash",
+                        "Shell",
+                    ),
+                ),
                 (BLUR, row("quick-settings", "Quick Settings", "", "Shell")),
                 (
                     BLUR,
@@ -741,6 +759,15 @@ pub fn builtins() -> Vec<Builtin> {
                             ("mosaic", "Mosaic"),
                             ("scrolling", "Scrolling"),
                         ],
+                    ),
+                ),
+                (
+                    WM,
+                    row(
+                        "round-all-corners",
+                        "Rounded Corners for All Apps",
+                        "Floating and scrolling windows; maximized, tiled and fullscreen ones stay square",
+                        "",
                     ),
                 ),
                 (

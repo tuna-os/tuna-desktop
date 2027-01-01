@@ -9,6 +9,8 @@ from session_restore_evidence import parse_shutdown_ordering, verify_store_sessi
 
 APP_ID = "org.tuna.SessionRestoreJourney"
 CLIENT_PATH = Path(__file__).with_name("corral_session_restore_client.py")
+# The app with no session support that `restore-windows` reopens (#4012).
+MEMORY_APP_ID = "org.tuna.WindowMemoryJourney"
 START_SIZE = [420, 300]
 QT6_CANDIDATES = (
     "qt6ct",
@@ -141,6 +143,73 @@ def launch_qt6_command(unit_name, bin_path, log_path, wayland_display):
         bin_path,
     ]
     return f"nohup {shlex.join(cmd)} >{shlex.quote(log_path)} 2>&1 </dev/null &"
+
+
+def memory_desktop_path(home):
+    return f"{home}/.local/share/applications/{MEMORY_APP_ID}.desktop"
+
+
+def memory_desktop_entry(script_path, report_path):
+    """Desktop file of the payload client as an app with no session support.
+
+    The compositor reopens it from this file at a later login, so the paths are
+    absolute and no display is named."""
+    for path in (script_path, report_path):
+        # Nothing Exec would need quoting or expand.
+        if not re.fullmatch(r"/[A-Za-z0-9._/-]*", path):
+            raise ValueError(f"not an absolute path that Exec takes as it is: {path!r}")
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Window Memory Journey\n"
+        f"Exec=/usr/bin/python3 {script_path} --no-session --app-id {MEMORY_APP_ID} --report {report_path}\n"
+    )
+
+
+def install_memory_app_script(home, entry):
+    target = memory_desktop_path(home)
+    return (
+        f"mkdir -p {shlex.quote(str(Path(target).parent))} && "
+        f"printf %s {shlex.quote(entry)} > {shlex.quote(target)}"
+    )
+
+
+def reset_window_list_script(home):
+    """Forget what `restore-windows` listed while it was on at the first login."""
+    state = f"{home}/.local/state/tuna"
+    return f"rm -f {shlex.quote(state + '/windows.json')} {shlex.quote(state + '/windows.opening')}"
+
+
+def memory_launch_command(unit_name, desktop_path, log_path, wayland_display):
+    """Shell command starting the app through its desktop file, as the journey's user would."""
+    cmd = [
+        "systemd-run",
+        "--user",
+        "--scope",
+        f"--unit={unit_name}",
+        f"--setenv=WAYLAND_DISPLAY={wayland_display}",
+        "--",
+        "gio",
+        "launch",
+        desktop_path,
+    ]
+    return f"nohup {shlex.join(cmd)} >{shlex.quote(log_path)} 2>&1 </dev/null &"
+
+
+def memory_process_count_script():
+    """Count the app's client processes. The brackets keep the asking shell out of the match."""
+    pattern = r"[c]orral_session_restore_client\.py .*--app-id " + re.escape(MEMORY_APP_ID)
+    return f'pgrep -c -u "$(id -u)" -f -- {shlex.quote(pattern)} || true'
+
+
+def compare_memory_windows(expected, actual):
+    """Problems unless `actual` are the `expected` windows, each once, told apart by title."""
+    def layout(windows):
+        return sorted((str(w.get("title")), w.get("rect"), str(w.get("layout"))) for w in windows)
+
+    if layout(expected) == layout(actual):
+        return []
+    return [f"expected (title, rect, layout) {layout(expected)}, got {layout(actual)}"]
 
 
 def matching_windows(state_doc, app_id=APP_ID, *, exclude_ids=()):

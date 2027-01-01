@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Checks that the pointer works Runa's window menu, in a headless session: after Super+right click on
+# a window, a row under the pointer is highlighted and a click runs it, a click outside closes the
+# menu, and the window under it gets neither click (#3957).
+#
+# Usage: runa/window-menu GTK_BIN_DIR RUNA_BINARY [ASSERTIONS]
+#
+# ASSERTIONS gets the line the parity ledger reads. SHOTS, a directory, gets pictures.
+# Takes about half a minute.
+set -euo pipefail
+[ $# = 2 ] || [ $# = 3 ] || { sed -n '6p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-window-menu-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() {
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() {
+    echo "FAIL: $1" >&2
+    cat "$state" >&2 || true
+    shot failed || true
+    agent logs >&2 || true
+    exit 1
+}
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1; shift
+    for _ in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+is() { jq -e "$1" "$state"; }
+shows() { local all; all=$(agent snapshot) && [[ $all == *"$1"* ]]; }
+hides() { local all; all=$(agent snapshot) && [[ $all != *"$1"* ]]; }
+shot() { [ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/window-menu-$1.png" >/dev/null; }
+# pixel X Y: its colour, as three numbers.
+pixel() {
+    agent screenshot "$dir/screen.png" >/dev/null
+    "$python" -c 'import sys, gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
+i = int(sys.argv[3]) * p.get_rowstride() + int(sys.argv[2]) * p.get_n_channels()
+print(*p.get_pixels()[i:i + 3])' "$dir/screen.png" "$1" "$2"
+}
+differs() { [ "$(pixel "$1" "$2")" != "$3" ]; }
+# Real events from the X server the compositor runs on, not accessibility actions.
+pointer() { agent run xdotool "$@" >/dev/null; }
+# menu: Super+right click at px,py, with Super released before anything else happens.
+menu() {
+    pointer mousemove "$px" "$py"
+    pointer keydown super sleep 0.2 click 3 sleep 0.2 keyup super
+    check "Super+right click opens the window menu" shows '"Always on Top"'
+    # It comes with a motion.
+    sleep 1
+}
+
+agent start --bin-dir "$dir/bin" >/dev/null
+state=$(agent run printenv TUNA_COMPOSITOR_STATE)
+
+agent run env \
+    TUNA_TEST_SOLID_BACKGROUND=1 "TUNA_TEST_CLICK_LOG=$dir/clicks" \
+    "$python" "$root/scripts/lib/tuna-test-window.py" Alpha "#1a5fb4" >/dev/null 2>&1 &
+check "the window opens" is '.focused_app_id == "tuna-test-alpha"'
+sleep 0.5
+id=$(jq .focused "$state")
+read -r wx wy < <(jq -r --argjson w "$id" \
+    '.windows[] | select(.id == $w) | .rect | "\(.[0] | floor) \(.[1] | floor)"' "$state")
+px=$((wx + 60)) py=$((wy + 60))
+# The third row, Maximize: the menu starts 7 below the pointer with 7 of padding, and a row is 37.
+# The pointer goes to the middle of it, and the colour is read right of its words.
+row_x=$((px + 130)) row_y=$((py + 14 + 2 * 37 + 18))
+clear_x=$((px + 225))
+
+menu
+plain=$(pixel "$clear_x" "$row_y")
+pointer mousemove "$row_x" "$row_y"
+check "the row under the pointer is highlighted" differs "$clear_x" "$row_y" "$plain"
+shot hover
+pointer click 1
+check "a click on Maximize maximizes the window" \
+    is ".windows[] | select(.id == $id) | .rect[2] == 1280"
+check "and closes the menu" hides '"Always on Top"'
+[ ! -s "$dir/clicks" ] || fail "the click reached the window under the menu"
+
+menu
+# On the window, which fills the screen now, far from the menu.
+pointer mousemove "$((px + 500))" "$((py + 200))" click 1
+check "a click outside closes the menu" hides '"Always on Top"'
+[ ! -s "$dir/clicks" ] || fail "the click outside reached the window"
+# The log does hear a click that is the window's.
+sleep 0.5
+pointer click 1
+check "the window takes the next click" test -s "$dir/clicks"
+
+if [ $# = 3 ]; then
+    printf '%s\n' "G-RUNA-WINDOW-MENU pass Runa's window menu, opened with Super+right click, is worked with the pointer: the row under it is highlighted, a click on Maximize maximizes the window and closes the menu, a click outside closes it, and the window under the menu gets neither click" >>"$3"
+fi

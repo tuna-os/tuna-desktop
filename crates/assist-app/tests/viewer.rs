@@ -13,13 +13,14 @@ use gtk4::glib::translate::IntoGlib;
 use gtk4::prelude::*;
 use tuna_assist_app::decoder::Picture;
 use tuna_assist_app::input;
-use tuna_assist_app::model::{Control, Helper, Press, Screen};
+use tuna_assist_app::model::{Control, Helper, Press, Screen, CLOSED, CONTROL_ENDED};
 use tuna_assist_app::ui::View;
 
 /// X11's hardware keycodes: the evdev code and 8.
 const ESCAPE: u32 = 9;
 const TAB: u32 = 23;
 const ENTER: u32 = 36;
+const ENDED: &str = "The other person ended the help session.";
 
 fn widgets(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
     let mut found = vec![root.clone()];
@@ -52,6 +53,24 @@ fn run_for(time: Duration) {
 
 fn focus(view: &View) -> Option<gtk4::Widget> {
     gtk4::prelude::GtkWindowExt::focus(&view.window)
+}
+
+/// What Enter would reach: no default, no focused button, no press.
+fn nothing_to_press(view: &View, presses: &async_channel::Receiver<Press>) {
+    run_for(Duration::from_millis(50));
+    assert_eq!(view.window.default_widget(), None);
+    let focused = focus(view);
+    assert!(
+        !focused.as_ref().is_some_and(|w| w.is::<gtk4::Button>()),
+        "a button has the focus: {:?}",
+        focused.map(|w| w.widget_name())
+    );
+    view.window.activate_default();
+    if let Some(focused) = focus(view) {
+        focused.activate();
+    }
+    run_for(Duration::from_millis(50));
+    assert!(presses.is_empty(), "Enter pressed {:?}", presses.try_recv());
 }
 
 /// The picture's controller of type `T`.
@@ -230,6 +249,48 @@ fn control_is_asked_for_shown_and_left_with_a_held_escape() {
     drop(ours);
     down(&view, gtk4::gdk::Key::Tab, TAB);
     assert_eq!(presses.try_recv(), Ok(Press::StopControl));
+
+    // Once control has been on, a redraw the helper did not ask for puts
+    // neither the focus nor Enter on a button: the rest of what is typed for
+    // the other computer would press it.
+    while presses.try_recv().is_ok() {}
+    let off = || viewing(Control::Off(Some(CONTROL_ENDED)));
+    let leaving = || Screen::Leaving(ENDED);
+    for screens in [
+        vec![
+            off(),
+            viewing(Control::Requested),
+            viewing(Control::Opening),
+        ],
+        vec![viewing(Control::Stopping), off()],
+        vec![leaving(), Screen::Over(ENDED)],
+        vec![Screen::Over(ENDED)],
+        vec![Screen::Ending, Screen::Closed],
+    ] {
+        view.show(&viewing(Control::On));
+        assert!(picture.grab_focus());
+        for screen in screens {
+            view.show(&screen);
+            nothing_to_press(&view, &presses);
+            if matches!(screen, Screen::Viewing(..)) {
+                assert_eq!(focus(&view).as_ref(), Some(picture.upcast_ref()));
+            }
+        }
+    }
+    assert!(named::<gtk4::Label>(&view, "Assist status").is_some_and(|l| l.label() == CLOSED));
+    // Nor when the focus was on Stop control.
+    view.show(&viewing(Control::On));
+    button(&view, "Stop control").grab_focus();
+    view.show(&off());
+    nothing_to_press(&view, &presses);
+    // A new search starts over: its safe button has Enter again.
+    view.show(&Screen::Searching);
+    view.show(&Screen::Over(ENDED));
+    let invite = button(&view, "Invite a helper");
+    assert_eq!(
+        view.window.default_widget().as_ref(),
+        Some(invite.upcast_ref())
+    );
 
     view.show(&viewing(Control::Stopping));
     assert!(named::<gtk4::Button>(&view, "Stop control").is_none());

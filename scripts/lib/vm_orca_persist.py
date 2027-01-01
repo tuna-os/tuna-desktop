@@ -74,6 +74,10 @@ class OrcaPersist:
     def _switch_on(self, agent):
         self.report["restored"] = False  # from here on there is something to undo
         settings = self._settings(agent)
+        # Earlier lifecycle gates leave a reader running (the Log Out check
+        # switches it on), seen still running with the key reading false
+        # (run 52817352257). Reset the key so the gate starts from off.
+        agent.run("orca-reset")
         self.await_orca(agent, False, [])
         actual, running = agent.run("orca-read"), settings.fixture("observe")["orcas"]
         if actual["enabled"] is not False or actual["pid"] or actual["owner"] is not None or running:

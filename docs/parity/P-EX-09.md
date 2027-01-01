@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, off by default so GNOME 51's battery icons are unchanged. High contrast (`org.gnome.desktop.a11y.interface high-contrast`) draws in the foreground colour only, keeping the "!" and bolt. Not yet: the mockup's low-battery pop-ups (gsd-power's notifications today), a real battery. Owner: shell; tracked in [#1724](https://github.com/tuna-os/tuna-desktop/issues/1724)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-BATGAUGE-OFF
@@ -18,6 +20,7 @@
 - runa:the_bar_tracks_the_charge_and_never_vanishes_early
 - runa:the_schema_ships_the_key_off
 - runa:high_contrast_uses_system_colours_only
+- proof:S-RUNA-AIDS
 
 **Evidence:**
 
@@ -26,3 +29,4 @@
 thresholds 20, 10 and 5 % (the mockup gives examples only);
 the gauge is an image named with the battery summary.
 Nested proof against the UPower stub (`scripts/tuna-battery-gauge-proof`)
+In a headless Runa session: the gauge shows the charge, green while charging, yellow when low and red when nearly empty (S-RUNA-AIDS, `runa/aids`).

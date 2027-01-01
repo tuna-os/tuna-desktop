@@ -42,7 +42,7 @@ NOTIFICATIONS_PER_ROUND = 10
 NOTIFICATION_ROUNDS = 3
 
 _COMPOSITOR = {"tuna-compositor", "gnome-shell", "mutter"}
-_SHELL_PREFIXES = ("tuna-shell-", "gnome-shell-calendar-server", "gnome-shell-portal-helper")
+_SHELL_PREFIXES = ("tuna-shell-", "runa-tuna", "gnome-shell-calendar-server", "gnome-shell-portal-helper")
 _SERVICE_PREFIXES = ("tuna-session", "tuna-ibus-bridge", "gnome-session", "gsd-", "ibus", "dbus",
                      "pipewire", "wireplumber", "at-spi", "gvfs", "systemd", "evolution-", "goa-",
                      "gnome-keyring", "localsearch", "tracker", "dconf", "xdg-document-portal",

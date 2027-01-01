@@ -94,6 +94,174 @@ class MouseBlocked(unittest.TestCase):
         self.assertEqual(self.blocked(move, skip=len(move)), 1)
 
 
+class FakeAtspi:
+    """The Atspi calls probe_contains makes, over FakeNode trees."""
+
+    class Role:
+        APPLICATION = "application"
+
+    class CoordType:
+        WINDOW = "window"
+
+    class Accessible:
+        get_application = staticmethod(lambda node: node.app_node)
+        get_parent = staticmethod(lambda node: node.parent)
+        get_role = staticmethod(lambda node: node.role)
+        get_role_name = staticmethod(lambda node: node.role)
+        get_name = staticmethod(lambda node: node.name)
+        get_process_id = staticmethod(lambda node: node.app_node.pid)
+        get_child_count = staticmethod(lambda node: node.children)
+        get_toolkit_name = staticmethod(lambda node: "GTK")
+        get_toolkit_version = staticmethod(lambda node: "4.22.4")
+        clear_cache_single = staticmethod(lambda node: setattr(node, "name", node.fresh_name))
+        get_index_in_parent = staticmethod(lambda node: 0)
+        get_state_set = staticmethod(lambda node: mock.Mock(
+            get_states=lambda: [mock.Mock(value_nick=state) for state in node.states]))
+
+    class Component:
+        get_extents = staticmethod(lambda node, coords: node.extents)
+
+
+class FakeNode:
+    def __init__(self, role, name, parent=None, **extra):
+        self.role, self.name, self.parent = role, name, parent
+        self.app_node = parent.app_node if parent else self
+        self.__dict__.update(extra)
+
+
+def fake_window():
+    app = FakeNode("application", "tuna-shell-gtk", pid=82428, children=1)
+    return FakeNode("frame", "", app, path="/org/a11y/atspi/accessible/7",
+                    app=mock.Mock(bus_name=":1.42"),
+                    extents=mock.Mock(x=0, y=0, width=1280, height=32),
+                    fresh_name="Top Bar", states=["showing", "visible"])
+
+
+class ContainsProbe(unittest.TestCase):
+    def probe(self, obj, result=False):
+        class Component:
+            object_contains_point = staticmethod(lambda obj, x, y: result)
+
+        lines = []
+        m.probe_contains(Component, FakeAtspi, lines.append)
+        self.assertIs(Component.object_contains_point(obj, 36, 16), result)
+        return lines
+
+    def test_a_refusing_object_is_read_again_without_the_cache(self):
+        window = fake_window()
+        line, fresh = self.probe(window)
+        self.assertIn("object frame ''", line)
+        for part in ("CONTAINS PROBE FRESH: ", "frame 'Top Bar'", "child index 0",
+                     "states showing,visible", "extents 0,0 1280x32", "path /org/a11y/atspi/accessible/7"):
+            self.assertIn(part, fresh)
+        self.assertEqual(len(self.probe(fake_window(), result=True)), 1)
+
+    def test_each_answer_names_its_application_and_window(self):
+        window = fake_window()
+        button = FakeNode("button", "Activities", window, path="/b", app=window.app,
+                          extents=window.extents, fresh_name="Activities", states=[])
+        for obj, role in ((button, "button"), (window, "frame")):
+            line, _ = self.probe(obj)
+            for part in ("CONTAINS PROBE: point 36, 16: False", "application 'tuna-shell-gtk'",
+                         "pid 82428", "toolkit GTK 4.22.4", "1 children", f"object {role}",
+                         "window frame ''", "extents 0,0 1280x32", "bus :1.42"):
+                self.assertIn(part, line)
+
+    def test_what_cannot_be_read_does_not_change_the_answer(self):
+        (line,) = self.probe(object(), result=True)
+        self.assertIn("point 36, 16: True", line)
+        self.assertIn("<AttributeError>", line)
+
+    def test_a_silent_move_records_every_answer_in_full(self):
+        answers = [f"14:34:30.3 - CONTAINS PROBE: point 36, 16: False; {n} {'x' * 300} end{n}"
+                   for n in range(10)]
+        with tempfile.TemporaryDirectory() as tmp:
+            debug, out = Path(tmp) / "debug.log", Path(tmp) / "failure.json"
+            debug.write_text("\n".join(answers) + "\n", encoding="utf-8")
+            said = io.StringIO()
+            with redirect_stdout(said):
+                m.mouse_record("none", "none", str(debug), "0", "36", "16", str(out))
+            self.assertEqual(json.loads(out.read_text())["orca_debug"], answers)
+        for n in range(10):
+            self.assertIn(f"end{n}", said.getvalue())
+
+    def test_the_restarted_orca_logs_through_the_probe(self):
+        proof = (ROOT / "scripts/tuna-orca-speech-proof").read_text(encoding="utf-8")
+        body = re.search(r'cat >"\$mouse_customizations" <<PY\n(.*?)\nPY\n', proof, re.S)[1]
+        lines = []
+
+        class Component:
+            object_contains_point = staticmethod(lambda obj, x, y: False)
+
+        debug = mock.Mock(print_message=lambda level, line, timestamp: lines.append(line))
+        modules = {"orca": mock.Mock(debug=debug),
+                   "orca.ax_component": mock.Mock(AXComponent=Component),
+                   "gi": mock.Mock(), "gi.repository": mock.Mock(Atspi=FakeAtspi)}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, modules), \
+                mock.patch.object(sys, "dont_write_bytecode", True):
+            body = body.replace("$MOUSE_DEBUG", f"{tmp}/debug.log").replace(
+                "$LIB", str(ROOT / "scripts/lib/tuna-orca-speech.py"))
+            scope = {}
+            exec(body, scope)
+            scope["debug"].debugFile.close()
+        Component.object_contains_point(fake_window(), 36, 16)
+        self.assertIn("application 'tuna-shell-gtk'", "".join(lines))
+
+
+def cache_item(path, parent, index, name):
+    """One org.a11y.atspi.Cache.GetItems entry, as GTK sends it."""
+    return ((":1.19", path), (":1.19", "/root"), (":1.19", parent), index, 0, [], name, 23, "", [0, 0])
+
+
+def fake_a11y_bus(dest, path, interface, method, signature=None, *args):
+    """The a11y bus: the registry, and a shell whose second child cannot be named."""
+    if method == "GetItems":
+        return ([cache_item("/root", "/null", -1, "tuna-shell-gtk"),
+                 cache_item("/a", "/root", 0, "Top Bar"),
+                 cache_item("/hidden", "/root", 0, ""),
+                 cache_item("/box", "/hidden", 0, ""),
+                 cache_item("/label", "/box", 0, "Volume")],)
+    if method == "GetChildren":
+        if dest == "org.a11y.atspi.Registry":
+            return ([(":1.7", "/other"), (":1.19", "/root")],)
+        return ([(":1.19", "/a")],)
+    if method == "GetConnectionUnixProcessID":
+        return ({":1.7": 1, ":1.19": 777}[args[0]],)
+    if method == "Get":
+        if args[1] == "ChildCount":
+            return (2,)
+        if path == "/b":
+            raise RuntimeError("gone")
+        return ("Top Bar",)
+    if method == "GetChildAtIndex":
+        return ((":1.19", ["/a", "/b"][args[0]]),)
+    return {"GetRoleName": ("frame",), "GetState": ([1 << 25 | 1 << 30, 0],),
+            "GetExtents": ((0, 0, 1280, 32),)}[method]
+
+
+class ShellChildren(unittest.TestCase):
+    def test_both_child_lists_are_read_and_a_failed_field_is_recorded(self):
+        (app,) = m.shell_children(fake_a11y_bus, 777)
+        self.assertEqual((app["bus"], app["child_count"]), (":1.19", 2))
+        first = {"bus": ":1.19", "path": "/a", "name": "Top Bar", "role": "frame",
+                 "states": ["showing", "visible"], "extents": [0, 0, 1280, 32]}
+        self.assertEqual(app["children_list"], [first])
+        self.assertEqual(app["child_at_index"][0], first)
+        self.assertEqual(app["child_at_index"][1]["name"], "<RuntimeError: gone>")
+        self.assertEqual(app["child_at_index"][1]["role"], "frame")
+
+    def test_the_cache_shows_an_unlisted_toplevel_sharing_the_top_bars_index(self):
+        (app,) = m.shell_children(fake_a11y_bus, 777)
+        extents = [0, 0, 1280, 32]
+        self.assertEqual(app["cache_toplevels"], [
+            {"path": "/a", "index": 0, "name": "Top Bar", "listed": True,
+             "extents": extents, "inside": []},
+            # Not listed by GetChildren; its label says which window it is.
+            {"path": "/hidden", "index": 0, "name": "", "listed": False,
+             "extents": extents, "inside": ["Volume"]},
+        ])
+
+
 class Sections(unittest.TestCase):
     def test_a_step_is_the_lines_after_its_last_mark_up_to_the_next(self):
         self.assertEqual(m.section(LOG, "panel-next"), ["Date and Time", "menu."])
@@ -659,7 +827,8 @@ class Failures(unittest.TestCase):
         when the pointer moves there with mouse review on."""
         start = self.PROOF.index("# ---- G-ORCA-SPEECH-MOUSE-REVIEW")
         block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
-        gamma_lines = ["Gamma", "frame", "Gamma button", "button."] if gamma is None else gamma
+        # Orca 50.3 reads the button's label, without a role (run 52975965579).
+        gamma_lines = ["Gamma", "Gamma", "Gamma button"] if gamma is None else gamma
         act_lines = ["Top Bar", "frame", "Activities", "toggle button not pressed."] if activities is None else activities
         panel = [0, 0, 1280, 32] if panel_rect is None else panel_rect
         cstate_doc = json.dumps({
@@ -784,7 +953,7 @@ class Failures(unittest.TestCase):
         status, err, assertions, actions = self.mouse_review(panel_rect=[100, 20, 1280, 32])
         self.assertEqual((status, assertions.splitlines()), (
             0,
-            ["G-ORCA-SPEECH-MOUSE-REVIEW pass mouse review read Gamma ('Gamma button', 'button.') "
+            ["G-ORCA-SPEECH-MOUSE-REVIEW pass mouse review read Gamma's button ('Gamma button') "
              "and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator, "
              "and the same moves with mouse review off spoke neither",
              "G-ORCA-MOUSE-REVIEW-DELIVERY pass mouse review's two moves: Activities on tuna-shell-gtk's "
@@ -853,8 +1022,9 @@ class Failures(unittest.TestCase):
 
     def test_the_mouse_review_gate_requires_each_spoken_line(self):
         for kwargs, missing in (
-                ({"gamma": ["Gamma button"]}, "'button.'"),
-                ({"gamma": ["button."]}, "'Gamma button'"),
+                # The window title alone does not read the button under the pointer.
+                ({"gamma": ["Gamma"]}, "'Gamma button'"),
+                ({"gamma": ["Gamma", "Gamma", "button."]}, "'Gamma button'"),
                 ({"activities": ["Activities"]}, "'toggle button not pressed.'"),
                 ({"activities": ["toggle button not pressed."]}, "'Activities'")):
             with self.subTest(kwargs):
@@ -931,6 +1101,8 @@ class Failures(unittest.TestCase):
                 self.assertEqual(record["pointer_position"], [34, 16])
                 self.assertEqual(record["pointer_focus"], "tuna-panel")
                 self.assertEqual(record["panel_rect"], [0, 0, 1280, 32])
+                self.assertEqual(record["shell_layers"], [{"namespace": "tuna-panel", "rect": [0, 0, 1280, 32]}])
+                self.assertIn("mouse-review-children.json", assertions)
                 self.assertEqual(record["activities"][0]["bounds"], [4, 2, 60, 28])
                 self.assertEqual(record["orca_debug"], [
                     "vvvvv PROCESS POINTER-MOVED EVENT vvvvv",
@@ -966,7 +1138,9 @@ class Failures(unittest.TestCase):
         self.assertIn("G-ORCA-MOUSE-REVIEW-DELIVERY", header)
         ledger = (ROOT / "docs/parity/P-A11Y-06.md").read_text(encoding="utf-8")
         self.assertIn("\n- proof:G-ORCA-MOUSE-REVIEW-DELIVERY\n", ledger)
-        self.assertNotIn("proof:G-ORCA-SPEECH-MOUSE-REVIEW", ledger)
+        # Both targets must be spoken: orca-speech installs the patched GTK 4 (#3898).
+        self.assertIn("\n- proof:G-ORCA-SPEECH-MOUSE-REVIEW\n", ledger)
+        self.assertIn("4.22.4+ds-0ubuntu0.2+tuna1", ledger)
         self.assertIn("\n**Status:** partial\n", ledger)
 
 

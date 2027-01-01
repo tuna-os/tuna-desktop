@@ -24,6 +24,8 @@
 - proof:G-DISPLAY-SETTINGS
 - cargo:input_sources_become_one_keymap
 - runa:idle_lock_follows_gnome_keys
+- runa:font::tests::apps_look_for_the_families_that_the_shell_does
+- runa:font::tests::the_rendering_keys_choose_how_glyphs_are_drawn
 - proof:G-ACCEL
 - cargo:a_listed_apps_window_is_drawn_with_rounded_corners
 - cargo:a_listed_apps_corners_stay_round_through_its_window_effects
@@ -31,6 +33,9 @@
 - cargo:a_listed_apps_radius_follows_its_layout
 - cargo:only_floating_and_strip_windows_are_rounded
 - proof:G-ROUND-CORNERS
+- cargo:round_all_corners_rounds_an_unlisted_apps_window
+- cargo:round_all_corners_clips_a_shadowed_window_to_its_geometry
+- cargo:round_all_corners_leaves_a_clients_own_corners_alone
 - cargo:round_corner_app_ids_default_and_update_live
 - cargo:ship_schema_rounds_zen_browser_by_default
 - runa:shared::shell_callers::tests::only_the_current_owner_of_an_allowlisted_name_is_allowed
@@ -53,6 +58,8 @@
 - proof:G-SET-FONTS
 - proof:G-WALLPAPER-URI
 - cargo:escaped_wallpaper_selects_real_pixels_without_double_decoding
+- proof:S-RUNA-LOOKS
+- proof:S-RUNA-SETTINGS
 
 **Evidence:**
 
@@ -63,4 +70,8 @@ GNOME Shell's keybindings and the window-manager keybindings are honored and reb
 G-SET-WALLPAPER proves picture-uri writes publish, identify, decode and visibly repaint (with file-replacement refresh, an ignored invalid URI and revert), G-WALLPAPER-URI proves URIs with spaces, Unicode and literal percent escapes select the real wallpaper pixels, G-SET-CLOCK proves clock-format/show-date render live with invalid-format handling and revert, and G-SET-FONTS proves document/monospace fonts reach GTK apps live with a visible repaint, bogus-family fallback and revert;
 installed image 2026-10-30 (Marlin `sha256:ae6363c1…`, Corral VM, [evidence](../marlin/2026-10-30-settings-p-st-01/README.md)): stock GNOME Settings 51.1 with real pointer input changed 24-hour format, weekday and seconds and Text Size, each visible at once in the panel clock and apps, and all persisted across GDM log-out/log-in;
 font-name/monospace/document were set by gsettings because GNOME Settings 51 has no font UI — font-name repainted the shell, monospace reached new Ptyxis tabs (app-owned), document-font-name has no consumer installed on the image.
-Owner decision 2026-11-20 ([#594](https://github.com/tuna-os/tuna-desktop/issues/594#issuecomment-7044260751)): passes for v1 on the fixture-backed brightness proofs (G-KEY-BRIGHTNESS, G-MONITOR-BRIGHTNESS-KEYS) plus this 2026-10-30 Corral qualification
+Owner decision 2026-11-20 ([#594](https://github.com/tuna-os/tuna-desktop/issues/594#issuecomment-7044260751)): passes for v1 on the fixture-backed brightness proofs (G-KEY-BRIGHTNESS, G-MONITOR-BRIGHTNESS-KEYS) plus this 2026-10-30 Corral qualification;
+Tuna Settings draws in `font-name`'s family as the shell does (#3920, #3934, `adw::font_families` in rune-adwaita): `runa/settings`, run by `runa-gpu.yml`, sees the words of its open window change with the key and change back on reset, a font that isn't installed look like none, and a window started with the key already set use it
+Runa's own words follow `font-hinting`, `font-antialiasing` and `font-rgba-order` (through `runa/patches/rune-text-rendering.patch`): `runa/settings` sees subpixel smoothing colour the edges of the words in quick settings and no hinting draw them differently, both while the menu is open. Its apps don't follow these keys yet
+The Background grid of Tuna Settings makes its columns from the width beside the sidebar (#3940, the pane's width from rune-adwaita): `runa/settings` sees three columns in the window as it opens and two in one tiled to half the screen.
+In a headless Runa session: the font, the icon theme, the accent colour and the background's colours change while Runa runs (S-RUNA-LOOKS, `runa/looks`).

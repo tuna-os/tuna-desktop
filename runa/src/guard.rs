@@ -12,8 +12,9 @@ use std::io::{self, Write};
 use std::os::unix::process::{CommandExt, parent_id};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 
@@ -24,16 +25,20 @@ const TRIES: u32 = 3;
 const PATIENCE: Duration = Duration::from_secs(20);
 const SHELL: &str = "tuna-shell-gtk";
 
-/// How often the threads are asked for a sign of life.
+/// How often the threads are asked for a sign of life while the session is locked.
 const ASK: Duration = Duration::from_secs(5);
-/// How many of those may go unanswered while the session is locked.
+/// How many of those may go unanswered.
 const SILENT: u32 = 6;
-/// And while it isn't, by the thread that would hear that it is.
-const SILENT_OPEN: u32 = 12;
+/// The same while it isn't, when only the thread that would hear that it is has to answer. Each
+/// question wakes three threads, so an idle desktop is asked less often: a minute passes either way.
+const ASK_OPEN: Duration = Duration::from_secs(20);
+const SILENT_OPEN: u32 = 2;
 
 static DRAWN: AtomicBool = AtomicBool::new(false);
 static LOCKED: AtomicBool = AtomicBool::new(false);
 static UNANSWERED: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+/// The thread of [`watch`], which a lock must not leave asleep for [`ASK_OPEN`].
+static WATCHER: OnceLock<std::thread::Thread> = OnceLock::new();
 
 /// What has to run for the lock screen to work.
 #[derive(Clone, Copy, Debug)]
@@ -162,7 +167,11 @@ pub fn has_drawn() -> bool {
 
 /// Whether the session is locked, for [`watch`].
 pub fn locked(locked: bool) {
-    LOCKED.store(locked, Ordering::Relaxed);
+    if LOCKED.swap(locked, Ordering::Relaxed) != locked
+        && let Some(watcher) = WATCHER.get()
+    {
+        watcher.unpark();
+    }
 }
 
 /// The answer to what [`watch`] asks.
@@ -176,9 +185,27 @@ pub fn alive(thread: Thread) {
 /// the one that draws only does so while the lock screen can be shown.
 pub fn watch(ask: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
+        let _ = WATCHER.set(std::thread::current());
+        let (mut was, mut since) = (false, Instant::now());
         loop {
-            std::thread::sleep(ASK);
-            if let Some(thread) = silent(LOCKED.load(Ordering::Relaxed), &UNANSWERED) {
+            let locked = LOCKED.load(Ordering::Relaxed);
+            if locked != was {
+                (was, since) = (locked, Instant::now());
+                // What a locked session let pass is too much for an open one.
+                if !locked {
+                    UNANSWERED
+                        .iter()
+                        .for_each(|n| n.store(0, Ordering::Relaxed));
+                }
+            }
+            let every = if locked { ASK } else { ASK_OPEN };
+            let left = every.saturating_sub(since.elapsed());
+            if !left.is_zero() {
+                std::thread::park_timeout(left);
+                continue;
+            }
+            since = Instant::now();
+            if let Some(thread) = silent(locked, &UNANSWERED) {
                 // Not `eprintln!`, which panics where nobody reads it.
                 let mut err = std::io::stderr();
                 let _ = writeln!(

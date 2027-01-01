@@ -1,46 +1,8 @@
 # Tuna Desktop keymap
 
-The single reference for every keyboard chord in the session:
-shell chords drive the panel, dock, popups, and overview; the
-compositor owns window chords. The two sets never overlap — shell
-chords stay off Super+{tap,PgUp,PgDn,arrows,R,T} and Alt+{Tab,F4},
-pinned by collision tests on both crates.
-
-## Shell: focus movement
-
-The shell keeps one keyboard cursor on a region: the panel strip
-(clock, three tiles, hosted indicator cells), the dock slots, an
-open popup's rows, or the overview's result list. The focused stop
-paints an accent ring.
-
-| Chord | Effect |
-|---|---|
-| Tab / Shift+Tab | Next / previous stop or row, wrapping |
-| Left / Right | Previous / next stop or row |
-| Up / Down | Panel to dock and back; rows inside a popup or the overview |
-| F6 | Cycle panel and dock regions (skips an empty dock) |
-| Super+D | Focus the dock |
-| Alt+F1 | Focus the panel |
-
-While the overview is open, movement keys walk the result list;
-the region keys still jump the shell underneath.
-
-## Shell: activation and Escape
-
-| Chord | Effect |
-|---|---|
-| Enter, overview open | Activate the focused result row (top hit from any other region) |
-| Enter, overview closed | Activate the focused stop: strip stops toggle their popups, dock slots take a left press (launch, switch, stack), popup rows fire |
-| Typing, overview open | Search query (restarts the result cursor) |
-| Backspace, overview open | Erase a query character |
-| Escape, popup open | Close the popup, restore the parked shell focus |
-| Escape, overview open, no popup | Dismiss the overview onto the previously focused window |
-| Escape, all closed | No-op |
-
-Opening a popup or the overview parks the live cursor on a return
-stack; closing settles back through it, so focus never sticks on a
-closed surface. No chord here is rebindable yet; there is no AT-SPI
-bridge yet.
+The single reference for every keyboard chord in the session. The shell's
+follow GNOME 51 and are listed under [GTK shell](#gtk-shell-top-bar-menus-overview);
+Runa has the same ones, and those marked as its own.
 
 ## Compositor: windows and session
 
@@ -78,7 +40,7 @@ bridge yet.
 | Super+Ctrl+PgDn / Super+Ctrl+PgUp | Strip mode: move the focused column, with every window in it, to the next / previous workspace and follow it (niri `move-column-to-workspace-down` / `-up`) |
 | Super+Shift+PgDn / Super+Shift+PgUp | Strip mode: swap the active workspace with the next / previous one and stay on it (niri `move-workspace-down` / `-up`). Nothing happens at the first workspace, or at the last one with windows when workspaces are dynamic. Workspace names stay with their position. Super+Shift+Alt+Right / Left moves only the focused window |
 | Super+Return | Strip mode: open another window of the focused app (PaperWM `new-window`); nothing for an app with a single main window or no desktop file. Outside strip mode the keys reach the app |
-| Three-finger swipe | Strip mode, outside the overview: sideways moves the strip with momentum, snapping to a column edge and focusing the furthest whole column; up/down switches workspace. In the overview's window picker up/down moves the workspace column too, and sideways moves nothing. Four fingers, and every swipe outside strip mode, keep GNOME's gestures (`org.tuna.shell.strip touchpad-swipe`). `strip-swipe-fingers` moves the strip with four fingers instead, or never, and `workspace-swipe-fingers` switches workspace with four, or never |
+| Three-finger swipe | Strip mode, outside the overview: sideways moves the strip with momentum, snapping to a column edge and focusing the furthest whole column; up/down switches workspace. In the overview's window picker up/down moves the workspace column too, and sideways moves nothing. Four fingers up or down, and every swipe outside strip mode, keep GNOME's gestures; four fingers sideways move nothing (`org.tuna.shell.strip touchpad-swipe`). `strip-swipe-fingers` moves the strip with four fingers instead, or never, and `workspace-swipe-fingers` switches workspace with four, or never |
 | One-finger drag along the top bar (touchscreen) | Strip mode, outside the overview: sideways scrolls the strip under the finger, settling on a column as the three-finger swipe does (PaperWM). A tap or a vertical drag still reaches the bar |
 | Super+left-drag | Move a window; in strip mode drop it at the nearest column gap, or into a column at the nearest window edge; a right click during the drag switches between dropping it in the strip and in the floating layer. The modifier follows `mouse-button-modifier` |
 | Super+middle-drag | Resize from the edges of the window third under the pointer; its middle third is a plain click. Strip mode: the column width, or the window's height (from the bottom only for the topmost or only window of a column); a double click toggles the column's full width (side) or resets the height (top or bottom). Right instead of middle with `resize-with-right-button` |
@@ -142,6 +104,7 @@ through its settings key (`org.gnome.shell.keybindings`,
 | Chord | Effect |
 |---|---|
 | Ctrl+Alt+Tab / Ctrl+Alt+Shift+Tab | Move the keyboard to a focus group (`switch-panels`, ctrlAltTab.js `CtrlAltTabPopup`). Hold Ctrl+Alt: a popup lists Windows and Top Bar, or in the overview Top Bar, Dash, Apps, Windows and Search. Tab or Right selects the next group, Shift+Tab or Left the previous one. Release Alt (or press Enter or Space) to move into the group, or press Escape to close the popup. A quick press selects the second group (Top Bar; Dash in the overview), or with Shift the last group (Top Bar; Search). The Top Bar group focuses its first control |
+| Ctrl+Alt+Shift+Tab, dock on | Runa only: to the dock, which the popup lists last outside the overview. Tab and the arrows walk it, Escape gives the keyboard back ([dock-and-blur.md](dock-and-blur.md#with-the-keyboard)) |
 | Tab / Shift+Tab, bar focused | Walk every panel control: Activities, clock, tray icons, accessibility, system |
 | Left / Right, bar focused, no menu | Walk the bar's controls (an open menu owns the arrows) |
 | Down, panel menu button focused | Open its menu with the first item focused (popupMenu.js `_onKeyPress`) |

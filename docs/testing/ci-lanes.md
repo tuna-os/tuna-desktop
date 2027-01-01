@@ -65,7 +65,8 @@ artifact, and runs even when an earlier one failed. An edit to that job
 selects all five. The selection:
 
 `check-scripts` runs its slowest suites at the same time, one per CPU, with
-`scripts/ci-side-by-side`. A suite listed there must not share fixed paths or
+`scripts/ci-side-by-side`. A pull request into `main` leaves the four slowest
+to its merge group. A suite listed there must not share fixed paths or
 ports with another one; each one's output is its own log group.
 
 - `ci.yml`, `.github/actions/ci-tool/`, `scripts/ci-*`, `Cargo.toml`,
@@ -126,8 +127,8 @@ that a `core_apps_only` dispatch reports it as `core-apps-gate` and a
 `sound_gates_only` one as `sound-gates-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
-only for `select-lanes`, `check`, `ratchet` and, in a merge group that
-touches Runa, [`runa-tests`](#runas-unit-tests-in-the-merge-group). A pull request therefore merges on
+only for `select-lanes`, `check`, `ratchet` and, in a merge group, for
+`gtk-shell-smoke` when selected and, if it touches Runa, [`runa-tests`](#runas-unit-tests-in-the-merge-group). A pull request therefore merges on
 `pr-gate` without waiting on
 the proof lanes in GitHub's hosted queue. A red `proof-lanes` still shows on
 the pull request. See [ci-runners.md](../ci-runners.md#the-required-ci-gate).
@@ -136,7 +137,7 @@ A dispatch on a pull request's head commit therefore reports its all-lanes
 verdict as a check named `ci-gate`, the same name as the pull request's
 required check from `pr-gate`. A red lane in that run can make the required
 check look red on the commit although `pr-gate` passed. To tell the two apart,
-open the check's log: `pr-gate` lists six jobs, the all-lanes job lists every
+open the check's log: `pr-gate` lists seven jobs, the all-lanes job lists every
 lane. A new push gives the pull request a new head with its own `ci-gate`.
 
 ### Merge queue
@@ -156,8 +157,9 @@ windows (`G-WINDOWS`), the overview (`G-OV-OPEN`, `G-OV-PICK`), locking
 over the bar's menus and unlocking through PAM (`G-LOCK-WITH-MENU-OPEN`)
 and `G-SHELL-STABLE`. Every other lane runs on the push to `main` the group
 becomes and nightly. The merge queue rule requires the group's `ci-gate` (from
-`pr-gate`). The smoke reports through
-`proof-lanes`.
+`pr-gate`), which waits for the smoke. A pull request into `main` does not run
+it, nor the four slowest tests in `check-scripts`
+([why](../ci-runners.md#what-a-pull-request-runs)).
 
 Two things to keep in mind:
 
@@ -192,7 +194,7 @@ on the pull request unless the table says otherwise:
 | `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API, `crates/ipp` and the shell lifecycle registry |
 | `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
 | `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
-| `runa` | `runa-gpu.yml` | `runa/`, `crates/`, `Cargo.lock`; merge group only, and its `gpu` job is by hand only |
+| `runa` | `runa-gpu.yml` | `runa/`, `crates/`, `Cargo.lock`; merge group, and with `parity-ledger` on `main`; its `gpu` job is by hand only |
 
 The exact paths are in `scripts/ci-select-workflows`, which `select-lanes`
 runs on the pull request's or merge group's diff. Editing that script
@@ -238,8 +240,9 @@ so look at the group's `proof-lanes` or dispatch `visual-capture.yml`.
 
 `runa` runs in the merge group for the same reason: it was about 47% of the
 runner minutes of pull request `ci` runs in a sample from 27 to 29 December
-2026. It has no push trigger on `main` either, so look at the group's
-`proof-lanes` or dispatch `runa-gpu.yml`.
+2026. On `main` it runs wherever `parity-ledger` does (a full push battery, the
+nightly and a dispatch), which cites its session checks as `S-RUNA-*`
+(`runa/checked` records them) and waits for them.
 
 ### Runa's unit tests in the merge group
 
@@ -484,7 +487,7 @@ survive lock, and sensitive entries are dropped on lock. G-CLIPBOARD-CLEAR:
 Clear All empties History while keeping the current clipboard, and Clear
 clipboard hides the indicator and leaves nothing to paste. With `org.tuna.shell.clipboard
 toggle-clipboard-history` set to Super+V, the clipboard history takes that
-chord from GNOME's notification list (unit-tested in `crates/shell-gtk/src/keybindings.rs`). G-CLIPBOARD-DBUS: `org.tuna.Shell.ClipboardHistory1` serves its public metadata without a grant, rejects unidentified callers (`NotAllowed`), prompts `"Allow “org.tuna.ClipboardDbusProof” to see and paste your clipboard history?"` on first call from a bubblewrap `/.flatpak-info` caller (`scripts/lib/tuna-clipboard-dbus-client.py`), persists `Allow` in `org.tuna.shell.launcher clipboard-history-allowed-clients`, withholds concealed entries from `List`/`Get`, delivers `Paste` (`Ctrl+V`, and `Ctrl+Shift+V` when the focused window matches `shift_app_ids`), honours `Delete` and `Clear`, refuses every method while locked (`Locked` for the granted app, `NotAllowed` with no prompt for another, during and after the lock), and persists `Deny` in `clipboard-history-denied-clients` without re-prompting. `clipboard-history.png` in DIR shows the open history.
+chord from GNOME's notification list (unit-tested in `crates/shell-common/src/keybindings.rs`). G-CLIPBOARD-DBUS: `org.tuna.Shell.ClipboardHistory1` serves its public metadata without a grant, rejects unidentified callers (`NotAllowed`), prompts `"Allow “org.tuna.ClipboardDbusProof” to see and paste your clipboard history?"` on first call from a bubblewrap `/.flatpak-info` caller (`scripts/lib/tuna-clipboard-dbus-client.py`), persists `Allow` in `org.tuna.shell.launcher clipboard-history-allowed-clients`, withholds concealed entries from `List`/`Get`, delivers `Paste` (`Ctrl+V`, and `Ctrl+Shift+V` when the focused window matches `shift_app_ids`), honours `Delete` and `Clear`, refuses every method while locked (`Locked` for the granted app, `NotAllowed` with no prompt for another, during and after the lock), and persists `Deny` in `clipboard-history-denied-clients` without re-prompting. `clipboard-history.png` in DIR shows the open history.
 The same run then executes G-CLIPBOARD-PERSIST (#1207, P-SY-11) with real
 GTK apps (`scripts/lib/tuna-clipboard-proof.sh`, and
 `scripts/lib/tuna-test-window.py` clipboard requests on `Gdk.Clipboard`):
@@ -1245,11 +1248,13 @@ the marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
 V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
 (`app-integration/assertions.txt`, the app-integration gates),
 `marlin-vm-autotz` (V-AUTOTZ, and V-NIGHT-LIGHT-GEOCLUE: the packaged GeoClue
-daemon's fix reaching Night Light's coordinates), `native-colour` (the P-DS-03 native colour
+daemon's fix reaching Night Light's coordinates), `marlin-vm-smartcard`
+(V-LOCK-SMARTCARD-UNLOCK), `native-colour` (the P-DS-03 native colour
 capture gates), `native-explicit-sync` (V-SYNCOBJ on the second
-virtio-bound compositor) and `marlin-vm-runa` (`runa/vm/drive`, the V-RUNA-*
-gates on the package's default shell; the other legs drive the deprecated GTK
-shell). A pull request that runs `parity-ledger` adds no VM leg
+virtio-bound compositor), `marlin-vm-runa` (`runa/vm/drive`, the V-RUNA-*
+gates) and `marlin-vm-smartcard-runa` (`runa/vm/drive --smartcard`,
+V-RUNA-LOCK-SMARTCARD-UNLOCK). The two Runa legs drive the package's default
+shell, the other marlin-vm legs the deprecated GTK shell. A pull request that runs `parity-ledger` adds no VM leg
 (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
 workflow's `hotplug` H-* results are a separate workflow and not a ledger
 input. Reproduce it after running the [nested proofs](nested-proofs.md#nested-proofs):

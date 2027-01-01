@@ -389,3 +389,23 @@ fn a_screen_reader_that_does_not_start_is_told_of_once_until_it_runs_or_is_off()
     assert_eq!(told(Disabled), 0);
     assert_eq!(told(Unavailable), 1);
 }
+
+/// With animations off a menu is whole at once, with all that is in it.
+#[test]
+fn a_menu_comes_at_once_with_animations_off() {
+    shell::set_look(shell::Look {
+        still: true,
+        ..Default::default()
+    });
+    let mut menu = crate::tests::menu(panel::date_menu, session());
+    menu.runtime.state.shown = false;
+    menu.runtime.update(|_, _| ());
+    menu.settle();
+    menu.runtime.update(|m, _| m.shown = true);
+    menu.runtime.frame(0.0);
+    menu.runtime.frame(0.04);
+    let faint = menu.runtime.elements().into_iter();
+    let faint: Vec<f32> = faint.map(|e| e.opacity).filter(|&o| o < 1.0).collect();
+    shell::set_look(Default::default());
+    assert_eq!(faint, [0.0; 0]);
+}

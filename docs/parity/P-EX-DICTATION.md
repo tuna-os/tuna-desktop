@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition, nothing on by default. Not yet: a real microphone in CI, live text while speaking, API keys for remote servers, a Settings page for the endpoint. Owner: input; tracked in [#1915](https://github.com/tuna-os/tuna-desktop/issues/1915)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-DICTATION-LISTED
@@ -35,6 +37,7 @@
 - cargo:a_cancelled_transcription_never_commits
 - cargo:f9_toggles_and_its_release_is_swallowed
 - cargo:serialized_properties_parse_back_unchanged
+- proof:S-RUNA-DICTATION
 
 **Evidence:**
 
@@ -43,3 +46,4 @@ records with `pw-record` (16 kHz mono s16 WAV), then off the main loop either re
 preedit "Listening…"/"Transcribing…" and an `InputMode` property show the state.
 `org.tuna.dictation` (endpoint `http://127.0.0.1:8000/v1`, `allow-remote` default false): non-loopback endpoints are refused before recording unless the person allows audio off this computer.
 Nested proof on a private ibus-daemon with a stub recorder and server (`scripts/tuna-dictation-proof`; [dictation.md](../dictation.md))
+In a headless Runa session: F9 records and what the stand-in server heard is typed into the app, with the real engine, IBus and bridge (S-RUNA-DICTATION, `runa/dictation`).

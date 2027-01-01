@@ -44,6 +44,7 @@
 - cargo:hkdf_sha256_matches_rfc_5869_case_3
 - cargo:peers_that_cannot_be_trusted_are_refused
 - cargo:damaged_secrets_are_refused
+- proof:S-RUNA-PROMPTS
 
 **Evidence:**
 
@@ -57,7 +58,8 @@ It then runs the real clients against the dialog: gnome-keyring-daemon unlocks a
 Differences from GNOME: the request for the bus name never queues, so an owned name is left alone;
 GNOME's `GNOME_KEYRING_PARANOID` test refuses every new password, here only a blank one;
 the next waiting client goes ahead when the active one leaves the bus (gcr waits for the next call);
-peers' public keys of 1 or p − 1 are refused.
+peers' public keys of 1 or p − 1 are refused;
+a shared secret's leading zeros are left out, as gnome-keyring's gcr 3 does, while gcr 4.3 and later on libgcrypt pads them.
 The dialog is paired with GNOME Shell 51.2 at 1280x800, scale 1, in three states the real gnome-keyring asks for: a locked login keyring, a wrong password's warning and a new keyring's password ([gnome-parity.md](../gnome-parity.md#keyring-dialog-p-sy-19), captured 2026-12-24).
 The capture led to a fix of the card's and entries' widths, the gap between the entries, their colours, the placeholders GNOME does not show and the buttons' corners.
 `tests/gnome-reference/keyring-prompt-reference.json` keeps GNOME's figures: the cargo tests hold the code to them, G-KEYRING-PROMPTER the running dialog's title, entries and buttons, and KEYRING-DIALOG-ENTRIES the entries' lack of a placeholder and their peek icons, as GTK lays them out.
@@ -65,3 +67,4 @@ The Caps Lock warning follows `CapsLockWarning` of 51.2's `shellEntry.js` (text,
 Of the card's pixels 1.0%, 1.5% and 2.4% are still off by more than 24 levels: some text is drawn up to 1 px to the left, the entry's caret is 2 px further left and taller, and the focused entry's ring is slightly darker.
 Not done: those last pixel differences, and a pair at another scale or on the installed image.
 ([#2736](https://github.com/tuna-os/tuna-desktop/issues/2736))
+In a headless Runa session: the keyring's prompter gets a password and a new one typed twice from the shell's dialog, and none is in the log or the accessibility tree (S-RUNA-PROMPTS, `runa/prompts`).

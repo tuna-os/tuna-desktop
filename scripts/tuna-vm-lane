@@ -48,7 +48,8 @@ assertions pass it starts the fixture's scripts/tuna-vm-soak as a root
 transient service with the native frame workload on the session's own
 socket, polls it over the guest agent, retrieves its files into soak/
 (digest-checked) and asserts V-SOAK from scripts/lib/soak_report.py, which
-writes soak/summary.md and soak/summary.json (docs/soak.md).
+writes soak/summary.md and soak/summary.json (docs/soak.md). The soak
+login gets the image's own default shell, not the fixture's GTK one.
 
 With --app-integration (either image, its own single boot), the guest gets a
 second, hotpluggable head and the file-picker, Introspect, sandbox, output,
@@ -155,7 +156,7 @@ def session_records(text):
     console records (run 38855306157: `lock command result applied=`, then
     `false`, then ` request_id=` from the same PID). A fragment from a PID
     continues that PID's previous record unless it opens a new `tuna-`
-    component record or a foreign record (runs 40822024326, 40468688011:
+    component record, one of Runa's (`runa-tuna: `) or a foreign record (runs 40822024326, 40468688011:
     the compositor's resume-time `libinput error: ` line must not extend its
     owned-retirement receipt). Returns whole records in serial order.
     """
@@ -165,7 +166,7 @@ def session_records(text):
         if match is None:
             continue
         pid, fragment = match.groups()
-        if (pid in open_by_pid and not fragment.startswith("tuna-")
+        if (pid in open_by_pid and not fragment.startswith(("tuna-", "runa-tuna: "))
                 and FOREIGN_RECORD_RE.match(fragment) is None):
             records[open_by_pid[pid]] += fragment
         else:
@@ -6012,6 +6013,21 @@ def soak_call(agent_path, action, *arguments, timeout=60):
         agent.close()
 
 
+def soak_at_greeter(agent):
+    """Let the soak's login start the image's own default shell, not the GTK
+    shell the fixture asks for. A guest that cannot fails the login."""
+    agent.run("soak-default-shell")
+
+
+def soak_runa_up(agent_path):
+    """Runa prints no start line, so its process is the sign that it runs."""
+    try:
+        return soak_call(agent_path, "soak-shell")["shells"] == ["runa-tuna"]
+    except (OSError, RuntimeError, ValueError) as error:
+        log(f"soak shell probe failed: {error}")
+        return False
+
+
 def fetch_soak(agent_path, directory, status):
     """Copy each retained observer file in bounded reads; check size and digest."""
     problems = []
@@ -6894,6 +6910,8 @@ def main():
     administrator = {} if a.profile == "autotz" and a.published else None
     at_greeter = ({} if administrator is None else
                   {"at_greeter": lambda agent: grant_published_administrator(agent, out, administrator)})
+    if a.soak:
+        at_greeter = {"at_greeter": soak_at_greeter}
     drm = shell = None
     elapsed = 0.0
     tour_info = None
@@ -6917,6 +6935,8 @@ def main():
             text = read_text(serial_path)
             drm = drm or DRM_RE.search(text)
             shell = shell or SHELL_RE.search(text)
+            if a.soak and drm and not shell:
+                shell = soak_runa_up(agent_path)
             now = time.time()
             drm_at = drm_at or (now if drm else None)
             output_at = output_at or (now if SHELL_OUTPUT_RE.search(text) else None)
@@ -7155,7 +7175,8 @@ def main():
            f"DRM/KMS output lit: {drm.group(0) if drm else 'no drm: output line'}"
            + ("" if mode_ok else f", not the {WIDTH}x{HEIGHT} X screen scanned out 1:1"))
     record("V-SHELL", bool(shell) and EXHAUSTED not in text,
-           "tuna-shell-gtk started under supervision" if shell
+           ("runa-tuna runs in the session" if shell is True
+            else "tuna-shell-gtk started under supervision") if shell
            else "no tuna-shell-gtk: keybindings line")
     results.setdefault("V-PANEL", (False, NotReached("session never came up, no screendump checked")))
     if not a.published:
@@ -7267,6 +7288,13 @@ def main():
                f"Super+L and PAM unlock transitions: {transitions}")
     panics = [ln for ln in text.splitlines() if "panicked" in ln]
     record("V-NOPANIC", not panics, panics[0] if panics else "no panicked in serial log")
+    if panics:
+        # The panic line has only the place; the message and what the session
+        # did next are in the lines after it, far above the printed log tail.
+        serial = text.splitlines()
+        first = serial.index(panics[0])
+        print("tuna-vm-lane: serial log around the first panic:\n"
+              + "\n".join(serial[max(0, first - 15):first + 40]), flush=True)
     record_updaters(updaters, text, out, record)
     if a.published:
         record("V-STRICT-PUBLISHED", is_strict_published(mode),

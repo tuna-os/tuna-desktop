@@ -191,12 +191,14 @@ class Run(unittest.TestCase):
                     run_picker_teardown=lambda lane: ['x11 caller-exit: unmeasured'],
                     run_capture_lock=lambda lane: ['lock-revokes: failed'],
                     run_capture_cast_pixels=lambda lane: ['frame: failed'],
+                    run_capture_cast_monitor=lambda lane: ['frame: monitor failed'],
                     run_capture_screenshot=lambda lane: ['escape: failed'],
                     run_capture_screenshot_multi=lambda lane: ['right: failed'],
                     run_capture_screenshot_pointer=lambda lane: ['pointer: failed'],
                     run_capture_screencast=lambda lane: ['screencast: failed'],
                     run_capture_pick_color=lambda lane: ['pick: failed'],
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
+                    run_remote_keysym=lambda lane: ['types: failed'],
                     run_shortcuts=lambda lane: [],
                     run_switch_monitor=lambda lane: ['Mirror never applied'],
                     run_scale_mixed=lambda lane: [],
@@ -214,16 +216,18 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-27], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-26], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-25], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-24], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
-        self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
-        self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
-        self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
-        self.assertEqual(recorded[-20], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
-        self.assertEqual(recorded[-19], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
-        self.assertEqual(recorded[-18], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-29], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-28], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-27], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-26], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-25], ('V-CAPTURE-CAST-MONITOR', False, 'frame: monitor failed'))
+        self.assertEqual(recorded[-24], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
+        self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
+        self.assertEqual(recorded[-21], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
+        self.assertEqual(recorded[-20], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
+        self.assertEqual(recorded[-19], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-18], ('V-REMOTE-KEYSYM', False, 'types: failed'))
         self.assertEqual(recorded[-17][0:2], ('V-GLOBAL-SHORTCUTS', True))
         self.assertEqual(recorded[-16], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
         self.assertEqual(recorded[-15][0:2], ('V-SCALE-MIXED', True))
@@ -1862,6 +1866,38 @@ class PickerTeardown(unittest.TestCase):
         probe['process_identity'] = lambda pid: {'pid': pid, 'uid': 0}
         with self.assertRaisesRegex(RuntimeError, 'session user'):
             probe['picker_provider']()
+
+    def test_the_guest_says_why_a_caller_exited_on_its_own(self):
+        """Run 52911900527 said only "No such file or directory: '/proc/28268'"."""
+        probe = ProtocolClients.guest_probe(self)
+        key, victim = 'cd' * 8, self.victim()
+        victim.kill()
+        victim.wait()
+        with tempfile.TemporaryDirectory() as runtime:
+            path = Path(runtime, f'tuna-vm-picker-x11-{key}.json')
+            path.touch(0o600)
+            path.write_text(json.dumps({'pid': victim.pid}))
+            probe['RUNTIME'] = Path(runtime)
+            for said, reported in ((None, 'wrote nothing'), ('Error flushing display: Broken pipe\n', 'Broken pipe')):
+                if said:
+                    path.with_suffix('.log').write_text(said)
+                for action in ('state', 'stop'):
+                    with self.assertRaisesRegex(RuntimeError, f'x11 picker client .* exited on its own: .*{reported}'):
+                        probe['picker'](action, 'x11', key)
+
+    def test_the_guest_says_where_a_caller_crashed(self):
+        """Run 53078668696 said only "Segmentation fault (core dumped)"."""
+        probe = ProtocolClients.guest_probe(self)
+        record = ('           PID: 41 (python3)\n        Signal: 11 (SEGV)\n'
+                  '                Stack trace of thread 41:\n                #0  0x01 gdk_x (libgtk-4.so.1 + 0x1)\n')
+        answers = [mock.Mock(returncode=1, stdout='', stderr='No coredumps found.'),
+                   mock.Mock(returncode=0, stdout=record, stderr='')]
+        with mock.patch('subprocess.run', side_effect=answers) as run, mock.patch('time.sleep'):
+            trace = probe['crash_trace'](41)
+        self.assertIn('Stack trace of thread 41: | #0  0x01 gdk_x (libgtk-4.so.1 + 0x1)', trace)
+        self.assertEqual(run.call_args.args[0][-1], '41')
+        with mock.patch('subprocess.run', side_effect=FileNotFoundError('coredumpctl')):
+            self.assertIn('no crash record', probe['crash_trace'](41))
 
     def test_the_guest_kills_a_caller_by_its_own_state_file(self):
         probe = ProtocolClients.guest_probe(self)
@@ -3559,7 +3595,7 @@ class Pick(unittest.TestCase):
         self.assertEqual(app.PICK_TITLES['ordinary'], 'Tuna VM scale wayland')
         self.assertIn('title=f"Tuna VM scale {role}"', (lane / 'tuna-vm-app-integration').read_text())
 
-    def ask_portal(self, answers, stop_during=None):
+    def ask_portal(self, answers, stop_during=None, monitor=False):
         """Run the guest's ScreenCast caller against a stub portal: its calls,
         and the last state it published. SIGTERM arrives once the request
         `stop_during` is made, or once the caller has its answer."""
@@ -3606,7 +3642,11 @@ class Pick(unittest.TestCase):
                 mock.patch('signal.signal', side_effect=lambda _number, handler: handlers.update(term=handler)):
             probe['RUNTIME'] = Path(runtime)
             path = probe['screencast_path']('0' * 16)
-            probe['screencast_worker']('0' * 16)
+            if monitor:
+                probe['load_gstreamer'] = lambda: None
+                probe['screencast_worker']('0' * 16, consume=True, monitor=True)
+            else:
+                probe['screencast_worker']('0' * 16)
             return calls, json.loads(path.read_text())
 
     def test_the_caller_asks_for_one_window_and_closes_its_session(self):
@@ -3921,6 +3961,144 @@ class CaptureCastPixels(unittest.TestCase):
         self.assertEqual(evidence['frame']['window_size'], [360, 240])
         self.assertEqual(evidence['frame']['picture_size'], [360, 240])
         self.assertEqual(evidence['cleanup'], [])
+
+
+class MonitorGuest(CaptureGuest):
+    """CaptureGuest whose share dialog offers one monitor, already selected as
+    screencastwidget.c's auto_select_singular_monitor does (unless the fault
+    'unselected'), and whose granted stream shows the shot window."""
+    SIZE, RECT = (1280, 800), [200, 150, 360, 240]
+
+    def __init__(self, clock, fault=None):
+        super().__init__(clock, fault)
+        self.shot, self.selected, self.pressed = False, False, []
+
+    def scene(self):
+        value = super().scene()
+        if self.shot:
+            value['windows'].append({'id': 5, 'app_id': 'shot', 'rect': self.RECT, 'parent_window_id': None})
+        return value
+
+    def nodes(self):
+        if not self.asking:
+            return []
+        return [{'role': 'button', 'name': name, 'depth': 4, 'focused': self.focus == name}
+                for name in ('Cancel', 'Share')] + [
+                    {'role': 'toggle button', 'name': 'Virtual-1', 'depth': 6, 'checked': self.selected,
+                     'focused': self.focus == 'monitor'}]
+
+    def keys(self, *codes):
+        if not (self.asking and self.asking in self.clients):
+            return super().keys(*codes)
+        code, = codes
+        assert self.dialog_focused, code
+        self.pressed.append((self.focus, code))
+        if code == 'tab':
+            stops = ['Cancel', *(['Share'] if self.selected else []), 'monitor']
+            self.focus = stops[(stops.index(self.focus) + 1) % len(stops)] if self.focus in stops else stops[0]
+        elif code == 'spc':
+            assert self.focus == 'monitor', self.focus
+            self.selected = not self.selected
+        else:
+            assert (code, self.focus) == ('ret', 'Share'), (code, self.focus)
+            stream = [44, {'source_type': 2 if self.fault == 'window source' else 1, 'size': list(self.SIZE)}]
+            self.clients[self.asking].update(response=0, streams=[stream] * (2 if self.fault == 'two_streams' else 1))
+            self.asking = None
+
+    def click(self, x, y):
+        if self.asking:
+            super().click(x, y)
+
+    def picture(self):
+        width, height = (640, 400) if self.fault == 'wrong size' else self.SIZE
+        pixels = bytearray(width * height * 3)
+        x, y, w, h = self.RECT
+        if self.fault == 'moved':
+            x += 400
+        left, right = app.SHOT_HALVES
+        if self.fault == 'swapped':
+            left, right = right, left
+        for row in range(y, min(y + h, height)):
+            for colour, start in ((left, x), (right, x + w // 2)):
+                end = min(start + w // 2, width)
+                pixels[(row * width + start) * 3:(row * width + end) * 3] = bytes(colour) * max(end - start, 0)
+        return {'size': [width, height], 'rgb': base64.b64encode(zlib.compress(bytes(pixels))).decode()}
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screencast-monitor':
+            super().run('app-screencast-consume', *args)
+            self.selected = self.fault != 'unselected'
+            return {}
+        if action == 'app-screencast-frame':
+            assert self.asking is None
+            return self.picture()
+        if action == 'app-shot-window-start':
+            assert args[0] == 'target', args
+            self.shot = True
+            return {'window': {'id': 5, 'rect': self.RECT}}
+        if action == 'app-shot-window-stop':
+            self.shot = False
+            return {}
+        if action == 'app-display':
+            return {'monitors': [{'connector': 'Virtual-1', 'current': list(self.SIZE)}],
+                    'logical': [logical(0, 0, ['Virtual-1'], True)]}
+        return super().run(action, *args, timeout=timeout)
+
+
+class CaptureCastMonitor(unittest.TestCase):
+    """V-CAPTURE-CAST-MONITOR: a whole-monitor cast through the share dialog."""
+    def play(self, fault=None):
+        clock = Clock()
+        guest = MonitorGuest(clock, fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_cast_monitor()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-cast-monitor.json').read_text())
+            kept = (Path(out) / 'app-integration/capture-cast-monitor-frame.ppm').exists()
+        # Whatever failed, nothing is left for the next gate.
+        self.assertEqual((guest.clients, guest.asking, guest.locked, guest.shot), ({}, None, False, False))
+        return failures, evidence, guest, kept
+
+    def test_the_shared_monitor_shows_the_window_and_the_lock_ends_it(self):
+        for fault in (None, 'unselected'):
+            with self.subTest(fault):
+                failures, evidence, guest, kept = self.play(fault)
+                self.assertEqual(failures, [])
+                self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                                 [('frame', 'passed'), ('lock-revokes', 'passed')])
+                self.assertTrue(kept)
+                self.assertEqual(evidence['frame']['output'], [1280, 800])
+                self.assertEqual(evidence['lock-revokes']['reopen']['opened'], False)
+                # An already chosen monitor is not pressed again, which would deselect it.
+                self.assertEqual(('monitor', 'spc') in guest.pressed, fault == 'unselected')
+
+    def test_each_broken_contract_fails_its_case(self):
+        for fault, case, message in (
+                ('window source', 'frame', 'source_type 2'),
+                ('two_streams', 'frame', '2 streams'),
+                ('no frame', 'frame', 'no frame'),
+                ('wrong size', 'frame', 'the frame is [640, 400]'),
+                ('moved', 'frame', 'the picture has (0, 0, 0)'),
+                ('swapped', 'frame', 'the window has (255, 0, 255)'),
+                ('no Closed', 'lock-revokes', 'no Closed'),
+                ('node survives', 'lock-revokes', 'still exists'),
+                ('frames while locked', 'lock-revokes', 'frames arrived'),
+                ('node returns', 'lock-revokes', 'node 44'),
+                ('frames after unlock', 'lock-revokes', 'frames arrived after the unlock'),
+                ('old handle opens', 'lock-revokes', 'still opens a PipeWire remote')):
+            with self.subTest(fault):
+                failures, evidence, _, _ = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                self.assertIn(f'{case}: failed', '; '.join(failures))
+
+    def test_the_caller_asks_for_a_monitor(self):
+        calls, state = Pick.ask_portal(self, {'CreateSession': (0, {'session_handle': '/session'}),
+                                              'SelectSources': (2, {})}, monitor=True)
+        self.assertEqual(calls[1][2][1]['types'], 1)
+        self.assertTrue(state['consume'])
 
 
 class CaptureLock(unittest.TestCase):
@@ -5728,6 +5906,195 @@ class RemoteLock(unittest.TestCase):
         self.assertIsNotNone(state['closed_at'])
 
 
+class KeysymGuest(RemoteGuest):
+    """RemoteGuest for one keyboard-only caller that sends keysyms: the window
+    records each key it is given with the modifiers held."""
+    SENT = [[0x61, 0], [0xffe1, 0], [0x21, 1]]
+
+    def __init__(self, clock, fault=None):
+        super().__init__(clock, fault)
+        self.received, self.closed = [], False
+
+    def reply(self, response):
+        value = self.clients[self.asking]
+        value.update(response=response, devices=3 if self.fault == 'pointer too' else 1, stage='injecting')
+        self.asking = None
+
+    def keys(self, *codes):
+        if self.asking:
+            return super().keys(*codes)
+        assert codes == ('c',) and self.focused_window, codes
+        if self.fault == 'keyboard lost' and self.closed:
+            return
+        self.typed.append(46)
+        stuck = self.fault == 'shift stuck' and not self.closed
+        self.received.append([0x43, 1] if stuck else [0x63, 0])
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screencast-keysym':
+            super().run('app-screencast-remote', *args)
+            self.clients[args[0]]['route'] = 'keysym'
+            return {}
+        if action == 'app-screencast-state':
+            return copy.deepcopy(self.clients[args[0]])
+        if action == 'app-screencast-inject':
+            value = self.clients[args[0]]
+            refused = dict.fromkeys(app.KEYSYM_CALLS)
+            if self.closed:
+                error = app.DBUS_ERROR + 'ServiceUnknown' if self.fault == 'portal gone' else \
+                    app.DBUS_ERROR + 'AccessDenied'
+                if self.fault != 'accepted after close':
+                    refused = dict.fromkeys(app.KEYSYM_CALLS, error)
+                if self.fault == 'delivered after close':
+                    self.typed.append(30)
+            else:
+                if self.fault == 'call refused':
+                    refused = dict.fromkeys(app.KEYSYM_CALLS, app.DBUS_ERROR + 'AccessDenied')
+                sent = {'no delivery': [], 'no shift': [[0x61, 0], [0x31, 0]]}.get(self.fault, self.SENT)
+                self.received += copy.deepcopy(sent)
+                self.typed += [30] * len(sent)
+            attempt = {'keysym': refused}
+            value['attempts'].append(attempt)
+            return attempt
+        if action == 'app-screencast-close-session':
+            self.closed = True
+            return {}
+        if action == 'app-scale-state':
+            return {'client': {'clicks': self.clicks, 'keys': list(self.typed),
+                               'typed': copy.deepcopy(self.received)}}
+        return super().run(action, *args, timeout=timeout)
+
+
+class RemoteKeysym(unittest.TestCase):
+    """V-REMOTE-KEYSYM: a consented keyboard grant types by keysym."""
+    SOURCE = CaptureLock.SOURCE
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = KeysymGuest(clock, fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_remote_keysym()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/remote-keysym.json').read_text())
+        return failures, evidence, guest
+
+    def test_the_window_receives_the_characters_and_nothing_after_close(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                         [(case, 'passed') for case in app.KEYSYM_CASES])
+        self.assertEqual(evidence['types']['typed'], [[0x61, 0], [0x21, 1]])
+        self.assertEqual((guest.clients, guest.asking), ({}, None))
+
+    def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
+        for fault, case, message in (
+                ('unpackaged', 'granted', 'the provider is not the installed'),
+                ('switch stuck', 'granted', 'never switched on'),
+                ('pointer too', 'granted', 'devices 3'),
+                ('call refused', 'types', 'the portal refused'),
+                ('no delivery', 'types', 'the window received'),
+                ('no shift', 'types', 'the window received'),
+                ('shift stuck', 'types', 'held'),
+                ('accepted after close', 'closed-refuses', 'did not refuse NotifyKeyboardKeysym'),
+                ('portal gone', 'closed-refuses', 'did not refuse'),
+                ('delivered after close', 'closed-refuses', 'reached the window'),
+                ('keyboard lost', 'closed-refuses', 'real key')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                at = app.KEYSYM_CASES.index(case)
+                self.assertEqual([rows[name]['result'] for name in app.KEYSYM_CASES],
+                                 ['passed'] * at + ['failed'] + ['unmeasured'] * (2 - at))
+                self.assertTrue(failures)
+                self.assertIn(f'remote-keysym-{case}-failure.png', guest.frames)
+                self.assertEqual((guest.clients, guest.asking), ({}, None))
+
+    def test_the_caller_asks_for_a_keyboard_and_is_refused_after_closing(self):
+        calls, handlers = [], {}
+        failure = type('Error', (Exception,), {})
+        answers = {'CreateSession': (0, {'session_handle': '/session'}), 'SelectDevices': (0, {}),
+                   'Start': (0, {'devices': 1})}
+
+        class Bus:
+            def signal_subscribe(self, _sender, _interface, signal_name, *args):
+                handlers[signal_name] = args[-2]
+
+            def call_sync(self, _name, target, interface, method, arguments, *_rest):
+                calls.append((method, interface.rsplit('.', 1)[1], arguments))
+                if method.startswith('Notify') and any(call[:2] == ('Close', 'Session') for call in calls):
+                    raise failure('Invalid session')
+                return mock.Mock(unpack=lambda: ('/request/' + method,))
+
+        def iteration(_block):
+            state = json.loads(path.read_text())
+            if state['error']:
+                handlers['term']()
+            elif state['stage'] != 'injecting':
+                if calls[-1][0] in answers:
+                    handlers['Response'](None, None, '/request/' + calls[-1][0], None, None,
+                                         mock.Mock(unpack=lambda: answers[calls[-1][0]]), None)
+            elif not state['attempts']:
+                handlers['usr1']()
+            elif not state.get('session_closed'):
+                handlers['usr2']()
+            elif len(state['attempts']) == 1:
+                handlers['usr1']()
+            else:
+                handlers['term']()
+
+        glib = mock.Mock(Error=failure, Variant=lambda _signature, value: value)
+        glib.MainContext.default.return_value.iteration = iteration
+        gio = mock.Mock()
+        gio.bus_get_sync.return_value = Bus()
+        gio.DBusError.get_remote_error.return_value = app.DBUS_ERROR + 'AccessDenied'
+        repository = mock.Mock(Gio=gio, GLib=glib)
+        names = {signal.SIGUSR1: 'usr1', signal.SIGUSR2: 'usr2', signal.SIGTERM: 'term'}
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}), \
+                mock.patch('signal.alarm'), \
+                mock.patch('signal.signal',
+                           side_effect=lambda number, handler: handlers.update({names[number]: handler})):
+            probe.update(RUNTIME=Path(runtime))
+            path = probe['screencast_path']('0' * 16)
+            probe['screencast_worker']('0' * 16, remote='keysym')
+            state = json.loads(path.read_text())
+        self.assertIsNone(state['error'])
+        self.assertEqual(calls[1][2][1]['types'], 1)
+        self.assertNotIn('ConnectToEIS', [call[0] for call in calls])
+        notify = [(call[0], call[2][-2:]) for call in calls if call[0].startswith('Notify')]
+        self.assertEqual(notify[:4], [('NotifyKeyboardKeysym', (keysym, pressed))
+                                      for keysym in (0x61, 0x21) for pressed in (1, 0)])
+        self.assertEqual(state['attempts'], [
+            {'keysym': dict.fromkeys(app.KEYSYM_CALLS)},
+            {'keysym': dict.fromkeys(app.KEYSYM_CALLS, app.DBUS_ERROR + 'AccessDenied')}])
+
+    def test_the_test_window_records_each_key_with_its_modifiers(self):
+        gtk, gio, glib, gdk = mock.Mock(), mock.Mock(), mock.Mock(), mock.Mock()
+        controller = gtk.EventControllerKey.return_value
+        application = gtk.Application.return_value
+
+        def run(_argv):
+            application.connect.call_args.args[1](application)
+            on_key = controller.connect.call_args.args[1]
+            on_key(controller, 0x61, 38, 0)
+            on_key(controller, 0x21, 10, 1 | 1 << 4)  # Num Lock's bit is left out
+        application.run.side_effect = run
+        repository = mock.Mock(Gtk=gtk, Gio=gio, GLib=glib, Gdk=gdk)
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}), \
+                mock.patch('signal.alarm'):
+            probe.update(RUNTIME=Path(runtime))
+            probe['scale_client_worker']('wayland', '0' * 16)
+            state = json.loads(probe['scale_client_path']('wayland', '0' * 16).read_text())
+        self.assertEqual(state['typed'], [[0x61, 0], [0x21, 1]])
+        self.assertEqual(state['keys'], [30, 2])
+
+
 class CloudDriveGuest:
     """Simulated stock Marlin guest for V-CLOUDDRIVE-MOUNT."""
     UNIT_TEXT = (
@@ -6219,6 +6586,37 @@ class CloudDriveMount(unittest.TestCase):
         self.assertIs(observed['localsearch']['nomedia_present'], True)
         self.assertIn(('test', '-e', '/nonexistent/tuna-test/Nextcloud/.nomedia'), calls)
 
+    def test_guest_clouddrive_observe_and_read_record_the_download_decisions(self):
+        probe = CaptureLock.probe(self)
+        started = ('[1.0] marlin tuna-clouddrive[7]: tuna-clouddrive: download started: thread 41 "pool-1" '
+                   'of process 40 "nautilus", parent "python3", open flags 0o100000')
+        refused = ('[2.0] marlin tuna-clouddrive[7]: tuna-clouddrive: download refused-reader: thread 51 "x" '
+                   'of process 51 "localsearch-3", parent "systemd", open flags 0o100000')
+        asked = []
+
+        def fake_as_user(*args, **kwargs):
+            if args[0] == 'journalctl' and '-u' in args:
+                asked.append(args)
+                other = '[0.5] marlin tuna-clouddrive[7]: tuna-clouddrive: cannot open this item'
+                return mock.Mock(returncode=0, stdout=f'{other}\n{started}\n{refused}\n')
+            if args[0] == 'journalctl':
+                return mock.Mock(returncode=0, stdout='')
+            return mock.Mock(returncode=0, stdout=json.dumps({'path': 'unread.txt'}))
+
+        probe['as_user'] = fake_as_user
+        probe['OWNER'] = mock.Mock(pw_dir='/nonexistent/tuna-test', pw_uid=-1)
+        probe['clouddrive_read_requests'] = lambda _key: []
+        probe['_nautilus_state'] = lambda: {'windows': [], 'locations': []}
+        probe['_clouddrive_thumbnailers'] = lambda: []
+        probe['_clouddrive_content_files'] = lambda: []
+        observed = probe['clouddrive_observe']('0' * 16, '0.5', '0')
+        read = probe['clouddrive_read']('0' * 16, 'unread.txt')
+        self.assertEqual(observed['downloads'], [started, refused])
+        self.assertEqual(read['downloads'], [started, refused])
+        for args in asked:
+            self.assertEqual(args[args.index('-u') + 1], 'tuna-clouddrive.service')
+            self.assertIn('--boot', args)
+
     @staticmethod
     def fake_process(proc, pid, parent, comm, exe, threads, uid=1000):
         """A /proc entry; exe None is one that the reader may not inspect."""
@@ -6518,6 +6916,8 @@ class CloudDriveMount(unittest.TestCase):
         }
 
         def fake_run(cmd, **kwargs):
+            if 'journalctl' in cmd:
+                return mock.Mock(returncode=0, stdout='', stderr='')
             idx = cmd.index(probe['__file__'])
             argv = cmd[idx:]
             buf = io.StringIO()
@@ -6588,6 +6988,9 @@ class SettingsAppsGuest:
         self.ui_override = {}
         self.restores = []
         self.portal_asked = []
+        self.pids = {'store': 500, 'settings': 9001}
+        self.opens = 0
+        self.store_restarts = 0
 
     def scene(self):
         windows = ([{'id': self.SETTINGS_ID, 'app_id': 'org.gnome.Settings', 'rect': list(self.WINDOW)}]
@@ -6712,11 +7115,31 @@ class SettingsAppsGuest:
                 granted = False
             return {'event': 'background', 'sandboxed': self.broken != 'host caller',
                     'response': 0 if granted else 1, 'background': granted}
+        if action == 'app-settings-apps-identity':
+            return {name: {'pid': pid, 'start_ticks': pid * 10} for name, pid in self.pids.items()}
+        if action == 'app-settings-apps-restart-store':
+            assert self.open_panel is None, 'Settings must be closed before the store restarts'
+            self.store_restarts += 1
+            if self.broken != 'store not restarted':
+                self.pids['store'] += 1
+            if self.broken == 'background value lost':
+                self.store['background'] = None
+            if self.broken == 'notifications value lost':
+                self.store['notifications'] = None
+            return {'restarted': 'xdg-permission-store.service'}
         if action == 'wm-settings':
             if args[0] == 'open':
                 assert args[2:] == ('applications',), args
                 self.open_panel = args[2]
-                return {'pid': 9001}
+                self.opens += 1
+                if self.opens > 1:
+                    self.page, self.list_polls, self.ui_override = False, 0, {}
+                    if self.broken != 'settings not restarted':
+                        self.pids['settings'] += 1
+                    for key in ('background', 'notifications'):
+                        if self.broken == f'{key} switch stale':
+                            self.ui_override[key] = True
+                return {'pid': self.pids['settings']}
             if args[0] == 'tree':
                 self.tree_calls += 1
                 if self.tree_calls == 1:
@@ -6841,6 +7264,55 @@ class SettingsApps(unittest.TestCase):
                     self.assertIn(snippet, '; '.join(failures))
                     self.assertEqual(guest.store, initial)
 
+    def test_settings_apps_switches_persist_across_settings_and_store_restarts(self):
+        failures, evidence, guest = self.drive(scrolled=False)
+        self.assertEqual(failures, [])
+        self.assertEqual((guest.opens, guest.store_restarts), (2, 1))
+        record = evidence['persistence']
+        for when in ('before', 'after'):
+            self.assertEqual(record[when]['store']['background'], ['no'])
+            self.assertEqual(record[when]['store']['notifications'], ['no'])
+        for name in ('store', 'settings'):
+            self.assertNotEqual(record['before']['processes'][name], record['after']['processes'][name])
+        self.assertEqual(record['switches_after'], {'background': False, 'notifications': False})
+        self.assertIn('settings-apps-restarted.png', guest.frames)
+        self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_settings_apps_persistence_fails_and_restores(self):
+        for broken, snippet in (
+                ('background value lost', "lost the background value"),
+                ('notifications value lost', "lost the notifications value"),
+                ('background switch stale', "'Run in Background' switch shows the old state"),
+                ('notifications switch stale', "'Notifications' switch shows the old state"),
+                ('store not restarted', 'store is the same process'),
+                ('settings not restarted', 'settings is the same process'),
+        ):
+            for initial in ({'background': None, 'notifications': None},
+                            {'background': ['custom'], 'notifications': ['ask']}):
+                with self.subTest(broken=broken, initial=initial):
+                    failures, _, guest = self.drive(broken=broken, scrolled=False, initial_store=initial)
+                    self.assertIn(snippet, '; '.join(failures))
+                    self.assertEqual(guest.store, initial)
+
+    def test_guest_settings_apps_identity_and_store_restart(self):
+        probe = CaptureLock.probe(self)
+        calls = []
+
+        def as_user(*command, **options):
+            calls.append(command)
+            return mock.Mock(stdout='{"store": 41}\n')
+
+        with mock.patch.dict(probe, {'as_user': as_user, 'ime_pids': lambda match: [52],
+                                     'process_identity': lambda pid: {'pid': pid}}):
+            self.assertEqual(probe['settings_apps_identity'](),
+                             {'store': {'pid': 41}, 'settings': {'pid': 52}})
+            probe['settings_apps_restart_store']()
+        self.assertEqual(calls[0][-1], 'user-settings-apps-owner')
+        self.assertEqual(calls[1], ('systemctl', '--user', 'restart', 'xdg-permission-store.service'))
+        with mock.patch.dict(probe, {'as_user': lambda *a, **k: mock.Mock(stdout='{"store": null}'),
+                                     'ime_pids': lambda match: []}):
+            self.assertEqual(probe['settings_apps_identity'](), {'store': None, 'settings': None})
+
     def test_guest_background_request_runs_inside_the_apps_sandbox(self):
         probe = CaptureLock.probe(self)
         calls = []
@@ -6896,6 +7368,35 @@ class SettingsApps(unittest.TestCase):
                         ('restore', '["yes"]', '[1]'), ('restore', '{}', 'null'), ('delete',)):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     probe['settings_apps_store'](*bad)
+
+    def test_guest_settings_apps_restore_calls_the_permission_store(self):
+        probe = CaptureLock.probe(self)
+        store = 'org.freedesktop.impl.portal.PermissionStore'
+        calls = []
+
+        class Bus:
+            def call_sync(self, name, path, interface, method, parameters, *_):
+                calls.append((method, *parameters))
+                found = ({app.SETTINGS_APPS_ID: ['yes']}, False)
+                return mock.Mock(unpack=lambda: found if method == 'Lookup' else ())
+
+        repository = mock.Mock()
+        repository.Gio.bus_get_sync.return_value = Bus()
+        repository.GLib.Variant = lambda signature, arguments: (signature, arguments)
+        repository.GLib.Error = type('Error', (Exception,), {})
+        with mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository),
+                                           'gi.repository': repository}):
+            probe['user_settings_apps_store']('restore', '["no"]', 'null')
+
+        self.assertEqual(calls[:3], [
+            ('SetPermission', '(sbssas)',
+             ('background', True, 'background', app.SETTINGS_APPS_ID, ['no'])),
+            ('Lookup', '(ss)', ('notifications', 'notification')),
+            ('DeletePermission', '(sss)',
+             ('notifications', 'notification', app.SETTINGS_APPS_ID)),
+        ])
+        self.assertEqual(calls[3:], [('Lookup', '(ss)', ('background', 'background')),
+                                     ('Lookup', '(ss)', ('notifications', 'notification'))])
 
 
 if __name__ == '__main__':

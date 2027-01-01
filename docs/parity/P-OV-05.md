@@ -48,6 +48,8 @@
 - runa:shared::switcheroo::tests::the_discrete_card_that_is_not_the_default_wins
 - runa:shared::switcheroo::tests::a_default_discrete_card_beats_a_non_default_integrated_one
 - proof:V-RUNA-APP-GRID
+- proof:S-RUNA-TOUCH
+- proof:S-RUNA-PARENT
 
 **Evidence:**
 
@@ -64,3 +66,5 @@ The app-icon menu (appMenu.js, opened as appDisplay.js `AppIcon.popupMenu` does,
 every row works (G-APP-MENU) and Escape closes the menu alone;
 on the installed Marlin image V-APP-GRID opens the grid from Show Apps, pages thirty fixture apps, turns a page and launches an app from its tile (`scripts/lib/vm_shell_gates.py`)
 On the installed Marlin image: Super+A opens Runa's app grid with the installed apps (V-RUNA-APP-GRID, `runa/vm/drive`).
+In a headless Runa session: a finger turns the pages of the grid and of a folder, moves an app and opens its menu (S-RUNA-TOUCH, `runa/touch`).
+In a headless Runa session: a blocked app is in neither the grid, the search nor the dash (S-RUNA-PARENT, `runa/parent`).

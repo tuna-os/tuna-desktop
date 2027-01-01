@@ -120,6 +120,8 @@
 - proof:V-LOCK-SECOND-USER
 - proof:V-RUNA-LOCK-FPRINT
 - proof:V-RUNA-LOCK-USER-SWITCH
+- proof:V-RUNA-LOCK-SMARTCARD-UNLOCK
+- proof:S-RUNA-LOCK-OPTIONS
 
 **Evidence:**
 
@@ -167,4 +169,8 @@ That is proven emulated (ADR 0008) with the same GDM mock and an emulated key, n
 SSSD's smart card is offered by the same conversation (shell protocol 0.103), while `org.gnome.login-screen enable-smartcard-authentication` is on: Login Options lists one Smartcard, SSSD's in place of `gdm-smartcard`, unless that one is in use; choosing it asks the only certificate's PIN, lists several under "Select Identity" or says "Insert Smartcard"; the PIN goes back once for the chosen certificate, a reader with its own keypad is answered empty at once and never again by itself, and only GDM's completion unlocks.
 That is proven emulated (ADR 0008) with the same GDM mock and two emulated certificates (the keypad in unit tests alone), not with a real GDM, sssd, card, reader or keypad, nor on an installed image.
 SSSD's password mechanism is not relayed on the lock screen, whose password runs on `gdm-password` ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))
+In `main` run [52870109357](https://github.com/tuna-os/tuna-desktop/actions/runs/52870109357) (commit `520128e59`), V-LOCK-FAILLOCK, V-LOCK-FPRINT, V-LOCK-SMARTCARD-UNCONFIGURED, V-LOCK-KEYRING, V-LOCK-USER-SWITCH and V-LOCK-SECOND-USER passed in `marlin-vm` and V-LOCK-SMARTCARD-UNLOCK in `marlin-vm-smartcard`, on the GTK shell, and V-RUNA-LOCK-FPRINT and V-RUNA-LOCK-USER-SWITCH passed in `marlin-vm-runa`.
+V-RUNA-LOCK-SMARTCARD-UNLOCK passed in run [52892124078](https://github.com/tuna-os/tuna-desktop/actions/runs/52892124078) (commit `55009a31a`), whose `marlin-vm` job stopped at restoring the login keyring.
 On the installed Marlin image: Runa unlocks by a finger through GDM and pam_fprintd, and Switch User returns to the same session (V-RUNA-LOCK-FPRINT, V-RUNA-LOCK-USER-SWITCH, `runa/vm/drive`).
+The `marlin-vm-smartcard-runa` leg (`runa/vm/drive --smartcard`, `runa/vm/Containerfile.smartcard`) runs Runa, the package's own default shell, on the same smart-card fixture image with the same real `sssd` and emulated card: Smartcard is chosen in Login Options by name, a wrong PIN leaves the session locked and the right one unlocks it (V-RUNA-LOCK-SMARTCARD-UNLOCK, judged as V-LOCK-SMARTCARD-UNLOCK is, on Runa's `runa-tuna:` trace lines). The GTK leg stays for the fallback shell.
+In a headless Runa session: the cases of `scripts/tuna-lock-auth-proof` for a second step, a fingerprint, a smart card, web login and a passkey pass against Runa (S-RUNA-LOCK-OPTIONS, `runa/lock-options`).

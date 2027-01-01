@@ -198,7 +198,7 @@ for a new one (`CreateTransientDisplay`). If the session is not locked within
 five seconds, the shell logs `not switching` and you stay where you are, even
 if the lock comes later. If going to the login screen fails, the shell logs
 `switch user failed` and you stay in your session, still locked
-(`crates/shell-gtk/src/user_switch.rs`).
+(`crates/shell-common/src/user_switch.rs`).
 
 ## Logs
 

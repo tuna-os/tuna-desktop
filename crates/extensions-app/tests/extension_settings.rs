@@ -317,6 +317,19 @@ fn window_layout_page_writes_its_keys(
     let page = builtin_page(store, builtin, notify).unwrap();
     assert_eq!(page.rows.len(), builtin.rows.len(), "every row is built");
 
+    // Rounded corners for every app (#3991).
+    let round = page
+        .row(WM, "round-all-corners")
+        .expect("no round-all-corners row")
+        .clone()
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    assert!(!round.is_active(), "off by default");
+    round.set_active(true);
+    assert!(wm.boolean("round-all-corners"));
+    wm.set_boolean("round-all-corners", false).unwrap();
+    assert!(!round.is_active(), "the row follows the key");
+
     // Each choice: the default comes first, every value can be picked,
     // and an outside write moves the row.
     for (settings, schema, key, values) in [

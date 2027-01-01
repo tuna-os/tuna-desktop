@@ -2892,8 +2892,7 @@ class OrcaPersistGate(unittest.TestCase):
         self.assert_off(machine)
 
     def test_each_fault_fails_with_its_reason_and_leaves_the_reader_off(self):
-        for fault, message in (("already-on", "(enabled=False, last state='active'"),
-                               ("stray-orca", "screen reader is not off"),
+        for fault, message in (("stray-orca", "screen reader is not off"),
                                ("dead-switch", "did not control"),
                                ("key-lost", "the key is not on"),
                                ("no-autostart", "did not control"),
@@ -2905,6 +2904,12 @@ class OrcaPersistGate(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertIn(message, detail)
                 self.assert_off(machine)
+
+    def test_a_reader_an_earlier_gate_left_on_is_reset_before_the_gate_starts(self):
+        ok, detail, machine, _ = self.drive("already-on")
+        self.assertTrue(ok, detail)
+        self.assertLess(machine.log.index(("orca-reset",)), machine.log.index(("open",)))
+        self.assert_off(machine)
 
     def test_a_reader_that_will_not_stop_fails_the_gate_without_raising(self):
         ok, detail, _, report = self.drive("off-keeps-reader")

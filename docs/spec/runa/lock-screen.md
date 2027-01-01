@@ -77,6 +77,9 @@ with random passwords. While locked:
 - Switch User goes to GDM and back into the same session
 - no password is in the journal or in any program's arguments
 
+`runa/vm/drive --smartcard`, on the `marlin-vm-smartcard-runa` leg, unlocks with a real sssd and an
+emulated smart card: a wrong PIN stays locked, and the card's PIN unlocks.
+
 The lid and the fingerprint reader are made up there, and there is one account more, but nobody logs
 in with it. Losing the GPU while locked is only tried on a made-up card (`runa/card`). None of this has
 run on a real computer.
@@ -102,7 +105,7 @@ and also while no shell runs (`runa/locks`).
 ## The time a parent allows
 
 With malcontent's limits for a child's account the session locks when the time is up
-(`crates/shell-gtk/src/malcontent.rs` and `wellbeing.rs`, the GTK shell's files). The compositor is
+(`crates/shell-common/src/malcontent.rs` and `wellbeing.rs`, the GTK shell's files). The compositor is
 told, and unlocks for nobody until it hears that the limit has ended. Losing malcontent, or the shell,
 doesn't end it. A shell that has just started tells the compositor nothing before it knows better.
 

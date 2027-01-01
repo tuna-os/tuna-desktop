@@ -169,14 +169,14 @@ pub fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
     p
 }
 struct ClipProgram(Option<GlesTexProgram>);
-/// The modal-dim program with the rounded clip of
+/// The modal-dim program with the window clip of
 /// [`crate::overview_card`] on its colour, for a dimmed window whose
 /// corners are clipped (#3511).
 pub fn clip_program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
     if let Some(p) = renderer.egl_context().user_data().get::<ClipProgram>() {
         return p.0.clone();
     }
-    let p = crate::overview_card::clip_program(
+    let p = crate::overview_card::window_clip_program(
         renderer,
         SHADER,
         vec![UniformName::new("brightness", UniformType::_1f)],

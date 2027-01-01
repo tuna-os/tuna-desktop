@@ -50,11 +50,11 @@ pub struct Layout {
 
 /// `room` makes room for one more app, which is dragged over it.
 pub fn layout(s: &Session, room: bool) -> Layout {
-    layout_on(s, &s.dash_spot(), usize::from(room))
+    layout_on(s, &s.dash_spot(), 0, room)
 }
 
 /// The same on one monitor, with `more` things in it than there are.
-pub fn layout_on(s: &Session, on: &Spot, more: usize) -> Layout {
+pub fn layout_on(s: &Session, on: &Spot, more: usize, room: bool) -> Layout {
     let items = s.dash();
     let pinned = items.iter().filter(|i| i.favorite).count();
     let apps = items.len();
@@ -66,6 +66,8 @@ pub fn layout_on(s: &Session, on: &Spot, more: usize) -> Layout {
     let Some(prefs) = s.dock.as_ref().map(|d| d.prefs) else {
         let look = DashLook::default();
         let (length, thick) = look.size(count + more, line.is_some());
+        // The room is as wide as an icon, not as an item.
+        let length = length + if room { look.icon } else { 0.0 };
         let left = ((width - length) / 2.0).floor();
         return Layout {
             look,
@@ -83,6 +85,7 @@ pub fn layout_on(s: &Session, on: &Spot, more: usize) -> Layout {
     let edge = if vertical { height - bar } else { width };
     let look = prefs.look(count, line.is_some(), edge);
     let (length, thick) = look.size(count + more, line.is_some());
+    let length = length + if room { look.icon } else { 0.0 };
     let most = prefs.most(edge);
     let (long, margin) = match prefs.extended {
         true => (edge, 0.0),
@@ -249,8 +252,16 @@ impl Dash {
         self.places.follow(apps, seen, tx)
     }
 
+    /// An app is dragged over it, or away.
+    pub fn aim(&mut self, over: Option<Target>, tx: &mut Tx) {
+        let old = self.room();
+        self.over = over;
+        let new = self.room();
+        self.places_room.follow(old, new, tx);
+    }
+
     /// Makes room for an app that is dragged over it.
-    fn room(&self) -> Option<usize> {
+    pub fn room(&self) -> Option<usize> {
         match self.over {
             Some(Target::Dash(slot)) => Some(slot),
             _ => None,
@@ -258,13 +269,18 @@ impl Dash {
     }
 
     pub fn layout(&self) -> Layout {
-        let room = usize::from(self.room().is_some());
-        layout_on(&self.session, &self.on(), room + self.places.more())
+        let room = self.room().or_else(|| self.places_room.closing());
+        layout_on(
+            &self.session,
+            &self.on(),
+            self.places.more(),
+            room.is_some(),
+        )
     }
 
     /// Without what moves in it.
     fn still(&self) -> Layout {
-        layout_on(&self.session, &self.on(), 0)
+        layout_on(&self.session, &self.on(), 0, false)
     }
 
     /// The monitor it is on.
@@ -441,8 +457,15 @@ pub fn named(item: El, name: &str, at: Option<usize>) -> El {
 
 /// Gives back the room of the apps that have gone.
 pub fn poll(d: &mut Dash, _: f64, tx: &mut Tx) -> bool {
-    let done = d.places.done(tx);
-    if done && let Some(own) = &d.own {
+    let apps = d.places.done(tx);
+    let room = d.places_room.done(tx);
+    let done = apps || room;
+    // Not while something still moves, which `instant` would end.
+    let rests = !d.places.moving() && d.places_room.closing().is_none();
+    if done
+        && rests
+        && let Some(own) = &d.own
+    {
         own.resize(d.size());
         // What is in it stays where it is on the screen, so it doesn't slide in the new surface.
         tx.instant();
@@ -451,11 +474,16 @@ pub fn poll(d: &mut Dash, _: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn key(d: &mut Dash, key: &KeyEvent, tx: &mut Tx) -> bool {
-    if d.keys.typed(key) {
+    // It has no search entry around it then, and goes around by itself.
+    let alone = !d.session.overview;
+    if !alone && d.keys.typed(key) {
         return true;
     }
     if key.key == Key::Escape {
-        d.keys.go(Place::Search, At::First);
+        match alone {
+            true => d.cmds.send(Cmd::Dock(Do::Leave)),
+            false => d.keys.go(Place::Search, At::First),
+        }
         return true;
     }
     let Some(way) = keynav::way(key).map(keynav::reading) else {
@@ -473,6 +501,9 @@ pub fn key(d: &mut Dash, key: &KeyEvent, tx: &mut Tx) -> bool {
         Way::Right if !vertical && at + 1 < keys.len() => at + 1,
         Way::Up if vertical && at > 0 => at - 1,
         Way::Down if vertical && at + 1 < keys.len() => at + 1,
+        Way::Previous if alone => keys.len() - 1,
+        Way::Next if alone => 0,
+        _ if alone => return true,
         // Out of the dash, and around to the entry.
         Way::Up | Way::Previous | Way::Next => {
             d.keys.go(Place::Search, At::First);

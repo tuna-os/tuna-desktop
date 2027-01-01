@@ -6,6 +6,7 @@
 //! per zone) and a "captured keyboard" (the session keymap), between
 //! `start_emulating` with the activation id and `stop_emulating`.
 use super::input_capture::{CaptureShared, CapturedInput, EisCommand, EisLink, Zones};
+use super::Keymap;
 use reis::{
     calloop::{EisRequestSource, EisRequestSourceEvent},
     eis,
@@ -30,6 +31,9 @@ struct Worker {
     want_keyboard: bool,
     pointer: Option<Device>,
     keyboard: Option<Device>,
+    /// The seat's keymap, and the text `keymap` was made from.
+    seat_keymap: Keymap,
+    keymap_text: Arc<str>,
     keymap: std::fs::File,
     keymap_len: u32,
     zones: Zones,
@@ -198,6 +202,28 @@ impl Worker {
         }
     }
 
+    /// mutter's `on_keymap_changed`: a keyboard keeps the keymap it was
+    /// added with, so a new keymap needs a new keyboard.
+    fn refresh_keymap(&mut self) {
+        let Some(text) = self.seat_keymap.lock().ok().map(|text| text.clone()) else {
+            return;
+        };
+        if text == self.keymap_text {
+            return;
+        }
+        // Also when it cannot be sent: it is not tried again each time.
+        self.keymap_text = text;
+        let Ok((keymap, len)) = seal(&self.keymap_text) else {
+            return;
+        };
+        (self.keymap, self.keymap_len) = (keymap, len);
+        if self.keyboard.is_some() {
+            remove(&mut self.keyboard);
+            self.ensure_devices();
+            let _ = self.flush();
+        }
+    }
+
     fn resume(&self, device: Device) -> Device {
         device.resumed();
         if let Some(activation) = self.emulating {
@@ -276,15 +302,22 @@ impl Worker {
     }
 }
 
+fn seal(keymap: &str) -> io::Result<(std::fs::File, u32)> {
+    super::remote_eis::sealed_keymap("tuna-input-capture-keymap", keymap)
+}
+
 /// Serve one receiver client on `socket` for `session` (ConnectToEIS).
 pub(crate) fn start(
     socket: UnixStream,
     session: &Arc<CaptureShared>,
-    keymap: String,
+    seat_keymap: Keymap,
 ) -> fdo::Result<()> {
     let failed = |e: io::Error| fdo::Error::Failed(format!("Failed to create EIS context: {e}"));
-    let (keymap, keymap_len) =
-        super::remote_eis::sealed_keymap("tuna-input-capture-keymap", &keymap).map_err(failed)?;
+    let keymap_text = seat_keymap
+        .lock()
+        .map_err(|_| fdo::Error::Failed("keyboard unavailable".into()))?
+        .clone();
+    let (keymap, keymap_len) = seal(&keymap_text).map_err(failed)?;
     let context = eis::Context::new(socket).map_err(failed)?;
     let (commands, receiver) = calloop::channel::channel();
     let alive = Arc::new(AtomicBool::new(true));
@@ -307,6 +340,8 @@ pub(crate) fn start(
                 want_keyboard: false,
                 pointer: None,
                 keyboard: None,
+                seat_keymap,
+                keymap_text,
                 keymap,
                 keymap_len,
                 zones,
@@ -351,6 +386,7 @@ pub(crate) fn start(
                 {
                     break;
                 }
+                worker.refresh_keymap();
             }
             if let Some(connection) = worker.connection.take() {
                 connection.disconnected(reis::ei::connection::DisconnectReason::Disconnected, None);

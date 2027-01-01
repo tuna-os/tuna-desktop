@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Offline tests for scripts/tuna-beta-plan's rules (local git only, no gh)."""
 
-import contextlib
+import datetime as dt
 import importlib.machinery
 import importlib.util
+import json
+import os
 import pathlib
 import re
 import subprocess
 import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 PATH = pathlib.Path(__file__).resolve().parents[1] / "tuna-beta-plan"
@@ -55,46 +56,6 @@ class UserFacing(unittest.TestCase):
         self.assertTrue(plan.SKIP_TRAILER.search("fix: x\n\nRelease: skip\n"))
         self.assertTrue(plan.SKIP_TRAILER.search("fix: x\n\nrelease:skip"))
         self.assertFalse(plan.SKIP_TRAILER.search("fix: do not release: skip this"))
-
-
-class Limitations(unittest.TestCase):
-    ROW = "# {0}\n\n**Behavior:** Does {0}\n\n**Status:** {1}\n\n**Owner:** —\n\n**Tests:**\n\n**Evidence:**\n\nx\n"
-
-    def limitations(self, files):
-        """The rows ledger_limitations lists at a commit that holds `files`."""
-        with tempfile.TemporaryDirectory() as tmp:
-            def git(*argv):
-                return subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                                       "-c", "commit.gpgsign=false", *argv],
-                                      check=True, capture_output=True, text=True).stdout.strip()
-            git("init", "-q")
-            for name, text in files.items():
-                (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
-                (Path(tmp) / name).write_text(text)
-            git("add", "-A")
-            git("commit", "-qm", "ledger")
-            for name in files:  # the commit is read, not the checkout
-                (Path(tmp) / name).unlink()
-            with contextlib.chdir(tmp):
-                return plan.ledger_limitations(git("rev-parse", "HEAD"))
-
-    def test_rows_that_are_not_pass_come_from_the_row_files(self):
-        self.assertEqual(self.limitations({
-            "docs/parity-ledger.md": "# Parity ledger\n",
-            "docs/parity/P-A-01.md": self.ROW.format("P-A-01", "pass"),
-            "docs/parity/P-A-02.md": self.ROW.format("P-A-02", "pass (nested)"),
-            "docs/parity/P-EX-B.md": self.ROW.format("P-EX-B", "partial"),
-        }), ["- P-A-02 (pass (nested)): Does P-A-02", "- P-EX-B (partial): Does P-EX-B"])
-
-    def test_a_commit_from_before_the_row_files_still_lists_its_table(self):
-        self.assertEqual(self.limitations({"docs/parity-ledger.md": (
-            "| ID | GNOME 51 behavior | Tuna Desktop status | Tests | Evidence / notes | Deviation and owner |\n"
-            "|---|---|---|---|---|---|\n| P-A-01 | One | partial | | x | — |\n| P-A-02 | Two | pass | cargo:t | x | — |\n")}),
-            ["- P-A-01 (partial): One"])
-
-    def test_no_rows_is_an_error_not_a_release_without_limitations(self):
-        with self.assertRaises(SystemExit):
-            self.limitations({"docs/parity-ledger.md": "# Parity ledger\n"})
 
 
 class GreenCi(unittest.TestCase):
@@ -156,6 +117,123 @@ class GreenCi(unittest.TestCase):
         push = (1, "push", "success", self.FULL)
         self.assertEqual(self.green((2, "schedule", "success", self.FULL), push), (True, "2"))
         self.assertFalse(self.green((2, "schedule", "failure", self.LIGHT), push)[0])
+
+
+class ReleaseBranch(unittest.TestCase):
+    """plan() on a clone, with GitHub's runs made up: release/<next tag> replaces main."""
+
+    BRANCH = "release/v1.0.0-beta.2"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(tmp.name)
+        names = {f"GIT_{who}_{what}": "t@example.org" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        env = mock.patch.dict(os.environ, {**names, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull})
+        env.start()
+        self.addCleanup(env.stop)
+        self.git("init", "-q", "-b", "main")
+        self.commit("crates/a", "beta 1")
+        self.git("tag", "v1.0.0-beta.1")
+        self.commit("docs/reviews/v1.0.0-beta.2.md", "review")
+        self.cut = self.commit("crates/b", "feature")
+        self.stress: dict[str, str] = {}  # commit -> the branch its green stress run was on
+        self.ci: set[str] = set()
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, path, text):
+        pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
+        pathlib.Path(path).write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", text)
+        return self.git("rev-parse", "HEAD")
+
+    def green(self, sha, branch):
+        self.stress = {sha: branch, **self.stress}
+        self.ci.add(sha)
+
+    def plan(self):
+        for branch in self.git("for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines():
+            self.git("update-ref", f"refs/remotes/origin/{branch}", branch)
+
+        def gh_json(*args):
+            path = args[-1]
+            if "stress.yml" in path:
+                rows = [{"event": "workflow_dispatch", "head_sha": sha, "id": 7} for sha, branch in self.stress.items()
+                        if f"head_sha={sha}&" in path or f"branch={branch}&" in path]
+                return {"workflow_runs": rows}
+            return []  # a commit's pull requests
+
+        real = subprocess.run
+
+        def run(args, **kwargs):
+            if args[:3] == ["gh", "release", "view"]:
+                return subprocess.CompletedProcess(args, 0, json.dumps({"publishedAt": "2026-12-01T00:00:00Z"}), "")
+            return real(args, **kwargs)
+        with mock.patch.object(plan, "gh_json", gh_json), mock.patch.object(plan.subprocess, "run", run), \
+                mock.patch.object(plan, "green_ci", lambda sha, repo: (sha in self.ci, "1")):
+            return plan.plan("o/r", 0, dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc))[0]
+
+    def test_without_one_main_is_released(self):
+        self.green(self.cut, "main")
+        self.commit("crates/c", "not tested yet")
+        out = self.plan()
+        self.assertEqual((out["action"], out["branch"], out["sha"]), ("release", "main", self.cut))
+
+    def test_a_branch_of_another_tag_changes_nothing(self):
+        self.git("branch", "release/v1.0.0-beta.1")
+        self.green(self.cut, "main")
+        self.assertEqual(self.plan()["branch"], "main")
+
+    def test_the_commit_it_was_cut_at_keeps_its_runs_from_main(self):
+        self.git("branch", self.BRANCH)
+        self.green(self.cut, "main")
+        self.green(self.commit("crates/c", "newer on main"), "main")
+        out = self.plan()
+        self.assertEqual((out["action"], out["branch"], out["sha"]), ("release", self.BRANCH, self.cut))
+
+    def test_an_untested_fix_is_waited_for(self):
+        self.green(self.cut, "main")
+        self.git("switch", "-q", "-c", self.BRANCH)
+        fix = self.commit("crates/b", "fix")
+        self.assertEqual(self.plan()["action"], "nothing")
+        self.stress[fix] = self.BRANCH
+        self.assertEqual(self.plan()["action"], "nothing")  # its ci run is not green
+        self.ci.add(fix)
+        out = self.plan()
+        self.assertEqual((out["action"], out["sha"]), ("release", fix))
+
+    def test_it_needs_its_visual_review_too(self):
+        self.git("switch", "-q", "-c", self.BRANCH)
+        self.green(self.commit("docs/reviews/v1.0.0-beta.2.md", "TBD"), self.BRANCH)
+        self.assertEqual(self.plan()["action"], "needs-review")
+
+    def released(self):
+        """beta.2 is out from its branch with a fix, and main has moved on."""
+        self.git("switch", "-q", "-c", self.BRANCH)
+        self.commit("crates/b", "fix")
+        self.git("tag", "v1.0.0-beta.2")
+        self.git("switch", "-q", "main")
+        self.commit("docs/reviews/v1.0.0-beta.3.md", "review")
+
+    def test_the_next_beta_waits_for_the_merge_back(self):
+        self.released()
+        self.green(self.commit("crates/c", "next"), "main")
+        out = self.plan()
+        self.assertEqual(out["action"], "stop")
+        self.assertIn(self.BRANCH, out["reason"])
+
+    def test_the_merge_back_alone_is_nothing_to_release(self):
+        self.released()
+        self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #9 from o/release", self.BRANCH)
+        self.green(self.git("rev-parse", "HEAD"), "main")
+        self.assertEqual(self.plan()["action"], "nothing")
+        self.green(self.commit("crates/c", "next"), "main")
+        out = self.plan()
+        self.assertEqual((out["action"], out["tag"], out["changes"]), ("release", "v1.0.0-beta.3", "1"))
 
 
 if __name__ == "__main__":

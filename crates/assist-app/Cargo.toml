@@ -16,6 +16,7 @@ gtk4 = { workspace = true, features = ["v4_10"] }
 libadwaita.workspace = true
 # The input pipe is written without blocking.
 rustix.workspace = true
+tuna-restorable = { path = "../restorable", version = "0.1.0" }
 # Its default runtime, as in tuna-assisted.
 zbus.workspace = true
 zeroize = "1"

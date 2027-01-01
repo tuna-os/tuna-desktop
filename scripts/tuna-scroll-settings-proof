@@ -36,6 +36,13 @@ if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_a
   && cargo test --locked -p tuna-compositor --test windows super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
   && cargo test --locked -p tuna-compositor --test windows super_shift_c_centers_the_focused_column_at_once -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
   && cargo test --locked -p tuna-compositor --test windows edge_focus_mode_aligns_the_focused_column_to_the_nearer_edge -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --test windows -- --exact \
+    strip_lone_column_opens_centered_and_returns_to_center \
+    strip_lone_column_stays_centered_through_scrolls_and_swipes \
+    strip_lone_centered_column_resizes_under_the_pointer_from_either_edge \
+    strip_lone_column_resized_past_the_view_keeps_the_edge_under_the_pointer \
+    strip_lone_column_wider_than_the_view_shrinks_under_the_pointer > "$RUNNER_TEMP/scroll-layout-settings/lone-column.log" 2>&1 \
+  && grep -q '^test result: ok\. 5 passed' "$RUNNER_TEMP/scroll-layout-settings/lone-column.log" \
   && cargo test --locked -p tuna-compositor --lib strip_swipe::tests::edge_snap_focuses_the_column_it_aligned -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
   && cargo test --locked -p tuna-compositor --test windows -- --exact \
     client_resize::strip_window_rule_sets_the_width_of_matching_windows_only \
@@ -85,7 +92,9 @@ if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_a
   && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
   && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
   && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
-  && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log"; then
+  && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" \
+  && TUNA_REQUIRE_STRIP_POPUP=1 cargo test --locked -p tuna-compositor --lib a_strip_columns_popups_draw_above_the_neighbouring_columns > "$RUNNER_TEMP/scroll-layout-settings/strip-popups.log" 2>&1 \
+  && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-popups.log"; then
   cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
   printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -112,12 +121,16 @@ if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_a
   printf '%s\n' 'G-MOSAIC-TOUR-EVENTS pass The window manager reports each Mosaic action the tour waits for once: a window opening, closing, not fitting or dropped after a drag, and leaving Mosaic, with nothing while locked or in scroll mode' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-LONE-CENTER pass A strip'\''s only column is centered in every focus mode but edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-POPUP-ABOVE pass A strip column'\''s menu and submenu are drawn above the neighbouring column they reach over' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
 else
   cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
   cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
+  cat "$RUNNER_TEMP/scroll-layout-settings/lone-column.log" || true
   cat "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" || true
   cat "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" || true
   cat "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" || true
   cat "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" || true
+  cat "$RUNNER_TEMP/scroll-layout-settings/strip-popups.log" || true
   exit 1
 fi

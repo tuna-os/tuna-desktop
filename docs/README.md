@@ -28,6 +28,8 @@ and plans under `.spektacular/` are historical records, not current state
 | The shell-control wire version and its rules | `ProtocolVersion::CURRENT` in [`crates/shell-control-schema/src/lib.rs`](../crates/shell-control-schema/src/lib.rs); rules in [api-stability.md](api-stability.md#shell-control-protocol-tuna-shell-control) |
 | Wayland globals Tuna Desktop advertises | [protocols.md](protocols.md) |
 | Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
+| What fingers on a touchscreen do, beside GNOME and niri | [touch.md](touch.md) |
+| Noise cancellation for microphones | [noise-cancellation.md](noise-cancellation.md) |
 | Every environment variable | [environment.md](environment.md) |
 | Which GSettings keys are honoured | [settings-map.md](settings-map.md), [settings-desktop-inventory.md](settings-desktop-inventory.md) |
 | A dock (Dash to Dock) or shell blur (Blur my Shell) | [dock-and-blur.md](dock-and-blur.md) |
@@ -69,6 +71,8 @@ and plans under `.spektacular/` are historical records, not current state
   suspend/resume and locked-on-resume check for the daily-driver beta.
 - [dictation.md](dictation.md) — the opt-in "Dictation (Tuna)" input
   source: speech to text with the built-in recogniser or a local server.
+- [speaker-compression.md](speaker-compression.md) — louder built-in laptop
+  speakers without clipping: which speakers, what it does, how it runs.
 - [keymap.md](keymap.md) — every keyboard chord in the session.
 - [keybinding-parity.md](keybinding-parity.md) — every GNOME 51 and Dakota
   shortcut and what Tuna Desktop does with it.
@@ -380,16 +384,20 @@ format. Architecture decisions are recorded there, not in other documents.
   code changes.
 - [0034](adr/0034-shell-access-backend.md) — the shell as the
   `impl.portal.Access` backend for all permissions, so the question follows
-  Dark Style. Accepted, ruled on the maintainer's behalf; nothing is
-  implemented yet (#3589).
+  Dark Style. Accepted, ruled on the maintainer's behalf, and implemented
+  (#3589).
 - [0031](adr/0031-kms-overlay-planes.md) — KMS overlay planes for
   non-fullscreen clients extend the `GbmBufferedSurface` path, not
   `DrmCompositor`. Accepted for the first slice; the commit is not built.
 - [0030](adr/0030-remote-assistance-control.md) — remote help control: a
   second consent, then keys and pointer through the RemoteDesktop portal.
-  Accepted on the maintainer's behalf, not an independent audit; steps 1 to 3
-  (the messages, the control consent and the input path) are built, the input
-  path's gate has not yet run in CI, and the apps' control UI is not built.
+  Accepted on the maintainer's behalf, not an independent audit; steps 1 to 4
+  (the messages, the control consent, the input path and both apps' control
+  UI) are built, and the input path's gate has passed in CI. Control has not
+  been tested with the apps against the real `tuna-assisted`.
+- [0037](adr/0037-remote-assistance-internet-use.md) — remote help over the
+  internet: plain iroh, a pasted invitation and a relay the person sets.
+  Proposed; no internet use is built.
 - [0035](adr/0035-agent-screens.md) — agent screens, an opt-in headless
   desktop for coding agents with sandboxed apps and a viewer in the Agents
   app. Accepted for the design; only the [sandbox](agent-screens.md) is built,

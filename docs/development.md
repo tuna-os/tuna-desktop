@@ -90,6 +90,7 @@ tuna-desktop/
 │   ├── ibus/                 # tuna-ibus: IBus wire values and property model (bridge, GTK panel)
 │   ├── ipp/                  # tuna-ipp: IPP codec and CUPS client (quick-settings printers)
 │   ├── output/               # tuna-output: compositor-owned native DRM output identity
+│   ├── restorable/           # tuna-restorable: apps' saved state, where GTK has GtkRestorable
 │   ├── shell-control-schema/ # tuna-shell-control: compositor/shell IPC protocol
 │   ├── shell-host/           # tuna-shell-host: shared toolkit-free shell logic and tuna-ibus-bridge
 │   ├── shell-gtk/            # tuna-shell-gtk: GTK4/libadwaita shell (ADR 0006)

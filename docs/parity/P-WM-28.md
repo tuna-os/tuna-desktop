@@ -6,6 +6,8 @@
 
 **Owner:** Deliberate addition; the default matches only Quickcast's webcam bubble, so GNOME 51's behaviour is unchanged for every other window. Owner: compositor; added in [#3515](https://github.com/tuna-os/tuna-desktop/pull/3515)
 
+**Approved:** James, 2026-12-31
+
 **Tests:**
 
 - proof:G-OVERLAY-MOSAIC

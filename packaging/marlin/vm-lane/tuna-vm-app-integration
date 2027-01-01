@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOTE-KEYSYM, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -107,6 +107,11 @@ SCREENCAST_FILE_ELEMENTS = ("filesrc", "matroskademux", "vp8dec", "videoconvert"
 # V-REMOTE-LOCK: the RemoteDesktop caller's libei sender
 # (tuna-vm-remote-eis-client.c), and what each route's identity is read from.
 REMOTE_CLIENT = "/usr/libexec/tuna-vm-remote-eis-client"
+# V-REMOTE-KEYSYM: the keysyms its caller sends ("a", and "!", which needs
+# Shift on the image's US layout), and GDK 4's keyboard modifier bits
+# (Shift, Lock, Control, Alt, Super, Hyper, Meta) the test window records.
+REMOTE_KEYSYMS = (0x61, 0x21)
+KEY_MODIFIERS = 0xf | 0x7 << 26
 REMOTE_SERVICES = {"frontend": "org.freedesktop.portal.Desktop",
                    "backend": "org.freedesktop.impl.portal.desktop.gnome",
                    "provider": "org.gnome.Mutter.RemoteDesktop"}
@@ -239,6 +244,24 @@ def picker_window(client, current):
     return windows[0] if len(windows) == 1 else None
 
 
+def crash_trace(pid):
+    """Where a crashed client was, from systemd-coredump: signal and stacks.
+    A caller that only reports "Segmentation fault" names no cause."""
+    for _ in range(10):
+        try:
+            found = subprocess.run(["coredumpctl", "--no-pager", "info", str(pid)], text=True,
+                                   capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"; no crash record: {error}"
+        lines = found.stdout.splitlines()
+        start = next((i for i, line in enumerate(lines) if line.strip().startswith("Stack trace of thread")), None)
+        if found.returncode == 0 and start is not None:
+            return "; " + " | ".join(line.strip() for line in lines[start:start + 30] if line.strip())
+        # The record is written after the process is gone.
+        time.sleep(1)
+    return f"; no crash record: {(found.stderr or found.stdout)[-200:].strip()}"
+
+
 def picker(action, role, key):
     if role not in ("x11", "wayland", "bystander"):
         raise ValueError("unknown picker role")
@@ -247,7 +270,10 @@ def picker(action, role, key):
         if path.exists():
             raise RuntimeError("picker fixture already exists")
         extra = ("GDK_BACKEND=x11",) if role == "x11" else ("GDK_BACKEND=wayland",)
-        spawn_user(PICKER, role, key, extra=extra)
+        # What it says before it dies on its own; nothing else names the cause.
+        fd = os.open(path.with_suffix(".log"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as log:
+            spawn_user(PICKER, role, key, extra=extra, stderr=log)
 
         def ready():
             if not path.exists():
@@ -261,7 +287,14 @@ def picker(action, role, key):
             return {"client": client, "window": window, "scene": current}
         return wait_for(ready, 40, f"{role} picker caller did not map, take focus and publish its handle")
     client = owned_json(path)
-    client_pid(client["pid"], "tuna-vm-picker")
+    log = path.with_suffix(".log")
+    try:
+        client_pid(client["pid"], "tuna-vm-picker")
+    except (FileNotFoundError, ProcessLookupError) as error:
+        said = log.read_text(errors="replace")[-800:].strip() if log.exists() else ""
+        trace = crash_trace(client["pid"]) if "core dumped" in said else ""
+        raise RuntimeError(f"the {role} picker client (pid {client['pid']}) exited on its own: "
+                           f"{said or 'it wrote nothing to stderr'}{trace}") from error
     if action == "state":
         current = scene()
         return {"client": client, "window": picker_window(client, current), "scene": current}
@@ -298,6 +331,7 @@ def picker(action, role, key):
         os.kill(client["pid"], signal.SIGTERM)
         wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "picker client did not exit")
         path.unlink()
+        log.unlink(missing_ok=True)
         return {"stopped": client["pid"]}
     if action == "kill":
         # V-PICKER-TEARDOWN's crashed caller. Its state goes with it, so a
@@ -307,6 +341,7 @@ def picker(action, role, key):
         os.kill(client["pid"], signal.SIGKILL)
         wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "the killed caller is still there")
         path.unlink()
+        log.unlink(missing_ok=True)
         path.with_suffix(".cmd").unlink(missing_ok=True)
         return {"killed": client["pid"]}
     raise ValueError("unknown picker action")
@@ -470,7 +505,7 @@ def scale_client_worker(role, key):
     state = {"role": role, "nonce": key, "pid": os.getpid(), "uid": os.getuid(),
              "app_id": app_id, "xid": None, "mapped": False, "active": False,
              "size": [0, 0], "scale": None, "scale_factor": None,
-             "motion": None, "motions": 0, "click_at": None, "clicks": 0, "keys": []}
+             "motion": None, "motions": 0, "click_at": None, "clicks": 0, "keys": [], "typed": []}
 
     def publish():
         temporary = path.with_suffix(".tmp")
@@ -512,8 +547,9 @@ def scale_client_worker(role, key):
 
         keyboard = Gtk.EventControllerKey()
 
-        def on_key(_controller, _keyval, keycode, _modifiers):
+        def on_key(_controller, keyval, keycode, modifiers):
             state["keys"] = [*state["keys"], keycode - 8][-64:]  # XKB to evdev
+            state["typed"] = [*state["typed"], [keyval, int(modifiers) & KEY_MODIFIERS]][-64:]
             publish()
             return False
 
@@ -1224,9 +1260,9 @@ class EisClient:
         self.process.stdout.close()
 
 
-def screencast_worker(key, consume=False, remote=False):
+def screencast_worker(key, consume=False, remote=False, monitor=False):
     """Session user: an app asking org.freedesktop.portal.ScreenCast for one
-    window. It publishes Start's answer, keeps the session open until SIGTERM,
+    window, or with `monitor` (V-CAPTURE-CAST-MONITOR) one monitor. It publishes Start's answer, keeps the session open until SIGTERM,
     then closes it, with the dialog if that is still unanswered.
 
     With `consume` (V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS) it also reads the granted stream and
@@ -1239,19 +1275,26 @@ def screencast_worker(key, consume=False, remote=False):
     for keyboard and pointer instead. It publishes when its session was Closed;
     on each SIGUSR1 it injects one key and one button click by one route. The
     portal refuses Notify* on a session that called ConnectToEIS, so the routes
-    are two sessions: `remote` "notify" uses Notify*, any other true value
-    connects to EIS and publishes when EIS disconnected it."""
+    are two sessions: `remote` "notify" uses Notify*, "keysym" (below), any
+    other true value connects to EIS and publishes when EIS disconnected it.
+
+    With `remote` "keysym" (V-REMOTE-KEYSYM) it asks for a keyboard only, on
+    each SIGUSR1 presses and releases REMOTE_KEYSYMS by
+    NotifyKeyboardKeysym, and on SIGUSR2 closes its own session."""
     from gi.repository import Gio, GLib
     signal.alarm(300)
     path = screencast_path(nonce(key))
     state = {"pid": os.getpid(), "stage": None, "session": None, "response": None, "streams": None, "error": None}
     stopping, responses = [], {}
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
-    closed, reopening, injecting, wanted = [], [], [], []
+    closed, reopening, injecting, wanted, closing = [], [], [], [], []
     interface = "RemoteDesktop" if remote else "ScreenCast"
     if remote:
         state.update(now=None, devices=None, eis=None, eis_disconnected_at=None, closed_at=None, attempts=[])
         signal.signal(signal.SIGUSR1, lambda *_: injecting.append(True))
+    if remote == "keysym":
+        state.update(session_closed=False)
+        signal.signal(signal.SIGUSR2, lambda *_: closing.append(True))
     if consume:
         state.update(consume=True, now=None, node=None, serial=None, frames=0, last_frame_at=None, closed_at=None,
                      ended=[], reopen=None, picture=None)
@@ -1353,6 +1396,20 @@ def screencast_worker(key, consume=False, remote=False):
                     refused[edge] = Gio.DBusError.get_remote_error(error) or str(error)[:200]
         return refused
 
+    def keysyms():
+        """Each keysym down and up through the portal: what refused each call."""
+        refused = {}
+        for keysym in REMOTE_KEYSYMS:
+            for pressed in (1, 0):
+                edge = f"NotifyKeyboardKeysym {keysym:#x} {'press' if pressed else 'release'}"
+                try:
+                    call(interface, "NotifyKeyboardKeysym",
+                         GLib.Variant("(oa{sv}iu)", (state["session"], {}, keysym, pressed)))
+                    refused[edge] = None
+                except GLib.Error as error:
+                    refused[edge] = Gio.DBusError.get_remote_error(error) or str(error)[:200]
+        return refused
+
     def connect_eis():
         publish(stage="ConnectToEIS")
         reply, fds = bus.call_with_unix_fd_list_sync(
@@ -1368,7 +1425,7 @@ def screencast_worker(key, consume=False, remote=False):
     def inject_until_stopped():
         """Connect to EIS unless this caller uses Notify*, then inject whenever
         told to."""
-        eis = None if remote == "notify" else connect_eis()
+        eis = None if remote in ("notify", "keysym") else connect_eis()
         try:
             publish(eis=eis.line(15) if eis else None, stage="injecting")
             published = 0
@@ -1376,9 +1433,16 @@ def screencast_worker(key, consume=False, remote=False):
                 GLib.MainContext.default().iteration(False)
                 if eis:
                     eis.pump()
+                if closing:
+                    closing.clear()
+                    call("Session", "Close", target=state["session"])
+                    publish(session_closed=True)
                 if injecting:
                     injecting.clear()
-                    attempt = {"eis": eis.ask("inject"), "fd": eis.ask("fd")} if eis else {"notify": notify()}
+                    if eis:
+                        attempt = {"eis": eis.ask("inject"), "fd": eis.ask("fd")}
+                    else:
+                        attempt = {"keysym": keysyms()} if remote == "keysym" else {"notify": notify()}
                     publish(attempts=[*state["attempts"], attempt])
                 now = time.monotonic()
                 if now - published >= 0.1:
@@ -1438,11 +1502,12 @@ def screencast_worker(key, consume=False, remote=False):
         if consume or remote:  # before Start, so that no Closed is missed
             bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Session", "Closed", session,
                                  None, Gio.DBusSignalFlags.NONE, lambda *_: closed.append(time.monotonic()), None)
-        if remote:  # types 3: keyboard and pointer, no screen.
-            if granted(ask("SelectDevices", "(oa{sv})", session, types=GLib.Variant("u", 3))) is None:
+        if remote:  # types 1: keyboard; 3: keyboard and pointer. No screen.
+            types = GLib.Variant("u", 1 if remote == "keysym" else 3)
+            if granted(ask("SelectDevices", "(oa{sv})", session, types=types)) is None:
                 return
-        # types 2: windows only, so the dialog shows the window list alone.
-        elif granted(ask("SelectSources", "(oa{sv})", session, types=GLib.Variant("u", 2),
+        # types 1: monitors only; 2: windows only. The dialog shows that list alone.
+        elif granted(ask("SelectSources", "(oa{sv})", session, types=GLib.Variant("u", 1 if monitor else 2),
                        multiple=GLib.Variant("b", False), cursor_mode=GLib.Variant("u", 1))) is None:
             return
         answer = ask("Start", "(osa{sv})", session, "", timeout=240)
@@ -1478,7 +1543,7 @@ def screencast(action, *args):
         return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(backend), timeout=40).stdout)
     key = nonce(args[0])
     path = screencast_path(key)
-    if action in ("start", "consume", "remote", "notify"):
+    if action in ("start", "consume", "monitor", "remote", "notify", "keysym"):
         if path.exists():
             raise RuntimeError("screencast caller already exists")
         spawn_user(sys.executable, __file__, "--screencast-app", key, *([] if action == "start" else [action]))
@@ -1486,7 +1551,8 @@ def screencast(action, *args):
     client = owned_json(path)
     if action == "state":
         client_pid(client["pid"], "tuna-vm-app-integration")
-        return client
+        # A monitor's picture is large; only `frame` hands it over.
+        return {**client, "picture": None} if "picture" in client else client
     if action == "node":
         # Whether the granted node still exists; PipeWire reuses ids, never serials.
         node, serial = client["node"], client["serial"]
@@ -1500,6 +1566,12 @@ def screencast(action, *args):
         before = len(client["attempts"])
         os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR1)
         return wait_for(lambda: owned_json(path)["attempts"][before:], 40, "the caller never injected")[0]
+    if action == "close-session":
+        if client.get("session_closed") is not False or client["stage"] != "injecting":
+            raise RuntimeError("only a granted keysym caller closes its session, and once")
+        os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR2)
+        wait_for(lambda: owned_json(path)["session_closed"], 40, "the caller never closed its session")
+        return {"closed": client["session"]}
     if action == "reopen":
         if not client.get("consume") or client["reopen"] is not None:
             raise RuntimeError("only a consuming caller tries its old session again, and once")
@@ -2699,6 +2771,21 @@ def settings_apps_background():
     return json.loads(lines[-1])
 
 
+def settings_apps_identity():
+    """The process that owns the PermissionStore's name and the one Settings
+    process (None: not running)."""
+    store = json.loads(as_user(sys.executable, __file__, "user-settings-apps-owner").stdout)["store"]
+    settings = ime_pids(lambda proc: pathlib.Path(os.readlink(proc / "exe")).name == "gnome-control-center")
+    return {"store": None if store is None else process_identity(store),
+            "settings": process_identity(settings[0]) if len(settings) == 1 else None}
+
+
+def settings_apps_restart_store():
+    unit = "xdg-permission-store.service"
+    as_user("systemctl", "--user", "restart", unit, timeout=50)
+    return {"restarted": unit}
+
+
 # ---- V-CLOUDDRIVE-MOUNT ----------------------------------------------------
 
 CLOUDDRIVE_SERVICE = "tuna-clouddrive.service"
@@ -3511,6 +3598,14 @@ def clouddrive_browse(key):
     return {**state, "drive_dir": str(drive), "real_drive": real_drive}
 
 
+def _clouddrive_downloads():
+    """The service's lines about each download it started or refused: who
+    asked, which the requests of the stand-in do not say."""
+    journal = as_user("journalctl", "--user", "--boot", "-u", CLOUDDRIVE_SERVICE, "--no-pager",
+                      "-o", "short-monotonic", check=False)
+    return [line[:400] for line in journal.stdout.splitlines() if "tuna-clouddrive: download " in line][-60:]
+
+
 def clouddrive_observe(key, seconds_arg, mount_count_arg):
     seconds = min(max(float(seconds_arg), 0.5), 15.0)
     mount_count = max(int(mount_count_arg), 0)
@@ -3575,6 +3670,7 @@ def clouddrive_observe(key, seconds_arg, mount_count_arg):
         "seen_processes": [{"comm": c, "exe": e, "cmd": cmd} for (c, e), cmd in sorted(seen_procs.items())],
         "open_fds_on_mount": [{"comm": c, "exe": e, "target": t} for c, e, t in sorted(open_fds)],
         "journal": journal_lines,
+        "downloads": _clouddrive_downloads(),
     }
 
 
@@ -3590,6 +3686,7 @@ def clouddrive_read(key, relpath):
         **parsed,
         "requests": clouddrive_read_requests(key),
         "content_files": _clouddrive_content_files(),
+        "downloads": _clouddrive_downloads(),
     }
 
 
@@ -3746,6 +3843,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "user-consent-forget":
         print(json.dumps(user_consent_permissions(sys.argv[2])))
         return
+    if len(sys.argv) == 2 and sys.argv[1] == "user-settings-apps-owner":
+        print(json.dumps(user_owners({"store": "org.freedesktop.impl.portal.PermissionStore"})))
+        return
     if len(sys.argv) in (3, 5) and sys.argv[1] == "user-settings-apps-store":
         print(json.dumps(user_settings_apps_store(*sys.argv[2:])))
         return
@@ -3765,11 +3865,17 @@ def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "consume":
         screencast_worker(sys.argv[2], consume=True)
         return
+    if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "monitor":
+        screencast_worker(sys.argv[2], consume=True, monitor=True)
+        return
     if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "remote":
         screencast_worker(sys.argv[2], remote=True)
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "notify":
         screencast_worker(sys.argv[2], remote="notify")
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "keysym":
+        screencast_worker(sys.argv[2], remote="keysym")
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--screenshot-app":
         screenshot_request_worker(sys.argv[2])
@@ -3874,6 +3980,10 @@ def main():
         result = consent_permissions("user-consent-permissions")
     elif action == "app-settings-apps-store":
         result = settings_apps_store(*sys.argv[2:])
+    elif action == "app-settings-apps-identity":
+        result = settings_apps_identity()
+    elif action == "app-settings-apps-restart-store":
+        result = settings_apps_restart_store()
     elif action == "app-settings-apps-background":
         result = settings_apps_background()
     elif action.startswith("app-client-"):

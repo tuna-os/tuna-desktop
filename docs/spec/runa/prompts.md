@@ -25,7 +25,7 @@ its own dialog for them, so a fix to a service is made once:
 | `mount_rules.rs`, `mount_handler.rs` | The password of an encrypted drive that was plugged in, and what GVfs asks for other programs: passwords, questions, which apps use a volume | GVfs and UDisks, who also store it if the user wants that | Yes |
 | `crates/shell-agents/src/location.rs` | The location | The user; the portal's permission store remembers | Yes |
 | `crates/shell-agents/src/shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
-| `crates/shell-gtk/src/share_prompter/service.rs`, `crates/shell-host/src/share_prompt.rs` | Sharing a file of a cloud drive | The user; the cloud drive service shares | Yes |
+| `crates/shell-common/src/share_prompter/service.rs`, `crates/shell-host/src/share_prompt.rs` | Sharing a file of a cloud drive | The user; the cloud drive service shares | Yes |
 | `runa/src/access.rs` | An app's access to the Matrix identity | The user; the Accounts portal remembers | Runa only; elsewhere the GTK portal backend asks |
 
 Runa's part:
@@ -140,12 +140,14 @@ can read these queues, and `runa/cloud` stops the shell during the second, click
 `runa/cloud` needs a bus that reports `ProcessFD` for this, so it runs in the job with Orca too.
 There is only a stand-in for the service.
 
-## The Accounts portal's question
+## The portals' permission question
 
-Runa serves the standard `org.freedesktop.impl.portal.Access` under two names: its own,
-`org.tuna.Shell.Access`, where the Accounts portal calls, and the Tuna backend's,
-`org.freedesktop.impl.portal.desktop.tuna` ([ADR 0034](../../adr/0034-shell-access-backend.md), step
-1). No portal configuration changes: `Access` stays routed to the GTK backend.
+Runa serves the standard `org.freedesktop.impl.portal.Access` under the Tuna backend's name,
+`org.freedesktop.impl.portal.desktop.tuna`, where `tuna-portals.conf` routes `Access` and where the
+Accounts portal asks ([ADR 0034](../../adr/0034-shell-access-backend.md)). So the camera, location,
+screenshot, wallpaper and background questions show in the shell, in Dark Style when it is on and on
+a light card when it is off. It is the one part of the shell that follows the style: the other
+dialogs stay dark.
 
 `runa/src/portal_lockdown.rs` takes the Tuna name, on the connection that the compositor names as the
 shell's, and serves `org.freedesktop.impl.portal.Lockdown` there too: the camera, microphone and
@@ -165,11 +167,17 @@ settings refuse, is an error. It waits for the name while another has it.
 | 7. A question ends 20 s after it arrived, the time in the queue included, and the next one shows | `access.rs`'s tests, `runa/consent` |
 | 8. The buttons carry the caller's `deny_label` and `grant_label`, without GTK's mnemonic underscores, and else read "Deny Access" and "Grant Access". Deny stays first and the default, and a press answers as before | `access.rs`'s and `prompts.rs`'s tests, `runa/consent` |
 | 9. The caller's `choices` show as check boxes and as options to pick one of. They change only once the question has been seen for a second. The values shown or picked come back with Allow and Deny. A default that is none of the options picks the first, and a check box is checked only for `true` | `access.rs`'s and `prompts.rs`'s tests, `runa/consent` |
-| 10. A label or choice of the wrong type, a choice or option id that comes twice, and more or longer text than fits end the call with a D-Bus error, and nothing is cut; so does a label with nothing to see, or with a character that turns the text around: 20 characters for the label of a button or option, 60 for that of a check box or of options, 6 rows of choices (a check box is one, options are one each and one for their label), each taking 80 of the 600 characters of the body | `access.rs`'s tests, `runa/consent` |
-| 11. Long button labels stand one under the other, and long labels of check boxes and options, a long app id and a long title wrap inside the card, also within a word. The title, the text, the app and the choices scroll when they need more room than a title of two lines and the longest text do, or than the screen has, so the buttons stay on screen. Each question starts at its top. A portal's labels are on its question only, not on another dialog that is up beside it | `tests.rs` |
+| 10. A label, choice, `icon` or `modal` of the wrong type, a choice or option id that comes twice, and more or longer text than fits end the call with a D-Bus error, and nothing is cut; so does a label with nothing to see, or with a character that turns the text around: 20 characters for the label of a button or option, 60 for that of a check box or of options, 6 rows of choices (a check box is one, options are one each and one for their label), each taking 80 of the 600 characters of the body | `access.rs`'s tests, `runa/consent` |
+| 11. Long button labels stand one under the other, and long labels of check boxes and options, a long app id and a long title wrap inside the card, also within a word. The icon, the title, the text, the app and the choices scroll when they need more room than a title of two lines and the longest text do, or than the screen has, so the buttons stay on screen. Each question starts at its top. A portal's labels are on its question only, not on another dialog that is up beside it | `tests.rs` |
 
-The title, text, labels and choices are the portal's, so another question needs no change here.
+| 12. The `icon` option is a themed icon's name. Its symbolic form shows over the title, tinted as the text is, apart from the app's icon. No option, an empty name, one the theme lacks, a path or an address shows no icon, and nothing is read from a path | `access.rs`'s and `tests.rs`'s tests, `runa/consent` |
+| 13. `modal` and `parent_window` change nothing: the dialog is the shell's own, over the windows, and is not made a child of the caller's window. It takes all keys, and the pointer on its monitor; windows on other monitors still take the pointer | `access.rs`'s tests (both values of `modal`); the surface is `dialog` in `surfaces.rs` |
+
+The title, text, labels, choices and icon are the portal's, so another question needs no change here.
 The Accounts portal passes "Allow" and "Deny" as its labels and no choices. Under the text is the app's icon, name and id.
+
+A background question that ends without Allow (Deny, Escape, a lock, a full queue or the deadline)
+can turn off an app's existing autostart: the frontend does that for every answer but Allow.
 
 ## Finishing a Matrix account's set up
 

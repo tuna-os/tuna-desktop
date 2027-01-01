@@ -91,7 +91,24 @@ class LedgerQualification(unittest.TestCase):
         for status in ("partial", "missing", "deviation", "untested", "pass (nested)"):
             result = self.check(self.row(status), complete=True)
             self.assertEqual(result.returncode, 1, status)
-            self.assertIn("v1 requires pass", result.stderr)
+            self.assertIn("v1 requires pass or an approved deviation", result.stderr)
+
+    def approved(self, value="James, 2026-12-31", **fields):
+        fields.setdefault("status", "deviation")
+        return self.row(**fields).replace("**Tests:**", f"**Approved:** {value}\n\n**Tests:**")
+
+    def test_v1_accepts_a_deviation_the_owner_approved(self):
+        result = self.check(self.approved(), complete=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Approval does not stand in for the tests.
+        self.assertEqual(self.check(self.approved(), complete=True, assertions="G-TEST fail test\n").returncode, 1)
+        self.assert_rejected(self.approved(refs=""), "approved deviation cites no test")
+
+    def test_only_the_owner_approves_and_only_a_deviation(self):
+        for value in ("", "yes", "Claude, 2026-12-31", "James", "not James, 2026-12-31"):
+            self.assert_rejected(self.approved(value), "Approved must read")
+        for status in ("pass", "pass (nested)", "partial", "missing", "untested"):
+            self.assert_rejected(self.approved(status=status), "only a deviation row can be approved")
 
     def test_incremental_check_still_accepts_known_incomplete_states(self):
         for status in ("partial", "missing", "deviation", "untested", "pass (nested)"):
@@ -279,8 +296,8 @@ class CommittedLedger(unittest.TestCase):
                 for path in (ROOT / root).rglob("*.rs"):
                     found.update(re.findall(r"\bfn\s+(\w+)", path.read_text(encoding="utf-8", errors="replace")))
             return found
-        # Runa builds in files of crates/shell-gtk/src, with their tests.
-        known = {"cargo": names("crates"), "runa": names("runa/src", "crates/shell-gtk/src")}
+        # Runa builds in the files of crates/shell-common/src, with their tests.
+        known = {"cargo": names("crates"), "runa": names("runa/src", "crates/shell-common/src")}
         rows, _ = parity_ledger.load(ROOT / "docs/parity")
         cited = [(row["id"], *ref.split(":", 1)) for row in rows for ref in row["tests"]]
         self.assertEqual([f"{row}: {kind}:{name}" for row, kind, name in cited

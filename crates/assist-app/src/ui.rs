@@ -1,9 +1,11 @@
 //! The window: one column that is rebuilt for each [`Screen`].
 //!
-//! On every screen the button that has the focus, and that Enter activates, is
-//! the one that allows nothing. Escape on the consent prompt refuses, and
-//! closing the window only closes it, which ends what the service holds.
-//! View only cannot be pressed until the prompt has been drawn for
+//! A button that has the focus, and that Enter activates, is one that allows
+//! nothing. Once the helper has had control, no redraw of that session, or of
+//! the screen that ends it, gives any button the focus or Enter: what is typed
+//! for the other computer must not press one. Escape on the consent prompt
+//! refuses, and closing the window only closes it, which ends what the service
+//! holds. View only cannot be pressed until the prompt has been drawn for
 //! [`ALLOW_DELAY`]. The second prompt, for control, keeps all of this, and
 //! while control is on a line says so, above the button that stops it.
 //!
@@ -23,6 +25,7 @@ use async_channel::Sender;
 use gtk4::prelude::*;
 use gtk4::{accessible, gdk, gio, glib};
 use libadwaita as adw;
+use libadwaita::prelude::*;
 
 use crate::decoder::Picture;
 use crate::input::{self, Broken, Input, ESCAPE_HOLD, FLUSH_EVERY};
@@ -290,6 +293,16 @@ fn point_at(picture: &gtk4::Picture, input: &Input, presses: &Sender<Press>) {
     picture.add_controller(focus);
 }
 
+/// The window comes back after a logout, and nothing in it does: an
+/// invitation, a code, consent, the chosen host and a session are never saved.
+pub fn restore_hooks() -> tuna_restorable::Hooks {
+    tuna_restorable::Hooks {
+        save: Box::new(tuna_restorable::State::new),
+        restore: Box::new(|_| {}),
+        keys: &[],
+    }
+}
+
 #[derive(Clone)]
 pub struct View {
     pub window: gtk4::Window,
@@ -301,6 +314,8 @@ pub struct View {
     input: Input,
     /// Whether the helper has control.
     on: Rc<Cell<bool>>,
+    /// Whether this helper session has had control.
+    controlled_once: Rc<Cell<bool>>,
     /// The helper's "Stop control", where the focus goes from the picture.
     stop: Rc<RefCell<Option<gtk4::Button>>>,
     /// Writes motion and scroll while control is on.
@@ -309,6 +324,11 @@ pub struct View {
 
 impl View {
     pub fn new(presses: Sender<Press>) -> Self {
+        Self::restorable(presses, None)
+    }
+
+    /// A window that is opened again after a logout when `restore` is some.
+    pub fn restorable(presses: Sender<Press>, restore: Option<&tuna_restorable::Restore>) -> Self {
         let column = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(12)
@@ -322,13 +342,11 @@ impl View {
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         content.append(&adw::HeaderBar::new());
         content.append(&column);
-        let window = adw::Window::builder()
-            .title("Remote Help")
-            .default_width(420)
-            .default_height(360)
-            .content(&content)
-            .build()
-            .upcast::<gtk4::Window>();
+        let window: adw::Window = tuna_restorable::window(restore, restore_hooks());
+        window.set_title(Some("Remote Help"));
+        window.set_default_size(420, 360);
+        window.set_content(Some(&content));
+        let window = window.upcast::<gtk4::Window>();
         let picture = gtk4::Picture::builder()
             .content_fit(gtk4::ContentFit::Contain)
             .can_shrink(true)
@@ -350,6 +368,7 @@ impl View {
             shown: Rc::default(),
             input: Input::default(),
             on: Rc::default(),
+            controlled_once: Rc::default(),
             stop: Rc::default(),
             ticker: Rc::default(),
         };
@@ -602,7 +621,8 @@ impl View {
         }
     }
 
-    /// Draws `screen`, and gives the focus and Enter to its safe button.
+    /// Draws `screen`, and gives the focus and Enter to its safe button, unless
+    /// the helper has had control and no longer has it.
     pub fn show(&self, screen: &Screen) {
         if let Screen::Browsing { hosts, note } = screen {
             // The list changes under the person's hands: only it is redrawn.
@@ -618,7 +638,25 @@ impl View {
         let on = matches!(screen, Screen::Viewing(_, Control::On));
         self.on.set(on);
         self.tick(on);
-        self.picture.set_focusable(on);
+        match screen {
+            _ if on => self.controlled_once.set(true),
+            Screen::Start | Screen::Inviting | Screen::Searching => self.controlled_once.set(false),
+            _ => {}
+        }
+        // What the helper types may still be meant for the other computer.
+        let guarded = !on
+            && self.controlled_once.get()
+            && matches!(
+                screen,
+                Screen::Viewing(..)
+                    | Screen::Leaving(_)
+                    | Screen::Over(_)
+                    | Screen::Closed
+                    | Screen::Ending
+            );
+        let viewing = matches!(screen, Screen::Viewing(..));
+        let keep = guarded && viewing && self.picture.is_focus();
+        self.picture.set_focusable(on || (guarded && viewing));
         *self.stop.borrow_mut() = None;
         if matches!(screen, Screen::Viewing(..)) {
             describe(&self.picture, on);
@@ -626,6 +664,10 @@ impl View {
             self.paint(None);
         }
         self.window.set_default_widget(None::<&gtk4::Widget>);
+        if guarded {
+            // GTK would later move the focus from a removed widget to a button.
+            gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk4::Widget>);
+        }
         while let Some(child) = self.column.first_child() {
             self.column.remove(&child);
         }
@@ -735,10 +777,25 @@ impl View {
             }
         };
         *self.shown.borrow_mut() = Some(screen.clone());
-        if let Some(button) = safe {
+        if keep {
+            self.picture.grab_focus();
+        } else if guarded {
+            // Or GTK may leave it on, or move it to, a button.
+            gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk4::Widget>);
+        } else if let Some(button) = safe {
             button.set_receives_default(true);
             self.window.set_default_widget(Some(&button));
             button.grab_focus();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn remote_help_saves_nothing() {
+        let hooks = super::restore_hooks();
+        assert!((hooks.save)().is_empty());
+        assert!(hooks.keys.is_empty());
     }
 }

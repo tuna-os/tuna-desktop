@@ -38,6 +38,12 @@ def render(manifest):
         lines.append(f"| {cell(step['id'])} | {cell(result)} | {cell('; '.join(layout))} |")
     if not manifest.get('steps'):
         lines.append('| none reached | | |')
+    memory = restore.get('window_memory') or {}
+    logins = [key for key in ('after_logout', 'after_reboot') if key in memory]
+    if logins:
+        lines += ['', '### App with no session support (`restore-windows`)', '',
+                  '| Login | Processes | Windows |', '|---|---|---|']
+        lines += [f"| {key} | {cell(memory[key]['processes'])} | {len(memory[key]['windows'])} |" for key in logins]
     order = restore.get('shutdown_ordering') or {}
     lines += ['', '### Shutdown order at reboot', '']
     if ordering is None:

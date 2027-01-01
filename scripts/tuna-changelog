@@ -1,0 +1,510 @@
+#!/usr/bin/env python3
+"""tuna-changelog: a release's page on GitHub, with every change and pictures.
+
+Usage:
+  scripts/tuna-changelog --tag TAG --sha SHA --prev PREV --frames DIR --out DIR
+                         [--previous-frames DIR] [--repo OWNER/NAME]
+                         [--pulls FILE] [--no-pull-pictures]
+
+Reads git (a full clone with tags), the GitHub API (gh) and two folders of
+screens that runa/parity took: this release's (--frames) and, when there is
+one, the last release's (--previous-frames). Writes to --out:
+
+  notes.md      the release page. The highlights in docs/releases/<tag>.md when
+                somebody wrote them (on main, else at SHA), then the pictures,
+                then every feature, fix and speed-up by area, then the known
+                limitations.
+  CHANGELOG.md  the same list with tests, CI and documentation too. Attached to
+                the release, as GitHub cuts a page off at 125,000 characters.
+  media/        the pictures notes.md shows, for the release-media branch.
+
+Pictures come from three places:
+  - The highlights' own. One named after a screen (59-dock.png) is replaced by
+    this release's picture of that screen, so the page never shows an older one.
+  - Screens that are new or look different since the last release, with the old
+    one beside it.
+  - Pictures in the descriptions of the merged pull requests.
+
+docs/release.md "The release page" is the contract.
+"""
+
+from __future__ import annotations
+
+import argparse
+import functools
+import html
+import io
+import json
+import posixpath
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import parity_ledger  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+MEDIA_BRANCH = "release-media"
+# GitHub refuses a release body over 125,000 characters.
+BODY_LIMIT = 120_000
+MAX_SCREENS = 24
+PICTURES_PER_PULL = 2
+MAX_PULL_PICTURES = 30
+MAX_PICTURE_BYTES = 10_000_000
+PICTURE_HOSTS = {"gist.githubusercontent.com", "raw.githubusercontent.com",
+                 "user-images.githubusercontent.com", "private-user-images.githubusercontent.com"}
+WIDTH = 1280
+
+# What a user can notice. The harness scripts straight under runa/ don't ship.
+SHIPPED = re.compile(r"^(crates/|share/|packaging/|third-party/|runa/(src|data|patches|extensions|settings|examples)/"
+                     r"|runa/Cargo\.(toml|lock)$|Cargo\.(toml|lock)$)")
+NOT_SHIPPED = re.compile(r"(\.md$|(^|/)tests?/|(^|/)benches/)")
+TITLE = re.compile(r"^\W*([A-Za-z]+)(?:\(([^)]*)\))?(!?):\s*(.+)$", re.S)
+KINDS = {"feat": "New", "fix": "Fixed", "perf": "Faster"}
+DEVELOPMENT = {"test", "tests", "ci", "docs", "chore", "build", "style", "refactor", "bench", "diag",
+               "land", "batch", "stack", "try", "proofs"}
+# One pull request that lands others. Those are listed in its place.
+BATCH = re.compile(r"^\W*(land|batch|stack)\b", re.I)
+DEVELOPMENT_SCOPES = {"ci", "vm", "vm-lane", "proof", "proofs", "test", "tests", "testing", "bench", "nightly", "deps",
+                      "tuna-agent", "scripts", "dev", "site", "gnome-reference", "qualification", "corral",
+                      "core-apps", "parity", "stress", "hw-qualify", "ledger"}
+# The first area that has the scope takes the change; what none has is "Desktop shell".
+AREAS = (
+    ("Desktop shell", ("runa", "shell", "shell-gtk", "panel", "dock", "quick-settings", "tray", "blur", "app-menu",
+                       "shell-host", "shell-common")),
+    ("Overview and search", ("overview", "search", "app-grid", "dash")),
+    ("Windows and layouts", ("compositor", "scroll", "mosaic", "tour", "layout-tour", "wm", "xwayland", "tiling")),
+    ("Notifications", ("notifications", "notify", "notification")),
+    ("Lock screen, login and first start", ("lock", "greeter", "welcome", "session", "session-restore", "keyring",
+                                            "session-manager", "polkit", "initial-setup")),
+    ("Accessibility and input", ("a11y", "osk", "input", "dictation", "read-aloud", "keys", "cursor", "shortcuts",
+                                 "ime", "magnifier")),
+    ("Screenshots, sharing and permissions", ("screencast", "screenshot", "capture", "portal", "portals",
+                                              "remote-desktop", "privacy", "clipboard", "location")),
+    ("Display and colour", ("drm", "color", "hdr", "colour-hdr", "display", "wallpaper", "explicit-sync")),
+    ("Accounts and cloud files", ("clouddrive", "identity", "identityd", "portal-accounts", "accounts", "transfer")),
+    ("Remote help and agents", ("assist", "assisted", "assist-app", "agent-screen", "crash-agent")),
+    ("Extensions", ("extensions", "extension", "extension-ports", "tailscale")),
+    ("Packages and updates", ("packaging", "nix", "marlin", "updates", "tuna")),
+)
+AREA_OF = {scope: area for area, scopes in AREAS for scope in scopes}
+
+# The share of pixels that has to differ by more than LEVELS before a screen
+# counts as changed. Two runs of the same code differ by up to CHANGED; the
+# title that #3925 brought back is 0.23. Some show the date or a big clock.
+LEVELS = 24
+CHANGED = 0.15
+# The clock in the top bar, on runa/parity's screen of 1280x800.
+CLOCK = (520, 0, 760, 32)
+DATED = re.compile(r"calendar|displays|message-|week-numbers|lock")
+CHANGED_DATED = 3.0
+
+
+def run(*args: str, check: bool = True) -> str:
+    return subprocess.run(list(args), check=check, capture_output=True, text=True).stdout
+
+
+def warn(text: str) -> None:
+    print(f"tuna-changelog: {text}", file=sys.stderr)
+
+
+# --- What was merged -------------------------------------------------------
+
+
+def merged(prev: str, sha: str) -> list[dict]:
+    """The first-parent commits from PREV to SHA, oldest first, each with its files."""
+    units = []
+    log = run("git", "log", "--first-parent", "--reverse", "--diff-merges=first-parent", "--name-only",
+              "--format=%x01%H%x02%P%x02%s%x02", f"{prev}..{sha}")
+    for block in log.split("\x01")[1:]:
+        commit, parents, subject, files = block.split("\x02", 3)
+        # A release branch merged back brings only what PREV's page has.
+        if any(subprocess.run(["git", "merge-base", "--is-ancestor", p, prev]).returncode == 0
+               for p in parents.split()[1:]):
+            continue
+        number = re.match(r"Merge pull request #(\d+)", subject) or re.search(r"\(#(\d+)\)$", subject)
+        units.append({"sha": commit, "title": re.sub(r"\s*\(#\d+\)$", "", subject),
+                      "number": int(number.group(1)) if number else None,
+                      "files": [f for f in files.splitlines() if f], "body": ""})
+    return units
+
+
+def inside(commit: str, title: str) -> set[int]:
+    """The pull requests, or issues, that a batch names in its title and its commits' subjects."""
+    log = run("git", "log", "--format=%s", f"{commit}^1..{commit}")
+    return {int(n) for n in re.findall(r"#(\d+)", title)
+            + re.findall(r"(?:^Merge pull request |\()#(\d+)", log, re.M)}
+
+
+def unpack(units: list[dict], repo: str, known: dict[int, dict] | None) -> list[dict]:
+    """UNITS with their titles and descriptions, and with what batches landed."""
+    given = known is not None
+    known = known if given else pulls(repo, {u["number"] for u in units if u["number"]})
+    for unit in units:
+        # A merge commit's subject only names the branch.
+        unit.update(known.get(unit["number"], {}))
+    listed = {u["number"] for u in units}
+    batches = {}
+    for unit in units:
+        if BATCH.match(unit["title"]):
+            batches[unit["sha"]] = inside(unit["sha"], unit["title"]) - listed
+            listed |= batches[unit["sha"]]
+    more = set().union(*batches.values()) - known.keys()
+    if more and not given:
+        known = known | pulls(repo, more)
+    result = []
+    for unit in units:
+        result += [{"sha": unit["sha"], "number": n, "files": [], **known[n]}
+                   for n in sorted(batches.get(unit["sha"], ())) if n in known]
+        result.append(unit)
+    return result
+
+
+def pulls(repo: str, wanted: set[int]) -> dict[int, dict]:
+    """Title and description of the WANTED pull requests, newest page first."""
+    found: dict[int, dict] = {}
+
+    def page(number: int) -> list[dict]:
+        return json.loads(run("gh", "api", f"repos/{repo}/pulls?state=closed&sort=created&direction=desc"
+                                           f"&per_page=100&page={number}"))
+
+    with ThreadPoolExecutor(5) as pool:
+        for first in range(1, 201, 5):
+            rows = [row for part in pool.map(page, range(first, first + 5)) for row in part]
+            found.update((r["number"], {"title": r["title"], "body": r["body"] or ""})
+                         for r in rows if r["number"] in wanted)
+            if len(rows) < 500 or len(found) == len(wanted) or rows[-1]["number"] < min(wanted):
+                break
+    return found
+
+
+def classify(unit: dict) -> None:
+    """Sets kind (New, Fixed, Faster, Other or None for development), area and text."""
+    match = TITLE.match(unit["title"])
+    kind, scope, _, text = match.groups() if match else ("", "", "", unit["title"])
+    kind, scopes = kind.lower(), [s.strip() for s in (scope or "").lower().split(",") if s.strip()]
+    if match and kind not in KINDS and kind not in DEVELOPMENT:
+        # "compositor: ..." names the area where others name the kind.
+        scopes, kind = [kind], ""
+    # What an earlier merge or a batch brought in has no files here.
+    ships = not unit["files"] or any(SHIPPED.match(f) and not NOT_SHIPPED.search(f) for f in unit["files"])
+    development = kind in DEVELOPMENT or BATCH.match(unit["title"]) or not ships or (scopes and all(s in DEVELOPMENT_SCOPES for s in scopes))
+    unit["kind"] = None if development else KINDS.get(kind, "Other")
+    unit["area"] = next((AREA_OF[s] for s in scopes if s in AREA_OF), "Desktop shell")
+    text = " ".join(text.split())
+    unit["text"] = text[:1].upper() + text[1:]
+
+
+def plain(text: str) -> str:
+    """TEXT for a list: no markup of its own, and no @name, which would notify someone."""
+    return re.sub(r"([\\`*_\[\]])", r"\\\1", html.escape(text, quote=False)).replace("@", "@<!-- -->")
+
+
+def entry(unit: dict, repo: str) -> str:
+    link = f"#{unit['number']}" if unit["number"] else f"https://github.com/{repo}/commit/{unit['sha']}"
+    return f"- {plain(unit['text'])} ({link})"
+
+
+def change_list(units: list[dict], repo: str, fold: bool) -> list[str]:
+    """Every change a user can notice, by area, then new, faster, fixed."""
+    lines = []
+    for area, _ in AREAS:
+        here = [u for u in units if u["kind"] and u["area"] == area]
+        if not here:
+            continue
+        lines += ([f"<details><summary><b>{area}</b> ({len(here)})</summary>", ""] if fold
+                  else [f"### {area}", ""])
+        for kind in ("New", "Faster", "Fixed", "Other"):
+            rows = [entry(u, repo) for u in here if u["kind"] == kind]
+            if rows:
+                lines += [f"**{kind}**", "", *rows, ""]
+        lines += ["</details>", ""] if fold else []
+    return lines
+
+
+# --- Pictures --------------------------------------------------------------
+
+
+def screens(folder: Path | None) -> dict[str, Path]:
+    """Runa's screens in a runa/parity output folder, by name."""
+    if not folder:
+        return {}
+    inner = folder / "runa"
+    # Taken only to tell the next one from it.
+    return {f.stem: f for f in sorted((inner if inner.is_dir() else folder).glob("*.png")) if "-before-a-" not in f.stem}
+
+
+def difference(old: Path, new: Path) -> tuple[float, tuple[int, int, int, int] | None]:
+    """The share of pixels, in per cent, that differ by more than LEVELS, and the box around them."""
+    from PIL import Image, ImageChops
+    with Image.open(old) as a, Image.open(new) as b:
+        a, b = a.convert("RGB"), b.convert("RGB")
+    if a.size != b.size:
+        return 100.0, None
+    most = functools.reduce(ImageChops.lighter, ImageChops.difference(a, b).split())
+    marked = most.point(lambda level: 255 if level > LEVELS else 0)
+    marked.paste(0, CLOCK)
+    return 100 * marked.histogram()[255] / (a.width * a.height), marked.getbbox()
+
+
+def around(box: tuple[int, int, int, int] | None, size: tuple[int, int]) -> tuple[int, int, int, int] | None:
+    """The part of a picture to show for a change in BOX: at least half of it each way."""
+    if box is None:
+        return None
+    part = []
+    for low, high, whole in ((box[0], box[2], size[0]), (box[1], box[3], size[1])):
+        length = min(whole, max(high - low + 80, whole // 2))
+        start = min(max((low + high - length) // 2, 0), whole - length)
+        part.append((start, start + length))
+    return part[0][0], part[1][0], part[0][1], part[1][1]
+
+
+def compare(old: dict[str, Path], new: dict[str, Path]) -> tuple[list[str], dict[str, tuple | None]]:
+    """(new screens, changed screens with the box around the change, most changed first)."""
+    fresh = [name for name in new if name not in old]
+    changed = []
+    for name in new:
+        if name in old:
+            share, box = difference(old[name], new[name])
+            if share > (CHANGED_DATED if DATED.search(name) else CHANGED):
+                changed.append((share, name, box))
+    return fresh, {name: box for _, name, box in sorted(changed, key=lambda row: -row[0])}
+
+
+def captions() -> dict[str, str]:
+    features = json.loads((ROOT / "site/features.json").read_text())
+    return {f["state"]: f"{f['name']}: {f['text']}" for group in features for f in group["features"] if f.get("state")}
+
+
+def caption(name: str, known: dict[str, str]) -> str:
+    words = re.sub(r"^\d+[a-z]?-", "", name).replace("-", " ").replace("osd", "on-screen display")
+    return known.get(name) or words[:1].upper() + words[1:]
+
+
+class Media:
+    """The pictures the page shows. Each is decoded and written anew, so that nothing but pixels gets out."""
+
+    def __init__(self, folder: Path, base: str):
+        self.folder, self.base = folder, base
+        folder.mkdir(parents=True, exist_ok=True)
+
+    def add(self, name: str, source, box: tuple | None = None) -> str:
+        """Writes SOURCE (a file or its bytes), or the part around BOX, and returns its address."""
+        from PIL import Image
+        with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as image:
+            image = image.convert("RGB").crop(around(box, image.size))
+            if image.width > WIDTH:
+                image = image.resize((WIDTH, round(image.height * WIDTH / image.width)), Image.LANCZOS)
+            image.save(self.folder / f"{name}.jpg", quality=88, optimize=True)
+        return f"{self.base}/{urllib.parse.quote(name)}.jpg"
+
+
+def picture(address: str, alt: str, width: int | None = None) -> str:
+    size = f' width="{width}"' if width else ""
+    return f'<img src="{address}" alt="{html.escape(alt)}"{size}>'
+
+
+def pull_pictures(unit: dict) -> list[str]:
+    """The addresses of the pictures in a description that show the change best."""
+    found = re.findall(r"!\[([^\]]*)\]\(([^)\s]+)\)", unit["body"])
+    found += [(alt, src) for src, alt in re.findall(r'<img[^>]*?src="([^"]+)"(?:[^>]*?alt="([^"]*)")?', unit["body"])]
+    allowed = []
+    for alt, address in found:
+        parts = urllib.parse.urlsplit(address)
+        attachment = parts.hostname == "github.com" and parts.path.startswith("/user-attachments/assets/")
+        if parts.scheme == "https" and (parts.hostname in PICTURE_HOSTS or attachment):
+            allowed.append((not re.search(r"before.?after|compar", f"{alt} {address}", re.I), address))
+    return list(dict.fromkeys(address for _, address in sorted(allowed, key=lambda row: row[0])))[:PICTURES_PER_PULL]
+
+
+def download(address: str) -> bytes:
+    with urllib.request.urlopen(address, timeout=30) as response:
+        data = response.read(MAX_PICTURE_BYTES + 1)
+    if len(data) > MAX_PICTURE_BYTES:
+        raise ValueError("too large")
+    return data
+
+
+def pull_section(units: list[dict], media: Media, repo: str, get=download) -> list[str]:
+    """Changes whose pull request has pictures, with them."""
+    lines, count = [], 0
+    for unit in reversed(units):
+        if not unit["kind"]:
+            continue
+        shown = []
+        for index, address in enumerate(pull_pictures(unit) if count < MAX_PULL_PICTURES else []):
+            try:
+                shown.append(media.add(f"pr-{unit['number']}-{index + 1}", get(address)))
+            except (urllib.error.URLError, OSError, ValueError) as error:
+                warn(f"#{unit['number']}: no picture from {address}: {error}")
+        count += len(shown)
+        if shown:
+            lines += [entry(unit, repo).removeprefix("- "), "",
+                      *(picture(address, unit["text"], 640) for address in shown), ""]
+    return lines
+
+
+def screen_section(old: dict[str, Path], new: dict[str, Path], used: set[str], media: Media, prev: str) -> list[str]:
+    """New screens, and changed ones beside what they looked like."""
+    known = captions()
+    fresh, changed = compare(old, new)
+    # Those with a caption of their own say the most.
+    fresh = sorted((n for n in fresh if n not in used), key=lambda n: (n not in known, n))
+    lines, room = [], MAX_SCREENS
+    if changed:
+        lines += [f"| {prev} | Now |", "|---|---|"]
+        for name in list(changed)[:room]:
+            # Names of their own: the highlights may show the whole screen.
+            before = media.add(f"{name}-before", old[name], changed[name])
+            after = media.add(f"{name}-after", new[name], changed[name])
+            text = caption(name, known).replace("|", "/")
+            lines.append(f"| {picture(before, f'{text}, before', 440)} | {picture(after, text, 440)}<br>{html.escape(text)} |")
+        room -= min(len(changed), room)
+        lines.append("")
+    for name in fresh[:max(room, 0)]:
+        text = caption(name, known)
+        lines += [f"**{html.escape(text.split(':')[0])}.** {html.escape(text.partition(': ')[2])}".rstrip(), "",
+                  picture(media.add(name, new[name]), text, 640), ""]
+    left = len(changed) + len(fresh) - MAX_SCREENS
+    if left > 0:
+        lines += [f"{left} more screens are new or different.", ""]
+    return lines
+
+
+# --- The page --------------------------------------------------------------
+
+
+def curated(tag: str, sha: str) -> tuple[str, str] | None:
+    """(commit, text) of the highlights somebody wrote, if there are any."""
+    for commit in ("origin/main", sha):
+        got = subprocess.run(["git", "show", f"{commit}:docs/releases/{tag}.md"], capture_output=True, text=True)
+        if got.returncode == 0:
+            return run("git", "rev-parse", commit).strip(), got.stdout
+    return None
+
+
+def publish_highlights(text: str, commit: str, repo: str, new: dict[str, Path], media: Media) -> tuple[str, set[str]]:
+    """TEXT with this release's pictures and with links that work outside docs/releases/."""
+    used: set[str] = set()
+
+    def target(address: str) -> str:
+        return posixpath.normpath(posixpath.join("docs/releases", address))
+
+    def image(match: re.Match) -> str:
+        alt, address = match.groups()
+        if "://" in address:
+            return match.group(0)
+        name = Path(address).stem
+        used.add(name)
+        source = new.get(name)
+        if source is None:
+            source = subprocess.run(["git", "show", f"{commit}:{target(address)}"], check=True, capture_output=True).stdout
+        return f"![{alt}]({media.add(name, source)})"
+
+    def link(match: re.Match) -> str:
+        address = match.group(2)
+        if re.match(r"[a-z]+:|#", address):
+            return match.group(0)
+        path, mark, anchor = address.partition("#")
+        return f"[{match.group(1)}](https://github.com/{repo}/blob/{commit}/{target(path)}{mark}{anchor})"
+
+    text = re.sub(r"!\[([^\]]*)\]\(([^)\s]+)\)", image, text)
+    return re.sub(r"(?<!!)\[([^\]]*)\]\(([^)\s]+)\)", link, text), used
+
+
+def introduction(tag: str, sha: str, repo: str) -> str:
+    version = tag.removeprefix("v")
+    return (f"A prerelease of Tuna Desktop from green `main` at `{sha[:12]}`. Package versions: Debian "
+            f"`{version.replace('-', '~', 1)}`, Arch `{version.replace('-', '', 1)}`; `--version` reports `{version}`. "
+            f"This is a beta. It does not claim the [v1 gates](https://github.com/{repo}/blob/{sha}/docs/v1.md). The "
+            f"[visual review](https://github.com/{repo}/blob/{sha}/docs/reviews/{tag}.md) compares its screens with "
+            f"GNOME 51.")
+
+
+def limitations(sha: str) -> list[str]:
+    rows, errors = parity_ledger.load_commit(sha)
+    if errors or not rows:
+        raise SystemExit(f"tuna-changelog: no readable parity ledger at {sha}: {'; '.join(errors) or 'no rows'}")
+    return [f"- {r['id']} ({r['status']}): {r['behavior']}" for r in rows if r["status"] != "pass"]
+
+
+def build(a: argparse.Namespace) -> None:
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    units = merged(a.prev, a.sha)
+    known = {int(k): v for k, v in json.loads(Path(a.pulls).read_text()).items()} if a.pulls else None
+    units = unpack(units, a.repo, known)
+    for unit in units:
+        classify(unit)
+    noticed = [u for u in units if u["kind"]]
+    inner = [u for u in units if not u["kind"]]
+
+    media = Media(out / "media", f"https://raw.githubusercontent.com/{a.repo}/{MEDIA_BRANCH}/{urllib.parse.quote(a.tag)}")
+    new, old = screens(Path(a.frames)), screens(Path(a.previous_frames) if a.previous_frames else None)
+    if not new:
+        raise SystemExit(f"tuna-changelog: no screens in {a.frames}; a release page needs its pictures")
+    own = curated(a.tag, a.sha)
+    title = f"# Tuna Desktop {a.tag.removeprefix('v')}"
+    if own:
+        text, used = publish_highlights(own[1], own[0], a.repo, new, media)
+        head = [text.strip(), ""]
+    else:
+        used, head = set(), [title, "", introduction(a.tag, a.sha, a.repo), ""]
+
+    shown = screen_section(old, new, used, media, a.prev)
+    if shown:
+        what = "New and changed screens" if old else "More screens"
+        if not old:
+            # Not what changed, so not in the way of what did.
+            shown = ["<details><summary>Show them</summary>", "", *shown, "</details>", ""]
+        head += [f"## {what}", "", "Taken by CI from this release's commit.", "", *shown]
+    if not a.no_pull_pictures:
+        pictured = pull_section(units, media, a.repo)
+        if pictured:
+            head += ["## Changes in pictures", "", "From the pull requests that made them.", "", *pictured]
+
+    compared = f"https://github.com/{a.repo}/compare/{a.prev}...{a.tag}"
+    attached = f"https://github.com/{a.repo}/releases/download/{a.tag}/CHANGELOG.md"
+    counts = (f"{len(noticed)} changes since {a.prev} that you can notice. {len(inner)} more to tests, CI and "
+              f"documentation are in the attached [CHANGELOG.md]({attached}); every commit is in the [comparison]({compared}).")
+    limits = limitations(a.sha)
+    tail = [] if own and "## Known limitations" in own[1] else [
+        "## Known limitations", "",
+        f"<details><summary>{len(limits)} capabilities do not have full proof of parity with GNOME 51 yet</summary>", "",
+        *limits, "", "</details>", ""]
+
+    page = "\n".join([*head, "## Full changelog", "", counts, "", *change_list(units, a.repo, True), *tail])
+    if len(page) > BODY_LIMIT:
+        warn(f"the page would have {len(page)} characters; its list is only in CHANGELOG.md")
+        page = "\n".join([*head, "## Full changelog", "", counts, "",
+                          f"The list is too long for this page: read it in [CHANGELOG.md]({attached}).", "", *tail])
+    if len(page) > BODY_LIMIT:
+        raise SystemExit(f"tuna-changelog: the page has {len(page)} characters without its list; shorten docs/releases/{a.tag}.md")
+    (out / "notes.md").write_text(page.rstrip() + "\n")
+    (out / "CHANGELOG.md").write_text("\n".join([
+        title, "", f"Every pull request from {a.prev} to `{a.sha[:12]}`: {len(units)}.", "",
+        *change_list(units, a.repo, False), "### Tests, CI and documentation", "",
+        *(entry(u, a.repo) for u in inner), ""]))
+    print(f"{len(noticed)} noticeable changes, {len(inner)} others, {len(list(media.folder.iterdir()))} pictures, "
+          f"{len(page)} characters")
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for name in ("--tag", "--sha", "--prev", "--frames", "--out"):
+        p.add_argument(name, required=True)
+    p.add_argument("--previous-frames")
+    p.add_argument("--repo", default="tuna-os/tuna-desktop")
+    p.add_argument("--pulls", help="read the pull requests from this JSON file ({number: {title, body}}), not from GitHub")
+    p.add_argument("--no-pull-pictures", action="store_true")
+    build(p.parse_args())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

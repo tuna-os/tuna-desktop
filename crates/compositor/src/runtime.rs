@@ -36,6 +36,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Transform},
     wayland::seat::WaylandFocus,
 };
+use tuna_shell_control::features::layout_window_moved::LayoutWindowMoved;
 
 use crate::control::{ControlHub, PeerGate};
 use crate::lock::{content_visible, SessionLock, UnlockDecision, DEFAULT_IDLE_TIMEOUT_MS};
@@ -1725,6 +1726,7 @@ impl Drop for Runtime {
         // Mutter does when its display closes at logout.
         let recorded = self.manager.save_window_sessions(&mut self.state);
         eprintln!("tuna-compositor: window sessions saved at exit: {recorded} open windows");
+        self.manager.keep_last_windows(&self.state.outputs);
         if let Some(worker) = &self.unlock_worker {
             worker.cancel.cancel();
         }
@@ -2409,8 +2411,17 @@ impl Runtime {
                     motion::FORCE_ANIMATIONS_ENV
                 );
             }
+            let force_blur = std::env::var(motion::FORCE_BLUR_ENV).ok();
+            let no_blur = motion::inhibits_blur(software_hardware_session, force_blur.as_deref());
+            if no_blur {
+                eprintln!(
+                    "tuna-compositor: software rendering: blur is off ({}=1 forces it)",
+                    motion::FORCE_BLUR_ENV
+                );
+            }
             // Always set, so a value inherited from an outer session
             // never reaches this session's shell.
+            shell.set_env(motion::INHIBIT_BLUR_ENV, if no_blur { "1" } else { "0" });
             shell.set_env(
                 motion::INHIBIT_ANIMATIONS_ENV,
                 if inhibit { "1" } else { "0" },
@@ -3723,6 +3734,7 @@ impl Runtime {
     }
 
     fn route_manager_input(&mut self, input: ManagerInput) {
+        self.touch.note_pointer_visibility(&input);
         // Ahead of every early return: also input an accessibility client
         // consumes, and input to the lock screen.
         self.power_save_input(crate::power_save::input_wakes(&input));
@@ -4518,7 +4530,7 @@ impl Runtime {
                 "width": self.manager.focus_ring().width,
                 "color": self
                     .manager
-                    .focus_ring_color(&self.state)
+                    .focus_ring_color(&self.state, self.wallpaper.accent())
                     .map(rgb_json),
             },
             // The gradient drawn instead of that colour, if one is set.
@@ -5348,7 +5360,7 @@ impl Runtime {
             overview_open: self.control.overview_open(),
             app_grid: self.overview_app_grid,
             search: self.overview_search,
-            secondary: self.swipe_over_secondary(),
+            secondary: self.swipe_over_secondary(self.manager.pointer_pos()),
         };
         overview_wheel_step(
             &mut self.overview_wheel,
@@ -5714,7 +5726,10 @@ impl Runtime {
                         begin,
                     }) => {
                         if begin {
-                            self.begin_swipe_target(orientation, time);
+                            let source = SwipeSource::Touchpad {
+                                fingers: self.shell_swipe.fingers(),
+                            };
+                            self.begin_swipe_target(source, orientation, time);
                         }
                         self.update_swipe_target(delta, time);
                         true
@@ -5764,16 +5779,35 @@ impl Runtime {
     /// In the overview's window picker, whose workspaces are a column in
     /// scroll mode, the vertical workspace swipe moves them (#2004); every
     /// other swipe there, and all of them over the app grid, are GNOME's.
-    fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
+    ///
+    /// Fingers on a touchscreen follow the same mapping, by their number;
+    /// where they are decides the monitor, not the pointer.
+    fn begin_swipe_target(
+        &mut self,
+        source: SwipeSource,
+        orientation: crate::touchpad_swipe::Orientation,
+        time: u32,
+    ) {
         use crate::touchpad_swipe::{Orientation, ScrollModeSwipe, TOUCHPAD_BASE_HEIGHT};
         use crate::workspace_slide::TOUCHPAD_BASE_WIDTH;
-        match self.scroll_mode_swipe(orientation) {
+        let at = source.position(self.manager.pointer_pos());
+        match self.scroll_mode_swipe(source.fingers(), orientation) {
             ScrollModeSwipe::Strip => {
-                self.swipe_target = if self.manager.strip_swipe_begin(
-                    &mut self.state,
-                    time,
-                    self.strip_swipe_tuning,
-                ) {
+                let begun = match source {
+                    SwipeSource::Touchpad { .. } => self.manager.strip_swipe_begin(
+                        &mut self.state,
+                        time,
+                        self.strip_swipe_tuning,
+                    ),
+                    // The touchpad's tuning would move the view off the
+                    // fingers.
+                    SwipeSource::Touch { .. } => self.manager.strip_touch_swipe_begin(
+                        &mut self.state,
+                        time,
+                        crate::strip_swipe::SwipeTuning::default(),
+                    ),
+                };
+                self.swipe_target = if begun {
                     SwipeTarget::Strip
                 } else {
                     SwipeTarget::None
@@ -5781,7 +5815,7 @@ impl Runtime {
                 return;
             }
             ScrollModeSwipe::Workspaces => {
-                self.swipe_target = if self.swipe_over_secondary() {
+                self.swipe_target = if self.swipe_over_secondary(at) {
                     SwipeTarget::None
                 } else if self.control.overview_open() {
                     self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_HEIGHT);
@@ -5804,7 +5838,7 @@ impl Runtime {
                 self.overview_motion.swipe_begin(time, app_grid);
                 SwipeTarget::Overview { travel: 0.0 }
             }
-            Orientation::Horizontal if self.swipe_over_secondary() => SwipeTarget::None,
+            Orientation::Horizontal if self.swipe_over_secondary(at) => SwipeTarget::None,
             Orientation::Horizontal if self.control.overview_open() => {
                 self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_WIDTH);
                 SwipeTarget::OverviewWorkspaces
@@ -5847,10 +5881,11 @@ impl Runtime {
         }
     }
 
-    /// Whether the held swipe follows niri's scroll-mode mapping now, and
-    /// how, or GNOME's.
+    /// Whether a swipe of `fingers` follows niri's scroll-mode mapping
+    /// now, and how, or GNOME's.
     fn scroll_mode_swipe(
         &self,
+        fingers: u32,
         orientation: crate::touchpad_swipe::Orientation,
     ) -> crate::touchpad_swipe::ScrollModeSwipe {
         use crate::touchpad_swipe::{SwipeMapping, SwipePlace};
@@ -5868,7 +5903,7 @@ impl Runtime {
             strip: self.strip_swipe_fingers,
             workspace: self.workspace_swipe_fingers,
         }
-        .choose(orientation, self.shell_swipe.fingers())
+        .choose(orientation, fingers)
     }
 
     /// A swipe holds the open overview's workspaces, `distance` touchpad
@@ -5953,9 +5988,9 @@ impl Runtime {
             });
     }
 
-    /// Whether the pointer, where a swipe acts, is over a monitor other
-    /// than the primary while workspaces are only on the primary.
-    fn swipe_over_secondary(&self) -> bool {
+    /// Whether `at`, where a swipe acts, is over a monitor other than the
+    /// primary while workspaces are only on the primary.
+    fn swipe_over_secondary(&self, at: Point<f64, Logical>) -> bool {
         if !self.input_settings.workspace_policy.only_on_primary {
             return false;
         }
@@ -5971,9 +6006,8 @@ impl Runtime {
                 primary,
             })
             .collect();
-        let pointer = self.manager.pointer_pos();
         crate::workspace_policy::on_secondary(
-            (pointer.x.floor() as i32, pointer.y.floor() as i32, 1, 1),
+            (at.x.floor() as i32, at.y.floor() as i32, 1, 1),
             &outputs,
         )
     }
@@ -6301,6 +6335,9 @@ impl Runtime {
 
     /// What the pointer looks like over the unlocked session.
     fn session_pointer(&self) -> crate::cursor::Pointer {
+        if self.touch.hides_pointer() {
+            return crate::cursor::Pointer::Hidden;
+        }
         unlocked_pointer(
             &self.state,
             &self.manager,
@@ -6325,7 +6362,8 @@ impl Runtime {
             false,
             self.blank_alpha(),
             self.input_capture.is_capturing(),
-        ) && self.state.tablet_cursor.is_none()
+        ) && !self.touch.hides_pointer()
+            && self.state.tablet_cursor.is_none()
     }
 
     /// Physical size of window `id` at its output's scale, and the scale.
@@ -8403,7 +8441,8 @@ impl Runtime {
     }
 
     /// What the user did in scroll mode since the last tick
-    /// (`LayoutEvent`), for its tour (#2015). What changes behind the lock
+    /// (`LayoutEvent`, and `LayoutWindowMoved` naming each window moved to
+    /// another workspace), for its tour (#2015). What changes behind the lock
     /// screen is not reported, then or later.
     fn publish_layout_events(&mut self) {
         if self.is_locked() {
@@ -8414,6 +8453,12 @@ impl Runtime {
         for event in events {
             if let Err(error) = self.control.send_feature(&event) {
                 eprintln!("tuna-compositor: layout event not sent: {error}");
+            }
+        }
+        for window in self.layout_events.take_moved() {
+            let moved = LayoutWindowMoved { window };
+            if let Err(error) = self.control.send_feature(&moved) {
+                eprintln!("tuna-compositor: moved window not sent: {error}");
             }
         }
     }
@@ -8893,6 +8938,8 @@ impl Runtime {
             // A held primary press on the bare wallpaper: GNOME's long
             // press that opens the background menu.
             self.manager.background_menu_deadline(),
+            // A finger resting on a window of the overview.
+            self.touch.overview_deadline(),
             // Window sessions are written 3 s after a change (Mutter).
             self.state.window_sessions().save_deadline(),
             // The list of windows kept across logins.
@@ -9645,6 +9692,7 @@ impl Runtime {
                     strip_floated: self.manager.strip_floated(window),
                 });
         }
+        self.tick_touch_overview(Instant::now());
         // Right clicks and long presses on the bare wallpaper: GNOME's
         // background menu, drawn by the shell.
         let locked = self.is_locked();
@@ -10759,6 +10807,8 @@ impl Runtime {
             if let Some(ids) = &raw.round_corner_app_ids {
                 self.manager.set_round_corner_app_ids(ids);
             }
+            self.manager
+                .set_round_all_corners(raw.round_all_corners.unwrap_or(false));
             // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
             self.manager.set_launcher_app_ids(
                 &mut self.state,
@@ -11237,7 +11287,7 @@ impl Runtime {
             self.state.has_lock_surfaces(),
             blank_alpha,
             self.input_capture.is_capturing(),
-        );
+        ) && (!self.touch.hides_pointer() || self.state.tablet_cursor.is_some());
         // A pending app launch shows the busy cursor (#1193).
         let busy = self.state.startup.pending(Instant::now());
         let (cursor_what, cursor_pos_override) = frame_pointer(
@@ -11482,6 +11532,7 @@ impl Runtime {
                             .night_light
                             .effect_bits()
                             .into_iter()
+                            .chain([self.manager.round_corner_generation()])
                             .chain(wellbeing.bits())
                             .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                             .collect(),
@@ -12038,6 +12089,7 @@ impl Runtime {
                                 .chain([u32::from(out.tint_fallback)])
                                 // A brightness step repaints in HDR mode.
                                 .chain(sdr_gain.map(f32::to_bits))
+                                .chain([self.manager.round_corner_generation()])
                                 .chain(wellbeing.bits())
                                 .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                                 .collect(),
@@ -12770,6 +12822,33 @@ fn power_save_pending(
     crate::frame_timing::pending_callbacks(&roots)
 }
 
+/// Where a committed swipe comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SwipeSource {
+    /// It acts where the pointer is.
+    Touchpad { fingers: u32 },
+    /// It acts where the fingers are.
+    Touch {
+        fingers: u32,
+        at: Point<f64, Logical>,
+    },
+}
+
+impl SwipeSource {
+    fn fingers(self) -> u32 {
+        match self {
+            Self::Touchpad { fingers } | Self::Touch { fingers, .. } => fingers,
+        }
+    }
+
+    fn position(self, pointer: Point<f64, Logical>) -> Point<f64, Logical> {
+        match self {
+            Self::Touchpad { .. } => pointer,
+            Self::Touch { at, .. } => at,
+        }
+    }
+}
+
 /// The tracker a committed touchpad swipe drives.
 #[derive(Debug)]
 enum SwipeTarget {
@@ -12902,7 +12981,8 @@ fn preview_elements(
     let Some(layout) = overview else {
         return Vec::new();
     };
-    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews, excluded)
+    let previews = layout.drawn_previews();
+    previews_to_elements(renderer, mipmaps, manager, view, &previews, excluded)
 }
 
 /// Window surfaces drawn scaled into preview rects, front to back.
@@ -13288,11 +13368,12 @@ struct Scene {
     /// drawn in front of `elements[index..]`, in physical pixels.
     snapshots: Vec<(usize, SnapshotElement, f32)>,
     /// The snapshots (by element id) drawn with their corners clipped round.
-    /// With the size of the whole snapshot, which a clip may cut.
+    /// With where the frame lies in the whole snapshot, which a clip may
+    /// cut.
     snapshot_corners: Vec<(
         smithay::backend::renderer::element::Id,
         crate::scaled_surface::Corner,
-        smithay::utils::Size<i32, smithay::utils::Physical>,
+        crate::overview_card::ClipArea,
     )>,
     brightness: Vec<f32>,
     dim_program: Option<smithay::backend::renderer::gles::GlesTexProgram>,
@@ -13315,6 +13396,8 @@ struct Scene {
         usize,
         smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
     )>,
+    /// The program that rounds a wallpaper copy's corners.
+    still_clip: Option<smithay::backend::renderer::gles::GlesTexProgram>,
 }
 
 /// The output [`Scene::use_stills`] draws on.
@@ -13375,7 +13458,9 @@ fn blur_behind(
         ),
     };
     let frame_scale = sx.max(sy);
+    let round = element.blur_round(&surface.rects, surface.size, scale.into());
     crate::background_blur::Behind {
+        round,
         index,
         rects,
         radius: (radius * frame_scale) as f32,
@@ -13442,13 +13527,15 @@ impl Scene {
             top_blur: Vec::new(),
             blur_markers: Vec::new(),
             stills: Vec::new(),
+            still_clip: None,
         }
     }
 
     /// Find the surfaces among `elements` with a committed
     /// ext-background-effect blur region (none: no work at all), in
-    /// frame pixels at the pass `scale`, clipped to the surface.
-    fn with_blur(mut self, state: &State, scale: f64) -> Self {
+    /// frame pixels at the pass `scale`, clipped to the surface. In the
+    /// `overview` only the bar may keep its static blur.
+    fn with_blur(mut self, state: &State, scale: f64, overview: bool) -> Self {
         use smithay::backend::renderer::element::Element;
         let blurred = state.protocols.background_effects.blurred();
         if blurred.is_empty() {
@@ -13470,7 +13557,7 @@ impl Scene {
             // Logical surface pixels to frame pixels, rescaling included.
             let look = surface
                 .style
-                .filter(|_| surface.still)
+                .filter(|_| surface.takes_still(overview))
                 .and_then(|style| style.still_look(scale));
             let behind = blur_behind(surface, under, element, scale, look);
             let Some(mark) = behind.mark() else {
@@ -13524,9 +13611,10 @@ impl Scene {
 
     /// Blur my Shell's static blur: give each surface that asks for it the
     /// wallpaper's blurred copy, once `backdrop` has put the picture on
-    /// this output. A surface whose copy is not there stays blurred live,
-    /// as all are where the desktop's wallpaper does not show (`!paper`):
-    /// the overview has a backdrop of its own.
+    /// this output. A surface whose copy is not there stays blurred live.
+    /// Where the desktop's wallpaper does not show (`!paper`) no copy is
+    /// dropped: the bar draws the one it had until the shell takes its
+    /// blur away ([`crate::background_effect::Blurred::takes_still`]).
     fn use_stills(
         &mut self,
         wallpaper: &mut Wallpaper,
@@ -13540,11 +13628,11 @@ impl Scene {
             scale,
             paper,
         } = output;
-        if !paper {
-            return;
+        if paper {
+            wallpaper.keep_stills(name, (size.w, size.h), &effects.still_looks(scale));
         }
-        wallpaper.keep_stills(name, (size.w, size.h), &effects.still_looks(scale));
         let whole = Rectangle::from_size(size);
+        self.still_clip = crate::overview_card::program(renderer);
         for (blur, marker) in self.blur.iter_mut().zip(&mut self.blur_markers) {
             // The other outputs' layers are in the scene too.
             if !blur.rects.iter().any(|rect| rect.overlaps(whole)) {
@@ -14261,7 +14349,7 @@ fn focus_ring_elements(
             crate::windows::FocusIndicator::Ring => {
                 let look = if mark.focused {
                     manager
-                        .focus_ring_color(state)
+                        .focus_ring_color(state, accent)
                         .map(|color| (color, manager.focus_ring_gradient(state)))
                 } else {
                     Some(manager.unfocused_ring_look(mark.window))
@@ -14877,7 +14965,7 @@ mod focus_ring_tests {
             assert_eq!(ring, FocusRing::default());
             let drawn = draw(ring, true, false);
             assert_eq!(drawn.len(), 4);
-            let [r, g, b] = ring.active;
+            let [r, g, b] = ring.color(true, false);
             assert!(drawn
                 .iter()
                 .all(|solid| solid.color() == Color32F::new(r, g, b, 1.0)));
@@ -15051,10 +15139,7 @@ mod focus_ring_tests {
     #[test]
     fn focus_ring_keys_fall_back_to_niris_defaults() {
         let default = FocusRing::default();
-        assert_eq!(
-            FocusRing::from_keys(4, "#7fc8ff", "#505050", "#9b0000"),
-            default
-        );
+        assert_eq!(FocusRing::from_keys(4, "", "#505050", "#9b0000"), default);
         assert_eq!(FocusRing::from_keys(4, "blue", "", "#12"), default);
         assert_eq!(FocusRing::from_keys(-3, "", "", "").width, 0);
     }
@@ -15201,8 +15286,9 @@ fn stash_clip(
 }
 
 /// Stacks the window, stash and popup layers bottom to top, each a list of
-/// elements with the owner of each. While there is a stash, the popups of
-/// ordinary windows go above the miniatures, as input picks them first.
+/// elements with the owner of each. In scroll mode, and while there is a
+/// stash, the popups of ordinary windows go above every window and
+/// miniature, as input picks them first.
 fn stack_layers<E, O>(
     windows: (Vec<E>, Vec<O>),
     stash: (Vec<E>, Vec<O>),
@@ -15252,7 +15338,7 @@ fn scene_elements(
             })
             .unwrap_or_default(),
         )
-        .with_blur(state, view.scale);
+        .with_blur(state, view.scale, false);
     }
     if overview.is_some() {
         // Overview (#54): windows are drawn as rescaled previews in
@@ -15284,19 +15370,22 @@ fn scene_elements(
         let mut scene = Scene::flat(crate::layer::front_to_back(elements));
         // For the previews, drawn beneath this scene.
         scene.dim_program = dim_program(renderer, manager);
-        return scene.with_blur(state, view.scale);
+        return scene.with_blur(state, view.scale, true);
     }
     let mut elements: Vec<PreviewElement> = Vec::new();
     let mut owners: Vec<Option<u64>> = Vec::new();
     let mut stashed_elements = Vec::new();
     let mut stashed_owners = Vec::new();
-    // Ordinary windows' popups, held back only while there is a stash.
+    // Ordinary windows' popups, held back in scroll mode, where the strip's
+    // column order would put a neighbour over a menu, and while there is a
+    // stash.
     let mut popup_elements = Vec::new();
     let mut popup_owners = Vec::new();
-    let has_stash = manager
-        .render_entries()
-        .iter()
-        .any(|(id, _, _)| crate::window_lifecycle::miniature_on_top(manager, *id));
+    let popups_on_top = manager.session_mode() == crate::windows::SessionMode::Scroll
+        || manager
+            .render_entries()
+            .iter()
+            .any(|(id, _, _)| crate::window_lifecycle::miniature_on_top(manager, *id));
     // Bottom-to-top index where the dragged window starts.
     let mut split_from = None;
     let tree = |renderer: &mut GlesRenderer,
@@ -15436,14 +15525,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
-                round_listed_window(
-                    renderer,
-                    manager,
-                    id,
-                    &window,
-                    buffer_size,
-                    &mut elements[first..],
-                );
+                round_window_corners(renderer, manager, id, &window, &mut elements[first..]);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -15482,29 +15564,22 @@ fn scene_elements(
                             crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                         );
                     }
-                    round_listed_window(
-                        renderer,
-                        manager,
-                        id,
-                        &window,
-                        buffer_size,
-                        &mut elements[first..],
-                    );
+                    round_window_corners(renderer, manager, id, &window, &mut elements[first..]);
                 }
                 // The old frame has the window's square corners too.
-                let corner = rounded_corner(renderer, manager, id, &window, buffer_size);
+                let corner = rounded_corner(renderer, manager, id);
                 snapshots.extend(
                     crate::size_change::snapshot_element(renderer, snapshot, &frame, view, clip)
                         .map(|element| {
                             if let (Some(corner), Some(whole)) = (
-                                corner,
+                                corner.clone(),
                                 crate::size_change::snapshot_destination(&frame, view),
                             ) {
                                 snapshot_corners.push((
                                     smithay::backend::renderer::element::Element::id(&element)
                                         .clone(),
                                     corner,
-                                    whole.size,
+                                    snapshot_clip_area(&window, whole.size),
                                 ));
                             }
                             (elements.len(), element, manager.modal_dim().multiplier(id))
@@ -15542,14 +15617,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
-                round_listed_window(
-                    renderer,
-                    manager,
-                    id,
-                    &window,
-                    buffer_size,
-                    &mut elements[first..],
-                );
+                round_window_corners(renderer, manager, id, &window, &mut elements[first..]);
                 close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
@@ -15572,14 +15640,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
-                round_listed_window(
-                    renderer,
-                    manager,
-                    id,
-                    &window,
-                    buffer_size,
-                    &mut elements[first..],
-                );
+                round_window_corners(renderer, manager, id, &window, &mut elements[first..]);
                 close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
@@ -15601,21 +15662,14 @@ fn scene_elements(
             let alpha = manager.render_alpha(&window);
             let first = elements.len();
             tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
-            round_listed_window(
-                renderer,
-                manager,
-                id,
-                &window,
-                buffer_size,
-                &mut elements[first..],
-            );
+            round_window_corners(renderer, manager, id, &window, &mut elements[first..]);
             close_dialog(renderer, &mut elements, id, clip);
             // Popups (#88) right above their window at their anchors, or
-            // above the miniatures while there is a stash (`stack_layers`).
+            // above every window while `popups_on_top` (`stack_layers`).
             for popup in manager.window_popups(id, &surface, geometry) {
                 tree(
                     renderer,
-                    if has_stash {
+                    if popups_on_top {
                         &mut popup_elements
                     } else {
                         &mut elements
@@ -15764,30 +15818,24 @@ fn scene_elements(
         top_blur: Vec::new(),
         blur_markers: Vec::new(),
         stills: Vec::new(),
+        still_clip: None,
     }
-    .with_blur(state, view.scale)
+    .with_blur(state, view.scale, false)
 }
 
-/// The corner clip of window `id`'s square-cornered client, when it is on
-/// the round-corner list (#3511), floats or sits on the strip, and its
-/// buffer is its window (no client shadow around it), `buffer_size` being
-/// the size of the buffer. Without the clip shader there is none.
+/// The corner clip of window `id`, when its corners are rounded
+/// ([`WindowManager::round_corner_radius`]). Without the clip shader there
+/// is none.
 fn rounded_corner(
     renderer: &mut GlesRenderer,
     manager: &crate::windows::WindowManager,
     id: u64,
-    window: &smithay::desktop::Window,
-    buffer_size: smithay::utils::Size<i32, Logical>,
 ) -> Option<crate::scaled_surface::Corner> {
     let radius = manager.round_corner_radius(id);
-    let surface = window.wl_surface()?;
-    if radius <= 0
-        || crate::popup::window_geometry_loc(&surface) != Point::default()
-        || buffer_size != window.geometry().size
-    {
+    if radius <= 0 {
         return None;
     }
-    let plain = crate::overview_card::program(renderer)?;
+    let plain = crate::overview_card::window_program(renderer)?;
     let dim = crate::modal_dim::clip_program(renderer);
     Some(crate::scaled_surface::Corner {
         radius: radius as f32,
@@ -15796,27 +15844,55 @@ fn rounded_corner(
     })
 }
 
-/// Clip the corners of window `id`'s surface among `elements`, which draw
-/// it at any placement (steady, opening, restoring, minimizing, resizing):
-/// see [`rounded_corner`].
-fn round_listed_window(
+/// The rectangle of `window`'s frame, without the shadow margins its client
+/// draws, from its buffer origin: the xdg window geometry, or what an X11
+/// window's invisible borders (`_GTK_FRAME_EXTENTS`) leave of it.
+fn visible_frame(window: &smithay::desktop::Window) -> Rectangle<i32, Logical> {
+    #[cfg(feature = "xwayland")]
+    if let Some(x11) = window.x11_surface() {
+        return x11
+            .frame_extents()
+            .buffer_rect_to_frame_rect(window.geometry());
+    }
+    window.geometry()
+}
+
+/// Where the frame of `window` lies in its size-change snapshot, drawn
+/// `whole` pixels large: the snapshot is of its window geometry.
+fn snapshot_clip_area(
+    window: &smithay::desktop::Window,
+    whole: smithay::utils::Size<i32, smithay::utils::Physical>,
+) -> crate::overview_card::ClipArea {
+    let (geometry, frame) = (window.geometry(), visible_frame(window));
+    let kx = f64::from(whole.w) / f64::from(geometry.size.w.max(1));
+    let ky = f64::from(whole.h) / f64::from(geometry.size.h.max(1));
+    let px = |v: i32, k: f64| (f64::from(v) * k).round() as i32;
+    let at = frame.loc - geometry.loc;
+    crate::overview_card::ClipArea::part(
+        whole,
+        Rectangle::new(
+            (px(at.x, kx), px(at.y, ky)).into(),
+            (px(frame.size.w, kx), px(frame.size.h, ky)).into(),
+        ),
+    )
+}
+
+/// Clip the corners of window `id` among `elements`, which draw its surface
+/// tree (subsurfaces too) at any placement (steady, opening, restoring,
+/// minimizing, resizing): see [`rounded_corner`].
+fn round_window_corners(
     renderer: &mut GlesRenderer,
     manager: &crate::windows::WindowManager,
     id: u64,
     window: &smithay::desktop::Window,
-    buffer_size: smithay::utils::Size<i32, Logical>,
     elements: &mut [PreviewElement],
 ) {
-    use smithay::backend::renderer::element::Element;
-    let Some(corner) = rounded_corner(renderer, manager, id, window, buffer_size) else {
+    let Some(corner) = rounded_corner(renderer, manager, id) else {
         return;
     };
-    let Some(surface) = window.wl_surface() else {
-        return;
-    };
-    let id = smithay::backend::renderer::element::Id::from_wayland_resource(&*surface);
-    for element in elements.iter_mut().filter(|e| *e.id() == id) {
-        element.round(corner.clone());
+    let frame = visible_frame(window);
+    for element in elements {
+        element.round(corner.clone(), frame);
     }
 }
 
@@ -15917,6 +15993,7 @@ fn backdrop(
     };
     let output = (size.w, size.h).into();
     let work_top = (f64::from(crate::windows::WORK_AREA_TOP) * view.scale).round() as i32;
+    let ceiling = layout.ceiling().map(|y| view.physical(0.0, f64::from(y)).y);
     layout
         .cards
         .iter()
@@ -15940,6 +16017,7 @@ fn backdrop(
                 renderer, output, work_top, rect, settled, card.alpha, style, geometry,
             )
         })
+        .map(|element| element.below(ceiling))
         .chain(blurred.map(BackdropElement::from))
         .collect()
 }
@@ -16036,9 +16114,13 @@ fn draw_clones(
             .map_or(0, |other| other + 1);
         if let Some(blur) = blur_of(end - 1) {
             let under: Vec<_> = blur
-                .rects
-                .iter()
-                .flat_map(|rect| plan[end - 1].iter().filter_map(|v| v.intersection(*rect)))
+                .drawn()
+                .into_iter()
+                .flat_map(|rect| {
+                    plan[end - 1]
+                        .iter()
+                        .filter_map(move |v| v.intersection(rect))
+                })
                 .collect();
             crate::background_blur::draw_behind(frame, blur, &under, output)?;
         }
@@ -16420,6 +16502,57 @@ fn plan_slots(
         .unzip()
 }
 
+/// The wallpaper's blurred copy `still` under a surface, on the pixels
+/// `under` of its blur, tinted as the backdrop is, with the region's
+/// corners smooth.
+fn draw_still(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    scene: &Scene,
+    blur: &crate::background_blur::Behind,
+    still: &smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<
+        GlesRenderer,
+    >,
+    under: &[Rectangle<i32, smithay::utils::Physical>],
+    tint: Option<&FrameColor>,
+) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    use crate::occlusion::draw_planned;
+    use smithay::backend::renderer::element::Element;
+    let still = std::slice::from_ref(still);
+    let rounded = match tint {
+        Some(tint) => tint.clip_program.as_ref(),
+        None => scene.still_clip.as_ref(),
+    };
+    let Some(program) = rounded.filter(|_| !blur.round.is_empty()) else {
+        if let Some(tint) = tint {
+            frame.override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
+        }
+        let under = [under.to_vec()];
+        let drawn = draw_planned::<GlesRenderer, _>(frame, 1.0, still, &under, false);
+        frame.clear_tex_program_override();
+        return drawn;
+    };
+    let picture = still[0].geometry(1.0.into());
+    for round in &blur.round {
+        let mut uniforms = tint.map_or_else(Vec::new, |tint| tint.uniforms(1.0));
+        let mut shape = round.shape;
+        shape.loc -= picture.loc;
+        uniforms.extend(crate::overview_card::part_clip_uniforms(
+            picture.size,
+            shape,
+            round.radius,
+        ));
+        frame.override_default_tex_program(program.clone(), uniforms);
+        let part = [under
+            .iter()
+            .filter_map(|rect| rect.intersection(round.area))
+            .collect()];
+        let drawn = draw_planned::<GlesRenderer, _>(frame, 1.0, still, &part, false);
+        frame.clear_tex_program_override();
+        drawn?;
+    }
+    Ok(())
+}
+
 /// Draw the slots bottom to top; a surface with a background blur gets
 /// it painted under itself first, over what is already drawn, and with a
 /// static one the wallpaper's blurred copy.
@@ -16440,29 +16573,16 @@ fn draw_slots(
         if let SceneSlot::Element(index) = *slot {
             if let Some(blur) = scene.blur.iter().find(|blur| blur.index == index) {
                 let under: Vec<_> = blur
-                    .rects
-                    .iter()
-                    .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
+                    .drawn()
+                    .into_iter()
+                    .flat_map(|rect| visible.iter().filter_map(move |v| v.intersection(rect)))
                     .collect();
                 let still = scene
                     .stills
                     .iter()
                     .find(|(of, _)| *of == index && blur.still.is_some());
                 if let Some((_, still)) = still {
-                    // The wallpaper again, tinted as the backdrop is.
-                    if let Some(tint) = tint {
-                        frame
-                            .override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
-                    }
-                    let drawn = draw_planned::<GlesRenderer, _>(
-                        frame,
-                        1.0,
-                        std::slice::from_ref(still),
-                        std::slice::from_ref(&under),
-                        false,
-                    );
-                    frame.clear_tex_program_override();
-                    drawn?;
+                    draw_still(frame, scene, blur, still, &under, tint)?;
                 } else {
                     crate::background_blur::draw_behind(frame, blur, &under, output)?;
                 }
@@ -16495,8 +16615,10 @@ fn draw_slots(
                 use smithay::backend::renderer::element::Element;
                 let element = &scene.elements[index];
                 rounded_draw(
-                    element.corner().filter(|_| !colors.manages(element.id())),
-                    element.quad(scale.into()).size,
+                    element
+                        .corner()
+                        .filter(|_| !colors.manages(element.id()))
+                        .zip(element.clip_area(scale.into())),
                     scale,
                     tint,
                     brightness,
@@ -16509,14 +16631,8 @@ fn draw_slots(
                     .snapshot_corners
                     .iter()
                     .find(|(id, ..)| id == element.id())
-                    .map(|(_, corner, whole)| (corner, *whole));
-                rounded_draw(
-                    corner.map(|(corner, _)| corner),
-                    corner.map_or_else(|| element.geometry(1.0.into()).size, |(_, whole)| whole),
-                    scale,
-                    tint,
-                    brightness,
-                )
+                    .map(|(_, corner, area)| (corner, *area));
+                rounded_draw(corner, scale, tint, brightness)
             }
             SceneSlot::Bell(_) => None,
         };
@@ -16589,15 +16705,17 @@ fn draw_slots(
     Ok(())
 }
 
-/// The program and uniforms that draw an element of `size` (physical
-/// pixels) with its corners clipped round to `corner` (#3511), over the
+/// The program and uniforms that draw an element with the corners of the
+/// frame at its clip area rounded to `corner` (#3511), over the
 /// tint or modal dim it takes, at output `scale`. `None` when its corners
 /// are square (`corner` is `None`: no listed app, or a colour-managed
 /// surface, whose program has no clip), or the clip shader for what it
 /// takes did not compile: it is then drawn square.
 fn rounded_draw(
-    corner: Option<&crate::scaled_surface::Corner>,
-    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    corner: Option<(
+        &crate::scaled_surface::Corner,
+        crate::overview_card::ClipArea,
+    )>,
     scale: f64,
     tint: Option<&FrameColor>,
     brightness: f32,
@@ -16605,10 +16723,10 @@ fn rounded_draw(
     smithay::backend::renderer::gles::GlesTexProgram,
     Vec<smithay::backend::renderer::gles::Uniform<'static>>,
 )> {
-    let corner = corner?;
-    let clip = crate::overview_card::clip_uniforms(size, corner.radius * scale as f32);
+    let (corner, area) = corner?;
+    let clip = area.uniforms(corner.radius * scale as f32);
     let (program, mut uniforms) = match tint {
-        Some(tint) => (tint.clip_program.clone()?, tint.uniforms(brightness)),
+        Some(tint) => (tint.window_clip_program.clone()?, tint.uniforms(brightness)),
         None if brightness < 1.0 => (
             corner.dim.clone()?,
             vec![smithay::backend::renderer::gles::Uniform::new(
@@ -18577,6 +18695,7 @@ mod overlay_planes_tests {
             marker: Id::new(),
             commit: 1,
             retain: None,
+            round: Vec::new(),
         });
 
         let snap_tex = renderer

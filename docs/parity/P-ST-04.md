@@ -31,12 +31,13 @@
 - cargo:mutter::tests::current_state_reports_privacy_screens_as_mutter_does
 - cargo:session_manager::tests::session_is_locked_follows_loginds_locked_hint
 - cargo:session_manager::tests::a_lock_from_before_the_follower_counts_even_when_active_is_unreadable
+- proof:S-RUNA-WELLBEING
 
 **Evidence:**
 
 The GTK shell publishes `disable-camera`, `disable-microphone` and `disable-sound-output` as the standard Lockdown portal backend (`crates/shell-host/src/lockdown.rs`, started by `crates/shell-gtk/src/privacy_portal.rs`), and the shipped `packaging/marlin/tuna-portals.conf` routes Lockdown to it, so xdg-desktop-portal denies new camera requests as GNOME 51 does;
 G-PRIVACY-PORTAL verifies this against the real portal in the nested proof and against the installed .deb (tuna-deb-installed-proof, CI run 38878636595).
-On the PipeWire graph the shell also mutes every source or sink while microphone or sound output is disabled, re-mutes bypasses and restores only what it muted, and cuts off what a v4l2/libcamera camera feeds while leaving the camera and screen shares alone (`crates/shell-gtk/src/privacy.rs`, `privacy_enforcer.rs`, `services.rs`, [privacy-enforcement.md](../privacy-enforcement.md));
+On the PipeWire graph the shell also mutes every source or sink while microphone or sound output is disabled, re-mutes bypasses and restores only what it muted, and cuts off what a v4l2/libcamera camera feeds while leaving the camera and screen shares alone (`crates/shell-common/src/privacy.rs`, `privacy_enforcer.rs`, `services.rs`, [privacy-enforcement.md](../privacy-enforcement.md));
 these are deliberate extensions where GNOME has no enforcer, and the CI-required native-executor proof covers source mute/restore, apps on a camera and wrong-identity refusal.
 Runa Tuna runs the same enforcement files, but serves the Lockdown backend itself (`runa/src/portal_lockdown.rs`, on the connection that the compositor names as the shell's), where only the portal frontend may set a switch (`runa/wellbeing`).
 `usb-protection` and `usb-protection-level` are read by gnome-settings-daemon's usb-protection plugin, which the installed session now starts (V-GSD-PLUGINS);

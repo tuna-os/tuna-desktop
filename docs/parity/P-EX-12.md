@@ -17,6 +17,7 @@
 - cargo:badges_are_a_dot_or_at_most_two_digits
 - cargo:the_description_always_names_the_extension
 - cargo:the_most_recently_enabled_extension_owns_the_anchor
+- proof:S-RUNA-MARKS
 
 **Evidence:**
 
@@ -26,3 +27,4 @@ the most recently enabled extension owns the anchor;
 crash, disable and restart clear it;
 Power Status with `power-button` set turns the control yellow for a fresh staged update and red for one 8 days old, checked in pixels.
 [docs/extensions.md](../extensions.md#decorating-shell-controls), [security-model.md](../security-model.md#decorating-shell-controls)
+In a headless Runa session: an extension marks the power button with its colour and says whose mark it is, and loses the mark when it crashes (S-RUNA-MARKS, `runa/marks`).

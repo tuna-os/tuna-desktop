@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# The compressor for built-in speakers, in a headless session with real sound.
+#
+# Usage: runa/speakers GTK_BIN_DIR RUNA_BINARY
+#
+# The speakers are a PipeWire node made up for this, and what reaches them is recorded and measured.
+# libtuna_speaker_dsp.so has to be beside RUNA_BINARY. Takes a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+for program in pipewire wireplumber pw-cat pw-link jq; do
+    command -v $program >/dev/null || { echo "not checked: the speakers, without $program"; exit 0; }
+done
+[ -e "$(dirname "$(realpath "$2")")/libtuna_speaker_dsp.so" ] ||
+    { echo "FAIL: no libtuna_speaker_dsp.so beside $2" >&2; exit 1; }
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-speakers-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() {
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+trap stop EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; agent logs --lines 60 >&2; echo "FAIL: $1" >&2; exit 1; }
+# check WHAT COMMAND...
+check() {
+    local end=$((SECONDS + 10)) what=$1; shift
+    until "$@" >/dev/null 2>&1; do
+        [ $SECONDS -lt $end ] || fail "$what"
+        sleep 0.2
+    done
+    echo "ok: $what"
+}
+
+agent start --bin-dir "$dir/bin" >/dev/null
+key=org.tuna.shell.audio-devices
+# pw-dump writes another list after the first when something changes meanwhile.
+id() { agent run pw-dump | jq -s "[add[] | select(.info.props[\"node.name\"] == \"$1\") | .id][0] // empty"; }
+there() { [ -n "$(id "$1")" ]; }
+gone() { local found; found=$(id "$1") && [ -z "$found" ]; }
+# node NAME [PROPERTIES]
+node() {
+    agent run pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$1
+        media.class=Audio/Sink object.linger=true audio.position=[FL FR] ${2:-} }" >/dev/null
+}
+# The programs that run filters, which must not pile up.
+filters() { pgrep -fc 'pipewire -c .*/runa-tuna-filters/tuna\.speakers\.conf' || true; }
+
+# A tone at 30 dB below full scale, and one at full scale.
+"$python" - "$dir" <<'P'
+import math, struct, sys, wave
+for name, level in (("quiet", 10 ** (-30 / 20) * 2 ** .5), ("loud", .99)):
+    with wave.open(f"{sys.argv[1]}/{name}.wav", "wb") as f:
+        f.setparams((2, 2, 48000, 0, "NONE", ""))
+        tone = (int(32767 * level * math.sin(i * math.tau / 48)) for i in range(48000 * 20))
+        f.writeframes(b"".join(struct.pack("<hh", s, s) for s in tone))
+P
+# measure SOUND: the level in dB and the peak of what reaches the speakers while it plays.
+measure() {
+    local play record
+    agent run pw-cat -p "$dir/$1.wav" >/dev/null 2>&1 & play=$!
+    agent run pw-record -P '{ node.name=proof-recorder node.autoconnect=false }' --target 0 \
+        --rate 48000 --channels 2 --format s16 "$dir/heard.wav" >/dev/null 2>&1 & record=$!
+    check "the recorder is there" there proof-recorder >&2
+    agent run pw-link proof-speaker:monitor_FL proof-recorder:input_FL
+    agent run pw-link proof-speaker:monitor_FR proof-recorder:input_FR
+    sleep 3
+    agent run pw-cli destroy "$(id proof-recorder)" >/dev/null
+    agent run pw-cli destroy "$(id pw-cat)" >/dev/null
+    kill $play $record 2>/dev/null || true
+    wait $play $record 2>/dev/null || true
+    "$python" - "$dir/heard.wav" <<'P'
+import array, math, sys
+samples = array.array("h", open(sys.argv[1], "rb").read()[44:][:48000 * 4 * 60 // 4 * 4])
+end = samples[-96000:]
+level = math.sqrt(sum(s * s for s in end) / len(end)) / 32768
+print(f"{20 * math.log10(level + 1e-9):.1f} {max(map(abs, end)) / 32768:.3f}")
+P
+}
+# expect WHAT CONDITION MEASURED
+expect() {
+    local level peak
+    read -r level peak <<<"$3"
+    awk -v l="$level" -v p="$peak" "BEGIN { exit !($2) }" || fail "$1 (level $level dB, peak $peak)"
+    echo "ok: $1 (level $level dB, peak $peak)"
+}
+
+node proof-speaker device.form-factor=internal
+check "there are built-in speakers" there proof-speaker
+agent run wpctl set-default "$(id proof-speaker)"
+sleep 1
+gone tuna.speakers || fail "nothing changes unless it is turned on"
+heard=$(measure quiet)
+expect "sound reaches them as it is" "l > -31 && l < -29" "$heard"
+
+agent run gsettings set $key compress-built-in-speakers true
+check "turned on, the compressor runs" there tuna.speakers
+heard=$(measure quiet)
+expect "quiet sound gets louder" "l > -23 && l < -19" "$heard"
+heard=$(measure loud)
+expect "loud sound doesn't clip" "p < 0.9 && p > 0.4" "$heard"
+
+# 150%: 3.375 times as much after the compressor.
+agent run wpctl set-volume "$(id proof-speaker)" 1.5
+sleep 1
+heard=$(measure loud)
+expect "nor does it when amplified" "p * 3.375 < 0.9 && p * 3.375 > 0.4" "$heard"
+agent run wpctl set-volume "$(id proof-speaker)" 1.0
+
+agent click menu:System >/dev/null
+sleep 1
+[[ $(agent snapshot) != *compressor* ]] || fail "it isn't an output to choose"
+echo "ok: it isn't an output to choose"
+agent key Escape >/dev/null
+
+pkill -f 'pipewire -c .*/runa-tuna-filters/tuna\.speakers\.conf'
+check "one that stops goes away" gone tuna.speakers
+heard=$(measure quiet)
+expect "sound plays on without it, or with it again" "l > -31 && l < -19" "$heard"
+check "and it starts again" there tuna.speakers
+
+node proof-headphones
+check "there are headphones" there proof-headphones
+agent run wpctl set-default "$(id proof-headphones)"
+check "which play without it" gone tuna.speakers
+agent run wpctl set-default "$(id proof-speaker)"
+check "the speakers have it again" there tuna.speakers
+
+pkill -9 -f "^$dir/bin/tuna-shell-gtk|^tuna-shell-gtk" || fail "no shell to stop"
+sleep 3
+check "a shell that starts again has one" there tuna.speakers
+[ "$(filters)" = 1 ] || fail "and only one: $(filters)"
+echo "ok: and only one"
+
+agent run gsettings set $key compress-built-in-speakers false
+check "turned off, it is gone" gone tuna.speakers
+[ "$(filters)" = 0 ] || fail "with its program"
+echo "ok: with its program"

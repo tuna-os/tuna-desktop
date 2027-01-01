@@ -16,6 +16,21 @@ on:
         required: false
         type: boolean
         default: false
+  # beta-release.yml: Runa's screens at the commit it releases.
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to take the screens of
+        required: true
+        type: string
+      screens_only:
+        description: Leave out the idle wakeup count
+        required: false
+        type: boolean
+        default: true
+  # The idle wakeup count, nightly. The parity comparison stays on pushes and dispatches.
+  schedule:
+    - cron: '17 5 * * *'
   push:
     branches: [main, claude/upbeat-dirac-m6jn8d]
     paths:
@@ -31,11 +46,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: runa-${{ inputs.ref || github.ref_name }}-${{ inputs.prove_limits || false }}
+  group: runa-${{ inputs.ref || github.ref_name }}-${{ inputs.prove_limits || false }}-${{ github.event_name == 'schedule' }}
   cancel-in-progress: true
 
 jobs:
   runa:
+    # Called, the event is the caller's, which can be a schedule too.
+    if: github.event_name != 'schedule' || inputs.screens_only
     # 26.04 packages the Adwaita Sans font, which 24.04 does not.
     runs-on: ubuntu-26.04
     timeout-minutes: 120
@@ -184,3 +201,48 @@ jobs:
             target/runa-parity-2x
             !target/runa-parity-2x/bin/**
           retention-days: 7
+
+  # Runa's idle wakeups on a DRM session (#1542), with ci.yml's drm-smoke
+  # proof. The compositor is held to its budget; the shell's rate is recorded,
+  # as Runa has no budget for it yet.
+  idle-wakeups:
+    if: github.event_name != 'push' && !inputs.screens_only
+    # 26.04 has the kernel and the packages drm-smoke uses for vkms.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - name: Install build and session dependencies
+        run: |
+          scripts/ci-apt-get update
+          scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libclang-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev libglib2.0-bin libwayland-dev wayland-protocols seatd acl kmod dbus dconf-gsettings-backend gsettings-desktop-schemas gnome-settings-daemon-common gnome-shell-common adwaita-icon-theme fonts-adwaita-sans librsvg2-common at-spi2-core mesa-vulkan-drivers libegl1 libgl1-mesa-dri
+          scripts/ci-install-vkms
+          sudo modprobe vkms
+      - name: Build the compositor and Runa
+        run: |
+          cargo build --locked -p tuna-compositor
+          runa/setup
+          cd runa && cargo build --locked --bin runa-tuna
+      - name: Count an idle Runa session's wakeups
+        run: scripts/tuna-idle-wakeups-proof --shell runa --artifacts runa-idle-wakeups
+      - name: Show the rates
+        if: always()
+        run: |
+          for f in runa-idle-wakeups/assertions.txt runa-idle-wakeups/threads.txt; do
+            if [[ -f "$f" ]]; then { echo '```'; cat "$f"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          done
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: runa-idle-wakeups
+          path: |
+            runa-idle-wakeups/*.txt
+            runa-idle-wakeups/*.log
+          retention-days: 14

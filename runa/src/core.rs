@@ -49,6 +49,7 @@ use crate::displays::{self, Sources};
 use crate::dock::{self, Dock, Overlap, Plan};
 use crate::dock_previews;
 use crate::ext::Extensions;
+use crate::extensions::watch::{Interest, PathWatch};
 use crate::extras::Extras;
 use crate::guard::Vital;
 use crate::idle_lock;
@@ -104,6 +105,7 @@ use crate::tray::{Tray, TrayItem};
 use crate::webcam_bubble::{self, SessionWebcam};
 use crate::welcome::Greeter;
 use crate::welcome_offers::Offer;
+use crate::welcome_rules;
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{
@@ -1215,6 +1217,7 @@ fn refresh(core: &Shared) {
         let saving = c.services.as_ref().is_some_and(|s| s.power_saver());
         blur.power_saver(saving);
         c.session.glass = blur.glass(c.session.overview);
+        c.session.bare = blur.bare();
         c.control.iter_mut().for_each(|c| blur.send(c));
     }
     if c.session.locked {
@@ -1406,6 +1409,10 @@ fn start_screensaver(core: &Shared) {
     core.borrow_mut().screensaver = Some(served);
 }
 
+fn focused_window(windows: &[Window]) -> Option<u64> {
+    windows.iter().find(|w| w.focused).map(|w| w.id)
+}
+
 /// Has the dock come or go.
 fn follow_dock(core: &Shared, c: &mut Core) {
     if let Some(timer) = c.dock_timer.take() {
@@ -1414,6 +1421,9 @@ fn follow_dock(core: &Shared, c: &mut Core) {
     let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
     c.dock.place(outputs, &c.screens, c.session.screen);
     follow_previews(c);
+    let focused = focused_window(&c.session.windows);
+    c.dock
+        .keep_keys(focused, c.session.overview || c.session.locked);
     let held = c.session.launcher.anchor().map(|at| &at.on);
     let wait = c.dock.follow(Instant::now(), c.session.overview, held);
     if let Some(wait) = wait {
@@ -1485,6 +1495,13 @@ fn tell_icons(c: &mut Core) {
     if icons != c.icons {
         let _ = control.set_window_icon_geometries(icons.1.clone());
         c.icons = icons;
+    }
+}
+
+/// Opens the trash or a volume in the file manager.
+fn open_place(uri: &str) {
+    if let Err(e) = gio::AppInfo::launch_default_for_uri(uri, gio::AppLaunchContext::NONE) {
+        eprintln!("runa-tuna: {uri} did not open: {e}");
     }
 }
 
@@ -1914,6 +1931,15 @@ fn start_own_notices(core: &Shared) {
     if let Some(shell) = &shell {
         let core = core.clone();
         let tour = core.borrow().layout_tour.is_some();
+        let window_core = core.clone();
+        let setup_window = move || {
+            window_core.try_borrow().is_ok_and(|c| {
+                c.control.as_ref().is_some_and(|control| {
+                    let windows = control.model().windows().iter();
+                    welcome_rules::setup_window(windows.map(|w| w.app_id.as_deref()))
+                })
+            })
+        };
         let setup_core = core.clone();
         let close_overview = move || {
             let Ok(mut c) = setup_core.try_borrow_mut() else {
@@ -1927,7 +1953,7 @@ fn start_own_notices(core: &Shared) {
             }
             !control.model().is_overview_open() || control.toggle_overview().is_ok()
         };
-        Greeter::start(shell, tour, close_overview, move |greeter| {
+        Greeter::start(shell, tour, setup_window, close_overview, move |greeter| {
             core.borrow_mut().greeter = Some(greeter);
             refresh(&core);
         });
@@ -2667,6 +2693,7 @@ fn handle(core: &Shared, message: Handled) {
 fn go_to(core: &Shared, part: Part) {
     let c = &mut *core.borrow_mut();
     let s = &mut c.session;
+    c.dock.leave();
     if part == Part::TopBar {
         s.focus_bar = s.focus_bar.wrapping_add(1);
         return;
@@ -2684,6 +2711,10 @@ fn go_to(core: &Shared, part: Part) {
         }
         Part::Search => {
             s.search_focus += 1;
+            return;
+        }
+        Part::Dash if !s.overview => {
+            c.dock.take_keys(focused_window(&s.windows));
             return;
         }
         Part::Dash => keynav::Place::Dash,
@@ -3366,6 +3397,7 @@ fn show_dialogs(c: &mut Core) {
             number,
             labels: [question.deny_label, question.grant_label],
             choices: question.choices,
+            icon: question.icon,
         });
     }
     if let Some(prompts) = prompts {
@@ -3679,10 +3711,8 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             }
         }
         Does::Parts { backward, mods } => {
-            let overview = c.session.overview;
-            c.parts
-                .iter()
-                .for_each(|p| p.press(overview, backward, mods));
+            let parts = Part::all(c.session.overview, c.session.dock.is_some());
+            c.parts.iter().for_each(|p| p.press(parts, backward, mods));
         }
         Does::SwitchMonitor { mods } => c.monitors.iter().for_each(|m| m.press(mods)),
         Does::NewWindow => {
@@ -4548,15 +4578,21 @@ fn use_dock(c: &mut Core, what: dock::Do) {
     let Some(prefs) = c.dock.prefs() else {
         return;
     };
-    let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
-    let focused = c.dock.focused(focused);
+    let focused = c.dock.focused(focused_window(&c.session.windows));
     match what {
         dock::Do::Over(on, over) => c.dock.point(&on, over),
         dock::Do::AtEdge(on, over) => c.dock.point_at_edge(&on, over),
+        dock::Do::Leave => c.dock.leave(),
         dock::Do::Open(uri) => {
-            let none = gio::AppLaunchContext::NONE;
-            if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, none) {
-                eprintln!("runa-tuna: {uri} did not open: {e}");
+            c.dock.leave();
+            open_place(&uri);
+            leave_overview(c);
+        }
+        dock::Do::Mount(id) => {
+            c.dock.leave();
+            // It may ask for a passphrase, which needs `core`.
+            if let Some((media, volume)) = c.media.clone().zip(dock::volume(&id)) {
+                glib::idle_add_local_once(move || media.open(&volume, open_place));
             }
             leave_overview(c);
         }
@@ -4582,6 +4618,10 @@ fn use_dock(c: &mut Core, what: dock::Do) {
             let plan = dock::plan(action, &windows, focused, press);
             if !matches!(plan, Plan::Minimize(_) | Plan::Previews) {
                 c.dock.minimized(&windows, false);
+            }
+            // The windows beside the icon get the keyboard from it, and give it back.
+            if plan != Plan::Previews {
+                c.dock.leave();
             }
             match plan {
                 Plan::Default => open_app(c, &app, true),
@@ -4757,13 +4797,10 @@ fn watch_apps(core: &Shared) {
     // `AppInfoMonitor` says it once, and then waits for GIO's own list to be read again.
     let later = Rc::new(Cell::new(false));
     let monitors: Vec<_> = apps::default_app_dirs()
-        .iter()
-        .filter_map(|dir| {
-            let dir = gio::File::for_path(dir);
-            let flags = gio::FileMonitorFlags::WATCH_MOVES;
-            let monitor = dir.monitor_directory(flags, gio::Cancellable::NONE).ok()?;
+        .into_iter()
+        .map(|dir| {
             let (load, later) = (load.clone(), later.clone());
-            monitor.connect_changed(move |_, _, _, _| {
+            PathWatch::new(dir, Interest::Directory, move || {
                 if later.replace(true) {
                     return;
                 }
@@ -4773,8 +4810,7 @@ fn watch_apps(core: &Shared) {
                     later.set(false);
                     load();
                 });
-            });
-            Some(monitor)
+            })
         })
         .collect();
     let core = core.clone();

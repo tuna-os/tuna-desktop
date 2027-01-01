@@ -5,14 +5,14 @@
 use std::sync::Arc;
 
 use adw::icon::symbolic;
-use adw::shell::{self, Mark};
+use adw::shell::{self, DashLook, Mark};
 use rune::*;
 use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 use tuna_shell_control::{preview_hover_growth_of_grown, preview_hover_travel};
 
 use crate::app_menu::Side;
 use crate::dash::{self, Names};
-use crate::dash_places::Places;
+use crate::dash_places::{Places, Room};
 use crate::direction;
 use crate::dock::{self, Scroll};
 use crate::drag::{Dragging, Links, Target};
@@ -251,9 +251,15 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         Some(_) => color,
         None => color.alpha(0.5),
     };
+    // As high as GNOME 51's, not `shell::search_entry`'s 40. What is under it stays where it was.
+    let text = shell::body().line_height + 14.0;
+    let high = text.max(37.0);
     let entry = shell::search_entry(typed)
         .w(370.0)
+        .h(high)
+        .radius(high / 2.0)
         .mt(12.0)
+        .mb(text.max(40.0) - high)
         .hit()
         .child(symbolic("edit-find-symbolic", 16.0, color))
         .child(
@@ -555,6 +561,8 @@ pub struct Dash {
     /// False before it comes in when the session starts.
     pub here: bool,
     pub places: Places,
+    /// The room for a dragged app.
+    pub places_room: Room,
     /// Its surface.
     pub own: Option<OverlayHandle<Dash>>,
     /// The connector of the monitor it is a further dock on. That one has everything but the
@@ -576,9 +584,42 @@ impl Dash {
             scrolled: 0.0,
             here: true,
             places: Places::default(),
+            places_room: Room::default(),
             own: None,
             further: None,
         }
+    }
+}
+
+/// The room before what is at `at`, which is as wide as an icon when an app is dragged there. It is
+/// always in the dash, so that it has a width to grow from.
+fn dash_room(
+    d: &Dash,
+    look: DashLook,
+    at: usize,
+    open: Option<usize>,
+    closing: Option<usize>,
+) -> El {
+    let here = open == Some(at);
+    let long = if here { look.icon } else { 0.0 };
+    let motion = match d.places_room.jumps(at) {
+        true => Curve::Instant,
+        false => shell::tween(shell::DASH_ITEM_MOVES, shell::EASE_OUT_QUAD),
+    };
+    let room = match look.vertical() {
+        true => col().w(look.item()).animated_height(long, motion),
+        false => row().h(look.item()).animated_width(long, motion),
+    };
+    let room = room
+        .key(format!("room-{at}"))
+        .items_center()
+        .justify_center()
+        // The mark in it is as wide as an item: it is seen no wider than the room is now.
+        .clip_rounded(0.0)
+        .frame_motion(Anim::INSTANT);
+    match here || closing == Some(at) {
+        true => room.child(shell::dash_room(look)),
+        false => room,
     }
 }
 
@@ -597,10 +638,7 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     let s = &*d.session;
     let l = d.layout();
     let look = l.look;
-    let room = match d.over {
-        Some(Target::Dash(slot)) => Some(slot),
-        _ => None,
-    };
+    let (open, closing) = (d.room(), d.places_room.closing());
     let dock = s.dock.as_ref();
     let places = dock.map_or(&[][..], |d| &d.places);
     let items = s.dash();
@@ -623,9 +661,13 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     };
     for (i, item) in items.into_iter().enumerate() {
         all.extend(going(i));
-        if room == Some(i) {
-            all.push(shell::dash_room(look));
-        }
+        all.push(dash_room(
+            d,
+            look,
+            i,
+            open.map(|slot| slot.min(count)),
+            closing,
+        ));
         if l.line == Some(i) {
             all.push(shell::dash_separator(look));
         }
@@ -663,18 +705,22 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         all.push(shell::dash_place(icon, look, there).key(format!("place-of-{}", item.app)));
     }
     all.extend(going(count));
-    if room.is_some_and(|slot| slot >= count) {
-        all.push(shell::dash_room(look));
-    }
+    all.push(dash_room(
+        d,
+        look,
+        count,
+        open.map(|slot| slot.min(count)),
+        closing,
+    ));
     for (i, place) in places.iter().enumerate() {
         if l.line == Some(count + i) {
             all.push(shell::dash_separator(look));
         }
         let picture = shell::app_icon(place.icon.as_ref().or(s.no_icon.as_ref()), look.icon);
-        let uri = place.uri.clone();
+        let open = place.open.clone();
         let key = format!("place-{i}");
         let item = shell::dash_item(look, &key, &place.name, picture, (Mark::Dot, 0), false)
-            .on_press(move |d: &mut Dash| d.cmds.send(Cmd::Dock(dock::Do::Open(uri.clone()))));
+            .on_press(move |d: &mut Dash| d.cmds.send(Cmd::Dock(open.clone())));
         all.push(dash::named(item, &place.name, Some(count + i)));
     }
     if l.show_apps {
@@ -691,7 +737,19 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         all.insert(at, dash::named(button, label, None));
     }
     let [x, y, width, height] = l.bar;
-    let bar = direction::read(shell::dash(look).children(all));
+    // Beside the room, the others move with it and no later.
+    let roomy = open.is_some() || closing.is_some();
+    if roomy {
+        all = all
+            .into_iter()
+            .map(|e| e.frame_motion(Anim::INSTANT))
+            .collect();
+    }
+    let mut bar = shell::dash(look);
+    if s.bare.dock {
+        bar = bar.fill(Color::BLACK.alpha(0.0));
+    }
+    let bar = direction::read(bar.children(all));
     let mut bar = shell::dash_dimmed(bar, s.dragging);
     let long = if look.vertical() { height } else { width };
     if l.length > long {
@@ -701,8 +759,9 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         };
         bar = shell::scrolling_dash(sized, look);
     } else {
-        // While apps come and go it is as long as what is in it, in the middle of its surface.
-        let own = d.places.moving() && dock.is_none_or(|d| !d.prefs.extended);
+        // While apps come and go, or one is dragged over it, it is as long as what is in it, in
+        // the middle of its surface.
+        let own = (d.places.moving() || roomy) && dock.is_none_or(|d| !d.prefs.extended);
         let line = if look.vertical() { col() } else { row() };
         let line = line.size(width, height).items_center().justify_center();
         let placed = if own { bar } else { bar.size(width, height) };
@@ -737,6 +796,13 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         .on_hover_change(|d: &mut Dash, on, _| {
             let output = d.on().output;
             d.cmds.send(Cmd::Dock(dock::Do::Over(output, on)));
+        })
+        // To a window that was clicked, say. A menu of an app gives it back.
+        .on_window_focus(|d: &mut Dash, on, _| {
+            let has = d.session.dock.as_ref().is_some_and(|d| d.keys);
+            if !on && has && d.session.launcher.anchor().is_none() {
+                d.cmds.send(Cmd::Dock(dock::Do::Leave));
+            }
         })
         .child(bar);
     if dock.prefs.scroll == Scroll::SwitchWorkspace {
