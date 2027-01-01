@@ -1005,6 +1005,10 @@ OWNED = [
     # tuna-extensions and tuna-assist-app, and desktop-proofs tests the apps.
     ("crates/restorable/*", ["journey", "arch-package", "gtk-shell", "desktop-proofs",
                              "session-restore-gtk"]),
+    # runa/microphones records through it there, as runa/speakers plays.
+    ("crates/mic-dsp/*", ["arch-package"]),
+    ("third-party/dpdfnet/*", ["arch-package"]),
+    ("scripts/tuna-mic-model", ["journey", "aur-package", "fedora-package", *PACKAGE_CONSUMERS]),
     ("crates/transfer-list/*", ["desktop-proofs"]),
     # G-RESTORE-TRANSFER (#4014): the saved page.
     ("crates/transfer-app/*", ["desktop-proofs", "session-restore-gtk"]),

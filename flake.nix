@@ -50,6 +50,14 @@
           '';
         in
         rec {
+          # The noise cancellation model; scripts/tuna-mic-model names the same
+          # commit and hash, and checks it.
+          micModel = pkgs.fetchurl {
+            url = "https://raw.githubusercontent.com/ceva-ip/DPDFNet/afa8292f3b8083c3daadd06dbcfe4ff877dd3172/optimized_inference/models/dpdfnet2_48khz_hr/weights.f32";
+            sha256 = "cb7248b8fccbff7b32f254ec2ed0061e604514b2ccd98d997cd081a876424e7b";
+            name = "dpdfnet2_48khz_hr.f32";
+          };
+
           # The shell (ADR 0027) and its settings app: a workspace of its own, so
           # a build of its own. tuna-desktop below installs and wraps both.
           runa = pkgs.rustPlatform.buildRustPackage {
@@ -116,7 +124,7 @@
             cargoBuildFlags = [
               "-p" "tuna-compositor" "-p" "tuna-shell-host" "-p" "tuna-shell-gtk"
               "-p" "tuna-wallpaper-svg" "-p" "tuna-x11-frames" "-p" "tuna-greeter"
-              "-p" "tuna-clouddrive" "-p" "tuna-extensions-app" "-p" "tuna-speaker-dsp"
+              "-p" "tuna-clouddrive" "-p" "tuna-extensions-app" "-p" "tuna-speaker-dsp" "-p" "tuna-mic-dsp"
             ];
             # The workspace suite needs a seat, GPU and session buses.
             doCheck = false;
@@ -130,7 +138,10 @@
               install -Dm0755 -t $out/bin ${runa}/bin/runa-tuna ${runa}/bin/tuna-settings
               # Where Runa looks for it, beside its own folder. A library to load, not to link.
               mkdir -p $out/libexec/tuna-audio
-              mv $out/lib/libtuna_speaker_dsp.so $out/libexec/tuna-audio/
+              mv $out/lib/libtuna_{speaker,mic}_dsp.so $out/libexec/tuna-audio/
+              mkdir model
+              ln -s ${micModel} model/${micModel.name}
+              TUNA_MIC_MODEL_SRC=model bash scripts/tuna-mic-model $out/libexec/tuna-audio
               install -Dm0644 -t $out/share/applications ${runa}/share/applications/*.desktop
             '';
             # Runa opens tuna-settings by name, and no profile has it in a

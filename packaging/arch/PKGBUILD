@@ -22,8 +22,9 @@ pkgrel=1
 pkgdesc='Tuna Desktop: GNOME-style Wayland desktop session in Rust (v1 beta)'
 arch=('x86_64')
 url='https://github.com/tuna-os/tuna-desktop'
-# The dictation model is Apache-2.0, its voice detector MIT.
-license=('GPL-3.0-or-later' 'Apache-2.0' 'MIT')
+# The dictation and noise cancellation models are Apache-2.0, the voice detector
+# MIT, RNNoise BSD-3-Clause.
+license=('GPL-3.0-or-later' 'Apache-2.0' 'MIT' 'BSD-3-Clause')
 depends=(
     'colord'
     'dbus'
@@ -119,6 +120,13 @@ sha256sums+=(
 )
 noextract+=('en-es-it-pt.tzf.gz' 'silero_vad.onnx.gz')
 
+# The noise cancellation model; scripts/tuna-mic-model names the same commit
+# and hash.
+_dpdfnet=afa8292f3b8083c3daadd06dbcfe4ff877dd3172
+source+=("dpdfnet2_48khz_hr.f32::https://raw.githubusercontent.com/ceva-ip/DPDFNet/${_dpdfnet}/optimized_inference/models/dpdfnet2_48khz_hr/weights.f32")
+sha256sums+=('cb7248b8fccbff7b32f254ec2ed0061e604514b2ccd98d997cd081a876424e7b')
+noextract+=('dpdfnet2_48khz_hr.f32')
+
 _srcroot() {
     if [[ -n "${TUNA_LOCAL_SRC:-}" ]]; then
         printf '%s' "$TUNA_LOCAL_SRC"
@@ -145,7 +153,7 @@ build() {
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
         -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp \
         -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive \
-        -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud -p tuna-speaker-dsp
+        -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud -p tuna-speaker-dsp -p tuna-mic-dsp
     # The default shell and its settings app. Beside the GTK shell's build, so
     # that neither rebuilds what the other made with other features.
     cargo build --frozen --release --manifest-path runa/Cargo.toml --target-dir "$CARGO_TARGET_DIR/runa"
@@ -331,6 +339,11 @@ package() {
     # plugin that Runa has PipeWire load.
     install -Dm0755 "$target/libtuna_speaker_dsp.so" \
         "$pkgdir/usr/libexec/tuna-audio/libtuna_speaker_dsp.so"
+    # Noise cancellation for microphones (docs/noise-cancellation.md): the same,
+    # and its model beside it.
+    install -Dm0755 "$target/libtuna_mic_dsp.so" \
+        "$pkgdir/usr/libexec/tuna-audio/libtuna_mic_dsp.so"
+    TUNA_MIC_MODEL_SRC="$srcdir" "$root/scripts/tuna-mic-model" "$pkgdir/usr/libexec/tuna-audio"
     # The opt-in dictation input method (#1915, docs/dictation.md): the
     # engine ibus-daemon starts when "Dictation (Tuna)" is selected, its
     # IBus component file and its settings. Nothing runs until the person

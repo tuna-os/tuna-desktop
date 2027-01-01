@@ -68,10 +68,13 @@
 - runa:gsd_media_keys_owns_every_media_schema_key_and_nothing_else
 - proof:S-RUNA-WELLBEING
 - proof:S-RUNA-SPEAKERS
+- proof:S-RUNA-MICROPHONES
 - cargo:nothing_passes_the_ceiling
 - cargo:loud_sound_that_lasts_is_turned_down_for_the_speaker
 - runa:speaker_tuning::tests::only_the_speaker_port_counts
 - runa:speaker_tuning::tests::amplified_speakers_get_a_ceiling_that_makes_up_for_it
+- runa:mic_tuning::tests::only_chosen_microphones_that_are_connected_are_cleaned
+- runa:mic_tuning::tests::a_filter_belongs_to_its_own_microphone
 
 **Evidence:**
 
@@ -111,3 +114,4 @@ Still missing: physical-device and installed-image qualification (the libcanberr
 the GTK proof's gsd-media-keys and gsd-xsettings are the runner distribution's, not 51.0 ([#353](https://github.com/tuna-os/tuna-desktop/issues/353))
 In a headless Runa session: the volume slider changes the sound of a PipeWire device (S-RUNA-WELLBEING, `runa/wellbeing`).
 Beyond GNOME, and off by default: built-in speakers can play through a compressor and limiter, so that amplified sound doesn't clip ([speaker-compression.md](../speaker-compression.md)). In a headless Runa session with a made-up speaker, a quiet tone arrives about 9 dB louder, a full-scale one at 150% stays below full scale, and headphones play without it (S-RUNA-SPEAKERS, `runa/speakers`). Not heard on real speakers yet.
+Also beyond GNOME, and off by default: noise cancellation for each microphone ([noise-cancellation.md](../noise-cancellation.md)). In a headless Runa session with two made-up microphones, an app that records from the chosen one gets steady noise at least 25 dB quieter and a voice at about its level, and the other microphone is as it was (S-RUNA-MICROPHONES, `runa/microphones`). Not tried on real microphones yet.

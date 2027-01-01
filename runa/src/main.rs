@@ -315,6 +315,7 @@ mod lock_notifications {
     }
 }
 mod messages;
+mod mic_tuning;
 mod mobile;
 mod monitors;
 mod motion;

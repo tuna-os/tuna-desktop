@@ -2283,6 +2283,14 @@
         no sound input menu yet, so this has no effect.
       </description>
     </key>
+    <key name="noise-cancelled-inputs" type="as">
+      <default>[]</default>
+      <summary>Microphones with noise cancellation</summary>
+      <description>
+        PipeWire node names of the microphones that background noise is
+        removed from before apps hear them.
+      </description>
+    </key>
     <key name="compress-built-in-speakers" type="b">
       <default>false</default>
       <summary>Louder built-in speakers</summary>

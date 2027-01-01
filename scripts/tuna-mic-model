@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# tuna-mic-model: put the noise cancellation model in a directory, checking it
+# against its SHA-256 (crates/mic-dsp, docs/noise-cancellation.md).
+#
+# Usage: scripts/tuna-mic-model DEST_DIR
+#        scripts/tuna-mic-model --download DIR
+#
+# DEST_DIR is where libtuna_mic_dsp.so is installed: the plugin looks beside
+# itself. TUNA_MIC_MODEL_SRC names a directory that already holds the file (a
+# package build with no network); otherwise it is downloaded. --download only
+# fetches and checks it into DIR, to be that directory later.
+set -euo pipefail
+
+# One DPDFNet commit, so a build always gets the same model. The package recipes
+# (packaging/) name the same commit and hash, third-party/dpdfnet the same commit.
+commit=afa8292f3b8083c3daadd06dbcfe4ff877dd3172
+url=https://raw.githubusercontent.com/ceva-ip/DPDFNet/$commit/optimized_inference/models/dpdfnet2_48khz_hr/weights.f32
+name=dpdfnet2_48khz_hr.f32
+sum=cb7248b8fccbff7b32f254ec2ed0061e604514b2ccd98d997cd081a876424e7b
+
+download_only=false
+if [[ ${1:-} == --download ]]; then
+    download_only=true
+    shift
+fi
+[[ $# -eq 1 && -n $1 ]] || { echo "usage: $0 [--download] DIR" >&2; exit 2; }
+dest=$1
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+if [[ -n ${TUNA_MIC_MODEL_SRC:-} ]]; then
+    cp "$TUNA_MIC_MODEL_SRC/$name" "$work/$name"
+else
+    curl --fail --silent --show-error --location --proto '=https' \
+        --retry 3 --output "$work/$name" "$url"
+fi
+echo "$sum  $work/$name" | sha256sum --check --quiet
+install -d -m0755 "$dest"
+install -m0644 "$work/$name" "$dest/$name"
+$download_only && exit 0
+install -m0644 "$root/third-party/dpdfnet/LICENSE" "$dest/$name.LICENSE"

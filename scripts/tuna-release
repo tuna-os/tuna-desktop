@@ -78,7 +78,7 @@ if [ -z "$VERSION" ]; then
 fi
 
 export TUNA_VERSION="$VERSION"
-cargo build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-speaker-dsp
+cargo build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-speaker-dsp -p tuna-mic-dsp
 # The default shell, Runa (ADR 0027), and its settings app: a workspace of its own.
 runa/setup
 cargo build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa
@@ -194,6 +194,11 @@ install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
 # that Runa has PipeWire load. It needs libc only.
 install -Dm0755 target/release/libtuna_speaker_dsp.so \
     "$STAGE/usr/libexec/tuna-audio/libtuna_speaker_dsp.so"
+# Noise cancellation for microphones (docs/noise-cancellation.md): the same, and
+# its model beside it.
+install -Dm0755 target/release/libtuna_mic_dsp.so \
+    "$STAGE/usr/libexec/tuna-audio/libtuna_mic_dsp.so"
+scripts/tuna-mic-model "$STAGE/usr/libexec/tuna-audio"
 # The opt-in dictation input method (#1915, docs/dictation.md): ibus-daemon
 # starts the engine only when "Dictation (Tuna)" is the input source.
 install -Dm0755 target/release/tuna-dictation-engine "$STAGE/usr/libexec/tuna-dictation-engine"

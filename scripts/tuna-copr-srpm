@@ -65,6 +65,8 @@ def build(root, outdir, semver):
         # The spec's other sources, checked against their hashes.
         subprocess.run([root / "scripts/tuna-dictation-model", "--download", topdir / "SOURCES"],
                        cwd=root, check=True)
+        subprocess.run([root / "scripts/tuna-mic-model", "--download", topdir / "SOURCES"],
+                       cwd=root, check=True)
         # Packing needs no BuildRequires; the rebuild installs and checks them.
         subprocess.run(["rpmbuild", "-bs", "--nodeps", "--define", f"_topdir {topdir}", stamped], check=True)
         srpm, = (topdir / "SRPMS").glob("*.src.rpm")

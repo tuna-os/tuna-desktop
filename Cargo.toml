@@ -36,6 +36,7 @@ members = [
     "crates/wallpaper",
     "crates/magnifier",
     "crates/mcp",
+    "crates/mic-dsp",
     "crates/wallpaper-svg",
     "crates/transfer-app",
     "crates/transfer-list",
