@@ -386,6 +386,7 @@ fn prepare(
         lookup: &lookup,
         app_installed: &app_installed,
         cli_path: cli_path.as_deref(),
+        home: home.as_deref(),
     };
     // Check the agent (and terminal) first: no brief for nothing to read it.
     tuna_agent::plan(agent, None, &env).map_err(|e| e.to_string())?;

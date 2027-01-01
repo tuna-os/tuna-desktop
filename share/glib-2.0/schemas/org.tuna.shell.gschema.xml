@@ -110,11 +110,11 @@
       <summary>Default coding agent</summary>
       <description>
         The coding agent the desktop opens (docs/default-agent.md): a desktop
-        app (agents, claude-desktop, codex-desktop, antigravity) or a CLI
-        (omp, claude, codex, gemini, opencode, copilot, agy, crush, grok,
-        pi). Empty (the default) turns every agent feature off: the
-        open-agent shortcut does nothing and crashes are not offered for
-        diagnosis. Compass reads the same key on Tuna.
+        app (agents, claude-desktop, codex-desktop, antigravity,
+        opencode-desktop) or a CLI (omp, claude, codex, gemini, opencode,
+        copilot, agy, crush, grok, pi). Empty (the default) turns every
+        agent feature off: the open-agent shortcut does nothing and crashes
+        are not offered for diagnosis. Compass reads the same key on Tuna.
       </description>
     </key>
   </schema>
