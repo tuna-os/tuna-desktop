@@ -300,3 +300,76 @@ pub fn finish(then: Then, cmds: &crate::session::Cmds, tx: &mut Tx) {
         Then::Send(what) => cmds.send(Cmd::Launcher(what)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With `apps` apps in the dash on a screen this wide.
+    fn crowded(width: f32, apps: usize) -> Session {
+        let mut s = crate::tests::session();
+        s.screen = (width, 768.0);
+        let window = s.windows[0].clone();
+        s.windows = vec![window.clone()];
+        // Calculator is pinned and the editor runs already.
+        s.windows.extend((2..apps).map(|i| {
+            let mut w = window.clone();
+            w.id = 10 + i as u64;
+            w.app = Some(format!("app{i}"));
+            w
+        }));
+        s
+    }
+
+    #[test]
+    fn room_for_a_dragged_app_does_not_shrink_the_dash_from_under_it() {
+        for (width, apps) in [(1366.0, 15), (1280.0, 14), (1920.0, 22)]
+            .into_iter()
+            .chain((2..60).map(|apps| (1366.0, apps)))
+        {
+            let s = crowded(width, apps);
+            assert_eq!(s.dash().len(), apps);
+            let l = dash::layout(&s, false);
+            let roomy = dash::layout(&s, true);
+            assert_eq!(l.look.icon, roomy.look.icon, "{apps} on {width}");
+            let [x, y, w, h] = l.at;
+            // Over the first icon, at the top of the dash, and at its ends.
+            for at in [
+                [x + 14.0, y + h / 2.0],
+                [x + w / 4.0, y + 4.0],
+                [x + 1.0, y + 1.0],
+                [x + w - 1.0, y + h / 2.0],
+            ] {
+                let mut held = Held {
+                    item: Item::App("new".into()),
+                    folder: None,
+                    target: None,
+                    at: Live::new(at),
+                };
+                held.target = dash_at(&s, &held, at);
+                let first = held.target.clone();
+                let second = dash_at(&s, &held, at);
+                assert_eq!(
+                    first.is_some(),
+                    second.is_some(),
+                    "{apps} on {width} {at:?}"
+                );
+                held.target = second.clone();
+                assert_eq!(dash_at(&s, &held, at), second, "{apps} on {width} {at:?}");
+            }
+            if apps == 15 {
+                let at = [x + 14.0, y + h / 2.0];
+                let mut held = Held {
+                    item: Item::App("new".into()),
+                    folder: None,
+                    target: None,
+                    at: Live::new(at),
+                };
+                for _ in 0..4 {
+                    held.target = dash_at(&s, &held, at);
+                    assert_eq!(held.target, Some(Target::Dash(0)));
+                }
+            }
+        }
+    }
+}

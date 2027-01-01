@@ -20,7 +20,7 @@ const SCHEMA: &str = "org.tuna.shell.dock";
 /// Dash to Dock, and Ubuntu's fork of it. One that the user has turned on turns this on.
 const EXTENSIONS: [&str; 2] = ["dash-to-dock@micxgx.gmail.com", "ubuntu-dock@ubuntu.com"];
 /// What icons shrink to where there is no room (`iconSizes`).
-const ICON_SIZES: [i32; 8] = [16, 22, 24, 32, 48, 64, 96, 128];
+pub const ICON_SIZES: [i32; 8] = [16, 22, 24, 32, 48, 64, 96, 128];
 
 /// What a press on the icon of an app that runs does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
