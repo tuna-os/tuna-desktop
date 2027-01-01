@@ -17,6 +17,26 @@ Extensions are installed by the image or by hand today. A marketplace with
 signed packages and per-extension permission prompts is a design proposal,
 not implemented: [extensions marketplace](design/extensions-marketplace.md).
 
+## App or extension
+
+Where something new goes (decided 2027-01-01):
+
+| What it is | Where it goes |
+|---|---|
+| Useful by itself on any desktop | An app, as a Flatpak on [FlatPark](https://flatpark.org) |
+| Only makes sense in Tuna's shell | A Tuna extension |
+| Both | An app for everyone, and a small extension for what the app can't do alone. What they share is a library |
+
+- **Settings is for settings.** An extension can add pages and options
+  there, but not a whole app, and an app isn't embedded in it.
+- **Look for a common interface first.** An app that answers
+  `org.gnome.Shell.SearchProvider2` is found from the overview of Tuna and of
+  GNOME, and needs no extension for it.
+
+Passwords ([tuna-os/passwords](https://github.com/tuna-os/passwords)) is an
+example. It is an app, its databases are a library, and the overview finds
+logins through that interface.
+
 ## Tuna extensions (API v1)
 
 Status: experimental. The wire protocol, manifest keys and capability
