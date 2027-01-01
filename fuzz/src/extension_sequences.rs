@@ -583,6 +583,13 @@ impl Model {
                 assert!(valid_text(&body, MAX_BODY, true));
                 assert!(icon.is_empty() || valid_icon_name(&icon));
             }
+            Ok(Outcome::CopySecret(_)) => assert!(
+                self.conns[id]
+                    .session
+                    .granted()
+                    .contains(&Capability::SetClipboard),
+                "a secret needs its granted capability"
+            ),
             Ok(
                 Outcome::Nothing
                 | Outcome::Subscribed
