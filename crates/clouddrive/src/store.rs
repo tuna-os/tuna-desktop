@@ -47,7 +47,7 @@ pub struct FolderPins {
     /// The folders kept on this device.
     #[serde(default)]
     pub folders: BTreeSet<RelPath>,
-    /// Files below one that are not pinned and have no entry to say so.
+    /// Files below one that the person freed, so that it does not keep them.
     #[serde(default)]
     pub freed: BTreeSet<RelPath>,
     /// Pinned entries without a base that are conflict copies still to be

@@ -79,6 +79,7 @@ struct Remote {
     list_delay: Duration,
     offline: bool,
     failure: Option<String>,
+    during_list: Option<Hook>,
     during_fetch: Option<Hook>,
     during_revision: Option<Hook>,
     during_upload: Option<Hook>,
@@ -229,6 +230,11 @@ impl MockRemote {
         self.lock().raw_names.push(name.to_owned());
     }
 
+    /// Runs once while the next listing is in progress.
+    pub fn during_next_list(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().during_list = Some(Box::new(hook));
+    }
+
     /// Runs once while the next fetch is in progress.
     pub fn during_next_fetch(&self, hook: impl FnOnce() + Send + 'static) {
         self.lock().during_fetch = Some(Box::new(hook));
@@ -282,6 +288,10 @@ impl Engine for MockRemote {
             remote.list_delay
         };
         std::thread::sleep(delay);
+        let hook = self.up()?.during_list.take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let remote = self.up()?;
         let prefix = match folder {
             "" => String::new(),
