@@ -80,7 +80,7 @@ the Extensions window marks it and asks before turning the extension on.
 | `add-panel-menu` | A top-bar button that opens a menu of declarative rows |
 | `add-quick-settings-toggle` | A Quick Settings toggle, optionally with a menu of rows |
 | `send-notification` | Shell notifications, rate-limited |
-| `set-clipboard` | Menu rows that, when the user chooses one, put the row's `copy` text on the clipboard. Write only, and only on that choice |
+| `set-clipboard` | Menu rows that, when the user chooses one, put the row's `copy` text on the clipboard, and [secrets](#copying-a-secret) the user's choice asked for. Write only, and only on that choice |
 | `supersede-tray-items` | Hide the StatusNotifier tray items named in the manifest while the extension runs |
 | `decorate-shell` | Add a tone and a badge to an allowlisted shell-owned control (see [Decorating shell controls](#decorating-shell-controls)) |
 | `read-system-status` | Subscribe to read-only facts about the system: a pending restart and the uptime (see [System status](#system-status)) |
@@ -109,6 +109,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `set-decoration {key, anchor, tone, badge}` | `decorate-shell` |
 | `subscribe {topic}`, `unsubscribe {topic}` | `read-system-status` |
 | `search-results {serial, results}` | `add-search-provider` |
+| `copy-secret {text}` | `set-clipboard`, and a choice of the user's ([Copying a secret](#copying-a-secret)) |
 | `remove {key}` | none |
 | `notify {title, body, icon, id, actions}` | `send-notification` |
 | `pong {serial}` | none |
@@ -212,6 +213,7 @@ send none, even for additions they have.
 | `system-status` | `subscribe` and `unsubscribe`, and the `status` event ([System status](#system-status)) | #2485 |
 | `search-provider` | The `search` and `activate-result` events, and `search-results` ([Answering searches](#answering-searches)) | #1911 |
 | `tone` | `tone` on `set-indicator`, `set-panel-menu` and `set-toggle` | #2496 |
+| `copy-secret` | `copy-secret` ([Copying a secret](#copying-a-secret)) | #PRNUM |
 
 A new addition appends its name to `FEATURES` in
 `crates/extension/src/protocol.rs` and its row here; a unit test compares
@@ -359,6 +361,7 @@ method to start an arbitrary executable.
 | Notification actions | 3 per notification; `id` and action ids are keys (64 bytes), labels are one line of text (256 bytes); actions need an `id`; the shell remembers the last 16 keyed notifications per extension |
 | Search results | 5 rows per answer; `id` is a key, `label` and `subtitle` are one line of text (256 bytes) |
 | Search text | a query over 256 bytes is not sent |
+| `copy-secret` | 16 KiB of text, once for each choice and within 180 s of it; it stays on the clipboard for 30 s |
 | Hello | within 10 s of launch |
 | Heartbeat | ping every 30 s, or 300 s while nothing passes between the extension and the shell; a ping unanswered 30 s later is a hang |
 | Outgoing queue | 256 events; a full queue disconnects |
@@ -455,7 +458,8 @@ private keyfile, for example), not the user's dconf defaults. There is no
 and draws only through the shell. No compositor or shell control socket
 variable is passed either.
 Resource limits apply: no core dumps, 256 open files, and 2 GiB of
-address space.
+address space. An extension without a `[sandbox]` may raise the last one
+(`setrlimit`) for a program it runs that reserves more than it uses.
 
 ### Sandbox
 
@@ -795,6 +799,38 @@ What this reveals is in the
 `crates/extension/src/broker.rs` (`Session::search`),
 `crates/shell-gtk/src/extension_search.rs`. Searches work the same with the
 standalone broker ([ADR 0014](adr/0014-extension-broker-process.md)).
+
+### Copying a secret
+
+A password manager's extension gets a password only after the user chose it,
+and often only after they gave a fingerprint or a master password. By then the
+overview or menu is closed. `copy-secret {text}` puts it on the clipboard all
+the same:
+
+- It needs `set-clipboard`, and a choice: a search result, a menu row or a
+  notification button of this extension's. Each choice is good for one
+  `copy-secret` within 180 seconds. Any other is refused with `denied`.
+- The text is marked as a secret (`x-kde-passwordManagerHint`), so clipboard
+  managers leave it alone, and Tuna's clipboard history never has it.
+- The compositor empties the clipboard after 30 seconds, and when the session
+  locks. Something copied since stays.
+- The feature name in `welcome` is `copy-secret`. Use this and not a row's
+  `copy` for a secret: `copy` is an ordinary copy, and the shell holds its
+  text for as long as the row is there.
+
+```rust
+use tuna_extension::protocol::{Event, Request, SecretText};
+
+if let Some(Event::ActivateResult { id }) = ext.next_event()? {
+    let text = SecretText(password(&id)?);
+    ext.send(&Request::CopySecret { text })?;
+}
+```
+
+What this allows is in the
+[security model](security-model.md#extension-secrets). Code:
+`crates/extension/src/broker.rs` (`Request::CopySecret`),
+`crates/compositor/src/clipboard_manager.rs` (`State::copy_secret`).
 
 ### Superseding tray items
 

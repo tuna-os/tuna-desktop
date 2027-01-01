@@ -1146,3 +1146,59 @@ fn search_results_are_bounded_and_checked() {
         Ok(Outcome::SearchResults(full))
     );
 }
+
+fn secret(text: &str) -> Vec<u8> {
+    frame(&Request::CopySecret {
+        text: SecretText(text.into()),
+    })
+}
+
+#[test]
+fn a_secret_is_copied_once_for_each_choice_the_user_makes() {
+    let (mut s, now) = session(&[Capability::AddSearchProvider, Capability::SetClipboard]);
+    let copied = || Ok(Outcome::CopySecret(SecretText("hunter2".into())));
+    assert!(
+        is_denied(&s.handle_frame(&secret("hunter2"), now)),
+        "unasked"
+    );
+    s.search("ts bank").unwrap();
+    s.handle_frame(&answer(1, vec![row("a")]), now).unwrap();
+    assert!(
+        is_denied(&s.handle_frame(&secret("hunter2"), now)),
+        "only shown"
+    );
+
+    s.activate_result("never-shown");
+    assert!(is_denied(&s.handle_frame(&secret("hunter2"), now)));
+    s.activate_result("a").unwrap();
+    assert_eq!(s.handle_frame(&secret("hunter2"), now), copied());
+    assert!(
+        is_denied(&s.handle_frame(&secret("hunter2"), now)),
+        "a second"
+    );
+
+    s.activate_result("a").unwrap();
+    let late = Instant::now() + Duration::from_secs(CHOICE_SECONDS + 1);
+    assert!(is_denied(&s.handle_frame(&secret("hunter2"), late)), "late");
+
+    s.activate_result("a").unwrap();
+    for bad in ["", "a\0b", &"x".repeat(MAX_SECRET + 1)] {
+        assert!(is_denied(&s.handle_frame(&secret(bad), now)));
+    }
+    s.revoke(Capability::SetClipboard);
+    assert!(
+        is_denied(&s.handle_frame(&secret("hunter2"), now)),
+        "revoked"
+    );
+}
+
+#[test]
+fn a_secret_never_reaches_a_log_and_needs_its_capability() {
+    let outcome = Outcome::CopySecret(SecretText("hunter2".into()));
+    assert!(!format!("{outcome:?}").contains("hunter2"));
+    let (mut s, now) = session(&[Capability::AddSearchProvider]);
+    assert_eq!(
+        s.handle_frame(&secret("hunter2"), now),
+        Err(Fault::Undeclared(Capability::SetClipboard))
+    );
+}

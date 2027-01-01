@@ -56,6 +56,7 @@ use tuna_extension::protocol::{
     IconTone, IndicatorArea, MenuItem, MenuItemKind, PanelBox, PanelPlacement,
 };
 use tuna_extension::tray::SupersedeRule;
+use tuna_shell_control::features::secret_clipboard::SecretClipboard;
 
 use self::host::{insert_after, Core, View};
 pub use self::host::{open_builtin_settings, toggle_id, SearchUpdate, NOTICE_ICON};
@@ -131,6 +132,9 @@ struct PanelBoxes {
     right: gtk::Box,
 }
 
+/// Hands a secret to the compositor.
+type Copies = Rc<dyn Fn(SecretClipboard)>;
+
 pub struct Host {
     /// Runs the extensions; reached through [`std::ops::Deref`].
     core: Rc<Core>,
@@ -147,6 +151,8 @@ pub struct Host {
     open_submenus: RefCell<BTreeSet<(String, String, String)>>,
     /// Opens the app grid, once the overview exists.
     show_applications: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Takes a secret to the compositor, once it is connected.
+    copies: RefCell<Option<Copies>>,
     /// Draws search answers, once the overview exists.
     search_sink: RefCell<Option<Rc<SearchSink>>>,
 }
@@ -202,6 +208,15 @@ impl View for Widgets {
         }
     }
 
+    fn copy_secret(&self, secret: SecretClipboard) {
+        self.with(|host| {
+            let copies = host.copies.borrow().clone();
+            if let Some(copies) = copies {
+                copies(secret);
+            }
+        });
+    }
+
     fn show_applications(&self) {
         self.with(|host| {
             let show = host.show_applications.borrow().clone();
@@ -238,6 +253,7 @@ impl Host {
             targets: RefCell::new(Vec::new()),
             open_submenus: RefCell::new(BTreeSet::new()),
             show_applications: RefCell::new(None),
+            copies: RefCell::new(None),
             search_sink: RefCell::new(None),
         });
         host.set_view(Box::new(Widgets(Rc::downgrade(&host))));
@@ -376,6 +392,11 @@ impl Host {
     /// How a menu row's `show_applications` opens the app grid.
     pub fn set_show_applications(&self, show: impl Fn() + 'static) {
         *self.show_applications.borrow_mut() = Some(Rc::new(show));
+    }
+
+    /// Who takes an extension's secret to the compositor.
+    pub fn set_copies(&self, copies: impl Fn(SecretClipboard) + 'static) {
+        *self.copies.borrow_mut() = Some(Rc::new(copies));
     }
 
     /// Who draws search answers.

@@ -1231,6 +1231,11 @@ pub struct Runtime {
     floating_layer_asked: std::rc::Rc<
         std::cell::RefCell<Vec<tuna_shell_control::features::floating_layer::FloatingLayer>>,
     >,
+    /// The newest `secret_clipboard` feature the shell sent, until the next
+    /// tick puts it on the clipboard.
+    secret_asked: std::rc::Rc<
+        std::cell::Cell<Option<tuna_shell_control::features::secret_clipboard::SecretClipboard>>,
+    >,
     blur_sources: BlurSources,
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
     /// blurred behind the overview, or `None` for GNOME's flat backdrop.
@@ -2252,6 +2257,17 @@ impl Runtime {
             asked.borrow_mut().push(toggle);
             tuna_shell_control::CommandStatus::Applied
         });
+        let secret_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = secret_asked.clone();
+        control.on_feature(move |secret, locked| {
+            if locked {
+                return tuna_shell_control::CommandStatus::Denied {
+                    reason: "the session is locked".into(),
+                };
+            }
+            asked.set(Some(secret));
+            tuna_shell_control::CommandStatus::Applied
+        });
         event_loop
             .handle()
             .insert_source(
@@ -2709,6 +2725,7 @@ impl Runtime {
             lock_effects_asked,
             strip_scrolls,
             floating_layer_asked,
+            secret_asked,
             blur_sources: BlurSources::default(),
             overview_blur: None,
             lock_blur: None,
@@ -8928,6 +8945,8 @@ impl Runtime {
             self.state.panel_leave_deadline(),
             // The oldest clipboard history entry's expiry (#1556).
             self.state.clipboard_history.next_deadline(),
+            // A password an extension put on the clipboard goes again.
+            self.state.clipboard_manager.secret_deadline(),
             // Pending D-Bus `Paste` waiting for focus to move (#1651).
             self.pending_clipboard_paste.as_ref().map(|p| p.deadline),
             // A client's drag resting on the Activities button or a
@@ -9240,6 +9259,7 @@ impl Runtime {
         self.state.retain_clipboard();
         #[cfg(feature = "xwayland")]
         self.state.start_x11_transfers(&self.loop_handle);
+        self.state.expire_secret(Instant::now(), locked);
         // Entries past their age go; the shell hears of any change.
         self.state.clipboard_history.expire(Instant::now());
         if let Some((current, items)) = self.state.clipboard_history.take_update() {
@@ -9602,6 +9622,10 @@ impl Runtime {
         }
         for action in outcome.clipboard_actions {
             self.state.clipboard_history_action(action);
+        }
+        if let Some(secret) = self.secret_asked.take() {
+            let until = Instant::now() + Duration::from_secs(secret.clear_after_secs.into());
+            self.state.copy_secret(secret.text.into_text(), until);
         }
         self.advance_pending_clipboard_paste();
         self.sync_clipboard_dbus();

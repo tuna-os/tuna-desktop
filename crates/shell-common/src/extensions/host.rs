@@ -19,15 +19,18 @@ use gio::prelude::*;
 use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
 use tuna_extension::decoration::{self, Anchor, Claim};
 use tuna_extension::discovery::{self, Installed, Origin};
-use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
+use tuna_extension::limits::{
+    HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS, SECRET_SECONDS,
+};
 use tuna_extension::link::{FromShell, ToShell};
 use tuna_extension::protocol::{
-    Event, FrameError, FrameReader, MenuItem, NotifyAction, SearchResult,
+    Event, FrameError, FrameReader, MenuItem, NotifyAction, SearchResult, SecretText,
 };
 use tuna_extension::supervisor::Decision;
 use tuna_extension::system_status::{Monitor, Topic};
 use tuna_extension::tray::SupersedeRule;
 use tuna_extension::{supervisor, Capability};
+use tuna_shell_control::features::secret_clipboard::SecretClipboard;
 
 use super::registry::{self, Action, Registry, Settings, State};
 use super::remote::{self, Change, LinkEvent, Remote};
@@ -185,6 +188,9 @@ pub trait View {
     fn search(&self, update: SearchUpdate);
     /// The user chose a row that puts `text` on the clipboard.
     fn copy(&self, text: &str);
+    /// Hand a secret the user asked an extension for to the compositor,
+    /// which alone can take the clipboard with no window focused.
+    fn copy_secret(&self, secret: SecretClipboard);
     /// The user chose a row that opens the app grid.
     fn show_applications(&self);
     /// The tray items to hide from now on.
@@ -449,9 +455,11 @@ impl Core {
                 remote.borrow_mut().connected(out, &self.registry.borrow());
             }
             LinkEvent::Frame(frame) => match serde_json::from_slice::<ToShell>(&frame) {
-                Ok(frame @ (ToShell::Notification { .. } | ToShell::SearchResults { .. })) => {
-                    transient = Some(frame)
-                }
+                Ok(
+                    frame @ (ToShell::Notification { .. }
+                    | ToShell::SearchResults { .. }
+                    | ToShell::CopySecret { .. }),
+                ) => transient = Some(frame),
                 Ok(frame) => remote.borrow_mut().apply(frame),
                 Err(error) => {
                     eprintln!("{SHELL}: extension broker: invalid frame: {error}");
@@ -504,7 +512,24 @@ impl Core {
                     });
                 }
             }
+            Some(ToShell::CopySecret { extension, text }) => {
+                let allowed = remote.borrow().allows(&extension);
+                if allowed {
+                    self.copy_secret(&extension, text);
+                }
+            }
             _ => self.follow_broker(),
+        }
+    }
+
+    /// The user asked `id` for a secret, and here it is.
+    fn copy_secret(self: &Rc<Self>, id: &str, text: SecretText) {
+        self.mark(id);
+        if let Some(view) = self.view() {
+            view.copy_secret(SecretClipboard {
+                text: tuna_shell_control::Secret(text.0),
+                clear_after_secs: SECRET_SECONDS,
+            });
         }
     }
 
@@ -1212,6 +1237,7 @@ impl Core {
                     results: &results,
                 });
             }
+            Ok(Outcome::CopySecret(text)) => self.copy_secret(id, text),
             Ok(Outcome::Notify {
                 title,
                 body,

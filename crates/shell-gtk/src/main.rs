@@ -5077,6 +5077,14 @@ fn build(app: &adw::Application) {
         let overview = overview_ui.clone();
         extension_host.set_show_applications(move || overview::OverviewUi::show_apps(&overview));
     }
+    {
+        let shell = shell.clone();
+        extension_host.set_copies(move |secret| {
+            if let Some(control) = shell.borrow_mut().control.as_mut() {
+                let _ = control.send_feature(&secret);
+            }
+        });
+    }
     overview_ui
         .borrow()
         .attach_extension_search(extension_host.clone());
