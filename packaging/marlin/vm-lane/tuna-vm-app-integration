@@ -2852,6 +2852,121 @@ def settings_apps_restart_store():
     return {"restarted": unit}
 
 
+# ---- V-DEFAULT-HANDLERS ----------------------------------------------------
+
+# Two proof-only apps that claim the types GNOME Settings' Photos row sets, and
+# the files they leave behind; everything lives in the user's runtime directory
+# or is removed by the cleanup action.
+HANDLER_APPS = {"a": ("org.tuna.VmHandlerA", "Tuna VM handler A"), "b": ("org.tuna.VmHandlerB", "Tuna VM handler B")}
+HANDLER_TYPES = ("image/jpeg", "image/png")
+HANDLER_DIR = RUNTIME / "tuna-vm-handlers"
+HANDLER_BACKUP = HANDLER_DIR / "backup.json"
+HANDLER_LOG = HANDLER_DIR / "opened.log"
+HANDLER_FIXTURE = HANDLER_DIR / "fixture.png"
+HANDLER_SCRIPT = HANDLER_DIR / "record.sh"
+HANDLER_ACTIONS = ("prepare", "state", "open", "set", "cleanup")
+
+
+def handler_paths():
+    home = pathlib.Path(OWNER.pw_dir)
+    return home / ".local/share/applications", home / ".config/mimeapps.list"
+
+
+def handler_run(*command, check=True):
+    return subprocess.run(command, capture_output=True, text=True, timeout=30, check=check, stdin=subprocess.DEVNULL)
+
+
+def handler_state():
+    """What the user's handlers answer now: xdg-mime, the first entry of
+    mimeapps.list's [Default Applications], and the launches logged so far."""
+    _, mimeapps = handler_paths()
+    stored, section = {}, None
+    for line in (mimeapps.read_text().splitlines() if mimeapps.exists() else []):
+        line = line.strip()
+        if line.startswith("["):
+            section = line
+        elif section == "[Default Applications]" and "=" in line:
+            mime, _, value = line.partition("=")
+            stored[mime] = value.split(";")[0]
+    opened = [line.split(" ", 1) for line in HANDLER_LOG.read_text().splitlines()] if HANDLER_LOG.exists() else []
+    return {"defaults": {mime: handler_run("xdg-mime", "query", "default", mime).stdout.strip()
+                         for mime in HANDLER_TYPES},
+            "mimeapps": {mime: stored.get(mime) for mime in HANDLER_TYPES},
+            "opened": opened, "fixture": str(HANDLER_FIXTURE)}
+
+
+def handler_set(key):
+    for mime in HANDLER_TYPES:
+        handler_run("gio", "mime", mime, f"{HANDLER_APPS[key][0]}.desktop")
+    return handler_state()
+
+
+def handler_prepare():
+    applications, mimeapps = handler_paths()
+    cache = applications / "mimeinfo.cache"
+    HANDLER_DIR.mkdir(mode=0o700, exist_ok=True)
+    original = handler_state()
+    if not HANDLER_BACKUP.exists():
+        HANDLER_BACKUP.write_text(json.dumps({"mimeapps": mimeapps.read_text() if mimeapps.exists() else None,
+                                              "cache": cache.exists()}))
+    HANDLER_SCRIPT.write_text("#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$2\" >> \"$(dirname \"$0\")/opened.log\"\n")
+    HANDLER_FIXTURE.write_bytes(_solid_png())
+    applications.mkdir(parents=True, exist_ok=True)
+    for key, (app_id, name) in HANDLER_APPS.items():
+        (applications / f"{app_id}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName={name}\nExec=sh {HANDLER_SCRIPT} {key} %f\n"
+            f"MimeType={';'.join(HANDLER_TYPES)};\nCategories=Graphics;\n")
+    handler_run("update-desktop-database", str(applications), check=False)
+    offered = handler_run("gio", "mime", HANDLER_TYPES[0]).stdout
+    missing = [app_id for app_id, _ in HANDLER_APPS.values() if f"{app_id}.desktop" not in offered]
+    if missing:
+        raise RuntimeError(f"GIO does not offer {missing} for {HANDLER_TYPES[0]}: {offered.strip()[-300:]}")
+    return {"original": original, **handler_set("a")}
+
+
+def handler_open():
+    HANDLER_LOG.unlink(missing_ok=True)
+    handler_run("gio", "open", str(HANDLER_FIXTURE))
+    deadline = time.monotonic() + 15
+    while not HANDLER_LOG.exists() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    time.sleep(1)  # a second launch would show up by now
+    return handler_state()
+
+
+def handler_cleanup():
+    applications, mimeapps = handler_paths()
+    for app_id, _ in HANDLER_APPS.values():
+        (applications / f"{app_id}.desktop").unlink(missing_ok=True)
+    handler_run("update-desktop-database", str(applications), check=False)
+    restored = None
+    if HANDLER_BACKUP.exists():
+        backup = json.loads(HANDLER_BACKUP.read_text())
+        if backup["mimeapps"] is None:
+            mimeapps.unlink(missing_ok=True)
+        else:
+            mimeapps.write_text(backup["mimeapps"])
+        if not backup["cache"]:
+            (applications / "mimeinfo.cache").unlink(missing_ok=True)
+        restored = backup["mimeapps"] is not None
+    shutil.rmtree(HANDLER_DIR, ignore_errors=True)
+    return {"cleaned": True, "mimeapps_restored": restored,
+            "left": [app_id for app_id, _ in HANDLER_APPS.values()
+                     if (applications / f"{app_id}.desktop").exists()]}
+
+
+def user_default_handlers(action, key=None):
+    """Session user: prepare, read, exercise or remove the V-DEFAULT-HANDLERS fixtures."""
+    if action not in HANDLER_ACTIONS or (action == "set") != (key is not None) or (key and key not in HANDLER_APPS):
+        raise ValueError("unknown default-handlers request")
+    return {"prepare": handler_prepare, "state": handler_state, "open": handler_open,
+            "cleanup": handler_cleanup}.get(action, lambda: handler_set(key))()
+
+
+def default_handlers(*args):
+    return consent_permissions("user-default-handlers", *args)
+
+
 # ---- V-CLOUDDRIVE-MOUNT ----------------------------------------------------
 
 CLOUDDRIVE_SERVICE = "tuna-clouddrive.service"
@@ -3915,6 +4030,9 @@ def main():
     if len(sys.argv) in (3, 5, 6, 7) and sys.argv[1] == "user-settings-apps-store":
         print(json.dumps(user_settings_apps_store(*sys.argv[2:])))
         return
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "user-default-handlers":
+        print(json.dumps(user_default_handlers(*sys.argv[2:])))
+        return
     if len(sys.argv) == 3 and sys.argv[1] in ("user-media-settings", "user-media-state"):
         helper = user_media_settings if sys.argv[1].endswith("-settings") else user_media_state
         print(json.dumps(helper(sys.argv[2])))
@@ -4057,6 +4175,8 @@ def main():
         result = settings_apps_background()
     elif action == "app-settings-apps-camera":
         result = settings_apps_camera()
+    elif action == "app-default-handlers":
+        result = default_handlers(*sys.argv[2:])
     elif action.startswith("app-client-"):
         result = held_client(action.removeprefix("app-client-"), *sys.argv[2:])
     elif action.startswith("app-media-"):

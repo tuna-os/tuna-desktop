@@ -2084,7 +2084,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-CAPTURE-SCREENCAST",
                                           "V-CAPTURE-PICK-COLOR",
                                           "V-WORKSPACES-SETTINGS", "V-MULTITASKING-SETTINGS-APPS-EDGES",
-                                          "V-SETTINGS-APPS",
+                                          "V-SETTINGS-APPS", "V-DEFAULT-HANDLERS",
                                           "V-REMOTE-LOCK", "V-REMOTE-KEYSYM",
                                           "V-REMOTE-TOUCH",
                                           "V-GLOBAL-SHORTCUTS",
