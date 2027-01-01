@@ -25,10 +25,10 @@ Nothing else needs setting up. When dictation is on, Runa runs
 setting is turned on: it starts Hex without a window and downloads Hex's
 speech model (several hundred MB, once), trying again while the Flatpak is
 still being installed or the network is down. A key press before that is done
-says what is missing and records nothing. While Hex is still enabling,
-dictation waits for it, and Esc ends that wait without recording. If listening
-is turned off in Hex, or it could not start listening or finds no microphone,
-dictation says so.
+says what is missing, such as how to get Hex, and records nothing. While Hex
+is still enabling, dictation waits for it, and Esc ends that wait without
+recording. If listening is turned off in Hex, or it could not start listening
+or finds no microphone, dictation says so.
 
 No Hex command is waited on for ever: one that does not answer is killed after
 30 seconds, or 120 for the transcript, and dictation reports it.

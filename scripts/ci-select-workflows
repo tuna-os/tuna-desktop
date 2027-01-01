@@ -85,8 +85,9 @@ WORKFLOWS = {
              "scripts/lib/runa-parity-tests.py",
              "scripts/lib/runa-gpu-tests.py",
              "scripts/lib/tuna-consent-stubs.py",
-             # runa/dictation's stand-in for Hex.
-             "scripts/lib/tuna-dictation-hex",
+             # runa/dictation runs these.
+             "scripts/lib/tuna-dictation-hex", "share/ibus/component/tuna-dictation.xml",
+             "share/glib-2.0/schemas/org.tuna.dictation.gschema.xml",
              # The routing that runa/consent asks the real frontend with (ADR 0034).
              "share/xdg-desktop-portal/portals/tuna.portal",
              "packaging/marlin/tuna-portals.conf",

@@ -257,7 +257,9 @@ The sampled values from run 51787792910 are written into
 `thumbnail_add_and_collapse_match_the_gnome_51_capture`
 (`crates/compositor/src/overview.rs`); no reference file is committed.
 The same script also takes the strip appearing (`strip-appear`) and going
-(`strip-disappear`), with the window previews and the active card; these two
+(`strip-disappear`), with the window previews and the active card. Every
+transition must finish in these two, so they are sampled to 600 ms, past the
+500 ms the panel's workspace dot takes (the other two stop at 450 ms). These two
 directions have not been run on GNOME yet.
 
 `scripts/tuna-gnome-reference --overview-drag`

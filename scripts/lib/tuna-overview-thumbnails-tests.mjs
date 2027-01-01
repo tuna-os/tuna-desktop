@@ -11,6 +11,10 @@ const source = readFileSync(process.argv[2], 'utf8')
 const out = process.argv[3];
 const DURATION = 200;
 const TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450];
+// The strip directions also outlast the panel's workspace dot, which eases for
+// 500 ms (capture run 53132900115).
+const STRIP_TIMES = [...TIMES, 500, 550, 600];
+const DOT_DURATION = 500;
 
 // `animate: false`: GNOME changes the thumbnails without any transition.
 // `stripStays`: the strip never hides, so the fixture check must fail.
@@ -25,21 +29,22 @@ function load({animate = true, stripStays = false} = {}) {
     };
 
     class Transition {
-        constructor(target, name, to, onComplete) {
-            Object.assign(this, {target, name, to, onComplete, from: target[name], elapsed: 0, paused: false});
+        constructor(target, name, to, onComplete, duration = DURATION) {
+            Object.assign(this, {target, name, to, onComplete, duration, from: target[name], elapsed: 0,
+                paused: false});
             running.add(this);
         }
         pause() { this.paused = true; }
-        get_duration() { return DURATION; }
+        get_duration() { return this.duration; }
         get_delay() { return 0; }
         get_progress_mode() { return 3; }
         advance(ms) {
-            assert(this.paused && ms >= 0 && ms <= DURATION, `seeked to ${ms}`);
+            assert(this.paused && ms >= 0 && ms <= this.duration, `seeked to ${ms}`);
             this.elapsed = ms;
         }
         emit(signal, ms) {
             assert.deepEqual([signal, ms], ['new-frame', this.elapsed]);
-            this.target[this.name] = this.from + (this.to - this.from) * ms / DURATION;
+            this.target[this.name] = this.from + (this.to - this.from) * ms / this.duration;
         }
         start() { this.paused = false; }
         finish() {
@@ -59,7 +64,12 @@ function load({animate = true, stripStays = false} = {}) {
         get_paint_opacity() { return this.opacity; }
         get_transformed_position() { return [1, 2]; }
         get_transformed_size() { return [3, 4]; }
-        ease() {}
+        ease({duration, ...props}) {
+            for (const [key, to] of Object.entries(props)) {
+                const name = key.replace('_', '-');
+                this.transitions.set(name, new Transition(this, name, to, undefined, duration));
+            }
+        }
         save_easing_state() { this.easing = true; }
         restore_easing_state() { this.easing = false; }
         // The implicit transition Clutter adds for an eased allocation.
@@ -98,6 +108,11 @@ function load({animate = true, stripStays = false} = {}) {
         'expand-fraction' = 1;
         get expandFraction() { return this['expand-fraction']; }
         show() { this.visible = true; }
+    }
+    class WorkspaceDot extends Actor {
+        static $gtype = {name: 'Fake_WorkspaceDot'};
+        'scale-x' = 0;
+        'scale-y' = 0;
     }
     class Thumbnail extends Actor {
         static $gtype = {name: 'Fake_WorkspaceThumbnail'};
@@ -192,6 +207,7 @@ function load({animate = true, stripStays = false} = {}) {
 
     // GNOME keeps one empty workspace at the end and removes the other empty ones.
     function checkWorkspaces() {
+        const before = workspaces.length;
         const used = ws => windows.some(w => w.workspace === ws);
         for (const ws of workspaces.slice(0, -1).filter(ws => !used(ws) && ws !== workspaces[0])) {
             workspaces.splice(workspaces.indexOf(ws), 1);
@@ -218,6 +234,9 @@ function load({animate = true, stripStays = false} = {}) {
                     () => thumbnail.ease_property('slide-position', 0))}));
             }
         }
+        // panel.js: the workspace indicator's dot eases as the count changes.
+        if (overview && workspaces.length !== before)
+            new WorkspaceDot().ease({scale_x: 1, scale_y: 1, duration: DOT_DURATION});
         updateShouldShow();
     }
     function addWindow() {
@@ -346,10 +365,11 @@ assert.equal(fake.stdout.at(-1), 'GREF overview thumbnails done');
 const [add, collapse, appear, disappear] = fake.saved().directions;
 const steps = d => d.transitions.map(t => [t.property, t.since_ms, t.duration_ms, t.mode]);
 // The second step is issued when the first ends, not at a sample time.
-assert.deepEqual(steps(add),
-    [['collapse-fraction', 0, DURATION, 'EASE_OUT_QUAD'], ['slide-position', DURATION, DURATION, 'EASE_OUT_QUAD']]);
-assert.deepEqual(steps(collapse),
-    [['slide-position', 0, DURATION, 'EASE_OUT_QUAD'], ['collapse-fraction', DURATION, DURATION, 'EASE_OUT_QUAD']]);
+const dot = ['scale-x', 'scale-y'].map(property => [property, 0, DOT_DURATION, 'EASE_OUT_QUAD']);
+assert.deepEqual(steps(add), [...dot,
+    ['collapse-fraction', 0, DURATION, 'EASE_OUT_QUAD'], ['slide-position', DURATION, DURATION, 'EASE_OUT_QUAD']]);
+assert.deepEqual(steps(collapse), [...dot,
+    ['slide-position', 0, DURATION, 'EASE_OUT_QUAD'], ['collapse-fraction', DURATION, DURATION, 'EASE_OUT_QUAD']]);
 assert.deepEqual(add.samples.map(s => s.t_ms), TIMES);
 const last = (d, field) => d.samples.map(s => s.thumbnails.at(-1)[field]);
 const ramp = TIMES.map(t => Math.min(t, DURATION) / DURATION);
@@ -373,21 +393,23 @@ assert.equal(new Set(add.samples.map(s => s.thumbnails.map(t => t.id).join())).s
 // The strip appearing and going, from two workspaces with it hidden.
 assert.deepEqual([appear.name, disappear.name], ['strip-appear', 'strip-disappear']);
 for (const [d, ends] of [[appear, [0, 1]], [disappear, [1, 0]]]) {
-    assert.deepEqual(d.samples.map(s => s.t_ms), TIMES);
+    // Sampled until every transition, the dot's too, has finished.
+    assert.deepEqual(d.samples.map(s => s.t_ms), STRIP_TIMES);
     // The previews beside the moved window move with an implicit transition, from
     // the same time.
     const moves = d.transitions.filter(t => t.property === 'allocation');
     assert.equal(moves.length, 2);
     assert(moves.every(t => t.target === 'Fake_WindowPreview'));
-    assert.deepEqual(steps(d), [['expand-fraction', 0, DURATION, 'EASE_OUT_QUAD'],
+    assert.deepEqual(steps(d), [...dot, ['expand-fraction', 0, DURATION, 'EASE_OUT_QUAD'],
         ...moves.map(() => ['allocation', 0, DURATION, 'EASE_OUT_QUAD'])]);
     // Window 1 stays on the first workspace, beside 2 windows and then 1 fewer
     // or more; each sample heads for its place at that sample's card size.
     const [count, newCount] = ends[1] ? [3, 2] : [2, 3];
     const from = 100 * count + 10 * ends[0] + 1;
-    close(d.samples.map(s => s.previews.find(p => p.id === 1).rect[0]), ramp.map(p =>
+    const stripRamp = STRIP_TIMES.map(t => Math.min(t, DURATION) / DURATION);
+    close(d.samples.map(s => s.previews.find(p => p.id === 1).rect[0]), stripRamp.map(p =>
         from + (100 * newCount + 10 * (ends[0] + (ends[1] - ends[0]) * p) + 1 - from) * p));
-    close(d.samples.map(s => s.strip.expand_fraction), ramp.map(p => ends[0] + (ends[1] - ends[0]) * p));
+    close(d.samples.map(s => s.strip.expand_fraction), stripRamp.map(p => ends[0] + (ends[1] - ends[0]) * p));
     assert.equal(d.samples.at(-1).strip.visible, Boolean(ends[1]));
     assert.equal(d.settled.strip.visible, Boolean(ends[1]));
     assert.deepEqual(d.settled.card.rect, [1, 2, 3, 4]);

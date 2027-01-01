@@ -120,7 +120,7 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
         Self::with(invitation, signer, endpoint, Some(subnets.to_vec())).await
     }
 
-    async fn with(
+    pub(crate) async fn with(
         invitation: Invitation,
         signer: S,
         endpoint: impl Future<Output = Result<Endpoint, RunError>>,
