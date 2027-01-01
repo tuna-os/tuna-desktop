@@ -10,5 +10,6 @@
 
 pub mod file;
 pub mod restore;
+pub mod sandbox;
 pub mod system;
 pub mod ui;

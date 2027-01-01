@@ -36,6 +36,15 @@ with test accounts then showed that copied logins work for what it tested, with 
    [Must solve before Replace](../../.spektacular/specs/20261228200002-new-device-later.md#must-solve-before-replace),
    and on a new revision of this record.
 
+Added 2026-12-30, at the owner's request ("allow transfer from a normal gnome installation"):
+
+- The list also names the GNOME Shell extensions that are on. The new computer turns on Tuna's
+  equivalent from a table of its own; a name in the list selects a row and is written nowhere.
+- The old computer may be any GNOME one, with the app as a Flatpak that only saves. Its sandbox
+  reads the computer's `/usr`, the person's dconf database and extensions, and the Flatpak
+  installations, all read-only, and has no permission to run programs there or to write settings.
+  It can read every setting the person has, and writes only the list, through the file portal.
+
 ## Threat model for phase 1
 
 Assets: the list (it reveals addresses, servers and apps) and the integrity of the new

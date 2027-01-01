@@ -6,6 +6,8 @@ license.workspace = true
 description = "Saves a transfer list on an old computer, and shows and applies one on a new one (ADR 0036, #3569)"
 
 [dependencies]
+# Already in the lockfile: IBus component files.
+roxmltree = "0.21"
 gio.workspace = true
 glib.workspace = true
 # v4_10: gtk4::FileDialog.
