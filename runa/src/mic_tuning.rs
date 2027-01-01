@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::json;
 
-use crate::audio_state::Microphone;
+use crate::audio_state::AudioState;
 
 /// The setting, in [`crate::audio_devices::SCHEMA`].
 pub const KEY: &str = "noise-cancelled-inputs";
@@ -16,6 +16,35 @@ pub const KEY: &str = "noise-cancelled-inputs";
 pub const LIBRARY: &str = "libtuna_mic_dsp.so";
 /// What PipeWire calls a filter, before the microphone's own name.
 const NODE: &str = "tuna.microphone";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Microphone {
+    /// PipeWire's name for it, which stays the same between sessions.
+    pub node_name: String,
+    /// What people call it.
+    pub description: String,
+}
+
+/// The microphones and other sources that are connected. A filter's own node is an
+/// `Audio/Source/Internal`, so it is none of them.
+pub fn connected(state: &AudioState) -> Vec<Microphone> {
+    let sources = state.objects().filter_map(|object| {
+        let props = &object["info"]["props"];
+        let class = props["media.class"].as_str()?;
+        if class != "Audio/Source" && class != "Audio/Source/Virtual" {
+            return None;
+        }
+        let name = props["node.name"].as_str().filter(|n| !n.is_empty())?;
+        Some(Microphone {
+            node_name: name.to_owned(),
+            description: props["node.description"]
+                .as_str()
+                .unwrap_or(name)
+                .to_owned(),
+        })
+    });
+    sources.collect()
+}
 
 /// The connected microphones to clean, once each.
 pub fn wanted<'a>(connected: &'a [Microphone], chosen: &[String]) -> Vec<&'a Microphone> {
@@ -91,6 +120,27 @@ mod tests {
             node_name: name.into(),
             description: format!("{name} described"),
         }
+    }
+
+    #[test]
+    fn microphones_are_sources_and_not_their_filters() {
+        let mut state = AudioState::default();
+        let node = |id: u64, class: &str, name: &str| {
+            json!({"id": id, "info": {"props": {
+                "media.class": class, "node.name": name, "node.description": "Desk"}}})
+        };
+        let graph = json!([
+            node(1, "Audio/Source", "usb"),
+            node(2, "Audio/Source/Internal", "tuna.microphone.usb"),
+            node(3, "Audio/Sink", "speakers"),
+            node(4, "Audio/Source", ""),
+        ]);
+        state.feed(graph.to_string().as_bytes()).unwrap();
+        let usb = Microphone {
+            node_name: "usb".into(),
+            description: "Desk".into(),
+        };
+        assert_eq!(connected(&state), [usb]);
     }
 
     #[test]

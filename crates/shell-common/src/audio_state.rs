@@ -9,7 +9,8 @@ const MAX_STATE: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct AudioState {
-    objects: BTreeMap<u64, Value>,
+    /// Every object of the graph by its id, as pw-dump describes it.
+    pub(crate) objects: BTreeMap<u64, Value>,
     pending: Vec<u8>,
     state_bytes: usize,
     authoritative: bool,
@@ -32,14 +33,6 @@ pub struct Output {
     pub route: Option<(u64, u64)>,
     pub name: String,
     pub selected: bool,
-}
-
-/// A connected microphone: PipeWire's `node.name`, which stays the same
-/// between sessions, and what people call it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Microphone {
-    pub node_name: String,
-    pub description: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -149,7 +142,7 @@ impl AudioState {
         Ok(changed)
     }
 
-    fn default_name(&self, key: &str) -> Option<String> {
+    pub(crate) fn default_name(&self, key: &str) -> Option<String> {
         self.objects
             .values()
             .filter(|o| o["props"]["metadata.name"] == "default")
@@ -163,42 +156,6 @@ impl AudioState {
                 };
                 value["name"].as_str().map(str::to_owned)
             })
-    }
-
-    /// Every object of the graph, as pw-dump describes it.
-    #[allow(dead_code)] // Runa's filters; the GTK shell has none.
-    pub fn objects(&self) -> impl Iterator<Item = &Value> {
-        self.objects.values()
-    }
-
-    /// The id of the node with this name.
-    #[allow(dead_code)] // As above.
-    pub fn node_named(&self, name: &str) -> Option<u64> {
-        let mut all = self.objects.iter();
-        all.find(|(_, o)| o["info"]["props"]["node.name"] == name)
-            .map(|(id, _)| *id)
-    }
-
-    /// The node that sound goes to unless an app says otherwise.
-    #[allow(dead_code)] // As above.
-    pub fn default_sink(&self) -> Option<&Value> {
-        let name = self.default_name("default.audio.sink")?;
-        self.objects.values().find(|o| {
-            let props = &o["info"]["props"];
-            props["media.class"] == "Audio/Sink" && props["node.name"] == name
-        })
-    }
-
-    /// The device of an output node, and the port of it that is in use.
-    #[allow(dead_code)] // As above.
-    pub fn route_in_use(&self, node: &Value) -> Option<(&Value, &Value)> {
-        let (device, index, profile_device) = self.active_route(node)?;
-        let device = self.objects.get(&device)?;
-        let routes = device["info"]["params"]["Route"].as_array()?;
-        let route = routes.iter().find(|r| {
-            number(&r["index"]) == Some(index) && number(&r["device"]) == Some(profile_device)
-        })?;
-        Some((device, route))
     }
 
     /// Whether a stream plays to a node, itself or through a filter: a pair
@@ -345,25 +302,6 @@ impl AudioState {
         })
     }
 
-    /// The microphones and other sources that are connected. A filter's own
-    /// node is an `Audio/Source/Internal`, so it is none of them.
-    pub fn microphones(&self) -> Vec<Microphone> {
-        let sources = self.objects.values().filter_map(|object| {
-            let props = &object["info"]["props"];
-            let class = props["media.class"].as_str()?;
-            if class != "Audio/Source" && class != "Audio/Source/Virtual" {
-                return None;
-            }
-            let node_name = props["node.name"].as_str().filter(|n| !n.is_empty())?;
-            let description = props["node.description"].as_str().unwrap_or(node_name);
-            Some(Microphone {
-                node_name: node_name.to_owned(),
-                description: description.to_owned(),
-            })
-        });
-        sources.collect()
-    }
-
     pub fn snapshot(&self) -> Snapshot {
         let default_sink = self.default_name("default.audio.sink");
         let default_source = self.default_name("default.audio.source");
@@ -448,7 +386,7 @@ impl AudioState {
     }
 
     /// The active route behind a node: its device, index and profile device.
-    fn active_route(&self, node: &Value) -> Option<(u64, u64, u64)> {
+    pub(crate) fn active_route(&self, node: &Value) -> Option<(u64, u64, u64)> {
         let props = &node["info"]["props"];
         let device = number(&props["device.id"])?;
         let profile_device = number(&props["card.profile.device"])?;
@@ -612,7 +550,7 @@ fn node_running(node: &Value) -> Option<bool> {
         _ => None,
     }
 }
-fn number(v: &Value) -> Option<u64> {
+pub(crate) fn number(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
 }
 /// A node's linear channel volumes; None when any is unknown.
@@ -659,28 +597,6 @@ fn node_level(node: &Value) -> Option<(f64, bool)> {
 mod tests {
     use super::*;
     use serde_json::json;
-    #[test]
-    fn microphones_are_sources_and_not_their_filters() {
-        let mut audio = AudioState::default();
-        let node = |id: u64, class: &str, name: &str| {
-            serde_json::json!({"id": id, "info": {"props": {
-                "media.class": class, "node.name": name, "node.description": "Desk"}}})
-        };
-        let graph = serde_json::json!([
-            node(1, "Audio/Source", "usb"),
-            node(2, "Audio/Source/Internal", "tuna-noise-cancel.usb"),
-            node(3, "Audio/Sink", "speakers"),
-            node(4, "Audio/Source", ""),
-        ]);
-        audio.feed(graph.to_string().as_bytes()).unwrap();
-        let found = audio.microphones();
-        assert_eq!(found.len(), 1);
-        assert_eq!(
-            (found[0].node_name.as_str(), found[0].description.as_str()),
-            ("usb", "Desk")
-        );
-    }
-
     #[test]
     fn amplified_backend_level_is_not_silently_truncated() {
         let node = json!({"info":{"params":{"Props":[{"channelVolumes":[1.728],"mute":false}]}}});

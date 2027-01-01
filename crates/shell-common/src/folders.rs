@@ -412,7 +412,7 @@ impl FolderCreateObservation {
             if !config.is_absolute() {
                 return Err("relative-fixture-config");
             }
-            let owner = unsafe { libc::getuid() };
+            let owner = rustix::process::getuid().as_raw();
             let metadata =
                 std::fs::symlink_metadata(config).map_err(|_| "fixture-config-missing")?;
             if !metadata.is_dir() || metadata.uid() != owner || metadata.mode() & 0o077 != 0 {

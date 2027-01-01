@@ -25,6 +25,7 @@ use async_channel::Sender;
 use gtk4::prelude::*;
 use gtk4::{accessible, gdk, gio, glib};
 use libadwaita as adw;
+use libadwaita::prelude::*;
 
 use crate::decoder::Picture;
 use crate::input::{self, Broken, Input, ESCAPE_HOLD, FLUSH_EVERY};
@@ -292,6 +293,16 @@ fn point_at(picture: &gtk4::Picture, input: &Input, presses: &Sender<Press>) {
     picture.add_controller(focus);
 }
 
+/// The window comes back after a logout, and nothing in it does: an
+/// invitation, a code, consent, the chosen host and a session are never saved.
+pub fn restore_hooks() -> tuna_restorable::Hooks {
+    tuna_restorable::Hooks {
+        save: Box::new(tuna_restorable::State::new),
+        restore: Box::new(|_| {}),
+        keys: &[],
+    }
+}
+
 #[derive(Clone)]
 pub struct View {
     pub window: gtk4::Window,
@@ -313,6 +324,11 @@ pub struct View {
 
 impl View {
     pub fn new(presses: Sender<Press>) -> Self {
+        Self::restorable(presses, None)
+    }
+
+    /// A window that is opened again after a logout when `restore` is some.
+    pub fn restorable(presses: Sender<Press>, restore: Option<&tuna_restorable::Restore>) -> Self {
         let column = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(12)
@@ -326,13 +342,11 @@ impl View {
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         content.append(&adw::HeaderBar::new());
         content.append(&column);
-        let window = adw::Window::builder()
-            .title("Remote Help")
-            .default_width(420)
-            .default_height(360)
-            .content(&content)
-            .build()
-            .upcast::<gtk4::Window>();
+        let window: adw::Window = tuna_restorable::window(restore, restore_hooks());
+        window.set_title(Some("Remote Help"));
+        window.set_default_size(420, 360);
+        window.set_content(Some(&content));
+        let window = window.upcast::<gtk4::Window>();
         let picture = gtk4::Picture::builder()
             .content_fit(gtk4::ContentFit::Contain)
             .can_shrink(true)
@@ -773,5 +787,15 @@ impl View {
             self.window.set_default_widget(Some(&button));
             button.grab_focus();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn remote_help_saves_nothing() {
+        let hooks = super::restore_hooks();
+        assert!((hooks.save)().is_empty());
+        assert!(hooks.keys.is_empty());
     }
 }

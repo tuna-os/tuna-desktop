@@ -310,7 +310,7 @@ impl Services {
         let microphones = if chosen.is_empty() {
             Vec::new()
         } else {
-            state.audio.microphones()
+            mic_tuning::connected(&state.audio)
         };
         let library = || audio_filter::library(mic_tuning::LIBRARY);
         let mut names = Vec::new();
